@@ -2,6 +2,7 @@
 //! prints, exits and writes exactly what an in-process build does.
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1509,6 +1510,44 @@ fn a_stop_while_another_root_builds_lets_that_build_finish() {
     assert_ne!(started["pid"], draining["pid"], "{}", start.text());
 }
 
+/// A daemon on its way out holds the lock for a moment after its socket stops
+/// answering: a start then waits for the lock, not for that daemon.
+#[test]
+fn a_start_outlives_a_daemon_that_is_exiting() {
+    let fixture = Fixture::new(MAIN);
+    fixture.start();
+    let running = fixture.ping_until(shibac(), |status| status["pid"].is_number());
+    let socket = PathBuf::from(running["socket"].as_str().expect("socket"));
+    let stop = fixture
+        .command(&["daemon", "stop"], Ask::Never)
+        .output()
+        .expect("daemon stop");
+    assert!(stop.status.success(), "{stop:?}");
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(socket.with_extension("lock"))
+        .expect("lock file");
+    let began = std::time::Instant::now();
+    // SAFETY: `held` is an open descriptor for the call's duration.
+    while unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        assert!(began.elapsed().as_secs() < 60, "the daemon kept its lock");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let start = fixture
+        .command(&["--json", "daemon", "start"], Ask::Never)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("daemon start");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    drop(held);
+    let start = finished(start);
+    assert_eq!(start.code, 0, "{}", start.text());
+    assert_eq!(start.json()["data"]["running"], true, "{}", start.text());
+}
+
 /// A stop refuses the requests of two roots queued behind a running
 /// one at once (their clients compile in-process); the running one finishes,
 /// served, and the daemon exits after it.
@@ -1645,7 +1684,6 @@ fn a_drain_exits_at_its_deadline_with_a_request_still_running() {
 /// socket that answers.
 #[test]
 fn a_starting_daemon_sweeps_dead_lock_files() {
-    use std::os::fd::AsRawFd;
     let fixture = Fixture::new(MAIN);
     let dir = fixture.runtime.path().join("shiba");
     fs::create_dir(&dir).expect("runtime dir");

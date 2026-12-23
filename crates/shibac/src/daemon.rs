@@ -199,17 +199,11 @@ pub fn forward(cli: &Cli) -> Option<u8> {
         // by another daemon fails in milliseconds, and a one-second cap instead
         // would have a loaded machine compile in-process every time.
         //
-        // A child that exits `USAGE` lost the lock to another daemon
-        // (a racing `daemon start`, or one our 20 ms probe missed under load):
-        // wait for that one instead of compiling in-process. And keep the
-        // answer seen, since a second probe can miss it again.
+        // Keep the answer seen, since a second probe can miss it again.
         let mut answered = false;
         let _ = wait_until(START, || {
             answered = socket_path(false).is_ok_and(|socket| answers(&socket));
-            answered
-                || child.try_wait().is_ok_and(|done| {
-                    done.is_some_and(|status| status.code() != Some(USAGE.into()))
-                })
+            answered || dead(&mut child)
         });
         if !answered {
             // It never came up. Stop the process this call started — by its
@@ -373,13 +367,9 @@ fn start(root: Option<&Path>) -> Report {
         Err(why) => return Report::internal(format!("starting the daemon: {why}")),
     };
     let mut info = None;
-    // One that exits `USAGE` lost the lock to another daemon: wait for that one.
     let _ = wait_until(START_ASKED, || {
         info = ping(root);
-        info.is_some()
-            || child
-                .try_wait()
-                .is_ok_and(|done| done.is_some_and(|status| status.code() != Some(USAGE.into())))
+        info.is_some() || dead(&mut child)
     });
     match info {
         Some(info) => info_report(format!("started a daemon (pid {})", info["pid"]), info),
@@ -553,6 +543,20 @@ fn control(root: Option<&Path>, op: &str) -> Result<Option<Value>, Option<i32>> 
 }
 
 /// Start `shibac daemon run`, detached from this process.
+/// Whether the daemon started as `child` died. One that exits `USAGE` lost the
+/// lock to another daemon. That one is coming up and will answer, or is on its
+/// way out and never will: so another is started in its place.
+fn dead(child: &mut std::process::Child) -> bool {
+    match child.try_wait() {
+        Ok(Some(status)) if status.code() == Some(USAGE.into()) => {
+            std::thread::sleep(Duration::from_millis(100));
+            spawn().map(|next| *child = next).is_err()
+        }
+        Ok(status) => status.is_some(),
+        Err(_) => false,
+    }
+}
+
 fn spawn() -> io::Result<std::process::Child> {
     Process::new(std::env::current_exe()?)
         .args(["daemon", "run"])
