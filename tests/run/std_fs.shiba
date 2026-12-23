@@ -18,7 +18,7 @@ use std::time::SystemTime
 
 fn main() {
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let root = format("/tmp/shiba_fs_{stamp}")
+    let root = format("{}/shiba_fs_{stamp}", std::env::temp_dir().display())
     let dir_a = format("{root}/a")
     let dir_b = format("{root}/a/b")
     let one = format("{dir_b}/one.txt")

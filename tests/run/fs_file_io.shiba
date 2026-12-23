@@ -19,7 +19,7 @@ use std::time::SystemTime
 
 fn main() {
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let root = format("/tmp/shiba_file_io_{stamp}")
+    let root = format("{}/shiba_file_io_{stamp}", std::env::temp_dir().display())
     fs::create_dir(root.as_str()).unwrap()
     let path = format!("{root}/bytes.bin")
     let mut options = fs::File::options()

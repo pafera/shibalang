@@ -1585,7 +1585,8 @@ fn walk_reads_core_excludesfile_from_the_xdg_config() {
     use_home(&home)
     let git = home.join("xdg").join("git")
     std::fs::create_dir_all(git.as_str()).unwrap()
-    let text = format("[core]\n\texcludesfile = \"{}\"\n", ignores.as_str())
+    // git reads `\` as an escape.
+    let text = format("[core]\n\texcludesfile = \"{}\"\n", ignores.as_str().replace("\\", "/"))
     std::fs::write(git.join("config").as_str(), text.as_str()).unwrap()
     let paths = walk_names(&global_builder(root.as_str()))
     assert(!has_path(&paths, root.join("drop.txt").as_str()), "the configured file's rule")
@@ -1932,7 +1933,7 @@ fn env_args_os_names_the_program() {
 
 #[test]
 fn env_var_os_reads_a_variable() {
-    assert(std::env::var_os("HOME").is_some(), "HOME is set")
+    assert(std::env::var_os("PATH").is_some(), "PATH is set")
     assert(std::env::var_os("SHIBA_NO_SUCH_VARIABLE").is_none(), "not set")
 }
 

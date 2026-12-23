@@ -16,7 +16,7 @@ use std::time::SystemTime
 fn main() {
     // One file per run, so concurrent runs of this fixture do not race.
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let owned = format("/tmp/shiba_redirect_fd_{stamp}.log")
+    let owned = format("{}/shiba_redirect_fd_{stamp}.log", std::env::temp_dir().display())
     let path = owned.as_str()
     let log = File::create(path).unwrap()
     println("before redirect")

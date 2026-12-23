@@ -644,6 +644,11 @@ impl ReadAt for OnDisk {
     }
 }
 
+/// `name` in the machine's directory for temporary files.
+fn temp_path(name: &str) -> String {
+    format("{}/{name}", std::env::temp_dir().display())
+}
+
 /// `bytes` written to `path` and opened for reads at offsets.
 fn on_disk(path: &str, bytes: &[u8]) -> OnDisk {
     fs::write(path, bytes).unwrap()
@@ -693,7 +698,8 @@ fn a_zip_on_disk_reads_as_the_one_in_memory() {
     writer.start_file("text.txt", zip::Method::Deflated, 1700000000).unwrap()
     writer.write(text.as_slice()).unwrap()
     let bytes = writer.finish().unwrap().into_vec()
-    let path = "/tmp/shiba-flate-ondisk.zip"
+    let path_text = temp_path("shiba-flate-ondisk.zip")
+    let path = path_text.as_str()
     let archive = zip::Archive::from_reader(Box::new(on_disk(path, bytes.as_slice()))).unwrap()
     assert(archive.len() == 3, "three entries")
     assert(same(archive.read(0, 1000000).unwrap().as_slice(), big.as_slice()), "stored")
@@ -715,7 +721,8 @@ fn a_tar_on_disk_is_walked_within_its_budget() {
     builder.append_dir("a/dir", 493, 1700000000)
     builder.append_file("a/second.txt", "second\n".as_bytes(), 420, 1700000000)
     let bytes = builder.finish()
-    let path = "/tmp/shiba-flate-ondisk.tar"
+    let path_text = temp_path("shiba-flate-ondisk.tar")
+    let path = path_text.as_str()
     let archive = tar::Archive::from_reader(
         Box::new(on_disk(path, bytes.as_slice())),
         1000000,
@@ -743,7 +750,8 @@ fn gzip_on_disk_decompresses_as_it_does_in_memory() {
     let mut bytes = gzip::compress(plain.as_slice(), 6)
     bytes.extend_from_slice(gzip::compress("the second member\n".as_bytes(), 6).as_slice())
     let whole = gzip::decompress(bytes.as_slice(), 4000000).unwrap()
-    let path = "/tmp/shiba-flate-ondisk.gz"
+    let path_text = temp_path("shiba-flate-ondisk.gz")
+    let path = path_text.as_str()
     let disk = on_disk(path, bytes.as_slice())
     let mut sink = Sink { out: Vec::new() }
     assert(
@@ -837,7 +845,8 @@ fn a_streamed_archive_equals_the_buffered_one() {
 
 #[test]
 fn a_zip_streams_to_a_file() {
-    let path = "/tmp/shiba-flate-stream.zip"
+    let path_text = temp_path("shiba-flate-stream.zip")
+    let path = path_text.as_str()
     let Ok(file) = fs::File::create(path) else {
         return
     }

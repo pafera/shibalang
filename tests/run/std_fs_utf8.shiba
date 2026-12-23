@@ -35,7 +35,7 @@ fn kind_name(error: &io::Error) -> &str {
 fn main() {
     // One file per run, so concurrent runs of this fixture do not race.
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let owned = format("/tmp/shiba_std_fs_utf8_{stamp}.txt")
+    let owned = format("{}/shiba_std_fs_utf8_{stamp}.txt", std::env::temp_dir().display())
     let path = owned.as_str()
     let text = "héllo ✓ 😀"
     fs::write(path, text)

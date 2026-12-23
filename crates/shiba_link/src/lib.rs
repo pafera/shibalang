@@ -236,6 +236,17 @@ pub fn target_cc(target: &Triple) -> Option<(String, Vec<String>)> {
     runs(&name).then(|| (name, Vec::new()))
 }
 
+/// The C++ compiler of this machine. On Windows a `c++` on `PATH` is MinGW's,
+/// whose objects need its own runtime, so `clang++` it is.
+#[must_use]
+pub fn cxx_compiler() -> String {
+    if cfg!(windows) {
+        windows_llvm_tool("clang++")
+    } else {
+        String::from("c++")
+    }
+}
+
 /// The C compiler a link of `target` runs, or `None` when it has none: a
 /// cross target needs its own, the host falls back to `$SHIBA_CC`/`cc`.
 #[must_use]
@@ -1170,8 +1181,11 @@ fn run(program: &str, args: Vec<String>) -> Result<(), LinkError> {
     };
     match Command::new(program).args(&args).output() {
         Ok(output) if output.status.success() => Ok(()),
+        // `link.exe` names what is missing on stdout.
         Ok(output) => Err(error(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
+            [&output.stdout, &output.stderr]
+                .map(|text| String::from_utf8_lossy(text))
+                .concat(),
             false,
         )),
         Err(why) => Err(LinkError {

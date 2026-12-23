@@ -20,7 +20,7 @@ use std::time::SystemTime
 fn main() {
     println("cstring {:?}", CString::new("a\0b").err().unwrap().kind())
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let root = format("/tmp/shiba_nul_names_{stamp}")
+    let root = format("{}/shiba_nul_names_{stamp}", std::env::temp_dir().display())
     fs::create_dir(root.as_str()).unwrap()
     let bad = format("{root}/evil.sh\0.txt")
     println("write {:?}", fs::write(bad.as_str(), "x").err().unwrap().kind())

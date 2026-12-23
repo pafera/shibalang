@@ -70,8 +70,10 @@ impl Session {
                             )),
                         }
                     }
-                    if !self.cpp_libs.contains(&cxx_runtime().to_string()) {
-                        self.cpp_libs.push(cxx_runtime().to_string());
+                    if let Some(runtime) = cxx_runtime().map(str::to_string) {
+                        if !self.cpp_libs.contains(&runtime) {
+                            self.cpp_libs.push(runtime);
+                        }
                     }
                     match shiba_cimport::generate(&header, &includes, shiba_cimport::Lang::Cpp) {
                         Ok(bindings) => {
@@ -280,12 +282,16 @@ impl Session {
             String::from("-o"),
             object.display().to_string(),
         ];
+        if cfg!(windows) {
+            // The C runtime the link names (`shiba_link`).
+            args.push(String::from("-fms-runtime-lib=dll"));
+        }
         for dir in includes {
             args.push(format!("-I{}", dir.display()));
         }
         args.push(source.display().to_string());
         let job = ccache::Job {
-            program: "c++",
+            program: &shiba_link::cxx_compiler(),
             args: &args,
             source: &source,
             object: &object,

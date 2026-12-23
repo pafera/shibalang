@@ -733,12 +733,15 @@ fn staticlib_of(messages: &str) -> Option<PathBuf> {
     found
 }
 
-/// The C++ runtime library a linked `import cpp` needs.
-fn cxx_runtime() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "c++"
+/// The C++ runtime library a linked `import cpp` needs. On Windows the
+/// object names its own.
+fn cxx_runtime() -> Option<&'static str> {
+    if cfg!(windows) {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some("c++")
     } else {
-        "stdc++"
+        Some("stdc++")
     }
 }
 

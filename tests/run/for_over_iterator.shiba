@@ -22,7 +22,7 @@ impl Iterator for Count {
 
 fn main() {
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let root = format("/tmp/shiba_for_iter_{stamp}")
+    let root = format("{}/shiba_for_iter_{stamp}", std::env::temp_dir().display())
     fs::create_dir(root.as_str()).unwrap()
     fs::write(format!("{root}/file.txt").as_str(), "hi").unwrap()
     let mut count = 0

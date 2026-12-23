@@ -8,7 +8,7 @@ use std::time::SystemTime
 fn main() {
     // One file per run, so concurrent runs of this fixture do not race.
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let owned = format("/tmp/shiba_fs_roundtrip_{stamp}.txt")
+    let owned = format("{}/shiba_fs_roundtrip_{stamp}.txt", std::env::temp_dir().display())
     let path = owned.as_str()
     match fs::write(path, "hello, file") {
         Ok(_) => {}

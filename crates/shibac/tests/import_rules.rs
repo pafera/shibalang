@@ -195,7 +195,9 @@ fn main() {
 /// R6: `mod x;` is dropped by shiba, and a `#[cfg]` on it with it.
 #[test]
 fn a_module_under_cfg_moves_into_its_parent() {
-    let dir = tree(&[
+    // A platform this is not.
+    let other = if cfg!(windows) { "unix" } else { "windows" };
+    let sources = [
         MANIFEST,
         (
             "rs/src/main.rs",
@@ -226,7 +228,13 @@ fn a_module_under_cfg_moves_into_its_parent() {
             "rs/src/tests.rs",
             "use super::*;\n#[test]\nfn t() {\n    assert_eq!(part::two(), 2);\n}\n",
         ),
-    ]);
+    ]
+    .map(|(path, text)| (path, text.replace("(windows)", &format!("({other})"))));
+    let dir = tree(
+        &sources
+            .each_ref()
+            .map(|(path, text)| (*path, text.as_str())),
+    );
     let (data, files) = import(&dir);
     let names: Vec<&str> = files.keys().map(String::as_str).collect();
     assert_eq!(
@@ -246,8 +254,7 @@ fn a_module_under_cfg_moves_into_its_parent() {
     let (code, _, all) = shibac(&out, &["run"]);
     assert_eq!(code, 0, "{all}\n{text}");
     assert!(!text.contains("#[path"), "{text}");
-    let wanted = if cfg!(windows) { "" } else { "unix 2" };
-    assert!(all.starts_with(wanted), "{all}");
+    assert!(all.starts_with("unix 2"), "{all}");
     let (code, _, all) = shibac(&out, &["test"]);
     assert_eq!(code, 0, "{all}\n{text}");
     assert!(all.contains("1 passed"), "{all}");

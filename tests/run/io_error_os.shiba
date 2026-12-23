@@ -17,7 +17,7 @@ use std::time::SystemTime
 
 fn main() {
     let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
-    let root = format("/tmp/shiba_io_error_{stamp}")
+    let root = format("{}/shiba_io_error_{stamp}", std::env::temp_dir().display())
     fs::create_dir(root.as_str()).unwrap()
     let missing = format("{root}/nope")
     let error = fs::read_to_string(missing.as_str()).unwrap_err()
