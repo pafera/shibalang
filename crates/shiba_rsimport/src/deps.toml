@@ -34,6 +34,7 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 "Error" = "JsonError"
 "error::Error" = "JsonError"
 "from_str" = "from_str"
+"from_slice" = "from_slice"
 "json" = "json!"
 # `json.rs` rewrites their calls.
 "to_string" = "to_string"

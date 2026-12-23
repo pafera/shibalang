@@ -884,3 +884,19 @@ fn main() {
 fn manifest_with(dependencies: &str) -> String {
     format!("{}[dependencies]\n{dependencies}", MANIFEST.1)
 }
+
+#[test]
+fn std_forms_that_shiba_names_otherwise() {
+    same(
+        r#"
+use std::ops::RangeInclusive;
+fn size(r: &RangeInclusive<i32>) -> i32 {
+    *r.end() - *r.start() + 1
+}
+fn main() {
+    let words: Vec<String> = "a b".split(' ').map(str::to_string).collect();
+    println!("{words:?} {:?} {}", Some("x").map(str::to_string), size(&(2..=5)));
+}
+"#,
+    );
+}

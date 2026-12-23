@@ -423,6 +423,41 @@ impl<'ast> Visit<'ast> for Names<'_> {
         self.count("R13 async");
     }
 
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        // Not a call: `visit_expr_call` keeps those from here.
+        let names: Vec<String> = (path.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        if path.qself.is_none() && names == ["str", "to_string"] {
+            self.edits.replace(range(path), "|s: &str| s.to_string()");
+            self.count("R18 `std` forms");
+        }
+        visit::visit_expr_path(self, path);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !matches!(&*call.func, Expr::Path(_)) {
+            self.visit_expr(&call.func);
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_unary(&mut self, unary: &'ast syn::ExprUnary) {
+        if let (syn::UnOp::Deref(_), Expr::MethodCall(call)) = (&unary.op, &*unary.expr) {
+            let known = owner(&call.receiver)
+                .is_some_and(|name| self.crates.all_have(&name, "RangeInclusive"));
+            if known && call.args.is_empty() && (call.method == "start" || call.method == "end") {
+                self.edits.replace(range(&unary.op), "");
+                let gap = range(&call.method).end..range(call).end;
+                self.edits.replace(gap, "");
+                self.count("R18 `std` forms");
+            }
+        }
+        visit::visit_expr_unary(self, unary);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         visit::visit_expr_method_call(self, call);
         if matches!(
@@ -1372,6 +1407,30 @@ mod tests {
             new("a.m.lock().await.ok();"),
             ("a.m.lock().ok();".to_string(), 0)
         );
+    }
+
+    #[test]
+    fn r18_names_what_std_has() {
+        let new = |body: &str| {
+            let text = format!("fn f(r: &RangeInclusive<i32>, m: Match) {{\n{body}\n}}\n");
+            let file = tree::parse(&text, syn::parse_file).expect("Rust");
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().expect("tokens"));
+            let out = super::rewrite(&text, &crates)
+                .expect("Rust")
+                .expect("still Rust");
+            let start = out.text.find("{\n").expect("f") + 2;
+            out.text[start..].trim_end_matches("\n}\n").to_string()
+        };
+        for (rust, wanted) in [
+            ("a.map(str::to_string);", "a.map(|s: &str| s.to_string());"),
+            ("g(*r.start(), *r.end() + 1);", "g(r.start, r.end + 1);"),
+            ("str::to_string(a);", "str::to_string(a);"),
+            ("a.map(str::trim);", "a.map(str::trim);"),
+            ("g(*m.start());", "g(*m.start());"),
+        ] {
+            assert_eq!(new(rust), wanted);
+        }
     }
 
     #[test]

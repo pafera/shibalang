@@ -119,6 +119,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R15 | add the parentheses Rust implies between mixed operators |
 | R16 | wrap `lock()`, `read()` and `write()` in `Ok::<_, Infallible>(..)` where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string` and `to_value` cannot fail; build a `json!` object with a computed key by `insert` |
+| R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive` |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 
