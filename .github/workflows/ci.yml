@@ -45,7 +45,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --no-default-features --locked
+        run: cargo test --workspace --no-default-features --no-fail-fast --locked
 
   # docs/windows.md: the Windows host suite without the LLVM backend.
   # `--no-default-features` skips `llvm-sys`, which needs the LLVM 23.1
@@ -75,7 +75,7 @@ jobs:
           sudo apt-get install -y bubblewrap libssl-dev libsqlite3-dev pkg-config  # packages/tls, packages/sqlite
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Test (release)
-        run: cargo test --workspace --release --no-default-features --locked
+        run: cargo test --workspace --release --no-default-features --no-fail-fast --locked
 
   # Heap misuse in generated code aborts under ASan/UBSan.
   sanitize:
@@ -262,7 +262,7 @@ jobs:
       - name: Test (llvm)
         run: >-
           cargo test -p shiba_driver -p shiba_codegen_llvm -p shibac
-          --features shiba_driver/llvm,shiba_codegen_llvm/llvm,shibac/llvm --locked
+          --features shiba_driver/llvm,shiba_codegen_llvm/llvm,shibac/llvm --no-fail-fast --locked
       - name: Packages in release
         env:
           SHIBA_PACKAGES_RELEASE: "1"
