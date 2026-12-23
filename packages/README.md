@@ -83,7 +83,9 @@ shibac test
 
 `cargo test --workspace` does this for every package.
 
-`scripts/package.sh` puts the packages in `dist/registry/` and in the release.
+`scripts/package.sh` puts the packages in `dist/registry/` and in the release. They are
+also in the [public registry](https://github.com/pafera/shiba-packages), where a version
+never changes: raise the `version` of a package when you change it.
 To use another registry, set `SHIBA_REGISTRY`, or `[registries.default]` in
 `~/.shiba/config.toml`.
 

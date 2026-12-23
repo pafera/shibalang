@@ -3082,7 +3082,7 @@ fn publish_search_and_login_use_a_file_registry() {
         fs::read_to_string(home.path().join("credentials.toml")).expect("credentials");
     assert!(credentials.contains("secret-token"), "{credentials}");
 
-    // An `http` registry is refused rather than attempted.
+    // A server that names no repository for submissions is refused.
     let refused = shibac_env(
         dir.path(),
         &["publish"],
@@ -3093,6 +3093,175 @@ fn publish_search_and_login_use_a_file_registry() {
     );
     assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
     assert!(refused.stdout.contains("file://"), "{}", refused.stdout);
+}
+
+/// `publish` to a registry on GitHub prints the page that proposes the pushed
+/// commit, and `yank` the page to edit.
+#[cfg(unix)]
+#[test]
+fn publish_to_a_github_registry_proposes_a_file() {
+    let home = private_tempdir();
+    fs::write(
+        home.path().join("config.toml"),
+        "[registries.pub]\nindex = \"https://registry.invalid\"\nsubmit = \"o/r\"\n",
+    )
+    .expect("config");
+    let bin = tempfile::tempdir().expect("bin");
+    let path = fake_curl(bin.path());
+    let env = [
+        ("SHIBA_HOME", home.path().to_str().expect("utf-8")),
+        ("PATH", path.as_str()),
+    ];
+    let repo = tempfile::tempdir().expect("repo");
+    let pkg = repo.path().join("sub dir");
+    fs::create_dir_all(pkg.join("src")).expect("src");
+    fs::write(
+        pkg.join("src/lib.shiba"),
+        "pub fn one() -> i64 {\n    1\n}\n",
+    )
+    .expect("lib");
+    let manifest = |rest: &str| {
+        let text = format!("[package]\nname = \"left\"\nversion = \"1.2.0\"\n{rest}");
+        fs::write(pkg.join("shiba.toml"), text).expect("manifest");
+    };
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let refused = |why: &str| {
+        let run = shibac_env(&pkg, &["publish", "--registry", "pub"], &env);
+        assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains(why), "{why}: {}", run.stdout);
+    };
+    manifest("");
+    refused("needs `description`");
+    manifest("description = \"d\"\nlicense = \"MIT\"\n");
+    git(&["init", "-q"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://user:secret@github.com/a/b.git",
+    ]);
+    refused("published from a git commit");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "one"]);
+    refused("not pushed");
+    let commit = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/main", &commit]);
+    fs::write(pkg.join("new.txt"), "x").expect("new");
+    refused("not committed");
+    fs::remove_file(pkg.join("new.txt")).expect("remove");
+
+    let done = shibac_env(&pkg, &["publish", "--registry", "pub", "--json"], &env);
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    assert!(!done.stdout.contains("secret"), "{}", done.stdout);
+    let data = &envelope(&done)["data"];
+    assert_eq!(data["file"], "packages/left/1.2.0.toml");
+    assert_eq!(
+        data["contents"],
+        format!("source = \"https://github.com/a/b\"\ncommit = \"{commit}\"\npath = \"sub dir\"\n")
+    );
+    let url = data["url"].as_str().expect("url");
+    assert!(
+        url.starts_with("https://github.com/o/r/new/main?filename=packages/left/1.2.0.toml&value=source%20%3D%20%22"),
+        "{url}"
+    );
+
+    let yanked = shibac_env(&pkg, &["yank", "left", "1.2.0", "--registry", "pub"], &env);
+    assert_eq!(yanked.code, 0, "{}{}", yanked.stdout, yanked.stderr);
+    assert!(
+        (yanked.stdout).contains("https://github.com/o/r/edit/main/packages/left/1.2.0.toml"),
+        "{}",
+        yanked.stdout
+    );
+}
+
+/// The packages shipped beside `shibac` answer when the public registry does
+/// not, with and without the network.
+#[cfg(unix)]
+#[test]
+fn shipped_packages_answer_for_an_unreachable_public_registry() {
+    let install = tempfile::tempdir().expect("install");
+    let shibac = install.path().join("shibac");
+    fs::copy(env!("CARGO_BIN_EXE_shibac"), &shibac).expect("copy");
+    let registry = format!("file://{}", install.path().join("registry").display());
+    let left = package("");
+    fs::remove_file(left.path().join("src/main.shiba")).expect("remove");
+    fs::write(
+        left.path().join("src/lib.shiba"),
+        "pub fn one() -> i64 {\n    1\n}\n",
+    )
+    .expect("lib");
+    let text = fs::read_to_string(left.path().join("shiba.toml")).expect("manifest");
+    fs::write(
+        left.path().join("shiba.toml"),
+        text.replace("\"app\"", "\"left\""),
+    )
+    .expect("manifest");
+    let home = private_tempdir();
+    let home_path = home.path().to_str().expect("utf-8");
+    let published = shibac_env(
+        left.path(),
+        &["publish"],
+        &[
+            ("SHIBA_REGISTRY", registry.as_str()),
+            ("SHIBA_HOME", home_path),
+        ],
+    );
+    assert_eq!(
+        published.code, 0,
+        "{}{}",
+        published.stdout, published.stderr
+    );
+
+    let bin = tempfile::tempdir().expect("bin");
+    fs::write(bin.path().join("curl"), "#!/bin/sh\nexit 6\n").expect("curl");
+    fs::set_permissions(
+        bin.path().join("curl"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    for args in [&["check"][..], &["check", "--offline"], &["search", "left"]] {
+        let app = package("use left\n\nfn main() {\n    println(\"{}\", left::one())\n}\n");
+        let manifest = app.path().join("shiba.toml");
+        let text = fs::read_to_string(&manifest).expect("manifest");
+        fs::write(
+            &manifest,
+            format!("{text}\n[dependencies]\nleft = \"0.1\"\n"),
+        )
+        .expect("manifest");
+        let home = private_tempdir();
+        let out = Command::new(&shibac)
+            .args(args)
+            .current_dir(app.path())
+            .env_remove("SHIBA_REGISTRY")
+            .env("SHIBA_HOME", home.path())
+            .env("SHIBA_STD", &std)
+            .env("SHIBA_DAEMON", "0")
+            .env("PATH", &path)
+            .output()
+            .expect("shibac");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+        if args[0] == "search" {
+            assert!(text.contains("left 0.1.0"), "{text}");
+        }
+    }
 }
 
 /// `shibac` reads `std` from disk at run time, so an error inside it means the

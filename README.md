@@ -122,9 +122,10 @@ fn two_plus_two() {
 | `shibac remove <name>` | remove a dependency |
 | `shibac update [name]` | choose dependency versions again |
 | `shibac tree` | print the dependency tree |
-| `shibac search <word>` | search a `file://` registry |
+| `shibac search <word>` | search the package registry |
 | `shibac login` | save a registry token |
-| `shibac publish` | publish the package to a `file://` registry |
+| `shibac publish` | submit the package to the public registry, or write it to a `file://` one |
+| `shibac yank <name> <version>` | withdraw a published version |
 | `shibac target add <triple>` | set up a cross-compilation target |
 | `shibac doc` | write the package's documentation as Markdown |
 | `shibac clean` | remove compiled output (`target/shiba`) |
@@ -133,8 +134,10 @@ fn two_plus_two() {
 | `shibac version` | print the compiler's version |
 
 Add `--release` for an optimized build. [docs/cli.md](docs/cli.md) covers the
-shared options, exit codes, caches and environment variables. There is no public
-registry yet: the packages come with a release of shiba.
+shared options, exit codes, caches and environment variables. Packages
+come from the [public registry](https://github.com/pafera/shiba-packages), where you
+can [submit your own](docs/publishing.md). The packages in `packages/` also come with
+each release, so they need no network.
 
 ## Use with AI agents
 

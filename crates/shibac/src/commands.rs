@@ -918,6 +918,9 @@ pub fn publish(ctx: &Context, registry: Option<&str>) -> Report {
         Ok(found) => found,
         Err(why) => return Report::usage(why),
     };
+    if shiba_pkg::registry::takes_submissions(&found) {
+        return submit(ctx, &found);
+    }
     match shiba_pkg::registry::publish(&ctx.root, &found) {
         Ok(published) => {
             let mut report = Report::new();
@@ -941,6 +944,57 @@ pub fn publish(ctx: &Context, registry: Option<&str>) -> Report {
                 "version": published.version,
                 "checksum": published.checksum,
                 "path": published.path.display().to_string(),
+            });
+            report
+        }
+        Err(why) => Report::usage(why),
+    }
+}
+
+/// Print the page that proposes this version to a registry on GitHub.
+fn submit(ctx: &Context, registry: &shiba_pkg::registry::Registry) -> Report {
+    match shiba_pkg::registry::submission(&ctx.root, registry) {
+        Ok(found) => {
+            let mut report = Report::new();
+            report.text = Some(format!(
+                "open this page and propose the file to submit {} {}:\n{}\n",
+                found.name, found.version, found.url
+            ));
+            report.data = json!({
+                "name": found.name,
+                "version": found.version,
+                "file": found.file,
+                "contents": found.text,
+                "url": found.url,
+            });
+            report
+        }
+        Err(why) => Report::usage(why),
+    }
+}
+
+/// `shibac yank <name> <version> [--undo] [--registry <name>]`.
+pub fn yank(name: &str, version: &str, undo: bool, registry: Option<&str>) -> Report {
+    let found = match shiba_pkg::registry::find(registry) {
+        Ok(found) => found,
+        Err(why) => return Report::usage(why),
+    };
+    match shiba_pkg::registry::yank(&found, name, version, !undo) {
+        Ok(page) => {
+            let mut report = Report::new();
+            report.text = Some(match &page {
+                Some(url) => {
+                    let change = if undo { "remove" } else { "add" };
+                    format!("open this page and {change} the line `yanked = true`:\n{url}\n")
+                }
+                None if undo => format!("restored {name} {version}\n"),
+                None => format!("yanked {name} {version}\n"),
+            });
+            report.data = json!({
+                "name": name,
+                "version": version,
+                "yanked": !undo,
+                "url": page,
             });
             report
         }
@@ -1170,16 +1224,10 @@ pub fn add_named(ctx: &Context, name: &str) -> Report {
             return Report::usage(format!("`{name}` is not bundled, and no registry: {why}"))
         }
     };
-    if (ctx.globals.offline || crate::context::offline_env()) && !found.index.starts_with("file://")
-    {
-        return Report::usage(format!(
-            "`{name}` is not bundled, and `--offline` forbids asking the registry `{}`",
-            found.name
-        ));
-    }
-    let index = match shiba_pkg::registry::fetch_index(&found, name) {
+    let offline = ctx.globals.offline || crate::context::offline_env();
+    let index = match shiba_pkg::registry::fetch_index(&found, name, offline) {
         Ok(index) => index,
-        Err(why) => return Report::usage(why),
+        Err(why) => return Report::usage(format!("`{name}` is not bundled: {why}")),
     };
     let latest = index
         .versions

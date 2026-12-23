@@ -170,12 +170,15 @@ fn registry_errors_exit_two() {
             .is_some_and(|m| m.contains("a token cannot be empty")),
         "{value}"
     );
-    // A registry that is not a `file://` directory.
+    // A server that cannot be reached, and one that takes no packages.
     let env = [
         ("SHIBA_REGISTRY", "https://registry.invalid"),
         ("SHIBA_HOME", home_path.as_str()),
     ];
-    for args in [&["search", "zzz", "--json"][..], &["publish", "--json"][..]] {
+    for (args, why) in [
+        (&["search", "zzz", "--json"][..], "could not be fetched"),
+        (&["publish", "--json"][..], "file://"),
+    ] {
         let output = crate::shibac_cmd()
             .current_dir(dir.path())
             .args(args)
@@ -188,7 +191,7 @@ fn registry_errors_exit_two() {
         assert!(
             value["data"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("file://")),
+                .is_some_and(|m| m.contains(why)),
             "{args:?}: {value}"
         );
     }

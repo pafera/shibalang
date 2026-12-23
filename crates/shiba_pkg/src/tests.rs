@@ -852,13 +852,16 @@ pub(crate) fn env_for(home: &Path, index: Option<&Path>) -> std::sync::MutexGuar
     guard
 }
 
-/// No registry set is an error, not a URL someone else could own.
+/// With no registry set, the default is the project's own; an unknown name
+/// is an error.
 #[test]
-fn a_default_registry_is_never_made_up() {
+fn the_default_registry_is_the_public_one() {
     let home = tempfile::tempdir().expect("tempdir");
     let _guard = env_for(home.path(), None);
-    let why = crate::registry::find(None).expect_err("no registry is set");
-    assert!(why.contains("no package registry is set"), "{why}");
+    let found = crate::registry::find(None).expect("the default registry");
+    assert_eq!(found.index, crate::registry::PUBLIC);
+    let why = crate::registry::find(Some("corp")).expect_err("no such registry");
+    assert!(why.contains("no registry named `corp`"), "{why}");
 }
 
 const LEFT_LIB: &str = "pub fn name() -> i64 {\n    return 1\n}\n";
@@ -892,7 +895,7 @@ fn published_versions_are_indexed_in_semver_order() {
         name: String::from("local"),
         index: format!("file://{}", index.display()),
     };
-    let found = crate::registry::fetch_index(&registry, "ord").expect("index");
+    let found = crate::registry::fetch_index(&registry, "ord", false).expect("index");
     let order: Vec<&str> = found.versions.iter().map(|r| r.version.as_str()).collect();
     assert_eq!(order, ["1.2.0", "1.9.0", "1.10.0"]);
 }
@@ -912,12 +915,59 @@ fn publishing_an_existing_version_is_refused_and_changes_nothing() {
         ("src/lib.shiba", LEFT_LIB),
     ]);
     crate::registry::publish(pkg.path(), &registry).expect("publish");
-    let before = crate::registry::fetch_tarball(&registry, "dup", "0.1.0").expect("tarball");
+    let before = crate::registry::fetch_tarball(&registry, "dup", "0.1.0", false).expect("tarball");
     std::fs::write(pkg.path().join("src/lib.shiba"), "pub fn other() {}\n").expect("edit");
     let why = crate::registry::publish(pkg.path(), &registry).expect_err("second publish");
     assert!(why.contains("already published"), "{why}");
-    let after = crate::registry::fetch_tarball(&registry, "dup", "0.1.0").expect("tarball");
+    let after = crate::registry::fetch_tarball(&registry, "dup", "0.1.0", false).expect("tarball");
     assert_eq!(before, after);
+}
+
+/// A yanked version is picked only by a lockfile that pins it.
+#[test]
+fn a_yanked_version_stays_for_those_who_pin_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    let _guard = env_for(home.path(), Some(&index));
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "1.1.0");
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", index.display()),
+    };
+    let picked = |pinned: Option<&str>| {
+        crate::registry::install(
+            &registry,
+            &crate::registry::Request {
+                name: "left",
+                req: &crate::VersionReq::parse("1").expect("req"),
+                others: &[],
+                pinned_version: pinned,
+                pinned_checksum: None,
+                offline: false,
+            },
+            &mut crate::registry::IndexCache::new(),
+        )
+        .map(|installed| installed.version.to_string())
+        .map_err(|refused| refused.why)
+    };
+    let latest = || {
+        let found = crate::registry::search("left", &registry).expect("search");
+        found.first().map(|entry| entry.latest.clone())
+    };
+    let yank =
+        |version: &str, yanked: bool| crate::registry::yank(&registry, "left", version, yanked);
+    assert_eq!(yank("1.1.0", true), Ok(None));
+    assert_eq!(picked(None).as_deref(), Ok("1.0.0"));
+    assert_eq!(picked(Some("1.1.0")).as_deref(), Ok("1.1.0"));
+    assert_eq!(latest().as_deref(), Some("1.0.0"));
+    assert_eq!(yank("1.0.0", true), Ok(None));
+    assert!(picked(None).is_err());
+    assert_eq!(latest(), None);
+    assert_eq!(yank("1.1.0", false), Ok(None));
+    assert_eq!(picked(None).as_deref(), Ok("1.1.0"));
+    assert!(yank("9.9.9", true).is_err());
 }
 
 /// `publish` turns a `path` dependency into the version the path holds.
@@ -944,7 +994,8 @@ fn a_published_manifest_names_versions_not_paths() {
         ),
     ]);
     crate::registry::publish(&pkg.path().join("top"), &registry).expect("publish");
-    let tarball = crate::registry::fetch_tarball(&registry, "top", "1.0.0").expect("tarball");
+    let tarball =
+        crate::registry::fetch_tarball(&registry, "top", "1.0.0", false).expect("tarball");
     let text = String::from_utf8_lossy(&tarball);
     assert!(!text.contains("path ="), "{text}");
     assert!(
@@ -982,7 +1033,8 @@ fn a_published_tarball_carries_its_c_dependency_files() {
         index: format!("file://{}", index.display()),
     };
     crate::registry::publish(pkg.path(), &registry).expect("publish");
-    let tarball = crate::registry::fetch_tarball(&registry, "shim", "0.1.0").expect("tarball");
+    let tarball =
+        crate::registry::fetch_tarball(&registry, "shim", "0.1.0", false).expect("tarball");
     let text = String::from_utf8_lossy(&tarball);
     assert!(
         text.contains("csrc/shim.h") && text.contains("csrc/shim.c"),
@@ -991,7 +1043,7 @@ fn a_published_tarball_carries_its_c_dependency_files() {
 }
 
 #[test]
-fn a_published_tarball_carries_its_licence_files() {
+fn a_published_tarball_carries_its_licences_readme_and_build_script() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pkg = tree(&[
         (
@@ -1002,6 +1054,8 @@ fn a_published_tarball_carries_its_licence_files() {
         ("LICENSE", "the licence"),
         ("NOTICE", "the notice"),
         ("COPYING.txt", "the copying terms"),
+        ("README.md", "the readme"),
+        ("build.shiba", "fn main() {}\n"),
         ("todo.txt", "private"),
     ]);
     let registry = crate::registry::Registry {
@@ -1009,9 +1063,16 @@ fn a_published_tarball_carries_its_licence_files() {
         index: format!("file://{}", dir.path().join("registry").display()),
     };
     crate::registry::publish(pkg.path(), &registry).expect("publish");
-    let tarball = crate::registry::fetch_tarball(&registry, "left", "0.1.0").expect("tarball");
+    let tarball =
+        crate::registry::fetch_tarball(&registry, "left", "0.1.0", false).expect("tarball");
     let text = String::from_utf8_lossy(&tarball);
-    for name in ["LICENSE\0", "NOTICE\0", "COPYING.txt\0"] {
+    for name in [
+        "LICENSE\0",
+        "NOTICE\0",
+        "COPYING.txt\0",
+        "README.md\0",
+        "build.shiba\0",
+    ] {
         assert!(text.contains(name), "{name:?} is missing: {text}");
     }
     assert!(!text.contains("todo.txt"), "{text}");
@@ -1040,7 +1101,8 @@ fn a_published_tarball_ships_nothing_outside_the_package() {
         index: format!("file://{}", dir.path().join("registry").display()),
     };
     crate::registry::publish(&pkg, &registry).expect("publish");
-    let tarball = crate::registry::fetch_tarball(&registry, "shim", "0.1.0").expect("tarball");
+    let tarball =
+        crate::registry::fetch_tarball(&registry, "shim", "0.1.0", false).expect("tarball");
     let text = String::from_utf8_lossy(&tarball);
     assert!(text.contains("csrc/shim.h"), "{text}");
     for leaked in [

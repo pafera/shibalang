@@ -17,6 +17,12 @@ use sha2::{Digest, Sha256};
 use crate::git::home;
 use crate::semver::{Version, VersionReq};
 
+/// The public registry, which GitHub Pages serves for the project's account.
+pub const PUBLIC: &str = "https://pafera.github.io/shiba-packages";
+
+/// The repository that takes the public registry's submissions.
+const PUBLIC_SUBMIT: &str = "pafera/shiba-packages";
+
 /// The registry a command talks to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registry {
@@ -102,20 +108,10 @@ pub fn find(name: Option<&str>) -> Result<Registry, String> {
         });
     }
     if wanted == "default" {
-        // A release tarball ships the first-party packages beside `shibac`
-        // (`registry/`), so a package can depend on one with no config file
-        // and no network.
-        if let Some(index) = shipped() {
-            return Ok(Registry {
-                name: String::from("default"),
-                index,
-            });
-        }
-        // No fallback URL: whoever holds that domain would supply the packages.
-        return Err(format!(
-            "no package registry is set; set `SHIBA_REGISTRY`, or add `[registries.default] index = \"…\"` to `{}`",
-            path.display()
-        ));
+        return Ok(Registry {
+            name: String::from("default"),
+            index: String::from(PUBLIC),
+        });
     }
     Err(format!(
         "no registry named `{wanted}`; add `[registries.{wanted}] index = \"…\"` to `{}`",
@@ -137,20 +133,58 @@ fn shipped() -> Option<String> {
     shipped_in(std::env::current_exe().ok()?.parent()?)
 }
 
+/// What answers for the public registry when it cannot: the first-party
+/// packages a release ships beside `shibac`.
+fn fallback(registry: &Registry) -> Option<Registry> {
+    (registry.index == PUBLIC)
+        .then(shipped)?
+        .map(|index| Registry {
+            name: registry.name.clone(),
+            index,
+        })
+}
+
+/// The GitHub repository (`owner/name`) that takes `registry`'s submissions:
+/// `submit` in its `[registries.<name>]`.
+fn submit_repo(registry: &Registry) -> Option<String> {
+    if registry.index == PUBLIC {
+        return Some(String::from(PUBLIC_SUBMIT));
+    }
+    let text = fs::read_to_string(home().join("config.toml")).ok()?;
+    let config: toml::Value = text.parse().ok()?;
+    let entry = config.get("registries")?.get(&registry.name)?;
+    // `SHIBA_REGISTRY` may have replaced the index this entry describes.
+    if entry.get("index")?.as_str()? != registry.index {
+        return None;
+    }
+    let repo = entry.get("submit")?.as_str()?;
+    is_repo(repo).then(|| repo.to_string())
+}
+
+/// Whether `text` is a GitHub `owner/name`.
+fn is_repo(text: &str) -> bool {
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (part.chars()).all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    text.split_once('/')
+        .is_some_and(|(owner, name)| plain(owner) && plain(name))
+}
+
 /// The directory a `file://` index names.
 fn local(registry: &Registry) -> Result<PathBuf, String> {
     let Some(path) = registry.index.strip_prefix("file://") else {
         return Err(format!(
-            "`{}` is not a `file://` index; v0.2 publishes and searches a directory, not a server",
-            registry.index
+            "`{}` is not a `file://` index, and `[registries.{}]` has no `submit = \"owner/repo\"`",
+            registry.index, registry.name
         ));
     };
     Ok(PathBuf::from(path))
 }
 
-/// Publish the package at `root` to `registry`, returning what was written.
-pub fn publish(root: &Path, registry: &Registry) -> Result<Published, String> {
-    let dir = local(registry)?;
+/// The parsed manifest of the package at `root`.
+fn manifest_of(root: &Path) -> Result<crate::Manifest, String> {
     let manifest_path = root.join(crate::MANIFEST);
     let text = crate::lockfile::read_regular(&manifest_path)
         .map_err(|why| format!("`{}`: {why}", manifest_path.display()))?;
@@ -162,9 +196,191 @@ pub fn publish(root: &Path, registry: &Registry) -> Result<Published, String> {
             diagnostic.message
         ));
     }
-    let Some(manifest) = manifest else {
-        return Err(format!("`{}` does not parse", manifest_path.display()));
+    manifest.ok_or_else(|| format!("`{}` does not parse", manifest_path.display()))
+}
+
+/// A version to submit to a registry that takes GitHub pull requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    pub name: String,
+    pub version: String,
+    /// The file the pull request adds, and its text.
+    pub file: String,
+    pub text: String,
+    /// The GitHub page that proposes it.
+    pub url: String,
+}
+
+/// Whether `registry` takes submissions rather than files.
+#[must_use]
+pub fn takes_submissions(registry: &Registry) -> bool {
+    local(registry).is_err() && submit_repo(registry).is_some()
+}
+
+/// The submission for the package at `root`: the pushed commit that holds it.
+pub fn submission(root: &Path, registry: &Registry) -> Result<Submission, String> {
+    let repo = submit_repo(registry)
+        .ok_or_else(|| format!("the registry `{}` takes no submissions", registry.name))?;
+    let manifest = manifest_of(root)?;
+    let package = &manifest.package;
+    for (key, value) in [
+        ("description", &package.description),
+        ("license", &package.license),
+    ] {
+        if value.as_ref().is_none_or(|text| text.trim().is_empty()) {
+            return Err(format!(
+                "a public package needs `{key}` in `[package]` of `shiba.toml`"
+            ));
+        }
+    }
+    let version = package.version.to_string();
+    if fetch_index(registry, &package.name, false)
+        .is_ok_and(|index| index.versions.iter().any(|held| held.version == version))
+    {
+        return Err(format!(
+            "`{} {version}` is already published; bump the version",
+            package.name
+        ));
+    }
+    let commit = git(root, &["rev-parse", "--verify", "HEAD"])
+        .map_err(|why| format!("a public package is published from a git commit: {why}"))?;
+    if !git(root, &["status", "--porcelain", "--", "."])?.is_empty() {
+        return Err(String::from(
+            "the package has changes that are not committed; commit and push them first",
+        ));
+    }
+    if git(root, &["branch", "--remotes", "--contains", &commit])?.is_empty() {
+        return Err(format!("commit {commit} is not pushed; push it first"));
+    }
+    let remote = git(root, &["remote", "get-url", "origin"])?;
+    let source = github_repo(&remote).ok_or_else(|| {
+        String::from(
+            "the git remote `origin` is not a GitHub repository, which a public package needs",
+        )
+    })?;
+    let mut text = format!("source = \"https://github.com/{source}\"\ncommit = \"{commit}\"\n");
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim_end_matches('/');
+    if !prefix.is_empty() {
+        text.push_str(&format!("path = {}\n", toml::Value::from(prefix)));
+    }
+    let file = version_file(&package.name, &version);
+    let url = format!(
+        "https://github.com/{repo}/new/main?filename={}&value={}",
+        percent(&file),
+        percent(&text)
+    );
+    Ok(Submission {
+        name: package.name.clone(),
+        version,
+        file,
+        text,
+        url,
+    })
+}
+
+/// Where a submission repository keeps one version.
+fn version_file(name: &str, version: &str) -> String {
+    format!("packages/{name}/{version}.toml")
+}
+
+/// What `git` prints for `args` in `root`, trimmed.
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|why| format!("`git` could not run: {why}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The `owner/name` of a GitHub remote; never the user or token in its URL.
+fn github_repo(remote: &str) -> Option<String> {
+    let path = if let Some(path) = remote.strip_prefix("git@github.com:") {
+        path
+    } else {
+        let rest = remote
+            .strip_prefix("https://")
+            .or_else(|| remote.strip_prefix("ssh://"))?;
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?;
+        host.eq_ignore_ascii_case("github.com").then_some(path)?
     };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    is_repo(path).then(|| path.to_string())
+}
+
+/// `text` percent-encoded for a query value.
+fn percent(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Mark `name version` as withdrawn, or not: no new resolve picks it, and a
+/// lockfile that pins it still works. `Some` is the page to edit instead,
+/// for a registry that takes submissions.
+pub fn yank(
+    registry: &Registry,
+    name: &str,
+    version: &str,
+    yanked: bool,
+) -> Result<Option<String>, String> {
+    checked_name(name)?;
+    if Version::parse(version).is_none() || version.contains(['/', '\\']) {
+        return Err(format!("`{version}` is not a version"));
+    }
+    if takes_submissions(registry) {
+        return Ok(submit_repo(registry).map(|repo| {
+            let file = version_file(name, version);
+            format!("https://github.com/{repo}/edit/main/{}", percent(&file))
+        }));
+    }
+    let dir = local(registry)?;
+    let mut index = read_index(&dir, name)?;
+    let Some(release) = (index.versions.iter_mut()).find(|held| held.version == version) else {
+        return Err(format!("`{name} {version}` is not published"));
+    };
+    release.yanked = yanked;
+    write_json(&dir.join("index").join(format!("{name}.json")), &index)?;
+    list(&dir, &index)?;
+    Ok(None)
+}
+
+/// Write `index`'s line of the search listing; a package with no version left
+/// to pick has none.
+fn list(dir: &Path, index: &Index) -> Result<(), String> {
+    let mut listing = read_listing(dir)?;
+    listing.packages.retain(|entry| entry.name != index.name);
+    let latest = latest_of(index);
+    if !latest.is_empty() {
+        listing.packages.push(Entry {
+            name: index.name.clone(),
+            description: index.description.clone(),
+            latest,
+        });
+    }
+    listing
+        .packages
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    write_json(&dir.join("index.json"), &listing)
+}
+
+/// Publish the package at `root` to `registry`, returning what was written.
+pub fn publish(root: &Path, registry: &Registry) -> Result<Published, String> {
+    let dir = local(registry)?;
+    let manifest = manifest_of(root)?;
     let package = &manifest.package;
     let version = package.version.to_string();
     let tarball = tarball_of(root, &manifest, &registry.name)?;
@@ -205,17 +421,7 @@ pub fn publish(root: &Path, registry: &Registry) -> Result<Published, String> {
         &index,
     )?;
 
-    let mut listing = read_listing(&dir)?;
-    listing.packages.retain(|entry| entry.name != package.name);
-    listing.packages.push(Entry {
-        name: package.name.clone(),
-        description: index.description.clone(),
-        latest: latest_of(&index),
-    });
-    listing
-        .packages
-        .sort_by(|left, right| left.name.cmp(&right.name));
-    write_json(&dir.join("index.json"), &listing)?;
+    list(&dir, &index)?;
     Ok(Published {
         name: package.name.clone(),
         version,
@@ -226,9 +432,17 @@ pub fn publish(root: &Path, registry: &Registry) -> Result<Published, String> {
 
 /// Every package `registry` lists whose name or description holds `term`.
 pub fn search(term: &str, registry: &Registry) -> Result<Vec<Entry>, String> {
-    let dir = local(registry)?;
     let needle = term.to_lowercase();
-    Ok(read_listing(&dir)?
+    let listing = match local(registry) {
+        Ok(dir) => read_listing(&dir)?,
+        Err(_) => match (fetch(registry, "index.json"), fallback(registry)) {
+            (Ok(bytes), _) => serde_json::from_slice(&bytes)
+                .map_err(|why| format!("the listing of `{}`: {why}", registry.name))?,
+            (Err(_), Some(shipped)) => read_listing(&local(&shipped)?)?,
+            (Err(why), None) => return Err(why),
+        },
+    };
+    Ok(listing
         .packages
         .into_iter()
         .filter(|entry| {
@@ -641,7 +855,14 @@ pub fn install(
         // `--offline` forbids the network, not a directory: a `file://`
         // index is read like the cache is, so a shipped registry still works.
         let index = if offline && local(registry).is_err() {
-            let versions = cached(registry, name);
+            let mut versions = cached(registry, name);
+            if let Some(shipped) = fallback(registry) {
+                for release in index_at(&shipped, name)?.versions {
+                    if !versions.iter().any(|held| held.version == release.version) {
+                        versions.push(release);
+                    }
+                }
+            }
             if versions.is_empty() {
                 return Err(Refused::from(format!(
                     "`{name}` is not in the package cache, and `--offline` forbids fetching it"
@@ -653,7 +874,7 @@ pub fn install(
                 versions,
             }
         } else {
-            fetch_index(registry, name)?
+            fetch_index(registry, name, false)?
         };
         indexes.insert(key.clone(), index);
     }
@@ -681,12 +902,12 @@ pub fn install(
             checksum: release.checksum,
         });
     }
-    if offline && local(registry).is_err() {
+    if offline && local(registry).is_err() && fallback(registry).is_none() {
         return Err(Refused::from(format!(
             "`{name} {version}` is not in the cache, and `--offline` forbids fetching it"
         )));
     }
-    let tarball = fetch_tarball(registry, name, &release.version)?;
+    let tarball = fetch_tarball(registry, name, &release.version, offline)?;
     let actual = checksum_of(&tarball);
     if actual != release.checksum {
         return Err(Refused::from(format!(
@@ -724,7 +945,8 @@ fn choose(
     let releases: Vec<(Version, &Release)> = index
         .versions
         .iter()
-        .filter(|release| !release.yanked)
+        // A lockfile keeps working after a version it pins is yanked.
+        .filter(|release| !release.yanked || Some(release.version.as_str()) == pinned)
         .filter_map(|release| Some((Version::parse(&release.version)?, release)))
         .collect();
     let fits = |version: &Version| {
@@ -817,9 +1039,27 @@ fn cached(registry: &Registry, name: &str) -> Vec<Release> {
     out
 }
 
-/// One package's index, from the registry.
-pub fn fetch_index(registry: &Registry, name: &str) -> Result<Index, String> {
+/// One package's index, from the registry or, when that has none, from the
+/// packages shipped beside `shibac`. `offline` asks no server.
+pub fn fetch_index(registry: &Registry, name: &str, offline: bool) -> Result<Index, String> {
     checked_name(name)?;
+    let asked = if offline && local(registry).is_err() {
+        Err(format!(
+            "`--offline` forbids asking the registry `{}`",
+            registry.name
+        ))
+    } else {
+        index_at(registry, name)
+    };
+    asked.or_else(|why| {
+        fallback(registry)
+            .and_then(|shipped| index_at(&shipped, name).ok())
+            .filter(|index| !index.versions.is_empty())
+            .ok_or(why)
+    })
+}
+
+fn index_at(registry: &Registry, name: &str) -> Result<Index, String> {
     if let Some(dir) = registry.index.strip_prefix("file://") {
         let path = Path::new(dir).join("index").join(format!("{name}.json"));
         let Ok(bytes) = fs::read(&path) else {
@@ -836,12 +1076,26 @@ pub fn fetch_index(registry: &Registry, name: &str) -> Result<Index, String> {
 }
 
 /// One version's tarball, as the registry holds it.
-pub fn fetch_tarball(registry: &Registry, name: &str, version: &str) -> Result<Vec<u8>, String> {
+pub fn fetch_tarball(
+    registry: &Registry,
+    name: &str,
+    version: &str,
+    offline: bool,
+) -> Result<Vec<u8>, String> {
     checked_name(name)?;
     if Version::parse(version).is_none() || version.contains(['/', '\\']) {
         return Err(format!("`{version}` is not a version"));
     }
-    fetch(registry, &format!("packages/{name}/{name}-{version}.tar"))
+    let file = format!("packages/{name}/{name}-{version}.tar");
+    let asked = if offline && local(registry).is_err() {
+        Err(format!("`--offline` forbids fetching `{name} {version}`"))
+    } else {
+        fetch(registry, &file)
+    };
+    asked.or_else(|why| match fallback(registry) {
+        Some(shipped) => fetch(&shipped, &file).map_err(|_| why),
+        None => Err(why),
+    })
 }
 
 /// One file of the registry: read from a directory, or `curl`ed over https.
@@ -1119,6 +1373,12 @@ fn tarball_of(root: &Path, package: &crate::Manifest, registry: &str) -> Result<
     for name in ["src", "tests"] {
         collect(root, &root.join(name), &mut files)?;
     }
+    for name in ["build.shiba", "README.md"] {
+        let path = root.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            files.push(entry(root, &path)?);
+        }
+    }
     for path in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = path.file_name().to_string_lossy().to_ascii_uppercase();
         let licence = ["LICENSE", "LICENCE", "COPYING", "NOTICE", "PATENTS"]
@@ -1235,6 +1495,24 @@ fn tar_entry(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_github_remote_is_read_without_its_credentials() {
+        for (remote, repo) in [
+            ("https://github.com/a/b.git", Some("a/b")),
+            ("https://user:secret@github.com/a/b", Some("a/b")),
+            ("git@github.com:a/b.git", Some("a/b")),
+            ("ssh://git@github.com/a/b.c/", Some("a/b.c")),
+            ("https://github.com.evil.invalid/a/b", None),
+            ("https://github.com@evil.invalid/a/b", None),
+            ("https://github.com/a/b/c", None),
+            ("https://github.com/a/..", None),
+            ("https://gitlab.com/a/b", None),
+            ("/srv/a/b", None),
+        ] {
+            assert_eq!(github_repo(remote).as_deref(), repo, "{remote}");
+        }
+    }
 
     #[test]
     fn a_shipped_index_is_found_only_when_it_has_a_listing() {

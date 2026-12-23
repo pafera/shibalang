@@ -443,6 +443,17 @@ pub enum Command {
         #[arg(long)]
         registry: Option<String>,
     },
+    /// Withdraw a published version: only lockfiles that pin it still use it.
+    Yank {
+        name: String,
+        version: String,
+        /// Allow the version again.
+        #[arg(long)]
+        undo: bool,
+        /// The registry `[registries.<name>]` names.
+        #[arg(long)]
+        registry: Option<String>,
+    },
     /// Search a registry for a package.
     Search {
         term: String,
@@ -820,6 +831,15 @@ pub fn run(cli: Cli) -> u8 {
         Command::Publish { registry } => (
             "publish",
             load(&globals, |ctx| commands::publish(ctx, registry.as_deref())),
+        ),
+        Command::Yank {
+            name,
+            version,
+            undo,
+            registry,
+        } => (
+            "yank",
+            commands::yank(name, version, *undo, registry.as_deref()),
         ),
         Command::Search { term, registry } => {
             ("search", commands::search(term, registry.as_deref()))
