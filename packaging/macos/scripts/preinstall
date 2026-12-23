@@ -1,0 +1,7 @@
+#!/bin/sh
+# Remove the last version's files, which this one may not have.
+set -eu
+target=${3%/}/usr/local/shiba
+if [ -x "$target/shibac" ]; then
+  rm -rf "${target:?}/std" "${target:?}/registry"
+fi

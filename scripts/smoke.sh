@@ -59,6 +59,7 @@ cd "$tmp/work"
 cd hello
 "$home/shibac" build
 "$home/shibac" run
+"$home/shibac" run --release | grep -q "hello, world"
 printf '\n#[test]\nfn smoke() {\n    assert(1 + 1 == 2, "sum")\n}\n' >> src/main.shiba
 "$home/shibac" test | tee test.out
 grep -q "1 passed" test.out

@@ -1,0 +1,90 @@
+name: release
+
+# Builds every download for a version tag, as artifacts to attach to the release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu here, so that the binary runs on older systems too.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/llvm-static
+          key: llvm-static-${{ matrix.os }}-${{ hashFiles('scripts/build-llvm.sh') }}
+      - name: Build the static LLVM
+        run: sh scripts/build-llvm.sh "$HOME/llvm-static"
+      - name: Package
+        env:
+          SHIBA_STATIC_LLVM: "1"
+        run: LLVM_SYS_231_PREFIX="$HOME/llvm-static" sh scripts/package.sh
+      - name: Smoke test the package
+        run: sh scripts/smoke.sh
+      - name: Test the download script
+        run: sh scripts/test-get.sh
+      - name: Make the macOS installer
+        if: runner.os == 'macOS'
+        run: |
+          sh packaging/macos/build-pkg.sh dist/shibalang-*-apple-darwin
+          sudo installer -pkg dist/*.pkg -target /
+          sh scripts/smoke.sh /usr/local/shiba
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.pkg
+            dist/*.sha256
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Get LLVM
+        shell: bash
+        run: |
+          curl -fsSL -o /d/llvm.tar.zst https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.zst
+          echo '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322  /d/llvm.tar.zst' | sha256sum -c
+          mkdir -p /d/llvm
+          zstd -dc --long=31 /d/llvm.tar.zst | tar -xf - -C /d/llvm
+      - name: Set up LLVM
+        shell: pwsh
+        run: |
+          $llvm = 'D:\llvm\clang+llvm-23.1.7-x86_64-pc-windows-msvc'
+          $env:Path = "$llvm\bin;$env:Path"
+          scripts/setup-llvm-windows.ps1 -Llvm $llvm
+          "$llvm\bin" | Add-Content $env:GITHUB_PATH
+          "LIBCLANG_PATH=$llvm\bin" | Add-Content $env:GITHUB_ENV
+          'LLVM_SYS_231_PREFIX=D:\llvm\llvm-sys-prefix' | Add-Content $env:GITHUB_ENV
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install -y --no-progress innosetup }
+      - name: Package
+        shell: pwsh
+        run: scripts/package-windows.ps1
+      - name: Install it, use it and uninstall it
+        shell: pwsh
+        run: scripts/test-setup.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256

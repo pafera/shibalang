@@ -44,6 +44,17 @@ if [ -z "$archive" ] || [ ! -f "$archive" ]; then
   exit 1
 fi
 
+# A released `shibac` carries LLVM (scripts/build-llvm.sh), so it runs where none is installed.
+if [ -n "${SHIBA_STATIC_LLVM:-}" ]; then
+  if [ "$(uname -s)" = Darwin ]; then
+    foreign=$(otool -L "$root/target/release/shibac" | awk 'NR>1 {print $1}' | grep -v '^/usr/lib/\|^/System/' || true)
+  else
+    foreign=$(ldd "$root/target/release/shibac" | awk '{print $1}' |
+      grep -v 'linux-vdso\|ld-linux\|^lib\(c\|m\|dl\|rt\|pthread\|gcc_s\|stdc++\)\.so' || true)
+  fi
+  [ -z "$foreign" ] || { echo "package: shibac needs libraries a user may not have:" "$foreign" >&2; exit 1; }
+fi
+
 version=$("$root/target/release/shibac" version | awk '{print $2}')
 name="shibalang-$version-$triple"
 out="$root/dist/$name"
@@ -56,6 +67,9 @@ cp -R "$root/std" "$out/std"
 rm -rf "${out:?}/std/target"
 cp "$root/README.md" "$root/LICENSE" "$root/RUNTIME-EXCEPTION.md" "$out/"
 python3 "$root/scripts/third-party.py" "$out/THIRD-PARTY-LICENSES.txt"
+if [ -n "${SHIBA_STATIC_LLVM:-}" ]; then
+  { printf '\nLLVM\n\n'; cat "$root/packaging/LLVM-LICENSE.txt"; } >>"$out/THIRD-PARTY-LICENSES.txt"
+fi
 
 # The first-party packages ship as a `file://` index beside `shibac`, so a
 # package can depend on one by version with no config file and no network.

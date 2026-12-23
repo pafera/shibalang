@@ -52,26 +52,33 @@ project and writes `PORT.md`, which lists what is left to do by hand.
 
 ## Install
 
-Download `shibalang-<version>-<triple>.tar.gz` from the
-[releases page](https://github.com/pafera/shibalang/releases) and unpack it:
+On macOS (Apple silicon) or Linux (x86-64 and ARM64), run:
 
 ```sh
-tar -xzf shibalang-0.2.2-aarch64-apple-darwin.tar.gz
-export PATH="$PWD/shibalang-0.2.2-aarch64-apple-darwin:$PATH"
-shibac version
+curl -fsSL https://raw.githubusercontent.com/pafera/shibalang/main/scripts/get.sh | sh
 ```
 
-Keep the files together: `shibac` looks for its runtime (`libshiba_rt.a`), `std/`
-and `registry/` (the first-party packages) in its own directory.
+It installs the newest release into `~/.shiba/bin` and adds that to your `PATH`. The
+comment at the top of the script lists its options.
 
-You also need:
+The [releases page](https://github.com/pafera/shibalang/releases) also has:
 
-- a C compiler, which links every program;
-- LLVM 23.1, which the packaged `shibac` loads: `brew install llvm@23` on macOS, or
-  the LLVM 23 packages from [apt.llvm.org](https://apt.llvm.org) on Debian and
-  Ubuntu.
+- **macOS:** an installer, `shibalang-<version>-aarch64-apple-darwin.pkg`.
+- **Windows 10 and 11 (x64):** an installer,
+  `shibalang-<version>-x86_64-pc-windows-msvc-setup.exe`. To install from PowerShell
+  instead, run
+  `irm https://raw.githubusercontent.com/pafera/shibalang/main/scripts/get.ps1 | iex`.
+- An archive for each system, with a checksum. Unpack it anywhere, keep its files
+  together, and add the folder to your `PATH`.
 
-On Windows, build from source as [docs/windows.md](docs/windows.md) describes.
+`shibac` links programs with a C compiler, which you may need to install:
+
+- **macOS:** `xcode-select --install`
+- **Debian and Ubuntu:** `sudo apt install build-essential`
+- **Windows:** clang and the Visual Studio Build Tools, which the installer offers to
+  install.
+
+For an Intel Mac or another system, [build from source](#build-from-source).
 
 ## Hello, world
 

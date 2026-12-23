@@ -2,7 +2,15 @@
 
 `shibac.exe` runs on Windows 10 and 11 (x64) and builds native `.exe` programs for
 `x86_64-pc-windows-msvc`, the same target Rust uses by default there. No WSL is
-needed. There is no Windows download yet, so you build `shibac` from source.
+needed.
+
+To install it, download `shibalang-<version>-x86_64-pc-windows-msvc-setup.exe` from the
+[releases page](https://github.com/pafera/shibalang/releases). It installs for your user
+only and needs no administrator. It adds `shibac` to your `PATH`, and offers to install
+clang and the Visual Studio Build Tools when they are missing. To uninstall it, use
+Settings > Apps.
+
+The next section is for building `shibac` from source.
 
 ## Set up
 
