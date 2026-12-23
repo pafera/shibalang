@@ -1088,6 +1088,9 @@ fn a_published_tarball_ships_nothing_outside_the_package() {
     std::fs::write(dir.path().join("secret.c"), "secret").expect("outside");
     std::fs::write(pkg.join("src/lib.shiba"), LEFT_LIB).expect("lib");
     std::fs::write(pkg.join("csrc/shim.h"), "int shim(void);\n").expect("header");
+    std::fs::create_dir(dir.path().join("private")).expect("private");
+    std::fs::write(dir.path().join("private/secret.shiba"), "secret").expect("secret");
+    std::os::unix::fs::symlink(dir.path().join("private"), pkg.join("tests")).expect("link");
     std::os::unix::fs::symlink(dir.path().join("secret.c"), pkg.join("csrc/link.c")).expect("link");
     std::os::unix::fs::symlink(dir.path().join("secret.c"), pkg.join("src/link.shiba"))
         .expect("link");

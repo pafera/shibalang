@@ -1429,6 +1429,9 @@ fn tarball_of(root: &Path, package: &crate::Manifest, registry: &str) -> Result<
 }
 
 fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    if dir.is_symlink() {
+        return Ok(());
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
