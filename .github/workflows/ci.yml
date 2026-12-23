@@ -59,7 +59,7 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Test (Windows, no LLVM)
-        run: cargo test --workspace --no-default-features --locked
+        run: cargo test --workspace --no-default-features --no-fail-fast --locked
 
   # Optimized code differs from debug code (overflow checks, inlining), so the
   # tests also run in release mode.

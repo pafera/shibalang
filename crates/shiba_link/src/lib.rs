@@ -1071,6 +1071,10 @@ pub fn link_args(
         // spawned thread gets), not Windows' 1 MiB default.
         if kind == OutputKind::Exe {
             args.push("-Wl,/STACK:8388608".to_string());
+            // `main` is in the archive, where `link.exe` does not look for it
+            // to choose an entry point.
+            args.push("-Wl,/SUBSYSTEM:CONSOLE".to_string());
+            args.push("-Wl,/ENTRY:mainCRTStartup".to_string());
         }
     } else {
         args.push("-lm".to_string());
