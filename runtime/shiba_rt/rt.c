@@ -2885,6 +2885,13 @@ int shiba_rt_spawn_pty(const char *program, const char *const *args, size_t argc
   if (pid == 0) {
     int err = 0;
     shiba_child_signals();
+    // A new terminal must answer ^C and hangups even when this process was
+    // started with them ignored, which `exec` would pass on.
+    static const int keys[] = {SIGHUP,  SIGINT,  SIGQUIT, SIGTERM, SIGALRM,
+                               SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU};
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+      signal(keys[i], SIG_DFL);
+    }
     // As `POSIX_SPAWN_CLOEXEC_DEFAULT` does, only 0-2 survive `exec`, so the
     // child never holds the master or the report pipe.
     shiba_child_cloexec_all(list, listed, fd_limit, full_sweep);

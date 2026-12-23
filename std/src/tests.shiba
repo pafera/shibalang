@@ -6302,6 +6302,32 @@ fn pty_echo_hi() {
     assert(pty.child.wait().unwrap().success(), "exit")
 }
 
+#[cfg(unix)]
+extern "c" {
+    fn signal(number: i32, handler: usize) -> usize
+}
+
+// ^C works in a new terminal even when this process ignores it.
+#[cfg(unix)]
+#[test]
+fn pty_child_answers_an_interrupt_its_parent_ignores() {
+    if !pty_available() {
+        return
+    }
+    let old = unsafe {
+        signal(2, 1)
+    }
+    let mut pty = std::process::Command::new("/bin/sh").arg("-c").arg(
+        "kill -INT $$; echo alive",
+    ).spawn_pty(24, 80).unwrap()
+    unsafe {
+        signal(2, old)
+    }
+    let text = pty_output(&mut pty.master, 5000)
+    assert(!text.contains("alive"), "the interrupt was ignored")
+    assert(!pty.child.wait().unwrap().success(), "the interrupt ended it")
+}
+
 // The child's standard streams are a terminal device, not a pipe.
 #[test]
 fn pty_tty_is_a_terminal() {
