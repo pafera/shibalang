@@ -42,7 +42,7 @@ pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static 
     let mut out = Rewritten::default();
     let mut text = text.to_string();
     let passes: [&Pass<'_>; 5] = [
-        &names,
+        &|text, file, edits, out| names(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
@@ -223,9 +223,10 @@ fn last_name(path: &syn::Path) -> String {
 
 // ---- R3, R8, R13 and `assert!` ---------------------------------------------
 
-fn names(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &mut Rewritten) {
     Names {
         text,
+        crates,
         holders: comments::holders(file),
         edits,
         out,
@@ -235,6 +236,7 @@ fn names(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
 
 struct Names<'a> {
     text: &'a str,
+    crates: &'a Crate,
     holders: Vec<Range<usize>>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
@@ -421,6 +423,12 @@ impl<'ast> Visit<'ast> for Names<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         visit::visit_expr_method_call(self, call);
+        if matches!(
+            call.method.to_string().as_str(),
+            "ok" | "map" | "map_err" | "map_or" | "and_then" | "is_ok" | "is_err"
+        ) {
+            self.guard(&call.receiver);
+        }
         let Expr::MethodCall(lock) = &*call.receiver else {
             return;
         };
@@ -442,6 +450,32 @@ impl<'ast> Visit<'ast> for Names<'_> {
         }
     }
 
+    fn visit_expr_try(&mut self, exit: &'ast syn::ExprTry) {
+        visit::visit_expr_try(self, exit);
+        self.guard(&exit.expr);
+    }
+
+    fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
+        visit::visit_expr_let(self, test);
+        if is_ok_of(&test.pat) {
+            self.guard(&test.expr);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        visit::visit_local(self, local);
+        if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
+            self.guard(&init.expr);
+        }
+    }
+
+    fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
+        visit::visit_expr_match(self, choice);
+        if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
+            self.guard(&choice.expr);
+        }
+    }
+
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         let arguments = arguments(call);
         // `fmt` would write its text into the message, `{}` and all.
@@ -458,6 +492,32 @@ impl<'ast> Visit<'ast> for Names<'_> {
 }
 
 impl Names<'_> {
+    /// `lock` used as a `Result`: in shiba it is the guard. Only on a name whose
+    /// every declaration is a lock, since a socket and a file have these too.
+    fn guard(&mut self, lock: &Expr) {
+        let Expr::MethodCall(call) = lock else {
+            return;
+        };
+        let kind = match call.method.to_string().as_str() {
+            "lock" => "Mutex",
+            "read" | "write" => "RwLock",
+            _ => return,
+        };
+        let known = owner(&call.receiver).is_some_and(|name| self.crates.all_have(&name, kind));
+        if !call.args.is_empty() || !known {
+            return;
+        }
+        let place = range(lock);
+        self.edits
+            .before(place.start, "Ok::<_, std::convert::Infallible>(");
+        self.edits.after(place.end, ")");
+        self.count("R16 locks as a `Result`");
+        self.out.differ.push((
+            call.method.span().start().line,
+            "a lock is never `Err`: one that a panic poisoned panics here".to_string(),
+        ));
+    }
+
     /// Delete `async` and the space after it.
     fn keyword(&mut self, word: Range<usize>) {
         let rest = &self.text[word.end..];
@@ -465,6 +525,27 @@ impl Names<'_> {
         self.edits.replace(word.start..end, "");
         self.count("R13 async");
     }
+}
+
+/// The last name of `b`, `a::b` or `b()`; of `a.b` it is `.b`.
+fn owner(value: &Expr) -> Option<String> {
+    match value {
+        Expr::Field(field) => match &field.member {
+            syn::Member::Named(name) => Some(format!(".{name}")),
+            syn::Member::Unnamed(_) => None,
+        },
+        Expr::Path(path) => path.path.segments.last().map(|part| part.ident.to_string()),
+        Expr::Call(call) => owner(&call.func),
+        Expr::MethodCall(call) => Some(call.method.to_string()),
+        Expr::Paren(inner) => owner(&inner.expr),
+        Expr::Reference(inner) => owner(&inner.expr),
+        _ => None,
+    }
+}
+
+/// `Ok(..)`.
+fn is_ok_of(pattern: &syn::Pat) -> bool {
+    matches!(pattern, syn::Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
 }
 
 /// `|e| e.into_inner()` or `PoisonError::into_inner`.
@@ -1223,6 +1304,72 @@ mod tests {
         ] {
             assert_eq!(body(same), same);
         }
+    }
+
+    #[test]
+    fn r16_wraps_only_what_is_a_lock() {
+        let types = "type Shared = Arc<Mutex<i32>>;\nstatic S: RwLock<i32> = RwLock::new(1);\n\
+                     struct A { m: Mutex<i32>, s: Shared, ws: Socket, two: Mutex<i32> }\n\
+                     struct B { two: File }\nfn reg() -> &'static Mutex<i32> { &R }\n";
+        let new = |body: &str| {
+            let text = format!("{types}fn f(a: &A) {{\n{body}\n}}\n");
+            let file = tree::parse(&text, syn::parse_file).expect("Rust");
+            let mut crates = crate::names::Crate::default();
+            crates.add(&file, text.parse().expect("tokens"));
+            let out = super::rewrite(&text, &crates)
+                .expect("Rust")
+                .expect("still Rust");
+            let start = out.text.find("fn f(a: &A) {\n").expect("f") + 14;
+            (
+                out.text[start..].trim_end_matches("\n}\n").to_string(),
+                out.differ.len(),
+            )
+        };
+        let ok = "Ok::<_, std::convert::Infallible>";
+        for (rust, wanted) in [
+            (
+                "let m = 1; a.m.lock().is_ok();",
+                format!("let m = 1; {ok}(a.m.lock()).is_ok();"),
+            ),
+            (
+                "if let Ok(mut g) = a.m.lock() { *g = 3; }",
+                format!("if let Ok(mut g) = {ok}(a.m.lock()) {{ *g = 3; }}"),
+            ),
+            (
+                "a.s.lock().ok().map(|g| *g);",
+                format!("{ok}(a.s.lock()).ok().map(|g| *g);"),
+            ),
+            (
+                "reg().lock().is_ok();",
+                format!("{ok}(reg().lock()).is_ok();"),
+            ),
+            (
+                "let Ok(g) = S.read() else { return; };",
+                format!("let Ok(g) = {ok}(S.read()) else {{ return; }};"),
+            ),
+            (
+                "let m = Mutex::new(1); m.lock()?;",
+                format!("let m = Mutex::new(1); {ok}(m.lock())?;"),
+            ),
+        ] {
+            assert_eq!(new(rust), (wanted, 1), "from {rust}");
+        }
+        for same in [
+            "a.m.lock().unwrap();",
+            "a.ws.read().ok();",
+            "a.ws.lock().ok();",
+            "a.m.read().ok();",
+            "let m = File::open(p); m.lock().ok();",
+            "a.two.lock().ok();",
+            "io::stdin().lock().ok();",
+            "if let Some(g) = a.m.lock() { g(); }",
+        ] {
+            assert_eq!(new(same), (same.to_string(), 0));
+        }
+        assert_eq!(
+            new("a.m.lock().await.ok();"),
+            ("a.m.lock().ok();".to_string(), 0)
+        );
     }
 
     #[test]

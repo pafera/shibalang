@@ -117,6 +117,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
+| R16 | wrap `lock()`, `read()` and `write()` in `Ok::<_, Infallible>(..)` where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 
@@ -158,6 +159,7 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
 - a trait method can lose to a shiba method of the same name
 - JSON objects and hash maps keep insertion order
+- a poisoned lock panics where Rust gives an `Err`
 
 It cannot see inside macro arguments, so an `await` or a lock inside `select!` or `assert!` is not found.
 

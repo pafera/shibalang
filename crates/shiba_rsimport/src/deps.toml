@@ -60,6 +60,7 @@ package = "http"
 advice = "its `ws` module"
 
 [rand]
+differs = "`rand`: every draw reads the operating system's random source, so it is slower and no generator has a state of its own"
 advice = "`std::random`: free functions, integer ranges"
 api = ["std::random"]
 

@@ -13,6 +13,12 @@ const MANIFEST: (&str, &str) = (
 /// Build `source` both ways and compare what they print.
 #[track_caller]
 fn same(source: &str) {
+    same_but(source, &[]);
+}
+
+/// The same, with these findings.
+#[track_caller]
+fn same_but(source: &str, said: &[&str]) {
     let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
     let exe = dir.path().join(crate::exe_name("rust"));
     let built = Command::new("rustc")
@@ -30,7 +36,11 @@ fn same(source: &str) {
     let (data, files) = import(&dir);
     let text = &files["src/main.shiba"];
     assert_eq!(data["packages"][0]["skipped"], 0, "{text}");
-    assert_eq!(findings(&data), Vec::<String>::new());
+    let found = findings(&data);
+    assert_eq!(found.len(), said.len(), "{found:#?}");
+    for said in said {
+        has(&found, said);
+    }
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}\n{text}");
     let shiba = all.get(..rust.len()).unwrap_or(&all);
@@ -789,5 +799,43 @@ fn a_files_own_import_is_not_the_crate() {
         !other.contains("std::json"),
         "{other}\n{}",
         files["src/main.shiba"]
+    );
+}
+
+#[test]
+fn a_lock_used_as_a_result_still_locks() {
+    same_but(
+        r#"
+use std::sync::{Arc, Mutex, RwLock};
+struct Shared {
+    list: Mutex<Vec<i32>>,
+    table: RwLock<i32>,
+}
+fn count(shared: &Shared) -> Option<usize> {
+    let list = shared.list.lock().ok()?;
+    Some(list.len())
+}
+fn main() {
+    let shared = Arc::new(Shared { list: Mutex::new(vec![1, 2]), table: RwLock::new(4) });
+    if let Ok(mut list) = shared.list.lock() {
+        list.push(3);
+    }
+    let last = shared.list.lock().ok().and_then(|mut list| list.pop());
+    let empty = shared
+        .list
+        .lock()
+        .map(|list| list.is_empty())
+        .unwrap_or(true);
+    let Ok(table) = shared.table.read() else {
+        return;
+    };
+    println!("{last:?} {empty} {:?} {}", count(&shared), *table);
+    match shared.list.lock() {
+        Ok(list) => println!("{}", list.len()),
+        Err(_) => println!("poisoned"),
+    };
+}
+"#,
+        &["a lock is never `Err`"; 6],
     );
 }

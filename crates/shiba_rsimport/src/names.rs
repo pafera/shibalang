@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::visit::{self, Visit};
 
 use crate::rules::range;
@@ -242,6 +243,11 @@ pub struct Crate {
     pub defined: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
     pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// The words of the type or first value of each static, function, parameter
+    /// and local, and of each field by `.name`: one set for each declaration.
+    pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
+    /// The words of what each `type` alias stands for.
+    pub aliases: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Crate {
@@ -261,6 +267,17 @@ impl Crate {
             }
         }
         Defined(&mut self.defined).visit_file(file);
+        Typed(self).visit_file(file);
+    }
+
+    /// Whether every `name` of the crate has a type that names `word`.
+    pub fn all_have(&self, name: &str, word: &str) -> bool {
+        let names = |words: &BTreeSet<String>| {
+            words.contains(word)
+                || (words.iter().filter_map(|other| self.aliases.get(other)))
+                    .any(|words| words.contains(word))
+        };
+        (self.typed.get(name)).is_some_and(|all| all.iter().all(names))
     }
 
     /// The Cargo package a path's first name stands for.
@@ -280,6 +297,60 @@ impl Crate {
         let own = self.imported.get(head);
         own.is_none_or(|paths| paths.iter().all(same))
             .then_some(package)
+    }
+}
+
+struct Typed<'a>(&'a mut Crate);
+
+impl Typed<'_> {
+    fn add(&mut self, name: &impl ToString, of: &impl ToTokens) {
+        let mut found = BTreeSet::new();
+        words(of.to_token_stream(), &mut found);
+        let all = self.0.typed.entry(name.to_string()).or_default();
+        if !all.contains(&found) {
+            all.push(found);
+        }
+    }
+
+    fn pattern(&mut self, pattern: &syn::Pat, of: &impl ToTokens) {
+        if let syn::Pat::Ident(name) = pattern {
+            self.add(&name.ident, of);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Typed<'_> {
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if let Some(name) = &field.ident {
+            self.add(&format!(".{name}"), &field.ty);
+        }
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.add(&item.ident, &item.ty);
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        let all = self.0.aliases.entry(item.ident.to_string()).or_default();
+        words(item.ty.to_token_stream(), all);
+    }
+
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        self.add(&signature.ident, &signature.output);
+        visit::visit_signature(self, signature);
+    }
+
+    fn visit_pat_type(&mut self, typed: &'ast syn::PatType) {
+        self.pattern(&typed.pat, &typed.ty);
+        visit::visit_pat_type(self, typed);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init {
+            self.pattern(&local.pat, &init.expr);
+        }
+        visit::visit_local(self, local);
     }
 }
 
