@@ -91,6 +91,7 @@ pub fn build(
             lines: 0,
             tests: 0,
             unmapped: Vec::new(),
+            provided: BTreeMap::new(),
             rules: BTreeMap::new(),
             compared: 0,
             skipped: 0,
@@ -113,6 +114,11 @@ pub fn build(
             roots: &roots[at],
         };
         files.modules(plan, package, &names, &mut summary);
+        let mut deps = plan.deps.clone();
+        for (name, stand_in, dep) in files.stand_ins(package, &summary, &options.bundled) {
+            summary.provided.insert(name, stand_in);
+            deps.push(dep);
+        }
         files.differences(package, &summary);
         let text = manifest::write(&ManifestOut {
             name: &plan.name,
@@ -120,7 +126,7 @@ pub fn build(
             description: package.description.as_deref(),
             license: package.license.as_deref(),
             shibac: &options.shibac,
-            deps: plan.deps.clone(),
+            deps,
             features: package.features.clone().into_iter().collect(),
             bins: plan.bins.clone(),
             profiles: if plan.library { "" } else { &profiles },
@@ -128,6 +134,16 @@ pub fn build(
         .map_err(Error::Internal)?;
         files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
         out.packages.push(summary);
+    }
+    let provided: BTreeSet<(String, String)> = (out.packages.iter())
+        .flat_map(|package| {
+            let names = package.provided.keys().cloned();
+            names.map(|name| (package.cargo.clone(), name))
+        })
+        .collect();
+    for package in &mut out.packages {
+        let cargo = package.cargo.clone();
+        (package.unmapped).retain(|dep| !provided.contains(&(cargo.clone(), dep.name.clone())));
     }
     out.hangs = files.stuck;
     let extensions = files.extensions;
@@ -822,10 +838,66 @@ impl<'a> Files<'a> {
         self.out.insert(path, contents);
     }
 
+    /// The crates the package names that a bundled `rs_` package stands in for:
+    /// the Cargo package, the bundled one, the dependency.
+    fn stand_ins(
+        &mut self,
+        package: &CargoPackage,
+        summary: &Package,
+        bundled: &[PathBuf],
+    ) -> Vec<(String, String, DepOut)> {
+        let mut found = Vec::new();
+        for (name, used) in &summary.crates {
+            let rewritten = deps::table().get(name).is_some_and(|e| e.to.is_some());
+            if used.items.is_empty() || rewritten {
+                continue;
+            }
+            let stand_in = format!("rs_{}", name.to_lowercase().replace('-', "_"));
+            let Some(dir) = (bundled.iter())
+                .map(|dir| dir.join(&stand_in))
+                .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())
+            else {
+                continue;
+            };
+            // By the name the code uses; dev only if every entry is.
+            let mut keys: BTreeMap<String, bool> = BTreeMap::new();
+            for dep in
+                (package.deps.iter()).filter(|dep| dep.path.is_none() && dep.package == *name)
+            {
+                *keys.entry(dep.key.replace('-', "_")).or_insert(true) &= dep.dev;
+            }
+            for (key, dev) in keys {
+                if !shiba_pkg::is_valid_name(&key)
+                    || shiba_pkg::is_reserved_mount(&key)
+                    || TABLES.contains(&key.as_str())
+                {
+                    self.findings.push(Finding::new(
+                        Kind::Manifest,
+                        &package.dir.join("Cargo.toml"),
+                        0,
+                        format!("the package `{stand_in}` was not added: shiba.toml cannot call it `{key}`"),
+                    ));
+                    continue;
+                }
+                let dep = DepOut {
+                    key,
+                    package: Some(stand_in.clone()),
+                    path: dir.to_string_lossy().into_owned(),
+                    features: Vec::new(),
+                    dev,
+                };
+                found.push((name.clone(), stand_in.clone(), dep));
+            }
+        }
+        found
+    }
+
     /// What a crate's stand-in does otherwise, once for each package.
     fn differences(&mut self, package: &CargoPackage, summary: &Package) {
         for name in summary.crates.keys() {
-            let Some(entry) = deps::table().get(name) else {
+            let Some(entry) = (deps::table().get(name))
+                .filter(|entry| entry.to.is_some() || summary.provided.contains_key(name))
+            else {
                 continue;
             };
             let has = |feature: &String| {

@@ -963,10 +963,17 @@ fn decisions(
         let sum = |counts: &BTreeMap<String, usize>| counts.values().sum::<usize>();
         std::cmp::Reverse((errors + sum(&used.dropped), sum(&used.items)))
     });
+    let provided: BTreeMap<&String, &String> = (imported.packages.iter())
+        .flat_map(|package| &package.provided)
+        .collect();
     let mut lines = Vec::new();
     let mut unused = Vec::new();
     for (errors, name, (used, dev)) in used {
         let entry = shiba_rsimport::table().get(name);
+        let stand_in = provided.get(&name.to_string());
+        if errors == 0 && stand_in.is_some() {
+            continue;
+        }
         if errors == 0 && used.items.is_empty() && used.dropped.is_empty() {
             unused.push(format!("`{name}`"));
             continue;
@@ -1003,6 +1010,14 @@ fn decisions(
                 " Attributes and derives dropped: {}.",
                 ranked(dropped, 5)
             );
+        }
+        if let Some(stand_in) = stand_in {
+            let _ = write!(
+                line,
+                " The package `{stand_in}` stands in for it; what it lacks is an error: `shibac api {stand_in}`."
+            );
+            lines.push(line);
+            continue;
         }
         match entry {
             None => line.push_str(
@@ -1213,6 +1228,11 @@ fn changed(imported: &Imported, checked: &[Checked]) -> Section {
             package.skipped,
             package.formatted
         ));
+        for (name, stand_in) in &package.provided {
+            lines.push(format!(
+                "  - `{name}` is now the bundled package `{stand_in}`, with the same paths"
+            ));
+        }
     }
     Section {
         title: "What the importer changed",

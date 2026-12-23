@@ -31,6 +31,10 @@ pub fn import(
     let options = Options {
         members: members.to_vec(),
         shibac: env!("CARGO_PKG_VERSION").to_string(),
+        // Absolute: the manifests are written elsewhere.
+        bundled: (crate::commands::bundled_dir(globals).iter())
+            .filter_map(|dir| std::path::absolute(dir).ok())
+            .collect(),
     };
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,
@@ -249,6 +253,7 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
                 "lines": package.lines,
                 "tests": package.tests,
                 "unmapped": unmapped,
+                "provided": package.provided,
                 "rules": package.rules,
                 "compared": package.compared,
                 "skipped": package.skipped,

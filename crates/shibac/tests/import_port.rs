@@ -1,6 +1,8 @@
 //! What `shibac import` says is left (docs/design/importer.md §5.5, §5.6).
 
-use serde_json::json;
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
 
 use crate::import::{import, shibac, tree};
 
@@ -437,6 +439,150 @@ fn what_is_cut_from_the_order_of_work_keeps_its_place() {
             "\n- `.`:\n  - ",
             "these use each other: ",
             "and with those: ",
+        ],
+    );
+}
+
+/// `shibac import` with these packages bundled.
+fn import_with(packages: &[&str], files: &[(&str, &str)]) -> (Value, BTreeMap<String, String>) {
+    let dir = tree(files);
+    for name in packages {
+        let root = dir.path().join("home/packages").join(name);
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        let text =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n");
+        std::fs::write(root.join("shiba.toml"), text).expect("write");
+        let text = "pub mod ops\n\npub struct Sum {\n    pub total: i64,\n}\n";
+        std::fs::write(root.join("src/lib.shiba"), text).expect("write");
+        let text =
+            "pub fn add(a: i64, b: i64) -> crate::Sum {\n    crate::Sum { total: a + b }\n}\n";
+        std::fs::write(root.join("src/ops.shiba"), text).expect("write");
+    }
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .env("SHIBA_HOME", dir.path().join("home"))
+        .args(["import", "rs", "out", "--json"])
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let data: Value = serde_json::from_str(&text).expect("JSON");
+    let mut out = BTreeMap::new();
+    for name in [
+        "PORT.md",
+        "shiba.toml",
+        "src/main.shiba",
+        "app/shiba.toml",
+        "other/shiba.toml",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(dir.path().join("out").join(name)) {
+            out.insert(name.to_string(), text);
+        }
+    }
+    (data["data"].clone(), out)
+}
+
+const USES_TINY: &str =
+    "use tiny_sum::{ops, Sum};\n\nfn main() {\n    let s: Sum = ops::add(1, 2);\n    \
+                         println!(\"{} {}\", s.total, tiny_sum::ops::add(3, 4).total);\n}\n";
+
+#[test]
+fn a_bundled_stand_in_becomes_a_dependency() {
+    let app = manifest(
+        "app",
+        "[dependencies]\ntiny-sum = \"1\"\ntiny-idle = \"1\"\n",
+    );
+    let files = [
+        ("rs/Cargo.toml", app.as_str()),
+        ("rs/src/main.rs", USES_TINY),
+    ];
+    let (data, out) = import_with(&["rs_tiny_sum", "rs_tiny_idle"], &files);
+    assert_eq!(data["errors"], 0, "{data:#}\n{out:#?}");
+    let package = &data["packages"][0];
+    assert_eq!(package["provided"], json!({"tiny-sum": "rs_tiny_sum"}));
+    let unmapped = package["unmapped"].as_array().expect("unmapped");
+    assert_eq!(unmapped.len(), 1, "{unmapped:?}");
+    let written = &out["shiba.toml"];
+    holds(
+        written,
+        &["\ntiny_sum = { path = ", "package = \"rs_tiny_sum\""],
+    );
+    assert!(!written.contains("idle"), "{written}");
+    let port = &out["PORT.md"];
+    holds(
+        section(port, "What the importer changed"),
+        &["`tiny-sum` is now the bundled package `rs_tiny_sum`"],
+    );
+    assert!(!section(port, "Decisions").contains("tiny-sum"), "{port}");
+
+    // Not bundled: advice, as for any other crate.
+    let (data, out) = import_with(&[], &files);
+    assert!(data["errors"].as_u64() > Some(0), "{data:#}");
+    assert!(!out["shiba.toml"].contains("tiny"), "{}", out["shiba.toml"]);
+    holds(section(&out["PORT.md"], "Decisions"), &["**`tiny-sum`**"]);
+}
+
+#[test]
+fn a_stand_in_has_the_name_the_code_uses() {
+    let app = manifest(
+        "app",
+        "[dependencies]\nsums = { package = \"tiny-sum\", version = \"1\" }\ntime = \"1\"\n",
+    );
+    let main = "use sums::ops;\n\nfn main() {\n    println!(\"{}\", ops::add(1, 2).total);\n    time::ops();\n}\n";
+    let (data, out) = import_with(
+        &["rs_tiny_sum", "rs_time"],
+        &[("rs/Cargo.toml", &app), ("rs/src/main.rs", main)],
+    );
+    holds(&out["shiba.toml"], &["\nsums = { path = "]);
+    assert!(
+        !out["shiba.toml"].contains("rs_time"),
+        "{}",
+        out["shiba.toml"]
+    );
+    crate::import::has(
+        &crate::import::findings(&data),
+        "`rs_time` was not added: shiba.toml cannot call it `time`",
+    );
+    assert_eq!(data["errors"], 1, "{data:#}");
+}
+
+#[test]
+fn each_package_gets_the_stand_ins_it_names() {
+    let app = manifest("app", "[dev-dependencies]\ntiny-sum = \"1\"\n");
+    let other = manifest("other", "[dependencies]\ntiny-sum = \"1\"\n");
+    let test = "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        \
+                assert_eq!(tiny_sum::ops::add(1, 2).total, 3);\n    }\n}\n";
+    let (data, out) = import_with(
+        &["rs_tiny_sum"],
+        &[
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"app\", \"other\"]\n",
+            ),
+            ("rs/app/Cargo.toml", &app),
+            ("rs/app/src/main.rs", test),
+            ("rs/other/Cargo.toml", &other),
+            (
+                "rs/other/src/main.rs",
+                "use tiny_sum::missing;\n\nfn main() {\n    missing();\n}\n",
+            ),
+        ],
+    );
+    let text = &out["app/shiba.toml"];
+    holds(text, &["[dev-dependencies]\ntiny_sum = "]);
+    assert!(!text.contains("[dependencies]"), "{text}");
+    holds(&out["other/shiba.toml"], &["[dependencies]\ntiny_sum = "]);
+    // What a stand-in lacks stays an error, and is said.
+    assert_eq!(data["packages"][1]["errors"], 2, "{data:#}");
+    holds(
+        section(&out["PORT.md"], "Decisions"),
+        &[
+            "**`tiny-sum`**: 2 errors",
+            "The package `rs_tiny_sum` stands in for it",
         ],
     );
 }

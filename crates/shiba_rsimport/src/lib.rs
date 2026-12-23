@@ -29,6 +29,8 @@ pub struct Options {
     pub members: Vec<String>,
     /// The version `shibac = ">=…"` names.
     pub shibac: String,
+    /// Directories of bundled packages, the first to look in first.
+    pub bundled: Vec<PathBuf>,
 }
 
 /// Everything an import produces. Paths are relative to the destination.
@@ -57,6 +59,8 @@ pub struct Package {
     pub tests: usize,
     /// The crates it used that are not shiba packages yet.
     pub unmapped: Vec<Unmapped>,
+    /// The bundled package that stands in for a crate, by Cargo package.
+    pub provided: BTreeMap<String, String>,
     /// How often each rewrite was made.
     pub rules: BTreeMap<&'static str, usize>,
     /// Functions whose statements shiba's parser and Rust's were compared on.

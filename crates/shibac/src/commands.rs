@@ -1195,10 +1195,9 @@ pub fn add(ctx: &Context, name: &str, path: &Path) -> Report {
 }
 
 /// The `packages/` directory of this install: beside `std/`, else `$SHIBA_HOME`.
-fn bundled_dir(ctx: &Context) -> Vec<PathBuf> {
+pub fn bundled_dir(globals: &Globals) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let std = ctx
-        .globals
+    let std = globals
         .std_path
         .clone()
         .or_else(crate::context::default_std);
@@ -1212,7 +1211,7 @@ fn bundled_dir(ctx: &Context) -> Vec<PathBuf> {
 /// `shibac add <name>` with no `--path`: a package the install bundles, else
 /// a registry package at its latest version.
 pub fn add_named(ctx: &Context, name: &str) -> Report {
-    for dir in bundled_dir(ctx) {
+    for dir in bundled_dir(&ctx.globals) {
         let path = dir.join(name);
         if path.join(MANIFEST).is_file() {
             return add(ctx, name, &path);

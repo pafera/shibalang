@@ -33,7 +33,7 @@ The importer does not expand macros, port front ends (TypeScript, HTML), or keep
 | Constants must be `UPPER_CASE` | R4 renames them |
 | A block's last `expr;` is its value | R12 adds `()` |
 | A panic aborts by default | writes `panic = "unwind"` where Cargo would unwind (§5.3) |
-| A dependency that cannot be found stops the check | leaves it out and lists it in `PORT.md` |
+| A dependency that cannot be found stops the check | adds a bundled package with the crate's API (§6), or leaves it out and lists it in `PORT.md` |
 
 ## 3. The command
 
@@ -95,7 +95,7 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 - Features carry over, except those that name a dropped dependency.
 - Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`.
 - `[target.'cfg(..)'.dependencies]` merges into `[dependencies]`, and `PORT.md` lists the condition.
-- Path dependencies on members stay path dependencies. For other crates, `PORT.md` gives the `shibac add` command.
+- Path dependencies on members stay path dependencies. A crate with a bundled `rs_` package (§6) becomes a dependency on it, under the name the code uses. For other crates, `PORT.md` gives the `shibac add` command.
 
 ### 5.4 Rewrites
 
@@ -142,7 +142,9 @@ This file is the starting point for a person or a model, so its size is capped. 
 
 ## 6. Crate table
 
-`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
+`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. A crate that the table does not rewrite can have a stand-in: a bundled package `packages/rs_<crate>`, with `_` for `-`, that offers the crate's own paths. The importer finds it by its name and adds it to `shiba.toml`, so the code keeps its paths and the table needs no entry, except for `differs`. What the package leaves out must stay a compile error, never a stub.
+
+Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
 
 ## 7. Behaviour changes
 

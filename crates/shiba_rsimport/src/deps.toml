@@ -1,5 +1,9 @@
 # What each crate becomes (docs/design/importer.md §6). Keys are Cargo package names.
 #
+# A crate without `to` needs no entry when the bundled package `rs_<crate>`, with
+# `_` for `-`, exists: it has the crate's own paths and the importer adds it.
+# `package`, `advice` and `api` are then not used.
+#
 # to       the module its `items` are in; without it nothing is rewritten
 # items    a path of the crate = the path under `to`; a macro ends in `!`
 # plain    items whose generic arguments go, since the new type has none
