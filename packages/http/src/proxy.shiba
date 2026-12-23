@@ -1,0 +1,635 @@
+//! Proxy configuration: proxy URLs (`http`, `https`, `socks4`, `socks4a`,
+//! `socks5`, `socks5h`) and `ProxyMatcher`, which decides per destination
+//! which proxy to use, with the `NO_PROXY` rules of hyper-util's matcher.
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::net::IpAddr
+
+use pkg::url::parse_url
+
+/// The protocol spoken to a proxy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ProxyScheme {
+    Http
+    Https
+    Socks4
+    Socks4a
+    /// SOCKS5 resolving the destination name locally.
+    Socks5
+    /// SOCKS5 sending the destination name to the proxy.
+    Socks5h
+}
+
+/// One proxy server. `Debug` never shows the credentials.
+#[derive(Clone)]
+pub(package) struct ProxyServer {
+    pub scheme: ProxyScheme
+    pub host: String
+    pub port: u16
+    /// `Basic …` from the URL's `user:password@`, if any (HTTP proxies).
+    pub(package) authorization: Option<String>
+    pub(package) username: Option<String>
+    pub(package) password: Option<String>
+}
+
+impl Debug for ProxyServer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let login = if self.username.is_some() {
+            "<redacted>"
+        } else {
+            "none"
+        }
+        formatter.write_str(
+            &format(
+                "ProxyServer({:?} {}:{} credentials {login})",
+                self.scheme,
+                self.host,
+                self.port,
+            ),
+        )
+    }
+}
+
+impl ProxyServer {
+    /// Whether the URL carried a user name.
+    pub(package) fn has_credentials(&self) -> bool {
+        self.username.is_some()
+    }
+    /// Parses `scheme://[user[:password]@]host[:port]` (no scheme means
+    /// `http`). Errors never repeat the text, which may hold a password.
+    pub(package) fn parse(url: &str) -> Result<ProxyServer, String> {
+        let text = url.trim()
+        if text.bytes().any(fn(byte) { byte <= b' ' || byte == 127 }) {
+            return Err("the proxy URL holds a space or control character")
+        }
+        let (scheme_text, rest) = match text.split_once("://") {
+            Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest)
+            None => ("http".to_string(), text)
+        }
+        let (scheme, default_port) = match scheme_text.as_str() {
+            "http" => (ProxyScheme::Http, 8080)
+            "https" => (ProxyScheme::Https, 443)
+            "socks4" => (ProxyScheme::Socks4, 1080)
+            "socks4a" => (ProxyScheme::Socks4a, 1080)
+            "socks5" => (ProxyScheme::Socks5, 1080)
+            "socks5h" => (ProxyScheme::Socks5h, 1080)
+            other => return Err(unsupported(other))
+        }
+        let cut = rest.find(fn(c: char) -> bool { c == '/' || c == '?' || c == '#' })
+        let authority = match cut {
+            Some(at) => &rest[..at]
+            None => rest
+        }
+        let mut hostport = authority
+        let mut username: Option<String> = None
+        let mut password: Option<String> = None
+        let mut authorization: Option<String> = None
+        if let Some((userinfo, after)) = authority.rsplit_once('@') {
+            let (user, pass) = match userinfo.split_once(':') {
+                Some((user, pass)) => (percent_decode(user), Some(percent_decode(pass)))
+                None => (percent_decode(userinfo), None)
+            }
+            let mut pair = user.clone()
+            pair.push(':')
+            if let Some(pass) = &pass {
+                pair.push_str(pass)
+            }
+            authorization = Some(format("Basic {}", base64(pair.as_bytes())))
+            username = Some(user)
+            password = pass
+            hostport = after
+        }
+        let Ok(target) = parse_url(&format("http://{hostport}/")) else {
+            return Err("the proxy URL's host or port is malformed")
+        }
+        if target.host.is_empty() {
+            return Err("the proxy URL has no host")
+        }
+        let port = if hostport.ends_with(']') || !hostport.contains(':') {
+            default_port
+        } else {
+            target.port
+        }
+        Ok(
+            ProxyServer {
+                scheme,
+                host: target.host,
+                port,
+                authorization,
+                username,
+                password,
+            },
+        )
+    }
+}
+
+fn unsupported(scheme: &str) -> String {
+    let plain = scheme.len() <= 16 &&
+        scheme.bytes().all(
+            fn(byte) {
+                byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'-' || byte == b'.'
+            },
+        )
+    if plain {
+        format(
+            "the {scheme} proxy scheme is not supported (http, https, socks4, socks4a, socks5, socks5h)",
+        )
+    } else {
+        "the proxy scheme is not supported"
+    }
+}
+
+/// How a proxy setting reads.
+#[derive(Clone)]
+enum Slot {
+    Unset
+    Server(ProxyServer)
+    /// Set but unusable: why (never the text itself).
+    Bad(String)
+}
+
+fn slot_of(text: &str) -> Slot {
+    if text.trim().is_empty() {
+        return Slot::Unset
+    }
+    match ProxyServer::parse(text) {
+        Ok(server) => Slot::Server(server)
+        Err(why) => Slot::Bad(why)
+    }
+}
+
+/// Which case of an environment variable is read first.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum EnvCase {
+    /// `http_proxy` before `HTTP_PROXY` (curl).
+    LowerFirst
+    /// `HTTP_PROXY` before `http_proxy` (hyper-util).
+    UpperFirst
+}
+
+/// What an operating system's proxy settings say.
+#[derive(Clone, Debug)]
+pub struct SystemProxies {
+    pub http: Option<String>
+    pub https: Option<String>
+    pub all: Option<String>
+    pub no_proxy: Option<String>
+}
+
+impl SystemProxies {
+    pub fn none() -> SystemProxies {
+        SystemProxies {
+            http: None,
+            https: None,
+            all: None,
+            no_proxy: None,
+        }
+    }
+}
+
+/// `NO_PROXY` entries as hyper-util's matcher reads them: comma separated,
+/// whitespace trimmed; an IP, an IP/prefix, `*` (any host name, not an
+/// address) or a domain (leading dot optional) that matches itself and its
+/// subdomains, case-insensitively. A `host:port` entry is, as there, just a
+/// text no host equals, unless `with_ports` makes the port count.
+#[derive(Clone)]
+pub struct NoProxy {
+    ips: Vec<IpRule>
+    domains: Vec<DomainRule>
+}
+
+#[derive(Clone)]
+struct IpRule {
+    net: IpAddr
+    /// `None` for one address.
+    bits: Option<u32>
+    port: Option<u16>
+}
+
+#[derive(Clone)]
+struct DomainRule {
+    pattern: String
+    port: Option<u16>
+}
+
+impl NoProxy {
+    pub fn empty() -> NoProxy {
+        NoProxy {
+            ips: Vec::new(),
+            domains: Vec::new(),
+        }
+    }
+    pub fn from_string(list: &str) -> NoProxy {
+        NoProxy::parse(list, false)
+    }
+    /// Entries may end in `:port` (`example.com:8080`, `[::1]:80`).
+    pub fn with_ports(list: &str) -> NoProxy {
+        NoProxy::parse(list, true)
+    }
+    fn parse(list: &str, ports: bool) -> NoProxy {
+        let mut out = NoProxy::empty()
+        for part in list.split(',') {
+            let part = part.trim()
+            if part.is_empty() {
+                continue
+            }
+            let mut body = part
+            let mut port: Option<u16> = None
+            if ports {
+                let (host, found) = split_port(part)
+                body = host.trim_start_matches('[').trim_end_matches(']')
+                port = found
+            }
+            if let Some((net, bits)) = body.split_once('/') {
+                if let (Some(net), Ok(bits)) = (IpAddr::parse(net), bits.parse::<u32>()) {
+                    if bits <= width_of(&net) {
+                        out.ips.push(
+                            IpRule {
+                                net,
+                                bits: Some(bits),
+                                port,
+                            },
+                        )
+                        continue
+                    }
+                }
+            } else if let Some(addr) = IpAddr::parse(body) {
+                out.ips.push(
+                    IpRule {
+                        net: addr,
+                        bits: None,
+                        port,
+                    },
+                )
+                continue
+            }
+            out.domains.push(
+                DomainRule {
+                    pattern: body.to_string(),
+                    port,
+                },
+            )
+        }
+        out
+    }
+    pub fn is_empty(&self) -> bool {
+        self.ips.is_empty() && self.domains.is_empty()
+    }
+    /// Whether `host` (a name, an address, or a bracketed IPv6 address)
+    /// bypasses the proxy. A rule with a port needs `port` to equal it.
+    pub fn contains(&self, host: &str, port: u16) -> bool {
+        let host = if host.starts_with('[') {
+            host.trim_start_matches('[').trim_end_matches(']')
+        } else {
+            host
+        }
+        if let Some(ip) = IpAddr::parse(host) {
+            for rule in &self.ips {
+                if rule.port.is_some() && rule.port != Some(port) {
+                    continue
+                }
+                match rule.bits {
+                    None => {
+                        if rule.net == ip {
+                            return true
+                        }
+                    }
+                    Some(bits) => {
+                        if in_cidr(&ip, &rule.net, bits) {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+        for rule in &self.domains {
+            if rule.port.is_some() && rule.port != Some(port) {
+                continue
+            }
+            if domain_matches(&rule.pattern, host) {
+                return true
+            }
+        }
+        false
+    }
+}
+
+/// hyper-util's `DomainMatcher::contains` for one entry.
+fn domain_matches(pattern: &str, domain: &str) -> bool {
+    let d = pattern.to_ascii_lowercase()
+    let domain = domain.to_ascii_lowercase()
+    if d == domain {
+        return true
+    }
+    if let Some(stripped) = d.strip_prefix('.') {
+        if stripped == domain {
+            return true
+        }
+    }
+    if domain.ends_with(d.as_str()) {
+        if d.starts_with('.') {
+            return true
+        }
+        return domain.as_bytes()[domain.len() - d.len() - 1] == b'.'
+    }
+    d == "*"
+}
+
+/// `host` and the port after its last colon, when that colon is the only one
+/// outside brackets and a number follows.
+fn split_port(part: &str) -> (&str, Option<u16>) {
+    if part.starts_with('[') {
+        if let Some(close) = part.find(']') {
+            let after = &part[close + 1..]
+            if let Some(number) = after.strip_prefix(':') {
+                if let Ok(port) = number.parse::<u16>() {
+                    return (&part[..close + 1], Some(port))
+                }
+            }
+        }
+        return (part, None)
+    }
+    if let Some((host, number)) = part.rsplit_once(':') {
+        if !host.contains(':') {
+            if let Ok(port) = number.parse::<u16>() {
+                return (host, Some(port))
+            }
+        }
+    }
+    (part, None)
+}
+
+fn width_of(ip: &IpAddr) -> u32 {
+    match ip {
+        IpAddr::V4(_) => 32
+        IpAddr::V6(_) => 128
+    }
+}
+
+/// Which proxy a destination uses. Built from the environment
+/// (`from_env`), from an OS source (`from_system`) or by hand.
+#[derive(Clone)]
+pub struct ProxyMatcher {
+    all: Slot
+    http: Slot
+    https: Slot
+    no: NoProxy
+    /// An unusable setting is an error, not "no proxy".
+    strict: bool
+    /// Run as a CGI program (`REQUEST_METHOD` set): proxies are ignored.
+    cgi: bool
+    ports: bool
+}
+
+impl ProxyMatcher {
+    pub fn new() -> ProxyMatcher {
+        ProxyMatcher {
+            all: Slot::Unset,
+            http: Slot::Unset,
+            https: Slot::Unset,
+            no: NoProxy::empty(),
+            strict: false,
+            cgi: false,
+            ports: false,
+        }
+    }
+    /// A proxy for every destination.
+    pub fn all(mut self, url: &str) -> ProxyMatcher {
+        self.all = slot_of(url)
+        self
+    }
+    /// A proxy for `http://` destinations (it wins over `all`).
+    pub fn http(mut self, url: &str) -> ProxyMatcher {
+        self.http = slot_of(url)
+        self
+    }
+    pub fn https(mut self, url: &str) -> ProxyMatcher {
+        self.https = slot_of(url)
+        self
+    }
+    /// The `NO_PROXY` list.
+    pub fn no(mut self, list: &str) -> ProxyMatcher {
+        self.no = if self.ports {
+            NoProxy::with_ports(list)
+        } else {
+            NoProxy::from_string(list)
+        }
+        self
+    }
+    /// Reads `host:port` entries as having a port; set it before `no`.
+    pub fn port_rules(mut self, on: bool) -> ProxyMatcher {
+        self.ports = on
+        self
+    }
+    /// Fail closed: a setting that is set but unusable (a scheme not
+    /// supported, a malformed URL) fails the request instead of going direct.
+    pub fn strict(mut self, on: bool) -> ProxyMatcher {
+        self.strict = on
+        self
+    }
+    /// The process environment: `ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`
+    /// and `NO_PROXY` (lowercase wins, as in curl); `HTTP_PROXY` and all
+    /// else are ignored when `REQUEST_METHOD` is set (CGI).
+    pub fn from_env() -> ProxyMatcher {
+        ProxyMatcher::from_env_with(EnvCase::LowerFirst, &real_env)
+    }
+    /// [`ProxyMatcher::from_env`] over any lookup of variables (`Some` when
+    /// set, even empty, and the first set one wins).
+    pub fn from_env_with(case: EnvCase, get: &dyn Fn(&str) -> Option<String>) -> ProxyMatcher {
+        let first = fn(name: &str) -> String {
+            let upper = name.to_ascii_uppercase()
+            let order = if case == EnvCase::LowerFirst {
+                [name.to_string(), upper]
+            } else {
+                [upper, name.to_string()]
+            }
+            for variable in order {
+                if let Some(value) = get(&variable) {
+                    return value
+                }
+            }
+            String::new()
+        }
+        let mut matcher = ProxyMatcher::new()
+        matcher.cgi = get("REQUEST_METHOD").is_some()
+        matcher.all = slot_of(&first("all_proxy"))
+        matcher.http = slot_of(&first("http_proxy"))
+        matcher.https = slot_of(&first("https_proxy"))
+        matcher.no = NoProxy::from_string(&first("no_proxy"))
+        matcher
+    }
+    /// The environment, with `source` (the OS settings) filling what the
+    /// environment leaves unset. `source` runs here, once, not before.
+    pub fn from_system(source: &dyn Fn() -> SystemProxies) -> ProxyMatcher {
+        ProxyMatcher::from_system_with(ProxyMatcher::from_env(), source)
+    }
+    /// `base` with `source`'s settings where `base` has none.
+    pub fn from_system_with(
+        base: ProxyMatcher,
+        source: &dyn Fn() -> SystemProxies,
+    ) -> ProxyMatcher {
+        let mut matcher = base
+        if matcher.cgi {
+            return matcher
+        }
+        let system = source()
+        if matches_unset(&matcher.all) {
+            if let Some(text) = &system.all {
+                matcher.all = slot_of(text)
+            }
+        }
+        if matches_unset(&matcher.http) {
+            if let Some(text) = &system.http {
+                matcher.http = slot_of(text)
+            }
+        }
+        if matches_unset(&matcher.https) {
+            if let Some(text) = &system.https {
+                matcher.https = slot_of(text)
+            }
+        }
+        if matcher.no.is_empty() {
+            if let Some(text) = &system.no_proxy {
+                matcher.no = NoProxy::from_string(text)
+            }
+        }
+        matcher
+    }
+    /// Whether no setting is present (every destination goes direct).
+    pub fn is_empty(&self) -> bool {
+        matches_unset(&self.all) && matches_unset(&self.http) && matches_unset(&self.https)
+    }
+    /// The proxy for `scheme://host:port`: `Ok(None)` to go direct, `Err`
+    /// (strict only) when the applicable setting is unusable.
+    pub(package) fn intercept(&self, scheme: &str, host: &str, port: u16) -> Result<
+        Option<ProxyServer>,
+        String,
+    > {
+        if self.cgi || self.no.contains(host, port) {
+            return Ok(None)
+        }
+        let own = match scheme {
+            "http" => &self.http
+            "https" => &self.https
+            _ => return Ok(None)
+        }
+        let chosen = match own {
+            Slot::Server(_) => own
+            Slot::Bad(_) if self.strict => own
+            _ => &self.all
+        }
+        match chosen {
+            Slot::Server(server) => Ok(Some(server.clone()))
+            Slot::Bad(why) => {
+                if self.strict {
+                    Err(format("the proxy setting is unusable: {why}"))
+                } else {
+                    Ok(None)
+                }
+            }
+            Slot::Unset => Ok(None)
+        }
+    }
+}
+
+fn matches_unset(slot: &Slot) -> bool {
+    match slot {
+        Slot::Unset => true
+        _ => false
+    }
+}
+
+fn real_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+pub(package) fn in_cidr(ip: &IpAddr, net: &IpAddr, bits: u32) -> bool {
+    let (a, b, width) = match (ip, net) {
+        (IpAddr::V4(x), IpAddr::V4(y)) => (x.octets().to_vec(), y.octets().to_vec(), 32)
+        (IpAddr::V6(x), IpAddr::V6(y)) => (v6_bytes(x.segments()), v6_bytes(y.segments()), 128)
+        _ => return false
+    }
+    if bits > width {
+        return false
+    }
+    let mut left = bits
+    let mut index = 0
+    while left > 0 {
+        let take = if left >= 8 {
+            8
+        } else {
+            left
+        }
+        let mask = u8::saturating_from((255u32 << 8 - take) & 255)
+        if (a[index] & mask) != (b[index] & mask) {
+            return false
+        }
+        left -= take
+        index += 1
+    }
+    true
+}
+
+fn v6_bytes(segments: [u16; 8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    for segment in segments {
+        out.push((segment >> 8) as u8)
+        out.push(u8::saturating_from(segment & 255))
+    }
+    out
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes()
+    let mut out: Vec<u8> = Vec::new()
+    let mut index = 0
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() && text.is_char_boundary(index + 3) {
+            let hex = &text[index + 1..index + 3]
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value)
+                index += 3
+                continue
+            }
+        }
+        out.push(bytes[index])
+        index += 1
+    }
+    String::from_utf8_lossy(&out)
+}
+
+/// Standard base64 with padding.
+pub(package) fn base64(data: &[u8]) -> String {
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let mut out: Vec<u8> = Vec::with_capacity((data.len() + 2) / 3 * 4)
+    let mut index = 0
+    while index < data.len() {
+        let b0 = data[index] as u32
+        let b1 = if index + 1 < data.len() {
+            data[index + 1] as u32
+        } else {
+            0
+        }
+        let b2 = if index + 2 < data.len() {
+            data[index + 2] as u32
+        } else {
+            0
+        }
+        let word = (b0 << 16) | (b1 << 8) | b2
+        out.push(table[((word >> 18) & 63) as usize])
+        out.push(table[((word >> 12) & 63) as usize])
+        if index + 1 < data.len() {
+            out.push(table[((word >> 6) & 63) as usize])
+        } else {
+            out.push(b'=')
+        }
+        if index + 2 < data.len() {
+            out.push(table[(word & 63) as usize])
+        } else {
+            out.push(b'=')
+        }
+        index += 3
+    }
+    String::from_utf8_lossy(&out)
+}

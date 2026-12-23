@@ -1,0 +1,11 @@
+//! stdout:
+//! [] [] [x]
+//! []
+//! exit: 0
+fn main() {
+    let none: Option<&str> = None
+    let some: Option<&str> = Some("x")
+    let d: &str = Default::default()
+    println("[{}] [{d}] [{}]", none.unwrap_or_default(), some.unwrap_or_default())
+    println("[{}]", <&str as Default>::default())
+}

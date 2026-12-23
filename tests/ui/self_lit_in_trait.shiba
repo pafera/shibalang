@@ -1,0 +1,18 @@
+// `Self` in a trait is a parameter, not a struct.
+trait T {
+    fn mk() -> i64 {
+        let s = Self { a: 1 }
+//~ E0701 4:17
+        s.a
+    }
+}
+
+struct S {
+    a: i64
+}
+
+impl T for S {}
+
+fn main() {
+    println("{}", S::mk())
+}

@@ -1,0 +1,181 @@
+//! Memory backend in full; the system backend only against a throwaway service.
+use std::time::SystemTime
+
+use pkg::Backend
+use pkg::Entry
+use pkg::KeyringError
+use pkg::MemoryStore
+
+fn mem(store: &MemoryStore, service: &str, account: &str) -> Entry {
+    Entry::with_backend(Backend::Memory(store.clone()), service, account).unwrap()
+}
+
+#[test]
+fn memory_round_trip_and_missing() {
+    let store = MemoryStore::new()
+    let e = mem(&store, "svc", "acct")
+    assert_eq(e.get_password(), Ok(None))
+    e.set_password("sk-1").unwrap()
+    assert_eq(e.get_password(), Ok(Some("sk-1".to_string())))
+    e.set_password("sk-2").unwrap()
+    assert_eq(e.get_password(), Ok(Some("sk-2".to_string())))
+    assert_eq(e.delete(), Ok(true))
+    assert_eq(e.delete(), Ok(false))
+    assert_eq(e.get_password(), Ok(None))
+}
+
+#[test]
+fn memory_is_shared_by_clones_and_keyed_by_both_names() {
+    let store = MemoryStore::new()
+    mem(&store, "a", "x").set_password("1").unwrap()
+    mem(&store, "a", "y").set_password("2").unwrap()
+    mem(&store, "b", "x").set_password("3").unwrap()
+    assert_eq(mem(&store, "a", "x").get_password(), Ok(Some("1".to_string())))
+    assert_eq(mem(&store, "a", "y").get_password(), Ok(Some("2".to_string())))
+    assert_eq(mem(&store, "b", "x").get_password(), Ok(Some("3".to_string())))
+    assert_eq(mem(&MemoryStore::new(), "a", "x").get_password(), Ok(None))
+}
+
+#[test]
+fn byte_secrets_and_non_utf8() {
+    let store = MemoryStore::new()
+    let e = mem(&store, "svc", "bin")
+    e.set_secret(&[0u8, 255, 128, 1]).unwrap()
+    assert_eq(e.get_secret(), Ok(Some(vec![0u8, 255, 128, 1])))
+    assert(
+        match e.get_password() {
+            Err(KeyringError::Other(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    e.set_secret(&[]).unwrap()
+    assert_eq(e.get_password(), Ok(Some(String::new())))
+}
+
+#[test]
+fn empty_and_nul_names_are_invalid() {
+    assert(
+        match Entry::new("", "a") {
+            Err(KeyringError::Invalid(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    assert(
+        match Entry::new("s", "") {
+            Err(KeyringError::Invalid(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    assert(
+        match Entry::new("s\0", "a") {
+            Err(KeyringError::Invalid(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    assert(
+        match Entry::new("s", "a\0b") {
+            Err(KeyringError::Invalid(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+}
+
+#[test]
+fn unavailable_backend_fails_every_call() {
+    let e = Entry::with_backend(Backend::Unavailable, "s", "a").unwrap()
+    assert(
+        match e.get_password() {
+            Err(KeyringError::Unavailable(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    assert(
+        match e.set_password("x") {
+            Err(KeyringError::Unavailable(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+    assert(
+        match e.delete() {
+            Err(KeyringError::Unavailable(_)) => true
+            _ => false
+        },
+        "unexpected result",
+    )
+}
+
+#[test]
+fn error_display_is_readable() {
+    let text = KeyringError::Denied("locked".to_string()).to_string()
+    assert_eq(text, "keyring access denied: locked".to_string())
+}
+
+#[test]
+fn platform_names_a_backend() {
+    let p = pkg::platform()
+    assert(p == "macos" || p == "libsecret" || p == "wincred", "platform")
+}
+
+/// A service name no real item uses.
+fn throwaway() -> String {
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos_u64()
+    format("shiba-keyring-test-{}-{nanos}", std::process::id())
+}
+
+/// macOS only, against a throwaway service: create, read, update, delete. Never
+/// enumerates or reads another item, never prompts (interaction off); a locked or
+/// unreachable keychain skips the test.
+///
+/// `#[ignore]`: the only test here that touches the real login keychain, which can
+/// raise a password dialog that hangs a headless run. `SHIBA_KEYCHAIN_TESTS=1` alone
+/// is not enough — remove the attribute to run it deliberately.
+#[ignore]
+#[test]
+fn macos_keychain_round_trip() {
+    if pkg::platform() != "macos" {
+        return
+    }
+    // Opt-in: touching the real keychain can raise a password prompt.
+    if std::env::var("SHIBA_KEYCHAIN_TESTS").is_err() {
+        println("skipped: set SHIBA_KEYCHAIN_TESTS=1 to run")
+        return
+    }
+    if pkg::set_interaction_allowed(false).is_err() {
+        println("skipped: keychain interaction control unavailable")
+        return
+    }
+    let service = throwaway()
+    let e = Entry::new(&service, "acct").unwrap()
+    match e.get_password() {
+        Err(KeyringError::Denied(_)) | Err(KeyringError::Unavailable(_)) => {
+            println("skipped: keychain locked or unavailable")
+            return
+        }
+        other => assert_eq(other, Ok(None))
+    }
+    match e.set_password("sk-first") {
+        Err(KeyringError::Denied(_)) | Err(KeyringError::Unavailable(_)) => {
+            println("skipped: keychain locked or unavailable")
+            return
+        }
+        other => assert_eq(other, Ok(()))
+    }
+    assert_eq(e.get_password(), Ok(Some("sk-first".to_string())))
+    e.set_password("sk-second \u{e9}").unwrap()
+    assert_eq(e.get_password(), Ok(Some("sk-second \u{e9}".to_string())))
+    let big = "x".repeat(10000)
+    e.set_password(&big).unwrap()
+    assert_eq(e.get_password(), Ok(Some(big)))
+    e.set_secret(&[0u8, 255, 7]).unwrap()
+    assert_eq(e.get_secret(), Ok(Some(vec![0u8, 255, 7])))
+    assert_eq(e.delete(), Ok(true))
+    assert_eq(e.delete(), Ok(false))
+    assert_eq(e.get_password(), Ok(None))
+}

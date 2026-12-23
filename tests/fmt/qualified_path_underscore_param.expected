@@ -1,0 +1,21 @@
+trait Tr {
+    const C: i32
+    type Out
+}
+
+fn ignore(_: i32, _y: i32) -> <Vec<u8> as IntoIterator>::Item {
+    7
+}
+
+fn get<T>() -> i32 where T: Tr, <T as Tr>::Out: Clone {
+    <T as Tr>::C
+}
+
+fn main() {
+    let r: Result<i32, String> = Err("x".to_string())
+    let a = r.map_err(fn(_) { 5 })
+    let f = fn(_, b: i32) { b }
+    let g = fn(_: i32) { 3 }
+    let n = <i32 as Default>::default()
+    let v = Vec::<i32>::new()
+}

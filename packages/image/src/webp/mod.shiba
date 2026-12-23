@@ -1,0 +1,527 @@
+// ! WebP decoding as `image` 0.25.10's `codecs/webp` over image-webp 0.2.4: the RIFF
+// ! chunk walk (`decoder.rs`) and the lossy VP8 frame (`vp8.rs`), Bilinear upsampling.
+use pkg::Limits
+use pkg::dynimage::DynamicImage
+use pkg::dynimage::Img8
+use pkg::error::ImageError
+use pkg::error::ImageFormat
+use pkg::error::LimitKind
+use pkg::webp::extended
+use pkg::webp::lossless::Ll
+use pkg::webp::vp8
+
+/// How decoding stopped.
+pub enum WErr {
+    /// `io::Error` text.
+    Io(String)
+    /// `image_webp::DecodingError` text.
+    Dec(String)
+    /// An `ImageError` raised by the `image` wrapper.
+    Img(ImageError)
+}
+
+/// The `UnexpectedEof` of `read_exact`.
+pub fn eof() -> WErr {
+    WErr::Io("failed to fill whole buffer".to_string())
+}
+
+pub fn bad(text: &str) -> WErr {
+    WErr::Dec(text.to_string())
+}
+
+fn u32le(d: &[u8], at: usize) -> u64 {
+    d[at] as u64 | ((d[at + 1] as u64) << 8) | ((d[at + 2] as u64) << 16) |
+        ((d[at + 3] as u64) << 24)
+}
+
+/// `{err:x?}` of a fourcc.
+fn fourcc_hex(d: &[u8]) -> String {
+    format("[{:x}, {:x}, {:x}, {:x}]", d[0], d[1], d[2], d[3])
+}
+
+/// `limits.reserve(total_bytes)`, then `set_limits`' dimension check.
+fn limit_check(limits: &Limits, w: u64, h: u64, bpp: u64) -> Result<(), WErr> {
+    if let Some(max) = limits.max_alloc {
+        if max < w * h * bpp {
+            return Err(WErr::Img(ImageError::Limits(LimitKind::InsufficientMemory)))
+        }
+    }
+    if let Some(mw) = limits.max_image_width {
+        if w > mw as u64 {
+            return Err(WErr::Img(ImageError::Limits(LimitKind::Dimension)))
+        }
+    }
+    if let Some(mh) = limits.max_image_height {
+        if h > mh as u64 {
+            return Err(WErr::Img(ImageError::Limits(LimitKind::Dimension)))
+        }
+    }
+    Ok(())
+}
+
+fn run(data: &[u8], limits: &Limits) -> Result<DynamicImage, WErr> {
+    let n = data.len()
+    if n < 8 {
+        return Err(eof())
+    }
+    if &data[0..4] != b"RIFF" {
+        return Err(bad("Invalid Chunk header: [52, 49, 46, 46]"))
+    }
+    if n < 12 {
+        return Err(eof())
+    }
+    if &data[8..12] != b"WEBP" {
+        return Err(bad(&format("Invalid WebP signature: {}", fourcc_hex(&data[8..12]))))
+    }
+    if n < 20 {
+        return Err(eof())
+    }
+    let start = 20usize
+    let chunk_size = u32le(data, 16)
+    let riff_size = u32le(data, 4)
+    let kind = &data[12..16]
+    if kind == b"VP8L" {
+        return lossless_file(data, chunk_size, limits)
+    }
+    if kind == b"VP8X" {
+        return extended_file(data, riff_size, chunk_size, limits)
+    }
+    if kind != b"VP8 " {
+        return Err(bad(&format("Invalid Chunk header: {}", fourcc_hex(kind))))
+    }
+    if n < start + 3 {
+        return Err(eof())
+    }
+    if (data[start] & 1) != 0 {
+        return Err(bad("Unsupported feature: Non-keyframe frames"))
+    }
+    if n < start + 6 {
+        return Err(eof())
+    }
+    if data[start + 3] != 157 || data[start + 4] != 1 || data[start + 5] != b'*' {
+        return Err(
+            bad(
+                &format(
+                    "Invalid VP8 magic: [{:x}, {:x}, {:x}]",
+                    data[start + 3],
+                    data[start + 4],
+                    data[start + 5],
+                ),
+            ),
+        )
+    }
+    if n < start + 10 {
+        return Err(eof())
+    }
+    let w = ((data[start + 6] as u32 | ((data[start + 7] as u32) << 8)) & 16383) as u64
+    let h = ((data[start + 8] as u32 | ((data[start + 9] as u32) << 8)) & 16383) as u64
+    if w == 0 || h == 0 {
+        return Err(bad("Inconsistent image sizes"))
+    }
+    limit_check(limits, w, h, 3)?
+    let end = if (n - start) as u64 > chunk_size {
+        start + chunk_size as usize
+    } else {
+        n
+    }
+    let frame = vp8::decode(&data[start..end])?
+    let width = frame.width
+    let height = frame.height
+    let out = vp8_pixels(&frame, 3)
+    Ok(DynamicImage::Rgb8(Img8 { width: width as u32, height: height as u32, data: out }))
+}
+
+/// Decode a WebP as `image::load_from_memory` does, under `limits`.
+pub fn decode(data: &[u8], limits: &Limits) -> Result<DynamicImage, ImageError> {
+    match run(data, limits) {
+        Ok(img) => Ok(img)
+        Err(WErr::Io(text)) => Err(ImageError::Io(text))
+        Err(WErr::Dec(text)) => Err(ImageError::decoding(ImageFormat::WebP, &text))
+        Err(WErr::Img(e)) => Err(e)
+    }
+}
+
+fn zeros(n: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(n)
+    let block: [u8; 4096] = [0; 4096]
+    while v.len() < n {
+        let k = (n - v.len()).min(4096)
+        v.extend_from_slice(block.slice(0, k))
+    }
+    v
+}
+
+/// The planes of a VP8 frame as `bpp` bytes a pixel (alpha, if any, left 0).
+fn vp8_pixels(frame: &vp8::Frame, bpp: usize) -> Vec<u8> {
+    let mut out = zeros(frame.width * frame.height * bpp)
+    pkg::webp::yuv::fill_rgb(
+        &mut out,
+        bpp,
+        &frame.y,
+        &frame.u,
+        &frame.v,
+        frame.width,
+        frame.height,
+        frame.mbw * 16,
+    )
+    out
+}
+
+/// ARGB words as RGBA or RGB bytes.
+fn to_pixels(px: &[u32], alpha: bool) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(px.len() * 4)
+    if alpha {
+        for &p in px {
+            out.push((p >> 16) as u8)
+            out.push((p >> 8) as u8)
+            out.push(p as u8)
+            out.push((p >> 24) as u8)
+        }
+    } else {
+        for &p in px {
+            out.push((p >> 16) as u8)
+            out.push((p >> 8) as u8)
+            out.push(p as u8)
+        }
+    }
+    out
+}
+
+/// The bytes a reader limited to `s..e` yields.
+fn window(d: &[u8], s: usize, e: usize) -> Vec<u8> {
+    let n = d.len()
+    let s = s.min(n)
+    let e = e.min(n).max(s)
+    d[s..e].to_vec()
+}
+
+/// A plain VP8L file: header, then the stream.
+fn lossless_file(data: &[u8], chunk_size: u64, limits: &Limits) -> Result<DynamicImage, WErr> {
+    let n = data.len()
+    if n < 21 {
+        return Err(eof())
+    }
+    if data[20] != b'/' {
+        return Err(bad(&format("Invalid lossless signature: {:x}", data[20])))
+    }
+    if n < 25 {
+        return Err(eof())
+    }
+    let header = u32le(data, 21)
+    let version = header >> 29
+    if version != 0 {
+        return Err(bad(&format("Invalid lossless version number: {version}")))
+    }
+    let w = 1 + header & 16383
+    let h = 1 + (header >> 14) & 16383
+    let alpha = ((header >> 28) & 1) != 0
+    limit_check(
+        limits,
+        w,
+        h,
+        if alpha {
+            4
+        } else {
+            3
+        },
+    )?
+    let mut ll = Ll::new(window(data, 20, 20 + chunk_size as usize))
+    let px = ll.decode_frame(w as usize, h as usize, false)?
+    let out = to_pixels(&px, alpha)
+    Ok(finish(w as u32, h as u32, alpha, out))
+}
+
+fn finish(w: u32, h: u32, alpha: bool, data: Vec<u8>) -> DynamicImage {
+    let img = Img8 { width: w, height: h, data }
+    if alpha {
+        DynamicImage::Rgba8(img)
+    } else {
+        DynamicImage::Rgb8(img)
+    }
+}
+
+const K_VP8: usize = 1
+
+const K_VP8L: usize = 2
+
+const K_ANIM: usize = 3
+
+const K_ANMF: usize = 4
+
+const K_ALPH: usize = 5
+
+const K_EXIF: usize = 6
+
+const K_XMP: usize = 7
+
+fn kind_code(d: &[u8], at: usize) -> usize {
+    let k = &d[at..at + 4]
+    if k == b"VP8 " {
+        K_VP8
+    } else if k == b"VP8L" {
+        K_VP8L
+    } else if k == b"ANIM" {
+        K_ANIM
+    } else if k == b"ANMF" {
+        K_ANMF
+    } else if k == b"ALPH" {
+        K_ALPH
+    } else if k == b"EXIF" {
+        K_EXIF
+    } else if k == b"XMP " {
+        K_XMP
+    } else {
+        0
+    }
+}
+
+/// `read_chunk_header` at `at`: (kind, size, size rounded up to even).
+fn chunk_hdr(d: &[u8], at: usize) -> Result<(usize, usize, usize), WErr> {
+    if at + 8 > d.len() {
+        return Err(eof())
+    }
+    let size = u32le(d, at + 4) as usize
+    let rounded = if size == 4294967295 {
+        size
+    } else {
+        size + (size & 1)
+    }
+    Ok((kind_code(d, at), size, rounded))
+}
+
+fn r3(d: &[u8], at: usize) -> usize {
+    d[at] as usize | ((d[at + 1] as usize) << 8) | ((d[at + 2] as usize) << 16)
+}
+
+fn invalid_chunk(d: &[u8], at: usize) -> WErr {
+    bad(&format("Invalid Chunk header: {}", fourcc_hex(&d[at..at + 4])))
+}
+
+/// What `WebPDecoder::new` learns from a VP8X file.
+struct Ext {
+    cw: usize
+    ch: usize
+    alpha: bool
+    anim: bool
+    has: [bool; 8]
+    st: [usize; 8]
+    en: [usize; 8]
+}
+
+impl Ext {
+    /// `chunks.entry(kind).or_insert(range)`.
+    fn put(&mut self, kind: usize, s: usize, e: usize) {
+        if kind != 0 && !self.has[kind] {
+            self.has[kind] = true
+            self.st[kind] = s
+            self.en[kind] = e
+        }
+    }
+}
+
+fn parse_ext(data: &[u8], riff_size: usize, chunk_size: usize) -> Result<Ext, WErr> {
+    let n = data.len()
+    if n < 30 {
+        return Err(eof())
+    }
+    let flags = data[20]
+    let cw = r3(data, 24) + 1
+    let ch = r3(data, 27) + 1
+    if cw * ch > 4294967295 {
+        return Err(bad("Image too large"))
+    }
+    let mut ex = Ext {
+        cw,
+        ch,
+        alpha: (flags & 16) != 0,
+        anim: (flags & 2) != 0,
+        has: [false; 8],
+        st: [0; 8],
+        en: [0; 8],
+    }
+    let rounded = if chunk_size == 4294967295 {
+        chunk_size
+    } else {
+        chunk_size + (chunk_size & 1)
+    }
+    let mut position = 20 + rounded
+    let max_position = position + riff_size.saturating_sub(12)
+    let mut is_lossy = false
+    while position < max_position {
+        if position + 8 > n {
+            break
+        }
+        let (kind, size, rnd) = chunk_hdr(data, position)?
+        let at = position
+        position += 8 + rnd
+        ex.put(kind, at + 8, at + 8 + size)
+        if kind == K_ANMF {
+            if size < 24 {
+                return Err(bad("Invalid chunk size"))
+            }
+            if at + 24 > n {
+                return Err(eof())
+            }
+            if !is_lossy {
+                let (sub, _, _) = chunk_hdr(data, at + 24)?
+                if sub == K_VP8 || sub == K_ALPH {
+                    is_lossy = true
+                }
+            }
+        }
+    }
+    let anim_missing = !ex.has[K_ANIM] || !ex.has[K_ANMF]
+    if (ex.anim && anim_missing) || ((flags & 8) != 0 && !ex.has[K_EXIF]) ||
+        ((flags & 4) != 0 && !ex.has[K_XMP]) ||
+        (!ex.anim && ex.has[K_VP8] == ex.has[K_VP8L]) {
+        return Err(bad("An expected chunk was missing"))
+    }
+    if ex.anim {
+        let len = ex.en[K_ANIM] - ex.st[K_ANIM]
+        if len > 6 {
+            return Err(bad("Invalid chunk size"))
+        }
+        if ex.en[K_ANIM] > n || len < 6 {
+            return Err(eof())
+        }
+    }
+    if ex.has[K_ANMF] {
+        let (s, e) = (ex.st[K_ANMF], ex.en[K_ANMF])
+        let mut position = s + 16
+        // The crate does not seek between the two headers: the second is read from the cursor,
+        // inside the first sub-chunk.
+        let mut cur = s + 16
+        for _ in 0..2 {
+            let (kind, size, rnd) = chunk_hdr(data, cur)?
+            cur += 8
+            ex.put(kind, position + 8, position + 8 + size)
+            position += 8 + rnd
+            if position + 8 > e {
+                break
+            }
+        }
+    }
+    Ok(ex)
+}
+
+fn extended_file(data: &[u8], riff_size: u64, chunk_size: u64, limits: &Limits) -> Result<
+    DynamicImage,
+    WErr,
+> {
+    let ex = parse_ext(data, riff_size as usize, chunk_size as usize)?
+    let (cw, ch) = (ex.cw, ex.ch)
+    limit_check(
+        limits,
+        cw as u64,
+        ch as u64,
+        if ex.alpha {
+            4
+        } else {
+            3
+        },
+    )?
+    let out = if ex.anim {
+        first_frame(data, &ex)?
+    } else if ex.has[K_VP8L] {
+        let mut ll = Ll::new(window(data, ex.st[K_VP8L], ex.en[K_VP8L]))
+        let px = ll.decode_frame(cw, ch, false)?
+        to_pixels(&px, ex.alpha)
+    } else {
+        let frame = vp8::decode_frame(&window(data, ex.st[K_VP8], ex.en[K_VP8]), false)?
+        if frame.width != cw || frame.height != ch {
+            return Err(bad("Inconsistent image sizes"))
+        }
+        let mut out = vp8_pixels(
+            &frame,
+            if ex.alpha {
+                4
+            } else {
+                3
+            },
+        )
+        if ex.alpha {
+            if !ex.has[K_ALPH] {
+                return Err(bad("An expected chunk was missing"))
+            }
+            let a = extended::read_alpha(window(data, ex.st[K_ALPH], ex.en[K_ALPH]), cw, ch)?
+            extended::apply_alpha(&mut out, cw, ch, &a)
+        }
+        out
+    }
+    Ok(finish(cw as u32, ch as u32, ex.alpha, out))
+}
+
+/// `read_frame` for the first frame of an animation: the frame composited on a blank canvas.
+fn first_frame(data: &[u8], ex: &Ext) -> Result<Vec<u8>, WErr> {
+    let n = data.len()
+    let pos = ex.st[K_ANMF] - 8
+    let (k, anmf_size, _) = chunk_hdr(data, pos)?
+    if k != K_ANMF || anmf_size < 32 {
+        return Err(bad("Invalid Chunk header: [41, 4e, 4d, 46]"))
+    }
+    if pos + 20 > n {
+        return Err(eof())
+    }
+    let fx = r3(data, pos + 8) * 2
+    let fy = r3(data, pos + 11) * 2
+    let fw = r3(data, pos + 14) + 1
+    let fh = r3(data, pos + 17) + 1
+    if fw > 16384 || fh > 16384 {
+        return Err(bad("Image too large"))
+    }
+    if fx + fw > ex.cw || fy + fh > ex.ch {
+        return Err(bad("Frame outside image"))
+    }
+    if pos + 24 > n {
+        return Err(eof())
+    }
+    let blending = (data[pos + 23] & 2) == 0
+    let sub = pos + 24
+    let (sk, ssize, srounded) = chunk_hdr(data, sub)?
+    if srounded + 24 > anmf_size {
+        return Err(invalid_chunk(data, sub))
+    }
+    let (frame, has_alpha) = if sk == K_VP8 {
+        let f = vp8::decode_frame(&window(data, sub + 8, sub + 8 + ssize), false)?
+        if f.width != fw || f.height != fh {
+            return Err(bad("Inconsistent image sizes"))
+        }
+        (vp8_pixels(&f, 3), false)
+    } else if sk == K_VP8L {
+        let mut ll = Ll::new(window(data, sub + 8, sub + 8 + ssize))
+        let px = ll.decode_frame(fw, fh, false)?
+        (to_pixels(&px, true), true)
+    } else if sk == K_ALPH {
+        if srounded + 32 > anmf_size {
+            return Err(invalid_chunk(data, sub))
+        }
+        let a = extended::read_alpha(window(data, sub + 8, sub + 8 + ssize), fw, fh)?
+        let next = sub + 8 + srounded
+        let (_, nsize, _) = chunk_hdr(data, next)?
+        if ssize + nsize + 32 > anmf_size {
+            return Err(invalid_chunk(data, next))
+        }
+        let f = vp8::decode_frame(&window(data, next + 8, next + 8 + nsize), false)?
+        // The crate indexes out of range (panics) when the sizes differ.
+        if f.width != fw || f.height != fh {
+            return Err(bad("Inconsistent image sizes"))
+        }
+        let mut rgba = vp8_pixels(&f, 4)
+        extended::apply_alpha(&mut rgba, fw, fh, &a)
+        (rgba, true)
+    } else {
+        return Err(invalid_chunk(data, sub))
+    }
+    let mut canvas = zeros(ex.cw * ex.ch * 4)
+    extended::composite(&mut canvas, ex.cw, ex.ch, &frame, fx, fy, fw, fh, has_alpha, blending)
+    if ex.alpha {
+        return Ok(canvas)
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(ex.cw * ex.ch * 3)
+    for i in 0..ex.cw * ex.ch {
+        out.push(canvas[i * 4])
+        out.push(canvas[i * 4 + 1])
+        out.push(canvas[i * 4 + 2])
+    }
+    Ok(out)
+}

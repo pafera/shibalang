@@ -1,0 +1,751 @@
+//! `SubRenderer` and `TextRenderer` (`text_renderer.rs:38-102`, `1297-2290`): the text
+//! output, tables with borders and rowspans, link footnotes.
+use std::collections::VecDeque
+
+use unicode_width::char_width
+use unicode_width::str_width
+
+use pkg::decorator::TextDecorator
+use pkg::error::Error
+use pkg::lines::Border
+use pkg::lines::Elem
+use pkg::lines::Line
+use pkg::lines::Piece
+use pkg::lines::RenderLine
+use pkg::lines::Seg
+use pkg::style::WhiteSpace
+use pkg::tree::ImageRenderMode
+use pkg::wrap::WrappedBlock
+
+/// `RenderOptions`.
+#[derive(Clone, Debug)]
+pub struct RenderOptions {
+    pub wrap_width: Option<usize>
+    pub allow_width_overflow: bool
+    pub pad_block_width: bool
+    pub raw: bool
+    pub draw_borders: bool
+    pub wrap_links: bool
+    pub include_link_footnotes: bool
+    pub use_unicode_strikeout: bool
+    pub img_mode: ImageRenderMode
+}
+
+/// State for a cell being output to the lines.
+struct LineSet {
+    pos: usize
+    width: usize
+    rowspan: usize
+    lines: VecDeque<RenderLine>
+}
+
+impl LineSet {
+    fn cell_height(&self) -> Result<usize, Error> {
+        let tot_lines = self.lines.len()
+        if self.rowspan == 1 {
+            Ok(tot_lines)
+        } else if self.rowspan == 0 {
+            Err(Error::Panic("attempt to divide by zero".to_string()))
+        } else {
+            Ok(tot_lines / self.rowspan)
+        }
+    }
+}
+
+/// `filter_text_strikeout`: a combining stroke after every character with width.
+fn filter_text_strikeout(s: &str) -> String {
+    let mut result = String::new()
+    for c in s.chars() {
+        result.push(c)
+        if char_width(c).unwrap_or(0) > 0 {
+            result.push('\u{336}')
+        }
+    }
+    result
+}
+
+/// How prefixes of the lines of a sub renderer are chosen: the first line, then the others.
+pub struct Prefixes<'a> {
+    pub first: &'a str
+    pub rest: &'a str
+}
+
+pub struct SubRenderer<D> {
+    width: usize
+    pub options: RenderOptions
+    lines: Vec<RenderLine>
+    pending_frags: Vec<Elem>
+    at_block_end: bool
+    wrapping: Option<WrappedBlock>
+    decorator: D
+    ann_len: usize
+    strike_depth: usize
+    pre_depth: usize
+    ws_stack: Vec<WhiteSpace>
+    overhang_cells: Vec<LineSet>
+}
+
+impl<D> SubRenderer<D> where D: TextDecorator {
+    pub fn new(width: usize, options: RenderOptions, decorator: D) -> SubRenderer<D> {
+        SubRenderer {
+            width,
+            options,
+            lines: Vec::new(),
+            pending_frags: Vec::new(),
+            at_block_end: false,
+            wrapping: None,
+            decorator,
+            ann_len: 0,
+            strike_depth: 0,
+            pre_depth: 0,
+            ws_stack: Vec::new(),
+            overhang_cells: Vec::new(),
+        }
+    }
+    pub fn finalise(&mut self, links: Vec<String>) -> Vec<String> {
+        if self.options.include_link_footnotes {
+            self.decorator.finalise(links)
+        } else {
+            self.decorator.finalise(Vec::new())
+        }
+    }
+    fn add_line(&mut self, line: RenderLine) {
+        let mut line = line
+        if !self.pending_frags.is_empty() {
+            if let RenderLine::Text(tagged_line) = line {
+                let mut tl = Line::new()
+                for frag in std::mem::take(&mut self.pending_frags) {
+                    tl.push(frag)
+                }
+                for part in tagged_line.v {
+                    tl.push(part)
+                }
+                if self.options.pad_block_width {
+                    tl.pad_to(self.width, self.ann_len)
+                }
+                line = RenderLine::Text(tl)
+            }
+        }
+        if self.options.pad_block_width {
+            if let RenderLine::Text(tl) = &mut line {
+                tl.pad_to(self.width, self.ann_len)
+            }
+        }
+        self.lines.push(line)
+    }
+    fn extend_lines(&mut self, lines: Vec<RenderLine>) {
+        for line in lines {
+            self.add_line(line)
+        }
+    }
+    fn flush_wrapping(&mut self) -> Result<(), Error> {
+        if let Some(mut w) = self.wrapping.take() {
+            let frags = w.take_trailing_fragments()
+            let lines = w.into_lines()?
+            for l in lines {
+                self.add_line(RenderLine::Text(l))
+            }
+            self.pending_frags.extend(frags)
+        }
+        Ok(())
+    }
+    fn flush_all(&mut self) -> Result<(), Error> {
+        self.flush_wrapping()
+    }
+    pub fn into_string(mut self) -> Result<String, Error> {
+        let mut result = String::new()
+        self.flush_wrapping()?
+        for line in &self.lines {
+            result.push_str(&line.text())
+            result.push('\n')
+        }
+        Ok(result)
+    }
+    /// Adds the footnote lines.
+    pub fn fmt_links(&mut self, links: Vec<String>) {
+        for line in links {
+            let mut pos: usize = 0
+            let mut wrapped_line = Line::new()
+            let s = line.replace('\n', " ")
+            let tag: usize = 1
+            let width = str_width(&s)
+            if self.options.wrap_links && pos + width > self.width {
+                let mut buf = String::new()
+                for c in s.chars() {
+                    let c_width = char_width(c).unwrap_or(0)
+                    if pos + c_width > self.width {
+                        if !buf.is_empty() {
+                            wrapped_line.push_str(
+                                Piece::new(std::mem::take(&mut buf), tag, WhiteSpace::Normal),
+                            )
+                        }
+                        self.add_line(RenderLine::Text(wrapped_line))
+                        wrapped_line = Line::new()
+                        pos = 0
+                    }
+                    pos += c_width
+                    buf.push(c)
+                }
+                wrapped_line.push_str(Piece::new(buf, tag, WhiteSpace::Normal))
+            } else {
+                wrapped_line.push_str(Piece::new(s, tag, WhiteSpace::Normal))
+                pos += width
+            }
+            self.add_line(RenderLine::Text(wrapped_line))
+        }
+    }
+    pub fn into_lines(mut self) -> Result<Vec<RenderLine>, Error> {
+        self.flush_wrapping()?
+        Ok(std::mem::take(&mut self.lines))
+    }
+    fn add_horizontal_line(&mut self, line: Border) -> Result<(), Error> {
+        self.flush_wrapping()?
+        self.add_line(RenderLine::Border(line))
+        Ok(())
+    }
+    pub fn width_minus(&self, prefix_len: usize, min_width: usize) -> Result<usize, Error> {
+        let new_width = self.width.saturating_sub(prefix_len)
+        if new_width < min_width && !self.options.allow_width_overflow {
+            return Err(Error::TooNarrow)
+        }
+        Ok(std::cmp::max(new_width, min_width))
+    }
+    fn ws_mode(&self) -> WhiteSpace {
+        match self.ws_stack.last() {
+            Some(ws) => *ws
+            None => WhiteSpace::Normal
+        }
+    }
+    pub fn add_empty_line(&mut self) -> Result<(), Error> {
+        self.flush_all()?
+        self.add_line(RenderLine::Text(Line::new()))
+        self.at_block_end = false
+        Ok(())
+    }
+    pub fn new_sub_renderer(&self, width: usize) -> SubRenderer<D> {
+        let mut result = SubRenderer::new(
+            width,
+            self.options.clone(),
+            self.decorator.make_subblock_decorator(),
+        )
+        result.ann_len = self.ann_len
+        result
+    }
+    pub fn start_block(&mut self) -> Result<(), Error> {
+        self.flush_all()?
+        let mut any = false
+        for l in &self.lines {
+            if l.has_content() {
+                any = true
+                break
+            }
+        }
+        if any {
+            self.add_empty_line()?
+        }
+        self.at_block_end = false
+        Ok(())
+    }
+    pub fn start_table(&mut self) -> Result<(), Error> {
+        self.start_block()
+    }
+    pub fn new_line(&mut self) -> Result<(), Error> {
+        self.flush_all()
+    }
+    pub fn new_line_hard(&mut self) -> Result<(), Error> {
+        let empty = match &self.wrapping {
+            None => true
+            Some(wrapping) => wrapping.wordlen == 0 && wrapping.line.len == 0
+        }
+        if empty {
+            self.add_empty_line()
+        } else {
+            self.flush_all()
+        }
+    }
+    pub fn add_horizontal_border(&mut self) -> Result<(), Error> {
+        self.flush_wrapping()?
+        self.add_line(RenderLine::Border(Border::new(self.width, self.ann_len)))
+        Ok(())
+    }
+    pub fn add_horizontal_border_width(&mut self, width: usize) -> Result<(), Error> {
+        self.flush_wrapping()?
+        self.add_line(RenderLine::Border(Border::new(width, self.ann_len)))
+        Ok(())
+    }
+    pub fn push_ws(&mut self, ws: WhiteSpace) {
+        self.ws_stack.push(ws)
+    }
+    pub fn pop_ws(&mut self) {
+        self.ws_stack.pop()
+    }
+    pub fn push_preformat(&mut self) {
+        self.pre_depth += 1
+    }
+    pub fn pop_preformat(&mut self) {
+        self.pre_depth -= 1
+    }
+    pub fn end_block(&mut self) {
+        self.at_block_end = true
+    }
+    pub fn add_inline_text(&mut self, text: &str) -> Result<(), Error> {
+        if !self.ws_mode().preserve_whitespace() && self.at_block_end {
+            let mut all_ws = true
+            for c in text.chars() {
+                if !c.is_whitespace() {
+                    all_ws = false
+                    break
+                }
+            }
+            if all_ws {
+                return Ok(())
+            }
+        }
+        if self.at_block_end {
+            self.start_block()?
+        }
+        let mut s: Option<String> = None
+        let mut n = self.strike_depth
+        while n > 0 {
+            let filtered = match &s {
+                Some(t) => filter_text_strikeout(t)
+                None => filter_text_strikeout(text)
+            }
+            s = Some(filtered)
+            n -= 1
+        }
+        let ws_mode = self.ws_mode()
+        let tag = if self.pre_depth > 0 {
+            self.ann_len + 1
+        } else {
+            self.ann_len
+        }
+        self.wrapping_mut()
+        match &s {
+            Some(t) => self.wrapping.as_mut().unwrap().add_text(t, ws_mode, tag, tag)
+            None => self.wrapping.as_mut().unwrap().add_text(text, ws_mode, tag, tag)
+        }
+    }
+    /// `get_wrapping_or_insert`.
+    fn wrapping_mut(&mut self) {
+        if self.wrapping.is_none() {
+            let wwidth = match self.options.wrap_width {
+                Some(ww) => std::cmp::min(ww, self.width)
+                None => self.width
+            }
+            self.wrapping = Some(
+                WrappedBlock::new(
+                    wwidth,
+                    self.options.pad_block_width,
+                    self.options.allow_width_overflow,
+                    self.ann_len,
+                ),
+            )
+        }
+    }
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    pub fn append_subrender(&mut self, other: SubRenderer<D>, prefixes: Prefixes) -> Result<
+        (),
+        Error,
+    > {
+        self.flush_wrapping()?
+        let tag = self.ann_len
+        let lines = other.into_lines()?
+        let mut idx: usize = 0
+        for line in lines {
+            let prefix = if idx == 0 {
+                prefixes.first
+            } else {
+                prefixes.rest
+            }
+            idx += 1
+            let out = match line {
+                RenderLine::Text(mut tline) => {
+                    if !prefix.is_empty() {
+                        tline.insert_front(Piece::new(prefix.to_string(), tag, WhiteSpace::Normal))
+                    }
+                    RenderLine::Text(tline)
+                }
+                RenderLine::Border(l) => {
+                    let mut tline = Line::new()
+                    tline.push_str(Piece::new(prefix.to_string(), tag, WhiteSpace::Normal))
+                    tline.push_str(Piece::new(l.text(), tag, WhiteSpace::Normal))
+                    RenderLine::Text(tline)
+                }
+            }
+            self.add_line(out)
+        }
+        Ok(())
+    }
+    pub fn append_columns_with_borders(
+        &mut self,
+        cols: Vec<(SubRenderer<D>, usize)>,
+        collapse: bool,
+    ) -> Result<(), Error> {
+        self.flush_wrapping()?
+        let mut tot_width: usize = 0
+        let mut line_sets: Vec<LineSet> = Vec::new()
+        for (sub_r, rowspan) in cols {
+            let width = sub_r.width
+            let pos = tot_width
+            tot_width += width + 1
+            let mut lines = VecDeque::new()
+            for mut line in sub_r.into_lines()? {
+                match &mut line {
+                    RenderLine::Text(tline) => tline.pad_to(width, self.ann_len)
+                    RenderLine::Border(border) => border.stretch_to(width)
+                }
+                lines.push_back(line)
+            }
+            line_sets.push(LineSet { pos, width, rowspan, lines })
+        }
+        {
+            let mut lidx: usize = 0
+            let mut lnextpos: usize = 0
+            for ls in std::mem::take(&mut self.overhang_cells) {
+                while lidx < line_sets.len() && line_sets[lidx].pos < ls.pos {
+                    let lpos = line_sets[lidx].pos
+                    lnextpos = lpos + line_sets[lidx].width + 1
+                    lidx += 1
+                }
+                if lidx >= line_sets.len() {
+                    if lnextpos < ls.pos {
+                        line_sets.push(
+                            LineSet {
+                                pos: lnextpos,
+                                width: ls.pos.saturating_sub(lnextpos + 1),
+                                rowspan: 1,
+                                lines: VecDeque::new(),
+                            },
+                        )
+                    }
+                    if ls.pos + ls.width > tot_width {
+                        tot_width = ls.pos + ls.width + 1
+                    }
+                    line_sets.push(ls)
+                } else {
+                    line_sets[lidx] = ls
+                }
+            }
+        }
+        tot_width = tot_width.saturating_sub(1)
+        let mut next_border = Border::new(tot_width, self.ann_len)
+        if let Some(RenderLine::Border(prev_border)) = self.lines.last_mut() {
+            let mut pos: usize = 0
+            let upto = line_sets.len().saturating_sub(1)
+            for ls in &line_sets[..upto] {
+                let w = ls.width
+                prev_border.join_below(pos + w)
+                next_border.join_above(pos + w)
+                pos += w + 1
+            }
+            if let Some(ls) = line_sets.last() {
+                prev_border.extend_to(pos + ls.width)
+            }
+        }
+        let mut column_padding: Vec<Option<String>> = Vec::new()
+        for _ in 0..line_sets.len() {
+            column_padding.push(None)
+        }
+        if collapse {
+            let mut pos: usize = 0
+            for ls in &mut line_sets {
+                let w = ls.width
+                let starts_border = match ls.lines.front() {
+                    Some(RenderLine::Border(_)) => true
+                    _ => false
+                }
+                if starts_border {
+                    let Some(RenderLine::Border(prev_border)) = self.lines.last_mut() else {
+                        panic("unreachable")
+                    }
+                    if let Some(RenderLine::Border(line)) = ls.lines.pop_front() {
+                        prev_border.merge_from_below(&line, pos)
+                    }
+                }
+                pos += w + 1
+            }
+            let mut pos: usize = 0
+            let mut col_no: usize = 0
+            for ls in &mut line_sets {
+                let w = ls.width
+                let mut popped = false
+                if let Some(RenderLine::Border(line)) = ls.lines.back() {
+                    next_border.merge_from_above(line, pos)
+                    column_padding[col_no] = Some(line.to_vertical_lines_above())
+                    popped = true
+                }
+                if popped {
+                    ls.lines.pop_back()
+                }
+                pos += w + 1
+                col_no += 1
+            }
+        }
+        let mut cell_height: usize = 0
+        for ls in &line_sets {
+            cell_height = std::cmp::max(cell_height, ls.cell_height()?)
+        }
+        let spaces = " ".repeat(tot_width)
+        let last_cellno = line_sets.len().saturating_sub(1)
+        for i in 0..cell_height {
+            let mut line = Line::new()
+            let mut cellno: usize = 0
+            for ls in &mut line_sets {
+                match ls.lines.get_mut(i) {
+                    Some(RenderLine::Text(tline)) => line.consume(tline)
+                    Some(RenderLine::Border(bord)) => {
+                        line.push_str(Piece::new(bord.text(), self.ann_len, WhiteSpace::Normal))
+                    }
+                    None => {
+                        let s = match &column_padding[cellno] {
+                            Some(p) => p.clone()
+                            None => spaces[0..ls.width].to_string()
+                        }
+                        line.push_str(Piece::new(s, self.ann_len, WhiteSpace::Normal))
+                    }
+                }
+                if cellno != last_cellno {
+                    line.push_char(
+                        if self.options.draw_borders {
+                            '│'
+                        } else {
+                            ' '
+                        },
+                        self.ann_len,
+                        WhiteSpace::Normal,
+                    )
+                }
+                cellno += 1
+            }
+            self.add_line(RenderLine::Text(line))
+        }
+        {
+            let mut pos: usize = 0
+            for mut ls in line_sets {
+                if ls.rowspan > 1 {
+                    let mut hole_line: Option<Line> = None
+                    if let Some(l) = ls.lines.get(cell_height) {
+                        hole_line = Some(l.clone().into_line())
+                    }
+                    match hole_line {
+                        Some(l) => {
+                            let mut tmppos = pos
+                            for ts in l.v {
+                                let w = ts.width()
+                                next_border.add_text_span(tmppos, ts)
+                                tmppos += w
+                            }
+                        }
+                        None => {
+                            next_border.add_text_span(
+                                pos,
+                                Elem::Str(
+                                    Piece::new(
+                                        " ".repeat(ls.width),
+                                        next_border.tag,
+                                        WhiteSpace::Normal,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    let new_len = ls.lines.len().saturating_sub(cell_height + 1)
+                    while ls.lines.len() > new_len {
+                        ls.lines.pop_front()
+                    }
+                    self.overhang_cells.push(
+                        LineSet {
+                            pos: ls.pos,
+                            width: ls.width,
+                            rowspan: ls.rowspan - 1,
+                            lines: std::mem::take(&mut ls.lines),
+                        },
+                    )
+                }
+                pos += ls.width + 1
+            }
+        }
+        if self.options.draw_borders {
+            self.add_line(RenderLine::Border(next_border))
+        }
+        Ok(())
+    }
+    pub fn append_vert_row(&mut self, cols: Vec<SubRenderer<D>>) -> Result<(), Error> {
+        self.flush_wrapping()?
+        let width = self.width
+        let mut first = true
+        for col in cols {
+            if first {
+                first = false
+            } else if self.options.draw_borders {
+                let border = Border::new_type(width, Seg::HorizVert, self.ann_len)
+                self.add_horizontal_line(border)?
+            }
+            self.append_subrender(col, Prefixes { first: "", rest: "" })?
+        }
+        if self.options.draw_borders {
+            self.add_horizontal_border()?
+        }
+        Ok(())
+    }
+    pub fn empty(&self) -> bool {
+        self.lines.is_empty() &&
+            match &self.wrapping {
+                Some(wrapping) => wrapping.is_empty()
+                None => true
+            }
+    }
+    pub fn start_link(&mut self, target: &str) -> Result<(), Error> {
+        let s = self.decorator.decorate_link_start(target)
+        self.ann_len += 1
+        self.add_inline_text(&s)
+    }
+    pub fn end_link(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_link_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn start_emphasis(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_em_start()
+        self.ann_len += 1
+        self.add_inline_text(&s)
+    }
+    pub fn end_emphasis(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_em_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn start_strong(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_strong_start()
+        self.ann_len += 1
+        self.add_inline_text(&s)
+    }
+    pub fn end_strong(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_strong_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn start_strikeout(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_strikeout_start()
+        self.ann_len += 1
+        self.add_inline_text(&s)?
+        if self.options.use_unicode_strikeout {
+            self.strike_depth += 1
+        }
+        Ok(())
+    }
+    pub fn end_strikeout(&mut self) -> Result<(), Error> {
+        if self.options.use_unicode_strikeout {
+            self.strike_depth -= 1
+        }
+        let s = self.decorator.decorate_strikeout_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn start_code(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_code_start()
+        self.ann_len += 1
+        self.add_inline_text(&s)
+    }
+    pub fn end_code(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_code_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn add_image(&mut self, src: &str, title: &str) -> Result<(), Error> {
+        let s = if title.is_empty() {
+            match self.options.img_mode {
+                ImageRenderMode::IgnoreEmpty => return Ok(())
+                ImageRenderMode::Filename => {
+                    let sub_title = match src.rfind('/') {
+                        Some(pos) => &src[pos + 1..]
+                        None => src
+                    }
+                    self.decorator.decorate_image(src, sub_title)
+                }
+                ImageRenderMode::ShowAlways => self.decorator.decorate_image(src, title)
+                ImageRenderMode::Replace(r) => self.decorator.decorate_image(src, r)
+            }
+        } else {
+            self.decorator.decorate_image(src, title)
+        }
+        self.ann_len += 1
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+    pub fn header_prefix(&mut self, level: usize) -> String {
+        self.decorator.header_prefix(level)
+    }
+    pub fn quote_prefix(&mut self) -> String {
+        self.decorator.quote_prefix()
+    }
+    pub fn unordered_item_prefix(&mut self) -> String {
+        self.decorator.unordered_item_prefix()
+    }
+    pub fn ordered_item_prefix(&mut self, i: i64) -> String {
+        self.decorator.ordered_item_prefix(i)
+    }
+    pub fn record_frag_start(&mut self, fragname: &str) {
+        self.wrapping_mut()
+        self.wrapping.as_mut().unwrap().add_element(Elem::Frag(fragname.to_string()))
+    }
+    pub fn start_superscript(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_superscript_start()
+        self.ann_len += 1
+        self.add_inline_text(&s)
+    }
+    pub fn end_superscript(&mut self) -> Result<(), Error> {
+        let s = self.decorator.decorate_superscript_end()
+        self.add_inline_text(&s)?
+        self.ann_len -= 1
+        Ok(())
+    }
+}
+
+/// The stack of sub renderers and the links seen so far.
+pub struct TextRenderer<D> {
+    pub stack: Vec<SubRenderer<D>>
+    pub links: Vec<String>
+    /// Tables being laid out; see `MAX_TABLE_DEPTH`.
+    pub tables: usize
+}
+
+impl<D> TextRenderer<D> where D: TextDecorator {
+    pub fn new(sub: SubRenderer<D>) -> TextRenderer<D> {
+        TextRenderer { stack: vec![sub], links: Vec::new(), tables: 0 }
+    }
+    pub fn top(&mut self) -> &mut SubRenderer<D> {
+        self.stack.last_mut().expect("Underflow in renderer stack")
+    }
+    pub fn start_link(&mut self, target: &str) -> Result<(), Error> {
+        self.links.push(target.to_string())
+        self.top().start_link(target)
+    }
+    pub fn end_link(&mut self) -> Result<(), Error> {
+        self.top().end_link()?
+        if self.top().options.include_link_footnotes {
+            let footnote_num = self.links.len()
+            self.top().add_inline_text(&format("[{footnote_num}]"))?
+        }
+        Ok(())
+    }
+    pub fn push(&mut self, builder: SubRenderer<D>) {
+        self.stack.push(builder)
+    }
+    pub fn pop(&mut self) -> SubRenderer<D> {
+        self.stack.pop().expect("Attempt to pop a subrender from empty stack")
+    }
+    pub fn into_inner(mut self) -> (SubRenderer<D>, Vec<String>) {
+        assert_eq(self.stack.len(), 1)
+        (self.stack.pop().unwrap(), self.links)
+    }
+}

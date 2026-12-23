@@ -1,0 +1,99 @@
+// A struct's or enum's `where` clause holds at every use, as rustc's
+// E0277 (shibac E0744); it is not implied by naming the type.
+use std::fmt::Display
+
+struct Wrap<T> where T: Display {
+    v: T
+}
+
+struct Pair<T>(T, T) where T: Display
+
+enum Shape<T> where T: Display {
+    Dot(T)
+    Empty
+}
+
+struct NoDisp {}
+
+fn sig<T>(w: Wrap<T>) -> usize {
+//~ E0744 18:1
+    0
+}
+
+impl<T> Wrap<T> {
+//~ E0744 23:1
+    fn get(&self) -> &T {
+//~ E0744 25:5
+        &self.v
+    }
+}
+
+struct Outer<T> {
+    w: Wrap<T>
+//~ E0744 32:5
+}
+
+impl<T> Clone for Shape<T> {
+//~ E0744 36:1
+    fn clone(&self) -> Self {
+//~ E0744 38:5
+//~ E0744 38:5
+        Shape::Empty
+    }
+}
+
+fn ret<T>() -> Wrap<Vec<T>> where T: Display {
+//~ E0744 45:1
+    loop {}
+}
+
+// An impl meets the bound: no error.
+struct Shown {}
+
+impl Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("shown")
+    }
+}
+
+fn shown(w: Wrap<Shown>, s: Wrap<String>) -> usize {
+    0
+}
+
+struct Holds {
+    w: Wrap<Shown>
+}
+
+struct Counter {}
+
+impl Iterator for Counter {
+    type Item = Wrap<NoDisp>
+//~ E0744 70:5
+
+    fn next(&mut self) -> Option<Wrap<NoDisp>> {
+//~ E0744 73:5
+        None
+    }
+}
+
+// Types named inside bounds and `impl Trait`.
+fn in_binding<I>(x: I) where I: Iterator<Item = Wrap<NoDisp>> {}
+//~ E0744 80:1
+
+fn in_args<T>(x: T) where T: Into<Wrap<NoDisp>> {}
+//~ E0744 83:1
+
+struct InWhere<T> where T: Into<Wrap<NoDisp>> {
+//~ E0744 86:1
+    t: T
+}
+
+fn in_arg_opaque(x: impl Iterator<Item = Wrap<NoDisp>>) {}
+//~ E0744 91:1
+
+fn in_ret_opaque() -> impl Iterator<Item = Wrap<NoDisp>> {
+//~ E0744 94:1
+    std::iter::empty()
+}
+
+fn main() {}

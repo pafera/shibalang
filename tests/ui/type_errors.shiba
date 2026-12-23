@@ -1,0 +1,10 @@
+fn takes(value: i32) -> i32 {
+    value
+}
+
+fn main() {
+    let number: i32 = "text" //~ E0710 6:23
+    let wrong = takes(1, 2) //~ E0713 7:17
+    let nothing = number.missing() //~ E0715 8:26
+    let field = number.nope //~ E0716 9:24
+}

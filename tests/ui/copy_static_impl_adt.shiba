@@ -1,0 +1,60 @@
+// A `T: 'static` bound on a `Copy` impl says every region its argument
+// mentions outlives `'static` — a region nested inside an ADT's arguments
+// counts too. Each of these is rustc E0597.
+//
+// `Held` is `Copy` so the blanket impl's `T: Copy + 'static` bound is what
+// applies; without that impl the value is simply moved and the fixture would
+// pin nothing.
+struct Held<'a> {
+    x: &'a str
+}
+
+impl<'a> Clone for Held<'a> {
+    fn clone(&self) -> Held<'a> {
+        Held { x: self.x }
+    }
+}
+
+impl<'a> Copy for Held<'a> {}
+
+struct W<T> {
+    v: T
+}
+
+impl<T> Clone for W<T> where T: Copy {
+    fn clone(&self) -> W<T> {
+        W { v: self.v }
+    }
+}
+
+impl<T> Copy for W<T> where T: Copy + 'static {}
+
+fn adt_argument(s: &str) -> usize {
+    let w: W<Held> = W { v: Held { x: s } }
+    let u = w
+    let t = w //~ E0805 34:13
+    u.v.x.len() + t.v.x.len()
+}
+
+fn in_tuple(s: &str) -> usize {
+    let w: W<(Held, usize)> = W { v: (Held { x: s }, 1usize) }
+    let u = w
+    let t = w //~ E0805 41:13
+    u.v.0.x.len() + t.v.1
+}
+
+fn named_region<'a>(s: &'a str) -> usize {
+    let w: W<Held<'a>> = W { v: Held { x: s } }
+    let u = w
+    let t = w //~ E0805 48:13
+    u.v.x.len() + t.v.x.len()
+}
+
+fn two_occurrences(s: &str) -> usize {
+    let w: W<(Held, Held)> = W { v: (Held { x: s }, Held { x: s }) }
+    let u = w
+    let t = w //~ E0805 55:13
+    u.v.0.x.len() + t.v.1.x.len()
+}
+
+fn main() {}

@@ -1,0 +1,14 @@
+// A callable's parameter and result lifetimes are its bound's.
+fn call<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn id(x: &str) -> &str { x }
+fn keep(x: &'static str) -> usize { x.len() }
+
+fn closure(s: &str) -> &'static str { call(s, fn(x) { x }) } //~ E0805 6:39
+fn item(s: &str) -> &'static str { call(s, id) } //~ E0805 7:36
+fn mapped(s: &str) -> usize { Some(s).map(fn(y) { keep(y) }).unwrap() } //~ E0805 8:31
+fn mapped_item(s: &str) -> Option<&'static str> { Some(s).map(id) } //~ E0805 9:51
+fn each(v: &[String]) -> usize { v.iter().map(fn(y) { keep(y.as_str()) }).sum() } //~ E0805 10:34
+fn returned(s: &str) -> impl Fn() -> &'static str { move fn() { s } } //~ E0805 11:53
+fn main() {}
+//~ W0006 2:13
+//~ fix: 

@@ -1,0 +1,62 @@
+//! windows: skip creates a symlink, which needs Developer Mode or privilege on Windows (also Unix modes/errnos)
+//! stdout:
+//! link true true
+//! file true false false
+//! dir false true false
+//! symlink false false true
+//! mode 384
+//! modified true
+//! exit: 0
+//! wasm: skip symlinks (wasip1 has none)
+// `symlink_metadata` describes the link, `metadata` what it points at, and a
+// directory entry's `file_type` agrees with both. A file created with
+// `mode(0o600)` has those bits: a umask only ever clears bits.
+
+use std::fs
+use std::time::SystemTime
+
+/// The kinds a directory entry reports for `name`, in file/dir/symlink order.
+fn kinds(root: &str, name: &str) -> String {
+    let mut entries = fs::read_dir(root).unwrap()
+    loop {
+        match entries.next() {
+            Some(entry) => {
+                let entry = entry.unwrap()
+                if entry.file_name() == name {
+                    let kind = entry.file_type().unwrap()
+                    return format("{} {} {}", kind.is_file(), kind.is_dir(), kind.is_symlink())
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    String::from("missing")
+}
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_metadata_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    let file = format!("{root}/file.txt")
+    fs::write(file.as_str(), "hi").unwrap()
+    let dir = format!("{root}/sub")
+    fs::create_dir(dir.as_str()).unwrap()
+    let link = format!("{root}/link")
+    fs::symlink(file.as_str(), link.as_str()).unwrap()
+    let linked = fs::symlink_metadata(link.as_str()).unwrap()
+    let target = fs::metadata(link.as_str()).unwrap()
+    println("link {} {}", linked.is_symlink(), target.is_file())
+    println("file {}", kinds(root.as_str(), "file.txt"))
+    println("dir {}", kinds(root.as_str(), "sub"))
+    println("symlink {}", kinds(root.as_str(), "link"))
+    let made = format!("{root}/secret.txt")
+    let mut options = fs::File::options()
+    options.write(true).create(true).mode(384)
+    let secret = options.open(made.as_str()).unwrap()
+    let mode = fs::metadata(made.as_str()).unwrap().mode().bit_and(511)
+    println("mode {mode}")
+    println("modified {}", secret.metadata().unwrap().modified() > SystemTime::from_epoch(std::time::Duration::new(0, 0)))
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

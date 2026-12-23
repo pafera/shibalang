@@ -1,0 +1,69 @@
+//! stdout:
+//! aaaabcdaefghi
+//! 3
+
+// A `&mut` place where a `&mut` is expected is reborrowed, not moved (SPEC §5.8).
+
+struct Holder<'a> {
+    s: &'a mut String
+}
+
+struct Counter {
+    n: i64
+}
+
+fn push_a(s: &mut String) {
+    s.push_str("a")
+}
+
+fn push_two(s: &mut String) {
+    push_a(s)
+    push_a(s)
+}
+
+fn pass_on(s: &mut String) -> &mut String {
+    s
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn bump(c: &mut Counter) {
+    c.n += 1
+}
+
+fn bump_all(cs: &mut Vec<&mut Counter>) {
+    for i in 0..cs.len() {
+        bump(cs[i])
+        bump(cs[i])
+    }
+}
+
+fn main() {
+    let mut s = String::new()
+    let r = &mut s
+    push_two(r)
+    push_two(r)
+    let t: &mut String = r
+    t.push_str("b")
+    r.push_str("c")
+    let h = Holder { s: r }
+    h.s.push_str("d")
+    push_a(h.s)
+    let h2 = Holder { s: r }
+    h2.s.push_str("e")
+    pass_on(r).push_str("f")
+    r.push_str("g")
+    let moved = id(r)
+    moved.push_str("h")
+    let mut tail: &mut String = moved
+    tail = { moved }
+    tail.push_str("i")
+    println(s)
+    let mut c = Counter { n: 1 }
+    let mut cs: Vec<&mut Counter> = Vec::new()
+    cs.push(&mut c)
+    bump_all(&mut cs)
+    println(format("{}", c.n))
+}

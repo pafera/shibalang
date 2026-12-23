@@ -1,0 +1,235 @@
+//! sherpa-onnx offline recognizer (transducer models), loaded with `dlopen`.
+//!
+//! The C shim (`csrc/shiba_sherpa.c`) is compiled against the pinned header
+//! (`csrc/VENDORED`) and opens the library only in `load`; a library whose version
+//! differs is refused, because the config structs change between releases.
+use std::ffi::CString
+use std::path::Path
+use std::path::PathBuf
+
+import c "shiba_sherpa.h" as ffi
+
+const ERR_CAP: usize = 512
+
+/// Why a call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SherpaError {
+    /// The library is missing, the wrong version, or lacks a symbol.
+    Load(String)
+    /// The model files were rejected.
+    Model(String)
+    /// A decode failed, or ran before `load`.
+    Decode(String)
+}
+
+impl std::fmt::Display for SherpaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let (kind, msg) = match self {
+            SherpaError::Load(m) => ("sherpa load", m)
+            SherpaError::Model(m) => ("sherpa model", m)
+            SherpaError::Decode(m) => ("sherpa decode", m)
+        }
+        f.write_str(&format("{kind}: {msg}"))
+    }
+}
+
+impl std::error::Error for SherpaError {}
+
+/// Model files and settings for a transducer.
+#[derive(Debug, Clone)]
+pub struct TransducerConfig {
+    pub encoder: PathBuf
+    pub decoder: PathBuf
+    pub joiner: PathBuf
+    pub tokens: PathBuf
+    pub model_type: String
+    pub num_threads: u32
+}
+
+/// One decoded token with its time in the audio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub text: String
+    pub start_secs: f32
+    pub duration_secs: f32
+}
+
+/// The text and, when the model gives them, token timings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recognition {
+    pub text: String
+    pub tokens: Vec<Token>
+}
+
+fn message(buf: &[u8]) -> String {
+    let end = buf.iter().position(fn(b) { *b == 0 }).unwrap_or(buf.len())
+    String::from_utf8_lossy(&buf[..end])
+}
+
+fn cstring(path: &str) -> Result<CString, String> {
+    CString::new(path).map_err(fn(_) -> String { format("{path:?} contains a NUL") })
+}
+
+fn path_cstring(path: Path) -> Result<CString, String> {
+    match path.to_str() {
+        Some(text) => cstring(text)
+        None => Err(format("{path:?} is not UTF-8"))
+    }
+}
+
+/// Loads the library at `lib`, requiring `SherpaOnnxGetVersionStr()` to equal
+/// `expected_version`. Idempotent for the same path; another path is an error.
+pub fn load(lib: Path, expected_version: &str) -> Result<(), SherpaError> {
+    let path = path_cstring(lib).map_err(SherpaError::Load)?
+    let want = cstring(expected_version).map_err(SherpaError::Load)?
+    let mut err = vec![0u8; ERR_CAP]
+    let code = unsafe {
+        ffi::shiba_sherpa_load(path.as_ptr(), want.as_ptr(), err.as_mut_ptr(), ERR_CAP as i32)
+    }
+    if code == 0 {
+        return Ok(())
+    }
+    Err(SherpaError::Load(message(&err)))
+}
+
+/// A loaded model. Not `Sync`: the sherpa-onnx C API does not document `decode` as
+/// thread-safe, so share one behind a `Mutex`.
+pub struct OfflineRecognizer {
+    handle: i64
+    // Opts out of `Sync` (`PhantomData<Cell<()>>` does not); `Send` stays.
+    not_sync: std::cell::Cell<()>
+}
+
+impl OfflineRecognizer {
+    /// Builds a transducer recognizer; `load` must have succeeded first.
+    pub fn transducer(cfg: &TransducerConfig) -> Result<OfflineRecognizer, SherpaError> {
+        let bad = SherpaError::Model
+        let encoder = path_cstring(&cfg.encoder).map_err(bad)?
+        let decoder = path_cstring(&cfg.decoder).map_err(bad)?
+        let joiner = path_cstring(&cfg.joiner).map_err(bad)?
+        let tokens = path_cstring(&cfg.tokens).map_err(bad)?
+        let model_type = cstring(&cfg.model_type).map_err(bad)?
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            ffi::shiba_sherpa_recognizer_new(
+                encoder.as_ptr(),
+                decoder.as_ptr(),
+                joiner.as_ptr(),
+                tokens.as_ptr(),
+                model_type.as_ptr(),
+                i32::saturating_from(cfg.num_threads),
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(SherpaError::Model(message(&err)))
+        }
+        Ok(OfflineRecognizer { handle, not_sync: std::cell::Cell::new(()) })
+    }
+    /// Decodes mono `samples` in [-1, 1] at `rate` Hz (8000-192000, resampled to
+    /// 16 kHz) in one stream. Under 10 ms of audio decodes to nothing.
+    pub fn decode(&self, rate: u32, samples: &[f32]) -> Result<Recognition, SherpaError> {
+        let mut err = vec![0u8; ERR_CAP]
+        let mut text: *mut u8 = std::ptr::null_mut()
+        let mut count = 0i32
+        let mut tokens: *mut u8 = std::ptr::null_mut()
+        let mut stamps: *mut f32 = std::ptr::null_mut()
+        let mut durs: *mut f32 = std::ptr::null_mut()
+        let code = unsafe {
+            ffi::shiba_sherpa_decode(
+                self.handle,
+                i32::saturating_from(rate),
+                samples.as_ptr(),
+                samples.len() as i64,
+                &mut text,
+                &mut count,
+                &mut tokens,
+                &mut stamps,
+                &mut durs,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if code != 0 {
+            return Err(SherpaError::Decode(message(&err)))
+        }
+        let out = unsafe {
+            collect(text, count, tokens, stamps, durs)
+        }
+        unsafe {
+            ffi::shiba_sherpa_result_free(text, tokens, stamps, durs)
+        }
+        Ok(out)
+    }
+}
+
+/// Copies the shim's result into owned values.
+unsafe fn collect(
+    text: *mut u8,
+    count: i32,
+    tokens: *mut u8,
+    stamps: *mut f32,
+    durs: *mut f32,
+) -> Recognition {
+    let text = String::from_utf8_lossy(
+        unsafe {
+            std::ffi::CStr::from_ptr(text as *const u8)
+        }.as_bytes(),
+    )
+    let n = usize::saturating_from(count)
+    let mut out = Vec::new()
+    let mut at = tokens as *const u8
+    for i in 0..n {
+        let tok = unsafe {
+            std::ffi::CStr::from_ptr(at)
+        }
+        let bytes = tok.as_bytes()
+        out.push(
+            Token {
+                text: String::from_utf8_lossy(bytes),
+                start_secs: unsafe {
+                    *stamps.add(i)
+                },
+                duration_secs: unsafe {
+                    *durs.add(i)
+                },
+            },
+        )
+        at = at.add(bytes.len() + 1)
+    }
+    Recognition { text, tokens: out }
+}
+
+impl Drop for OfflineRecognizer {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::shiba_sherpa_recognizer_free(self.handle)
+        }
+    }
+}
+
+/// Joins tokens into words at a leading space: (word, start, end), the end being the
+/// last token's start plus its duration. A whitespace-only token (`▁` before a
+/// digit or `$`) ends the word and is dropped.
+pub fn words(rec: &Recognition) -> Vec<(String, f32, f32)> {
+    let mut out: Vec<(String, f32, f32)> = Vec::new()
+    let mut open = false
+    for t in rec.tokens.iter() {
+        let piece = t.text.trim()
+        if piece.is_empty() {
+            open = false
+            continue
+        }
+        let end = t.start_secs + t.duration_secs
+        if open && !t.text.starts_with(' ') {
+            let last = out.last_mut().unwrap()
+            last.0.push_str(piece)
+            last.2 = end
+        } else {
+            out.push((piece.to_string(), t.start_secs, end))
+            open = true
+        }
+    }
+    out
+}

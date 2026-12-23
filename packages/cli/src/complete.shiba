@@ -1,0 +1,481 @@
+//! Completion scripts generated from the table.
+use pkg::Flag
+use pkg::Kind
+use pkg::Spec
+use pkg::complete_tpl as tpl
+use pkg::render
+
+/// A shell `completions` can target.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shell {
+    Bash
+    Zsh
+    Fish
+    Elvish
+    PowerShell
+}
+
+impl Shell {
+    /// `bash`, `zsh`, `fish`, `elvish`, `powershell`.
+    pub fn parse(name: &str) -> Option<Shell> {
+        match name {
+            "bash" => Some(Shell::Bash)
+            "zsh" => Some(Shell::Zsh)
+            "fish" => Some(Shell::Fish)
+            "elvish" => Some(Shell::Elvish)
+            "powershell" => Some(Shell::PowerShell)
+            _ => None
+        }
+    }
+}
+
+/// The completion script for `shell`, as `clap_complete` 4 writes it for a command without
+/// subcommands. `None` when `spec.validate()` fails (a name that would be
+/// unquoted in the script); help text and values are escaped for the shell.
+pub fn completions(spec: &Spec, shell: Shell) -> Option<String> {
+    if spec.validate().is_err() {
+        return None
+    }
+    let ents = entries(spec)
+    let text = match shell {
+        Shell::Bash => bash(spec, &ents)
+        Shell::Zsh => zsh(spec, &ents)
+        Shell::Fish => fish(spec, &ents)
+        Shell::Elvish => elvish(spec, &ents)
+        Shell::PowerShell => powershell(spec, &ents)
+    }
+    Some(text)
+}
+
+/// One non-positional argument, including the built-in help and version.
+struct Ent {
+    short: String
+    long: String
+    /// Visible long aliases.
+    aliases: Vec<&'static str>
+    /// Empty when the flag has no help.
+    help: String
+    takes: bool
+    /// `Count` or repeatable.
+    multiple: bool
+    optional: bool
+    values: &'static [&'static str]
+    value_name: String
+    conflicts: Vec<String>
+}
+
+fn takes_value(f: &Flag) -> bool {
+    f.kind != Kind::Bool && f.kind != Kind::Count
+}
+
+fn is_option(f: &Flag) -> bool {
+    !f.long.is_empty() || !f.short.is_empty()
+}
+
+/// `-s` then `--long` of the flag named `id`, or of each member when `id` is a group.
+fn conflict_names(spec: &Spec, id: &str, out: &mut Vec<String>) {
+    for g in spec.groups.iter() {
+        if g.id == id {
+            for &a in g.args.iter() {
+                conflict_names(spec, a, out)
+            }
+            return
+        }
+    }
+    for f in spec.flags.iter() {
+        if f.id == id {
+            if !f.short.is_empty() {
+                out.push(format("-{}", f.short))
+            }
+            if !f.long.is_empty() {
+                out.push(format("--{}", f.long))
+            }
+        }
+    }
+}
+
+fn entries(spec: &Spec) -> Vec<Ent> {
+    let mut out: Vec<Ent> = Vec::new()
+    let mut any_long = !spec.long_about.is_empty()
+    let mut has_h = false
+    let mut has_v = false
+    for f in spec.flags.iter() {
+        if !f.long_help.is_empty() {
+            any_long = true
+        }
+        if f.long == "help" || f.short == "h" {
+            has_h = true
+        }
+        if f.long == "version" || f.short == "V" {
+            has_v = true
+        }
+        if !is_option(f) {
+            continue
+        }
+        let mut conflicts: Vec<String> = Vec::new()
+        for &c in f.conflicts.iter() {
+            conflict_names(spec, c, &mut conflicts)
+        }
+        out.push(
+            Ent {
+                short: f.short.to_string(),
+                long: f.long.to_string(),
+                aliases: f.visible_aliases.to_vec(),
+                help: f.help.replace("\n", " "),
+                takes: takes_value(f),
+                multiple: f.kind == Kind::Count || (f.many && takes_value(f)),
+                optional: f.optional,
+                values: f.values,
+                value_name: render::value_name(f),
+                conflicts,
+            },
+        )
+    }
+    if !has_h {
+        let help = if any_long {
+            "Print help (see more with '--help')"
+        } else {
+            "Print help"
+        }
+        out.push(plain("h", "help", help))
+    }
+    if !has_v && !spec.version.is_empty() {
+        out.push(plain("V", "version", "Print version"))
+    }
+    out
+}
+
+const NO_VALUES: &'static [&'static str] = &[]
+
+fn plain(short: &str, long: &str, help: &str) -> Ent {
+    Ent {
+        short: short.to_string(),
+        long: long.to_string(),
+        aliases: Vec::new(),
+        help: help.to_string(),
+        takes: false,
+        multiple: false,
+        optional: false,
+        values: NO_VALUES,
+        value_name: String::new(),
+        conflicts: Vec::new(),
+    }
+}
+
+/// The long name, then its visible aliases.
+fn longs(e: &Ent) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    if !e.long.is_empty() {
+        out.push(e.long.clone())
+        for &a in e.aliases.iter() {
+            out.push(a.to_string())
+        }
+    }
+    out
+}
+
+fn positionals(spec: &Spec) -> Vec<&Flag> {
+    spec.flags.iter().filter(fn(f) { !is_option(f) }).collect()
+}
+
+fn fill(tpl: &str, name: &str, key: &str, value: &str) -> String {
+    tpl.replace("@NAME@", name).replace(key, value)
+}
+
+fn bash(spec: &Spec, ents: &[Ent]) -> String {
+    let mut words = String::new()
+    for e in ents.iter() {
+        if !e.short.is_empty() {
+            words.push_str(&format("-{} ", e.short))
+        }
+    }
+    for e in ents.iter() {
+        if !e.long.is_empty() {
+            for a in e.aliases.iter() {
+                words.push_str(&format("--{a} "))
+            }
+            words.push_str(&format("--{} ", e.long))
+        }
+    }
+    for f in positionals(spec).iter() {
+        for &v in f.values.iter() {
+            words.push_str(&format("{} ", bash_word(v)))
+        }
+    }
+    words.pop()
+    let mut details = String::new()
+    for e in ents.iter() {
+        if !e.takes {
+            continue
+        }
+        let vals = if e.values.is_empty() {
+            String::from("$(compgen -f \"${cur}\")")
+        } else {
+            let words: Vec<String> = e.values.iter().map(fn(v) { bash_word(v) }).collect()
+            format("$(compgen -W \"{}\" -- \"${{cur}}\")", words.join(" "))
+        }
+        let mut names: Vec<String> = Vec::new()
+        for l in longs(e).iter() {
+            names.push(format("--{l}"))
+        }
+        if !e.short.is_empty() {
+            names.push(format("-{}", e.short))
+        }
+        for n in names.iter() {
+            details.push_str(
+                &format(
+                    "\n                {n})\n                    COMPREPLY=({vals})\n                    return 0\n                    ;;",
+                ),
+            )
+        }
+    }
+    let fn_name = spec.name.replace("-", "__")
+    let t = tpl::BASH.replace("@FN@", &fn_name)
+    fill(&t, spec.name, "@OPTS@", &words).replace("@DETAILS@", &details)
+}
+
+/// A word for `compgen -W` inside a double-quoted script string: `compgen`
+/// expands its words, so shell-active bytes are escaped once for it and once
+/// for the script's quotes; line breaks and tabs become spaces.
+fn bash_word(word: &str) -> String {
+    let mut out = String::new()
+    for c in word.chars() {
+        if c == '\n' || c == '\r' || c == '\t' {
+            out.push(' ')
+            continue
+        }
+        let active = "\\\"'$`!(){}[]<>|&;*?~#".contains(c)
+        if active {
+            // `\c` for compgen, each of its two bytes escaped again if the script's string needs it
+            out.push_str("\\\\")
+            if c == '\\' || c == '"' || c == '$' || c == '`' {
+                out.push('\\')
+            }
+            out.push(c)
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// `help` inside a zsh `[..]` description.
+fn zsh_help(s: &str) -> String {
+    s.replace("\\", "\\\\").replace("'", "'\\''").replace("[", "\\[").replace("]", "\\]").replace(
+        ":",
+        "\\:",
+    ).replace("$", "\\$").replace("`", "\\`").replace("\n", " ")
+}
+
+fn zsh_value(s: &str) -> String {
+    zsh_help(s).replace("(", "\\(").replace(")", "\\)").replace(" ", "\\ ").replace("\\\\[", "\\[")
+}
+
+fn zsh_values(values: &[&str]) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for &v in values.iter() {
+        parts.push(zsh_value(v))
+    }
+    format("({})", parts.join(" "))
+}
+
+fn zsh(spec: &Spec, ents: &[Ent]) -> String {
+    let mut lines: Vec<String> = Vec::new()
+    for e in ents.iter() {
+        if !e.takes {
+            continue
+        }
+        let help = zsh_help(&e.help)
+        let conflicts = zsh_conflicts(e)
+        let star = if e.multiple {
+            "*"
+        } else {
+            ""
+        }
+        let val = if e.values.is_empty() {
+            String::from("_default")
+        } else {
+            zsh_values(e.values)
+        }
+        let mut vc = format(":{}:{val}", zsh_help(&e.value_name))
+        if e.optional {
+            vc = format(":{vc}")
+        }
+        if !e.short.is_empty() {
+            lines.push(format("'{conflicts}{star}-{}+[{help}]{vc}' \\", e.short))
+        }
+        for l in longs(e).iter() {
+            lines.push(format("'{conflicts}{star}--{l}=[{help}]{vc}' \\"))
+        }
+    }
+    for e in ents.iter() {
+        if e.takes {
+            continue
+        }
+        let help = zsh_help(&e.help)
+        let conflicts = zsh_conflicts(e)
+        let star = if e.multiple {
+            "*"
+        } else {
+            ""
+        }
+        if !e.short.is_empty() {
+            lines.push(format("'{conflicts}{star}-{}[{help}]' \\", e.short))
+        }
+        for l in longs(e).iter() {
+            lines.push(format("'{conflicts}{star}--{l}[{help}]' \\"))
+        }
+    }
+    for f in positionals(spec).iter() {
+        let card = if f.many {
+            "*:"
+        } else if !f.required {
+            ":"
+        } else {
+            ""
+        }
+        let help = if f.help.is_empty() {
+            String::new()
+        } else {
+            format(" -- {}", zsh_help(&f.help))
+        }
+        let val = if f.values.is_empty() {
+            String::from("_default")
+        } else {
+            zsh_values(f.values)
+        }
+        lines.push(format("'{card}:{}{help}:{val}' \\", zsh_help(f.id)))
+    }
+    let mut args = lines.join("\n")
+    args.push('\n')
+    fill(tpl::ZSH, spec.name, "@ARGS@", &args)
+}
+
+fn zsh_conflicts(e: &Ent) -> String {
+    if e.conflicts.is_empty() {
+        String::new()
+    } else {
+        format("({})", e.conflicts.join(" "))
+    }
+}
+
+fn fish_escape(s: &str, comma: bool) -> String {
+    let t = s.replace("\\", "\\\\").replace("'", "\\'")
+    if comma {
+        t.replace(",", "\\,")
+    } else {
+        t
+    }
+}
+
+/// A value inside fish's double quotes: also `"` and `$` are active there.
+fn fish_value(v: &str) -> String {
+    fish_escape(v, true).replace("\"", "\\\"").replace("$", "\\$").replace("\n", " ")
+}
+
+fn fish(spec: &Spec, ents: &[Ent]) -> String {
+    let mut out = String::new()
+    for pass in 0..2 {
+        for e in ents.iter() {
+            if (pass == 0) != e.takes {
+                continue
+            }
+            out.push_str(&format("complete -c {}", spec.name))
+            if !e.short.is_empty() {
+                out.push_str(&format(" -s {}", e.short))
+            }
+            for l in longs(e).iter() {
+                out.push_str(&format(" -l {}", fish_escape(l, false)))
+            }
+            if !e.help.is_empty() {
+                out.push_str(&format(" -d '{}'", fish_escape(&e.help, false)))
+            }
+            if e.takes {
+                if e.values.is_empty() {
+                    out.push_str(" -r")
+                } else {
+                    let mut vals: Vec<String> = Vec::new()
+                    for &v in e.values.iter() {
+                        vals.push(format("{}\\t''", fish_value(v)))
+                    }
+                    out.push_str(&format(" -r -f -a \"{}\"", vals.join("\n")))
+                }
+            }
+            out.push('\n')
+        }
+    }
+    out
+}
+
+/// Option rows first, then flags, each as `row(text, tooltip, is_short)`.
+fn rows(ents: &[Ent], row: fn(&str, &str, bool) -> String) -> String {
+    let mut out = String::new()
+    for pass in 0..2 {
+        for e in ents.iter() {
+            if (pass == 0) != e.takes {
+                continue
+            }
+            if !e.short.is_empty() {
+                let tip = if e.help.is_empty() {
+                    e.short.clone()
+                } else {
+                    e.help.clone()
+                }
+                out.push_str(&row(&e.short, &tip, true))
+            }
+            let names = longs(e)
+            for l in names.iter() {
+                let tip = if e.help.is_empty() {
+                    names[0].clone()
+                } else {
+                    e.help.clone()
+                }
+                out.push_str(&row(l, &tip, false))
+            }
+        }
+    }
+    out
+}
+
+fn elvish_row(name: &str, tip: &str, short: bool) -> String {
+    let dash = if short {
+        "-"
+    } else {
+        "--"
+    }
+    format("\n            cand {dash}{name} '{}'", tip.replace("'", "''"))
+}
+
+fn elvish(spec: &Spec, ents: &[Ent]) -> String {
+    let body = format("\n        &'{}'= {{{}\n        }}", spec.name, rows(ents, elvish_row))
+    fill(tpl::ELVISH, spec.name, "@CASES@", &body)
+}
+
+fn powershell_row(name: &str, tip: &str, short: bool) -> String {
+    let dash = if short {
+        "-"
+    } else {
+        "--"
+    }
+    let pad = if short && name.chars().all(fn(c) { c.is_uppercase() }) {
+        " "
+    } else {
+        ""
+    }
+    format(
+        "\n            [CompletionResult]::new('{dash}{name}', '{dash}{name}{pad}', [CompletionResultType]::ParameterName, '{}')",
+        tip.replace("'", "''").replace("\u{2019}", "'\u{2019}").replace(
+            "\u{2018}",
+            "'\u{2018}",
+        ).replace("\u{201a}", "'\u{201a}").replace("\u{201b}", "'\u{201b}"),
+    )
+}
+
+fn powershell(spec: &Spec, ents: &[Ent]) -> String {
+    let body = format(
+        "\n        '{}' {{{}\n            break\n        }}",
+        spec.name,
+        rows(ents, powershell_row),
+    )
+    fill(tpl::POWERSHELL, spec.name, "@CASES@", &body)
+}

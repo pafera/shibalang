@@ -1,0 +1,11 @@
+[package]
+name = "keyring"
+version = "0.1.0"
+description = "system keychain access (macOS Keychain, libsecret, Windows Credential Manager), plus a memory backend"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c]
+shiba_keyring = { header = "csrc/shiba_keyring.h", sources = ["csrc/shiba_keyring.c"], include = ["csrc"] }
+
+[profile.debug]
+panic = "unwind"

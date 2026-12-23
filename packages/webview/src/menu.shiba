@@ -1,0 +1,285 @@
+//! The custom main menu: the submenus a host installs — File,
+//! Edit, View and the rest — with items that answer through a callback.
+//!
+//! The accelerator spelling is Tauri's (`CmdOrCtrl+N`, `Cmd+Shift+T`,
+//! `Alt+CmdOrCtrl+W`).
+//! `parse_accelerator` is pure shiba: it turns that spelling into the key and
+//! the modifier mask the C side sends `setKeyEquivalent:` and
+//! `setKeyEquivalentModifierMask:`, so the parsing is tested with no display.
+//! `CmdOrCtrl` is the Command key: this package is macOS only, where that is
+//! what Tauri's spelling means.
+//!
+//! An item with an accelerator is consumed by AppKit's `performKeyEquivalent:`
+//! before the page sees the keydown, so a host that rebinds chords in the
+//! page (the Rust app does) installs those items without one and only the
+//! host-global ones — Settings, New Window — with. That is the caller's
+//! choice to make here: this module installs what it is given.
+//!
+//! Predefined items carry the responder-chain actions AppKit itself defines
+//! (Undo, Cut, ..., Minimize, Zoom — and Quit, which `menu_edit_quit`'s Quit
+//! uses): with a nil target the action walks the responder chain, which is
+//! how Cmd+C/V reach a terminal pane's hidden textarea. Custom items target
+//! a handler this package retains and carry their id as the represented
+//! object, so a click reaches `App::on_menu` with the id.
+//!
+//! `set_menu` replaces whatever `menu_edit_quit` installed, and calling
+//! `menu_edit_quit` after it replaces the custom menu again: there is one
+//! main menu, so the last installer wins.
+use std::option::Option
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+/// The modifier bits `parse_accelerator` answers and the C side sends as the
+/// key-equivalent mask: the NSEvent modifier bits themselves.
+pub const MOD_CMD: u32 = 1048576
+
+pub const MOD_CTRL: u32 = 262144
+
+pub const MOD_ALT: u32 = 524288
+
+pub const MOD_SHIFT: u32 = 131072
+
+/// A parsed accelerator: the key-equivalent string (one character, or
+/// `F1`..`F12` spelled as AppKit spells a function key) and the modifier
+/// mask.
+pub struct Accelerator {
+    pub key: String
+    pub mask: u32
+}
+
+/// Parse `text` in Tauri's spelling: modifiers joined by `+` with the key
+/// last, e.g. `CmdOrCtrl+N`, `Cmd+Shift+T`, `Alt+CmdOrCtrl+W`, `F5`.
+///
+/// Modifiers, case-insensitive: `Cmd`, `CmdOrCtrl`, `Ctrl`, `Alt`, `Shift`
+/// (also `Control`, `Option`, `Super` and `Meta`). Splitting is on `+` bytes
+/// only, so a single `+` key is written `Plus`. The key is one character (a
+/// letter keeps the case the caller wrote; AppKit's masks carry Shift
+/// separately) or an F-key `F1`..`F12`. Anything else — an empty part, two
+/// keys, an unknown modifier, a duplicate — is `None`, never a guess.
+pub fn parse_accelerator(text: &str) -> Option<Accelerator> {
+    if text.is_empty() {
+        return None
+    }
+    let mut mask: u32 = 0
+    let mut key: Option<String> = None
+    let mut at = 0
+    let bytes = text.as_bytes()
+    while at <= bytes.len() {
+        let end = if at >= bytes.len() {
+            bytes.len()
+        } else {
+            let mut scan = at
+            while scan < bytes.len() && bytes[scan] != 43 {
+                scan += 1
+            }
+            scan
+        }
+        let part = &text[at..end]
+        if part.is_empty() {
+            return None
+        }
+        let lower = part.to_ascii_lowercase()
+        let bit: u32 = match lower.as_str() {
+            "cmd" | "cmdorctrl" | "super" | "meta" => MOD_CMD
+            "ctrl" | "control" => MOD_CTRL
+            "alt" | "option" => MOD_ALT
+            "shift" => MOD_SHIFT
+            _ => 0
+        }
+        if bit != 0 {
+            if (mask & bit) != 0 {
+                return None
+            }
+            mask |= bit
+        } else {
+            if key.is_some() {
+                return None
+            }
+            let taken = if part.eq_ignore_ascii_case("Plus") {
+                String::from("+")
+            } else if part.len() == 1 {
+                part.to_string()
+            } else if is_function_key(part) {
+                // AppKit spells function keys `F1`..`F12`; normalize the
+                // caller's case so "f1" and "F1" install the same chord.
+                part.to_ascii_uppercase()
+            } else {
+                return None
+            }
+            key = Some(taken)
+        }
+        if end >= bytes.len() {
+            break
+        }
+        at = end + 1
+    }
+    match key {
+        Some(found) => Some(Accelerator { key: found, mask })
+        None => None
+    }
+}
+
+/// Whether `part` is `F1`..`F12`, the function keys AppKit spells out.
+fn is_function_key(part: &str) -> bool {
+    let bytes = part.as_bytes()
+    if bytes.len() < 2 || bytes.len() > 3 {
+        return false
+    }
+    if bytes[0] != 70 && bytes[0] != 102 {
+        return false
+    }
+    let mut number: u32 = 0
+    let mut at = 1
+    while at < bytes.len() {
+        if bytes[at] < 48 || bytes[at] > 57 {
+            return false
+        }
+        number = number * 10 + (bytes[at] - 48) as u32
+        at += 1
+    }
+    number >= 1 && number <= 12
+}
+
+/// One predefined menu item: an action AppKit sends down the responder chain
+/// with a nil target. C owns each one's title, key and mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predefined {
+    About
+    Undo
+    Redo
+    Cut
+    Copy
+    Paste
+    SelectAll
+    Minimize
+    Zoom
+    Close
+    /// Not in the task's ten: `menu_edit_quit`'s Quit, so a custom app menu
+    /// can end in the same `terminate:` item.
+    Quit
+}
+
+/// The code `predefined` is in the spec, matching C's table.
+fn predefined_code(item: Predefined) -> u32 {
+    match item {
+        Predefined::About => 0
+        Predefined::Undo => 1
+        Predefined::Redo => 2
+        Predefined::Cut => 3
+        Predefined::Copy => 4
+        Predefined::Paste => 5
+        Predefined::SelectAll => 6
+        Predefined::Minimize => 7
+        Predefined::Zoom => 8
+        Predefined::Close => 9
+        Predefined::Quit => 10
+    }
+}
+
+/// What one menu item is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// A host item: a click answers its `id` to `App::on_menu`.
+    Item(MenuItemSpec)
+    /// An AppKit predefined item (see `Predefined`).
+    Predefined(Predefined)
+    /// A separator line.
+    Separator
+}
+
+/// A host menu item. `id` is answered verbatim to the menu callback;
+/// `accelerator` is Tauri's spelling, parsed by `parse_accelerator` — an
+/// invalid one makes `App::set_menu` an `Err` rather than a dead chord.
+/// `enabled: false` installs it greyed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItemSpec {
+    pub id: String
+    pub title: String
+    pub accelerator: Option<String>
+    pub enabled: bool
+}
+
+/// One top-level submenu: the title the menu bar shows and its entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmenuSpec {
+    pub title: String
+    pub items: Vec<MenuEntry>
+}
+
+/// Replace `ch` with a space: titles and ids ride one tab-separated field in
+/// the spec, so a tab or newline in one would change what the field means.
+fn flat(text: &str) -> String {
+    let mut out = String::new()
+    let mut chars = text.chars()
+    while let Some(ch) = chars.next() {
+        if ch == '\t' || ch == '\n' || ch == '\r' {
+            out.push(' ')
+        } else {
+            out.push(ch)
+        }
+    }
+    out
+}
+
+/// Encode `menus` in the spec `shiba_wv_app_set_menu` reads: one submenu per
+/// line, `t<title>` then tab-separated entries — `s` (separator), `p<code>`
+/// (predefined) or `c<id>|<title>|<key>|<mask>|<enabled>` (custom, key and
+/// mask already parsed). An invalid accelerator is an `Err` naming the item,
+/// before AppKit is touched.
+pub fn encode(menus: &[SubmenuSpec]) -> Result<String, String> {
+    let mut out = String::new()
+    let mut top = 0
+    while top < menus.len() {
+        let submenu = &menus[top]
+        out.push('t')
+        out.push_str(&flat(&submenu.title))
+        let mut at = 0
+        while at < submenu.items.len() {
+            out.push('\t')
+            match &submenu.items[at] {
+                MenuEntry::Separator => out.push('s')
+                MenuEntry::Predefined(which) => {
+                    out.push('p')
+                    out.push_str(&predefined_code(*which).to_string())
+                }
+                MenuEntry::Item(spec) => {
+                    let (key, mask): (String, u32) = match &spec.accelerator {
+                        Some(text) => match parse_accelerator(text) {
+                            Some(parsed) => (parsed.key, parsed.mask)
+                            None => {
+                                return Err(
+                                    format(
+                                        "menu item {} has an invalid accelerator {text}",
+                                        spec.id,
+                                    ),
+                                )
+                            }
+                        }
+                        None => (String::new(), 0)
+                    }
+                    out.push('c')
+                    out.push_str(&flat(&spec.id))
+                    out.push('|')
+                    out.push_str(&flat(&spec.title))
+                    out.push('|')
+                    out.push_str(&key)
+                    out.push('|')
+                    out.push_str(&mask.to_string())
+                    out.push('|')
+                    out.push_str(
+                        if spec.enabled {
+                            "1"
+                        } else {
+                            "0"
+                        },
+                    )
+                }
+            }
+            at += 1
+        }
+        out.push('\n')
+        top += 1
+    }
+    Ok(out)
+}

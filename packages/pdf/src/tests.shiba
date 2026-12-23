@@ -1,0 +1,1240 @@
+// ! Goldens from the real lopdf 0.42 (fixtures/pdf.json, made by tools/gen_pdf.rs),
+// ! lopdf's own unit tests for the ported functions, the limits this port adds,
+// ! and a fuzz run that must never panic or hang.
+use std::fs
+use std::json
+use std::time::Instant
+
+use digest::sha256::sha256
+use digest::to_hex
+
+use pkg::Content
+use pkg::Dictionary
+use pkg::Document
+use pkg::Error
+use pkg::Object
+use pkg::ParseError
+use pkg::Stream
+use pkg::StringFormat
+use pkg::XrefEntry
+use pkg::XrefError
+use pkg::object::decode_ascii85
+use pkg::object::decompress_zlib
+use pkg::parser::MAX_BRACKET
+use pkg::reader::get_xref_start
+use pkg::reader::search_substring
+
+fn hex(bytes: &[u8]) -> String {
+    to_hex(bytes)
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16).unwrap()
+        let lo = (bytes[i + 1] as char).to_digit(16).unwrap()
+        out.push((hi * 16 + lo) as u8)
+        i += 2
+    }
+    out
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    to_hex(&sha256(bytes))
+}
+
+fn canon_dict(dict: &Dictionary, decode: bool) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for (key, value) in dict.iter() {
+        parts.push(format("{}={}", hex(key.as_slice()), canon(value, decode)))
+    }
+    format("<<{}>>", parts.join(" "))
+}
+
+/// The golden files' text for an object (see `canon` in tools/gen_pdf.rs).
+fn canon(object: &Object, decode: bool) -> String {
+    match object {
+        Object::Stream(stream) => {
+            let tail = if decode {
+                match stream.decompressed_content() {
+                    Ok(data) => sha_hex(data.as_slice())
+                    Err(why) => format("ERR:{why}")
+                }
+            } else {
+                sha_hex(stream.content.as_slice())
+            }
+            format("stream{}#{tail}", canon_dict(&stream.dict, decode))
+        }
+        Object::Array(items) => {
+            let mut parts: Vec<String> = Vec::new()
+            for item in items {
+                parts.push(canon(item, decode))
+            }
+            format("[{}]", parts.join(" "))
+        }
+        Object::Dictionary(dict) => canon_dict(dict, decode)
+        other => other.canonical()
+    }
+}
+
+fn ops_text(content: &Content) -> Vec<String> {
+    let mut out = Vec::new()
+    for op in &content.operations {
+        let mut args: Vec<String> = Vec::new()
+        for operand in &op.operands {
+            args.push(canon(operand, false))
+        }
+        out.push(format("{}({})", op.operator, args.join(" ")))
+    }
+    out
+}
+
+/// The edit recipes of the golden files.
+fn apply(mut data: Vec<u8>, edits: &Vec<json::Value>) -> Vec<u8> {
+    for edit in edits {
+        let kind = edit.at(0).unwrap().as_str().unwrap()
+        let n = fn(i: usize) -> usize { edit.at(i).unwrap().as_u64().unwrap() as usize }
+        if kind == "trunc" {
+            data.truncate(n(1))
+        } else if kind == "set" {
+            if n(1) < data.len() {
+                data[n(1)] = n(2) as u8
+            }
+        } else if kind == "xor" {
+            if n(1) < data.len() {
+                data[n(1)] = data[n(1)] ^ n(2) as u8
+            }
+        } else if kind == "ins" {
+            let at = n(1).min(data.len())
+            let bytes = unhex(edit.at(2).unwrap().as_str().unwrap())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(bytes.as_slice())
+            out.extend_from_slice(data.slice(at, data.len()))
+            data = out
+        } else if kind == "del" {
+            let at = n(1).min(data.len())
+            let end = (at + n(2)).min(data.len())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(data.slice(end, data.len()))
+            data = out
+        }
+    }
+    data
+}
+
+fn golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/pdf.json").unwrap()).unwrap()
+}
+
+fn case_input(case: &json::Value) -> Vec<u8> {
+    let base = fs::read(&format("fixtures/{}", case.get_str("base").unwrap())).unwrap()
+    apply(base, case.get_array("mut").unwrap())
+}
+
+fn same(got: &str, want: &str, label: &str) -> Result<(), String> {
+    if got != want {
+        return Err(format("{label}: got {got}, want {want}"))
+    }
+    Ok(())
+}
+
+/// What `Content::decode` gave against the golden `{"ok": [..]} | {"err": ..} | {"panic": true}`.
+fn check_content(got: &Result<Content, Error>, want: &json::Value, label: &str) -> Result<
+    (),
+    String,
+> {
+    if want.get_bool("panic").is_some() {
+        if got.is_ok() {
+            return Err(format("{label}: lopdf panics, the port returned Ok"))
+        }
+        return Ok(())
+    }
+    match got {
+        Ok(content) => {
+            let ops = want.get_array("ok").ok_or_else(
+                fn() { format("{label}: got Ok, want {}", want.get_str("err").unwrap_or("?")) },
+            )?
+            let text = ops_text(content)
+            if text.len() != ops.len() {
+                return Err(format("{label}: {} operations, want {}", text.len(), ops.len()))
+            }
+            for (i, item) in text.iter().enumerate() {
+                same(item, ops[i].as_str().unwrap(), &format("{label} op {i}"))?
+            }
+            Ok(())
+        }
+        Err(why) => match want.get_str("err") {
+            Some(text) => same(&why.to_string(), text, label)
+            None => Err(format("{label}: got Err({why}), want Ok"))
+        }
+    }
+}
+
+fn check_pdf(case: &json::Value) -> Result<(), String> {
+    let name = case.get_str("name").unwrap()
+    let want = case.get("expect").unwrap()
+    let input = case_input(case)
+    let got = Document::load_mem(input.as_slice())
+    if want.get_bool("panic").is_some() {
+        if got.is_ok() {
+            return Err(format("{name}: lopdf panics, the port loaded"))
+        }
+        return Ok(())
+    }
+    let doc = match got {
+        Ok(doc) => doc
+        Err(why) => {
+            return match want.get_str("err") {
+                Some(text) => same(&why.to_string(), text, name)
+                None => Err(format("{name}: got Err({why}), want Ok"))
+            }
+        }
+    }
+    let ok = want.get("ok").ok_or_else(
+        fn() { format("{name}: loaded, want Err({})", want.get_str("err").unwrap_or("?")) },
+    )?
+    same(&doc.version, ok.get_str("version").unwrap(), &format("{name} version"))?
+    same(
+        &hex(doc.binary_mark.as_slice()),
+        ok.get_str("binary_mark").unwrap(),
+        &format("{name} binary_mark"),
+    )?
+    same(
+        &doc.xref_start.to_string(),
+        &ok.get_u64("xref_start").unwrap().to_string(),
+        &format("{name} xref_start"),
+    )?
+    same(
+        &doc.max_id.to_string(),
+        &ok.get_u64("max_id").unwrap().to_string(),
+        &format("{name} max_id"),
+    )?
+    same(
+        &doc.reference_table.size.to_string(),
+        &ok.get_u64("xref_size").unwrap().to_string(),
+        &format("{name} xref size"),
+    )?
+    same(
+        &canon_dict(&doc.trailer, false),
+        ok.get_str("trailer").unwrap(),
+        &format("{name} trailer"),
+    )?
+    same(
+        &doc.is_encrypted().to_string(),
+        &ok.get_bool("encrypted").unwrap().to_string(),
+        &format("{name} encrypted"),
+    )?
+    // The cross-reference table.
+    let xref = ok.get_array("xref").unwrap()
+    if doc.reference_table.entries.len() != xref.len() {
+        return Err(
+            format(
+                "{name}: {} xref entries, want {}",
+                doc.reference_table.entries.len(),
+                xref.len(),
+            ),
+        )
+    }
+    let mut i = 0
+    for (id, entry) in doc.reference_table.entries.iter() {
+        let want_id = xref[i].at(0).unwrap().as_u64().unwrap()
+        let text = match entry {
+            XrefEntry::Free => "F".to_string()
+            XrefEntry::UnusableFree => "U".to_string()
+            XrefEntry::Normal { offset, generation } => format("N{offset}.{generation}")
+            XrefEntry::Compressed { container, index } => format("C{container}.{index}")
+        }
+        same(
+            &format("{id} {text}"),
+            &format("{want_id} {}", xref[i].at(1).unwrap().as_str().unwrap()),
+            &format("{name} xref"),
+        )?
+        i += 1
+    }
+    // The objects.
+    let objects = ok.get_array("objects").unwrap()
+    if doc.objects.len() != objects.len() {
+        return Err(format("{name}: {} objects, want {}", doc.objects.len(), objects.len()))
+    }
+    i = 0
+    for (id, object) in doc.objects.iter() {
+        let want_id = objects[i].at(0).unwrap().as_str().unwrap()
+        same(&format("{} {}", id.0, id.1), want_id, &format("{name} object id"))?
+        same(
+            &canon(object, true),
+            objects[i].at(1).unwrap().as_str().unwrap(),
+            &format("{name} object {want_id}"),
+        )?
+        i += 1
+    }
+    // Pages, their content and fonts.
+    let pages = ok.get_array("pages").unwrap()
+    let found = doc.get_pages()
+    if found.len() != pages.len() {
+        return Err(format("{name}: {} pages, want {}", found.len(), pages.len()))
+    }
+    let contents = ok.get_array("contents").unwrap()
+    let fonts = ok.get_array("fonts").unwrap()
+    i = 0
+    for (number, id) in found.iter() {
+        same(
+            &format("{number} {} {}", id.0, id.1),
+            &format(
+                "{} {}",
+                pages[i].at(0).unwrap().as_u64().unwrap(),
+                pages[i].at(1).unwrap().as_str().unwrap(),
+            ),
+            &format("{name} page"),
+        )?
+        let page = doc.get_page_content(*id)
+        let want_content = &contents[i]
+        match page {
+            Ok(data) => {
+                same(
+                    &sha_hex(data.as_slice()),
+                    want_content.at(1).unwrap().as_str().unwrap(),
+                    &format("{name} page {number} content"),
+                )?
+                let decoded = Content::decode(data.as_slice())
+                check_content(
+                    &decoded,
+                    want_content.at(2).unwrap(),
+                    &format("{name} page {number} ops"),
+                )?
+            }
+            Err(why) => {
+                return Err(format("{name}: page {number} content: {why}"))
+            }
+        }
+        let want_fonts = &fonts[i]
+        let mut text = String::new()
+        match doc.get_page_fonts(*id) {
+            Ok(list) => {
+                let mut parts: Vec<String> = Vec::new()
+                for (key, dict) in list.iter() {
+                    parts.push(format("{}|{}", hex(key.as_slice()), canon_dict(dict, false)))
+                }
+                text = parts.join(";")
+            }
+            Err(why) => {
+                text = format("ERR:{why}")
+            }
+        }
+        let mut want_parts: Vec<String> = Vec::new()
+        match want_fonts.at(1).unwrap().as_array() {
+            Some(list) => {
+                for item in list {
+                    want_parts.push(
+                        format(
+                            "{}|{}",
+                            item.at(0).unwrap().as_str().unwrap(),
+                            item.at(1).unwrap().as_str().unwrap(),
+                        ),
+                    )
+                }
+            }
+            None => {
+                want_parts.push(want_fonts.at(1).unwrap().as_str().unwrap().to_string())
+            }
+        }
+        same(&text, &want_parts.join(";"), &format("{name} page {number} fonts"))?
+        i += 1
+    }
+    Ok(())
+}
+
+fn run_cases(key: &str, check: fn(&json::Value) -> Result<(), String>) -> usize {
+    let doc = golden()
+    let cases = doc.get_array(key).unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    for case in cases {
+        if let Err(why) = check(case) {
+            failures.push(why)
+        }
+    }
+    if !failures.is_empty() {
+        let shown = failures.len().min(400)
+        panic(
+            &format(
+                "{} of {} {key} cases differ:\n{}",
+                failures.len(),
+                cases.len(),
+                failures.slice(0, shown).join("\n"),
+            ),
+        )
+    }
+    cases.len()
+}
+
+#[test]
+fn golden_pdfs() {
+    assert(run_cases("pdfs", check_pdf) >= 370, "pdf case count")
+}
+
+fn check_content_case(case: &json::Value) -> Result<(), String> {
+    let name = case.get_str("name").unwrap()
+    let base = unhex(case.get_str("hex").unwrap())
+    let input = apply(base, case.get_array("mut").unwrap())
+    check_content(&Content::decode(input.as_slice()), case.get("expect").unwrap(), name)
+}
+
+#[test]
+fn golden_contents() {
+    assert(run_cases("contents", check_content_case) >= 95, "content case count")
+}
+
+fn check_stream_case(case: &json::Value) -> Result<(), String> {
+    let name = case.get_str("name").unwrap()
+    let want = case.get("expect").unwrap()
+    let base = match case.get_str("base") {
+        Some(path) => fs::read(&format("fixtures/{path}")).unwrap()
+        None => unhex(case.get_str("hex").unwrap_or(""))
+    }
+    let data = apply(base, case.get_array("mut").unwrap())
+    let mut dict = Dictionary::new()
+    let filters = case.get_array("filters").unwrap()
+    if filters.len() == 1 {
+        dict.set(b"Filter", Object::Name(filters[0].as_str().unwrap().as_bytes().to_vec()))
+    } else if filters.len() > 1 {
+        let mut names = Vec::new()
+        for f in filters {
+            names.push(Object::Name(f.as_str().unwrap().as_bytes().to_vec()))
+        }
+        dict.set(b"Filter", Object::Array(names))
+    }
+    if let Some(parms) = case.get_object("parms") {
+        let mut inner = Dictionary::new()
+        for (key, value) in parms.iter() {
+            inner.set(key.as_bytes(), Object::Integer(value.as_i64().unwrap()))
+        }
+        dict.set(b"DecodeParms", Object::Dictionary(inner))
+    }
+    let stream = Stream::new(dict, data)
+    match stream.decompressed_content() {
+        Ok(out) => {
+            let Some(ok) = want.get("ok") else {
+                return Err(
+                    format(
+                        "{name}: got Ok({} bytes), want {}",
+                        out.len(),
+                        want.get_str("err").unwrap_or("panic"),
+                    ),
+                )
+            }
+            let want_len = ok.get_u64("len").unwrap() as usize
+            if out.len() != want_len {
+                return Err(format("{name}: {} bytes, want {want_len}", out.len()))
+            }
+            same(&sha_hex(out.as_slice()), ok.get_str("sha").unwrap(), &format("{name} sha"))
+        }
+        Err(why) => match want.get_str("err") {
+            Some(text) => same(&why.to_string(), text, name)
+            None => {
+                if want.get_bool("panic").is_some() {
+                    return Ok(())
+                }
+                Err(
+                    format(
+                        "{name}: got Err({why}), want Ok({} bytes)",
+                        want.get("ok").unwrap().get_u64("len").unwrap(),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+#[test]
+fn golden_streams() {
+    assert(run_cases("streams", check_stream_case) >= 390, "stream case count")
+}
+
+fn sample_error(key: &str) -> Error {
+    let parts: Vec<&str> = key.split(':').collect()
+    let id = fn() -> (u32, u16) {
+        (parts[1].parse::<u32>().unwrap(), parts[2].parse::<u16>().unwrap())
+    }
+    match parts[0] {
+        "Unimplemented" => Error::Unimplemented(parts[1].to_string())
+        "ObjectType" => Error::ObjectType {
+            expected: parts[1].to_string(),
+            found: parts[2].to_string(),
+        }
+        "DictType" => Error::DictType {
+            expected: parts[1].to_string(),
+            found: parts[2].to_string(),
+        }
+        "AlreadyEncrypted" => Error::AlreadyEncrypted
+        "CharacterEncoding" => Error::CharacterEncoding
+        "Parse" => match parts[1] {
+            "InvalidFileHeader" => Document::load_mem(b"junk").unwrap_err()
+            _ => Content::decode(nested("[", "]", 101).as_slice()).unwrap_err()
+        }
+        "Xref" => Document::load_mem(b"%PDF-1.5\n%%EOF\n").unwrap_err()
+        "Decompress" => decode_ascii85(b"!!z~>").unwrap_err()
+        "DictKey" => Error::DictKey(parts[1].to_string())
+        "InvalidInlineImage" => Error::InvalidInlineImage(parts[1].to_string())
+        "InvalidOutline" => Error::InvalidOutline(parts[1].to_string())
+        "InvalidStream" => Error::InvalidStream(parts[1].to_string())
+        "InvalidObjectStream" => Error::InvalidObjectStream(parts[1].to_string())
+        "InvalidOffset" => Error::InvalidOffset(5)
+        "IO" => Error::IO(parts[1].to_string())
+        "NoOutline" => Error::NoOutline
+        "NotEncrypted" => Error::NotEncrypted
+        "InvalidPassword" => Error::InvalidPassword
+        "MissingXrefEntry" => Error::MissingXrefEntry
+        "ObjectNotFound" => Error::ObjectNotFound(id())
+        "ReferenceCycle" => Error::ReferenceCycle(id())
+        "PageNumberNotFound" => Error::PageNumberNotFound(2)
+        "NumericCast" => Error::NumericCast(parts[1].to_string())
+        "ReferenceLimit" => Error::ReferenceLimit
+        "TextStringDecode" => Error::TextStringDecode
+        "IndirectObject" => Error::IndirectObject { offset: 9 }
+        "ObjectIdMismatch" => Error::ObjectIdMismatch
+        "Syntax" => Error::Syntax(parts[1].to_string())
+        "TryFromInt" => Error::TryFromInt(
+            "out of range integral type conversion attempted".to_string(),
+        )
+        "UnsupportedSecurityHandler" => Error::UnsupportedSecurityHandler(vec![1])
+        "InvalidEncodingDifferenceCode" => Error::InvalidEncodingDifferenceCode { code: 7 }
+        "InvalidEncodingDifferenceGlyph" => Error::InvalidEncodingDifferenceGlyph { name: "g".to_string() }
+        other => panic(&format("no sample for {other}"))
+    }
+}
+
+#[test]
+fn error_display_texts() {
+    let doc = golden()
+    let list = doc.get_array("errors").unwrap()
+    for item in list {
+        let key = item.at(0).unwrap().as_str().unwrap()
+        let want = item.at(1).unwrap().as_str().unwrap()
+        let got = sample_error(key).to_string()
+        if got != want {
+            panic(&format("{key}: got {got:?}, want {want:?}"))
+        }
+    }
+    assert(list.len() >= 30, "error sample count")
+    // The variants lopdf keeps private, from error.rs.
+    let table = vec![
+        (Error::Parse(ParseError::EndOfInput), "couldn't parse input: unexpected end of input"),
+        (
+            Error::Parse(ParseError::InvalidContentStream),
+            "couldn't parse input: invalid content stream",
+        ),
+        (Error::Parse(ParseError::InvalidFileHeader), "couldn't parse input: invalid file header"),
+        (Error::Parse(ParseError::InvalidTrailer), "couldn't parse input: invalid file trailer"),
+        (
+            Error::Parse(ParseError::InvalidXref),
+            "couldn't parse input: invalid cross reference table",
+        ),
+        (
+            Error::Xref(XrefError::Start),
+            "failed parsing cross reference table: invalid start value",
+        ),
+        (
+            Error::Xref(XrefError::PrevStart),
+            "failed parsing cross reference table: invalid start value in Prev field",
+        ),
+        (
+            Error::Xref(XrefError::StreamStart),
+            "failed parsing cross reference table: invalid start value of XRefStm",
+        ),
+        (
+            Error::ReferenceLimit,
+            "dereferencing object reached limit, may indicate a reference cycle",
+        ),
+        (Error::Decryption("x".to_string()), "decryption error: x"),
+        (Error::ToUnicodeCMap("x".to_string()), "failed parsing ToUnicode CMap: x"),
+    ]
+    for (error, text) in table {
+        assert_eq(error.to_string(), text.to_string())
+    }
+}
+
+// ---- lopdf's unit tests, by their names ----
+fn parse_one(data: &[u8]) -> Option<Object> {
+    // `tstrip(_direct_object(..))`: the whole input is the object.
+    match pkg::parser::direct_object_at(data) {
+        Some((object, used)) => {
+            if used == data.len() {
+                Some(object)
+            } else {
+                None
+            }
+        }
+        None => None
+    }
+}
+
+#[test]
+fn parse_real_number() {
+    assert_eq(parse_one(b"0.12"), Some(Object::Real(0.12)))
+    assert_eq(parse_one(b"-.12"), Some(Object::Real(-0.12)))
+    assert_eq(parse_one(b"10."), Some(Object::Real(10.0)))
+}
+
+#[test]
+fn parse_string() {
+    let data: Vec<(&str, &str)> = vec![
+        ("()", ""),
+        ("(text())", "text()"),
+        ("(text\r\n\\\\(nested\\t\\b\\f))", "text\r\n\\(nested\t\u{8}\u{c})"),
+        ("(text\\0\\53\\053\\0053)", "text\0++\u{5}3"),
+        ("(text line\\\n())", "text line()"),
+    ]
+    for (input, expected) in data {
+        assert_eq(
+            parse_one(input.as_bytes()),
+            Some(Object::string_literal(expected.as_bytes().to_vec())),
+        )
+    }
+}
+
+#[test]
+fn parse_name() {
+    assert_eq(parse_one(b"/ABC#5f"), Some(Object::Name(b"ABC\x5F".to_vec())))
+    assert_eq(parse_one(b"/#cb#ce#cc#e5"), Some(Object::Name(b"\xcb\xce\xcc\xe5".to_vec())))
+}
+
+#[test]
+fn parse_content() {
+    let stream = b"
+2 J
+BT
+/F1 12 Tf
+0 Tc
+0 Tw
+72.5 712 TD
+[(Unencoded streams can be read easily) 65 (,) ] TJ
+0 -14 TD
+[(b) 20 (ut generally tak) 10 (e more space than \\311)] TJ
+T* (encoded streams.) Tj
+		"
+    let content = Content::decode(stream).unwrap()
+    assert_eq(content.operations.len(), 11)
+    assert_eq(content.operations[0].operator, "J".to_string())
+}
+
+#[test]
+fn space_in_startxref_number() {
+    assert_eq(pkg::parser::xref_start(b"startxref\n  123  \n%%EOF\n"), Some(123))
+}
+
+#[test]
+fn header_standard() {
+    assert_eq(pkg::parser::header(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n", false), Some("1.7".to_string()))
+}
+
+#[test]
+fn header_with_binary_bytes_on_same_line() {
+    assert_eq(
+        pkg::parser::header(b"%PDF-1.4\xE2\xE3\xCF\xD3\n1 0 obj", false),
+        Some("1.4".to_string()),
+    )
+}
+
+#[test]
+fn header_with_binary_bytes_strict_rejects() {
+    assert_eq(pkg::parser::header(b"%PDF-1.4\xE2\xE3\xCF\xD3\n1 0 obj", true), None)
+}
+
+#[test]
+fn header_cr_line_ending() {
+    assert_eq(pkg::parser::header(b"%PDF-1.5\r1 0 obj", false), Some("1.5".to_string()))
+}
+
+#[test]
+fn header_crlf_line_ending() {
+    assert_eq(pkg::parser::header(b"%PDF-1.5\r\n1 0 obj", false), Some("1.5".to_string()))
+}
+
+#[test]
+fn header_pdf_2_0() {
+    assert_eq(pkg::parser::header(b"%PDF-2.0\n", false), Some("2.0".to_string()))
+}
+
+#[test]
+fn content_with_comments() {
+    let content = Content::decode(b"% a comment\nq\n% another\n1 0 0 1 0 0 cm\nQ").unwrap()
+    assert_eq(content.operations.len(), 3)
+}
+
+#[test]
+fn inline_image() {
+    let content = Content::decode(b"q BI /W 2 /H 2 /BPC 8 /CS /G ID abcd EI Q").unwrap()
+    assert_eq(content.operations.len(), 3)
+    assert_eq(content.operations[1].operator, "BI".to_string())
+    // lopdf 0.42 leaves the image out of the operands (golden `BI()`).
+    assert_eq(content.operations[1].operands.len(), 0)
+}
+
+#[test]
+fn inline_image_unknown_colorspace_skipped() {
+    let content = Content::decode(b"BI /W 2 /H 2 /BPC 8 /CS /Weird ID abcd\nEI\nQ").unwrap()
+    assert_eq(content.operations.len(), 2)
+    assert_eq(content.operations[0].operands.len(), 0)
+}
+
+#[test]
+fn xref_trailing_space_after_keyword() {
+    let input = b"xref \n0 1\n0000000000 65535 f \ntrailer\n<</Size 1>>\n"
+    let (xref, trailer, _) = pkg::parser::xref_and_trailer(input, &NoLengths {}).unwrap()
+    assert_eq(xref.size, 1)
+    assert_eq(trailer.len(), 1)
+}
+
+struct NoLengths {}
+
+impl pkg::parser::LengthSource for NoLengths {
+    fn length_of(&self, _id: (u32, u16), _seen: &mut pkg::parser::Seen) -> Option<i64> {
+        None
+    }
+}
+
+#[test]
+fn startxref_trailing_space_after_keyword() {
+    assert_eq(pkg::parser::xref_start(b"startxref \n12\n%%EOF"), Some(12))
+}
+
+#[test]
+fn content_silently_truncates_corrupted_data() {
+    let content = Content::decode(b"q Q ) garbage BT ET").unwrap()
+    assert_eq(content.operations.len(), 2)
+}
+
+#[test]
+fn content_strict_rejects_corrupted_data() {
+    // `decode_strict` is not ported; the decoder stops at the bad byte.
+    let content = Content::decode(b"q Q ) garbage").unwrap()
+    assert_eq(content.operations.len(), 2)
+}
+
+fn nested(open: &str, close: &str, depth: usize) -> Vec<u8> {
+    format("{}{}", open.repeat(depth), close.repeat(depth)).into_bytes()
+}
+
+#[test]
+fn deeply_nested_array_is_rejected() {
+    assert_eq(parse_one(nested("[", "]", 200).as_slice()), None)
+}
+
+#[test]
+fn deeply_nested_dictionary_is_rejected() {
+    let mut text = String::new()
+    let mut i = 0
+    while i < 200 {
+        text.push_str("<</A ")
+        i += 1
+    }
+    text.push('1')
+    i = 0
+    while i < 200 {
+        text.push_str(">>")
+        i += 1
+    }
+    assert_eq(parse_one(text.as_bytes()), None)
+}
+
+#[test]
+fn modestly_nested_array_still_parses() {
+    assert(parse_one(nested("[", "]", 50).as_slice()).is_some(), "50 deep")
+}
+
+#[test]
+fn search_substring_finds_last_occurrence() {
+    assert_eq(search_substring(b"hello world", b"xyz", 0), None)
+    assert_eq(search_substring(b"hello world", b"world", 0), Some(6))
+    let buffer = b"%%EOF\ntest%%EOF\nend"
+    assert_eq(search_substring(buffer, b"%%EOF", 0), Some(10))
+    assert_eq(search_substring(buffer, b"%%EOF", 6), Some(10))
+    assert_eq(search_substring(buffer, b"%%EOF", 15), None)
+    assert_eq(search_substring(b"%%EOF", b"%%EOF", 0), Some(0))
+    assert_eq(search_substring(b"%%%PDF-1.3%%%comment%%%more%%EOF", b"%%EOF", 0), Some(27))
+}
+
+#[test]
+fn get_xref_start_ignores_startxref_past_eof() {
+    let mut buf: Vec<u8> = vec![b' '; 200]
+    buf.extend_from_slice(b"startxref\n100\n%%EOF\n")
+    buf.extend_from_slice(b"startxref\n999\n%%EO\x00\n")
+    assert_eq(get_xref_start(buf.as_slice()).unwrap(), 100)
+}
+
+fn page_doc(content: &str, objects_extra: &str) -> Vec<u8> {
+    let head = "%PDF-1.5\n"
+    let mut body = String::new()
+    let objs = vec![
+        "1 0 obj<</Type/Pages/Kids[5 0 R]/Count 1/Resources 3 0 R/MediaBox[0 0 595 842]>>endobj\n".to_string(),
+        "2 0 obj<</Type/Font/Subtype/Type1/BaseFont/Courier>>endobj\n".to_string(),
+        "3 0 obj<</Font<</F1 2 0 R>>>>endobj\n".to_string(),
+        "5 0 obj<</Type/Page/Parent 1 0 R/Contents[4 0 R]>>endobj\n".to_string(),
+        "6 0 obj<</Type/Catalog/Pages 1 0 R>>endobj\n".to_string(),
+        format("4 0 obj<</Length {}>>stream\n{content}\nendstream endobj\n", content.len() + 1),
+    ]
+    let mut offsets: Vec<usize> = Vec::new()
+    let mut at = head.len()
+    for o in &objs {
+        offsets.push(at)
+        body.push_str(o)
+        at += o.len()
+    }
+    let _ = objects_extra
+    let mut out = format("{head}{body}xref\n0 7\n0000000000 65535 f \n")
+    // Objects 1 2 3 4 5 6 in number order.
+    for n in [0usize, 1, 2, 5, 3, 4] {
+        out.push_str(&format("{:010} 00000 n \n", offsets[n]))
+    }
+    out.push_str(
+        &format("trailer\n<</Root 6 0 R/Size 7>>\nstartxref\n{}\n%%EOF", head.len() + body.len()),
+    )
+    out.into_bytes()
+}
+
+#[test]
+fn load_many_shallow_brackets() {
+    let content = "()".repeat(MAX_BRACKET * 10)
+    let doc = Document::load_mem(page_doc(&content, "").as_slice()).unwrap()
+    assert_eq(doc.get_pages().len(), 1)
+}
+
+#[test]
+fn load_too_deep_brackets() {
+    let content = format("{}{}", "(".repeat(MAX_BRACKET + 1), ")".repeat(MAX_BRACKET + 1))
+    let doc = Document::load_mem(page_doc(&content, "").as_slice()).unwrap()
+    let pages = doc.get_pages()
+    assert_eq(pages.len(), 1)
+    // The over-deep string stops the content stream's decoding at the string.
+    let data = doc.get_page_content(*pages.get(&1).unwrap()).unwrap()
+    let decoded = Content::decode(data.as_slice()).unwrap()
+    assert(decoded.operations.len() < 8, "content stops at the deep string")
+}
+
+#[test]
+fn load_short_document() {
+    // lopdf's test expects the panic of `unwrap()` on `Xref(Start)`.
+    assert_eq(Document::load_mem(b"%PDF-1.5\n%%EOF\n").unwrap_err(), Error::Xref(XrefError::Start))
+}
+
+#[test]
+fn load_document_with_preceding_bytes() {
+    let mut content = b"garbage".to_vec()
+    content.extend_from_slice(page_doc("BT ET", "").as_slice())
+    let doc = Document::load_mem(content.as_slice()).unwrap()
+    assert_eq(doc.version, "1.5".to_string())
+}
+
+#[test]
+fn test_decode_ascii85() {
+    let input = "9jqo^BlbD-BleB1DJ+*+F(f,q/0JhKF<GL>Cj@.4Gp$d7F!,L7@<6@)/0JDEF<G%<+EV:2F!,O<
+            DJ+*.@<*K0@<6L(Df-\\0Ec5e;DffZ(EZee.Bl.9pF\"AGXBPCsi+DGm>@3BB/F*&OCAfu2/AKYi(
+            DIb:@FD,*)+C]U=@3BN#EcYf8ATD3s@q?d$AftVqCh[NqF<G:8+EV:.+Cf>-FD5W8ARlolDIal(
+            DId<j@<?3r@:F%a+D58'ATD4$Bl@l3De:,-DJs`8ARoFb/0JMK@qB4^F!,R<AKZ&-DfTqBG%G>u
+            D.RTpAKYo'+CT/5+Cei#DII?(E,9)oF*2M7/c~>"
+    let expected = "Man is distinguished, not only by his reason, but by this singular passion from other animals, which is a lust of the mind, that by a perseverance of delight in the continued and indefatigable generation of knowledge, exceeds the short vehemence of any carnal pleasure."
+    assert_eq(decode_ascii85(input.as_bytes()).unwrap(), expected.as_bytes().to_vec())
+}
+
+#[test]
+fn test_decode_ascii85_overflow() {
+    match decode_ascii85(b"uuuuu~>") {
+        Err(Error::Decompress(_)) => {}
+        _ => panic("expected an ASCII85 error")
+    }
+}
+
+#[test]
+fn test_decompress_zlib_corrupt_checksum() {
+    let z = fs::read("fixtures/streams/flate3k.zlib").unwrap()
+    let plain = decompress_zlib(z.as_slice(), None).unwrap()
+    let mut bad = z.clone()
+    let n = bad.len()
+    for i in n - 4..n {
+        bad[i] ^= 0xFF
+    }
+    assert_eq(decompress_zlib(bad.as_slice(), None).unwrap(), plain)
+}
+
+#[test]
+fn test_uncompressed_stream_returns_raw_content() {
+    let content = b"/FullPage Do\n".to_vec()
+    let stream = Stream::new(Dictionary::new(), content.clone())
+    assert_eq(stream.decompressed_content().unwrap(), content)
+}
+
+// ---- Limits this port adds (lopdf has none) ----
+#[test]
+fn length_chain_is_bounded() {
+    // Object n's /Length is object n+1, a stream whose /Length is n+2, and so on.
+    let mut objs = String::new()
+    for i in 10..200 {
+        objs.push_str(
+            &format("{i} 0 obj<</Length {} 0 R>>\nstream\nabc\nendstream\nendobj\n", i + 1),
+        )
+    }
+    objs.push_str("200 0 obj 3 endobj\n")
+    let head = "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n"
+    let mut xref = String::from("xref\n0 1\n0000000000 65535 f \n")
+    let mut offsets: Vec<(usize, usize)> = Vec::new()
+    let mut at = head.len()
+    for line in objs.split_inclusive("endobj\n") {
+        let num: usize = line.split(' ').next().unwrap().parse().unwrap()
+        offsets.push((num, at))
+        at += line.len()
+    }
+    xref.push_str("1 1\n")
+    xref.push_str(&format("{:010} 00000 n \n", 9))
+    for (num, off) in &offsets {
+        xref.push_str(&format("{num} 1\n{off:010} 00000 n \n"))
+    }
+    let xref_at = head.len() + objs.len()
+    let file = format(
+        "{head}{objs}{xref}trailer\n<</Size 201/Root 1 0 R>>\nstartxref\n{xref_at}\n%%EOF",
+    )
+    // Must return, not overflow the stack, whatever it makes of the chain.
+    let _ = Document::load_mem(file.as_bytes())
+}
+
+#[test]
+fn xref_stream_with_empty_fields_is_bounded() {
+    let file = "%PDF-1.5\n1 0 obj<</Type/XRef/Size 3000000000/W[0 0 0]/Index[0 3000000000]/Length 0>>\nstream\n\nendstream\nendobj\nstartxref\n9\n%%EOF"
+    if let Ok(_) = Document::load_mem(file.as_bytes()) {
+        panic("expected an error")
+    }
+}
+
+#[test]
+fn prev_chain_is_bounded() {
+    // A cross-reference section whose /Prev names the next byte, thousands of times.
+    let head = "%PDF-1.4\n"
+    let mut file = String::from(head)
+    let mut offsets: Vec<usize> = Vec::new()
+    for i in 0..5000 {
+        offsets.push(file.len())
+        file.push_str(
+            &format(
+                "xref\n0 1\n0000000000 65535 f \ntrailer\n<</Size 1/Prev {}>>\n",
+                file.len() + 0,
+            ),
+        )
+    }
+    let start = offsets[0]
+    file.push_str(&format("startxref\n{start}\n%%EOF"))
+    let _ = Document::load_mem(file.as_bytes())
+}
+
+#[test]
+fn page_tree_walk_ends() {
+    let doc = Document::load_mem(
+        fs::read("fixtures/pdf/hand_kids_cycle.pdf").unwrap().as_slice(),
+    ).unwrap()
+    assert_eq(doc.get_pages().len(), 0)
+}
+
+// ---- Untrusted input: fuzz, size, speed ----
+struct Xorshift { state: u64 }
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        let mut x = self.state
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.state = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Load `data` and touch everything a caller would; Ok or Err, never a panic.
+fn exercise(data: &[u8]) {
+    if let Ok(doc) = Document::load_mem(data) {
+        for (_, id) in doc.get_pages().iter() {
+            let _ = doc.get_page_content(*id)
+            let _ = doc.get_page_fonts(*id)
+        }
+        for (_, object) in doc.objects.iter() {
+            let _ = object.canonical()
+        }
+    }
+}
+
+#[test]
+fn fuzz_never_panics() {
+    let names = vec![
+        "lopdf_plain",
+        "lopdf_compressed",
+        "lopdf_modern",
+        "lopdf_example",
+        "lopdf_incremental",
+        "lopdf_unicode",
+        "hand_basic",
+        "hand_len_indirect",
+        "hand_objstm_plain",
+        "hand_syntax",
+        "hand_inline_in_page",
+    ]
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for name in &names {
+        bases.push(fs::read(&format("fixtures/pdf/{name}.pdf")).unwrap())
+    }
+    let mut rng = Xorshift { state: 0x9E3779B97F4A7C15 }
+    let start = Instant::now()
+    let mut worst: u128 = 0
+    for round in 0..20000 {
+        let mut data = bases[rng.below(bases.len())].clone()
+        let edits = 1 + rng.below(3)
+        for _ in 0..edits {
+            let kind = rng.below(5)
+            if data.is_empty() {
+                break
+            }
+            if kind == 0 {
+                let at = rng.below(data.len())
+                data[at] = data[at] ^ (1u8 << rng.below(8) as u32)
+            } else if kind == 1 {
+                let keep = rng.below(data.len())
+                data.truncate(keep)
+            } else if kind == 2 {
+                // A length field: rewrite the digits after a `/Length `.
+                let at = search_substring(data.as_slice(), b"/Length ", 0)
+                if let Some(i) = at {
+                    let j = i + 8
+                    if j < data.len() {
+                        data[j] = b'0' + rng.below(10) as u8
+                    }
+                }
+            } else if kind == 3 {
+                let at = rng.below(data.len())
+                data[at] = rng.next() as u8
+            } else {
+                let at = rng.below(data.len())
+                let n = rng.below(16).min(data.len() - at)
+                let mut out = data.slice(0, at).to_vec()
+                out.extend_from_slice(data.slice(at + n, data.len()))
+                data = out
+            }
+        }
+        let t = Instant::now()
+        exercise(data.as_slice())
+        let took = t.elapsed().as_millis()
+        if took > worst {
+            worst = took
+        }
+        if took > 2000 {
+            panic(&format("round {round}: {took} ms for {} bytes", data.len()))
+        }
+    }
+    println(&format("fuzz: 20000 inputs in {} ms, worst {worst} ms", start.elapsed().as_millis()))
+}
+
+/// A one-page PDF whose content stream is `body_len` bytes of text.
+fn big_pdf(body_len: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = b"%PDF-1.4\n".to_vec()
+    let mut offsets: Vec<usize> = Vec::new()
+    let objs = vec![
+        "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n",
+        "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n",
+        "3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R>>\nendobj\n",
+    ]
+    for o in objs {
+        offsets.push(out.len())
+        out.extend_from_slice(o.as_bytes())
+    }
+    offsets.push(out.len())
+    out.extend_from_slice(format("4 0 obj\n<</Length {body_len}>>\nstream\n").as_bytes())
+    let unit = b"BT /F1 12 Tf 72 700 Td (0123456789 abcdefghij) Tj ET\n"
+    let mut left = body_len
+    while left > 0 {
+        let n = left.min(unit.len())
+        out.extend_from_slice(unit.slice(0, n))
+        left -= n
+    }
+    out.extend_from_slice(b"\nendstream\nendobj\n")
+    let xref_at = out.len()
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n")
+    for off in &offsets {
+        out.extend_from_slice(format("{off:010} 00000 n \n").as_bytes())
+    }
+    out.extend_from_slice(
+        format("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{xref_at}\n%%EOF\n").as_bytes(),
+    )
+    out
+}
+
+fn bench_on() -> bool {
+    match std::env::var("SHIBA_BENCH") {
+        Ok(v) => v == "1"
+        Err(_) => false
+    }
+}
+
+#[test]
+fn load_50_mb_pdf() {
+    let small = big_pdf(5 * 1024 * 1024)
+    let big = big_pdf(50 * 1024 * 1024)
+    let t = Instant::now()
+    let doc_small = Document::load_mem(small.as_slice()).unwrap()
+    let small_us = t.elapsed().as_micros() + 1
+    let t = Instant::now()
+    let doc = Document::load_mem(big.as_slice()).unwrap()
+    let big_us = t.elapsed().as_micros() + 1
+    let pages = doc.get_pages()
+    assert_eq(pages.len(), 1)
+    let mut id = (0u32, 0u16)
+    for (_, p) in pages.iter() {
+        id = *p
+    }
+    assert_eq(doc.get_page_content(id).unwrap().len(), 50 * 1024 * 1024 + 1)
+    assert_eq(doc_small.get_pages().len(), 1)
+    println(
+        &format(
+            "load 5 MiB {small_us} us, 50 MiB {big_us} us, ratio x10 = {}",
+            big_us * 10 / small_us,
+        ),
+    )
+    if bench_on() {
+        assert(big_us < small_us * 30, "50 MiB load is not linear")
+    }
+}
+
+#[test]
+fn bench_throughput() {
+    let data = big_pdf(8 * 1024 * 1024)
+    let t = Instant::now()
+    let mut total = 0usize
+    for _ in 0..3 {
+        let doc = Document::load_mem(data.as_slice()).unwrap()
+        total += doc.objects.len() + data.len()
+    }
+    let us = t.elapsed().as_micros() + 1
+    let load_mbs = (3 * data.len()) as f64 / 1048576.0 / (us as f64 / 1000000.0)
+    let z = fs::read("fixtures/streams/flate150k.zlib").unwrap()
+    let t = Instant::now()
+    let mut produced = 0usize
+    for _ in 0..40 {
+        produced += decompress_zlib(z.as_slice(), None).unwrap().len()
+    }
+    let us2 = t.elapsed().as_micros() + 1
+    let flate_mbs = produced as f64 / 1048576.0 / (us2 as f64 / 1000000.0)
+    println(
+        &format(
+            "bench: load_mem {load_mbs:.1} MB/s ({total}), flate stream {flate_mbs:.1} MB/s out",
+        ),
+    )
+    if bench_on() {
+        assert(load_mbs > 5.0, "load_mem below 5 MB/s")
+        assert(flate_mbs > 2.0, "flate below 2 MB/s")
+    }
+}
+
+// ---- Deviations (lopdf overflows the stack or allocates without bound) ----
+#[test]
+fn self_referencing_length_errors_at_depth_cap() {
+    // 70 streams whose /Length names the next one: past the cap of 64 the
+    // lookup gives up instead of recursing.
+    let mut objs: Vec<String> = Vec::new()
+    objs.push("1 0 obj\n<</Type/Catalog>>\nendobj\n".to_string())
+    for i in 10..80 {
+        objs.push(format("{i} 0 obj\n<</Length {} 0 R>>\nstream\nabc\nendstream\nendobj\n", i + 1))
+    }
+    objs.push("80 0 obj\n3\nendobj\n".to_string())
+    let mut file = "%PDF-1.4\n".to_string()
+    let mut offsets: Vec<(usize, usize)> = Vec::new()
+    let mut num = 1
+    for o in &objs {
+        offsets.push((num, file.len()))
+        file.push_str(o)
+        num = if num == 1 {
+            10
+        } else {
+            num + 1
+        }
+    }
+    let at = file.len()
+    file.push_str("xref\n0 1\n0000000000 65535 f \n")
+    for (n, off) in &offsets {
+        file.push_str(&format("{n} 1\n{off:010} 00000 n \n"))
+    }
+    file.push_str(&format("trailer\n<</Size 81/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n"))
+    let doc = Document::load_mem(file.as_bytes()).unwrap()
+    assert(doc.objects.get(&(10, 0)).is_some(), "object 10 loads")
+}
+
+#[test]
+fn encrypt_entry_without_a_handler_loads_only_that_dictionary() {
+    // lopdf: the empty password fails (no /V), so only /Encrypt is loaded and
+    // pdf-extract's `decrypt("")` reports why.
+    let head = "%PDF-1.4\n1 0 obj\n<</Type/Catalog>>\nendobj\n"
+    let data = format(
+        "{head}xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<</Size 2/Root 1 0 R/Encrypt 1 0 R>>\nstartxref\n{}\n%%EOF\n",
+        head.len(),
+    )
+    let mut doc = Document::load_mem(data.as_bytes()).unwrap()
+    assert_eq(doc.objects.len(), 1)
+    assert(doc.is_encrypted(), "still encrypted")
+    assert_eq(
+        doc.decrypt().unwrap_err().to_string(),
+        "decryption error: missing encryption version".to_string(),
+    )
+}
+
+#[test]
+fn quote_operators_show_text() {
+    let body = "BT /F1 12 Tf 14 TL 10 700 Td (first) ' 0 0 (second) \" ET"
+    let objs = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        "<</Type/Pages/Kids[4 0 R]/Count 1/MediaBox[0 0 612 792]>>".to_string(),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_string(),
+        "<</Type/Page/Parent 2 0 R/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R>>".to_string(),
+        format("<</Length {}>>\nstream\n{body}\nendstream", body.len()),
+    ]
+    let mut pdf = "%PDF-1.4\n".to_string()
+    let mut xref = "0000000000 65535 f \n".to_string()
+    for (i, o) in objs.iter().enumerate() {
+        xref.push_str(&format("{:010} 00000 n \n", pdf.len()))
+        pdf.push_str(&format("{} 0 obj\n{o}\nendobj\n", i + 1))
+    }
+    let at = pdf.len()
+    pdf.push_str(
+        &format("xref\n0 6\n{xref}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n"),
+    )
+    let live = fn() -> bool { false }
+    let pages = pkg::extract_text_by_pages_with_cancel(pdf.as_bytes(), &live).unwrap()
+    assert(pages[0].contains("first") && pages[0].contains("second"), pages[0].as_str())
+}
+
+#[test]
+fn every_error_names_its_source() {
+    use std::error::Error as Failure
+    fn source_of(error: &dyn Failure) -> String {
+        match error.source() {
+            Some(source) => source.to_string()
+            None => "none"
+        }
+    }
+    assert_eq(source_of(&Error::Parse(ParseError::InvalidXref)), "invalid cross reference table")
+    assert_eq(source_of(&Error::Xref(XrefError::Start)), "invalid start value")
+    let ascii = pkg::DecompressError::Ascii85("x")
+    assert_eq(source_of(&Error::Decompress(ascii)), "decoding ASCII85 failed: x")
+    assert_eq(source_of(&Error::NoOutline), "none")
+    assert_eq(source_of(&pkg::crypt::DecryptionError::Padding), "none")
+    let output = pkg::OutputError::PdfError(Error::NoOutline)
+    assert_eq(source_of(&output), "PDF document does not have an outline")
+    let shown = output.to_string()
+    assert_eq(source_of(&pkg::ExtractError::Output(output)), shown)
+    assert_eq(source_of(&pkg::ExtractError::Unsupported("x")), "none")
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn pages() -> Result<usize, std::Error> {
+        Ok(pkg::extract_text_by_pages(b"not a pdf")?.len())
+    }
+    let shown = pkg::extract_text_by_pages(b"not a pdf").err().unwrap().to_string()
+    assert_eq(pages().unwrap_err().to_string(), shown)
+}

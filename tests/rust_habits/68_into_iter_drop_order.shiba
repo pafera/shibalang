@@ -1,0 +1,61 @@
+//! stdout:
+//! cancel job 1
+//! cancel job 2
+//! cancel job 3
+//! ready Some(1)
+//! ran 4
+//! cancel job 4
+//! cancel job 5
+//! cancel job 6
+//! cancel job 7
+//! queue 0
+//! first id 8
+//! cancel job 8
+//! cancel job 9
+//! cancel job 10
+//! cancel job 13
+//! cancel job 11
+//! cancel job 12
+//! last Some(13)
+//! exit: 0
+
+use std::collections::BTreeMap;
+
+struct Job {
+    id: u32,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        println!("cancel job {}", self.id);
+    }
+}
+
+fn first_ready(jobs: Vec<Job>) -> Option<u32> {
+    let mut it = jobs.into_iter();
+    let first = it.next()?;
+    Some(first.id)
+}
+
+fn main() {
+    let jobs = vec![Job { id: 1 }, Job { id: 2 }, Job { id: 3 }];
+    println!("ready {:?}", first_ready(jobs));
+
+    let mut queue = vec![Job { id: 4 }, Job { id: 5 }, Job { id: 6 }, Job { id: 7 }];
+    for job in queue.drain(..).take(1) {
+        println!("ran {}", job.id);
+    }
+    println!("queue {}", queue.len());
+
+    let mut by_id = BTreeMap::new();
+    for id in 8..11 {
+        by_id.insert(id, Job { id });
+    }
+    if let Some((id, _job)) = by_id.into_iter().next() {
+        println!("first id {}", id);
+    }
+
+    let batch = [Job { id: 11 }, Job { id: 12 }, Job { id: 13 }];
+    let last = batch.into_iter().next_back().map(|j| j.id);
+    println!("last {:?}", last);
+}

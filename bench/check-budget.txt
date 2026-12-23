@@ -1,0 +1,18 @@
+# CPU-s (user+sys) ceilings for scripts/checkspeed.sh, checking the shibacode
+# port on an Apple M3 Max. They guard against regressions, not load noise:
+# a ceiling is the highest run plus at least 10%.
+# No change reads 0.18-0.24 at load 16 and below.
+noop=0.27
+# An edit reads 3.4 on an idle machine and up to 5.7 under load.
+edit=10
+# The same loop through a running daemon, from the daemon's own `ps -o time=`.
+# No change reads 0.10-0.15.
+daemon_noop=0.17
+# An edit reads 0.38-0.50.
+daemon_edit=0.55
+# Windows (cputime.py, 8 threads): no change 17.62 23.47 19.61, edit 18.67 19.67
+# 18.02. No change costs as much as an edit, probably because a dependency with
+# a `build.shiba` turns the replay record off (`has_build_script`). Lower these
+# when that is fixed.
+noop_windows=26
+edit_windows=26

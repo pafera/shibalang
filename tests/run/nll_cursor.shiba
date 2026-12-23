@@ -1,0 +1,162 @@
+//! stdout:
+//! 1 3 4 5 8 9
+//! depth 3
+//! 1 2 3 4
+//! 1 2 3 4 10
+//! len 4
+//! exit: 0
+use std::mem
+
+struct Tree {
+    value: i64
+    left: Option<Box<Tree>>
+    right: Option<Box<Tree>>
+}
+
+// Binding mode through `cur`; reassigning `cur` ends the old loan.
+fn insert(root: &mut Option<Box<Tree>>, value: i64) -> i64 {
+    let mut cur = root
+    let mut depth: i64 = 1
+    loop {
+        match cur {
+            None => {
+                *cur = Some(Box::new(Tree { value: value, left: None, right: None }))
+                return depth
+            }
+            Some(node) => {
+                depth += 1
+                if value < node.value {
+                    cur = &mut node.left
+                } else {
+                    cur = &mut node.right
+                }
+            }
+        }
+    }
+}
+
+// Same, with the cursor borrowing a local.
+fn build(values: &[i64]) -> Option<Box<Tree>> {
+    let mut root: Option<Box<Tree>> = None
+    for v in values {
+        let mut slot: &mut Option<Box<Tree>> = &mut root
+        loop {
+            match slot {
+                Some(node) => {
+                    if *v < node.value {
+                        slot = &mut node.left
+                    } else {
+                        slot = &mut node.right
+                    }
+                }
+                None => {
+                    *slot = Some(Box::new(Tree { value: *v, left: None, right: None }))
+                    break
+                }
+            }
+        }
+    }
+    root
+}
+
+fn inorder(root: &Option<Box<Tree>>) -> String {
+    let mut out = String::new()
+    let mut stack: Vec<&Box<Tree>> = Vec::new()
+    let mut cur: &Option<Box<Tree>> = root
+    loop {
+        match cur {
+            Some(node) => {
+                stack.push(node)
+                cur = &node.left
+            }
+            None => {
+                match stack.pop() {
+                    Some(node) => {
+                        out.push_str(format("{} ", node.value).as_str())
+                        cur = &node.right
+                    }
+                    None => {
+                        return out
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Node {
+    value: i64
+    next: Option<Box<Node>>
+}
+
+fn append(head: &mut Option<Box<Node>>, value: i64) {
+    let mut cur = head
+    loop {
+        match cur {
+            Some(node) => {
+                cur = &mut node.next
+            }
+            None => {
+                break
+            }
+        }
+    }
+    *cur = Some(Box::new(Node { value: value, next: None }))
+}
+
+fn walk(head: &Option<Box<Node>>) -> String {
+    let mut out = String::new()
+    let mut cur = head
+    loop {
+        match cur {
+            Some(node) => {
+                out.push_str(format("{} ", node.value).as_str())
+                cur = &node.next
+            }
+            None => {
+                break
+            }
+        }
+    }
+    out
+}
+
+// Count while walking with `&mut`, then push at the end.
+fn push_count(head: &mut Option<Box<Node>>) -> i64 {
+    let mut len: i64 = 0
+    let mut cur: &mut Option<Box<Node>> = head
+    loop {
+        match cur {
+            Some(node) => {
+                len += 1
+                cur = &mut node.next
+            }
+            None => {
+                *cur = Some(Box::new(Node { value: 10, next: None }))
+                return len
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut root: Option<Box<Tree>> = None
+    let mut depth: i64 = 0
+    for v in [5, 3, 8, 1, 4, 9] {
+        depth = depth.max(insert(&mut root, v))
+    }
+    println("{}", inorder(&root).trim_end())
+    println("depth {depth}")
+    let local = build(&[2, 1, 4, 3])
+    println("{}", inorder(&local).trim_end())
+    let mut head: Option<Box<Node>> = None
+    for v in [1, 2, 3, 4] {
+        append(&mut head, v)
+    }
+    let len = push_count(&mut head)
+    println("{}", walk(&head).trim_end())
+    println("len {len}")
+    mem::forget(root)
+    mem::forget(local)
+    mem::forget(head)
+}

@@ -1,0 +1,18 @@
+// A trait method returning `impl Trait` has a type each impl decides,
+// so no vtable holds it (rustc: not dyn compatible).
+trait Items {
+    fn items(&self) -> impl Iterator<Item = u32>
+}
+
+struct Count
+
+impl Items for Count {
+    fn items(&self) -> impl Iterator<Item = u32> {
+        0..3
+    }
+}
+
+fn main() {
+    let c = Count
+    let d: &dyn Items = &c //~ E0743 17:25
+}

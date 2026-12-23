@@ -1,0 +1,247 @@
+//! RFC 4180 CSV in pure shiba: parse records with quoted fields, doubled
+//! quotes and embedded newlines; write fields with the quotes they need; and
+//! look columns up by header name.
+use std::collections::Map
+
+/// Parses all records. Blank lines are skipped; `\r\n`, `\n` and `\r` all
+/// end a record; a quoted field may hold commas, quotes (`""`) and newlines.
+/// A `"` is only special at the start of a field.
+#[track_caller]
+pub fn parse(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let chars: Vec<char> = text.chars().collect()
+    let mut records: Vec<Vec<String>> = Vec::new()
+    let mut record: Vec<String> = Vec::new()
+    let mut field = String::new()
+    let mut quoted = false
+    let mut closed = false
+    let mut started = false
+    let mut i = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if quoted {
+            if c == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    field.push('"')
+                    i += 2
+                    continue
+                }
+                quoted = false
+                closed = true
+                i += 1
+                continue
+            }
+            field.push(c)
+            i += 1
+            continue
+        }
+        if c == '"' && !closed && field.is_empty() {
+            quoted = true
+            started = true
+            i += 1
+            continue
+        }
+        if c == ',' {
+            record.push(field)
+            field = String::new()
+            closed = false
+            started = true
+            i += 1
+            continue
+        }
+        if c == '\n' || c == '\r' {
+            let mut width = 1
+            if c == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+                width = 2
+            }
+            i += width
+            if started || !field.is_empty() || !record.is_empty() || closed {
+                record.push(field)
+                field = String::new()
+                records.push(record)
+                record = Vec::new()
+            }
+            closed = false
+            started = false
+            continue
+        }
+        if closed {
+            if c == ' ' || c == '\t' {
+                i += 1
+                continue
+            }
+            return Err(format("unexpected `{c}` after a closing quote"))
+        }
+        field.push(c)
+        started = true
+        i += 1
+    }
+    if quoted {
+        return Err("a quoted field is not closed".to_string())
+    }
+    if started || !field.is_empty() || !record.is_empty() || closed {
+        record.push(field)
+        records.push(record)
+    }
+    Ok(records)
+}
+
+/// Parses one line as one record (an empty line is one empty field).
+#[track_caller]
+pub fn parse_line(line: &str) -> Result<Vec<String>, String> {
+    let mut records = parse(line)?
+    if records.is_empty() {
+        return Ok(vec![String::new()])
+    }
+    if records.len() > 1 {
+        return Err("the text holds more than one record".to_string())
+    }
+    Ok(records.remove(0))
+}
+
+/// Writes one field, quoting it when it holds `,`, `"`, `\n`, `\r` or leading
+/// or trailing spaces or tabs; quotes inside are doubled.
+pub fn write_field(field: &str) -> String {
+    let needs_quotes = field.contains(",") || field.contains("\"") || field.contains("\n") ||
+        field.contains("\r") ||
+        field.starts_with(" ") ||
+        field.ends_with(" ") ||
+        field.starts_with("\t") ||
+        field.ends_with("\t")
+    if !needs_quotes {
+        return field.to_string()
+    }
+    let mut out = String::with_capacity(field.len() + 2)
+    out.push('"')
+    for c in field.chars() {
+        if c == '"' {
+            out.push('"')
+        }
+        out.push(c)
+    }
+    out.push('"')
+    out
+}
+
+/// Writes one record as a line, without a trailing newline.
+pub fn write_record(fields: &[String]) -> String {
+    // A bare empty line would be skipped by `parse`.
+    if fields.len() == 1 && fields[0].is_empty() {
+        return "\"\"".to_string()
+    }
+    let mut cells: Vec<String> = Vec::with_capacity(fields.len())
+    for field in fields {
+        cells.push(write_field(field.as_str()))
+    }
+    cells.join(",")
+}
+
+/// Writes records as `\n`-terminated lines; empty input gives an empty string.
+pub fn write(records: &[Vec<String>]) -> String {
+    let mut lines: Vec<String> = Vec::with_capacity(records.len())
+    for record in records {
+        lines.push(write_record(record.as_slice()))
+    }
+    if lines.is_empty() {
+        return String::new()
+    }
+    format("{}\n", lines.join("\n"))
+}
+
+/// The index of column `name` in a header row (exact match).
+pub fn header_index(headers: &[String], name: &str) -> Option<usize> {
+    for (index, header) in headers.iter().enumerate() {
+        if header.as_str() == name {
+            return Some(index)
+        }
+    }
+    None
+}
+
+/// Column indexes by header name; empty names are skipped and the first wins.
+pub fn header_map(headers: &[String]) -> Map<String, usize> {
+    let mut map: Map<String, usize> = Map::new()
+    for (index, header) in headers.iter().enumerate() {
+        if header.as_str().is_empty() {
+            continue
+        }
+        if map.get(header.as_str()).is_none() {
+            map.insert(header.clone(), index)
+        }
+    }
+    map
+}
+
+#[test]
+fn parse_reads_plain_records() {
+    let records = parse("a,b,c\n1,2,3\n").unwrap()
+    assert(records.len() == 2, format("{}", records.len()))
+    assert(records[0].len() == 3 && records[0][1] == "b", "header")
+    assert(records[1][2] == "3", records[1][2].as_str())
+    let crlf = parse("x,y\r\n7,8\r\n").unwrap()
+    assert(crlf.len() == 2 && crlf[1][0] == "7", "CRLF")
+    assert(parse("a,b\n\n\nc,d").unwrap().len() == 2, "blank lines are skipped")
+}
+
+#[test]
+fn quoted_fields_hold_separators_quotes_and_newlines() {
+    let records = parse("\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\"\n").unwrap()
+    assert(records.len() == 1, "one record")
+    let row = &records[0]
+    assert(row.len() == 3, "three fields")
+    assert(row[0] == "a,b", row[0].as_str())
+    assert(row[1] == "say \"hi\"", row[1].as_str())
+    assert(row[2] == "two\nlines", row[2].as_str())
+    let empty = parse("\"\",x\n").unwrap()
+    assert(empty[0][0] == "" && empty[0][1] == "x", "quoted empty field")
+}
+
+#[test]
+fn parse_line_handles_one_record_or_refuses_more() {
+    let row = parse_line("a,\"b,c\",d").unwrap()
+    assert(row.len() == 3 && row[1] == "b,c", "one row")
+    assert(parse_line("").unwrap() == vec![String::new()], "empty line")
+    assert(parse_line("a,b\nc,d").is_err(), "two rows")
+}
+
+#[test]
+fn malformed_quoting_is_an_error() {
+    assert(parse("\"unterminated,x").is_err(), "unterminated")
+    assert(parse("\"a\"b,c").is_err(), "text after closing quote")
+    let trailing_space = parse("\"a\" ,b").unwrap()
+    assert(trailing_space[0][0] == "a", "space after closing quote is ignored")
+    assert(trailing_space[0][1] == "b", "second field")
+}
+
+#[test]
+fn write_quotes_only_when_needed_and_round_trips() {
+    assert(write_field("plain") == "plain", "plain")
+    assert(write_field("a,b") == "\"a,b\"", write_field("a,b"))
+    assert(write_field("a\"b") == "\"a\"\"b\"", write_field("a\"b"))
+    assert(write_field(" pad ") == "\" pad \"", write_field(" pad "))
+    assert(write_field("two\nlines") == "\"two\nlines\"", "newline")
+    let record = vec!["a".to_string(), "b,c".to_string(), "d\"e".to_string()]
+    assert(write_record(&record) == "a,\"b,c\",\"d\"\"e\"", write_record(&record))
+    let records = vec![record.clone(), vec!["1".to_string(), "".to_string(), "x\ny".to_string()]]
+    let text = write(&records)
+    assert(text.ends_with("\n"), text.as_str())
+    assert(parse(&text).unwrap() == records, "round trip")
+}
+
+#[test]
+fn header_lookup_finds_columns() {
+    let headers = vec!["id".to_string(), "".to_string(), "name".to_string(), "id".to_string()]
+    assert(header_index(&headers, "name") == Some(2), "name")
+    assert(header_index(&headers, "missing") == None, "missing")
+    let map = header_map(&headers)
+    assert(map.len() == 2, "empty skipped, duplicate collapsed")
+    assert(map.get("id") == Some(&0usize), "first id wins")
+    assert(map.get("name") == Some(&2usize), "name")
+}
+
+#[test]
+fn one_empty_field_is_not_a_blank_line() {
+    let records = vec![vec!["".to_string()], vec!["a".to_string()], vec!["".to_string()]]
+    let text = write(&records)
+    assert(text == "\"\"\na\n\"\"\n", text.as_str())
+    assert(parse(&text).unwrap() == records, "round trip")
+}

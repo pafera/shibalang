@@ -1,0 +1,34 @@
+// A default body leaks only where it runs: not under an impl that
+// overrides it, and not at an unknown `Self`.
+use std::marker::Static
+use std::rc::Rc
+
+trait Mk {
+    fn mk() -> impl Fn() -> i64 {
+        let n = 1
+        move fn() { n }
+    }
+}
+
+struct R {}
+
+impl Mk for R {
+    fn mk() -> impl Fn() -> i64 {
+        let rc = Rc::new(3)
+        move fn() { *rc }
+    }
+}
+
+fn sent<F>(f: F) -> i64 where F: Fn() -> i64 + Send + Static {
+    f()
+}
+
+fn go<T>() -> i64 where T: Mk {
+    sent(<T as Mk>::mk()) //~ E0747 27:5
+    //~ E0748 27:5
+}
+
+fn main() {
+    println("{} {}", sent(<R as Mk>::mk()), go::<R>()) //~ E0747 32:22
+    //~ E0748 32:22
+}

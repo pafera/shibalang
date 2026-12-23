@@ -1,0 +1,39 @@
+//! stdout:
+//! /tmp/a.txt /tmp/a.txt /tmp/a.txt /tmp
+//! /tmp/b Some("/tmp") /tmp/a.txt
+//! 2 /tmp/a.txt /tmp/a.txt
+//! 2 2
+//! exit: 0
+// Rust's `&Path` and `&OsStr` are the view structs; a `&PathBuf` coerces.
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+struct Holder<'a> {
+    p: &'a Path,
+}
+fn name(p: &Path) -> String {
+    p.display().to_string()
+}
+fn same(p: &Path) -> &Path {
+    p
+}
+fn up(p: &Path) -> Option<&Path> {
+    p.parent()
+}
+fn count(o: &OsStr) -> usize {
+    o.as_bytes().len()
+}
+fn main() {
+    let p = PathBuf::from("/tmp/a.txt");
+    let q: &Path = p.as_path();
+    let r: &Path = &p;
+    let s = Path::new("/tmp");
+    let t: &Path = Path::new("/tmp/b");
+    let hold = Holder { p: q };
+    println!("{} {} {} {}", name(q), name(&p), name(r), name(s));
+    println!("{} {:?} {}", same(t).display(), up(q).map(|x| x.display().to_string()), hold.p.display());
+    let v: Vec<&Path> = vec![q, t];
+    let rq = &q;
+    println!("{} {} {}", v.len(), name(rq), name(q));
+    let os = OsString::from_bytes(b"ab");
+    println!("{} {}", count(&os), count(os.as_os_str()));
+}

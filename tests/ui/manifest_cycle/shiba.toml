@@ -1,0 +1,7 @@
+# //~ E1006
+[package]
+name = "cyc"
+version = "0.1.0"
+
+[dependencies]
+bee = { path = "b" }

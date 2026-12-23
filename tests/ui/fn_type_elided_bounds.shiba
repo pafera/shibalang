@@ -1,0 +1,27 @@
+// An elided lifetime in a `fn` type is any lifetime, not `'static`: a parameter
+// of such a type does not make `T` last for `'static`.
+use std::fmt::Debug
+
+struct Wrap<'x, T> { inner: &'x T }
+
+fn mixed<'a, T>(x: T, f: fn(&'a u8, &T)) -> Box<dyn Debug + 'static> where T: Debug {
+    Box::new(x)
+//~ E0805 8:5
+}
+
+fn wrapped<'a, T>(x: T, f: &'a fn(Wrap<T>)) -> Box<dyn Debug + 'static> where T: Debug {
+    Box::new(x)
+//~ E0805 13:5
+}
+
+fn object<'a, T>(x: T, f: Box<dyn Fn(&T) + 'a>) -> Box<dyn Debug + 'static> where T: Debug {
+    Box::new(x)
+//~ E0805 18:5
+}
+
+fn plain<T>(x: T, f: fn(&T)) -> Box<dyn Debug + 'static> where T: Debug {
+    Box::new(x)
+//~ E0805 23:5
+}
+
+fn main() {}

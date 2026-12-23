@@ -1,0 +1,110 @@
+//! release
+//! stdout:
+//! 0 3 3
+//! 6 10305070911
+//! 0 true 40 780
+//! 100 4950 none
+//! 34 3 1683
+//! exit: 0
+// Map slots carry hash bits and entry numbers; dead entries are marked in a
+// side array that removing everything, compaction and `clear` reset, and
+// that grows with the entries.
+fn main() {
+    let mut m: Map<i64, i64> = Map::new()
+    m.insert(1, 1)
+    m.insert(2, 2)
+    let _ = m.remove(&1)
+    let _ = m.remove(&2)
+    m.insert(3, 3)
+    m.insert(4, 4)
+    m.insert(5, 5)
+    let mut keys = 0
+    for (k, _) in m.iter() {
+        keys += *k
+    }
+    println("{} {} {}", m.len() - 3, m.len(), keys / 4)
+
+    // Dead marks survive the entries growing past them.
+    let mut g: Map<i64, i64> = Map::new()
+    let mut i = 0
+    while i < 12 {
+        g.insert(i, i)
+        i += 1
+    }
+    g.retain(fn(k: &i64, v: &mut i64) -> bool { *k % 2 == 1 })
+    i = 100
+    while i < 120 {
+        g.insert(i, i)
+        i += 1
+    }
+    let mut odd = 0
+    for (k, _) in g.iter() {
+        if *k < 100 {
+            odd += 1
+        }
+    }
+    // Insertion order survives: the odd keys first, ascending.
+    let mut order = 0
+    for (k, _) in g.iter() {
+        if *k < 12 {
+            order = order * 100 + *k
+        }
+    }
+    println("{odd} {order}")
+
+    g.clear()
+    i = 0
+    let mut sum = 0
+    while i < 40 {
+        g.insert(i, i)
+        sum += i
+        i += 1
+    }
+    println("{} {} {} {sum}", 0, g.get(&39) == Some(&39), g.len())
+
+    // Strings: probes compare hash bits, then keys.
+    let mut s: Map<String, i64> = Map::new()
+    i = 0
+    let mut total = 0
+    while i < 100 {
+        s.insert(i.to_string(), i)
+        total += i
+        i += 1
+    }
+    let mut missing = "some"
+    if s.get(&"100".to_string()).is_none() {
+        missing = "none"
+    }
+    println("{} {total} {missing}", s.len())
+
+    // Overwrites and removals in between keep every survivor findable.
+    let mut w: Map<i64, i64> = Map::new()
+    i = 0
+    while i < 100 {
+        w.insert(i * 31, i)
+        i += 1
+    }
+    i = 0
+    while i < 100 {
+        if i % 3 != 0 {
+            let _ = w.remove(&(i * 31))
+        } else {
+            let _ = w.insert(i * 31, i * 3)
+        }
+        i += 1
+    }
+    let mut found = 0
+    let mut values = 0
+    i = 0
+    while i < 100 {
+        match w.get(&(i * 31)) {
+            Some(v) => {
+                found += 1
+                values += *v
+            }
+            None => {}
+        }
+        i += 1
+    }
+    println("{} {} {}", found + 0, w.len() / 11, values / 3 + 0)
+}

@@ -1,0 +1,508 @@
+//! Certificate helpers and loopback handshakes.
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::thread
+
+use pkg::TlsContext
+use pkg::TlsStream
+use pkg::fingerprint_text
+use pkg::first_bundle
+use pkg::generate
+use pkg::pair_matches
+use pkg::pem_fingerprint
+use pkg::system_roots
+use pkg::trust_verdict
+use pkg::version
+
+/// A fresh pair for `localhost` and `127.0.0.1`.
+fn pair() -> (Vec<u8>, Vec<u8>) {
+    let mut names: Vec<String> = Vec::new()
+    names.push("localhost")
+    names.push("127.0.0.1")
+    generate(&names).unwrap()
+}
+
+/// A listener on a free loopback port and the address to dial.
+fn listen() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    (listener, format("127.0.0.1:{port}"))
+}
+
+#[test]
+fn a_generated_pair_matches_and_hashes() {
+    let mine = pair()
+    let cert = mine.0
+    let key = mine.1
+    assert(
+        String::from_utf8_lossy(&cert).starts_with("-----BEGIN CERTIFICATE-----"),
+        "a PEM certificate",
+    )
+    assert(
+        String::from_utf8_lossy(&key).starts_with("-----BEGIN PRIVATE KEY-----"),
+        "a PKCS#8 PEM key",
+    )
+    assert(pair_matches(&cert, &key), "the key belongs to the certificate")
+    assert(!pair_matches(&cert, b"-----BEGIN PRIVATE KEY-----\n"), "and a junk key does not")
+    let Some(fingerprint) = pem_fingerprint(&cert) else {
+        assert(false, "the certificate hashes")
+        return
+    }
+    assert(fingerprint.len() == 32, "SHA-256 is 32 bytes")
+    assert(fingerprint_text(&fingerprint).len() == 95, "32 hex pairs and 31 colons")
+    assert(pem_fingerprint(b"not a certificate").is_none(), "and junk hashes to nothing")
+}
+
+#[test]
+fn a_mismatched_pair_is_refused() {
+    let first = pair()
+    let second = pair()
+    assert(!pair_matches(&first.0, &second.1), "another pair's key does not match")
+    let mixed = TlsContext::new(first.0.as_slice(), second.1.as_slice())
+    assert(mixed.is_err(), "a certificate with another key is refused")
+    let context = TlsContext::new(first.0.as_slice(), first.1.as_slice())
+    assert(context.is_ok(), "and the matching pair is accepted")
+}
+
+#[test]
+fn a_pinned_loopback_handshake_echoes() {
+    let mine = pair()
+    let pin = pem_fingerprint(&mine.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut buffer = [0u8; 64]
+            let got = stream.read(&mut buffer).unwrap()
+            stream.write_all(&buffer[..got]).unwrap()
+            got
+        },
+    )
+    let socket = TcpStream::connect(&addr).unwrap()
+    let mut stream = TlsStream::connect_pinned(socket, "localhost", &pin).unwrap()
+    assert(stream.fingerprint() == pin.as_slice(), "the pinned fingerprint matches")
+    stream.write_all(b"hello over tls").unwrap()
+    let mut buffer = [0u8; 64]
+    let mut total = 0
+    while total < 14 {
+        let got = stream.read(&mut buffer[total..]).unwrap()
+        assert(got > 0, "the echo arrives before end of stream")
+        total += got
+    }
+    assert(&buffer[..total] == b"hello over tls", "the echo is the message")
+    assert(server.join().unwrap() == 14, "the server read the whole message")
+}
+
+#[test]
+fn a_verified_connect_to_a_self_signed_peer_fails() {
+    let mine = pair()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            context.accept(socket).is_err()
+        },
+    )
+    let socket = TcpStream::connect(&addr).unwrap()
+    let Err(why) = TlsStream::connect(socket, "localhost") else {
+        assert(false, "a self-signed chain does not verify")
+        return
+    }
+    assert(why.contains("could not be verified"), "it fails on verification")
+    assert(server.join().unwrap(), "and the server sees the handshake fail")
+}
+
+#[test]
+fn a_wrong_pin_is_refused() {
+    let mine = pair()
+    let other = pair()
+    let wrong = pem_fingerprint(&other.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let _ = context.accept(socket)
+        },
+    )
+    let socket = TcpStream::connect(&addr).unwrap()
+    let refused = TlsStream::connect_pinned(socket, "localhost", &wrong)
+    assert(refused.is_err(), "another certificate's pin is refused")
+    let _ = server.join()
+}
+
+#[test]
+fn a_first_contact_reads_the_peer_fingerprint() {
+    let mine = pair()
+    let pin = pem_fingerprint(&mine.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let _ = context.accept(socket)
+        },
+    )
+    let socket = TcpStream::connect(&addr).unwrap()
+    let seen = TlsStream::peer_fingerprint(socket, "localhost").unwrap()
+    assert(seen == pin, "the probe sees the server's certificate")
+    let _ = server.join()
+}
+
+#[test]
+fn the_shim_reports_the_openssl_it_was_built_against() {
+    assert(version().contains("OpenSSL"), "the version line names OpenSSL")
+}
+
+#[test]
+fn a_verified_connect_needs_a_host() {
+    let (listener, addr) = listen()
+    let socket = TcpStream::connect(&addr).unwrap()
+    let Err(why) = TlsStream::connect(socket, "") else {
+        assert(false, "an empty host is refused")
+        return
+    }
+    assert(why.contains("host name"), "before any handshake")
+    let socket = TcpStream::connect(&addr).unwrap()
+    assert(TlsStream::connect(socket, "local\0host").is_err(), "and so is a NUL")
+    // The shim refuses it too, whatever its caller checked.
+    let socket = TcpStream::connect(&addr).unwrap()
+    let mut fingerprint = vec![0u8; 32]
+    let mut err = vec![0u8; 256]
+    let host = "local\0host"
+    let handle = unsafe {
+        pkg::tls_c::shiba_tls_connect(
+            socket.fd(),
+            host.as_ptr(),
+            host.len() as i32,
+            fingerprint.as_mut_ptr(),
+            1,
+            err.as_mut_ptr(),
+            256,
+        )
+    }
+    assert(handle == 0, "the shim refuses a NUL in a verified host")
+    let empty = unsafe {
+        pkg::tls_c::shiba_tls_connect(
+            socket.fd(),
+            host.as_ptr(),
+            0,
+            fingerprint.as_mut_ptr(),
+            1,
+            err.as_mut_ptr(),
+            256,
+        )
+    }
+    assert(empty == 0, "and an empty one")
+    drop(listener)
+}
+
+/// A pinned client whose server ends the session cleanly or, when `abrupt`,
+/// by closing the socket without close_notify.
+fn closed_session(abrupt: bool) -> TlsStream {
+    let mine = pair()
+    let pin = pem_fingerprint(&mine.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let stream = context.accept(socket).unwrap()
+            if abrupt {
+                stream.shutdown()
+            }
+        },
+    )
+    let socket = TcpStream::connect(&addr).unwrap()
+    let stream = TlsStream::connect_pinned(socket, "localhost", &pin).unwrap()
+    let _ = server.join()
+    stream
+}
+
+#[test]
+fn a_close_notify_is_end_of_stream() {
+    let mut stream = closed_session(false)
+    let mut buffer = [0u8; 16]
+    assert(stream.read(&mut buffer).unwrap() == 0, "a clean close reads 0")
+}
+
+#[test]
+fn an_eof_without_close_notify_is_an_error_unless_allowed() {
+    let mut stream = closed_session(true)
+    let mut buffer = [0u8; 16]
+    let Err(why) = stream.read(&mut buffer) else {
+        assert(false, "a truncated stream is not a clean end")
+        return
+    }
+    assert(why.kind() == std::io::ErrorKind::UnexpectedEof, "it is UnexpectedEof")
+    let mut lenient = closed_session(true)
+    lenient.allow_unclean_eof(true)
+    assert(lenient.read(&mut buffer).unwrap() == 0, "the opt-in reads it as 0")
+}
+
+/// A `shutdown` of a socket clone from another thread wakes a thread
+/// blocked in the handshake and one blocked in `SSL_read`.
+#[test]
+fn a_shutdown_from_another_thread_wakes_a_handshake_and_a_read() {
+    let (listener, addr) = listen()
+    let mine = pair()
+    let pin = pem_fingerprint(&mine.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let server = thread::spawn(
+        move fn() {
+            // The first connection never answers the ClientHello.
+            let (mut silent, _) = listener.accept().unwrap()
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut sink = [0u8; 256]
+            let _ = stream.read(&mut sink)
+            let _ = silent.read(&mut sink)
+        },
+    )
+    let stalled = TcpStream::connect(&addr).unwrap()
+    let killer = stalled.try_clone().unwrap()
+    let start = std::time::Instant::now()
+    let waker = thread::spawn(
+        move fn() {
+            thread::sleep(std::time::Duration::from_millis(50))
+            let _ = killer.shutdown(std::net::Shutdown::Both)
+        },
+    )
+    assert(TlsStream::connect_pinned(stalled, "localhost", &pin).is_err(), "the handshake ends")
+    waker.join().unwrap()
+    assert(start.elapsed() < std::time::Duration::from_secs(10), "woken, not timed out")
+    let socket = TcpStream::connect(&addr).unwrap()
+    let mut stream = TlsStream::connect_pinned(socket, "localhost", &pin).unwrap()
+    let killer = stream.socket().try_clone().unwrap()
+    let start = std::time::Instant::now()
+    let waker = thread::spawn(
+        move fn() {
+            thread::sleep(std::time::Duration::from_millis(50))
+            let _ = killer.shutdown(std::net::Shutdown::Both)
+        },
+    )
+    let mut buffer = [0u8; 16]
+    let read = stream.read(&mut buffer)
+    waker.join().unwrap()
+    let ended = match read {
+        Ok(count) => count == 0
+        Err(_) => true
+    }
+    assert(ended, "no data, the read ends")
+    assert(start.elapsed() < std::time::Duration::from_secs(10), "woken, not timed out")
+    drop(stream)
+    server.join().unwrap()
+}
+
+/// A read timeout in the middle of a record is not a failure of the session:
+/// the next read, once the rest of the record arrives, returns all the bytes.
+/// A proxy holds back the second half of the first application-data chunk.
+#[test]
+fn a_read_timeout_in_the_middle_of_a_record_is_not_fatal() {
+    let mine = pair()
+    let pin = pem_fingerprint(&mine.0).unwrap()
+    let context = TlsContext::new(mine.0.as_slice(), mine.1.as_slice()).unwrap()
+    let (listener, server_addr) = listen()
+    let (front, front_addr) = listen()
+    let payload = vec![b'x'; 20000]
+    let sent = payload.clone()
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut go = [0u8; 2]
+            stream.read_exact(&mut go).unwrap()
+            thread::sleep(std::time::Duration::from_millis(500))
+            stream.write_all(sent.as_slice()).unwrap()
+            let mut rest = [0u8; 1]
+            let _ = stream.read(&mut rest)
+        },
+    )
+    let proxy = thread::spawn(
+        move fn() {
+            let (mut client_side, _) = front.accept().unwrap()
+            let mut server_side = TcpStream::connect(server_addr.as_str()).unwrap()
+            let mut upstream = client_side.try_clone().unwrap()
+            let mut downstream = server_side.try_clone().unwrap()
+            // client -> server: everything, as it comes.
+            let up = thread::spawn(
+                move fn() {
+                    let mut chunk = [0u8; 4096]
+                    loop {
+                        let count = upstream.read(&mut chunk).unwrap_or(0)
+                        if count == 0 {
+                            return
+                        }
+                        if downstream.write_all(&chunk[..count]).is_err() {
+                            return
+                        }
+                    }
+                },
+            )
+            // server -> client: the first chunk after a quiet spell (the
+            // server waits before it writes) is cut in two with a pause.
+            let mut chunk = [0u8; 4096]
+            let mut cut = false
+            let mut last = std::time::Instant::now()
+            loop {
+                let Ok(count) = server_side.read(&mut chunk) else {
+                    break
+                }
+                if count == 0 {
+                    break
+                }
+                let gap = last.elapsed()
+                last = std::time::Instant::now()
+                if !cut && count > 2000 && gap > std::time::Duration::from_millis(250) {
+                    cut = true
+                    client_side.write_all(&chunk[..1000]).unwrap()
+                    thread::sleep(std::time::Duration::from_millis(600))
+                    client_side.write_all(&chunk[1000..count]).unwrap()
+                } else if client_side.write_all(&chunk[..count]).is_err() {
+                    break
+                }
+            }
+            let _ = up.join()
+        },
+    )
+    let socket = TcpStream::connect(front_addr.as_str()).unwrap()
+    let mut stream = TlsStream::connect_pinned(socket, "localhost", &pin).unwrap()
+    stream.write_all(b"go").unwrap()
+    stream.socket().set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap()
+    let mut got: Vec<u8> = Vec::new()
+    let mut timed_out = 0
+    let start = std::time::Instant::now()
+    let mut buffer = [0u8; 4096]
+    while got.len() < 20000 && start.elapsed() < std::time::Duration::from_secs(20) {
+        match stream.read(&mut buffer) {
+            Ok(0) => break
+            Ok(count) => got.extend_from_slice(&buffer[..count])
+            Err(_) => timed_out += 1
+        }
+    }
+    assert(timed_out > 0, "the read timed out in the middle of the record")
+    assert(got == payload, "and the rest arrived intact afterwards")
+    drop(stream)
+    let _ = proxy.join()
+    let _ = server.join()
+}
+
+/// The Linux probe takes the first candidate that is a file.
+#[test]
+fn the_bundle_probe_takes_the_first_existing_file() {
+    let dir = std::env::temp_dir().join(format("shiba-tls-bundle-{}", std::process::id()))
+    let _ = std::fs::remove_dir_all(&dir)
+    std::fs::create_dir_all(dir.join("adir.pem")).unwrap()
+    std::fs::write(dir.join("b.pem"), "b").unwrap()
+    std::fs::write(dir.join("c.pem"), "c").unwrap()
+    let mut candidates: Vec<String> = Vec::new()
+    for name in ["missing.pem", "adir.pem", "b.pem", "c.pem"] {
+        candidates.push(dir.join(name).to_string_lossy())
+    }
+    assert(first_bundle(&candidates) == Some(2), "a missing path and a directory are skipped")
+    assert(first_bundle(&candidates[3..]) == Some(0), "the only file is taken")
+    assert(first_bundle(&candidates[..2]) == None, "no file, no bundle")
+    let _ = std::fs::remove_dir_all(&dir)
+}
+
+/// macOS's roots come from its trust settings, not OPENSSLDIR.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macos_system_store_adds_its_roots() {
+    let count = system_roots()
+    assert(count > 100 && count < 1000, format("{count} system roots loaded"))
+}
+
+/// The Windows `ROOT` store's server-auth roots are added (ShiningLight OpenSSL ships none).
+#[cfg(target_os = "windows")]
+#[test]
+fn the_windows_system_store_adds_its_roots() {
+    let count = system_roots()
+    assert(count > 10 && count < 1000, format("{count} system roots loaded"))
+}
+
+/// Trust settings decide a root, stricter than rustls-native-certs: a
+/// Deny in one domain beats a trust in another.
+#[test]
+fn trust_settings_admit_only_ssl_trusted_roots() {
+    assert(trust_verdict(&[0]), "an empty settings array is a trusted root")
+    assert(trust_verdict(&[1, 0, -1, 0]), "no result means TrustRoot")
+    assert(trust_verdict(&[1, 1, 2, 0]), "TrustAsRoot for SSL")
+    assert(!trust_verdict(&[1, 0, 3, 0]), "Deny")
+    assert(!trust_verdict(&[1, 0, 4, 0]), "Unspecified alone")
+    assert(trust_verdict(&[2, 0, 4, 0, 0, 1, 0]), "Unspecified, then TrustRoot")
+    assert(!trust_verdict(&[1, 2, 1, 0]), "trusted for another policy only")
+    assert(trust_verdict(&[2, 2, 3, 0, 1, 1, 0]), "a Deny for another policy is skipped")
+    assert(!trust_verdict(&[-1, -1]), "no settings in any domain")
+    assert(!trust_verdict(&[1, 0, 3, 0, -1, 0]), "a user Deny beats a system trust")
+    assert(!trust_verdict(&[0, 1, 0, 3, 0]), "an admin Deny beats a user trust")
+    assert(trust_verdict(&[-1, 1, 0, 4, 0, 0]), "admin Unspecified, system trusts")
+    assert(!trust_verdict(&[2, 0, -1, 0, 0, 3, 0]), "a later Deny in the same domain excludes")
+    assert(!trust_verdict(&[2, 1, 1, 0, 1, 3, 0]), "SSL TrustRoot then SSL Deny excludes")
+}
+
+/// A trust constrained to an application, policy string, key usage
+/// or allowed error is no global anchor; its Deny still excludes.
+#[test]
+fn constrained_trust_settings_make_no_anchor() {
+    assert(!trust_verdict(&[1, 0, 1, 1]), "a constrained TrustRoot")
+    assert(!trust_verdict(&[1, 1, 2, 1]), "a constrained SSL TrustAsRoot")
+    assert(trust_verdict(&[2, 1, 1, 1, 1, 1, 0]), "a constrained entry, then a plain one")
+    assert(!trust_verdict(&[1, 0, 3, 1, 0]), "a constrained Deny still excludes")
+    assert(!trust_verdict(&[1, 1, 1, 1, -1, -1]), "constrained in user, absent elsewhere")
+}
+
+/// Linux's roots come from the distribution's bundle, when it has one.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_linux_bundle_adds_its_roots() {
+    if !std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        return
+    }
+    assert(system_roots() > 100, "the Debian bundle loads")
+}
+
+/// Under `SHIBA_STATIC_C=openssl` the test binary carries OpenSSL.
+#[test]
+fn a_static_build_links_no_openssl_library() {
+    let Ok(wanted) = std::env::var("SHIBA_STATIC_C") else {
+        return
+    }
+    let mut asked = false
+    for name in wanted.split(',') {
+        if name.trim() == "openssl" || name.trim() == "*" {
+            asked = true
+        }
+    }
+    if !asked {
+        return
+    }
+    let exe = std::env::current_exe().unwrap()
+    let tool = if cfg(target_os = "macos") {
+        "/usr/bin/otool"
+    } else {
+        "/usr/bin/ldd"
+    }
+    let mut command = std::process::Command::new(tool)
+    if cfg(target_os = "macos") {
+        command.arg("-L")
+    }
+    let output = command.arg(exe.to_str().unwrap()).output().unwrap()
+    let text = String::from_utf8_lossy(&output.stdout)
+    assert(!text.is_empty(), "the tool listed the libraries")
+    assert(!text.contains("libssl") && !text.contains("libcrypto"), text)
+}
+
+/// The network path: a verified connect to a public host.
+#[test]
+#[ignore]
+fn a_public_host_verifies() {
+    let socket = TcpStream::connect("example.com:443").unwrap()
+    let stream = TlsStream::connect(socket, "example.com")
+    assert(stream.is_ok(), "example.com's chain verifies")
+}

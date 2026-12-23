@@ -1,0 +1,44 @@
+// `PhantomData<T>` is `Send`/`Sync` exactly when `T` is, as in rustc
+// (E0277/E0747): a marker meant to opt a type out of `Sync` must work.
+use std::cell::Cell
+use std::marker::PhantomData
+
+struct R {
+    _m: PhantomData<Cell<()>>
+}
+
+fn need_sync<T: Sync>() {
+//~ W0006 10:15
+//~ fix: 
+    let _x: PhantomData<T> = PhantomData
+}
+
+fn need_send<T: Send>() {
+//~ W0006 16:15
+//~ fix: 
+    let _x: PhantomData<T> = PhantomData
+}
+
+fn main() {
+    // rustc E0277: `Cell<()>` is not `Sync`, so neither is its marker, nor
+    // a struct holding only that marker.
+    need_sync::<PhantomData<Cell<()>>>()
+//~ E0747 25:5
+    need_sync::<R>()
+//~ E0747 27:5
+    // `Cell` is `Send`; a marker over a `Send` type stays `Send`.
+    need_send::<PhantomData<Cell<()>>>()
+    need_send::<R>()
+    // Unsized arguments are fine: `str` and `[u8]` are both `Send`+`Sync`.
+    need_sync::<PhantomData<str>>()
+    need_send::<PhantomData<[u8]>>()
+    // `&Cell<()>` is `Send`/`Sync` exactly when `Cell` is: the marker
+    // mirrors its argument in both traits.
+    need_sync::<PhantomData<&Cell<()>>>()
+//~ E0747 37:5
+    need_send::<PhantomData<&Cell<()>>>()
+//~ E0747 39:5
+    // A plain value type keeps both.
+    need_sync::<PhantomData<i32>>()
+    need_send::<PhantomData<i32>>()
+}

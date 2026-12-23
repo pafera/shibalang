@@ -1,0 +1,28 @@
+//! stdout:
+//! 3 12 8 1024 6 5
+// An array length computed from literals and constants.
+const N: usize = 2 + 1
+
+const KB: usize = 1 << 10
+
+struct Q
+
+impl Q {
+    const L: usize = N * 2
+}
+
+struct Grid { cells: [[u8; N + 1]; N] }
+
+fn bytes() -> [u8; KB / 128] {
+    [0; KB / 128]
+}
+
+fn main() {
+    let a: [u8; N] = [0; N]
+    let g = Grid { cells: [[1; N + 1]; N] }
+    let n: usize = g.cells.iter().map(fn(r) { r.len() }).sum()
+    let k = [0u8; KB]
+    let l = [0u8; Q::L]
+    let five = [1; (N * N + 1) / 2 % 10]
+    println("{} {n} {} {} {} {}", a.len(), bytes().len(), k.len(), l.len(), five.len())
+}

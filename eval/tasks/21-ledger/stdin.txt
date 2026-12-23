@@ -1,0 +1,8 @@
+books 12
+games -3
+books 5
+music 7
+games 2
+books -1
+
+music 10

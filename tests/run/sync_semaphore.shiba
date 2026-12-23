@@ -1,0 +1,51 @@
+//! stdout:
+//! at most 2 at once: true
+//! try_acquire while full: false
+//! timed out: true
+//! after shrink: 0 free
+//! after release: 1 free
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `Semaphore` bounds concurrent holders; `Permit` releases on drop;
+// `set_permits` may shrink below the permits in use.
+use std::sync::Arc
+use std::sync::Semaphore
+use std::sync::atomic::AtomicUsize
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let sem = Semaphore::new(2)
+    let inside = Arc::new(AtomicUsize::new(0))
+    let most = Arc::new(AtomicUsize::new(0))
+    let mut handles = Vec::new()
+    for _ in 0..8 {
+        let sem = sem.clone()
+        let inside = inside.clone()
+        let most = most.clone()
+        handles.push(
+            thread::spawn(
+                move fn() {
+                    let _permit = sem.acquire()
+                    let now = inside.fetch_add(1) + 1
+                    most.fetch_max(now)
+                    thread::sleep(Duration::from_millis(2))
+                    inside.fetch_sub(1)
+                },
+            ),
+        )
+    }
+    for handle in handles {
+        handle.join().unwrap()
+    }
+    println("at most 2 at once: {}", most.load() <= 2)
+    let a = sem.acquire()
+    let b = sem.acquire()
+    println("try_acquire while full: {}", sem.try_acquire().is_some())
+    println("timed out: {}", sem.acquire_timeout(Duration::from_millis(5)).is_none())
+    sem.set_permits(1)
+    drop(a)
+    println("after shrink: {} free", sem.available_permits())
+    drop(b)
+    println("after release: {} free", sem.available_permits())
+}

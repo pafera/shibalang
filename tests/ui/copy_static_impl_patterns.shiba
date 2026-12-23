@@ -1,0 +1,484 @@
+// The `Copy` impl's own pattern decides which arguments carry the
+// `'static` demand — the length, a repeated parameter, the impl's bounds and a
+// `fn` pointer are all part of the match. Kept apart from
+// `copy_static_impl.shiba` because a file stops at 20 diagnostics.
+
+struct Pin<'a> {
+    x: &'a str
+}
+
+impl Clone for Pin<'static> {
+    fn clone(&self) -> Pin<'static> {
+        Pin { x: self.x }
+    }
+}
+
+impl Copy for Pin<'static> {}
+
+// Rejected: an impl whose pattern fixes the array length — the length is part
+// of the match, the region is not.
+struct Fixed<T> {
+    v: T
+}
+
+impl<T> Clone for Fixed<T> where T: Copy {
+    fn clone(&self) -> Fixed<T> {
+        Fixed { v: self.v }
+    }
+}
+
+impl Copy for Fixed<[&'static str; 2]> {}
+
+fn fixed_length(s: &str) -> usize {
+    let w: Fixed<[&str; 2]> = Fixed { v: [s, s] }
+    let u = w
+//~ E0805 34:13
+    u.v[0].len()
+}
+
+// Rejected: a repeated parameter must bind the same type twice, so
+// `(Pin<'a>, Pin<'a>)` copies only when `'a` is `'static`.
+struct Twice<T> {
+    v: T
+}
+
+impl<T> Clone for Twice<T> where T: Copy {
+    fn clone(&self) -> Twice<T> {
+        Twice { v: self.v }
+    }
+}
+
+impl<T> Copy for Twice<(T, T)> where T: Copy {}
+
+fn repeated_pattern(s: &str) -> usize {
+    let w: Twice<(Pin, Pin)> = Twice { v: (Pin { x: s }, Pin { x: s }) }
+    let u = w
+//~ E0805 55:13
+    u.v.0.x.len()
+}
+
+// Accepted: the occurrences disagree, so `Twice` is not `Copy` here and the
+// value is moved, not copied — no `'static` is demanded.
+fn repeated_mixed(s: &str) -> usize {
+    let w: Twice<(i32, Pin)> = Twice { v: (1, Pin { x: s }) }
+    let u = w
+    let _ = u
+    1
+}
+
+// Rejected: the impl's own `Copy` bound holds at `&i32`, so the impl applies
+// and its `'static` is demanded; accepted at `&String`, where the bound fails
+// and the value is moved instead.
+struct Ref<T> {
+    v: T
+}
+
+impl<T> Clone for Ref<T> where T: Clone {
+    fn clone(&self) -> Ref<T> {
+        Ref { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for Ref<&'static T> where T: Copy {}
+
+fn bound_holds() -> i32 {
+    let n = 5
+    let w: Ref<&i32> = Ref { v: &n }
+//~ E0805 86:33
+    let u = w
+    *u.v
+}
+
+fn bound_fails(s: &str) -> usize {
+    let t = s.to_string()
+    let w: Ref<&String> = Ref { v: &t }
+    let u = w
+    u.v.len()
+}
+
+// Rejected: a `'static` written inside a `fn` pointer is collected too, so
+// `impl Copy for W<fn(Pin<'static>)>` demands it of `W<fn(Pin<'a>)>`.
+struct Called<T> {
+    v: T
+}
+
+impl<T> Clone for Called<T> where T: Copy {
+    fn clone(&self) -> Called<T> {
+        Called { v: self.v }
+    }
+}
+
+impl Copy for Called<fn(Pin<'static>) -> usize> {}
+
+fn call(p: Pin) -> usize {
+    p.x.len()
+}
+
+fn fn_pointer<'a>(s: &'a str) -> usize {
+    let f: fn(Pin<'a>) -> usize = call
+    let w: Called<fn(Pin<'a>) -> usize> = Called { v: f }
+    let u = w
+    let z = w
+//~ E0801 121:13
+    let f1 = u.v
+    let f2 = z.v
+    f1(Pin { x: s }) + f2(Pin { x: s })
+}
+
+// Rejected: a repeated parameter's occurrences can differ in region, so the
+// demand comes from *every* one of them — the first is `'static`, the second
+// is not.
+fn repeated_static_first(s: &str) -> usize {
+    let w: Twice<(Pin<'static>, Pin)> = Twice { v: (Pin { x: "a" }, Pin { x: s }) }
+    let u = w
+//~ E0805 133:13
+    u.v.0.x.len()
+}
+
+// Accepted: the impl's bound is a trait the walk cannot decide, so the impl is
+// left alone rather than demanded of. `String` is not `Marked`, the impl does
+// not apply, and the value is moved.
+trait Marked {
+    fn mark(&self) -> usize
+}
+
+impl Marked for i32 {
+    fn mark(&self) -> usize {
+        1
+    }
+}
+
+struct Gated<T> {
+    v: T
+}
+
+impl<T> Clone for Gated<T> where T: Clone {
+    fn clone(&self) -> Gated<T> {
+        Gated { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for Gated<&'static T> where T: Marked {}
+
+fn bound_undecidable(s: &str) -> usize {
+    let t = s.to_string()
+    let w: Gated<&String> = Gated { v: &t }
+    let u = w
+    u.v.len()
+}
+
+// Rejected: the impl's bound is a plain trait that *holds* at the bound
+// argument, so the impl applies and its `'static` is demanded — asking the
+// solver, rather than assuming an undecidable bound fails.
+struct Holds<T> {
+    v: T
+}
+
+impl<T> Clone for Holds<T> where T: Clone {
+    fn clone(&self) -> Holds<T> {
+        Holds { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for Holds<&'static T> where T: Marked {}
+
+fn bound_holds_again() -> i32 {
+    let n = 5
+    let w: Holds<&i32> = Holds { v: &n }
+//~ E0805 187:37
+    let u = w
+    *u.v
+}
+
+// Accepted: `T` binds to the unsized `str`, so the implicit `T: Sized` fails,
+// the impl does not apply, and the value is moved rather
+// than copied.
+struct Sized<T> {
+    v: T
+}
+
+impl<T> Clone for Sized<T> where T: Copy {
+    fn clone(&self) -> Sized<T> {
+        Sized { v: self.v }
+    }
+}
+
+impl<T> Copy for Sized<&'static T> {}
+
+fn unsized_argument(s: &str) -> usize {
+    let w: Sized<&str> = Sized { v: s }
+    let u = w
+    u.v.len()
+}
+
+// Rejected: an elided lifetime inside a `fn` pointer is higher-ranked, so no
+// `'static` instance covers it and the impl does not make the value
+// `Copy`.
+struct HrCalled<T> {
+    v: T
+}
+
+impl<T> Clone for HrCalled<T> where T: Copy {
+    fn clone(&self) -> HrCalled<T> {
+        HrCalled { v: self.v }
+    }
+}
+
+impl Copy for HrCalled<fn(Pin<'static>) -> usize> {}
+
+fn hr_call(p: Pin) -> usize {
+    p.x.len()
+}
+
+fn higher_ranked() -> usize {
+    let f: fn(Pin) -> usize = hr_call
+    let w: HrCalled<fn(Pin) -> usize> = HrCalled { v: f }
+    let u = w
+    let z = w
+//~ E0801 237:13
+    let _ = (u, z)
+    1
+}
+
+// Rejected: the predicate's own type arguments count, so a `Tr<i32>` bound that
+// holds still lets the `'static` demand through.
+trait Param<A> {
+    fn p(&self) -> usize
+}
+
+impl Param<i32> for i32 {
+    fn p(&self) -> usize {
+        1
+    }
+}
+
+struct ArgBound<T> {
+    v: T
+}
+
+impl<T> Clone for ArgBound<T> where T: Clone {
+    fn clone(&self) -> ArgBound<T> {
+        ArgBound { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for ArgBound<&'static T> where T: Param<i32> {}
+
+fn trait_argument() -> i32 {
+    let n = 5
+    let w: ArgBound<&i32> = ArgBound { v: &n }
+    let u = w
+//~ E0805 269:43
+    *u.v
+}
+
+// Rejected: a written `'a` does not answer for the higher-ranked region an
+// elided one inside a `fn` pointer introduces, so the impl does not apply and
+// the value is moved.
+struct Written<T> {
+    v: T
+}
+
+impl<T> Clone for Written<T> where T: Copy {
+    fn clone(&self) -> Written<T> {
+        Written { v: self.v }
+    }
+}
+
+impl<'a> Copy for Written<fn(&'a str) -> usize> {}
+
+fn written_region() -> usize {
+    let g: fn(&str) -> usize = measure
+    let w: Written<fn(&str) -> usize> = Written { v: g }
+    let u = w
+    let z = w
+//~ E0801 294:13
+    let _ = (u, z)
+    1
+}
+
+fn measure(s: &str) -> usize {
+    s.len()
+}
+
+// Rejected: `T: 'static` is a region constraint, not a gate — the bound holds
+// only when every region of `T` outlives `'static`.
+struct StaticBound<T> {
+    v: T
+}
+
+impl<T> Clone for StaticBound<T> where T: Copy {
+    fn clone(&self) -> StaticBound<T> {
+        StaticBound { v: self.v }
+    }
+}
+
+impl<T> Copy for StaticBound<(T, T)> where T: Copy + 'static {}
+
+fn static_constraint(s: &str) -> usize {
+    let w: StaticBound<(Pin, Pin)> = StaticBound { v: (Pin { x: s }, Pin { x: s }) }
+    let u = w
+//~ E0805 320:13
+    u.v.0.x.len()
+}
+
+// Rejected: an impl's const parameter stands for any array length, so the
+// pattern binds and the demand is made.
+struct Length<const N: usize, T> {
+    v: [T; N]
+}
+
+impl<const N: usize, T> Clone for Length<N, T> where T: Copy {
+    fn clone(&self) -> Length<N, T> {
+        Length { v: self.v }
+    }
+}
+
+impl<const N: usize, T> Copy for Length<N, T> where T: Copy {}
+
+fn const_length(s: &str) -> usize {
+    let w: Length<2, Pin> = Length { v: [Pin { x: s }, Pin { x: s }] }
+    let u = w
+//~ E0805 341:13
+    u.v[0].x.len()
+}
+
+// Rejected: an impl's own lifetime parameter binds once, so every occurrence
+// of it is the same region — `'static` and `'b` are not.
+struct OneLife<T> {
+    v: T
+}
+
+impl<T> Clone for OneLife<T> where T: Copy {
+    fn clone(&self) -> OneLife<T> {
+        OneLife { v: self.v }
+    }
+}
+
+impl<'a> Copy for OneLife<fn(&'a str, &'a str) -> usize> {}
+
+fn call_two(s: &str, t: &str) -> usize {
+    s.len() + t.len()
+}
+
+fn one_lifetime<'b>(s: &'static str, t: &'b str) -> usize {
+    let c: OneLife<fn(&'static str, &'b str) -> usize> = OneLife { v: call_two }
+    let d = c
+    let e = c
+    let (f, g) = (e.v, d.v)
+    f(s, t) + g(s, t) //~ E0801 367:13
+}
+
+// Rejected: the same with no `'static` anywhere — `'p` and `'q` differ.
+fn one_lifetime_named<'p, 'q>(s: &'p str, t: &'q str) -> usize {
+    let c: OneLife<fn(&'p str, &'q str) -> usize> = OneLife { v: call_two }
+    let d = c
+    let e = c
+    let (f, g) = (e.v, d.v)
+    f(s, t) + g(s, t) //~ E0801 376:13
+}
+
+// Rejected: the hole reached through `bind_pattern` rather than the `fn`
+// pointer walk.
+struct Pair<'a> {
+    x: &'a str
+}
+
+impl<'a> Clone for Pair<'a> {
+    fn clone(&self) -> Pair<'a> {
+        Pair { x: self.x }
+    }
+}
+
+impl<'a> Copy for Pair<'a> {}
+
+struct TwoPair<T> {
+    v: T
+}
+
+impl<T> Clone for TwoPair<T> where T: Copy {
+    fn clone(&self) -> TwoPair<T> {
+        TwoPair { v: self.v }
+    }
+}
+
+impl<'a> Copy for TwoPair<(Pair<'a>, Pair<'a>)> {}
+
+fn repeated_pair<'b>(s: &'static str, t: &'b str) -> usize {
+    let c: TwoPair<(Pair<'static>, Pair<'b>)> = TwoPair { v: (Pair { x: s }, Pair { x: t }) }
+    let d = c
+    let e = c
+    let (f, g) = (e.v, d.v)
+    f.0.x.len() + g.1.x.len() //~ E0801 410:13
+}
+
+// Rejected: the impl's `'a` is the same `'a` inside a `fn` pointer and
+// outside it — only the region scope restarts, not the parameter.
+struct PtrAndRef<T> {
+    v: T
+}
+
+impl<T> Clone for PtrAndRef<T> where T: Copy {
+    fn clone(&self) -> PtrAndRef<T> {
+        PtrAndRef { v: self.v }
+    }
+}
+
+impl<'a> Copy for PtrAndRef<(fn(&'a str) -> usize, &'a str)> {}
+
+fn call_len(s: &str) -> usize {
+    s.len()
+}
+
+fn pointer_and_ref<'b>(s: &'static str, t: &'b str) -> usize {
+    let c: PtrAndRef<(fn(&'static str) -> usize, &'b str)> = PtrAndRef { v: (call_len, t) }
+    let d = c
+    let e = c
+    let (f, _) = e.v
+    f(s) + d.v.1.len() //~ E0801 436:13
+}
+
+// Accepted: the same pattern at one `'static` everywhere, which is what makes
+// the two cases above depend on the impl rather than on `PtrAndRef` not being
+// `Copy` at all.
+fn pointer_and_ref_static() -> usize {
+    let c: PtrAndRef<(fn(&'static str) -> usize, &'static str)> =
+        PtrAndRef { v: (call_len, "abc") }
+    let d = c
+    let e = c
+    let (f, _) = e.v
+    f("ab") + d.v.1.len()
+}
+
+// Rejected: two sibling `fn` pointers, one impl lifetime.
+struct TwoPtrs<T> {
+    v: T
+}
+
+impl<T> Clone for TwoPtrs<T> where T: Copy {
+    fn clone(&self) -> TwoPtrs<T> {
+        TwoPtrs { v: self.v }
+    }
+}
+
+impl<'a> Copy for TwoPtrs<(fn(&'a str) -> usize, fn(&'a str) -> usize)> {}
+
+fn sibling_pointers<'b>(s: &'static str, t: &'b str) -> usize {
+    let c: TwoPtrs<(fn(&'static str) -> usize, fn(&'b str) -> usize)> = TwoPtrs { v: (call_len, call_len) }
+    let d = c
+    let e = c
+    let (f, _) = e.v
+    f(s) + d.v.1(t) //~ E0801 469:13
+}
+
+// Accepted: both pointers at `'static`.
+fn sibling_pointers_static() -> usize {
+    let c: TwoPtrs<(fn(&'static str) -> usize, fn(&'static str) -> usize)> =
+        TwoPtrs { v: (call_len, call_len) }
+    let d = c
+    let e = c
+    let (f, g) = (e.v.0, d.v.1)
+    f("ab") + g("cd")
+}
+
+fn main() {}

@@ -1,0 +1,18 @@
+// An impl may not make a trait's safe method `unsafe`: a caller that goes
+// through the trait would see no `unsafe`.
+trait Load {
+    fn load(&self, p: *const i64) -> i64
+}
+
+struct Raw
+
+impl Load for Raw {
+    unsafe fn load(&self, p: *const i64) -> i64 {
+//~ E0742 10:5
+        unsafe {
+            *p
+        }
+    }
+}
+
+fn main() {}

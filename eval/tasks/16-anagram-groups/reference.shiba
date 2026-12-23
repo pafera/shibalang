@@ -1,0 +1,36 @@
+use std::io
+use std::io::Read
+
+fn main() {
+    let mut text = String::new()
+    io::stdin().read_to_string(&mut text).unwrap()
+    let mut groups: Map<String, Vec<String>> = Map::new()
+    for word in text.split_whitespace() {
+        let mut letters: Vec<char> = word.chars().collect()
+        letters.sort()
+        let key: String = letters.into_iter().collect()
+        let group = groups.entry(key).or_insert(Vec::new())
+        let owned = word.to_string()
+        if !group.contains(&owned) {
+            group.push(owned)
+        }
+    }
+    let mut entries: Vec<(String, Vec<String>)> = groups.into_iter().collect()
+    entries.sort_by(
+        fn(a: &(String, Vec<String>), b: &(String, Vec<String>)) -> Ordering {
+            b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0))
+        },
+    )
+    let mut printed = 0
+    let mut singles = 0
+    for entry in entries.iter_mut() {
+        if entry.1.len() < 2 {
+            singles += 1
+            continue
+        }
+        printed += 1
+        entry.1.sort()
+        println("{}: {}", entry.0, entry.1.join(" "))
+    }
+    println("groups {printed} singles {singles}")
+}

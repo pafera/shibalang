@@ -1,0 +1,299 @@
+//! Cycles are found exactly: a 70-struct ring, and nested generic arguments.
+
+//~ E0727 4:1
+struct Ring0 {
+    next: Ring1
+}
+
+struct Ring1 {
+    next: Ring2
+}
+
+struct Ring2 {
+    next: Ring3
+}
+
+struct Ring3 {
+    next: Ring4
+}
+
+struct Ring4 {
+    next: Ring5
+}
+
+struct Ring5 {
+    next: Ring6
+}
+
+struct Ring6 {
+    next: Ring7
+}
+
+struct Ring7 {
+    next: Ring8
+}
+
+struct Ring8 {
+    next: Ring9
+}
+
+struct Ring9 {
+    next: Ring10
+}
+
+struct Ring10 {
+    next: Ring11
+}
+
+struct Ring11 {
+    next: Ring12
+}
+
+struct Ring12 {
+    next: Ring13
+}
+
+struct Ring13 {
+    next: Ring14
+}
+
+struct Ring14 {
+    next: Ring15
+}
+
+struct Ring15 {
+    next: Ring16
+}
+
+struct Ring16 {
+    next: Ring17
+}
+
+struct Ring17 {
+    next: Ring18
+}
+
+struct Ring18 {
+    next: Ring19
+}
+
+struct Ring19 {
+    next: Ring20
+}
+
+struct Ring20 {
+    next: Ring21
+}
+
+struct Ring21 {
+    next: Ring22
+}
+
+struct Ring22 {
+    next: Ring23
+}
+
+struct Ring23 {
+    next: Ring24
+}
+
+struct Ring24 {
+    next: Ring25
+}
+
+struct Ring25 {
+    next: Ring26
+}
+
+struct Ring26 {
+    next: Ring27
+}
+
+struct Ring27 {
+    next: Ring28
+}
+
+struct Ring28 {
+    next: Ring29
+}
+
+struct Ring29 {
+    next: Ring30
+}
+
+struct Ring30 {
+    next: Ring31
+}
+
+struct Ring31 {
+    next: Ring32
+}
+
+struct Ring32 {
+    next: Ring33
+}
+
+struct Ring33 {
+    next: Ring34
+}
+
+struct Ring34 {
+    next: Ring35
+}
+
+struct Ring35 {
+    next: Ring36
+}
+
+struct Ring36 {
+    next: Ring37
+}
+
+struct Ring37 {
+    next: Ring38
+}
+
+struct Ring38 {
+    next: Ring39
+}
+
+struct Ring39 {
+    next: Ring40
+}
+
+struct Ring40 {
+    next: Ring41
+}
+
+struct Ring41 {
+    next: Ring42
+}
+
+struct Ring42 {
+    next: Ring43
+}
+
+struct Ring43 {
+    next: Ring44
+}
+
+struct Ring44 {
+    next: Ring45
+}
+
+struct Ring45 {
+    next: Ring46
+}
+
+struct Ring46 {
+    next: Ring47
+}
+
+struct Ring47 {
+    next: Ring48
+}
+
+struct Ring48 {
+    next: Ring49
+}
+
+struct Ring49 {
+    next: Ring50
+}
+
+struct Ring50 {
+    next: Ring51
+}
+
+struct Ring51 {
+    next: Ring52
+}
+
+struct Ring52 {
+    next: Ring53
+}
+
+struct Ring53 {
+    next: Ring54
+}
+
+struct Ring54 {
+    next: Ring55
+}
+
+struct Ring55 {
+    next: Ring56
+}
+
+struct Ring56 {
+    next: Ring57
+}
+
+struct Ring57 {
+    next: Ring58
+}
+
+struct Ring58 {
+    next: Ring59
+}
+
+struct Ring59 {
+    next: Ring60
+}
+
+struct Ring60 {
+    next: Ring61
+}
+
+struct Ring61 {
+    next: Ring62
+}
+
+struct Ring62 {
+    next: Ring63
+}
+
+struct Ring63 {
+    next: Ring64
+}
+
+struct Ring64 {
+    next: Ring65
+}
+
+struct Ring65 {
+    next: Ring66
+}
+
+struct Ring66 {
+    next: Ring67
+}
+
+struct Ring67 {
+    next: Ring68
+}
+
+struct Ring68 {
+    next: Ring69
+}
+
+struct Ring69 {
+    next: Ring0
+}
+
+struct Pair<T, U> {
+    a: T
+    b: U
+}
+
+//~ E0727 290:1
+struct R {
+    p: Pair<i32, Pair<i32, R>>
+}
+
+struct Q {
+    p: Pair<i32, Pair<i32, Box<Q>>>
+}
+
+fn main() {
+}

@@ -1,0 +1,155 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"fn f() {\\n    fn nested() {}\\n    let x = 1\\n    x\\n    x\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 10,
+      "span": "0:0..55",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Fn": {
+          "name": {
+            "name": "f",
+            "span": "0:3..4"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:4..4"
+          },
+          "params": [],
+          "ret": null,
+          "where_": [],
+          "body": {
+            "id": 9,
+            "span": "0:7..55",
+            "stmts": [
+              {
+                "id": 2,
+                "span": "0:13..27",
+                "kind": {
+                  "Item": {
+                    "id": 1,
+                    "span": "0:13..27",
+                    "doc": null,
+                    "attrs": [],
+                    "vis": "Private",
+                    "kind": {
+                      "Fn": {
+                        "name": {
+                          "name": "nested",
+                          "span": "0:16..22"
+                        },
+                        "generics": {
+                          "params": [],
+                          "span": "0:22..22"
+                        },
+                        "params": [],
+                        "ret": null,
+                        "where_": [],
+                        "body": {
+                          "id": 0,
+                          "span": "0:25..27",
+                          "stmts": [],
+                          "tail": null
+                        },
+                        "is_unsafe": false,
+                        "abi": null,
+                        "span": "0:13..27"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": 5,
+                "span": "0:32..42",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 3,
+                      "span": "0:36..37",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "x",
+                            "span": "0:36..37"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 4,
+                      "span": "0:40..41",
+                      "kind": {
+                        "Lit": {
+                          "Int": {
+                            "value": 1,
+                            "suffix": null
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 7,
+                "span": "0:46..48",
+                "kind": {
+                  "Expr": {
+                    "id": 6,
+                    "span": "0:46..47",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "x",
+                              "span": "0:46..47"
+                            }
+                          ],
+                          "span": "0:46..47"
+                        },
+                        null
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "tail": {
+              "id": 8,
+              "span": "0:52..53",
+              "kind": {
+                "Path": [
+                  {
+                    "segments": [
+                      {
+                        "name": "x",
+                        "span": "0:52..53"
+                      }
+                    ],
+                    "span": "0:52..53"
+                  },
+                  null
+                ]
+              }
+            }
+          },
+          "is_unsafe": false,
+          "abi": null,
+          "span": "0:0..55"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

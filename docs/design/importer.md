@@ -1,0 +1,170 @@
+# How `shibac import` works
+
+```sh
+shibac import <rust_project> <shiba_project>
+```
+
+`shibac import` reads a Cargo package or workspace and writes a shiba project. It rewrites what differs from Rust and writes `PORT.md`, which lists what is left to do.
+
+## 1. Goal
+
+shibalang does not accept every Rust program, and does not try to. The importer rewrites Rust into valid shiba instead. When shiba rejects a Rust form, fix it with the first of these that works:
+
+1. a rewrite in the importer
+2. a bundled package with the crate's API
+3. an addition to `std`
+4. a compiler change, only when no rewrite keeps the behaviour
+
+Two rules always hold:
+
+- A rewrite keeps the program's behaviour. Where it cannot, or cannot prove that it does, `PORT.md` names the file and line. Code that compiles and quietly behaves differently is worse than an error.
+- Soundness is separate. A program that shiba accepts and miscompiles is a compiler bug.
+
+The importer does not expand macros, port front ends (TypeScript, HTML), or keep the two projects in sync later.
+
+## 2. Differences that shape the design
+
+| Difference | What the importer does |
+|---|---|
+| A line break can end an expression, so an operator at the start of a line may begin a new statement | R1 moves the operator to the line above |
+| Every file under `src/` is a module, even if no `mod` names it | copies only the files a crate root reaches |
+| `lib.shiba` and `main.shiba` cannot share a package | splits them into two packages (§5.2) |
+| Files under `tests/` are not run | moves integration tests into `src/` |
+| Constants must be `UPPER_CASE` | R4 renames them |
+| A block's last `expr;` is its value | R12 adds `()` |
+| A panic aborts by default | writes `panic = "unwind"` where Cargo would unwind (§5.3) |
+| A dependency that cannot be found stops the check | leaves it out and lists it in `PORT.md` |
+
+## 3. The command
+
+```
+shibac import <SRC> <DST> [--member <name>]... [--fix | --no-check] [--json]
+```
+
+- `SRC` holds a `Cargo.toml`. The importer only reads it. It never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
+- `DST` must be missing or empty. Neither directory may be inside the other.
+- `--member` imports one workspace member and the path dependencies it needs.
+- `--fix` also runs `shibac fix` on each package. This can take minutes.
+- `--no-check` skips the check, so `PORT.md` lists no errors.
+- Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
+- A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
+- Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
+
+The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It copies nothing else, and nothing outside `SRC`, so keys and `.env` files stay out of the result.
+
+## 4. Code layout
+
+`crates/shiba_rsimport` is a library that reads a source tree and returns files, manifests and findings. It never writes. `shibac` writes the files, runs the check and renders the report.
+
+| File | Purpose |
+|---|---|
+| `cargo.rs` | reads `Cargo.toml` files, including workspace inheritance |
+| `tree.rs` | finds the files each crate root reaches |
+| `layout.rs` | decides which shiba packages a Cargo package becomes |
+| `manifest.rs` | writes `shiba.toml` |
+| `names.rs` | resolves names to the paths they were imported from |
+| `rules.rs`, `comments.rs`, `consts.rs` | the rewrites of §5.4 |
+| `deps.rs`, `deps.toml` | the crate table of §6 |
+| `behaviour.rs` | finds the changes of §7 |
+| `oracle.rs` | checks that Rust and shiba read the same statements |
+| `edits.rs` | applies edits by byte offset |
+
+In `shibac`, `import.rs` runs the import and `port.rs` writes `PORT.md`.
+
+The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
+
+## 5. Steps
+
+### 5.1 Read
+
+Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from each crate root. A missing module file becomes a finding.
+
+### 5.2 Layout
+
+| Cargo package | shiba result |
+|---|---|
+| library only | one package |
+| programs only | one package, with a `[[bin]]` for each extra program |
+| library and programs | a library package, and a program package in `<member>-bin` that depends on it by path |
+| `tests/*.rs` | `src/<name>_tests.shiba` in the library package |
+| `examples/`, `benches/`, `build.rs` | not converted; listed in `PORT.md` |
+
+### 5.3 Manifest
+
+- `-` becomes `_` in package names. Program names keep hyphens.
+- Features carry over, except those that name a dropped dependency.
+- Profiles come from the workspace root. A program package gets `panic = "unwind"` unless Cargo says `abort`.
+- `[target.'cfg(..)'.dependencies]` merges into `[dependencies]`, and `PORT.md` lists the condition.
+- Path dependencies on members stay path dependencies. For other crates, `PORT.md` gives the `shibac add` command.
+
+### 5.4 Rewrites
+
+A rule changes code only when the syntax alone proves the result equal. Otherwise it records a finding. `PORT.md` counts the changes by rule.
+
+| Rule | Rewrite |
+|---|---|
+| R1 | join expressions that are split over lines before an operator, `..`, `as`, `=` or `else` |
+| R2 | turn block comments into line comments |
+| R3 | drop attributes that shiba refuses and that do not change behaviour |
+| R4 | rename constants and statics to `UPPER_CASE` in the whole project |
+| R5 | turn `serde` derives and attributes into `std::json` ones |
+| R6 | write a module with a `cfg` inline in its parent |
+| R7 | replace crate paths by the table of §6 |
+| R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
+| R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text |
+| R10 | comment out `macro_rules!` and list each use |
+| R12 | add `()` to a closure or block whose last statement throws its value away |
+| R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
+| R14 | write `r#import` for a name that only shiba reserves |
+| R15 | add the parentheses Rust implies between mixed operators |
+
+`anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
+
+**The oracle.** After the rewrites the text is still valid Rust, so `syn` and shiba's parser can both read it. `oracle.rs` compares where each statement starts, block by block. A difference means that a line break changed the meaning, and the function goes to the top of `PORT.md`. The oracle checks statement boundaries only. It says nothing about names or library behaviour.
+
+### 5.5 Format and check
+
+Each file that parses is formatted. If formatting would change the syntax tree, the unformatted text is kept. Then each package is checked. Test code is converted but not checked, because `PORT.md` leaves the tests for last.
+
+### 5.6 `PORT.md`
+
+This file is the starting point for a person or a model, so its size is capped. Lines that do not fit go to `PORT-rest.md`. Its order:
+
+1. the state of each package
+2. places that may behave differently (§7)
+3. crates with no replacement
+4. modules in the order to work through them
+5. errors grouped by cause
+6. what the importer changed
+7. what shiba itself lacks
+8. what was not converted
+9. the last step: tests
+
+## 6. Crate table
+
+`deps.toml` says what each Rust crate becomes. The comment at its top explains every key. Add an `items` entry only with a test that compares the output of the Rust and shiba programs. A compiler test checks that every target path exists in `std`.
+
+## 7. Behaviour changes
+
+`behaviour.rs` finds these, and `PORT.md` lists them:
+
+- a future that is stored and awaited later now runs where it is created
+- `join!`, `select!`, `spawn` and `timeout`
+- integer overflow panics in release builds too
+- an integer literal with no other type is `i64`, not `i32`
+- a panic exits with 134, not 101, when panics abort
+- temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
+- a trait method can lose to a shiba method of the same name
+- JSON objects and hash maps keep insertion order
+
+It cannot see inside macro arguments, so an `await` or a lock inside `select!` or `assert!` is not found.
+
+## 8. Tests
+
+| Test | What it covers |
+|---|---|
+| `crates/shiba_rsimport/src/rules.rs` | each rule: a case it rewrites, a case it must leave alone |
+| `crates/shibac/tests/import_rules.rs` | the same program under `rustc` and after import must print the same |
+| `crates/shibac/tests/import_behaviour.rs` | each row of §7 |
+| `crates/shibac/tests/import_port.rs` | the content of `PORT.md` |
+| `crates/shibac/tests/import.rs` | the command line, layout and refusals |

@@ -1,0 +1,11 @@
+// A call whose argument is an `E0710` reports only that: the callee's type
+// parameter it left open is not a second `E0722`.
+
+fn take<T>(items: Vec<T>) -> usize {
+    items.len()
+}
+
+fn main() {
+    let n = take(5) //~ E0710 9:18
+    println("{n}")
+}

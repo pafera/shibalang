@@ -1,0 +1,9 @@
+fn pick(t: ((i32, i32), i32), r: &&i32) -> i32 {
+    let a: i32 = t.0.1
+    let b: i32 = (t.0).0
+    let c: &&i32 = &&a
+    a + b + **r + **c
+}
+
+fn main() {
+}

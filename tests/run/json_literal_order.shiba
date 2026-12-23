@@ -1,0 +1,18 @@
+//! stdout:
+//! {"z":1,"a":"q\"\\\n","m":[true,null,{"y":2,"b":[]}],"e":{}}
+//! {"z":1,"a":"q\"\\\n","m":[true,null,{"y":2,"b":[]}],"e":{}}
+//! exit: 0
+// `json!` members keep written order; strings escape as JSON.
+use std::json
+
+fn main() {
+    let text = "q\"\\\n"
+    let literal = json!({"z": 1, "a": text, "m": [true, null, {"y": 2, "b": []}], "e": {}})
+    println("{}", json::to_string(&literal))
+    let mut o = json::Object::new()
+    o.insert("z", 1.to_json())
+    o.insert("a", text.to_json())
+    o.insert("m", json!([true, null, {"y": 2, "b": []}]))
+    o.insert("e", json!({}))
+    println("{}", json::to_string(&json::Value::Object(o)))
+}

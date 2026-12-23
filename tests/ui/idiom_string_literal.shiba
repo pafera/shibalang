@@ -1,0 +1,46 @@
+// `W0008` `string_literal`: `String::from("…")` where a `String` is
+// expected is the literal alone (SPEC §5.8).
+struct User {
+    name: String
+}
+
+fn greet(name: String) -> String {
+    name
+}
+
+fn title() -> String {
+    String::from("shiba")
+//~ W0008 12:5
+//~ fix:
+//~ fix-ok
+}
+
+// Not the literal alone: nothing says `String` there (`to_string` instead).
+fn kept<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let user = User { name: String::from("a") }
+//~ W0008 24:29
+//~ fix:
+    let typed: String = String::from("b")
+//~ W0008 27:25
+//~ fix:
+    let mut names: Vec<String> = Vec::new()
+    names.push(String::from("c"))
+//~ W0008 31:16
+//~ fix:
+    let mut last = greet(String::from("d"))
+//~ W0008 34:26
+//~ fix:
+    last = String::from("e")
+//~ W0008 37:12
+//~ fix:
+    let free = String::from("f")
+    let generic = kept(String::from("g"))
+    let text = "h"
+    let copied = String::from(text)
+    println("{} {typed} {} {last} {}", user.name, names.len(), title())
+    println("{free} {generic} {copied}")
+}

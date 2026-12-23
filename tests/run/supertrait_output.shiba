@@ -1,0 +1,100 @@
+//! stdout:
+//! 10
+//! q
+//! V(V(2)) R("a") 3.0
+// `trait Num: Add<Output = Self>` binds the output for every `T: Num`.
+use std::ops::{Add, Neg}
+
+#[derive(Clone, Copy, Debug)]
+struct V<T>(T)
+
+trait Num: Copy + Add<Output = Self> + Neg<Output = Self> {
+    fn dbl(self) -> Self {
+        self + self
+    }
+}
+
+impl<T> Add for V<T> where T: Num {
+    type Output = V<T>
+    fn add(self, o: V<T>) -> V<T> {
+        V(self.0 + o.0)
+    }
+}
+
+impl<T> Neg for V<T> where T: Num {
+    type Output = V<T>
+    fn neg(self) -> V<T> {
+        V(-self.0)
+    }
+}
+
+impl<T> Num for V<T> where T: Num {}
+
+impl Num for i64 {}
+
+impl Num for f32 {}
+
+#[derive(Clone, Copy, Debug)]
+struct R<'a>(&'a str)
+
+impl<'a> Add for R<'a> {
+    type Output = R<'a>
+    fn add(self, _o: R<'a>) -> R<'a> {
+        self
+    }
+}
+
+trait Cat: Copy + Add<Output = Self> {}
+
+impl<'a> Cat for R<'a> {}
+
+fn cat<T>(a: T, b: T) -> T where T: Cat {
+    a + b
+}
+
+fn neg2<T>(a: T, b: V<T>) -> T where T: Num {
+    -(-a + b.0).dbl()
+}
+
+fn dot<T>(a: &[T], b: &[T], z: T) -> T where T: Num {
+    let mut s = z
+    for i in 0..a.len() {
+        s = s + a[i] + b[i]
+    }
+    s
+}
+
+fn main() {
+    println("{}", dot(&[1, 2], &[3, 4], 0))
+    println("{}", g(&Q))
+    println("{:?} {:?} {:?}", V(V(1i64)).dbl(), cat(R("a"), R("b")), neg2(2.5f32, V(1.0)))
+}
+
+trait Src {
+    type It
+    fn it(&self) -> Self::It
+}
+
+trait StrSrc: Src<It = &'static str> {}
+
+impl<'a> Src for R<'a> {
+    type It = &'a str
+    fn it(&self) -> &'a str {
+        "a"
+    }
+}
+
+struct Q
+
+impl Src for Q {
+    type It = &'static str
+    fn it(&self) -> &'static str {
+        "q"
+    }
+}
+
+impl StrSrc for Q {}
+
+fn g<T>(t: &T) -> &'static str where T: StrSrc {
+    t.it()
+}

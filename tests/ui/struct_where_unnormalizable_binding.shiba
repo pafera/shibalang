@@ -1,0 +1,23 @@
+// A binding (`Item = X`) that cannot be normalized under the
+// item's own bounds is a mismatch outside a body (rustc E0271, shibac
+// E0744), not skipped. The same binding written on the item is accepted.
+struct Sk<'a, I> where I: std::iter::Iterator<Item = &'a str> {
+    it: I
+    p: Option<&'a str>
+}
+
+fn missing<'a, I: std::iter::Iterator>(s: Sk<'a, I>) {}
+//~ E0744 9:1
+//~ W0006 9:17
+//~ fix: 
+
+fn present<'a, I: std::iter::Iterator<Item = &'a str>>(s: Sk<'a, I>) {}
+//~ W0006 14:17
+//~ fix: 
+
+impl<'a, I> Sk<'a, I> where I: std::iter::Iterator {
+    fn f() {}
+}
+//~ E0744 18:1
+
+fn main() {}

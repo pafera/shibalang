@@ -1,0 +1,1344 @@
+//! The rewrites the syntax alone proves right (docs/design/importer.md §5.4). Each pass
+//! parses the last one's text, so no rule sees another's half-made edits.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{BinOp, Expr, Stmt, Token};
+
+use crate::edits::Edits;
+use crate::names::Crate;
+use crate::{comments, deps, tree};
+
+/// How often each rule was used.
+pub type Counts = BTreeMap<&'static str, usize>;
+
+/// A rewritten text.
+#[derive(Debug, Default)]
+pub struct Rewritten {
+    pub text: String,
+    pub counts: Counts,
+    /// What was left out, by line of the text given.
+    pub findings: Vec<(usize, String)>,
+    /// What may behave differently.
+    pub differ: Vec<(usize, String)>,
+    /// Attributes and derives dropped with their crate: the crate, the name.
+    pub dropped: BTreeMap<(String, String), usize>,
+}
+
+pub fn range(node: &impl Spanned) -> Range<usize> {
+    node.span().byte_range()
+}
+
+type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
+
+/// Rewrite `text`. `None` when it is not Rust; an error names the rule whose
+/// output is not.
+pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
+    let mut out = Rewritten::default();
+    let mut text = text.to_string();
+    let passes: [&Pass<'_>; 5] = [
+        &names,
+        &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
+        &block_comments,
+        &breaks,
+        &values,
+    ];
+    for pass in passes {
+        let Ok(file) = tree::parse(&text, syn::parse_file) else {
+            return (!out.text.is_empty()).then_some(Err("the rewritten text is not Rust"));
+        };
+        let mut edits = Edits::default();
+        pass(&text, &file, &mut edits, &mut out);
+        if !edits.is_empty() {
+            match edits.apply(&text) {
+                Some(new) => text = new,
+                None => return Some(Err("two edits overlap")),
+            }
+        }
+        out.text.clone_from(&text);
+    }
+    if tree::parse(&out.text, syn::parse_file).is_err() {
+        return Some(Err("the rewritten text is not Rust"));
+    }
+    Some(Ok(out))
+}
+
+fn block_comments(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    count(
+        &mut out.counts,
+        "R2 block comments",
+        comments::rewrite(text, file, edits),
+    );
+}
+
+fn count(counts: &mut Counts, rule: &'static str, times: usize) {
+    if times > 0 {
+        *counts.entry(rule).or_default() += times;
+    }
+}
+
+/// The expressions a macro's arguments are, when they are that.
+fn arguments(call: &syn::Macro) -> Vec<Expr> {
+    let name = last_name(&call.path);
+    if matches!(
+        name.as_str(),
+        "stringify" | "concat" | "quote" | "macro_rules"
+    ) {
+        return Vec::new();
+    }
+    if let Ok(list) = call.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+        return list.into_iter().collect();
+    }
+    if let Ok(list) = call.parse_body_with(Punctuated::<Expr, Token![;]>::parse_terminated) {
+        return list.into_iter().collect();
+    }
+    if name != "matches" && name != "assert_matches" {
+        return Vec::new();
+    }
+    // `matches!(value, pattern)`.
+    call.parse_body_with(|input: syn::parse::ParseStream| {
+        let first: Expr = input.parse()?;
+        input.parse::<TokenStream>()?;
+        Ok(vec![first])
+    })
+    .unwrap_or_default()
+}
+
+/// `text` with the braces doubled in a message that is all of the arguments:
+/// before the 2021 edition that is no format string.
+pub fn plain_messages(text: &str) -> Option<String> {
+    let mut edits = Edits::default();
+    double(text, text.parse().ok()?, &mut edits);
+    if edits.is_empty() {
+        return None;
+    }
+    edits.apply(text)
+}
+
+fn double(text: &str, tokens: TokenStream, edits: &mut Edits) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        let TokenTree::Group(group) = token else {
+            continue;
+        };
+        double(text, group.stream(), edits);
+        let name = match tokens.get(at.wrapping_sub(2)..at) {
+            Some([TokenTree::Ident(name), TokenTree::Punct(mark)]) if mark.as_char() == '!' => {
+                name.to_string()
+            }
+            _ => continue,
+        };
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut arguments = crate::consts::arguments(&inner);
+        if arguments.last().is_some_and(|last| last.is_empty()) {
+            arguments.pop();
+        }
+        let message = match (name.as_str(), arguments.as_slice()) {
+            ("panic" | "unreachable", [[TokenTree::Literal(message)]])
+            | ("assert" | "debug_assert", [_, [TokenTree::Literal(message)]]) => message,
+            _ => continue,
+        };
+        let place = message.span().byte_range();
+        let source = &text[place.clone()];
+        let raw = source.starts_with('r');
+        if !raw && !source.starts_with('"') {
+            continue;
+        }
+        let mut new = String::new();
+        // Inside `\u{..}`.
+        let mut escape = false;
+        for ch in source.chars() {
+            escape |= ch == '{' && !raw && new.ends_with("\\u") && !new.ends_with("\\\\u");
+            new.push(ch);
+            if matches!(ch, '{' | '}') && !escape {
+                new.push(ch);
+            }
+            escape &= ch != '}';
+        }
+        // Escaped braces are braces too.
+        if !raw && !new.contains("\\\\") {
+            for (escaped, brace) in [("7b", "{{"), ("7B", "{{"), ("7d", "}}"), ("7D", "}}")] {
+                for zeros in ["", "0", "00", "000", "0000"] {
+                    new = new.replace(&format!("\\u{{{zeros}{escaped}}}"), brace);
+                }
+                new = new.replace(&format!("\\x{escaped}"), brace);
+            }
+        }
+        if new != source {
+            // shiba's `unreachable` has no such form: say what Rust's says.
+            if name == "unreachable" {
+                edits.replace(tokens[at - 2].span().byte_range(), "panic");
+                let quote = new.find('"').map_or(0, |at| at + 1);
+                new.insert_str(quote, "internal error: entered unreachable code: ");
+            }
+            edits.replace(place, new);
+        }
+    }
+}
+
+/// Whether a macro's string is a format string.
+pub fn is_format(name: &str) -> bool {
+    matches!(
+        name,
+        "format"
+            | "print"
+            | "println"
+            | "eprint"
+            | "eprintln"
+            | "write"
+            | "writeln"
+            | "format_args"
+            | "panic"
+            | "todo"
+            | "unimplemented"
+            | "unreachable"
+            | "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "trace"
+            | "debug"
+            | "info"
+            | "warn"
+            | "error"
+            | "anyhow"
+            | "bail"
+            | "ensure"
+    )
+}
+
+fn last_name(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map(|part| part.ident.to_string())
+        .unwrap_or_default()
+}
+
+// ---- R3, R8, R13 and `assert!` ---------------------------------------------
+
+fn names(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    Names {
+        text,
+        holders: comments::holders(file),
+        edits,
+        out,
+    }
+    .visit_file(file);
+}
+
+struct Names<'a> {
+    text: &'a str,
+    holders: Vec<Range<usize>>,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl Names<'_> {
+    fn count(&mut self, rule: &'static str) {
+        count(&mut self.out.counts, rule, 1);
+    }
+
+    /// Delete an attribute, and its line when it has one of its own.
+    fn drop(&mut self, attribute: Range<usize>) {
+        self.edits.replace(whole_line(self.text, attribute), "");
+    }
+}
+
+/// `attribute` with the space after it, or its line when it has one of its own.
+pub fn whole_line(text: &str, attribute: Range<usize>) -> Range<usize> {
+    let line = text[..attribute.start].rfind('\n').map_or(0, |at| at + 1);
+    let rest = &text[attribute.end..];
+    let blank = rest.len() - rest.trim_start_matches([' ', '\t', '\r']).len();
+    let own = text[line..attribute.start].trim().is_empty();
+    if own && rest[blank..].starts_with('\n') {
+        line..attribute.end + blank + 1
+    } else {
+        attribute.start..attribute.end + blank
+    }
+}
+
+/// Attributes that change nothing a program does and that shiba refuses.
+fn is_idle(path: &syn::Path) -> bool {
+    let first = path
+        .segments
+        .first()
+        .map(|part| part.ident.to_string())
+        .unwrap_or_default();
+    matches!(
+        first.as_str(),
+        "non_exhaustive"
+            | "automatically_derived"
+            | "doc"
+            | "rustfmt"
+            | "clippy"
+            | "no_std"
+            | "recursion_limit"
+            | "type_length_limit"
+            | "macro_use"
+            // The walk followed it.
+            | "path"
+    )
+}
+
+fn is_lint(path: &syn::Path) -> bool {
+    ["allow", "warn", "deny", "expect", "forbid"]
+        .iter()
+        .any(|name| path.is_ident(name))
+}
+
+/// Attributes shiba takes, but not inside a `cfg_attr`, and that change nothing.
+fn is_hint(path: &syn::Path) -> bool {
+    ["must_use", "inline", "cold", "track_caller", "deprecated"]
+        .iter()
+        .any(|name| path.is_ident(name))
+}
+
+/// Whether a `cfg_attr` only ever adds idle attributes, lints and hints.
+fn is_idle_condition(attribute: &syn::Attribute) -> bool {
+    let metas = attribute
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .unwrap_or_default();
+    metas.len() > 1
+        && metas
+            .iter()
+            .skip(1)
+            .map(syn::Meta::path)
+            .all(|path| is_idle(path) || is_lint(path) || is_hint(path))
+}
+
+fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
+    let path = attribute.path();
+    is_idle(path) || (path.is_ident("cfg_attr") && is_idle_condition(attribute))
+}
+
+impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        let place = range(attribute);
+        let source = &self.text[place.clone()];
+        // A doc comment is an attribute to `syn`.
+        if !source.starts_with('#') {
+            return;
+        }
+        let inner = matches!(attribute.style, syn::AttrStyle::Inner(_));
+        let path = attribute.path();
+        let line = attribute.span().start().line;
+        if path.is_ident("doc") {
+            if let syn::Meta::NameValue(pair) = &attribute.meta {
+                if let Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &pair.value
+                {
+                    let mark = if inner { "//!" } else { "///" };
+                    let start = self.text[..place.start].rfind('\n').map_or(0, |at| at + 1);
+                    let before = &self.text[start..place.start];
+                    let rest = &self.text[place.end..];
+                    if before.trim().is_empty()
+                        && rest.trim_start_matches([' ', '\r']).starts_with('\n')
+                    {
+                        let value = value.value();
+                        let lines: Vec<String> = value
+                            .split('\n')
+                            .map(|line| format!("{mark} {}", line.trim()).trim_end().to_string())
+                            .collect();
+                        self.edits
+                            .replace(place, lines.join(&format!("\n{before}")));
+                        self.count("R3 attributes");
+                        return;
+                    }
+                }
+                self.out
+                    .findings
+                    .push((line, "a `doc` attribute was dropped".to_string()));
+            }
+        }
+        if path.is_ident("windows_subsystem") || source.contains("windows_subsystem") {
+            self.out.findings.push((
+                line,
+                "`windows_subsystem` was dropped: the program opens a console on Windows"
+                    .to_string(),
+            ));
+        } else if inner && path.is_ident("cfg") {
+            // Only a module's own file gets here; the rest moved to its `mod`.
+            return;
+        } else if !is_idle_attribute(attribute) {
+            let last = last_name(path);
+            if path.segments.len() == 2 && last == "test" {
+                self.edits.replace(place, "#[test]");
+                self.count("R13 async");
+            } else if path.segments.len() == 2 && last == "main" {
+                self.drop(place);
+                self.count("R13 async");
+            }
+            return;
+        }
+        self.drop(place);
+        self.count("R3 attributes");
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_some() {
+            // shiba has no `#![..]` inside a `mod { }`.
+            for attribute in &module.attrs {
+                if matches!(attribute.style, syn::AttrStyle::Inner(_)) && is_lint(attribute.path())
+                {
+                    self.drop(range(attribute));
+                    self.count("R3 attributes");
+                }
+            }
+        }
+        visit::visit_item_mod(self, module);
+    }
+
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        if let Some(word) = &signature.asyncness {
+            self.keyword(range(word));
+        }
+        visit::visit_signature(self, signature);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        if let Some(word) = &closure.asyncness {
+            self.keyword(range(word));
+        }
+        visit::visit_expr_closure(self, closure);
+    }
+
+    fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
+        visit::visit_expr_await(self, wait);
+        let base = range(&*wait.base).end;
+        let gap = base..range(&wait.await_token).end;
+        comments::erase(self.text, gap, &self.holders, self.edits);
+        self.count("R13 async");
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        visit::visit_expr_method_call(self, call);
+        let Expr::MethodCall(lock) = &*call.receiver else {
+            return;
+        };
+        let new = match lock.method.to_string().as_str() {
+            "lock" => "lock_ignore_poison",
+            "read" => "read_ignore_poison",
+            "write" => "write_ignore_poison",
+            _ => return,
+        };
+        if call.method == "unwrap_or_else"
+            && lock.args.is_empty()
+            && call.args.len() == 1
+            && call.args.first().is_some_and(is_into_inner)
+        {
+            self.edits.replace(range(&lock.method), new);
+            let gap = range(lock).end..range(call).end;
+            comments::erase(self.text, gap, &self.holders, self.edits);
+            self.count("R8 poisoned locks");
+        }
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        let arguments = arguments(call);
+        // `fmt` would write its text into the message, `{}` and all.
+        if call.path.is_ident("assert")
+            && arguments.len() == 1
+            && matches!(call.delimiter, syn::MacroDelimiter::Paren(_))
+        {
+            self.edits.replace(range(&call.bang_token), "");
+        }
+        for argument in &arguments {
+            self.visit_expr(argument);
+        }
+    }
+}
+
+impl Names<'_> {
+    /// Delete `async` and the space after it.
+    fn keyword(&mut self, word: Range<usize>) {
+        let rest = &self.text[word.end..];
+        let end = word.end + (rest.len() - rest.trim_start().len());
+        self.edits.replace(word.start..end, "");
+        self.count("R13 async");
+    }
+}
+
+/// `|e| e.into_inner()` or `PoisonError::into_inner`.
+fn is_into_inner(argument: &Expr) -> bool {
+    match argument {
+        Expr::Path(path) => {
+            let names: Vec<String> = path
+                .path
+                .segments
+                .iter()
+                .rev()
+                .take(2)
+                .map(|part| part.ident.to_string())
+                .collect();
+            names == ["into_inner", "PoisonError"]
+        }
+        Expr::Closure(closure) => {
+            let Some(syn::Pat::Ident(name)) = closure.inputs.first() else {
+                return false;
+            };
+            let mut body = &*closure.body;
+            if let Expr::Block(block) = body {
+                match block.block.stmts.as_slice() {
+                    [Stmt::Expr(value, None)] => body = value,
+                    _ => return false,
+                }
+            }
+            let Expr::MethodCall(call) = body else {
+                return false;
+            };
+            call.method == "into_inner"
+                && call.args.is_empty()
+                && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(&name.ident))
+        }
+        _ => false,
+    }
+}
+
+// ---- R1 and R15 -------------------------------------------------------------
+
+fn breaks(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    let mut delimiters = vec![(0, Delimiter::Brace)];
+    if let Ok(tokens) = text.parse::<TokenStream>() {
+        nesting(tokens, Delimiter::Brace, &mut delimiters);
+    }
+    // The tokens above have spans of their own, so the tree's still hold.
+    Breaks {
+        text,
+        delimiters,
+        edits,
+        out,
+    }
+    .visit_file(file);
+}
+
+/// The innermost delimiter from each offset on.
+fn nesting(tokens: TokenStream, outer: Delimiter, found: &mut Vec<(usize, Delimiter)>) {
+    for token in tokens {
+        if let TokenTree::Group(group) = token {
+            let place = group.span().byte_range();
+            found.push((place.start + 1, group.delimiter()));
+            nesting(group.stream(), group.delimiter(), found);
+            found.push((place.end, outer));
+        }
+    }
+}
+
+struct Breaks<'a> {
+    text: &'a str,
+    delimiters: Vec<(usize, Delimiter)>,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl Breaks<'_> {
+    /// Whether `gap` breaks a line where a line break ends a statement.
+    fn breaks(&self, gap: &Range<usize>) -> bool {
+        if gap.start >= gap.end || !self.text[gap.clone()].contains('\n') {
+            return false;
+        }
+        let at = self
+            .delimiters
+            .partition_point(|(start, _)| *start <= gap.start);
+        self.delimiters[at - 1].1 == Delimiter::Brace
+    }
+
+    fn count(&mut self, rule: &'static str) {
+        count(&mut self.out.counts, rule, 1);
+    }
+
+    /// Put an operator that leads a line at the end of the one before.
+    fn lead(&mut self, left: usize, operator: Range<usize>) {
+        if !self.breaks(&(left..operator.start)) {
+            return;
+        }
+        self.edits
+            .after(left, format!(" {}", &self.text[operator.clone()]));
+        self.erase(operator);
+        self.count("R1 line breaks");
+    }
+
+    /// Delete an operator and the spaces after it on its line.
+    fn erase(&mut self, operator: Range<usize>) {
+        let rest = &self.text[operator.end..];
+        let blank = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        self.edits.replace(operator.start..operator.end + blank, "");
+    }
+
+    fn parens(&mut self, whole: Range<usize>) {
+        self.edits.before(whole.start, "(");
+        self.edits.after(whole.end, ")");
+    }
+
+    /// Take the line break out of `gap`; with a comment in it, put `whole` in
+    /// parentheses, where a line break means nothing.
+    fn join(&mut self, gap: Range<usize>, whole: Range<usize>, between: &str) {
+        if !self.breaks(&gap) {
+            return;
+        }
+        if self.text[gap.clone()].trim().is_empty() {
+            self.edits.replace(gap, between);
+        } else {
+            self.parens(whole);
+        }
+        self.count("R1 line breaks");
+    }
+
+    /// `keyword value`, whose value is on the next line.
+    fn value(&mut self, keyword: usize, value: &Expr) {
+        let value = range(value);
+        let gap = keyword..value.start;
+        if !self.breaks(&gap) {
+            return;
+        }
+        if self.text[gap.clone()].trim().is_empty() {
+            self.edits.replace(gap, " ");
+        } else {
+            self.edits.after(keyword, " (");
+            self.edits.after(value.end, ")");
+        }
+        self.count("R1 line breaks");
+    }
+
+    /// The `+` after a bound; with a comment in `gap`, it goes before that.
+    fn bound(&mut self, gap: Range<usize>, plus: &Range<usize>) {
+        if !self.breaks(&gap) {
+            return;
+        }
+        if self.text[gap.clone()].trim().is_empty() {
+            self.edits.replace(gap, " ");
+        } else {
+            self.edits.after(gap.start, " +");
+            self.edits.replace(plus.clone(), "");
+        }
+        self.count("R1 line breaks");
+    }
+
+    fn bounds(&mut self, bounds: &Punctuated<syn::TypeParamBound, Token![+]>) {
+        let mut left = None;
+        for pair in bounds.pairs() {
+            let place = range(*pair.value());
+            if let Some((bound, plus)) = left.take() {
+                let plus: Range<usize> = plus;
+                self.bound(bound..plus.start, &plus);
+                let gap = plus.end..place.start;
+                if self.breaks(&gap) && self.text[gap.clone()].trim().is_empty() {
+                    self.edits.replace(gap, " ");
+                }
+            }
+            left = pair.punct().map(|plus| (place.end, range(*plus)));
+        }
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Class {
+    Arithmetic,
+    Shift,
+    Bit,
+    Comparison,
+    And,
+    Or,
+    Assign,
+}
+
+fn class(operator: &BinOp) -> Class {
+    match operator {
+        BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => {
+            Class::Arithmetic
+        }
+        BinOp::Shl(_) | BinOp::Shr(_) => Class::Shift,
+        BinOp::BitAnd(_) | BinOp::BitOr(_) | BinOp::BitXor(_) => Class::Bit,
+        BinOp::And(_) => Class::And,
+        BinOp::Or(_) => Class::Or,
+        BinOp::Eq(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Ne(_) | BinOp::Ge(_) | BinOp::Gt(_) => {
+            Class::Comparison
+        }
+        _ => Class::Assign,
+    }
+}
+
+/// Whether shiba asks for parentheses where Rust has a rule: `inner` directly
+/// under `outer`.
+fn is_mixed(outer: &BinOp, inner: &BinOp) -> bool {
+    match (class(outer), class(inner)) {
+        (Class::Bit, Class::Bit) | (Class::Shift, Class::Shift) => {
+            std::mem::discriminant(outer) != std::mem::discriminant(inner)
+        }
+        (Class::Bit | Class::Comparison, Class::Shift)
+        | (Class::Comparison | Class::And | Class::Or, Class::Bit)
+        | (Class::Or, Class::And) => true,
+        _ => false,
+    }
+}
+
+impl<'ast> Visit<'ast> for Breaks<'_> {
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &arguments(call) {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
+        visit::visit_expr_binary(self, binary);
+        for side in [&*binary.left, &*binary.right] {
+            if let Expr::Binary(inner) = side {
+                if is_mixed(&binary.op, &inner.op) {
+                    self.parens(range(inner));
+                    self.count("R15 mixed operators");
+                }
+            }
+        }
+        let left = range(&*binary.left).end;
+        let operator = range(&binary.op);
+        match class(&binary.op) {
+            // These may lead a line.
+            Class::And | Class::Or => {}
+            Class::Assign => {
+                if self.breaks(&(left..operator.start)) {
+                    self.edits.replace(left..operator.start, " ");
+                    self.count("R1 line breaks");
+                }
+                self.value(operator.end, &binary.right);
+            }
+            _ => self.lead(left, operator),
+        }
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        visit::visit_expr_assign(self, assign);
+        self.lead(range(&*assign.left).end, range(&assign.eq_token));
+    }
+
+    fn visit_expr_unary(&mut self, unary: &'ast syn::ExprUnary) {
+        visit::visit_expr_unary(self, unary);
+        self.value(range(&unary.op).end, &unary.expr);
+    }
+
+    fn visit_expr_return(&mut self, exit: &'ast syn::ExprReturn) {
+        visit::visit_expr_return(self, exit);
+        if let Some(value) = &exit.expr {
+            self.value(range(&exit.return_token).end, value);
+        }
+    }
+
+    fn visit_expr_break(&mut self, exit: &'ast syn::ExprBreak) {
+        visit::visit_expr_break(self, exit);
+        if let Some(value) = &exit.expr {
+            let word = exit.label.as_ref().map_or(range(&exit.break_token), range);
+            self.value(word.end, value);
+        }
+    }
+
+    fn visit_expr_cast(&mut self, cast: &'ast syn::ExprCast) {
+        visit::visit_expr_cast(self, cast);
+        let word = range(&cast.as_token);
+        let before = range(&*cast.expr).end..word.start;
+        let after = word.end..range(&*cast.ty).start;
+        if self.breaks(&before) || self.breaks(&after) {
+            self.parens(range(cast));
+            self.count("R1 line breaks");
+        }
+    }
+
+    fn visit_expr_range(&mut self, span: &'ast syn::ExprRange) {
+        visit::visit_expr_range(self, span);
+        let dots = range(&span.limits);
+        let before = span
+            .start
+            .as_ref()
+            .map(|start| range(&**start).end..dots.start);
+        let after = span.end.as_ref().map(|end| dots.end..range(&**end).start);
+        if before.into_iter().chain(after).any(|gap| self.breaks(&gap)) {
+            self.parens(range(span));
+            self.count("R1 line breaks");
+        }
+    }
+
+    fn visit_expr_index(&mut self, index: &'ast syn::ExprIndex) {
+        visit::visit_expr_index(self, index);
+        let open = index.bracket_token.span.open().byte_range().start;
+        self.join(range(&*index.expr).end..open, range(index), "");
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        visit::visit_expr_call(self, call);
+        let open = call.paren_token.span.open().byte_range().start;
+        self.join(range(&*call.func).end..open, range(call), "");
+    }
+
+    fn visit_expr_try(&mut self, attempt: &'ast syn::ExprTry) {
+        visit::visit_expr_try(self, attempt);
+        let mark = range(&attempt.question_token).start;
+        self.join(range(&*attempt.expr).end..mark, range(attempt), "");
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        visit::visit_local(self, local);
+        let Some(init) = &local.init else {
+            return;
+        };
+        self.lead(range(&local.pat).end, range(&init.eq_token));
+        if let Some((word, other)) = &init.diverge {
+            let end = range(&*init.expr).end;
+            let word = range(word);
+            let open = range(&**other).start;
+            let gap = end..word.start;
+            if self.breaks(&gap) || self.breaks(&(word.end..open)) {
+                if self.text[gap].trim().is_empty() && self.text[word.end..open].trim().is_empty() {
+                    self.edits.replace(end..open, " else ");
+                } else {
+                    // `else {` goes up, and the comments into the block.
+                    self.edits.after(end, " else {");
+                    self.edits.replace(word, "");
+                    self.edits.replace(open..open + 1, "");
+                }
+                self.count("R1 line breaks");
+            }
+        }
+    }
+
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        visit::visit_signature(self, signature);
+        if let syn::ReturnType::Type(arrow, _) = &signature.output {
+            let close = signature.paren_token.span.close().byte_range().end;
+            self.lead(close, range(arrow));
+        }
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        visit::visit_item_const(self, item);
+        self.lead(range(&*item.ty).end, range(&item.eq_token));
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        visit::visit_item_static(self, item);
+        self.lead(range(&*item.ty).end, range(&item.eq_token));
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        visit::visit_impl_item_const(self, item);
+        self.lead(range(&item.ty).end, range(&item.eq_token));
+    }
+
+    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        visit::visit_type_param(self, param);
+        self.bounds(&param.bounds);
+    }
+
+    fn visit_predicate_type(&mut self, predicate: &'ast syn::PredicateType) {
+        visit::visit_predicate_type(self, predicate);
+        self.bounds(&predicate.bounds);
+    }
+
+    fn visit_type_impl_trait(&mut self, ty: &'ast syn::TypeImplTrait) {
+        visit::visit_type_impl_trait(self, ty);
+        self.bounds(&ty.bounds);
+    }
+
+    fn visit_type_trait_object(&mut self, ty: &'ast syn::TypeTraitObject) {
+        visit::visit_type_trait_object(self, ty);
+        self.bounds(&ty.bounds);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        visit::visit_item_trait(self, item);
+        self.bounds(&item.supertraits);
+    }
+}
+
+// ---- R12 --------------------------------------------------------------------
+
+fn values(_: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    let mut never = Never(Vec::new());
+    never.visit_file(file);
+    Values {
+        never: never.0,
+        edits,
+        out,
+    }
+    .visit_file(file);
+}
+
+/// The functions of this file that never return.
+struct Never(Vec<String>);
+
+impl<'ast> Visit<'ast> for Never {
+    fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        if matches!(&signature.output, syn::ReturnType::Type(_, ty) if matches!(**ty, syn::Type::Never(_)))
+        {
+            self.0.push(signature.ident.to_string());
+        }
+        visit::visit_signature(self, signature);
+    }
+}
+
+struct Values<'a> {
+    never: Vec<String>,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+}
+
+impl Values<'_> {
+    /// `value` is used, so a block it ends in must not give what its last
+    /// `expr;` gives: in Rust that is `()`.
+    fn used(&mut self, value: &Expr) {
+        match value {
+            Expr::Block(block) => self.block(&block.block),
+            Expr::Unsafe(block) => self.block(&block.block),
+            Expr::If(choice) => {
+                // Without an `else` it is `()` in both.
+                if let Some((_, other)) = &choice.else_branch {
+                    self.block(&choice.then_branch);
+                    self.used(other);
+                }
+            }
+            Expr::Match(choice) => {
+                for arm in &choice.arms {
+                    self.used(&arm.body);
+                }
+            }
+            Expr::Paren(inner) => self.used(&inner.expr),
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &syn::Block) {
+        let end = match block.stmts.last() {
+            Some(Stmt::Expr(value, None)) => return self.used(value),
+            Some(Stmt::Expr(value, Some(end))) if !self.is_quiet(value) => range(end).end,
+            Some(Stmt::Macro(call)) => match &call.semi_token {
+                Some(end) if !is_quiet_macro(&call.mac) => range(end).end,
+                _ => return,
+            },
+            _ => return,
+        };
+        self.edits.after(end, " ()");
+        count(&mut self.out.counts, "R12 discarded values", 1);
+    }
+
+    /// A function's own `()` drops its last value; `impl Trait` would take it.
+    fn function(&mut self, signature: &syn::Signature, block: &syn::Block) {
+        if matches!(&signature.output, syn::ReturnType::Type(_, ty) if matches!(**ty, syn::Type::ImplTrait(_)))
+        {
+            if let Some(Stmt::Local(last)) = block.stmts.last() {
+                // shiba cannot tell the type of a block that ends in a `let`.
+                self.edits.after(range(last).end, " ()");
+                count(&mut self.out.counts, "R12 discarded values", 1);
+            }
+            self.block(block);
+        }
+    }
+
+    /// Whether `value;` is `()` anyway, or never ends.
+    fn is_quiet(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Assign(_)
+            | Expr::Return(_)
+            | Expr::Break(_)
+            | Expr::Continue(_)
+            | Expr::While(_)
+            | Expr::ForLoop(_)
+            | Expr::Loop(_) => true,
+            Expr::Binary(binary) => class(&binary.op) == Class::Assign,
+            Expr::If(choice) => choice.else_branch.is_none(),
+            Expr::Macro(call) => is_quiet_macro(&call.mac),
+            Expr::Call(call) => match &*call.func {
+                Expr::Path(path) => {
+                    let name = last_name(&path.path);
+                    name == "exit" || name == "abort" || self.never.contains(&name)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+fn is_quiet_macro(call: &syn::Macro) -> bool {
+    matches!(
+        last_name(&call.path).as_str(),
+        "print"
+            | "println"
+            | "eprint"
+            | "eprintln"
+            | "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "panic"
+            | "unreachable"
+            | "todo"
+            | "unimplemented"
+            | "bail"
+    )
+}
+
+impl<'ast> Visit<'ast> for Values<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function(&item.sig, &item.block);
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function(&item.sig, &item.block);
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if let Some(block) = &item.default {
+            self.function(&item.sig, block);
+        }
+        visit::visit_trait_item_fn(self, item);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &arguments(call) {
+            self.used(argument);
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init {
+            self.used(&init.expr);
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.used(&item.expr);
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.used(&item.expr);
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match expr {
+            Expr::Closure(closure) => self.used(&closure.body),
+            Expr::Call(call) => call.args.iter().for_each(|value| self.used(value)),
+            Expr::MethodCall(call) => {
+                self.used(&call.receiver);
+                call.args.iter().for_each(|value| self.used(value));
+            }
+            Expr::Struct(new) => new.fields.iter().for_each(|field| self.used(&field.expr)),
+            Expr::Array(list) => list.elems.iter().for_each(|value| self.used(value)),
+            Expr::Tuple(list) => list.elems.iter().for_each(|value| self.used(value)),
+            Expr::Repeat(repeat) => self.used(&repeat.expr),
+            Expr::Assign(assign) => self.used(&assign.right),
+            Expr::Binary(binary) => {
+                self.used(&binary.left);
+                self.used(&binary.right);
+            }
+            Expr::Unary(unary) => self.used(&unary.expr),
+            Expr::Reference(reference) => self.used(&reference.expr),
+            Expr::Let(choice) => self.used(&choice.expr),
+            Expr::Match(choice) => self.used(&choice.expr),
+            Expr::Return(exit) => exit.expr.iter().for_each(|value| self.used(value)),
+            Expr::Break(exit) => exit.expr.iter().for_each(|value| self.used(value)),
+            _ => {}
+        }
+        visit::visit_expr(self, expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breaks;
+    use crate::edits::Edits;
+    use crate::oracle::{compare, parse};
+    use crate::tree;
+
+    fn rewrite(text: &str) -> Option<Result<super::Rewritten, &'static str>> {
+        super::rewrite(text, &crate::names::Crate::default())
+    }
+
+    /// `body` of a function, rewritten.
+    #[track_caller]
+    fn body(body: &str) -> String {
+        let text = whole(&format!("fn f() {{\n{body}\n}}\n"));
+        let text = text.strip_prefix("fn f() {\n").expect("the function");
+        text.strip_suffix("\n}\n").expect("its end").to_string()
+    }
+
+    #[track_caller]
+    fn whole(text: &str) -> String {
+        let new = rewrite(text).expect("Rust").expect("still Rust").text;
+        let file = tree::parse(&new, syn::parse_file).expect("still Rust");
+        let verdict = compare(&file, &parse(&new));
+        assert!(verdict.differ.is_empty(), "read differently: {new}");
+        new
+    }
+
+    #[track_caller]
+    fn check(cases: &[(&str, &str)]) {
+        for (rust, wanted) in cases {
+            assert_eq!(&body(rust), wanted, "from {rust}");
+        }
+    }
+
+    #[test]
+    fn r1_puts_a_leading_operator_on_the_line_before() {
+        check(&[
+            ("a\n    - b", "a -\n    b"),
+            ("let r = a // why\n    - b;", "let r = a - // why\n    b;"),
+            (
+                "let r = a\n    * b\n    - c;",
+                "let r = a *\n    b -\n    c;",
+            ),
+            ("let r\n    = a;", "let r =\n    a;"),
+            ("x\n    += 1;", "x += 1;"),
+            ("x +=\n    1;", "x += 1;"),
+            ("x += // why\n    1;", "x += ( // why\n    1);"),
+            ("let r = a\n    ..3;", "let r = (a\n    ..3);"),
+            ("let r = a\n    as u8;", "let r = (a\n    as u8);"),
+            ("let r = v\n    [1];", "let r = v[1];"),
+            ("return\n    a;", "return a;"),
+            (
+                "let Some(x) = a\nelse {\n    return;\n};",
+                "let Some(x) = a else {\n    return;\n};",
+            ),
+            (
+                "let Some(x) = a // why\nelse {\n    return;\n};",
+                "let Some(x) = a else { // why\n \n    return;\n};",
+            ),
+            (
+                "v.map(|x| {\n    x\n    - 3\n})",
+                "v.map(|x| {\n    x -\n    3\n})",
+            ),
+        ]);
+        assert_eq!(
+            whole("fn f<T>(a: T)\n    -> T\nwhere\n    T: A\n        + B,\n{\n}\n"),
+            "fn f<T>(a: T) ->\n    T\nwhere\n    T: A + B,\n{\n}\n"
+        );
+        assert_eq!(
+            whole("fn f<T>()\nwhere\n    T: A\n        // why\n        + B,\n{\n}\n"),
+            "fn f<T>()\nwhere\n    T: A +\n        // why\n         B,\n{\n}\n"
+        );
+    }
+
+    #[test]
+    fn r1_leaves_what_shiba_reads_as_rust_does() {
+        for same in [
+            "let r = a -\n    b;",
+            "let r = a\n    && b\n    && c;",
+            "let r = a\n    .b()\n    .c();",
+            "g(a\n    - b);",
+            "let r = (a\n    - b);",
+            "let r = [a\n    - b];",
+            "let r = \"\n    a\n    - b\";",
+            "let r = r#\"a\n    - b\"#;",
+            "// a\n// - b\ng();",
+            "assert_eq!(a\n    - b, 1);",
+            "assert! { a.b() }",
+            "assert!(a ~ b);",
+            "a;\n-b",
+        ] {
+            assert_eq!(body(same), same);
+        }
+    }
+
+    #[test]
+    fn r2_makes_line_comments() {
+        check(&[
+            (
+                "    /* one\n     * two\n     */\n    g();",
+                "    // one\n    // two\n    g();",
+            ),
+            ("    g(); /* one */", "    g(); // one"),
+            ("    g(1, /* one */ 2);", "    // one\n    g(1,  2);"),
+            ("    g(1/*one*/+2);", "    // one\n    g(1 +2);"),
+            (
+                "    let s = \"\n  x\"; h(/* a */ 1);",
+                "    let s = \"\n  x\"; // a\n  h( 1);",
+            ),
+            (
+                "    /* a /* b */ c */\n    g();",
+                "    // a /* b */ c\n    g();",
+            ),
+        ]);
+        for same in [
+            "let s = \"/* no */\";",
+            "let s = r#\"\"/* no */\"#;",
+            "let s = b\"\\\"/* no */\";",
+            "let c = ['\"', '\\'', '/', '*'];",
+            "// no /* no",
+        ] {
+            assert_eq!(body(same), same);
+        }
+        assert_eq!(
+            whole("/*! no */\n/** One.\n * Two.\n */\nfn f<'a>(x: &'a str) {}\n"),
+            "//! no\n/// One.\n/// Two.\nfn f<'a>(x: &'a str) {}\n"
+        );
+    }
+
+    #[test]
+    fn r3_drops_only_idle_attributes() {
+        assert_eq!(
+            whole(
+                "#![no_std]\n#[doc(hidden)]\n#[inline]\n#[non_exhaustive]\npub struct A;\n\
+                 #[doc = \" Hi.\"]\n#[cfg_attr(test, allow(dead_code))]\n\
+                 #[cfg_attr(test, allow(dead_code), must_use)]\n\
+                 #[cfg_attr(test, derive(Debug))]\n#[must_use] #[rustfmt::skip] fn f() {}\nmod m {\n    #![allow(dead_code)]\n    fn g() {}\n}\n"
+            ),
+            "#[inline]\npub struct A;\n/// Hi.\n#[cfg_attr(test, derive(Debug))]\n\
+             #[must_use] fn f() {}\nmod m {\n    fn g() {}\n}\n"
+        );
+    }
+
+    #[test]
+    fn r8_takes_only_the_poison_idiom() {
+        check(&[
+            (
+                "m.lock().unwrap_or_else(|e| e.into_inner());",
+                "m.lock_ignore_poison();",
+            ),
+            (
+                "m\n    .read()\n    .unwrap_or_else(PoisonError::into_inner);",
+                "m\n    .read_ignore_poison();",
+            ),
+            (
+                "m.lock()\n    // why\n    .unwrap_or_else(|e| e.into_inner());",
+                "// why\nm.lock_ignore_poison();",
+            ),
+        ]);
+        for same in [
+            "m.lock().unwrap_or_else(|e| g(e));",
+            "m.lock().unwrap_or_else(|e| d.into_inner());",
+            "m.read(&mut b).unwrap_or_else(|e| e.into_inner());",
+            "m.wait().unwrap_or_else(|e| e.into_inner());",
+        ] {
+            assert_eq!(body(same), same);
+        }
+    }
+
+    #[test]
+    fn r12_ends_a_used_block_in_a_unit() {
+        check(&[
+            ("v.map(|x| { g(x); });", "v.map(|x| { g(x); () });"),
+            ("let r = { g(1); };", "let r = { g(1); () };"),
+            (
+                "h(if a { g(1); } else { g(2); });",
+                "h(if a { g(1); () } else { g(2); () });",
+            ),
+            (
+                "let r = match a { 1 => { g(1); } _ => { n += 1; } };",
+                "let r = match a { 1 => { g(1); () } _ => { n += 1; } };",
+            ),
+            ("p!(\"{:?}\", { g(1); });", "p!(\"{:?}\", { g(1); () });"),
+            (
+                "v.map(|x| unsafe { g(x); });",
+                "v.map(|x| unsafe { g(x); () });",
+            ),
+        ]);
+        for same in [
+            "v.map(|x| { println!(\"{x}\"); });",
+            "v.map(|x| { n = x; });",
+            "v.map(|x| { return x; });",
+            "v.map(|x| { panic!(\"no\"); });",
+            "v.map(|x| { std::process::exit(1); });",
+            "v.map(|x| { g(x) });",
+            "v.map(|x| { let y = g(x); });",
+            "if a { g(1); } else { g(2); }",
+            "match a { _ => { g(1); } }",
+        ] {
+            assert_eq!(body(same), same);
+        }
+    }
+
+    /// Only `impl Trait` takes a function's last value for its own.
+    #[test]
+    fn r12_ends_a_function_that_returns_an_impl() {
+        assert_eq!(
+            whole("fn f() -> impl Debug { g(); }\nfn h() -> () { g(); }\nfn i() -> impl A { x }\nfn j() -> impl A { let _ = g(); }\n"),
+            "fn f() -> impl Debug { g(); () }\nfn h() -> () { g(); }\nfn i() -> impl A { x }\nfn j() -> impl A { let _ = g(); () }\n"
+        );
+    }
+
+    #[test]
+    fn r13_takes_async_out() {
+        assert_eq!(
+            whole(
+                "#[tokio::main]\nasync fn main() {\n    let a = f()\n        .await?;\n    g().await;\n}\n\
+                 #[tokio::test(flavor = \"x\")]\npub async fn t() {}\n"
+            ),
+            "fn main() {\n    let a = f()?;\n    g();\n}\n#[test]\npub fn t() {}\n"
+        );
+        assert_eq!(
+            whole("async fn f() {\n    let a = g()\n        // why\n        .await;\n    let s = r\"a.await\"; // .await\n}\n"),
+            "fn f() {\n    // why\n    let a = g();\n    let s = r\"a.await\"; // .await\n}\n"
+        );
+    }
+
+    #[test]
+    fn r15_writes_out_the_grouping() {
+        check(&[
+            ("let r = a & 1 != 0;", "let r = (a & 1) != 0;"),
+            ("let r = a && b || c && d;", "let r = (a && b) || (c && d);"),
+            ("let r = a >> 1 << b;", "let r = (a >> 1) << b;"),
+            ("let r = a | b & c;", "let r = a | (b & c);"),
+            ("let r = a << 2 | a >> 1;", "let r = (a << 2) | (a >> 1);"),
+            ("let r = a & 1\n    != 0;", "let r = (a & 1) !=\n    0;"),
+            (
+                "let r = a\n    & 1\n    != 0;",
+                "let r = (a &\n    1) !=\n    0;",
+            ),
+        ]);
+        for same in [
+            "let r = a + b << 1;",
+            "let r = a << 1 << 2;",
+            "let r = a | b | c;",
+            "let r = a == 1 && b < 2;",
+            "let r = a - b * c;",
+        ] {
+            assert_eq!(body(same), same);
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_not_rust_is_left_alone() {
+        assert!(rewrite("fn f( {").is_none());
+    }
+
+    /// The oracle must see what R1 is for: without it these read differently.
+    #[test]
+    fn the_oracle_catches_a_split_statement() {
+        // The last is E0313, and a function with an error is skipped.
+        for (text, differ, skipped) in [
+            ("fn f() -> i32 {\n    a\n        - b\n}\n", 1, 0),
+            (
+                "fn f() -> i32 {\n    v.map(|x| {\n        x\n            - 3\n    });\n    1\n}\n",
+                1,
+                0,
+            ),
+            ("fn f() {\n    let r = v\n        [1];\n}\n", 0, 1),
+        ] {
+            let file = tree::parse(text, syn::parse_file).expect("Rust");
+            let found = compare(&file, &parse(text));
+            assert_eq!(
+                (found.differ.len(), found.skipped),
+                (differ, skipped),
+                "{text}"
+            );
+            let mut edits = Edits::default();
+            breaks(text, &file, &mut edits, &mut super::Rewritten::default());
+            let new = edits.apply(text).expect("edits");
+            let file = tree::parse(&new, syn::parse_file).expect("Rust");
+            let found = compare(&file, &parse(&new));
+            assert_eq!((found.differ.len(), found.skipped), (0, 0), "{new}");
+        }
+    }
+}

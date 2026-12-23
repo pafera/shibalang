@@ -1,0 +1,5 @@
+sherpa-onnx c-api.h
+url:     https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h
+version: 2.0.4 (identical to the PyPI wheel's include/sherpa-onnx/c-api/c-api.h)
+sha256:  584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b
+Used only for struct layouts and function types; the shim never links the library.

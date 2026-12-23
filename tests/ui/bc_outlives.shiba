@@ -1,0 +1,118 @@
+use std::boxed::Box
+use std::vec::Vec
+
+struct View<'a> {
+    text: &'a String
+}
+
+struct N {
+    n: i32
+}
+
+struct P {
+    a: N
+    b: N
+}
+
+fn view(text: &String) -> View {
+    View { text: text }
+}
+
+fn take(n: N) {}
+
+fn show(s: &String) {}
+
+// A borrow outlives the local it borrows.
+fn scope_end() {
+    let x = "outer".to_string()
+    let mut out = &x
+    if true {
+        let s = "inner".to_string()
+        out = &s //~ E0805 31:15
+    }
+    println("{}", out.as_str())
+}
+
+fn stash<'a>(out: &mut Vec<&'a String>) {
+    let s = "local".to_string()
+    out.push(&s) //~ E0805 38:14
+}
+
+// A call result keeps the borrows of its arguments.
+fn get_then_push() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    let first = v.get(0)
+    v.push(2) //~ E0802 46:5
+    if let Some(r) = first {
+        println("{}", *r)
+    }
+}
+
+fn chars_then_assign() {
+    let mut t = "abc".to_string()
+    let mut chars = t.as_str().chars()
+    t = "x" //~ E0804 55:5
+    let c = chars.next()
+}
+
+fn view_then_assign() {
+    let mut s = "abc".to_string()
+    let v = view(&s)
+    s = "x" //~ E0804 62:5
+    println("{}", v.text.as_str())
+}
+
+fn closure_call() {
+    let id = fn(x: &String) -> &String { x }
+    let mut s = "abc".to_string()
+    let r = id(&s)
+    s = "x" //~ E0804 70:5
+    println("{}", r.as_str())
+}
+
+// A reborrow keeps the original loan.
+fn reborrow() {
+    let mut s = "a".to_string()
+    let a = &mut s
+    let b = &mut *a
+    let c = s.as_str() //~ E0803 79:13
+    b.push_str("b")
+    println("{c}")
+}
+
+fn match_through_ref() {
+    let mut o = Some("a".to_string())
+    if let Some(s) = &o {
+        o = None //~ E0804 87:9
+        show(s)
+    }
+}
+
+// A closure that borrows a local cannot leave the function.
+fn boxed_closure(p: &i32) -> Box<dyn Fn() -> i32 + '_> {
+    let _ = p
+    let x = 41
+    Box::new(fn() -> i32 { x + 1 }) //~ E0805 96:14
+}
+
+fn boxed_closure_then_push() {
+    let mut v: Vec<i32> = Vec::new()
+    let f: Box<dyn Fn() -> usize + '_> = Box::new(fn() -> usize { v.len() })
+    v.push(1) //~ E0802 102:5
+    println("{}", f())
+}
+
+// A type parameter is not `Copy`.
+fn dup<T>(x: T) -> (T, T) {
+    (x, x) //~ E0801 108:5
+}
+
+// Assigning a field of a moved value.
+fn assign_moved_field() {
+    let mut p = P { a: N { n: 1 }, b: N { n: 2 } }
+    let q = p
+    p.a = N { n: 3 } //~ E0801 115:5
+}
+
+fn main() {}

@@ -1,0 +1,538 @@
+//! The browser pane's web view.
+//!
+//! A `ChildView` is a WKWebView inside an app `Window`, above its page, at
+//! bounds given in top-left content coordinates. A window with no content view,
+//! or no window at all, gets a separate pane window instead ("detached").
+//! The pane has its own navigation delegate with no policy method, so the app
+//! window's navigation guard never sees it, and its UI delegate denies every
+//! popup.
+//!
+//! It has `navigate`, `reload`, `url`, load events, the init
+//! script for every frame, and the data store (see `ChildOptions`).
+//!
+//! It has `eval` and `snapshot_png`, each answered once through
+//! a completion block the C side builds by hand.
+//!
+//! It trusts a self-signed TLS server on exactly `127.0.0.1`,
+//! `localhost`, `::1` or `[::1]` (`is_loopback_host`); every other challenge is default
+//! handling.
+//!
+//! The handle rules are `Window`'s: the C side admits the handle into a table,
+//! so a stale one is an error rather than a dereference, and `Drop` frees it.
+use std::alloc
+use std::boxed::Box
+use std::marker::Static
+use std::mem::align_of
+use std::mem::size_of
+use std::option::Option
+use std::ptr
+use std::result::Result
+use std::string::String
+use std::sync::Arc
+use std::vec::Vec
+
+use pkg::App
+pub use pkg::WindowRef
+
+/// What a pane is made with. `init_script` runs in every frame before the
+/// page; `ephemeral` gives a throwaway data store, else `store_id` names a
+/// persistent one where the OS has them (macOS 14+), else the default store.
+pub struct ChildOptions {
+    pub init_script: String
+    pub store_id: Option<[u8; 16]>
+    pub ephemeral: bool
+    /// A detached pane's window stays ordered out (tests, the replay).
+    pub hidden: bool
+}
+
+/// The browser pane's web view.
+pub struct ChildView {
+    handle: i64
+    /// A leaked `ChildCallbacks`, taken back in `Drop` once `free` ran.
+    callbacks: *mut u8
+}
+
+/// A load event: the navigation committed or finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadPhase {
+    Started
+    Finished
+}
+
+/// What an eval answered. Never JSON: `NSJSONSerialization` raises on a NaN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalReply {
+    /// `undefined` or `null`.
+    Null
+    /// A string result.
+    Text(String)
+    /// Any other result, as its `-description`.
+    Other(String)
+    /// A JS error, or the pane went away first.
+    Error(String)
+}
+
+/// An eval's closure, carried through C as `ctx`.
+struct EvalJob { run: Option<Box<dyn FnOnce(EvalReply) + Send>> }
+
+/// A snapshot's closure, carried through C as `ctx`.
+struct SnapJob { run: Option<Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>> }
+
+/// Box `value` and leak it, for a C `ctx`.
+fn leak<T>(value: T) -> *mut u8 where T: Static {
+    Box::leak(Box::new(value)) as *mut T as *mut u8
+}
+
+/// Take back what `leak` gave C.
+fn reclaim<T>(slot: *mut u8) -> T {
+    let value = unsafe {
+        ptr::read(slot as *mut T)
+    }
+    unsafe {
+        alloc::dealloc(slot, size_of::<T>(), align_of::<T>())
+    }
+    value
+}
+
+/// Whether `host` is exactly `127.0.0.1`, `localhost`, `::1` or `[::1]`: the
+/// hosts whose self-signed TLS the pane accepts (Rust
+/// `browser_panel_loopback_tls.rs:34-36`). Never a prefix or suffix match; a
+/// host with a U+0000 is not loopback.
+pub fn is_loopback_host(host: &str) -> bool {
+    if host.contains('\0') {
+        return false
+    }
+    let text = pkg::cstring(host)
+    unsafe {
+        pkg::ffi::shiba_wv_is_loopback_host(text.as_ptr()) != 0
+    }
+}
+
+/// `len` bytes at `text` as text (lossy), or empty.
+fn text_at(text: *const u8, len: i32) -> String {
+    if text.is_null() || len <= 0 {
+        return String::new()
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(text, len as usize)
+    }
+    String::from_utf8_lossy(bytes)
+}
+
+/// The eval hook: C calls it once; the closure is taken by value, so it may
+/// drop its own pane.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn on_eval_done(slot: *mut u8, kind: i32, text: *const u8, len: i32) {
+    let job: EvalJob = reclaim(slot)
+    let body = text_at(text, len)
+    let reply = match kind {
+        0 => EvalReply::Null
+        1 => EvalReply::Text(body)
+        2 => EvalReply::Other(body)
+        _ => EvalReply::Error(body)
+    }
+    if let Some(run) = job.run {
+        run(reply)
+    }
+}
+
+/// The snapshot hook: the PNG bytes are copied before C releases them.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn on_snapshot_done(slot: *mut u8, png: *const u8, len: i32, err: *const u8) {
+    let job: SnapJob = reclaim(slot)
+    let answer = if png.is_null() {
+        let text = if err.is_null() {
+            String::from("snapshot failed")
+        } else {
+            String::from_utf8_lossy(
+                unsafe {
+                    std::ffi::CStr::from_ptr(err)
+                }.as_bytes(),
+            )
+        }
+        Err(text)
+    } else if len <= 0 {
+        Ok(Vec::new())
+    } else {
+        Ok(
+            unsafe {
+                std::slice::from_raw_parts(png, len as usize)
+            }.to_vec(),
+        )
+    }
+    if let Some(run) = job.run {
+        run(answer)
+    }
+}
+
+/// `load` is shared, so a run clones it first: the closure may drop its own
+/// pane, which frees this box mid-call.
+struct ChildCallbacks {
+    closed: Option<Box<dyn Fn() + Send>>
+    load: Option<Arc<Box<dyn Fn(LoadPhase) + Send>>>
+}
+
+/// The load hook: phase 1 is a commit, 2 a finish.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn on_child_load(callbacks: *mut u8, phase: i32) {
+    let all = unsafe {
+        &mut *(callbacks as *mut ChildCallbacks)
+    }
+    let which = match phase {
+        1 => LoadPhase::Started
+        2 => LoadPhase::Finished
+        _ => return
+    }
+    let Some(found) = all.load.as_ref() else {
+        return
+    }
+    let run = found.clone()
+    run(which)
+}
+
+/// The closed hook: the user closed a detached pane's window.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn on_child_closed(callbacks: *mut u8) {
+    let all = unsafe {
+        &mut *(callbacks as *mut ChildCallbacks)
+    }
+    // Taken by value: C fires this once, and the closure may drop its own
+    // pane, which frees `all`.
+    if let Some(run) = all.closed.take() {
+        run()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl ChildView {
+    /// A pane in `parent` at `(x, y, w, h)` (top-left content coordinates),
+    /// above the app page; detached when `parent` is `None` or the window has
+    /// no content view to hold it. A stale parent, a frame that is not finite
+    /// with a non-negative size, and a call off the main thread are `Err`.
+    pub fn new(
+        app: &App,
+        parent: Option<WindowRef>,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        opts: &ChildOptions,
+    ) -> Result<ChildView, String> {
+        let script = pkg::cstring(&opts.init_script)
+        let store = opts.store_id
+        let store_ptr = match store.as_ref() {
+            Some(id) => id.as_ptr()
+            None => ptr::null()
+        }
+        let parent_handle = match parent {
+            Some(found) => found.handle
+            None => 0
+        }
+        let mut err: Vec<u8> = vec![0u8; pkg::ERR_CAP]
+        let handle = unsafe {
+            pkg::ffi::shiba_wv_child_new(
+                app.handle,
+                parent_handle,
+                x,
+                y,
+                w,
+                h,
+                script.as_ptr(),
+                store_ptr,
+                if opts.ephemeral {
+                    1
+                } else {
+                    0
+                },
+                if opts.hidden {
+                    1
+                } else {
+                    0
+                },
+                err.as_mut_ptr(),
+                pkg::ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(pkg::error_text(&err))
+        }
+        let raw = Box::leak(
+            Box::new(ChildCallbacks { closed: None, load: None }),
+        ) as *mut ChildCallbacks
+        Ok(ChildView { handle, callbacks: raw as *mut u8 })
+    }
+    /// Whether the pane is a window of its own rather than a subview.
+    pub fn is_detached(&self) -> bool {
+        unsafe {
+            pkg::ffi::shiba_wv_child_is_detached(self.handle) == 1
+        }
+    }
+    /// Move and size an embedded pane; a detached one takes the size only.
+    pub fn set_frame(&self, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+        let code = unsafe {
+            pkg::ffi::shiba_wv_child_set_frame(self.handle, x, y, w, h)
+        }
+        if code != 0 {
+            return Err(
+                "the browser pane refused the frame: it is closed, the frame is not finite with a non-negative size, or this is not the main thread",
+            )
+        }
+        Ok(())
+    }
+    /// Show or hide an embedded pane; a detached one ignores it.
+    pub fn set_visible(&self, visible: bool) {
+        unsafe {
+            pkg::ffi::shiba_wv_child_set_visible(
+                self.handle,
+                if visible {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+    }
+    /// Run `f` when the user closes a detached pane's window.
+    pub fn on_closed<F>(&mut self, f: F) where F: Fn() + Send + Static {
+        let slots = unsafe {
+            &mut *(self.callbacks as *mut ChildCallbacks)
+        }
+        slots.closed = Some(Box::new(f))
+        unsafe {
+            pkg::ffi::shiba_wv_child_set_closed(self.handle, self.callbacks, on_child_closed)
+        }
+    }
+    /// Whether the pane's UI delegate denies a `window.open` (it answers nil).
+    pub fn new_window_probe(&self) -> bool {
+        unsafe {
+            pkg::ffi::shiba_wv_child_new_window_probe(self.handle) == 1
+        }
+    }
+    /// Load `url`; `file:` URLs may read their directory. `Err` for text that
+    /// is not a URL, a closed pane, or a call off the main thread.
+    pub fn navigate(&self, url: &str) -> Result<(), String> {
+        let text = pkg::cstring(url)
+        let mut err: Vec<u8> = vec![0u8; pkg::ERR_CAP]
+        let code = unsafe {
+            pkg::ffi::shiba_wv_child_navigate(
+                self.handle,
+                text.as_ptr(),
+                err.as_mut_ptr(),
+                pkg::ERR_CAP as i32,
+            )
+        }
+        if code != 0 {
+            return Err(pkg::error_text(&err))
+        }
+        Ok(())
+    }
+    /// Reload the current page.
+    pub fn reload(&self) -> Result<(), String> {
+        let mut err: Vec<u8> = vec![0u8; pkg::ERR_CAP]
+        let code = unsafe {
+            pkg::ffi::shiba_wv_child_reload(self.handle, err.as_mut_ptr(), pkg::ERR_CAP as i32)
+        }
+        if code != 0 {
+            return Err(pkg::error_text(&err))
+        }
+        Ok(())
+    }
+    /// The live URL (it follows `pushState`), or `None` before the first one.
+    pub fn url(&self) -> Option<String> {
+        let first = 512
+        let mut buf: Vec<u8> = vec![0u8; first]
+        let need = unsafe {
+            pkg::ffi::shiba_wv_child_url(self.handle, buf.as_mut_ptr(), first as i32)
+        }
+        if need <= 0 {
+            return None
+        }
+        if need as usize > first {
+            buf = vec![0u8; need as usize]
+            let again = unsafe {
+                pkg::ffi::shiba_wv_child_url(self.handle, buf.as_mut_ptr(), need)
+            }
+            if again <= 0 {
+                return None
+            }
+        }
+        Some(pkg::error_text(&buf))
+    }
+    /// Run `f` on the main thread when a main-frame load starts (commits) and
+    /// when it finishes. A failed load reports neither.
+    pub fn on_load<F>(&mut self, f: F) where F: Fn(LoadPhase) + Send + Static {
+        let slots = unsafe {
+            &mut *(self.callbacks as *mut ChildCallbacks)
+        }
+        let boxed: Box<dyn Fn(LoadPhase) + Send> = Box::new(f)
+        slots.load = Some(Arc::new(boxed))
+        unsafe {
+            pkg::ffi::shiba_wv_child_set_load(self.handle, self.callbacks, on_child_load)
+        }
+    }
+    /// Run `js` in the page; `done` runs once on the main thread, once WebKit
+    /// answers or releases the handler: a script that never returns never calls
+    /// back, even after free, so the caller needs a timeout. It gets the
+    /// result. `false` (closed or freed pane, off the main thread): `done`
+    /// never runs and is dropped here.
+    pub fn eval<F>(&self, js: &str, done: F) -> bool where F: FnOnce(EvalReply) + Send + Static {
+        let text = pkg::cstring(js)
+        let slot = leak(EvalJob { run: Some(Box::new(done)) })
+        let queued = unsafe {
+            pkg::ffi::shiba_wv_child_eval(self.handle, text.as_ptr(), slot, on_eval_done)
+        }
+        if queued == 0 {
+            drop(reclaim::<EvalJob>(slot))
+            return false
+        }
+        true
+    }
+    /// Snapshot the visible pane as PNG bytes; `done` runs once on the main
+    /// thread. `false` as `eval`. A hidden or zero-size pane is an `Err`.
+    pub fn snapshot_png<F>(
+        &self,
+        done: F,
+    ) -> bool where F: FnOnce(Result<Vec<u8>, String>) + Send + Static {
+        let slot = leak(SnapJob { run: Some(Box::new(done)) })
+        let queued = unsafe {
+            pkg::ffi::shiba_wv_child_snapshot(self.handle, slot, on_snapshot_done)
+        }
+        if queued == 0 {
+            drop(reclaim::<SnapJob>(slot))
+            return false
+        }
+        true
+    }
+    /// The C handle, so a main-thread table can key on it.
+    pub fn handle(&self) -> i64 {
+        self.handle
+    }
+    /// The pane's frame in top-left content coordinates (detached: its window's
+    /// content size at 0, 0), or `None` when it is closed.
+    pub fn frame(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut x = 0.0
+        let mut y = 0.0
+        let mut w = 0.0
+        let mut h = 0.0
+        let filled = unsafe {
+            pkg::ffi::shiba_wv_child_frame(
+                self.handle,
+                &mut x as *mut f64,
+                &mut y as *mut f64,
+                &mut w as *mut f64,
+                &mut h as *mut f64,
+            )
+        }
+        if filled == 0 {
+            return None
+        }
+        Some((x, y, w, h))
+    }
+    /// Whether an embedded pane is the topmost subview of its window.
+    pub fn is_topmost(&self) -> bool {
+        unsafe {
+            pkg::ffi::shiba_wv_child_is_topmost(self.handle) == 1
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Drop for ChildView {
+    fn drop(&mut self) {
+        // 0: off the main thread, the pane is live and may still call the box.
+        let freed = unsafe {
+            pkg::ffi::shiba_wv_child_free(self.handle)
+        }
+        if freed == 0 {
+            return
+        }
+        take_back(self)
+    }
+}
+
+impl ChildView {
+    /// Test-only: a view over a handle no pane may own, with no callbacks.
+    #[cfg(test)]
+    pub fn stale(handle: i64) -> ChildView {
+        ChildView { handle, callbacks: ptr::null_mut() }
+    }
+}
+
+/// Free the leaked callbacks box.
+fn take_back(view: &mut ChildView) {
+    if view.callbacks.is_null() {
+        return
+    }
+    let slot = view.callbacks as *mut ChildCallbacks
+    view.callbacks = ptr::null_mut()
+    let owned = unsafe {
+        ptr::read(slot)
+    }
+    drop(owned)
+    unsafe {
+        alloc::dealloc(slot as *mut u8, size_of::<ChildCallbacks>(), align_of::<ChildCallbacks>())
+    }
+}
+
+// ---- every other platform ----------------------------------------------
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl ChildView {
+    /// An `Err` naming the platform.
+    pub fn new(
+        _app: &App,
+        _parent: Option<WindowRef>,
+        _x: f64,
+        _y: f64,
+        _w: f64,
+        _h: f64,
+        _opts: &ChildOptions,
+    ) -> Result<ChildView, String> {
+        Err(pkg::unsupported())
+    }
+    pub fn is_detached(&self) -> bool {
+        false
+    }
+    pub fn set_frame(&self, _x: f64, _y: f64, _w: f64, _h: f64) -> Result<(), String> {
+        Err(pkg::unsupported())
+    }
+    pub fn set_visible(&self, _visible: bool) {}
+    pub fn on_closed<F>(&mut self, _f: F) where F: Fn() + Send + Static {}
+    pub fn navigate(&self, _url: &str) -> Result<(), String> {
+        Err(pkg::unsupported())
+    }
+    pub fn reload(&self) -> Result<(), String> {
+        Err(pkg::unsupported())
+    }
+    pub fn url(&self) -> Option<String> {
+        None
+    }
+    pub fn on_load<F>(&mut self, _f: F) where F: Fn(LoadPhase) + Send + Static {}
+    pub fn eval<F>(&self, _js: &str, _done: F) -> bool where F: FnOnce(EvalReply) + Send + Static {
+        false
+    }
+    pub fn snapshot_png<F>(
+        &self,
+        _done: F,
+    ) -> bool where F: FnOnce(Result<Vec<u8>, String>) + Send + Static {
+        false
+    }
+    pub fn new_window_probe(&self) -> bool {
+        false
+    }
+    pub fn handle(&self) -> i64 {
+        self.handle
+    }
+    pub fn frame(&self) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
+    pub fn is_topmost(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl Drop for ChildView {
+    fn drop(&mut self) {
+        take_back(self)
+    }
+}

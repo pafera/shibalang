@@ -1,0 +1,50 @@
+//! stdout:
+//! -1 0 1 -1 1
+//! low mid high top
+//! digit other
+//! max min other
+//! exit: 0
+
+// Range patterns with constant bounds, and constant patterns, by value.
+const LIMIT: i32 = 10
+const TOP: i32 = 20
+const NINE: char = '9'
+
+fn sign(x: i32) -> i32 {
+    match x {
+        i32::MIN..=-1 => { -1 }
+        0 => { 0 }
+        1..=i32::MAX => { 1 }
+    }
+}
+
+fn band(x: i32) -> String {
+    match x {
+        i32::MIN..LIMIT => { String::from("low") }
+        LIMIT..TOP => { String::from("mid") }
+        TOP..=TOP => { String::from("top") }
+        _ => { String::from("high") }
+    }
+}
+
+fn digit(c: char) -> String {
+    match c {
+        '0'..=NINE => { String::from("digit") }
+        _ => { String::from("other") }
+    }
+}
+
+fn ends(x: u8) -> String {
+    match x {
+        u8::MAX => { String::from("max") }
+        u8::MIN => { String::from("min") }
+        _ => { String::from("other") }
+    }
+}
+
+fn main() {
+    println("{} {} {} {} {}", sign(-5), sign(0), sign(7), sign(i32::MIN), sign(i32::MAX))
+    println("{} {} {} {}", band(3), band(10), band(25), band(20))
+    println("{} {}", digit('5'), digit('a'))
+    println("{} {} {}", ends(255), ends(0), ends(7))
+}

@@ -1,0 +1,12 @@
+//! stdout:
+//! [0, 1, 4, 9]
+//! exit: 0
+
+use std::thread;
+
+fn main() {
+    let handles: Vec<_> = (0..4).map(|i| thread::spawn(move || i * i)).collect();
+    let mut results: Vec<i32> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    results.sort();
+    println!("{:?}", results);
+}

@@ -1,0 +1,90 @@
+//! UDP `connect`, `DirBuilder`, `File::set_permissions`, `envs`, `&File`,
+//! `wait_timeout_while` (a lock gives its guard); output is rustc's.
+//! windows: skip needs /bin/sh and std::os::unix
+//! wasm: skip sockets, processes and threads
+//! stdout:
+//! 1
+//! 1
+//! true
+//! 700
+//! true
+//! 750
+//! 600
+//! bbcc
+//! 1.5
+//! true false
+//! false 3
+//! xy
+use std::collections::HashMap;
+use std::net::UdpSocket;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::process::Command;
+use std::fs::File;
+use std::io::{Read, Write};
+struct S {
+    f: File,
+}
+impl S {
+    fn w(&self) -> std::io::Result<()> {
+        (&self.f).write_all(b"xy")?;
+        (&self.f).flush()
+    }
+}
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+fn main() {
+    let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+    a.connect(b.local_addr().unwrap()).unwrap();
+    println!("{}", a.send(b"x").unwrap());
+    let mut u = [0u8; 4];
+    b.connect(&a.local_addr().unwrap().to_string()).unwrap();
+    println!("{}", b.recv(&mut u).unwrap());
+    println!("{}", a.peer_addr().unwrap() == b.local_addr().unwrap());
+
+    let base = std::env::temp_dir().join(format!("io_sys_dirs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    println!("{:o}", std::fs::metadata(&base).unwrap().permissions().mode() & 0o777);
+    let deep = base.join("a/b");
+    println!("{}", std::fs::DirBuilder::new().create(&deep).is_err());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o750);
+    builder.create(&deep).unwrap();
+    builder.create(&deep).unwrap();
+    println!("{:o}", std::fs::metadata(&deep).unwrap().permissions().mode() & 0o777);
+    let f = std::fs::File::create(base.join("f")).unwrap();
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
+    println!("{:o}", f.metadata().unwrap().permissions().mode() & 0o777);
+    std::fs::remove_dir_all(&base).unwrap();
+
+    let mut m = HashMap::new();
+    m.insert("AA", "bb");
+    let o = Command::new("/bin/sh").arg("-c").arg("echo $AA$BB").envs(&m).envs([("BB", "cc")]).output().unwrap();
+    print!("{}", String::from_utf8_lossy(&o.stdout));
+
+    println!("{}", Duration::from_millis(1500).as_secs_f32());
+
+    let lock = Mutex::new(false);
+    let cv = Condvar::new();
+    let (g, t) = cv.wait_timeout_while(lock.lock(), Duration::from_millis(5), |x| !*x);
+    println!("{} {}", t.timed_out(), *g);
+    drop(g);
+    let pair = std::sync::Arc::new((Mutex::new(0), Condvar::new()));
+    let other = pair.clone();
+    let h = std::thread::spawn(move || {
+        *other.0.lock() = 3;
+        other.1.notify_all();
+    });
+    let (g, t) = pair.1.wait_timeout_while(pair.0.lock(), Duration::from_secs(20), |x| *x == 0);
+    println!("{} {}", t.timed_out(), *g);
+    drop(g);
+    h.join().unwrap();
+    let path = std::env::temp_dir().join(format!("io_sys_ref_file_{}", std::process::id()));
+    let s = S { f: File::create(&path).unwrap() };
+    s.w().unwrap();
+    let mut t = String::new();
+    (&File::open(&path).unwrap()).read_to_string(&mut t).unwrap();
+    println!("{t}");
+    std::fs::remove_file(&path).unwrap();
+}

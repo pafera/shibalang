@@ -1,0 +1,13 @@
+fn mk<'a>(x: &'a str, y: &'a str) -> &'a str { y }
+fn long<'b>(x: &'b str) -> usize where 'b: 'static { x.len() }
+fn two<'a>(x: &'a str, y: &str) -> &'a str { x }
+fn one<'a>(x: &'a str) -> &'a str { x }
+fn keep(x: &'static str) -> usize { x.len() }
+fn r1(s: &str) -> usize { let f: fn(&str) -> usize = long; f(s) }
+fn r2(s: &str) -> &'static str { let f: fn(&'static str, &str) -> &'static str = mk; f("a", s) }
+fn r3(s: &str) -> usize { let f: fn(&str) -> usize = keep; f(s) }
+fn r4() -> fn(&str) -> &'static str { one }
+fn k1() -> usize { let c: fn(&str) -> &str = one; c("a").len() }
+fn k2() -> usize { let c: fn(&str, &str) -> &str = two; c("a", "b").len() }
+fn k3() -> usize { let c: fn(&'static str) -> &'static str = one; c("a").len() }
+fn main() {}

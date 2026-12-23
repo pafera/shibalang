@@ -1,0 +1,34 @@
+use std::sync::Receiver
+use std::sync::Sender
+use std::sync::sync_channel
+use std::thread
+
+use pkg::http::context::Context
+use pkg::http::response::Body
+use pkg::http::response::Response
+
+/// Lines a worker thread sends to the response.
+pub struct Emitter { tx: Sender<String> }
+
+impl Emitter {
+    pub fn line(&self, text: &str) {
+        let _ = self.tx.send(format("{text}\n"))
+    }
+}
+
+struct ChannelBody { rx: Receiver<String> }
+
+impl Body for ChannelBody {
+    fn next_chunk(&mut self) -> Option<String> {
+        self.rx.recv().ok()
+    }
+}
+
+pub fn streaming_response(context: &Context, work: Box<dyn FnOnce(Emitter) + Send>) -> Response {
+    let (tx, rx) = sync_channel::<String>(4)
+    let emitter = Emitter { tx: tx }
+    let _ = thread::spawn(move fn() -> () { work(emitter) })
+    let mut response = Response::stream(200, Box::new(ChannelBody { rx: rx }))
+    response.set_header("Server", &context.name)
+    response
+}

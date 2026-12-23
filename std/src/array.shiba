@@ -1,0 +1,198 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::AsRef
+use std::convert::From
+use std::convert::TryFrom
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::ops::FnMut
+use std::option::Option
+use std::result::Result
+use std::slice
+use std::vec::Vec
+
+/// Why a slice did not become an array: its length is not the array's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TryFromSliceError {
+    /// The slice's length.
+    pub len: usize
+    /// The array's length.
+    pub want: usize
+}
+
+impl Display for TryFromSliceError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("a slice of ")
+        formatter.write_display(&self.len)
+        formatter.write_str(" elements is no array of ")
+        formatter.write_display(&self.want)
+    }
+}
+
+/// `[f(0), f(1), .., f(N - 1)]`.
+pub fn from_fn<T, F, const N: usize>(f: F) -> [T; N] where F: FnMut(usize) -> T {
+    let mut f = f
+    let mut items: Vec<T> = Vec::with_capacity(N)
+    for index in 0..N {
+        items.push(f(index))
+    }
+    from_vec(items)
+}
+
+/// The `N` elements of `items`, moved into an array. `items.len()` is `N`.
+fn from_vec<T, const N: usize>(items: Vec<T>) -> [T; N] {
+    let mut items = items
+    // An empty vector has no buffer to read even zero bytes from.
+    items.reserve(1)
+    let out = unsafe {
+        intrinsics::ptr_read(items.as_ptr() as *const [T; N])
+    }
+    // The elements moved out: the vector frees only its buffer.
+    items.set_len(0)
+    out
+}
+
+impl<T, const N: usize> [T; N] {
+    /// Each element through `f`, in order.
+    pub fn map<U, F>(self, f: F) -> [U; N] where F: FnMut(T) -> U {
+        let mut f = f
+        let mut out: Vec<U> = Vec::with_capacity(N)
+        for item in Vec::from(self) {
+            out.push(f(item))
+        }
+        from_vec(out)
+    }
+    /// The whole array as a slice.
+    pub fn as_slice(&self) -> &[T] {
+        self
+    }
+    /// The whole array as a mutable slice.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self
+    }
+}
+
+impl<T, const N: usize> Debug for [T; N] where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let view: &[T] = self
+        formatter.write_debug(view)
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T; N]> for [T; N] where T: PartialEq<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        let left: &[T] = self
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T, const N: usize> Eq for [T; N] where T: PartialEq<T> {}
+
+impl<T, const N: usize> PartialOrd<[T; N]> for [T; N] where T: Ord {
+    fn partial_cmp(&self, other: &[T; N]) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T, const N: usize> Ord for [T; N] where T: Ord {
+    fn cmp(&self, other: &[T; N]) -> Ordering {
+        let left: &[T] = self
+        let right: &[T] = other
+        left.cmp(right)
+    }
+}
+
+impl<T, const N: usize> Clone for [T; N] where T: Clone {
+    fn clone(&self) -> [T; N] {
+        // Through a `Vec`, so a panicking `clone` (which unwinds a
+        // thread) drops only the clones made so far.
+        from_fn(fn(index: usize) -> T { self[index].clone() })
+    }
+}
+
+impl<T, const N: usize> Default for [T; N] where T: Default {
+    fn default() -> [T; N] {
+        from_fn(fn(index: usize) -> T { T::default() })
+    }
+}
+
+impl<T, const N: usize> Hash for [T; N] where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        let view: &[T] = self
+        view.hash(&mut *state)
+    }
+}
+
+impl<T, const N: usize> AsRef<[T]> for [T; N] {
+    fn as_ref(&self) -> &[T] {
+        self
+    }
+}
+
+impl<T, const N: usize> IntoIterator for [T; N] {
+    type Item = T
+    type IntoIter = IntoIter<T>
+    fn into_iter(self) -> IntoIter<T> {
+        Vec::from(self).into_iter()
+    }
+}
+
+impl<'a, T, const N: usize> IntoIterator for &'a [T; N] {
+    type Item = &'a T
+    type IntoIter = slice::Iter<'a, T>
+    fn into_iter(self) -> slice::Iter<'a, T> {
+        let view: &'a [T] = self
+        view.iter()
+    }
+}
+
+impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] {
+    type Item = &'a mut T
+    type IntoIter = slice::IterMut<'a, T>
+    fn into_iter(self) -> slice::IterMut<'a, T> {
+        let view: &'a mut [T] = self
+        view.iter_mut()
+    }
+}
+
+/// The vector comes back when its length is not `N`.
+impl<T, const N: usize> TryFrom<Vec<T>> for [T; N] {
+    type Error = Vec<T>
+    fn try_from(value: Vec<T>) -> Result<[T; N], Vec<T>> {
+        if value.len() != N {
+            return Err(value)
+        }
+        Ok(from_vec(value))
+    }
+}
+
+impl<T, const N: usize> TryFrom<&[T]> for [T; N] where T: Copy {
+    type Error = TryFromSliceError
+    fn try_from(value: &[T]) -> Result<[T; N], TryFromSliceError> {
+        if value.len() != N {
+            return Err(
+                TryFromSliceError {
+                    len: value.len(),
+                    want: N,
+                },
+            )
+        }
+        Ok(
+            unsafe {
+                intrinsics::ptr_read(value.as_ptr() as *const [T; N])
+            },
+        )
+    }
+}

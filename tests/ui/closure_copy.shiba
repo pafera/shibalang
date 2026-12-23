@@ -1,0 +1,29 @@
+// A closure is `Copy` only when every capture is. rustc's E0382.
+fn take(s: String) -> usize {
+    s.len()
+}
+
+// A `move` closure owning a `String` is not `Copy`.
+fn owned() -> usize {
+    let s = String::from("hi")
+    let f = move fn() -> usize { take(s) }
+    let g = f
+//~ E0801 12:5
+    f() + g()
+}
+
+// An `FnMut` closure capturing `&mut` shares its environment.
+fn shared(n: &mut i32) -> i32 {
+    let mut f = fn() -> i32 { *n += 1
+        *n }
+    let mut g = f
+    f() + g()
+//~ E0801 20:5
+}
+
+// A captureless closure is `Copy`; its nearest sound twin.
+fn ok() -> i32 {
+    let c = fn(x: i32) -> i32 { x + 1 }
+    let d = c
+    c(1) + d(1)
+}

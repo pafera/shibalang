@@ -1,0 +1,55 @@
+// `W0008`: the `match`es that give a default, or an error converted by a call.
+struct Failure { message: String }
+
+fn refuse(detail: &str) -> Failure {
+    Failure { message: detail.to_string() }
+}
+
+fn read(text: &str) -> Result<i64, String> {
+    Ok(text.len() as i64)
+    // Not flagged: a `len()` fits `i64`.
+}
+
+fn converted(text: &str) -> Result<i64, Failure> {
+    let value = match read(text) {
+//~ W0008 14:23
+//~ fix:
+        Ok(found) => found
+        Err(why) => return Err(refuse(&why))
+    }
+    Ok(value)
+}
+
+fn lazy(name: Option<String>, root: &str) -> String {
+    let first = match name {
+//~ W0008 24:23
+//~ fix:
+        Some(found) => found
+        None => root.to_string()
+    }
+    first
+}
+
+fn host(name: Result<String, String>) -> String {
+    let first = match name {
+//~ W0008 34:23
+//~ fix:
+        Ok(found) => found
+        Err(_) => "localhost"
+    }
+    first
+}
+
+// Not rewritten: the closure would move `root`.
+fn kept(name: Option<String>, root: String) -> String {
+    let first = match name {
+        Some(found) => found
+        None => root
+    }
+    first
+}
+
+fn main() {
+    println("{:?} {} {} {}", converted("ab").is_ok(), lazy(None, "r"), host(Err("e".to_string())), kept(None, "z".to_string()))
+}
+//~ fix-ok

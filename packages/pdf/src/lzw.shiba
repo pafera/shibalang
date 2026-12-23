@@ -1,0 +1,254 @@
+// ! The weezl 0.1 LZW decoder as lopdf drives it: MSB bit order, 8-bit
+// ! symbols, `Decoder::with_tiff_size_switch` for `EarlyChange 1`.
+// !
+// ! weezl's `decode_all` writes through a 16 MiB buffer and loses the
+// ! chunk being decoded when a code is invalid, so on an error the output is
+// ! every chunk finished before it. `Lzw::call` is one `decode_bytes` call and
+// ! ends where weezl's does (buffer full, clear or end code, input spent).
+use pkg::MAX_DECODED
+
+const CLEAR: u16 = 256
+
+const END: u16 = 257
+
+const CHUNK: usize = 1 << 24
+
+const TABLE_MAX: usize = 4096
+
+enum CallEnd {
+    Ok
+    NoProgress
+    Done
+    Failed
+}
+
+struct Lzw<'a> {
+    input: &'a [u8]
+    bit: usize
+    early: bool
+    prev: Vec<u16>
+    byte: Vec<u8>
+    first: Vec<u8>
+    depth: Vec<u16>
+    next_code: u16
+    code_size: u8
+    ended: bool
+    /// The code decoded last and its word's first byte.
+    last: Option<(u16, u8)>
+    /// A word decoded but not yet written (it did not fit the chunk).
+    pending: Vec<u8>
+}
+
+impl<'a> Lzw<'a> {
+    fn new(input: &'a [u8], early: bool) -> Lzw<'a> {
+        Lzw {
+            input,
+            bit: 0,
+            early,
+            prev: Vec::new(),
+            byte: Vec::new(),
+            first: Vec::new(),
+            depth: Vec::new(),
+            next_code: 258,
+            code_size: 9,
+            ended: false,
+            last: None,
+            pending: Vec::new(),
+        }
+    }
+    fn init_tables(&mut self) {
+        self.prev.clear()
+        self.byte.clear()
+        self.first.clear()
+        self.depth.clear()
+        for i in 0..256 {
+            self.prev.push(0)
+            self.byte.push(i as u8)
+            self.first.push(i as u8)
+            self.depth.push(1)
+        }
+        for k in 0..2 {
+            self.prev.push(0)
+            self.byte.push(0)
+            self.first.push(0)
+            self.depth.push(0)
+        }
+        self.code_size = 9
+        self.next_code = 258
+    }
+    fn reset_tables(&mut self) {
+        self.prev.truncate(258)
+        self.byte.truncate(258)
+        self.first.truncate(258)
+        self.depth.truncate(258)
+        self.code_size = 9
+        self.next_code = 258
+    }
+    fn next_symbol(&mut self) -> Option<u16> {
+        let size = self.code_size as usize
+        if self.bit + size > self.input.len() * 8 {
+            return None
+        }
+        let mut code: u32 = 0
+        for k in 0..size {
+            let at = self.bit + k
+            let b = (self.input[at >> 3] >> 7 - (at & 7)) & 1
+            code = (code << 1) | b as u32
+        }
+        self.bit += size
+        Some(code as u16)
+    }
+    /// The word of `code`.
+    fn word(&self, code: u16) -> Vec<u8> {
+        let len = self.depth[code as usize] as usize
+        let mut out = vec![0u8; len]
+        let mut c = code as usize
+        let mut i = len
+        while i > 0 {
+            i -= 1
+            out[i] = self.byte[c]
+            c = self.prev[c] as usize
+        }
+        out
+    }
+    /// One weezl `decode_bytes` call into a 16 MiB buffer.
+    fn call(&mut self, chunk: &mut Vec<u8>) -> CallEnd {
+        if self.ended {
+            return CallEnd::Done
+        }
+        let mut remaining = CHUNK
+        let mut link: Option<(u16, u8)> = None
+        match self.last.take() {
+            None => {
+                let Some(code) = self.next_symbol() else {
+                    return CallEnd::NoProgress
+                }
+                if code >= self.next_code && code != CLEAR && code != END {
+                    return CallEnd::Failed
+                }
+                if code == CLEAR {
+                    self.init_tables()
+                } else if code == END {
+                    self.ended = true
+                    return CallEnd::Done
+                } else {
+                    if self.depth.is_empty() {
+                        self.init_tables()
+                    }
+                    self.pending = self.word(code)
+                    link = Some((code, self.first[code as usize]))
+                }
+            }
+            Some(state) => {
+                link = Some(state)
+            }
+        }
+        if link.is_some() {
+            let take = self.pending.len()
+            chunk.extend_from_slice(self.pending.as_slice())
+            self.pending.clear()
+            remaining -= take
+        }
+        let mut status = CallEnd::Ok
+        let start_bit = self.bit
+        loop {
+            let Some((dcode, dfirst)) = link.take() else {
+                break
+            }
+            let Some(code) = self.next_symbol() else {
+                link = Some((dcode, dfirst))
+                if self.bit == start_bit && chunk.is_empty() {
+                    status = CallEnd::NoProgress
+                }
+                break
+            }
+            if code == CLEAR {
+                self.reset_tables()
+                break
+            }
+            if code == END {
+                self.ended = true
+                status = CallEnd::Done
+                break
+            }
+            if code > self.next_code {
+                return CallEnd::Failed
+            }
+            let required = if code == self.next_code {
+                self.depth[dcode as usize] as usize + 1
+            } else {
+                self.depth[code as usize] as usize
+            }
+            let word = if code == self.next_code {
+                let mut w = self.word(dcode)
+                w.push(self.first[dcode as usize])
+                w
+            } else {
+                self.word(code)
+            }
+            let cha = word[0]
+            let in_buffer = required > remaining
+            if in_buffer {
+                self.pending = word
+            } else {
+                chunk.extend_from_slice(word.as_slice())
+                remaining -= required
+            }
+            if self.prev.len() < TABLE_MAX {
+                self.prev.push(dcode)
+                self.byte.push(cha)
+                self.first.push(dfirst)
+                self.depth.push(self.depth[dcode as usize] + 1)
+                let max_code = (1u16 << self.code_size) - 1
+                let tiff = if self.early {
+                    1
+                } else {
+                    0
+                }
+                if self.next_code >= max_code - tiff && self.code_size < 12 {
+                    self.code_size += 1
+                }
+                self.next_code += 1
+            }
+            link = Some((code, cha))
+            if in_buffer || remaining == 0 {
+                break
+            }
+        }
+        self.last = link
+        status
+    }
+}
+
+/// What lopdf's `decompress_lzw_loop` returns for `input`.
+pub fn lzw_decode(input: &[u8], early_change: bool) -> Vec<u8> {
+    lzw_decode_max(input, early_change, MAX_DECODED)
+}
+
+/// `lzw_decode` stopped once the output passes `max` bytes.
+pub fn lzw_decode_max(input: &[u8], early_change: bool, max: usize) -> Vec<u8> {
+    let mut state = Lzw::new(input, early_change)
+    let mut out: Vec<u8> = Vec::new()
+    loop {
+        let mut chunk: Vec<u8> = Vec::new()
+        match state.call(&mut chunk) {
+            CallEnd::Ok => {
+                out.extend_from_slice(chunk.as_slice())
+            }
+            CallEnd::Done => {
+                out.extend_from_slice(chunk.as_slice())
+                break
+            }
+            CallEnd::NoProgress => {
+                break
+            }
+            CallEnd::Failed => {
+                break
+            }
+        }
+        if out.len() > max {
+            break
+        }
+    }
+    out
+}

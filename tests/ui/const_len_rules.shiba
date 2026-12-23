@@ -1,0 +1,58 @@
+// A length obeys `mut`, privacy and the types of `&` and `*`.
+mod m {
+    pub struct S {
+        x: usize
+        pub y: usize
+    }
+
+    impl S {
+        pub const K: S = S { x: 3, y: 4 }
+
+        pub const fn open(&self) -> usize {
+            self.x
+        }
+
+        const fn closed(&self) -> usize {
+            self.x
+        }
+
+        fn inside(_a: [u8; S::K.x], _b: [u8; S::K.closed()]) {}
+    }
+
+    mod below {
+        fn f(_a: [u8; pkg::m::S::K.x]) {}
+    }
+}
+
+fn ok(
+    _a: [u8; m::S::K.y],
+    _b: [u8; m::S::K.open()],
+    _c: [u8; LATE]
+) {}
+
+const LATE: usize = {
+    let mut n = 1
+    n += 2
+    let k
+    k = n
+    k
+}
+
+fn private(_a: [u8; m::S::K.x], _b: [u8; m::S::K.closed()]) {}
+//~ E0703 41:21
+//~ E0703 41:42
+
+fn fixed(
+    _a: [u8; {
+        let n = 1
+        n = 2
+        n
+    }]
+) {}
+//~ E0703 46:14
+
+fn layers(_a: [u8; &3], _b: [u8; *3], _c: [u8; *&3]) {}
+//~ E0703 54:20
+//~ E0703 54:34
+
+fn main() {}

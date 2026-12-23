@@ -1,0 +1,31 @@
+//! stdout:
+//! 3
+//! 2
+//! 1
+//! exit: 0
+use std::boxed::Box
+
+struct Node {
+    value: i32
+    next: Option<Box<Node>>
+}
+
+fn print_all(node: Option<Box<Node>>) {
+    match node {
+        Some(inner) => {
+            let value = inner.into_inner()
+            println("{}", value.value)
+            print_all(value.next)
+        }
+        None => {
+            return
+        }
+    }
+}
+
+fn main() {
+    let third = Node { value: 1, next: None }
+    let second = Node { value: 2, next: Some(Box::new(third)) }
+    let first = Node { value: 3, next: Some(Box::new(second)) }
+    print_all(Some(Box::new(first)))
+}

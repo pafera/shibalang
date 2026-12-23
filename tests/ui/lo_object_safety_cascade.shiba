@@ -1,0 +1,14 @@
+trait Dup {
+    fn dup(&self) -> Self
+}
+struct S { x: i32 }
+impl Dup for S {
+    fn dup(&self) -> S {
+        S { x: self.x }
+    }
+}
+fn main() {
+    let s = S { x: 1 }
+    let a: &dyn Dup = &s //~ E0743 12:23
+    let b = a.dup()
+}

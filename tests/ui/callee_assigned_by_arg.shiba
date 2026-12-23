@@ -1,0 +1,37 @@
+// The callee is borrowed while its arguments run, so assigning to it,
+// or moving out of it, inside an argument is an error.
+fn assigned() {
+    let s = "hello".to_string()
+    let mut f: Box<dyn Fn(i64) -> i64> = Box::new(move fn(x) {
+        println("[{s}]")
+        x
+    })
+    println("{}", f({
+        f = Box::new(fn(x) { x + 1 })
+//~ E0804 10:9
+        1
+    }))
+}
+
+fn moved() {
+    let mut f: Box<dyn Fn(i64) -> i64> = Box::new(fn(x) { x })
+    let _ = f({
+        let g = f
+//~ E0804 19:17
+        1
+    })
+}
+
+fn shared() {
+    let f: Box<dyn Fn(i64) -> i64> = Box::new(fn(x) { x })
+    let _ = f({
+        let _g = &f
+        1
+    })
+}
+
+fn main() {
+    assigned()
+    moved()
+    shared()
+}

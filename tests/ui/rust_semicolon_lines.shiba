@@ -1,0 +1,14 @@
+//! `;;`, two statements on one line and a `;` after an item are accepted.
+
+const X: i64 = 1; //~ W0006 3:17
+//~ fix:
+
+fn main() {
+    let a = X;; //~ W0006 7:14
+    //~ fix:
+    let b = a; let c = b; //~ W0006 9:14
+    //~ fix:
+    //~ W0006 9:25
+    //~ fix:
+    println("{c}")
+}

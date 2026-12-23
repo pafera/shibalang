@@ -1,0 +1,11 @@
+// A private module holding no `#[test]`/`#[bench]` item stays private;
+// the private-test-module relaxation is the harness's alone (under `shibac
+// test`), so a plain `check` still rejects this. The accept side is a test
+// build, covered by crates/shibac's tests_in_a_private_cfg_test_module_run.
+mod hidden {
+    fn helper() {}
+}
+
+fn main() {
+    hidden::helper() //~ E0407 10:13
+}

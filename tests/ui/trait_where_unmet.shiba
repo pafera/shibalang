@@ -1,0 +1,18 @@
+// An impl must meet its trait's `where` predicates, on `Self` or not
+// (rustc: tw_self_unmet and tw_param_unmet are both E0277).
+use std::fmt::Debug
+
+trait SelfBound where Self: Debug + Sized {}
+
+trait ParamBound<T> where T: Debug {}
+
+struct NoDbg {}
+
+struct Y {}
+
+impl SelfBound for NoDbg {}
+//~ E0744 13:20
+impl ParamBound<NoDbg> for Y {}
+//~ E0744 15:28
+
+fn main() {}

@@ -1,0 +1,26 @@
+// A trait takes lifetime parameters, as in Rust, and they are
+// invariant: `go`'s `'a` is the caller's, but choosing `impl<'a> Wrap<'a> for
+// W<'a>` forces it to be the lifetime inside `W` — the borrow of `s` — so the
+// borrow outlives `drop(s)` (rustc E0505).
+trait Wrap<'a> {
+    fn get(&self) -> &'a str
+}
+
+struct W<'a> { s: &'a str }
+
+impl<'a> Wrap<'a> for W<'a> {
+    fn get(&self) -> &'a str {
+        self.s
+    }
+}
+
+fn go<'a, T>(t: &T) -> &'a str where T: Wrap<'a> {
+    t.get()
+}
+
+fn main() {
+    let s = "abc".to_string()
+    let r = go(&W { s: &s })
+    drop(s) //~ E0804 24:5
+    println("{r}")
+}

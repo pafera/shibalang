@@ -1,0 +1,28 @@
+use std::io
+
+fn main() {
+    let mut n: usize = 0
+    for line in io::stdin().lines() {
+        n = line.unwrap().trim().parse::<usize>().unwrap()
+    }
+    let words = n / 64 + 1
+    let mut bits: Vec<u64> = Vec::new()
+    for i in 0..words {
+        bits.push(0)
+    }
+    let mut primes: i64 = 0
+    let mut sum: i64 = 0
+    for p in 2..n {
+        if (bits[p / 64] & ((1 as u64) << (p % 64) as u32)) != 0 {
+            continue
+        }
+        primes += 1
+        sum += p as i64
+        let mut m = p
+        while m < n {
+            bits[m / 64] = bits[m / 64] | ((1 as u64) << (m % 64) as u32)
+            m += p
+        }
+    }
+    println("primes {primes} sum {sum}")
+}

@@ -1,0 +1,75 @@
+//! stdout:
+//! 2 3 4
+//! 4 4 3
+//! exit: 0
+// A result that names a lifetime carried *inside* the receiver's referent
+// borrows that referent, not the temporary receiver: `W::new(s).same()` is a
+// `W<'a>` of the caller's `s`, so it outlives the temporary.
+use std::path::Path
+
+struct W<'a> {
+    t: &'a str
+}
+
+impl<'a> W<'a> {
+    fn new(t: &'a str) -> W<'a> {
+        W { t: t }
+    }
+    fn text(&self) -> &'a str {
+        self.t
+    }
+    fn same(&self) -> W<'a> {
+        W { t: self.t }
+    }
+    fn maybe(&self) -> Option<&'a str> {
+        Some(self.t)
+    }
+}
+
+fn a(s: &str) -> usize {
+    let x = W::new(s).text()
+    x.len()
+}
+
+fn b(s: &str) -> usize {
+    let y = W::new(s).same()
+    y.t.len()
+}
+
+fn c(s: &str) -> usize {
+    let z = W::new(s).maybe()
+    match z {
+        Some(v) => v.len()
+        None => 0
+    }
+}
+
+fn comps(s: &str) -> usize {
+    let mut it = Path::new(s).components()
+    let mut n = 0
+    for c in it {
+        n += 1
+    }
+    n
+}
+
+fn parent(s: &str) -> usize {
+    let p = Path::new(s).parent()
+    match p {
+        Some(v) => v.as_str().len()
+        None => 0
+    }
+}
+
+fn strip(s: &str) -> usize {
+    let rel = Path::new(s).strip_prefix("/a")
+    match rel {
+        Some(v) => v.len()
+        None => 0
+    }
+}
+
+fn main() {
+    println("{} {} {}", a("ab"), b("abc"), c("abcd"))
+    println("{} {} {}", comps("/a/b/c"), parent("/a/b/c"), strip("/a/b/c"))
+}

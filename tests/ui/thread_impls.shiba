@@ -1,0 +1,27 @@
+// `Send` and `Sync` are `unsafe trait`s, `Static` has no impls, and a
+// `static` is shared by every thread, so it must be `Sync`.
+use std::cell::Cell
+use std::marker::Static
+
+struct Handle {
+    raw: *mut u8
+}
+
+impl Send for Handle {} //~ E0746 10:1
+
+unsafe impl Sync for Handle {}
+
+struct Plain {
+    count: i32
+}
+
+impl Static for Plain {} //~ E0746 18:1
+
+static SHARED: Cell<i32> = Cell::new(0) //~ E0747 20:1
+
+trait Plainly {}
+
+unsafe impl Plainly for Plain {} //~ E0746 24:1
+
+fn main() {
+}

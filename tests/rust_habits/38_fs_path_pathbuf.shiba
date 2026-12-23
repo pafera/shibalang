@@ -1,0 +1,38 @@
+//! windows: skip Unix path rules (`/` from join, `/x` absolute); Rust on Windows joins with `\` and needs a prefix
+//! stdout:
+//! a
+//! b
+//! Some("x.txt") Some("txt") true /tmp/x.txt
+//! exit: 0
+
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+fn main() -> std::io::Result<()> {
+    let mut p = PathBuf::from("/tmp");
+    p.push("x.txt");
+    let mut f = File::create(&p)?;
+    writeln!(f, "a")?;
+    f.write_all(b"b\n")?;
+    let r = BufReader::new(File::open(&p)?);
+    for line in r.lines() {
+        let line = line?;
+        println!("{}", line);
+    }
+    let q: &Path = p.as_path();
+    println!(
+        "{:?} {:?} {} {}",
+        q.file_name(),
+        q.extension().and_then(|e| e.to_str()),
+        q.exists(),
+        q.display()
+    );
+    fs::remove_file(&p)?;
+    for e in fs::read_dir("/tmp")? {
+        let e = e?;
+        if e.path().is_dir() {
+            continue;
+        }
+    }
+    Ok(())
+}

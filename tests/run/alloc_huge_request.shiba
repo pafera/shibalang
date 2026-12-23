@@ -1,0 +1,34 @@
+//! stdout:
+//! P0007 out of memory
+//! P0007 out of memory
+//! P0007 out of memory
+//! after 8
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A request no mapping can hold fails as out of memory: a size whose 4x
+// reservation would wrap must not come back as a small block.
+use std::alloc
+use std::thread
+
+fn report(handle: thread::JoinHandle<usize>) {
+    match handle.join() {
+        Ok(value) => println("unexpected {value}")
+        Err(why) => println("{} {}", why.code(), why.message())
+    }
+}
+
+fn main() {
+    report(thread::spawn(move fn() -> usize {
+        let bytes: Vec<u8> = Vec::with_capacity(usize::MAX / 4)
+        bytes.capacity()
+    }))
+    // Rounded to a page and times four, this wrapped to 64 KiB.
+    report(thread::spawn(move fn() -> usize {
+        alloc::alloc((1usize << 62) + 1, 1) as usize
+    }))
+    report(thread::spawn(move fn() -> usize {
+        alloc::alloc_zeroed(usize::MAX - 4096, 1) as usize
+    }))
+    let fine: Vec<u8> = Vec::with_capacity(3)
+    println("after {}", fine.capacity())
+}

@@ -1,0 +1,49 @@
+// `H::S` from two traits (rustc E0034) in an array length and a const
+// argument is E0724, as in an expression. One trait is accepted.
+trait A {
+    const S: usize
+}
+
+trait B {
+    const S: usize
+}
+
+struct H {}
+
+impl A for H {
+    const S: usize = 1
+}
+
+impl B for H {
+    const S: usize = 2
+}
+
+struct K {}
+
+impl A for K {
+    const S: usize = 3
+}
+
+fn g<const N: usize>() -> usize {
+    N
+}
+
+fn array() -> usize {
+    let a = [0u8; H::S]
+//~ E0724 32:19
+    a.len()
+}
+
+fn arg() -> usize {
+    g::<{ H::S }>()
+//~ E0724 38:11
+}
+
+fn array_one() -> usize {
+    let a = [0u8; K::S]
+    a.len()
+}
+
+fn arg_one() -> usize {
+    g::<{ K::S }>()
+}

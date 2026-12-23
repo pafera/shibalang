@@ -1,0 +1,22 @@
+// A generic method is not in the vtable, so a `&dyn` in a static
+// cannot call it (E0715).
+trait Shape: Sync {
+    fn area(&self) -> u32
+    fn scaled<T>(&self, by: T) -> u32 where Self: Sized, T: Into<u32> {
+        self.area() * by.into()
+    }
+}
+
+struct Circle
+
+impl Shape for Circle {
+    fn area(&self) -> u32 {
+        3
+    }
+}
+
+static ALL: [&dyn Shape; 1] = [&Circle]
+
+fn main() {
+    println("{}", ALL[0].scaled(2u8)) //~ E0715 21:26
+}

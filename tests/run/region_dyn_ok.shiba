@@ -1,0 +1,65 @@
+//! stdout:
+//! 3 1 4 2 1 5 3 12
+//! 2 2 1 7 1
+// The nearest programs to `tests/ui/region_dyn` that hold.
+use std::error::Error
+struct SW<'a> { x: &'a str }
+trait Tr { fn n(&self) -> usize }
+impl Tr for SW<'_> { fn n(&self) -> usize { self.x.len() } }
+struct O(usize)
+impl Tr for O { fn n(&self) -> usize { self.0 } }
+struct H<'a> { f: Box<dyn Tr + 'a> }
+fn elided(s: &str) -> Box<dyn Tr + '_> { Box::new(SW { x: s }) }
+fn named<'a>(s: &'a str) -> Box<dyn Tr + 'a> { Box::new(SW { x: s }) }
+fn shrink<'a>(x: Box<dyn Tr + 'static>) -> Box<dyn Tr + 'a> { x }
+fn hr(x: Box<dyn Fn(&str) -> usize>) -> Box<dyn Fn(&'static str) -> usize> { x }
+fn behind<'a>(x: &'a dyn Tr) -> &'a (dyn Tr + 'a) { x }
+fn held<'a>(h: H<'static>) -> H<'a> { h }
+fn clos<'a>(s: &'a str) -> Box<dyn Fn() -> usize + 'a> { Box::new(move fn() -> usize { s.len() }) }
+fn mvok<'a>(x: &mut Box<dyn Tr + 'a>, y: Box<dyn Tr + 'static>) { *x = y }
+fn parse(s: &str) -> Result<i32, Box<dyn Error>> {
+    let n = s.parse::<i32>()?
+    Ok(n)
+}
+// A body's `Box<dyn FnMut()>` may borrow while it is in scope.
+fn ok_block() -> i64 {
+    let mut n = 0
+    {
+        let mut g: Box<dyn FnMut()> = Box::new(fn() { n += 1 })
+        g()
+        g()
+    }
+    n
+}
+fn ok_vec() -> i64 {
+    let mut n = 0
+    {
+        let mut v: Vec<Box<dyn FnMut()>> = Vec::new()
+        v.push(Box::new(fn() { n += 2 }))
+        v[0]()
+    }
+    n
+}
+fn ok_ret() -> Box<dyn FnMut() -> i64> {
+    let mut n = 0
+    let g: Box<dyn FnMut() -> i64> = Box::new(move fn() -> i64 {
+        n += 1
+        n
+    })
+    g
+}
+fn ok_push(out: &mut Vec<Box<dyn Fn() -> i64>>) {
+    let g: Box<dyn Fn() -> i64> = Box::new(fn() -> i64 { 7 })
+    out.push(g)
+}
+fn main() {
+    let s = String::from("abc")
+    let t = String::from("zz")
+    let mut b = named(&t)
+    mvok(&mut b, Box::new(O(1)))
+    let h = held(H { f: Box::new(O(5)) })
+    println("{} {} {} {} {} {} {} {}", elided(&s).n(), b.n(), shrink(Box::new(O(4))).n(), hr(Box::new(fn(x: &str) -> usize { x.len() }))("xy"), behind(&SW { x: "z" }).n(), h.f.n(), clos(&s)(), parse("12").unwrap())
+    let mut out = Vec::new()
+    ok_push(&mut out)
+    println("{} {} {} {} {}", ok_block(), ok_vec(), ok_ret()(), out[0](), out.len())
+}

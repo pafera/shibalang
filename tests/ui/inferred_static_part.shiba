@@ -1,0 +1,45 @@
+// An inferred `'static` in one part of a closure's written result.
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" {
+        Some("A")
+    } else {
+        None
+    }
+}
+
+fn one<'a, T, F>(t: T, f: F, u: &'a str) -> &'static str where F: FnOnce(T) -> (
+    &'static str,
+    &'a str,
+) {
+    f(t).0
+}
+
+fn m1<'a>(s: &'a str, t: &'a str) -> &'static str {
+    let x = lookup("q").unwrap_or(s)
+    one(x, fn(y) -> (&'static str, &'a str) { (y, t) }, t)
+//~ W0008 19:12
+//~ fix: fn(y)
+//~ E0805 19:45
+}
+
+fn m5<'a>(s: &'a str, t: &'a str) -> &'static str {
+    let x = lookup("q").unwrap_or(s)
+    one(1, fn(y) -> (&'static str, &'a str) { (x, t) }, t)
+//~ W0008 27:12
+//~ fix: fn(y)
+//~ E0805 27:45
+}
+
+fn hr<T, F>(t: T, f: F) -> &'static str where F: Fn(&T) -> (&'static str, i64) {
+    f(&t).0
+}
+
+fn m6(s: &str) -> &'static str {
+    let x = lookup("q").unwrap_or(s)
+    hr(x, fn(y) -> (&'static str, i64) { (*y, 1) })
+//~ W0008 39:11
+//~ fix: fn(y)
+//~ E0805 39:40
+}
+
+fn main() {}

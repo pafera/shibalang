@@ -1,0 +1,31 @@
+//! stdout:
+//! 1 x
+//! exit: 0
+
+// A `fn` pointer's `'static` result stays free (not elided) when the
+// pointer is erased for impl selection, so calling it inside a closure or
+// through a `Vec` does not tie the result to the argument.
+type LookupFn = fn(&str) -> Option<&'static str>;
+
+fn lookup(name: &str) -> Option<&'static str> {
+    if name.len() > 0 { Some("x") } else { None }
+}
+
+fn run(l: LookupFn, names: &[String]) -> usize {
+    let lookup = l;
+    let specs: Vec<Option<&'static str>> = names.iter().map(|n| lookup(n.as_str())).collect();
+    specs.len()
+}
+
+fn st(_s: &str) -> &'static str {
+    "x"
+}
+
+fn first(v: Vec<fn(&str) -> &'static str>, s: &str) -> &'static str {
+    v[0](s)
+}
+
+fn main() {
+    let names = vec![String::from("ls")];
+    println!("{} {}", run(lookup, &names), first(vec![st], "a"));
+}

@@ -1,0 +1,20 @@
+// A where-clause on a type with arguments is accepted (rustc accepts).
+trait Len {
+    fn n(&self) -> usize
+}
+
+struct W<'a> { s: &'a str }
+
+impl<'a> Len for W<'a> {
+    fn n(&self) -> usize {
+        self.s.len()
+    }
+}
+
+fn g<'a, T>(w: W<'a>, t: T) -> usize where W<'a>: Len, T: Len {
+    w.n() + t.n()
+}
+
+fn main() {
+    println("{}", g(W { s: "a" }, W { s: "b" }))
+}

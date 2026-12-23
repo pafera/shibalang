@@ -1,0 +1,10 @@
+//! stdout:
+//! exit: 0
+
+use std::io;
+fn f() -> io::Result<()> {
+    Ok(())
+}
+fn main() {
+    f().unwrap();
+}

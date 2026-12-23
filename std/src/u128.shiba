@@ -1,0 +1,6 @@
+// `std::u128`: Rust's deprecated constant module; `u128::MAX` is the spelling to prefer.
+/// The smallest `u128`.
+pub const MIN: u128 = u128::MIN
+
+/// The largest `u128`.
+pub const MAX: u128 = u128::MAX

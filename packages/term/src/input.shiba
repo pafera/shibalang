@@ -1,0 +1,667 @@
+//! Bytes in, events out: the decoder a TUI reads its keyboard from.
+//!
+//! It gives what crossterm's `EventStream` gives: a
+//! `KeyEvent` per keypress, bracketed paste as one `Paste`, SGR mouse reports,
+//! focus changes. The set of keys is the one that crate names — `Char`, the
+//! arrows, `Home`/`End`, `PageUp`/`PageDown`, `Insert`/`Delete`, `Tab` and
+//! `BackTab`, `Enter`, `Esc`, `Backspace`, `Null`, and `F(1)`-`F(12)`.
+//!
+//! Nothing here reads a descriptor: `feed` takes the bytes, so a test feeds a
+//! table of escape sequences and reads the events back. The one thing that
+//! needs the clock is a lone `ESC`, which is either the `Esc` key or the start
+//! of a sequence still arriving — `feed_timeout` is where the caller says the
+//! wait is over.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+/// Shift is held.
+pub const SHIFT: u8 = 1
+
+/// Control is held.
+pub const CONTROL: u8 = 2
+
+/// Alt (meta) is held.
+pub const ALT: u8 = 4
+
+/// Super (command) is held.
+pub const SUPER: u8 = 8
+
+/// Which key, as crossterm's `KeyCode`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyCode {
+    /// A character, already decoded from UTF-8.
+    Char(char)
+    Enter
+    Tab
+    /// Shift+Tab, which terminals send as `CSI Z`.
+    BackTab
+    Backspace
+    Esc
+    /// The NUL byte, `Ctrl+Space` on most terminals.
+    Null
+    Up
+    Down
+    Left
+    Right
+    Home
+    End
+    PageUp
+    PageDown
+    Insert
+    Delete
+    /// A function key, 1 to 12.
+    F(u8)
+}
+
+/// One keypress.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyEvent {
+    pub code: KeyCode
+    /// The `SHIFT`/`CONTROL`/`ALT`/`SUPER` bits.
+    pub modifiers: u8
+}
+
+impl KeyEvent {
+    /// `code` with no modifier held.
+    pub fn new(code: KeyCode) -> KeyEvent {
+        KeyEvent { code, modifiers: 0 }
+    }
+    /// The same event with `bit` added.
+    pub fn with(mut self, bit: u8) -> KeyEvent {
+        self.modifiers |= bit
+        self
+    }
+}
+
+/// What a mouse report did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MouseKind {
+    Down
+    Up
+    Drag
+    Moved
+    ScrollUp
+    ScrollDown
+    ScrollLeft
+    ScrollRight
+}
+
+/// One mouse report. `column` and `row` are 0-based cells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MouseEvent {
+    pub kind: MouseKind
+    pub column: u16
+    pub row: u16
+    pub modifiers: u8
+}
+
+/// One thing that happened.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Event {
+    Key(KeyEvent)
+    Mouse(MouseEvent)
+    /// A bracketed paste, delivered whole rather than key by key.
+    Paste(String)
+    FocusGained
+    FocusLost
+}
+
+/// The bytes that open and close a bracketed paste.
+const PASTE_OPEN: &[u8] = b"\x1b[200~"
+
+const PASTE_CLOSE: &[u8] = b"\x1b[201~"
+
+/// A byte-stream decoder.
+pub struct Input {
+    /// An escape sequence that has not finished arriving.
+    pending: Vec<u8>
+    /// A paste that has not seen its terminator.
+    paste: Vec<u8>
+    pasting: bool
+}
+
+impl Input {
+    /// A decoder with nothing buffered.
+    pub fn new() -> Input {
+        Input {
+            pending: Vec::new(),
+            paste: Vec::new(),
+            pasting: false,
+        }
+    }
+    /// Whether a sequence is waiting for more bytes.
+    pub fn is_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    /// Consume `bytes` and return the events they complete.
+    ///
+    /// A sequence that is cut short stays buffered and produces nothing; feed
+    /// the rest and the event comes out then.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
+        let mut all: Vec<u8> = Vec::with_capacity(self.pending.len() + bytes.len())
+        all.extend_from_slice(&self.pending)
+        all.extend_from_slice(bytes)
+        self.pending.clear()
+        let mut events: Vec<Event> = Vec::new()
+        let mut at = 0
+        while at < all.len() {
+            let consumed = self.step(&all, at, &mut events)
+            if consumed == 0 {
+                self.pending.extend_from_slice(&all[at..])
+                break
+            }
+            at += consumed
+        }
+        events
+    }
+    /// Give up on a sequence that never finished: a lone `ESC` is the `Esc`
+    /// key, anything else is dropped.
+    pub fn feed_timeout(&mut self) -> Option<Event> {
+        if self.pending.is_empty() {
+            return None
+        }
+        let lone_escape = self.pending.len() == 1 && self.pending[0] == 0x1b
+        self.pending.clear()
+        if lone_escape {
+            return Some(Event::Key(KeyEvent::new(KeyCode::Esc)))
+        }
+        None
+    }
+    /// Decode one item at `at`; 0 means "wait for more bytes".
+    fn step(&mut self, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        if self.pasting {
+            return self.step_paste(all, at, events)
+        }
+        let byte = all[at]
+        if byte == 0x1b {
+            return self.step_escape(all, at, events)
+        }
+        self.step_plain(byte, all, at, events)
+    }
+    /// One byte of a bracketed paste.
+    fn step_paste(&mut self, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        match find_from(all, PASTE_CLOSE, at) {
+            Some(found) => {
+                self.paste.extend_from_slice(&all[at..found])
+                events.push(Event::Paste(String::from_utf8_lossy(&self.paste)))
+                self.paste.clear()
+                self.pasting = false
+                found + PASTE_CLOSE.len() - at
+            }
+            None => {
+                // Keep what arrived; the terminator may be in the next read.
+                // Only the part that could start it is left for the caller to
+                // buffer, or the bytes would be consumed twice.
+                let keep = trailing_prefix(all, at, PASTE_CLOSE)
+                let end = all.len() - keep
+                self.paste.extend_from_slice(&all[at..end])
+                end - at
+            }
+        }
+    }
+    /// A byte that is not part of an escape sequence.
+    fn step_plain(&mut self, byte: u8, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        if byte < 0x20 || byte == 0x7f {
+            return control_byte(byte, events)
+        }
+        let (character, size) = decode_char(all, at)
+        if size == 0 {
+            return 0
+        }
+        if let Some(found) = character {
+            events.push(Event::Key(KeyEvent::new(KeyCode::Char(found))))
+        }
+        size
+    }
+    /// `ESC`, and whatever it introduces.
+    fn step_escape(&mut self, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        if at + 1 >= all.len() {
+            // Either the `Esc` key or a sequence still arriving.
+            return 0
+        }
+        let next = all[at + 1]
+        if next == 0x5b {
+            return self.step_csi(all, at, events)
+        }
+        if next == 0x4f {
+            return self.step_ss3(all, at, events)
+        }
+        // `ESC` then a plain key is that key with Alt held.
+        if next == 0x1b {
+            events.push(Event::Key(KeyEvent::new(KeyCode::Esc)))
+            return 1
+        }
+        let mut inner: Vec<Event> = Vec::new()
+        let consumed = self.step_plain(next, all, at + 1, &mut inner)
+        if consumed == 0 {
+            return 0
+        }
+        for event in inner {
+            match event {
+                Event::Key(key) => events.push(Event::Key(key.with(ALT)))
+                other => events.push(other)
+            }
+        }
+        1 + consumed
+    }
+    /// `CSI`, a control sequence.
+    fn step_csi(&mut self, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        // The body starts after `ESC [`, and ends at a byte in 0x40..=0x7e.
+        let start = at + 2
+        let mut end = start
+        while end < all.len() {
+            let byte = all[end]
+            if byte >= 0x40 && byte <= 0x7e {
+                break
+            }
+            end += 1
+        }
+        if end >= all.len() {
+            return 0
+        }
+        let body = &all[start..end]
+        let final_byte = all[end]
+        let consumed = end + 1 - at
+        if final_byte == 0x4d || final_byte == 0x6d {
+            // `<` marks an SGR mouse report.
+            if !body.is_empty() && body[0] == 0x3c {
+                return self.mouse(body, final_byte == 0x4d, consumed, events)
+            }
+        }
+        if body.is_empty() {
+            return csi_final(final_byte, KeyEvent::new(KeyCode::Null), consumed, events)
+        }
+        // `CSI <number> ~` and the F-key forms; `CSI <code> ; <mods> <letter>`.
+        let params = parse_params(body)
+        if final_byte == 0x7e {
+            if params.len() == 1 && params[0] == 200 {
+                self.pasting = true
+                return consumed
+            }
+            return csi_tilde(&params, consumed, events)
+        }
+        if final_byte == 0x75 {
+            return csi_u(&params, consumed, events)
+        }
+        csi_letter(final_byte, &params, consumed, events)
+    }
+    /// `SS3`, the three-byte form `ESC O <byte>`.
+    fn step_ss3(&mut self, all: &[u8], at: usize, events: &mut Vec<Event>) -> usize {
+        if at + 2 >= all.len() {
+            return 0
+        }
+        let code = match all[at + 2] {
+            0x41 => KeyCode::Up
+            0x42 => KeyCode::Down
+            0x43 => KeyCode::Right
+            0x44 => KeyCode::Left
+            0x48 => KeyCode::Home
+            0x46 => KeyCode::End
+            0x50 => KeyCode::F(1)
+            0x51 => KeyCode::F(2)
+            0x52 => KeyCode::F(3)
+            0x53 => KeyCode::F(4)
+            _ => {
+                return 3
+            }
+        }
+        events.push(Event::Key(KeyEvent::new(code)))
+        3
+    }
+    /// One SGR mouse report: `CSI < b ; x ; y M` or `... m`.
+    fn mouse(
+        &mut self,
+        body: &[u8],
+        press: bool,
+        consumed: usize,
+        events: &mut Vec<Event>,
+    ) -> usize {
+        let params = parse_params(&body[1..])
+        if params.len() < 3 {
+            return consumed
+        }
+        let b = params[0]
+        let column = params[1]
+        let row = params[2]
+        let mut modifiers: u8 = 0
+        if (b & 4) != 0 {
+            modifiers |= SHIFT
+        }
+        if (b & 8) != 0 {
+            modifiers |= ALT
+        }
+        if (b & 16) != 0 {
+            modifiers |= CONTROL
+        }
+        let kind = if (b & 64) != 0 {
+            if (b & 1) == 0 {
+                MouseKind::ScrollUp
+            } else {
+                MouseKind::ScrollDown
+            }
+        } else if (b & 32) != 0 {
+            if (b & 3) == 3 {
+                MouseKind::Moved
+            } else {
+                MouseKind::Drag
+            }
+        } else if press {
+            MouseKind::Down
+        } else {
+            MouseKind::Up
+        }
+        events.push(
+            Event::Mouse(
+                MouseEvent {
+                    kind,
+                    column: u16::saturating_from(column.saturating_sub(1)),
+                    row: u16::saturating_from(row.saturating_sub(1)),
+                    modifiers,
+                },
+            ),
+        )
+        consumed
+    }
+}
+
+/// A byte below `0x20`, or `DEL`.
+fn control_byte(byte: u8, events: &mut Vec<Event>) -> usize {
+    if byte == 0 {
+        // NUL is its own key, not Ctrl+@.
+        events.push(Event::Key(KeyEvent::new(KeyCode::Null)))
+        return 1
+    }
+    // Only `\r` is Enter: the terminal turns `\r` into `\n` for us in cooked mode, and raw
+    // mode turns that off, so `\n` falls through to `Ctrl+J` (crossterm's issue #371).
+    let code = match byte {
+        0x09 => KeyCode::Tab
+        0x0d => KeyCode::Enter
+        0x7f => KeyCode::Backspace
+        _ => KeyCode::Null
+    }
+    if code != KeyCode::Null {
+        events.push(Event::Key(KeyEvent::new(code)))
+        return 1
+    }
+    // `Ctrl+<letter>`: 0x01 is Ctrl+A, and so on to 0x1a for Ctrl+Z.
+    if byte >= 0x01 && byte <= 0x1a {
+        let letter = b'a' + byte - 1
+        events.push(Event::Key(KeyEvent::new(KeyCode::Char(letter as char)).with(CONTROL)))
+        return 1
+    }
+    // The four between Ctrl+Z and `ESC`: crossterm's `Ctrl+4`..`Ctrl+7`.
+    let character = match byte {
+        0x1c => '4'
+        0x1d => '5'
+        0x1e => '6'
+        0x1f => '7'
+        _ => ' '
+    }
+    events.push(Event::Key(KeyEvent::new(KeyCode::Char(character)).with(CONTROL)))
+    1
+}
+
+/// A `CSI` whose body was empty, e.g. `ESC [ Z`.
+fn csi_final(final_byte: u8, base: KeyEvent, consumed: usize, events: &mut Vec<Event>) -> usize {
+    let event = match final_byte {
+        0x41 => KeyEvent::new(KeyCode::Up)
+        0x42 => KeyEvent::new(KeyCode::Down)
+        0x43 => KeyEvent::new(KeyCode::Right)
+        0x44 => KeyEvent::new(KeyCode::Left)
+        0x48 => KeyEvent::new(KeyCode::Home)
+        0x46 => KeyEvent::new(KeyCode::End)
+        0x5a => KeyEvent::new(KeyCode::BackTab).with(SHIFT)
+        0x49 => {
+            events.push(Event::FocusGained)
+            return consumed
+        }
+        0x4f => {
+            events.push(Event::FocusLost)
+            return consumed
+        }
+        _ => base
+    }
+    events.push(Event::Key(event))
+    consumed
+}
+
+/// `CSI <number> ~`: `Insert`, `Delete`, the paging keys and `F5`-`F12`.
+fn csi_tilde(params: &[u32], consumed: usize, events: &mut Vec<Event>) -> usize {
+    if params.is_empty() {
+        return consumed
+    }
+    // `CSI 27 ; <mods> ; <code> ~` is xterm's modifyOtherKeys: a character
+    // sent with a modifier rather than as a bare byte.
+    if params[0] == 27 {
+        if params.len() < 3 {
+            return consumed
+        }
+        if let Some(character) = char::from_u32(params[2]) {
+            events.push(
+                Event::Key(
+                    KeyEvent {
+                        code: KeyCode::Char(character),
+                        modifiers: from_xterm(params[1]),
+                    },
+                ),
+            )
+        }
+        return consumed
+    }
+    let code = match params[0] {
+        1 | 7 => KeyCode::Home
+        2 => KeyCode::Insert
+        3 => KeyCode::Delete
+        4 | 8 => KeyCode::End
+        5 => KeyCode::PageUp
+        6 => KeyCode::PageDown
+        11 => KeyCode::F(1)
+        12 => KeyCode::F(2)
+        13 => KeyCode::F(3)
+        14 => KeyCode::F(4)
+        15 => KeyCode::F(5)
+        17 => KeyCode::F(6)
+        18 => KeyCode::F(7)
+        19 => KeyCode::F(8)
+        20 => KeyCode::F(9)
+        21 => KeyCode::F(10)
+        23 => KeyCode::F(11)
+        24 => KeyCode::F(12)
+        _ => {
+            return consumed
+        }
+    }
+    let modifiers = if params.len() > 1 {
+        from_xterm(params[1])
+    } else {
+        0
+    }
+    events.push(Event::Key(KeyEvent { code, modifiers }))
+    consumed
+}
+
+/// `CSI <code> ; <modifiers> u`: the kitty keyboard protocol.
+fn csi_u(params: &[u32], consumed: usize, events: &mut Vec<Event>) -> usize {
+    if params.is_empty() {
+        return consumed
+    }
+    let Some(character) = char::from_u32(params[0]) else {
+        return consumed
+    }
+    let modifiers = if params.len() > 1 {
+        from_xterm(params[1])
+    } else {
+        0
+    }
+    events.push(
+        Event::Key(
+            KeyEvent {
+                code: KeyCode::Char(character),
+                modifiers,
+            },
+        ),
+    )
+    consumed
+}
+
+/// `CSI <params> <letter>`: the arrows, `Home`/`End`, and `F1`-`F4` with a
+/// modifier.
+fn csi_letter(final_byte: u8, params: &[u32], consumed: usize, events: &mut Vec<Event>) -> usize {
+    let code = match final_byte {
+        0x41 => KeyCode::Up
+        0x42 => KeyCode::Down
+        0x43 => KeyCode::Right
+        0x44 => KeyCode::Left
+        0x48 => KeyCode::Home
+        0x46 => KeyCode::End
+        0x50 => KeyCode::F(1)
+        0x51 => KeyCode::F(2)
+        0x52 => KeyCode::F(3)
+        0x53 => KeyCode::F(4)
+        _ => {
+            return consumed
+        }
+    }
+    // `CSI 1 ; 5 A` puts the modifier in the second parameter.
+    let modifiers = if params.len() > 1 {
+        from_xterm(params[1])
+    } else {
+        0
+    }
+    events.push(Event::Key(KeyEvent { code, modifiers }))
+    consumed
+}
+
+/// The modifier bits of an xterm parameter: `1` is none, and the bits above it
+/// are shift, alt, control, meta.
+fn from_xterm(param: u32) -> u8 {
+    if param <= 1 {
+        return 0
+    }
+    let bits = param - 1
+    let mut modifiers: u8 = 0
+    if (bits & 1) != 0 {
+        modifiers |= SHIFT
+    }
+    if (bits & 2) != 0 {
+        modifiers |= ALT
+    }
+    if (bits & 4) != 0 {
+        modifiers |= CONTROL
+    }
+    if (bits & 8) != 0 {
+        modifiers |= SUPER
+    }
+    modifiers
+}
+
+/// The decimal parameters of a `CSI` body, split on `;` and `:`.
+fn parse_params(body: &[u8]) -> Vec<u32> {
+    let mut params: Vec<u32> = Vec::new()
+    let mut value: u32 = 0
+    let mut seen = false
+    for byte in body {
+        if *byte >= 0x30 && *byte <= 0x39 {
+            value = value.saturating_mul(10).saturating_add(u32::from(*byte - 0x30))
+            seen = true
+        } else if *byte == 0x3b || *byte == 0x3a {
+            params.push(value)
+            value = 0
+            seen = false
+        }
+    }
+    if seen || !params.is_empty() {
+        params.push(value)
+    }
+    params
+}
+
+/// The character at `at` and the bytes it took: `(None, 0)` when the sequence
+/// is incomplete, `(None, 1)` when the bytes cannot be UTF-8.
+fn decode_char(all: &[u8], at: usize) -> (Option<char>, usize) {
+    let lead = all[at]
+    let size = if lead < 0x80 {
+        1
+    } else if lead >= 0xf0 {
+        4
+    } else if lead >= 0xe0 {
+        3
+    } else if lead >= 0xc0 {
+        2
+    } else {
+        return (None, 1)
+    }
+    if at + size > all.len() {
+        return (None, 0)
+    }
+    let mut code: u32 = match size {
+        1 => u32::from(lead)
+        2 => u32::from(lead & 0x1f)
+        3 => u32::from(lead & 0x0f)
+        _ => u32::from(lead & 0x07)
+    }
+    for index in 1..size {
+        let byte = all[at + index]
+        if (byte & 0xc0) != 0x80 {
+            return (None, 1)
+        }
+        code = (code << 6) | u32::from(byte & 0x3f)
+    }
+    (char::from_u32(code), size)
+}
+
+/// Where `needle` starts at or after `from`.
+fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.len() > hay.len() {
+        return None
+    }
+    let last = hay.len() - needle.len()
+    let mut at = from
+    while at <= last {
+        if starts_at(hay, needle, at) {
+            return Some(at)
+        }
+        at += 1
+    }
+    None
+}
+
+fn starts_at(hay: &[u8], needle: &[u8], at: usize) -> bool {
+    for (index, &item) in needle.iter().enumerate() {
+        if hay[at + index] != item {
+            return false
+        }
+    }
+    true
+}
+
+/// How many bytes at the end of `all[at..]` are a prefix of `needle`: a paste
+/// terminator cut across two reads must not be lost.
+fn trailing_prefix(all: &[u8], at: usize, needle: &[u8]) -> usize {
+    let tail = all.len() - at
+    let mut size = needle.len() - 1
+    while size > 0 {
+        if size <= tail {
+            let mut index = 0
+            let mut matches = true
+            while index < size {
+                if all[all.len() - size + index] != needle[index] {
+                    matches = false
+                    break
+                }
+                index += 1
+            }
+            if matches {
+                return size
+            }
+        }
+        size -= 1
+    }
+    0
+}
+
+/// Whether `bytes` starts a bracketed paste.
+pub fn is_paste_open(bytes: &[u8]) -> bool {
+    bytes.len() >= PASTE_OPEN.len() && starts_at(bytes, PASTE_OPEN, 0)
+}

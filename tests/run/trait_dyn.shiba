@@ -1,0 +1,24 @@
+//! stdout:
+//! 9
+//! exit: 0
+use std::boxed::Box
+
+trait Area {
+    fn area(&self) -> i32
+}
+
+struct Square {
+    side: i32
+}
+
+impl Area for Square {
+    fn area(&self) -> i32 {
+        self.side * self.side
+    }
+}
+
+fn main() {
+    let square = Square { side: 3 }
+    let shape: &dyn Area = &square
+    println("{}", shape.area())
+}

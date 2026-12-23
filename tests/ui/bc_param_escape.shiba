@@ -1,0 +1,75 @@
+// A by-value parameter dies with the call; a borrow of it must not
+// escape.
+struct W {
+    v: String
+}
+
+impl W {
+    fn get(self) -> &'static String {
+        &self.v
+//~ E0805 9:9
+    }
+}
+
+struct H<'a> {
+    r: &'a String
+}
+
+fn leak(s: String) -> &'static String {
+    &s
+//~ E0805 19:5
+}
+
+fn elided(x: &i64, s: String) -> &String {
+    &s
+//~ E0805 24:5
+}
+
+fn as_str(s: String) -> &'static str {
+    s.as_str()
+//~ E0805 29:5
+}
+
+fn leak_mut(mut s: String) -> &'static mut String {
+    &mut s
+//~ E0805 34:5
+}
+
+fn via_let(s: String) -> &'static String {
+    let r = &s
+    r
+//~ E0805 40:5
+}
+
+fn moved(s: String) -> &'static String {
+    let t = s
+    &t
+//~ E0805 46:5
+}
+
+fn field(s: String) -> H<'static> {
+    H { r: &s }
+//~ E0805 51:5
+}
+
+// A reference parameter's target outlives the call.
+fn through(s: &String) -> &String {
+    &*s
+}
+
+fn main() {
+    let f = fn(s: String) -> &'static String { &s }
+//~ E0805 61:46
+    let w = W { v: "q".to_string() }
+    println("{}", w.get())
+    let a = 1
+    println("{}", leak("q".to_string()))
+    println("{}", elided(&a, "q".to_string()))
+    println("{}", as_str("q".to_string()))
+    println("{}", leak_mut("q".to_string()))
+    println("{}", via_let("q".to_string()))
+    println("{}", moved("q".to_string()))
+    println("{}", field("q".to_string()).r)
+    println("{}", through(&"q".to_string()))
+    println("{}", f("q".to_string()))
+}

@@ -1,0 +1,26 @@
+// A second move names the place moved from (`*b`, `p.a`), as rustc's
+// E0382 does, not the local it came from.
+struct P {
+    a: String,
+    b: i32 //~ W0006 4:14
+    //~ fix:
+}
+fn deref(b: Box<String>) -> usize {
+    let s = *b
+    let t = *b //~ E0801 10:13
+    s.len() + t.len()
+}
+
+fn field(p: P) -> usize {
+    let a = p.a
+    let b = p.a //~ E0801 16:13
+    a.len() + b.len()
+}
+
+fn twice(r: (String, i32)) -> usize {
+    let s = r.0
+    let t = r.0 //~ E0801 22:13
+    s.len() + t.len()
+}
+
+fn main() {}

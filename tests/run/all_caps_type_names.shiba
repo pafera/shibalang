@@ -1,0 +1,83 @@
+//! stdout:
+//! V2 { x: 1, y: 2 } 1 2
+//! #ff0007
+//! in out 3
+//! 42 200
+//! 7 5
+//! true
+//! exit: 0
+// An all-caps name declares a type; uses resolve by namespace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V2 {
+    x: i32
+    y: i32
+}
+
+struct RGB(u8, u8, u8)
+
+#[derive(Debug, PartialEq)]
+enum IO {
+    IN
+    OUT
+}
+
+struct UUID(u128)
+
+struct N2<T, const N: usize> { items: [T; N] }
+
+type ID = u64
+
+trait HTTP {
+    type OUT
+    fn code(&self) -> Self::OUT
+}
+
+impl HTTP for UUID {
+    type OUT = u16
+    fn code(&self) -> u16 {
+        200
+    }
+}
+
+impl Display for RGB {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(format("#{:02x}{:02x}{:02x}", self.0, self.1, self.2).as_str())
+    }
+}
+
+impl IO {
+    const MAX: u8 = 3
+}
+
+fn first<T, const N: usize>(n: N2<T, N>) -> T where T: Copy {
+    n.items[0]
+}
+
+fn codes<H>(h: &H) -> H::OUT where H: HTTP {
+    h.code()
+}
+
+fn name(io: IO) -> &'static str {
+    match io {
+        IO::IN => "in"
+        IO::OUT => "out"
+    }
+}
+
+fn main() {
+    let v = V2 {
+        x: 1,
+        y: 2,
+    }
+    let V2 { x: x, y: y } = v
+    println("{v:?} {x} {y}")
+    let c = RGB(255, 0, 7)
+    println("{c}")
+    println("{} {} {}", name(IO::IN), name(IO::OUT), IO::MAX)
+    let u = UUID(42)
+    let UUID(raw) = u
+    println("{raw} {}", codes(&u))
+    let id: ID = 7
+    println("{id} {}", first(N2 { items: [5, 6] }))
+    println("{}", IO::OUT == IO::OUT)
+}

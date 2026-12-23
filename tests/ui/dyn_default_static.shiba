@@ -1,0 +1,20 @@
+// A `dyn` in a `Box` that names no lifetime is `Static` outside a body, as in
+// Rust: a closure that borrows is boxed as `Box<dyn Fn() + '_>`, or behind a
+// reference.
+
+struct Job {
+    f: Box<dyn Fn() -> usize>
+}
+
+fn main() {
+    let text = String::from("borrowed")
+    // In a body the object lifetime is inferred, as in Rust.
+    let f: Box<dyn Fn() -> usize> = Box::new(fn() -> usize { text.len() })
+    let job = Job { f: Box::new(fn() -> usize { text.len() }) } //~ E0748 13:24
+    let g: Box<dyn Fn() -> usize + '_> = Box::new(fn() -> usize { text.len() })
+    let closure = fn() -> usize { text.len() }
+    let h: &dyn Fn() -> usize = &closure
+    let owned = text.clone()
+    let k: Box<dyn Fn() -> usize> = Box::new(move fn() -> usize { owned.len() })
+    println("{} {} {} {} {}", f(), (job.f)(), g(), h(), k())
+}

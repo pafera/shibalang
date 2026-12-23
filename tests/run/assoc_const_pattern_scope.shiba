@@ -1,0 +1,39 @@
+//! stdout:
+//! true false
+// A pattern `H::S` with only `B` in scope reads `B`'s const
+// (rustc matches 20, not 10).
+trait A {
+    const S: i32
+}
+
+mod m {
+    pub trait B {
+        const S: i32
+    }
+}
+
+struct H {}
+
+impl A for H {
+    const S: i32 = 10
+}
+
+impl m::B for H {
+    const S: i32 = 20
+}
+
+mod only_b {
+    use pkg::m::B as _
+    use pkg::H
+
+    pub fn hit(x: i32) -> bool {
+        match x {
+            H::S => true
+            _ => false
+        }
+    }
+}
+
+fn main() {
+    println("{} {}", only_b::hit(20), only_b::hit(10))
+}

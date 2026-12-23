@@ -1,0 +1,131 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"enum Shape {\\n    Empty\\n    Circle(f64)\\n    Rect {\\n        w: f64\\n        h: f64\\n    }\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 3,
+      "span": "0:0..87",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Enum": {
+          "name": {
+            "name": "Shape",
+            "span": "0:5..10"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:11..11"
+          },
+          "variants": [
+            {
+              "name": {
+                "name": "Empty",
+                "span": "0:17..22"
+              },
+              "kind": "Unit",
+              "span": "0:17..22"
+            },
+            {
+              "name": {
+                "name": "Circle",
+                "span": "0:27..33"
+              },
+              "kind": {
+                "Tuple": [
+                  {
+                    "id": 0,
+                    "span": "0:34..37",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "f64",
+                              "span": "0:34..37"
+                            }
+                          ],
+                          "span": "0:34..37"
+                        },
+                        []
+                      ]
+                    }
+                  }
+                ]
+              },
+              "span": "0:27..38"
+            },
+            {
+              "name": {
+                "name": "Rect",
+                "span": "0:43..47"
+              },
+              "kind": {
+                "Struct": [
+                  {
+                    "vis": "Private",
+                    "name": {
+                      "name": "w",
+                      "span": "0:58..59"
+                    },
+                    "ty": {
+                      "id": 1,
+                      "span": "0:61..64",
+                      "kind": {
+                        "Path": [
+                          {
+                            "segments": [
+                              {
+                                "name": "f64",
+                                "span": "0:61..64"
+                              }
+                            ],
+                            "span": "0:61..64"
+                          },
+                          []
+                        ]
+                      }
+                    },
+                    "span": "0:58..64"
+                  },
+                  {
+                    "vis": "Private",
+                    "name": {
+                      "name": "h",
+                      "span": "0:73..74"
+                    },
+                    "ty": {
+                      "id": 2,
+                      "span": "0:76..79",
+                      "kind": {
+                        "Path": [
+                          {
+                            "segments": [
+                              {
+                                "name": "f64",
+                                "span": "0:76..79"
+                              }
+                            ],
+                            "span": "0:76..79"
+                          },
+                          []
+                        ]
+                      }
+                    },
+                    "span": "0:73..79"
+                  }
+                ]
+              },
+              "span": "0:43..85"
+            }
+          ],
+          "span": "0:0..87"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

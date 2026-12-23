@@ -1,0 +1,12 @@
+enum Shape {
+    Circle(f64)
+    Empty
+}
+
+fn bare() -> Shape {
+    Circle(1.0) //~ E0409 7:5
+}
+
+fn main() {
+    let _ = bare()
+}

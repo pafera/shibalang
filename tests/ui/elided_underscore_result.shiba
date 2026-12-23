@@ -1,0 +1,47 @@
+// A `'_` in a result type is an elided lifetime like a `&`, so it
+// needs exactly one input reference to elide from (rustc E0106).
+trait Tr {
+    fn n(&self) -> usize
+}
+struct S {}
+impl Tr for S {
+    fn n(&self) -> usize {
+        1
+    }
+}
+struct W<'a> {
+    x: &'a str
+}
+struct H {}
+impl H {
+    fn ok3(&self) -> Box<dyn Tr + '_> {
+        Box::new(S {})
+    }
+}
+fn f(n: usize) -> Box<dyn Tr + '_> { //~ E0706 21:1
+    Box::new(S {})
+}
+fn g(n: usize) -> W<'_> { //~ E0706 24:1
+    W { x: "a" }
+}
+fn h(n: usize) -> Box<dyn Fn() + '_> { //~ E0706 27:1
+    Box::new(fn() {})
+}
+fn k(a: &str, b: &str) -> Box<dyn Tr + '_> { //~ E0706 30:1
+    let _ = (a, b)
+    Box::new(S {})
+}
+// One input reference is enough to elide from.
+fn ok1(s: &str) -> Box<dyn Tr + '_> {
+    let _ = s
+    Box::new(S {})
+}
+fn ok2(s: &str) -> W<'_> {
+    W { x: s }
+}
+fn ok4(s: &str) -> &'_ str {
+    s
+}
+fn main() {
+    println("{}", ok1("a").n() + ok2("a").x.len() + ok4("a").len() + H {}.ok3().n())
+}

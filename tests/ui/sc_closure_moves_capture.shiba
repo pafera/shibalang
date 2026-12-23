@@ -1,0 +1,14 @@
+struct N {
+    n: i32
+}
+
+fn take(n: N) {
+    let _ = n.n
+}
+
+fn main() {
+    let x = N { n: 1 }
+    let f = fn() { take(x) }
+    f()
+    let y = x.n //~ E0801 13:13
+}

@@ -1,0 +1,24 @@
+// A cast of `*r` to a raw pointer reborrows `**r`, so the capture is
+// `*r` by unique borrow, not `r` by value.
+fn ok<'a>(r: &mut &'a mut i32, o: &'a mut i32) {
+    let mut c = fn() { let _p = *r as *mut i32 }
+    *r = o
+    c()
+}
+
+// `**r = 2` writes through both references, so it too captures `*r`.
+fn ok_write<'a>(r: &mut &'a mut i32, o: &'a mut i32) {
+    let mut c = fn() { **r = 2 }
+    *r = o
+    c()
+}
+
+// A `move` closure takes `r` by value, so `*r = o` after it is E0801.
+fn moved<'a>(r: &mut &'a mut i32, o: &'a mut i32) {
+    let mut c = move fn() { let _p = *r as *mut i32 }
+    *r = o
+//~ E0801 19:5
+    c()
+}
+
+fn main() {}

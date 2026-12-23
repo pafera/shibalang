@@ -1,0 +1,12 @@
+//! stdout:
+//! 6
+//! exit: 0
+// A `const` block may hold statements.
+const K: i64 = {
+    let a = 2
+    a * 3
+}
+
+fn main() {
+    println("{K}")
+}

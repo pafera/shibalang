@@ -1,0 +1,28 @@
+// What `shibac fix` splices for a statement `match` that leaves, and for
+// nested leaving matches: the working arm's statements dedent.
+fn count(lines: &Vec<String>) -> i32 {
+    let mut total = 0
+    for line in lines.iter() {
+        let Some(at) = line.find(':') else { 
+// no colon: skip it
+continue }
+
+                total += 1
+                println("{}", &line[..at])
+            
+    }
+    total
+}
+
+fn first_len(groups: &Vec<Vec<String>>) -> usize {
+    let Some(group) = groups.first() else { return 0 }
+let Some(name) = group.first() else { return 0 }
+let size = name.len()
+    size
+}
+
+fn main() {
+    let lines = Vec::from(["a:b".to_string()])
+    let groups = Vec::from([Vec::from(["ab".to_string()])])
+    println("{} {}", count(&lines), first_len(&groups))
+}

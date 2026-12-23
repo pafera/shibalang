@@ -1,0 +1,6 @@
+fn main() {
+    let mut v: Vec<String> = Vec::new()
+    v.push("a")
+    let s = v[0] //~ E0806 4:13
+    println("{s}")
+}

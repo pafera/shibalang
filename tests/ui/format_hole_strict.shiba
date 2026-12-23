@@ -1,0 +1,10 @@
+//~ strict
+//~ E0901 1:1
+//~ W0006 8:5
+//~ fix: "{a}"
+// `--strict` rejects a plain name passed to a `{}` hole.
+fn main() {
+    let a = 1
+    println("{}", a)
+    println("{a} {}", a + 1)
+}

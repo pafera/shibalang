@@ -1,0 +1,69 @@
+// The map hashes with the keyed wyhash hasher (not SipHash); these pin
+// what inserting and looking up a million keys costs (`shibac bench map_`).
+use std::collections::Map
+use std::string::String
+use std::test::{Bencher, black_box}
+
+const KEYS: u64 = 1000000
+
+fn u64_map() -> Map<u64, u64> {
+    let mut map: Map<u64, u64> = Map::new()
+    let mut i: u64 = 0
+    while i < KEYS {
+        map.insert(i, i)
+        i += 1
+    }
+    map
+}
+
+fn string_map() -> Map<String, u64> {
+    let mut map: Map<String, u64> = Map::new()
+    let mut i: u64 = 0
+    while i < KEYS {
+        map.insert(format("key-{i}"), i)
+        i += 1
+    }
+    map
+}
+
+#[bench]
+pub fn map_u64_insert(b: &mut Bencher) {
+    b.iter(fn() -> usize { black_box(u64_map().len()) })
+}
+
+#[bench]
+pub fn map_u64_lookup(b: &mut Bencher) {
+    let map = u64_map()
+    b.iter(
+        fn() -> u64 {
+            let mut sum: u64 = 0
+            let mut i: u64 = 0
+            while i < KEYS {
+                sum += *map.get(&i).unwrap()
+                i += 1
+            }
+            black_box(sum)
+        },
+    )
+}
+
+#[bench]
+pub fn map_string_insert(b: &mut Bencher) {
+    b.iter(fn() -> usize { black_box(string_map().len()) })
+}
+
+#[bench]
+pub fn map_string_lookup(b: &mut Bencher) {
+    let map = string_map()
+    b.iter(
+        fn() -> u64 {
+            let mut sum: u64 = 0
+            let mut i: u64 = 0
+            while i < KEYS {
+                sum += *map.get(format("key-{i}").as_str()).unwrap()
+                i += 1
+            }
+            black_box(sum)
+        },
+    )
+}

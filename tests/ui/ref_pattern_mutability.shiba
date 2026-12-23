@@ -1,0 +1,23 @@
+// `&p` matches a `&T` alone and `&mut p` a `&mut T`, as in Rust.
+
+fn main() {
+    let mut n = 5
+    let &mut a = &n
+//~ E0333 5:9
+    let &b = &mut n
+//~ E0333 7:9
+    match &n {
+        &mut c => println("{c}")
+//~ E0333 10:9
+    }
+    if let Some(&mut d) = Some(&n) {
+//~ E0333 13:17
+        println("{d}")
+    }
+    let f = fn(&mut e: &i32) { println("{e}") }
+//~ E0333 17:16
+//~ W0006 17:16
+//~ fix: item
+    f(&n)
+    println("{a} {b}")
+}

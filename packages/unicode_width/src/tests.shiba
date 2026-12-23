@@ -1,0 +1,211 @@
+// ! Goldens from the real `unicode-width` 0.2.0 (fixtures/, tools/gen_width.rs) and the loop
+// ! tests of the crate's `tests/tests.rs` (the literal ones are in crate_tests.shiba).
+use std::json
+
+use pkg::UNICODE_VERSION
+use pkg::char_width
+use pkg::char_width_cjk
+use pkg::str_width
+use pkg::str_width_cjk
+
+fn code(w: Option<usize>) -> i64 {
+    match w {
+        Some(n) => i64::saturating_from(n)
+        None => 255
+    }
+}
+
+#[test]
+fn version() {
+    assert_eq(UNICODE_VERSION, (15u8, 1u8, 0u8), "unicode version")
+}
+
+#[test]
+fn every_char_matches_the_crate() {
+    let doc = json::parse(include_str("../fixtures/char_width.json")).unwrap()
+    let mut seen = 0usize
+    let mut bad = 0usize
+    for run in doc.as_array().unwrap() {
+        let start = run.at(0).unwrap().as_i64().unwrap()
+        let end = run.at(1).unwrap().as_i64().unwrap()
+        let w = run.at(2).unwrap().as_i64().unwrap()
+        let wc = run.at(3).unwrap().as_i64().unwrap()
+        let mut cp = start
+        while cp <= end {
+            let c = char::from_u32(u32::saturating_from(cp)).unwrap()
+            if code(char_width(c)) != w || code(char_width_cjk(c)) != wc {
+                if bad < 5 {
+                    println(
+                        "mismatch U+{cp:X}: {:?} {:?}, want {w} {wc}",
+                        char_width(c),
+                        char_width_cjk(c),
+                    )
+                }
+                bad += 1
+            }
+            seen += 1
+            cp += 1
+        }
+    }
+    assert_eq(seen, 0x110000 - 0x800, "every scalar value checked")
+    assert_eq(bad, 0usize, "char width mismatches")
+}
+
+#[test]
+fn every_string_matches_the_crate() {
+    let doc = json::parse(include_str("../fixtures/str_width.json")).unwrap()
+    let rows = doc.as_array().unwrap()
+    let mut bad = 0usize
+    for row in rows {
+        let s = row.get_str("s").unwrap()
+        let w = usize::saturating_from(row.get_i64("w").unwrap())
+        let wc = usize::saturating_from(row.get_i64("w_cjk").unwrap())
+        if str_width(s) != w || str_width_cjk(s) != wc {
+            if bad < 5 {
+                println("mismatch {s:?}: {} {}, want {w} {wc}", str_width(s), str_width_cjk(s))
+            }
+            bad += 1
+        }
+    }
+    assert(rows.len() >= 40000, "string golden size")
+    assert_eq(bad, 0usize, "string width mismatches")
+}
+
+#[test]
+fn char_str_consistent() {
+    let mut cp = 0u32
+    while cp <= 0x10FFFF {
+        if let Some(c) = char::from_u32(cp) {
+            let s = String::from(c)
+            assert_eq(char_width(c).unwrap_or(1), str_width(&s), &format("U+{cp:X}"))
+            assert_eq(char_width_cjk(c).unwrap_or(1), str_width_cjk(&s), &format("U+{cp:X} cjk"))
+        }
+        cp += 1
+    }
+}
+
+#[test]
+fn test_prepended_concatenation_marks_loops() {
+    for cp in [0x0600u32, 0x0601, 0x0602, 0x0603, 0x0604, 0x06DD, 0x110BD, 0x110CD] {
+        let c = char::from_u32(cp).unwrap()
+        assert_eq(char_width(c), Some(1), "pcm")
+        assert_eq(char_width_cjk(c), Some(1), "pcm cjk")
+    }
+    for cp in [0x0605u32, 0x070F, 0x0890, 0x0891, 0x08E2] {
+        let c = char::from_u32(cp).unwrap()
+        assert_eq(char_width(c), Some(0), "pcm zero")
+        assert_eq(char_width_cjk(c), Some(0), "pcm zero cjk")
+    }
+}
+
+#[test]
+fn test_lisu_tones_loops() {
+    for cp in 0xA4F8u32..=0xA4FD {
+        let c = char::from_u32(cp).unwrap()
+        assert_eq(char_width(c), Some(1), "lisu")
+        assert_eq(str_width(&String::from(c)), 1usize, "lisu str")
+        assert_eq(str_width_cjk(&String::from(c)), 1usize, "lisu str cjk")
+    }
+    for c1 in 0xA4F8u32..=0xA4FD {
+        for c2 in 0xA4F8u32..=0xA4FD {
+            let mut s = String::new()
+            s.push(char::from_u32(c1).unwrap())
+            s.push(char::from_u32(c2).unwrap())
+            let want = if c1 <= 0xA4FB && c2 >= 0xA4FC {
+                1usize
+            } else {
+                2usize
+            }
+            assert_eq(str_width(&s), want, &format("{c1:X} {c2:X}"))
+            assert_eq(str_width_cjk(&s), want, &format("{c1:X} {c2:X} cjk"))
+        }
+    }
+}
+
+fn khmer_eligible(cp: u32) -> bool {
+    (0x1780..=0x1782).contains(&cp) || (0x1784..=0x1787).contains(&cp) ||
+        (0x1789..=0x178C).contains(&cp) ||
+        (0x178E..=0x1793).contains(&cp) ||
+        (0x1795..=0x1798).contains(&cp) ||
+        (0x179B..=0x179D).contains(&cp) ||
+        cp == 0x17A0 ||
+        cp == 0x17A2 ||
+        cp == 0x17A7 ||
+        (0x17AB..=0x17AC).contains(&cp) ||
+        cp == 0x17AF
+}
+
+#[test]
+fn test_khmer_coeng_loops() {
+    let mut cp = 0u32
+    while cp <= 0x10FFFF {
+        if let Some(c) = char::from_u32(cp) {
+            let a = format("\u{17D2}{c}")
+            if khmer_eligible(cp) {
+                let b = format("\u{17D2}\u{200D}\u{200D}{c}")
+                assert_eq(
+                    (str_width(&a), str_width_cjk(&a)),
+                    (0usize, 0usize),
+                    &format("coeng {cp:X}"),
+                )
+                assert_eq(
+                    (str_width(&b), str_width_cjk(&b)),
+                    (0usize, 0usize),
+                    &format("coeng zwj {cp:X}"),
+                )
+            } else {
+                assert_eq(str_width(&a), char_width(c).unwrap_or(1), &format("coeng {cp:X}"))
+                assert_eq(
+                    str_width_cjk(&a),
+                    char_width_cjk(c).unwrap_or(1),
+                    &format("coeng {cp:X} cjk"),
+                )
+            }
+        }
+        cp += 1
+    }
+}
+
+fn mixed(n: usize) -> String {
+    let words = [
+        "hello ",
+        "world ",
+        "ｗｉｄｅ",
+        "日本語",
+        "e\u{301}",
+        "\u{1F468}\u{200D}\u{1F469}",
+        "\u{2764}\u{FE0F}",
+        "x\r\n",
+        "\u{0644}\u{0627}",
+    ]
+    let mut s = String::new()
+    let mut i = 0usize
+    while s.len() < n {
+        s.push_str(words[i % words.len()])
+        i += 1
+    }
+    s
+}
+
+fn mbps(name: &str, s: &str, f: fn(&str) -> usize) {
+    let start = std::time::Instant::now()
+    let mut total = 0usize
+    for _ in 0..5 {
+        total += f(s)
+    }
+    let secs = start.elapsed().as_secs_f64()
+    let rate = (s.len() * 5) as f64 / 1e6 / secs
+    println("bench {name}: {rate:.1} MB/s (sum {total})")
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(rate > 20.0, "throughput floor")
+    }
+}
+
+#[test]
+fn bench_str_width() {
+    let m = mixed(1_000_000)
+    mbps("str_width mixed 1 MB", &m, str_width)
+    mbps("str_width_cjk mixed 1 MB", &m, str_width_cjk)
+    let a = "The quick brown fox jumps over the lazy dog. ".repeat(23_000)
+    mbps("str_width ascii 1 MB", &a, str_width)
+}

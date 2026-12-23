@@ -1,0 +1,6 @@
+// `splitn`/`rsplitn` produce at most `count` pieces, so they are not
+// `DoubleEndedIterator` — in Rust either.
+fn main() {
+    "a,b,c".splitn(2, ',').rev().into_vec()
+//~ E0744 4:28
+}

@@ -1,0 +1,28 @@
+---
+source: crates/shiba_diag/src/lib.rs
+expression: "serde_json::to_string_pretty(&value).unwrap()"
+---
+{
+  "code": "E0330",
+  "explain": "shibac explain E0330",
+  "fix": {
+    "at": 25,
+    "confidence": "certain",
+    "kind": "insert",
+    "text": "    Shape::Empty => { todo() }\n"
+  },
+  "message": "non-exhaustive match",
+  "missing": [
+    "Shape::Empty"
+  ],
+  "severity": "error",
+  "spans": [
+    {
+      "col": 5,
+      "end": 25,
+      "file": "src/main.shiba",
+      "line": 2,
+      "start": 16
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+// A parameter is a name; `ref`/`ref mut` there is a `W0006` spelling
+// whose fix names it and starts the body with `let ref`.
+fn len(ref s: String) -> usize {
+    //~ W0006 3:8
+    //~ fix: s
+    s.len()
+}
+
+fn main() {
+    let words = vec!["ab"]
+    let sizes = words.iter().map(|ref s: &&str| s.len())
+    //~ W0006 11:34
+    //~ fix: fn(item: &&str) { let ref s = item s.len() }
+    let _ = sizes
+    let bump = |ref mut n: i32| *n + 1
+    //~ W0006 15:16
+    //~ fix: fn(mut item: i32) { let ref mut n = item *n + 1 }
+    let _ = bump
+    let _ = len(String::new())
+}

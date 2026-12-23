@@ -1,0 +1,314 @@
+// ! HMAC, RFC 2104, over SHA-1, SHA-256 and SHA-512.
+// !
+// ! A key longer than the hash's block is hashed first, as the RFC requires.
+use std::intrinsics
+
+use pkg::sha1::Sha1
+use pkg::sha1::sha1
+use pkg::sha256::Sha256
+use pkg::sha256::sha256
+use pkg::sha512::Sha512
+use pkg::sha512::sha512
+
+/// A 64-byte key block XORed with the inner (54) or outer (92) constant.
+fn pad(block: [u8; 64], constant: u8) -> [u8; 64] {
+    let mut out: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        out[i] = block[i] ^ constant
+    }
+    out
+}
+
+/// A 128-byte key block XORed with the inner (54) or outer (92) constant.
+fn pad128(block: [u8; 128], constant: u8) -> [u8; 128] {
+    let mut out: [u8; 128] = [0; 128]
+    for i in 0..128 {
+        out[i] = block[i] ^ constant
+    }
+    out
+}
+
+use pkg::ct_eq
+use pkg::to_hex
+
+/// HMAC-sha256 of `message` under `key`, in one call.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block: [u8; 64] = [0; 64]
+    if key.len() > 64 {
+        let digest = sha256(key)
+        for i in 0..32 {
+            block[i] = digest[i]
+        }
+    } else {
+        for (j, &item) in key.iter().enumerate() {
+            block[j] = item
+        }
+    }
+    let mut inner = Sha256::new()
+    inner.update(&pad(block, 54))
+    inner.update(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha256::new()
+    outer.update(&pad(block, 92))
+    outer.update(&inner_digest)
+    outer.finish()
+}
+
+/// A streaming HMAC-Sha256, so a large body can be hashed without buffering.
+pub struct HmacSha256 {
+    inner: Sha256
+    block: [u8; 64]
+}
+
+impl HmacSha256 {
+    /// An HMAC keyed by `key`.
+    pub fn new(key: &[u8]) -> HmacSha256 {
+        let mut block: [u8; 64] = [0; 64]
+        if key.len() > 64 {
+            let digest = sha256(key)
+            for i in 0..32 {
+                block[i] = digest[i]
+            }
+        } else {
+            for (j, &item) in key.iter().enumerate() {
+                block[j] = item
+            }
+        }
+        let mut inner = Sha256::new()
+        inner.update(&pad(block, 54))
+        HmacSha256 {
+            inner,
+            block,
+        }
+    }
+    /// Feed `data` to the MAC.
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data)
+    }
+    /// Pad, and return the tag.
+    pub fn finish(self) -> [u8; 32] {
+        let inner_digest = self.inner.finish()
+        let mut outer = Sha256::new()
+        outer.update(&pad(self.block, 92))
+        outer.update(&inner_digest)
+        outer.finish()
+    }
+}
+
+/// HMAC-sha1 of `message` under `key`, in one call.
+pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
+    let mut block: [u8; 64] = [0; 64]
+    if key.len() > 64 {
+        let digest = sha1(key)
+        for i in 0..20 {
+            block[i] = digest[i]
+        }
+    } else {
+        for (j, &item) in key.iter().enumerate() {
+            block[j] = item
+        }
+    }
+    let mut inner = Sha1::new()
+    inner.update(&pad(block, 54))
+    inner.update(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha1::new()
+    outer.update(&pad(block, 92))
+    outer.update(&inner_digest)
+    outer.finish()
+}
+
+/// A streaming HMAC-Sha1, so a large body can be hashed without buffering.
+pub struct HmacSha1 {
+    inner: Sha1
+    block: [u8; 64]
+}
+
+impl HmacSha1 {
+    /// An HMAC keyed by `key`.
+    pub fn new(key: &[u8]) -> HmacSha1 {
+        let mut block: [u8; 64] = [0; 64]
+        if key.len() > 64 {
+            let digest = sha1(key)
+            for i in 0..20 {
+                block[i] = digest[i]
+            }
+        } else {
+            for (j, &item) in key.iter().enumerate() {
+                block[j] = item
+            }
+        }
+        let mut inner = Sha1::new()
+        inner.update(&pad(block, 54))
+        HmacSha1 {
+            inner,
+            block,
+        }
+    }
+    /// Feed `data` to the MAC.
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data)
+    }
+    /// Pad, and return the tag.
+    pub fn finish(self) -> [u8; 20] {
+        let inner_digest = self.inner.finish()
+        let mut outer = Sha1::new()
+        outer.update(&pad(self.block, 92))
+        outer.update(&inner_digest)
+        outer.finish()
+    }
+}
+
+/// HMAC-sha512 of `message` under `key`, in one call.
+pub fn hmac_sha512(key: &[u8], message: &[u8]) -> [u8; 64] {
+    let mut block: [u8; 128] = [0; 128]
+    if key.len() > 128 {
+        let digest = sha512(key)
+        for i in 0..64 {
+            block[i] = digest[i]
+        }
+    } else {
+        for (j, &item) in key.iter().enumerate() {
+            block[j] = item
+        }
+    }
+    let mut inner = Sha512::new()
+    inner.update(&pad128(block, 54))
+    inner.update(message)
+    let inner_digest = inner.finish()
+    let mut outer = Sha512::new()
+    outer.update(&pad128(block, 92))
+    outer.update(&inner_digest)
+    outer.finish()
+}
+
+/// A streaming HMAC-Sha512, so a large body can be hashed without buffering.
+pub struct HmacSha512 {
+    inner: Sha512
+    block: [u8; 128]
+}
+
+impl HmacSha512 {
+    /// An HMAC keyed by `key`.
+    pub fn new(key: &[u8]) -> HmacSha512 {
+        let mut block: [u8; 128] = [0; 128]
+        if key.len() > 128 {
+            let digest = sha512(key)
+            for i in 0..64 {
+                block[i] = digest[i]
+            }
+        } else {
+            for (j, &item) in key.iter().enumerate() {
+                block[j] = item
+            }
+        }
+        let mut inner = Sha512::new()
+        inner.update(&pad128(block, 54))
+        HmacSha512 {
+            inner,
+            block,
+        }
+    }
+    /// Feed `data` to the MAC.
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data)
+    }
+    /// Pad, and return the tag.
+    pub fn finish(self) -> [u8; 64] {
+        let inner_digest = self.inner.finish()
+        let mut outer = Sha512::new()
+        outer.update(&pad128(self.block, 92))
+        outer.update(&inner_digest)
+        outer.finish()
+    }
+}
+
+#[test]
+fn rfc_4231_and_rfc_2202_vectors() {
+    let key: [u8; 20] = [11; 20]
+    let hi = "Hi There".as_bytes()
+    let jefe = "Jefe".as_bytes()
+    let nothing = "what do ya want for nothing?".as_bytes()
+    assert(
+        to_hex(
+            &hmac_sha256(&key, hi),
+        ) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+        "256 case 1",
+    )
+    assert(
+        to_hex(
+            &hmac_sha256(jefe, nothing),
+        ) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+        "256 case 2",
+    )
+    assert(to_hex(&hmac_sha1(&key, hi)) == "b617318655057264e28bc0b6fb378c8ef146be00", "1 case 1")
+    assert(
+        to_hex(&hmac_sha1(jefe, nothing)) == "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+        "1 case 2",
+    )
+    assert(
+        to_hex(
+            &hmac_sha512(&key, hi),
+        ) == "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+        "512 case 1",
+    )
+    assert(
+        to_hex(
+            &hmac_sha512(jefe, nothing),
+        ) == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+        "512 case 2",
+    )
+}
+
+#[test]
+fn a_key_longer_than_a_block_is_hashed_first() {
+    let key: [u8; 131] = [170; 131]
+    let message = "Test Using Larger Than Block-Size Key - Hash Key First".as_bytes()
+    assert(
+        to_hex(
+            &hmac_sha256(&key, message),
+        ) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+        "256 long key",
+    )
+    assert(
+        to_hex(&hmac_sha1(&key, message)) == "90d0dace1c1bdc957339307803160335bde6df2b",
+        "1 long key",
+    )
+    assert(
+        to_hex(
+            &hmac_sha512(&key, message),
+        ) == "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+        "512 long key",
+    )
+}
+
+#[test]
+fn streaming_matches_one_shot() {
+    let key = "secret".as_bytes()
+    let whole = hmac_sha256(key, "the quick brown fox".as_bytes())
+    let mut mac = HmacSha256::new(key)
+    mac.update("the quick ".as_bytes())
+    mac.update("brown fox".as_bytes())
+    let pieces = mac.finish()
+    for i in 0..32 {
+        assert(whole[i] == pieces[i], "byte")
+    }
+    let mut one = HmacSha1::new(key)
+    one.update("the quick brown fox".as_bytes())
+    let sha1_tag = one.finish()
+    assert(ct_eq(&sha1_tag, &hmac_sha1(key, "the quick brown fox".as_bytes())), "sha1")
+    let mut big = HmacSha512::new(key)
+    big.update("the quick brown fox".as_bytes())
+    let big_tag = big.finish()
+    assert(ct_eq(&big_tag, &hmac_sha512(key, "the quick brown fox".as_bytes())), "sha512")
+}
+
+#[test]
+fn a_changed_message_changes_the_tag() {
+    let key = "secret".as_bytes()
+    let a = hmac_sha256(key, "one".as_bytes())
+    let b = hmac_sha256(key, "two".as_bytes())
+    assert(!ct_eq(&a, &b), "different messages")
+    let c = hmac_sha256("other".as_bytes(), "one".as_bytes())
+    assert(!ct_eq(&a, &c), "different keys")
+}

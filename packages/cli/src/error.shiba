@@ -1,0 +1,342 @@
+//! Error texts, as clap 4 words them.
+use pkg::ErrorKind
+use pkg::Flag
+use pkg::Kind
+use pkg::Spec
+use pkg::UsageError
+use pkg::render
+
+/// An error of `kind` whose text is `message`.
+fn make(spec: &Spec, kind: ErrorKind, message: String) -> UsageError {
+    UsageError {
+        kind,
+        message,
+        exit_code: spec.exit_code,
+    }
+}
+
+/// `error: body`, an optional tip, an optional usage and the hint.
+fn compose(spec: &Spec, body: &str, tip: &str, usage: Option<String>) -> String {
+    let mut out = format("error: {body}\n")
+    if !tip.is_empty() {
+        out.push_str(&format("\n  tip: {tip}\n"))
+    }
+    if let Some(u) = usage {
+        out.push_str(&format("\nUsage: {u}\n"))
+    }
+    out.push_str("\nFor more information, try '--help'.\n")
+    out
+}
+
+/// The `[possible values: a, b]` line, or empty.
+fn possible(f: &Flag) -> String {
+    if f.values.is_empty() {
+        return String::new()
+    }
+    format("\n  [possible values: {}]", f.values.join(", "))
+}
+
+/// How a flag is written in a message: `--long <NAME>`, `-s`, `<NAME>`.
+pub fn shown(f: &Flag) -> String {
+    let name = render::value_name(f)
+    if f.long.is_empty() && f.short.is_empty() {
+        if f.required {
+            return format("<{name}>")
+        }
+        return format("[{name}]")
+    }
+    let mut out = if f.long.is_empty() {
+        format("-{}", f.short)
+    } else {
+        format("--{}", f.long)
+    }
+    if f.kind != Kind::Bool && f.kind != Kind::Count {
+        if f.optional {
+            out.push_str(&format(" [<{name}>]"))
+        } else {
+            out.push_str(&format(" <{name}>"))
+        }
+    }
+    out
+}
+
+fn is_option(f: &Flag) -> bool {
+    !f.long.is_empty() || !f.short.is_empty()
+}
+
+fn has_positional(spec: &Spec) -> bool {
+    spec.flags.iter().any(fn(f) { !is_option(f) })
+}
+
+fn push_new(out: &mut Vec<String>, id: &str) {
+    if !out.iter().any(fn(x) { x == id }) {
+        out.push(id.to_string())
+    }
+}
+
+fn find_flag<'a>(spec: &'a Spec, id: &str) -> Option<&'a Flag> {
+    spec.flags.iter().find(fn(f) { f.id == id })
+}
+
+/// Add what `id` requires to a usage line, one level only (clap does not
+/// recurse: `--bind` needs `--serve-chat-bridge`, which needs `--port`, and clap
+/// prints `--serve-chat-bridge --bind <BIND>`). A group requirement counts as
+/// met when a member of it was given, so `--headless --every 30m` prints no
+/// group while `--max-turns 3` prints `<--headless|--print <PRINT>|...>`.
+fn add_requires(spec: &Spec, id: &str, out: &mut Vec<String>, used: &[String]) {
+    let Some(f) = find_flag(spec, id) else {
+        return
+    }
+    for &r in f.requires.iter() {
+        if find_flag(spec, r).is_some() {
+            push_new(out, r)
+            continue
+        }
+        let mut met = false
+        for g in spec.groups.iter() {
+            if g.id == r && g.args.iter().any(fn(a) { used.iter().any(fn(u) { u == a }) }) {
+                met = true
+            }
+        }
+        if !met {
+            push_new(out, r)
+        }
+    }
+}
+
+/// `<--a|--b>` for group `g`.
+pub fn group_text(spec: &Spec, g: &pkg::Group) -> String {
+    let mut names: Vec<String> = Vec::new()
+    for &a in g.args.iter() {
+        if let Some(f) = find_flag(spec, a) {
+            names.push(shown(f))
+        }
+    }
+    format("<{}>", names.join("|"))
+}
+
+/// clap's usage in an error that knows the arguments used so far: required
+/// options (and, when `requires`, what the used ones require), then `used` (command-line order), `extra`
+/// words, required groups, positionals.
+pub fn smart_usage(spec: &Spec, used: &[&str], extra: &[String], requires: bool) -> String {
+    let mut order: Vec<String> = Vec::new()
+    for f in spec.flags.iter() {
+        if is_option(f) && f.required {
+            push_new(&mut order, f.id)
+        }
+    }
+    let mut shown_used: Vec<String> = Vec::new()
+    for &u in used.iter() {
+        let hidden = match find_flag(spec, u) {
+            Some(f) => f.hide
+            None => false
+        }
+        if !hidden {
+            push_new(&mut shown_used, u)
+        }
+    }
+    if requires {
+        for u in shown_used.iter() {
+            add_requires(spec, u, &mut order, &shown_used)
+        }
+    }
+    for u in shown_used.iter() {
+        push_new(&mut order, u)
+    }
+    let mut opts: Vec<&Flag> = Vec::new()
+    let mut groups: Vec<&pkg::Group> = Vec::new()
+    for id in order.iter() {
+        match find_flag(spec, id) {
+            Some(f) => {
+                if is_option(f) {
+                    opts.push(f)
+                }
+            }
+            None => {
+                for g in spec.groups.iter() {
+                    if g.id == id.as_str() {
+                        groups.push(g)
+                    }
+                }
+            }
+        }
+    }
+    for g in spec.groups.iter() {
+        if g.required && !groups.iter().any(fn(x) { x.id == g.id }) {
+            groups.push(g)
+        }
+    }
+    let mut out = spec.name.to_string()
+    for f in opts.iter() {
+        if groups.iter().any(fn(g) { g.args.contains(&f.id) }) {
+            continue
+        }
+        out.push(' ')
+        out.push_str(&shown(f))
+    }
+    for e in extra.iter() {
+        out.push(' ')
+        out.push_str(e)
+    }
+    for g in groups.iter() {
+        out.push(' ')
+        out.push_str(&group_text(spec, g))
+    }
+    for f in spec.flags.iter() {
+        if is_option(f) {
+            continue
+        }
+        out.push(' ')
+        if f.required || shown_used.iter().any(fn(x) { x == f.id }) {
+            out.push_str(&format("<{}>", render::value_name(f)))
+        } else {
+            out.push_str(&shown(f))
+        }
+        if f.many {
+            out.push_str("...")
+        }
+    }
+    out
+}
+
+/// The `Usage:` text for an error raised with `used` still empty: the full form.
+fn usage_or_smart(spec: &Spec, used: &[&str]) -> String {
+    if used.is_empty() {
+        render::usage(spec)
+    } else {
+        smart_usage(spec, used, &[], false)
+    }
+}
+
+/// `unexpected argument`: `arg` as written (`--name`, `-x`, a value); `name` the long name when `long`.
+pub fn unknown(spec: &Spec, arg: &str, name: &str, long: bool, used: &[&str]) -> UsageError {
+    let body = format("unexpected argument '{arg}' found")
+    if long {
+        if let Some((fi, spelled)) = render::suggest_flag(spec, name) {
+            let tip = format("a similar argument exists: '--{spelled}'")
+            let mut with: Vec<&str> = used.to_vec()
+            let mut extra: Vec<String> = Vec::new()
+            if fi == usize::MAX {
+                extra.push(format("--{spelled}"))
+            } else {
+                with.push(spec.flags[fi].id)
+            }
+            let usage = smart_usage(spec, &with, &extra, false)
+            return make(spec, ErrorKind::UnknownArgument, compose(spec, &body, &tip, Some(usage)))
+        }
+    }
+    let tip = if arg.starts_with('-') && has_positional(spec) {
+        format("to pass '{arg}' as a value, use '-- {arg}'")
+    } else {
+        String::new()
+    }
+    let usage = if long {
+        usage_or_smart(spec, used)
+    } else {
+        render::usage(spec)
+    }
+    make(spec, ErrorKind::UnknownArgument, compose(spec, &body, &tip, Some(usage)))
+}
+
+/// `--flag=value` on a flag without a value; `used` excludes a value-taking option just before.
+pub fn unexpected_value(spec: &Spec, f: &Flag, value: &str, used: &[&str]) -> UsageError {
+    let name = if f.long.is_empty() {
+        format("-{}", f.short)
+    } else {
+        format("--{}", f.long)
+    }
+    let body = format("unexpected value '{value}' for '{name}' found; no more were expected")
+    let mut with: Vec<&str> = used.to_vec()
+    if !with.contains(&f.id) {
+        with.push(f.id)
+    }
+    make(
+        spec,
+        ErrorKind::UnexpectedValue,
+        compose(spec, &body, "", Some(smart_usage(spec, &with, &[], false))),
+    )
+}
+
+/// `--help=x` or `--version=x`: the built-ins take no value.
+pub fn unexpected_builtin(spec: &Spec, name: &str, value: &str, used: &[&str]) -> UsageError {
+    let body = format("unexpected value '{value}' for '--{name}' found; no more were expected")
+    let extra = vec![format("--{name}")]
+    make(
+        spec,
+        ErrorKind::UnexpectedValue,
+        compose(spec, &body, "", Some(smart_usage(spec, used, &extra, false))),
+    )
+}
+
+pub fn missing_value(spec: &Spec, f: &Flag) -> UsageError {
+    let body = format("a value is required for '{}' but none was supplied{}", shown(f), possible(f))
+    make(spec, ErrorKind::MissingValue, compose(spec, &body, "", None))
+}
+
+pub fn invalid_choice(spec: &Spec, f: &Flag, value: &str) -> UsageError {
+    let body = format("invalid value '{value}' for '{}'{}", shown(f), possible(f))
+    let tip = match render::suggest_value(f, value) {
+        Some(v) => format("a similar value exists: '{v}'")
+        None => String::new()
+    }
+    make(spec, ErrorKind::InvalidValue, compose(spec, &body, &tip, None))
+}
+
+pub fn invalid(spec: &Spec, f: &Flag, value: &str, reason: &str) -> UsageError {
+    let body = format("invalid value '{value}' for '{}': {reason}", shown(f))
+    make(spec, ErrorKind::ValueValidation, compose(spec, &body, "", None))
+}
+
+/// The error behind `UsageError::invalid_value`.
+pub fn validation(spec: &Spec, id: &str, value: &str, reason: &str) -> UsageError {
+    for f in spec.flags.iter() {
+        if f.id == id {
+            return invalid(spec, f, value, reason)
+        }
+    }
+    let body = format("invalid value '{value}' for '{id}': {reason}")
+    make(spec, ErrorKind::ValueValidation, compose(spec, &body, "", None))
+}
+
+/// `a` cannot be used with `b`; `used` is every argument given except `b`.
+pub fn conflict(spec: &Spec, a: &Flag, b: &Flag, used: &[&str]) -> UsageError {
+    let body = format("the argument '{}' cannot be used with '{}'", shown(a), shown(b))
+    make(
+        spec,
+        ErrorKind::Conflict,
+        compose(spec, &body, "", Some(smart_usage(spec, used, &[], true))),
+    )
+}
+
+pub fn repeated(spec: &Spec, f: &Flag) -> UsageError {
+    let body = format("the argument '{}' cannot be used multiple times", shown(f))
+    make(spec, ErrorKind::Conflict, compose(spec, &body, "", Some(render::usage(spec))))
+}
+
+pub fn missing_required(spec: &Spec, missing: &[String], used: &[&str]) -> UsageError {
+    let mut body = String::from("the following required arguments were not provided:")
+    for m in missing.iter() {
+        body.push_str(&format("\n  {m}"))
+    }
+    make(
+        spec,
+        ErrorKind::MissingRequired,
+        compose(spec, &body, "", Some(smart_usage(spec, used, &[], true))),
+    )
+}
+
+pub fn display_help(text: String) -> UsageError {
+    UsageError {
+        kind: ErrorKind::DisplayHelp,
+        message: text,
+        exit_code: 0,
+    }
+}
+
+pub fn display_version(spec: &Spec) -> UsageError {
+    UsageError {
+        kind: ErrorKind::DisplayVersion,
+        message: format("{} {}\n", spec.name, spec.version),
+        exit_code: 0,
+    }
+}

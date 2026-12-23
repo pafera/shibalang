@@ -1,0 +1,134 @@
+//! stdout:
+//! map+take: 2 kept, 3 dropped
+//! map+take done: 5
+//! filter: [0, 2, 4] 2 dropped
+//! filter done: 5
+//! zip: 2 pairs, 3 dropped
+//! zip done: 7
+//! chain unfinished: 1 dropped
+//! chain done: 6
+//! capture dropped: 1
+//! skip/step/take_while: 5 dropped
+//! skip/step/take_while done: 10
+//! filter_map: [1, 3] 5 dropped
+//! filter_map done: 5
+//! for break: 5 dropped
+//! for break done: 5
+//! all: 44 made 44 dropped
+//! exit: 0
+use std::iter_ext::IterExt
+
+static mut MADE: i32 = 0
+static mut DROPS: i32 = 0
+
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+fn make(count: i32) -> Vec<Tracked> {
+    let mut out: Vec<Tracked> = Vec::new()
+    let mut id = 0
+    while id < count {
+        out.push(Tracked { id: id })
+        id += 1
+    }
+    unsafe {
+        MADE += count
+    }
+    out
+}
+
+fn drops() -> i32 {
+    unsafe { DROPS }
+}
+
+fn ids(items: &Vec<Tracked>) -> Vec<i32> {
+    let mut out: Vec<i32> = Vec::new()
+    for item in items {
+        out.push(item.id)
+    }
+    out
+}
+
+fn odd_id(t: Tracked) -> Option<i32> {
+    if t.id % 2 == 1 {
+        return Some(t.id)
+    }
+    None
+}
+
+fn main() {
+    // An adapter dropped before its end drops what its source still holds.
+    let mut start = drops()
+    {
+        let kept: Vec<Tracked> = make(5).into_iter().map(fn(t: Tracked) -> Tracked { t }).take(2).collect()
+        println("map+take: {} kept, {} dropped", kept.len(), drops() - start)
+    }
+    println("map+take done: {}", drops() - start)
+    start = drops()
+    {
+        let even: Vec<Tracked> = make(5).into_iter().filter(fn(t: &Tracked) -> bool { t.id % 2 == 0 }).collect()
+        println("filter: {:?} {} dropped", ids(&even), drops() - start)
+    }
+    println("filter done: {}", drops() - start)
+    start = drops()
+    {
+        // `zip` takes one more from the longer side before it sees the end.
+        let pairs: Vec<(Tracked, Tracked)> = make(5).into_iter().zip(make(2).into_iter()).collect()
+        println("zip: {} pairs, {} dropped", pairs.len(), drops() - start)
+    }
+    println("zip done: {}", drops() - start)
+    start = drops()
+    {
+        let mut both = make(3).into_iter().chain(make(3).into_iter())
+        let first = both.next()
+        let second = both.next()
+        let _ = both.next()
+        println("chain unfinished: {} dropped", drops() - start)
+        let _held = (first, second)
+    }
+    println("chain done: {}", drops() - start)
+    start = drops()
+    {
+        // A capture lives in the adapter and is dropped with it, once.
+        let token = make(1)
+        let unused = (0i32..10).map(fn(x: i32) -> i32 { x + token.len() as i32 })
+        let _ = unused
+    }
+    println("capture dropped: {}", drops() - start)
+    start = drops()
+    {
+        let a: Vec<Tracked> = make(4).into_iter().skip(2).collect()
+        let b: Vec<Tracked> = make(4).into_iter().step_by(3).collect()
+        let c: Vec<Tracked> = make(2).into_iter().take_while(fn(t: &Tracked) -> bool { t.id < 1 }).collect()
+        assert_eq(a.len() + b.len() + c.len(), 5)
+        println("skip/step/take_while: {} dropped", drops() - start)
+    }
+    println("skip/step/take_while done: {}", drops() - start)
+    start = drops()
+    {
+        let odd: Vec<i32> = make(5).into_iter().filter_map(odd_id).collect()
+        println("filter_map: {odd:?} {} dropped", drops() - start)
+    }
+    println("filter_map done: {}", drops() - start)
+    start = drops()
+    {
+        for (index, item) in make(5).into_iter().enumerate().inspect(fn(pair: &(usize, Tracked)) { let _ = pair }) {
+            if index == 2 {
+                break
+            }
+            let _ = item
+        }
+        println("for break: {} dropped", drops() - start)
+    }
+    println("for break done: {}", drops() - start)
+    println("all: {} made {} dropped", unsafe { MADE }, drops())
+}

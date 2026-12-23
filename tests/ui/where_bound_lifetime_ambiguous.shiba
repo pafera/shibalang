@@ -1,0 +1,55 @@
+// One item bounding one type by one trait twice, where the two bounds
+// differ only in a lifetime, is Rust's E0283 — neither bound implies the
+// other, so an associated type read through it has no single answer.
+trait C<'a> {
+    fn s(&self) -> &'a str
+}
+
+fn f<'a, 'b, T>() where T: C<'a> + C<'b> {
+//~ E0817 8:36
+}
+
+// Accepted: the same bound written twice names one bound, not two.
+fn same<'a, T>() where T: C<'a> + C<'a> {
+}
+
+// Accepted: two different traits do not compete, whatever their lifetimes.
+trait D<'a> {
+    fn d(&self) -> &'a str
+}
+
+fn two<'a, 'b, T>() where T: C<'a> + D<'b> {
+}
+
+// Accepted: the trait arguments differ in a type, not only in a lifetime.
+trait G<'a, T> {
+    fn g(&self) -> i32
+}
+
+fn typed<'a, 'b, X>() where X: G<'a, u8> + G<'b, u16> {
+}
+
+// Rejected: they differ only in a lifetime, so this is the same shape as `f`.
+fn only<'a, 'b, X>() where X: G<'a, u8> + G<'b, u8> {
+//~ E0817 33:43
+}
+
+// Accepted: two array lengths that differ are two types, whatever their
+// lifetimes do.
+fn lengths<'a, 'b, X>() where X: G<'a, [u8; 3]> + G<'b, [u8; 4]> {
+}
+
+// Accepted: both arguments name one alias, so the written forms differ but the
+// types they stand for are the same.
+type U<'x> = u8
+
+trait H<T> {
+    fn h(&self) -> i32
+}
+
+fn aliased<'a, 'b, X>() where X: H<U<'a>> + H<U<'b>> {
+}
+
+fn main() {
+    println("{}", same::<u8>() as i32)
+}

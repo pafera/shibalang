@@ -1,0 +1,96 @@
+// `W0008` `let_else`: when the working arm does more than yield its binding,
+// the binding stays and the arm's value gets a `let` of its own.
+struct Noisy {
+    n: i32
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn make(n: i32) -> Option<Noisy> {
+    if n > 0 {
+        return Some(Noisy { n: n })
+    }
+    None
+}
+
+fn first_name(names: &Vec<String>) -> String {
+    let name = match names.first() {
+//~ W0008 21:22
+//~ fix: Some(found) = 
+//~ fix-ok
+        Some(found) => found.clone()
+        None => return String::new()
+    }
+    name
+}
+
+fn described(items: &Vec<i32>) -> String {
+    let text = match items.last() {
+//~ W0008 32:22
+//~ fix: Some(last) = 
+        None => return "none"
+        Some(last) => {
+            let doubled = *last * 2
+            format("{doubled}")
+        }
+    }
+    text
+}
+
+fn port(text: &str) -> Result<u16, String> {
+    let mut port = 80
+    if !text.is_empty() {
+        port = match text.parse::<u16>() {
+//~ W0008 47:22
+//~ fix: let Ok(found) = 
+            Ok(found) => found + 1
+            Err(_) => return Err("not a port")
+        }
+    }
+    Ok(port)
+}
+
+fn pair(items: &Vec<(i32, i32)>) -> i32 {
+    let (a, b) = match items.first() {
+//~ W0008 58:24
+//~ fix: Some((a, b)) = 
+        Some(found) => found
+        None => return 0
+    }
+    *a + *b
+}
+
+// Not rewritten: the binding would take a name used later, the arm has a
+// guard, the fallback completes, and the binding has a `Drop` that would run
+// later.
+fn kept(items: &Vec<i32>, found: i32) -> i32 {
+    let doubled = match items.first() {
+        Some(found) => *found * 2
+        None => return 0
+    }
+    let tripled = match items.last() {
+        Some(last) if *last > 0 => *last * 3
+        _ => return 0
+    }
+    let halved = match items.get(1) {
+        Some(second) => *second / 2
+        None => 0
+    }
+    let n = match make(doubled) {
+        Some(noisy) => noisy.n
+        None => return 0
+    }
+    println("after")
+    doubled + tripled + halved + found + n
+}
+
+fn main() {
+    let names = vec!["a".to_string()]
+    let items = vec![1, 2]
+    println("{} {} {:?}", first_name(&names), described(&items), port("8080"))
+    println("{} {}", pair(&vec![(1, 2)]), kept(&items, 3))
+}

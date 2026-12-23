@@ -1,0 +1,23 @@
+// An operator reads through a reference to a primitive, as Rust's does; the
+// canonical form writes the `*`, and `shibac fix` adds it.
+enum Shape {
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+fn area(shape: &Shape) -> f64 {
+    match shape {
+        Shape::Circle(r) => {
+            3.0 * r //~ W0006 11:19
+            //~ fix: *
+        }
+        Shape::Rect(w, h) => {
+            *w * h //~ W0006 15:18
+            //~ fix: *
+        }
+    }
+}
+
+fn main() {
+    let _ = area(&Shape::Circle(1.0))
+}

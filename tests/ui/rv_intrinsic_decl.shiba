@@ -1,0 +1,8 @@
+//! Only `std` declares a `shiba-intrinsic` function.
+
+extern "shiba-intrinsic" {
+    fn boom() -> i32 //~ E0745 4:5
+}
+
+fn main() {
+}

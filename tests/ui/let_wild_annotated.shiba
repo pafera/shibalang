@@ -1,0 +1,35 @@
+// A written type on a `let` that binds nothing still enforces it.
+fn bad_tuple(s: &str) {
+    let (_, _): (&'static str, i32) = (s, 1) //~ E0805 3:39
+}
+
+fn bad_bare(s: &str) {
+    let _: (&'static str, i32) = (s, 1) //~ E0805 7:34
+}
+
+fn bad_named(s: &str) {
+    let (a, _): (&'static str, i32) = (s, 1) //~ E0805 11:10
+    println("{a}")
+}
+
+fn ok_tuple(s: &'static str) {
+    let (_, _): (&'static str, i32) = (s, 1)
+}
+
+fn ok_bare() {
+    let _: (&'static str, i32) = ("lit", 1)
+}
+
+fn ok_named(s: &'static str) {
+    let (a, _): (&'static str, i32) = (s, 1)
+    println("{a}")
+}
+
+fn main() {
+    ok_tuple("x")
+    ok_bare()
+    ok_named("y")
+    bad_tuple("a")
+    bad_bare("b")
+    bad_named("c")
+}

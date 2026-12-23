@@ -1,0 +1,21 @@
+//! stdout:
+//! 3 10 30 0
+//! exit: 0
+const A: i32 = 1
+struct S {}
+impl S {
+    const N: i32 = 2
+    fn f() -> i32 {
+        Self::N + A
+    }
+}
+fn g(x: i32) -> i32 {
+    match x {
+        0 => { 10 }
+        A => { 30 }
+        _ => { 0 }
+    }
+}
+fn main() {
+    println("{} {} {} {}", S::f(), g(0), g(1), g(7))
+}

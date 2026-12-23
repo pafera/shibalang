@@ -1,0 +1,249 @@
+//! stdout:
+//! 15 S(1, "x")
+//! P { y: 1 } [Q, R(2)] P { y: 0 } 9
+//! 2 24 2 3 12
+//! 5 3 2 8 7 3
+//! drop 8
+//! 8 11 2
+//! [2, 4, 6]
+// Types, traits, impls and modules declared in a block.
+use std::collections::HashMap
+
+mod m {
+    pub fn outer() -> i64 {
+        1
+    }
+
+    pub fn f() -> i64 {
+        #[derive(Debug, Clone, PartialEq)]
+        struct S { n: i64 }
+        impl S {
+            fn g(&self) -> i64 {
+                self.n + outer() + self::outer() + super::top()
+            }
+        }
+        S { n: 3 }.g()
+    }
+
+    pub fn p() -> String {
+        #[derive(Debug)]
+        struct S(i64, String)
+        format("{:?}", S(1, "x".to_string()))
+    }
+}
+
+fn top() -> i64 {
+    10
+}
+
+struct P { x: i64 }
+
+fn shadow() -> String {
+    #[derive(Debug, Default)]
+    struct P { y: i64 }
+    let a = P { y: 1 }
+    let b = {
+        #[derive(Debug)]
+        enum P {
+            Q
+            R(i64)
+        }
+        use P::*
+        let v = [Q, R(2)]
+        format("{v:?}")
+    }
+    let c = P::default()
+    format("{a:?} {b} {c:?}")
+}
+
+fn outer_p() -> i64 {
+    P { x: 9 }.x
+}
+
+fn gen<T>(t: T) -> usize where T: Clone {
+    struct W<U> { items: Vec<U> }
+    impl<U> W<U> where U: Clone {
+        fn twice(&self) -> Vec<U> {
+            let mut v = self.items.clone()
+            v.extend(self.items.iter().cloned())
+            v
+        }
+    }
+    W { items: vec![t] }.twice().len()
+}
+
+fn tr(n: i64) -> Box<dyn Fn() -> i64> {
+    trait Area {
+        fn area(&self) -> i64
+        fn dbl(&self) -> i64 {
+            self.area() * 2
+        }
+    }
+    struct Sq(i64)
+    impl Area for Sq {
+        fn area(&self) -> i64 {
+            self.0 * self.0
+        }
+    }
+    impl Area for i64 {
+        fn area(&self) -> i64 {
+            *self
+        }
+    }
+    fn all(xs: &[&dyn Area]) -> i64 {
+        xs.iter().map(fn(x) { x.dbl() }).sum()
+    }
+    Box::new(move fn() { all(&[&Sq(n), &n]) })
+}
+
+fn imports() -> usize {
+    use std::collections::BTreeMap
+    struct Reg { m: BTreeMap<String, HashMap<i64, i64>> }
+    let mut r = Reg { m: BTreeMap::new() }
+    r.m.insert("a".to_string(), HashMap::new())
+    let mut s = String::new()
+    s.push('x')
+    r.m.len() + s.len()
+}
+
+fn outer_use() -> i64 {
+    use std::collections::VecDeque
+    let mut t = 0
+    for i in 0..3 {
+        struct Q { d: VecDeque<i64> }
+        impl Q {
+            fn new(i: i64) -> Q {
+                Q { d: VecDeque::from([i]) }
+            }
+        }
+        t += Q::new(i).d[0]
+    }
+    t
+}
+
+fn escape() -> i64 {
+    let v = {
+        struct E { n: i64 }
+        impl E {
+            fn m(&self) -> i64 {
+                self.n * 2
+            }
+        }
+        E { n: 4 }
+    }
+    v.n + v.m()
+}
+
+fn consts() -> i64 {
+    const N: usize = 3
+    type Arr = [i64; N]
+    static Z: i64 = 4
+    struct D { a: Arr }
+    let d = D { a: [1; N] }
+    match d.a.len() {
+        N => d.a[0] + Z
+        _ => 0
+    }
+}
+
+fn rec() -> i64 {
+    enum L {
+        C(i64, Box<L>)
+        N
+    }
+    impl L {
+        fn sum(&self) -> i64 {
+            match self {
+                L::C(n, r) => n + r.sum()
+                L::N => 0
+            }
+        }
+    }
+    L::C(1, Box::new(L::C(2, Box::new(L::N)))).sum()
+}
+
+fn closure() -> i64 {
+    let f = fn(n: i64) -> i64 {
+        struct C { n: i64 }
+        C { n }.n + 1
+    }
+    f(1)
+}
+
+fn late() -> i64 {
+    let a = L { n: 5 }
+    let top = 3
+    return a.n + top
+    struct L { n: i64 }
+}
+
+fn inner_fn() -> i64 {
+    fn mk() -> Bx {
+        Bx { n: 1 }
+    }
+    struct Bx { n: i64 }
+    fn nested() -> i64 {
+        struct Bx { m: i64 }
+        Bx { m: 6 }.m + mk().n
+    }
+    nested()
+}
+
+fn modular() -> i64 {
+    mod z {
+        pub struct A { pub n: i64 }
+
+        pub fn a() -> A {
+            A { n: 2 }
+        }
+    }
+    z::a().n + z::A { n: 1 }.n
+}
+
+struct H {}
+
+impl H {
+    fn h(&self) -> i64 {
+        struct T(i64)
+        impl Drop for T {
+            fn drop(&mut self) {
+                println("drop {}", self.0)
+            }
+        }
+        let t = T(8)
+        t.0
+    }
+}
+
+const K: i64 = 11
+
+fn alias() -> i64 {
+    type V = Vec<i64>
+    let v: V = vec![1, 2]
+    let w = V::new()
+    v.len() as i64 + w.len() as i64
+}
+
+fn it() -> Vec<i64> {
+    struct Count { n: i64 }
+    impl Iterator for Count {
+        type Item = i64
+        fn next(&mut self) -> Option<i64> {
+            if self.n > 2 {
+                return None
+            }
+            self.n += 1
+            Some(self.n)
+        }
+    }
+    Count { n: 0 }.map(fn(x) { x * 2 }).collect()
+}
+
+fn main() {
+    println("{} {}", m::f(), m::p())
+    println("{} {}", shadow(), outer_p())
+    println("{} {} {} {} {}", gen("a"), tr(3)(), imports(), outer_use(), escape())
+    println("{} {} {} {} {} {}", consts(), rec(), closure(), late(), inner_fn(), modular())
+    println("{} {K} {}", H {}.h(), alias())
+    println("{:?}", it())
+}

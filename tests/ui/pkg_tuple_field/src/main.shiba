@@ -1,0 +1,19 @@
+use pkg::units::meters
+
+struct Named {
+    a: i32
+}
+
+// `.0` is a tuple's or tuple struct's field, and private fields stay private.
+fn main() {
+    let m = meters()
+    let hidden = m.0 //~ E0407
+    let named = Named { a: 1 }
+    let first = named.0 //~ E0716
+    let shared = Arc::new(5)
+    let pointer = shared.0 //~ E0716
+    let through = Arc::new(meters())
+    let also_hidden = through.0 //~ E0407
+    let pair = Arc::new((1, 2))
+    let second = pair.1
+}

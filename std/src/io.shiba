@@ -1,0 +1,1746 @@
+use std::convert::AsBytes
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::intrinsics
+use std::mem
+use std::ops::Deref
+use std::option::Option
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+/// The functions the runtime provides for byte streams.
+extern "c" {
+    /// Write `length` bytes of `text` to the file descriptor `fd`.
+    fn shiba_rt_write(fd: i32, text: *const u8, length: usize) -> isize
+    /// Read up to `length` bytes from the file descriptor `fd`: the count, or `-errno`.
+    fn shiba_rt_read(fd: i32, buffer: *mut u8, length: usize) -> isize
+    /// The portable error kind of the negative errno `code`.
+    fn shiba_rt_error_kind(code: i32) -> i32
+    /// The portable error kind of the negative errno `code` a socket call returned.
+    fn shiba_rt_net_error_kind(code: i32) -> i32
+    /// The text of the EAI code the negative `code` carries, into `out`.
+    fn shiba_rt_gai_text(code: i32, out: *mut u8, cap: usize) -> i32
+    /// The OS text of the positive errno `code` into `out`, returning its length.
+    fn shiba_rt_strerror(code: i32, out: *mut u8, cap: usize) -> i32
+    /// The current value of `errno`.
+    fn shiba_rt_errno() -> i32
+    /// Whether `fd` is a terminal: 1 or 0.
+    fn shiba_rt_isatty(fd: i32) -> i32
+    /// `dup` `fd`, keeping the copy off 0-2: the new descriptor, or `-errno`.
+    fn shiba_rt_dup_above_std(fd: i32) -> i32
+    /// Make `newfd` an alias of `oldfd`: 0, or `-errno`.
+    fn shiba_rt_dup2(oldfd: i32, newfd: i32) -> i32
+    /// Whether `fd` is open, without disturbing its flags: 1 or 0.
+    fn shiba_rt_fd_is_open(fd: i32) -> i32
+    /// A pipe with both ends close-on-exec and off 0-2: 0, or `-errno`.
+    fn shiba_rt_pipe(fds: *mut i32) -> i32
+    /// Close the file descriptor `fd`.
+    fn shiba_rt_close(fd: i32)
+}
+
+/// Whether standard input is a terminal.
+pub fn stdin_is_terminal() -> bool {
+    unsafe {
+        shiba_rt_isatty(0)
+    } == 1
+}
+
+/// Whether standard output is a terminal.
+pub fn stdout_is_terminal() -> bool {
+    unsafe {
+        shiba_rt_isatty(1)
+    } == 1
+}
+
+/// Whether standard error is a terminal.
+pub fn stderr_is_terminal() -> bool {
+    unsafe {
+        shiba_rt_isatty(2)
+    } == 1
+}
+
+/// What kind of failure an I/O operation hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    NotFound
+    PermissionDenied
+    UnexpectedEof
+    AlreadyExists
+    InvalidData
+    Other
+    /// The remote end refused the connection.
+    ConnectionRefused
+    /// The remote end reset the connection.
+    ConnectionReset
+    /// The connection was aborted.
+    ConnectionAborted
+    /// The socket is not connected.
+    NotConnected
+    /// The address is already in use.
+    AddrInUse
+    /// The address is not local or not available.
+    AddrNotAvailable
+    /// The other end of a pipe or socket was closed.
+    BrokenPipe
+    /// The operation would block.
+    WouldBlock
+    /// An argument, such as an address, was malformed.
+    InvalidInput
+    /// The operation timed out.
+    TimedOut
+    /// A signal interrupted the operation.
+    Interrupted
+    /// A component of the path is not a directory.
+    NotADirectory
+    /// The path names a directory, and the operation wanted a file.
+    IsADirectory
+    /// The directory still holds entries.
+    DirectoryNotEmpty
+    /// The file system is mounted read-only.
+    ReadOnlyFilesystem
+    /// The device has no space left.
+    StorageFull
+    /// The file is larger than the platform allows.
+    FileTooLarge
+    /// The path spans two file systems.
+    CrossesDevices
+    /// The name is too long, or not a name the platform accepts.
+    InvalidFilename
+    /// The platform does not support the operation.
+    Unsupported
+    /// The path has too many links, or too many symbolic links to follow.
+    TooManyLinks
+    /// The resource is busy.
+    ResourceBusy
+    /// No route to the host.
+    HostUnreachable
+    /// No route to the network.
+    NetworkUnreachable
+    /// The network is down.
+    NetworkDown
+    /// Taking the lock would deadlock.
+    Deadlock
+    /// The user's storage quota is used up.
+    QuotaExceeded
+    /// The executable is being written, or a written file is being run.
+    ExecutableFileBusy
+    /// The arguments and environment of a new program are too long.
+    ArgumentListTooLong
+    /// The file cannot seek: a pipe, a socket, a terminal.
+    NotSeekable
+    /// A file handle of a network file system that no longer names the file.
+    StaleNetworkFileHandle
+    /// The system has no memory for the operation.
+    OutOfMemory
+    /// A write stored nothing though bytes remained.
+    WriteZero
+}
+
+/// `*error.kind()`, from when `kind` gave a reference, still reads the kind.
+impl Deref for ErrorKind {
+    type Target = ErrorKind
+    fn deref(&self) -> &ErrorKind {
+        self
+    }
+}
+
+/// As above, `error.kind() == &ErrorKind::NotFound`.
+impl PartialEq<&ErrorKind> for ErrorKind {
+    fn eq(&self, other: &&ErrorKind) -> bool {
+        *self == **other
+    }
+}
+
+impl Display for ErrorKind {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            ErrorKind::NotFound => "entity not found"
+            ErrorKind::PermissionDenied => "permission denied"
+            ErrorKind::UnexpectedEof => "unexpected end of file"
+            ErrorKind::AlreadyExists => "entity already exists"
+            ErrorKind::InvalidData => "invalid data"
+            ErrorKind::Other => "other error"
+            ErrorKind::ConnectionRefused => "connection refused"
+            ErrorKind::ConnectionReset => "connection reset"
+            ErrorKind::ConnectionAborted => "connection aborted"
+            ErrorKind::NotConnected => "not connected"
+            ErrorKind::AddrInUse => "address in use"
+            ErrorKind::AddrNotAvailable => "address not available"
+            ErrorKind::BrokenPipe => "broken pipe"
+            ErrorKind::WouldBlock => "operation would block"
+            ErrorKind::InvalidInput => "invalid input parameter"
+            ErrorKind::TimedOut => "timed out"
+            ErrorKind::Interrupted => "operation interrupted"
+            ErrorKind::NotADirectory => "not a directory"
+            ErrorKind::IsADirectory => "is a directory"
+            ErrorKind::DirectoryNotEmpty => "directory not empty"
+            ErrorKind::ReadOnlyFilesystem => "read-only filesystem or storage medium"
+            ErrorKind::StorageFull => "no storage space"
+            ErrorKind::FileTooLarge => "file too large"
+            ErrorKind::CrossesDevices => "cross-device link or rename"
+            ErrorKind::InvalidFilename => "invalid filename"
+            ErrorKind::Unsupported => "unsupported"
+            ErrorKind::TooManyLinks => "too many links"
+            ErrorKind::ResourceBusy => "resource busy"
+            ErrorKind::HostUnreachable => "host unreachable"
+            ErrorKind::NetworkUnreachable => "network unreachable"
+            ErrorKind::NetworkDown => "network down"
+            ErrorKind::Deadlock => "deadlock"
+            ErrorKind::QuotaExceeded => "quota exceeded"
+            ErrorKind::ExecutableFileBusy => "executable file busy"
+            ErrorKind::ArgumentListTooLong => "argument list too long"
+            ErrorKind::NotSeekable => "seek on unseekable file"
+            ErrorKind::StaleNetworkFileHandle => "stale network file handle"
+            ErrorKind::OutOfMemory => "out of memory"
+            ErrorKind::WriteZero => "write zero"
+        }
+        formatter.write_str(text)
+    }
+}
+
+/// The `ErrorKind` the runtime's kind index names.
+fn kind_of(index: i32) -> ErrorKind {
+    match index {
+        0 => {
+            ErrorKind::NotFound
+        }
+        1 => {
+            ErrorKind::PermissionDenied
+        }
+        2 => {
+            ErrorKind::AlreadyExists
+        }
+        4 => {
+            ErrorKind::ConnectionRefused
+        }
+        5 => {
+            ErrorKind::ConnectionReset
+        }
+        6 => {
+            ErrorKind::ConnectionAborted
+        }
+        7 => {
+            ErrorKind::NotConnected
+        }
+        8 => {
+            ErrorKind::AddrInUse
+        }
+        9 => {
+            ErrorKind::AddrNotAvailable
+        }
+        10 => {
+            ErrorKind::BrokenPipe
+        }
+        11 => {
+            ErrorKind::WouldBlock
+        }
+        12 => {
+            ErrorKind::InvalidInput
+        }
+        13 => {
+            ErrorKind::TimedOut
+        }
+        14 => {
+            ErrorKind::Interrupted
+        }
+        15 => {
+            ErrorKind::NotADirectory
+        }
+        16 => {
+            ErrorKind::IsADirectory
+        }
+        17 => {
+            ErrorKind::DirectoryNotEmpty
+        }
+        18 => {
+            ErrorKind::ReadOnlyFilesystem
+        }
+        19 => {
+            ErrorKind::StorageFull
+        }
+        20 => {
+            ErrorKind::FileTooLarge
+        }
+        21 => {
+            ErrorKind::CrossesDevices
+        }
+        22 => {
+            ErrorKind::InvalidFilename
+        }
+        23 => {
+            ErrorKind::Unsupported
+        }
+        24 => {
+            ErrorKind::TooManyLinks
+        }
+        25 => {
+            ErrorKind::ResourceBusy
+        }
+        26 => {
+            ErrorKind::HostUnreachable
+        }
+        27 => {
+            ErrorKind::NetworkUnreachable
+        }
+        28 => {
+            ErrorKind::NetworkDown
+        }
+        29 => {
+            ErrorKind::Deadlock
+        }
+        30 => {
+            ErrorKind::QuotaExceeded
+        }
+        31 => {
+            ErrorKind::ExecutableFileBusy
+        }
+        32 => {
+            ErrorKind::ArgumentListTooLong
+        }
+        33 => {
+            ErrorKind::NotSeekable
+        }
+        34 => {
+            ErrorKind::StaleNetworkFileHandle
+        }
+        35 => {
+            ErrorKind::OutOfMemory
+        }
+        _ => {
+            ErrorKind::Other
+        }
+    }
+}
+
+/// A failed I/O operation.
+pub struct Error {
+    kind: ErrorKind
+    /// The description, or `None` for an OS error: its text is built only
+    /// when it is shown.
+    message: Option<String>
+    /// What was being attempted, shown before the description.
+    context: Option<String>
+    /// 0 when the failure has no OS code, else the positive errno.
+    os: i32
+}
+
+impl Error {
+    /// A failure of `kind` described by `message`.
+    pub fn new(kind: ErrorKind, message: &str) -> Error {
+        Error {
+            kind,
+            message: Some(String::from(message)),
+            context: None,
+            os: 0,
+        }
+    }
+    /// A failure of kind `Other` described by `message`.
+    pub fn other(message: &str) -> Error {
+        Error::new(ErrorKind::Other, message)
+    }
+    /// The failure the positive errno `code` names, with the OS text.
+    pub fn from_raw_os_error(code: i32) -> Error {
+        let kind = kind_of(
+            unsafe {
+                shiba_rt_error_kind(-code)
+            },
+        )
+        Error {
+            kind,
+            message: None,
+            context: None,
+            os: code,
+        }
+    }
+    /// The failure the current `errno` names.
+    pub fn last_os_error() -> Error {
+        Error::from_raw_os_error(
+            unsafe {
+                shiba_rt_errno()
+            },
+        )
+    }
+    /// The failure the runtime reported as the negative errno `code`.
+    pub fn from_code(code: i32) -> Error {
+        Error::from_raw_os_error(-code)
+    }
+    /// The failure a socket call reported as the negative errno `code`.
+    pub fn from_net_code(code: i32) -> Error {
+        let index = unsafe {
+            shiba_rt_net_error_kind(code)
+        }
+        if index == 15 {
+            // Rust keeps the EAI code's text and leaves `raw_os_error` empty.
+            let mut buffer = vec![0u8; 256]
+            let len = unsafe {
+                shiba_rt_gai_text(code, buffer.as_mut_ptr(), 256)
+            }
+            let text = if len > 0 {
+                String::from_utf8_lossy(&buffer[..len as usize]).to_string()
+            } else {
+                "Name or service not known".to_string()
+            }
+            return Error::new(
+                ErrorKind::Other,
+                &format("failed to lookup address information: {text}"),
+            )
+        }
+        let mut error = Error::from_raw_os_error(-code)
+        error.kind = kind_of(index)
+        error
+    }
+    /// What kind of failure this is.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+    /// A description of the failure: the message or the OS text, as `Display`
+    /// shows it (no context; see `context`).
+    pub fn message(&self) -> String {
+        let mut text = String::new()
+        self.write_message(&mut text, false)
+        text
+    }
+    /// What was being attempted (for a file error, the path), when known.
+    pub fn context(&self) -> Option<&str> {
+        match &self.context {
+            Some(context) => {
+                Some(context)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The positive errno behind the failure, when there is one.
+    pub fn raw_os_error(&self) -> Option<i32> {
+        if self.os == 0 {
+            return None
+        }
+        Some(self.os)
+    }
+    /// The same failure, prefixed with what was being attempted.
+    pub fn with_context(self, context: &str) -> Error {
+        let mut text = String::from(context)
+        if let Some(inner) = &self.context {
+            text.push_str(": ")
+            text.push_str(inner)
+        }
+        Error {
+            kind: self.kind,
+            message: self.message,
+            context: Some(text),
+            os: self.os,
+        }
+    }
+    /// Append the description `message` returns to `out`.
+    fn write_message(&self, out: &mut String, with_context: bool) {
+        match &self.context {
+            Some(context) if with_context => {
+                out.push_str(context)
+                out.push_str(": ")
+            }
+            _ => {}
+        }
+        match &self.message {
+            Some(message) => {
+                out.push_str(message)
+            }
+            None if self.os == 0 => {
+                out.push_str(describe(self.kind))
+            }
+            None => {
+                let mut buffer = [0u8; 256]
+                let length = unsafe {
+                    shiba_rt_strerror(self.os, buffer.as_mut_ptr(), 256)
+                }
+                let bytes: &[u8] = &buffer
+                out.push_str(
+                    unsafe {
+                        intrinsics::str_from_utf8_unchecked(bytes.slice(0, length as usize))
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// Rust's description of a failure that is only a kind.
+fn describe(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound => "entity not found"
+        ErrorKind::PermissionDenied => "permission denied"
+        ErrorKind::UnexpectedEof => "unexpected end of file"
+        ErrorKind::AlreadyExists => "entity already exists"
+        ErrorKind::InvalidData => "invalid data"
+        ErrorKind::Other => "other error"
+        ErrorKind::ConnectionRefused => "connection refused"
+        ErrorKind::ConnectionReset => "connection reset"
+        ErrorKind::ConnectionAborted => "connection aborted"
+        ErrorKind::NotConnected => "not connected"
+        ErrorKind::AddrInUse => "address in use"
+        ErrorKind::AddrNotAvailable => "address not available"
+        ErrorKind::BrokenPipe => "broken pipe"
+        ErrorKind::WouldBlock => "operation would block"
+        ErrorKind::InvalidInput => "invalid input parameter"
+        ErrorKind::TimedOut => "timed out"
+        ErrorKind::Interrupted => "operation interrupted"
+        ErrorKind::NotADirectory => "not a directory"
+        ErrorKind::IsADirectory => "is a directory"
+        ErrorKind::DirectoryNotEmpty => "directory not empty"
+        ErrorKind::ReadOnlyFilesystem => "read-only filesystem or storage medium"
+        ErrorKind::StorageFull => "no storage space"
+        ErrorKind::FileTooLarge => "file too large"
+        ErrorKind::CrossesDevices => "cross-device link or rename"
+        ErrorKind::InvalidFilename => "invalid filename"
+        ErrorKind::Unsupported => "unsupported"
+        ErrorKind::TooManyLinks => "too many links"
+        ErrorKind::ResourceBusy => "resource busy"
+        ErrorKind::HostUnreachable => "host unreachable"
+        ErrorKind::NetworkUnreachable => "network unreachable"
+        ErrorKind::NetworkDown => "network down"
+        ErrorKind::Deadlock => "deadlock"
+        ErrorKind::QuotaExceeded => "quota exceeded"
+        ErrorKind::ExecutableFileBusy => "executable file busy"
+        ErrorKind::ArgumentListTooLong => "argument list too long"
+        ErrorKind::NotSeekable => "seek on unseekable file"
+        ErrorKind::StaleNetworkFileHandle => "stale network file handle"
+        ErrorKind::OutOfMemory => "out of memory"
+        ErrorKind::WriteZero => "write zero"
+    }
+}
+
+impl std::convert::From<ErrorKind> for Error {
+    fn from(kind: ErrorKind) -> Error {
+        Error {
+            kind,
+            message: None,
+            context: None,
+            os: 0,
+        }
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.os != 0 {
+            formatter.write_str(&self.message())
+            formatter.write_str(&format(" (os error {})", self.os))
+        } else {
+            formatter.pad(&self.message())
+        }
+    }
+}
+
+impl Debug for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.message.is_none() && self.os == 0 {
+            formatter.write_str(&format("Kind({:?})", self.kind))
+            return
+        }
+        formatter.write_str("Error { kind: ")
+        formatter.write_str(&format("{:?}", self.kind))
+        formatter.write_str(", message: \"")
+        let mut text = String::new()
+        self.write_message(&mut text, true)
+        formatter.write_str(&text)
+        formatter.write_str("\", os: ")
+        formatter.write_str(&format("{}", self.os))
+        formatter.write_str(" }")
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Where `File::seek` counts from.
+pub enum SeekFrom {
+    /// A byte offset from the start.
+    Start(u64)
+    /// A byte offset from the end, usually negative.
+    End(i64)
+    /// A byte offset from the current position.
+    Current(i64)
+}
+
+/// Copy everything `reader` yields into `writer`; the bytes copied.
+pub fn copy<R, W>(reader: &mut R, writer: &mut W) -> Result<u64, Error> where R: Read, W: Write {
+    let mut block = [0u8; 65536]
+    let mut total: u64 = 0
+    loop {
+        let count = reader.read(&mut block)?
+        if count == 0 {
+            return Ok(total)
+        }
+        let bytes: &[u8] = &block
+        writer.write_all(bytes.slice(0, count))?
+        total += count as u64
+    }
+}
+
+/// A source of bytes.
+pub trait Read {
+    /// Read into `buffer`, returning how many bytes arrived; 0 means end of
+    /// stream.
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error>
+    /// Read until end of stream, appending to `out`; the count read.
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, Error> {
+        let mut buffer = [0u8; 16384]
+        let mut total = 0
+        loop {
+            let count = self.read(&mut buffer)?
+            if count == 0 {
+                return Ok(total)
+            }
+            let chunk: &[u8] = &buffer
+            out.extend_from_copy(chunk.slice(0, count))
+            total += count
+        }
+    }
+    /// Read until end of stream, appending UTF-8 text to `out`; the count read.
+    fn read_to_string(&mut self, out: &mut String) -> Result<usize, Error> {
+        let mut bytes = Vec::new()
+        let count = self.read_to_end(&mut bytes)?
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                out.push_str(&text)
+                Ok(count)
+            }
+            Err(_) => {
+                Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+            }
+        }
+    }
+    /// Fill `buffer` exactly, or fail with `UnexpectedEof`.
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let rest = unsafe {
+                intrinsics::slice_from_raw_parts_mut(
+                    (buffer.as_mut_ptr() as usize + done) as *mut u8,
+                    buffer.len() - done,
+                )
+            }
+            let count = self.read(rest)?
+            if count == 0 {
+                return Err(Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer"))
+            }
+            done += count
+        }
+        Ok(())
+    }
+}
+
+/// A sink for bytes.
+pub trait Write {
+    /// Write some of `buffer`, returning how many bytes went.
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error>
+    /// Push out anything buffered.
+    fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Write every byte of `buffer`.
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let count = self.write(buffer.slice(done, buffer.len()))?
+            if count == 0 {
+                return Err(Error::new(ErrorKind::Other, "failed to write whole buffer"))
+            }
+            done += count
+        }
+        Ok(())
+    }
+    /// Write `text`, as `write!` does.
+    fn write_fmt(&mut self, text: &str) -> Result<(), Error> {
+        self.write_all(text.as_bytes())
+    }
+}
+
+/// A stream with a position that can be moved.
+pub trait Seek {
+    /// Move the position and return where it landed.
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error>
+    /// Back to the start.
+    fn rewind(&mut self) -> Result<(), Error> {
+        self.seek(SeekFrom::Start(0))?
+        Ok(())
+    }
+    /// The position, as an offset from the start.
+    fn stream_position(&mut self) -> Result<u64, Error> {
+        self.seek(SeekFrom::Current(0))
+    }
+}
+
+/// `Write` appends to the vector.
+impl Write for Vec<u8> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.extend_from_copy(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// `Read` takes bytes off the front of the slice.
+impl Read for &[u8] {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        let data: &[u8] = *self
+        let count = buffer.len().min(data.len())
+        let mut at = 0
+        while at < count {
+            buffer[at] = data[at]
+            at += 1
+        }
+        *self = data.slice(count, data.len())
+        Ok(count)
+    }
+}
+
+/// An in-memory buffer with a position, for `Read`, `Write` and `Seek`.
+pub struct Cursor<T> {
+    inner: T
+    pos: u64
+}
+
+impl<T> Cursor<T> {
+    /// A cursor at the start of `inner`.
+    pub fn new(inner: T) -> Cursor<T> {
+        Cursor {
+            inner,
+            pos: 0,
+        }
+    }
+    /// The buffer, given back.
+    pub fn into_inner(self) -> T {
+        self.inner
+    }
+    /// The buffer.
+    pub fn get_ref(&self) -> &T {
+        &self.inner
+    }
+    /// The buffer, to change.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+    /// The position.
+    pub fn position(&self) -> u64 {
+        self.pos
+    }
+    /// Move the position to `pos` (past the end is allowed).
+    pub fn set_position(&mut self, pos: u64) {
+        self.pos = pos
+    }
+}
+
+impl<T> Read for Cursor<T> where T: AsBytes {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        let data = self.inner.byte_slice()
+        let start = (self.pos as usize).min(data.len())
+        let count = buffer.len().min(data.len() - start)
+        let mut at = 0
+        while at < count {
+            buffer[at] = data[start + at]
+            at += 1
+        }
+        self.pos += count as u64
+        Ok(count)
+    }
+}
+
+impl<T> Cursor<T> where T: AsBytes {
+    /// The lines from the position on, without their line endings.
+    pub fn lines(self) -> Lines<Cursor<T>> {
+        BufReader::new(self).lines()
+    }
+}
+
+impl<T> BufRead for Cursor<T> where T: AsBytes {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        let data = self.inner.byte_slice()
+        let start = self.pos.min(data.len() as u64) as usize
+        Ok(data.slice(start, data.len()))
+    }
+    fn consume(&mut self, n: usize) {
+        self.pos += n as u64
+    }
+}
+
+impl<T> Seek for Cursor<T> where T: AsBytes {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, Error> {
+        let (base, offset) = match position {
+            SeekFrom::Start(at) => {
+                self.pos = at
+                return Ok(at)
+            }
+            SeekFrom::End(by) => {
+                (self.inner.byte_slice().len() as u64, by)
+            }
+            SeekFrom::Current(by) => {
+                (self.pos, by)
+            }
+        }
+        let landed = if offset < 0 {
+            base.checked_sub(offset.unsigned_abs())
+        } else {
+            base.checked_add(offset as u64)
+        }
+        match landed {
+            Some(at) => {
+                self.pos = at
+                Ok(at)
+            }
+            None => {
+                Err(
+                    Error::new(
+                        ErrorKind::InvalidInput,
+                        "invalid seek to a negative or overflowing position",
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Writes overwrite from the position and grow the vector as needed.
+impl Write for Cursor<Vec<u8>> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        let start = self.pos as usize
+        if self.inner.len() < start {
+            self.inner.resize(start, 0)
+        }
+        let mut at = 0
+        while at < buffer.len() {
+            if start + at < self.inner.len() {
+                self.inner[start + at] = buffer[at]
+            } else {
+                self.inner.push(buffer[at])
+            }
+            at += 1
+        }
+        self.pos += buffer.len() as u64
+        Ok(buffer.len())
+    }
+}
+
+/// A writer that takes every byte and keeps none: `io::sink()`.
+pub struct Sink {}
+
+/// A writer that takes every byte and keeps none.
+pub fn sink() -> Sink {
+    Sink {}
+}
+
+impl Write for Sink {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(buffer.len())
+    }
+}
+
+/// A reader at end of stream from the start: `io::empty()`.
+pub struct Empty {}
+
+/// A reader at end of stream from the start (and a writer that keeps nothing).
+pub fn empty() -> Empty {
+    Empty {}
+}
+
+impl Read for Empty {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        Ok(0)
+    }
+}
+
+impl Write for Empty {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        Ok(buffer.len())
+    }
+}
+
+/// Standard input, as a byte source.
+pub struct Stdin { fd: i32 }
+
+impl Stdin {
+    /// The descriptor behind standard input.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// A handle that reads from standard input.
+    pub fn lock(&self) -> StdinLock {
+        StdinLock {
+            fd: self.fd,
+            buffer: Vec::new(),
+            position: 0,
+        }
+    }
+    /// The lines standard input carries, one at a time.
+    pub fn lines(&self) -> Lines<StdinLock> {
+        BufReader::new(self.lock()).lines()
+    }
+}
+
+impl Read for Stdin {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        read_from(self.fd, buffer)
+    }
+}
+
+/// A locked handle on standard input. It carries one block of its own, so
+/// `fill_buf` can lend it (a scratch `BufReader`'s slice would die with
+/// the scratch reader).
+pub struct StdinLock {
+    fd: i32
+    buffer: Vec<u8>
+    position: usize
+}
+
+impl Read for StdinLock {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        // Buffered bytes first, as `BufReader::read` does.
+        let left = self.buffer.len() - self.position
+        if left > 0 {
+            let take = if left < buffer.len() {
+                left
+            } else {
+                buffer.len()
+            }
+            let mut i = 0
+            while i < take {
+                buffer[i] = self.buffer.as_slice()[self.position + i]
+                i += 1
+            }
+            self.position += take
+            return Ok(take)
+        }
+        read_from(self.fd, buffer)
+    }
+}
+
+/// `fd`'s bytes into `buffer`.
+fn read_from(fd: i32, buffer: &mut [u8]) -> Result<usize, Error> {
+    let count = unsafe {
+        shiba_rt_read(fd, buffer.as_mut_ptr(), buffer.len())
+    }
+    if count < 0 {
+        return Err(Error::from_code(count as i32))
+    }
+    Ok(count as usize)
+}
+
+/// The handle for standard input.
+pub fn stdin() -> Stdin {
+    Stdin { fd: 0 }
+}
+
+/// Standard output, as a byte sink.
+pub struct Stdout { fd: i32 }
+
+impl Stdout {
+    /// The descriptor behind standard output.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// A handle that writes to standard output.
+    pub fn lock(&self) -> StdoutLock {
+        StdoutLock { fd: self.fd }
+    }
+}
+
+impl Write for &Stdout {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+impl Write for &Stderr {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+impl Write for Stdout {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+/// A locked handle on standard output.
+pub struct StdoutLock { fd: i32 }
+
+impl Write for StdoutLock {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+/// Standard error, as a byte sink.
+pub struct Stderr { fd: i32 }
+
+impl Stderr {
+    /// The descriptor behind standard error.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// A handle that writes to standard error.
+    pub fn lock(&self) -> StderrLock {
+        StderrLock { fd: self.fd }
+    }
+}
+
+impl Write for Stderr {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+/// A locked handle on standard error.
+pub struct StderrLock { fd: i32 }
+
+impl Write for StderrLock {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        write_to(self.fd, buffer)
+    }
+}
+
+/// `buffer`'s bytes into `fd`, the count written.
+fn write_to(fd: i32, buffer: &[u8]) -> Result<usize, Error> {
+    let count = unsafe {
+        shiba_rt_write(fd, buffer.as_ptr(), buffer.len())
+    }
+    if count < 0 {
+        return Err(Error::from_code(count as i32))
+    }
+    Ok(count as usize)
+}
+
+/// The handle for standard output.
+pub fn stdout() -> Stdout {
+    Stdout { fd: 1 }
+}
+
+/// The file descriptor of standard output.
+pub fn stdout_fd() -> i32 {
+    1
+}
+
+/// The handle for standard error.
+pub fn stderr() -> Stderr {
+    Stderr { fd: 2 }
+}
+
+/// The file descriptor of standard error.
+pub fn stderr_fd() -> i32 {
+    2
+}
+
+/// Write `text` to `fd`, ignoring failure: a closed pipe (`EPIPE`), a full
+/// disk or a short write is invisible here, which is what `print`/`println`
+/// do (SPEC: `SIGPIPE` is ignored, so they carry on). To see the failure use
+/// `try_write`, or `stdout()`/`stderr()` with `Write::write_all`.
+pub fn write(fd: i32, text: &str) {
+    let bytes = text.as_bytes()
+    unsafe {
+        let _written = shiba_rt_write(fd, bytes.as_ptr(), bytes.len())
+    }
+}
+
+/// Write all of `bytes` to `fd`, looping over short writes and `EINTR`:
+/// `Err` with the OS error (`BrokenPipe` for a closed pipe) at the first
+/// failure.
+pub fn try_write(fd: i32, bytes: &[u8]) -> Result<(), Error> {
+    let mut at = 0
+    while at < bytes.len() {
+        let count = unsafe {
+            shiba_rt_write(fd, bytes.slice(at, bytes.len()).as_ptr(), bytes.len() - at)
+        }
+        if count < 0 {
+            let error = Error::from_code(count as i32)
+            if error.kind() == ErrorKind::Interrupted {
+                continue
+            }
+            return Err(error)
+        }
+        if count == 0 {
+            return Err(Error::new(ErrorKind::WriteZero, "failed to write whole buffer"))
+        }
+        at += count as usize
+    }
+    Ok(())
+}
+
+/// Write `bytes` to `fd`, looping until every byte is out. The count returned
+/// is short only when a call failed.
+pub fn write_bytes(fd: i32, bytes: &[u8]) -> usize {
+    let mut at = 0
+    while at < bytes.len() {
+        let count = unsafe {
+            shiba_rt_write(fd, bytes.slice(at, bytes.len()).as_ptr(), bytes.len() - at)
+        }
+        if count <= 0 {
+            return at
+        }
+        at += count as usize
+    }
+    at
+}
+
+/// Read up to `buffer.len()` bytes from `fd`.
+pub fn read(fd: i32, buffer: &mut [u8]) -> usize {
+    let count = unsafe {
+        shiba_rt_read(fd, buffer.as_mut_ptr(), buffer.len())
+    }
+    if count < 0 {
+        return 0
+    }
+    count as usize
+}
+
+// ---- pipes --------------------------------------------------------------------
+/// The reading end of a `pipe()`.
+pub struct PipeReader { fd: i32 }
+
+impl PipeReader {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl Read for PipeReader {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        let count = unsafe {
+            shiba_rt_read(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// The writing end of a `pipe()`.
+pub struct PipeWriter { fd: i32 }
+
+impl PipeWriter {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl Write for PipeWriter {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        let count = unsafe {
+            shiba_rt_write(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Drop for PipeWriter {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+// Rust's pipe ends are `AsFd`, which is what makes `io::redirect_fd(2, &writer)`
+// possible — the whole point of a pipe here. Both ends get it, as Rust gives
+// both.
+impl AsFd for PipeWriter {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for PipeReader {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+/// A one-way pipe: writes to the second end are read from the first, as
+/// Rust's `io::pipe` (1.87). Both ends are close-on-exec and above fd 2, so a
+/// child spawned on another thread inherits neither.
+pub fn pipe() -> Result<(PipeReader, PipeWriter), Error> {
+    let mut fds = [0i32, 0i32]
+    let code = unsafe {
+        shiba_rt_pipe(fds.as_mut_ptr())
+    }
+    if code < 0 {
+        return Err(Error::from_code(code))
+    }
+    Ok((PipeReader { fd: fds[0] }, PipeWriter { fd: fds[1] }))
+}
+
+// ---- redirecting a descriptor --------------------------------------------------
+/// A type that owns an open file descriptor.
+///
+/// Declared here rather than importing `std::fs` so a program that never touches
+/// the file system does not load it: `io` is loaded by nearly every program, and
+/// `fs` pulls in `process` and `thread` with it.
+pub trait AsFd {
+    /// The descriptor this owns, which it closes when dropped.
+    fn raw_fd(&self) -> i32
+}
+
+/// A descriptor pointed somewhere else for as long as this lives (`io::redirect_fd`).
+///
+/// Dropping it puts the original target back, so a panic that unwinds through the
+/// scope still restores it. The original target is held on a descriptor of its own
+/// (never 0-2), so a later `dup2` onto `fd` cannot clobber the saved copy.
+pub struct RedirectGuard {
+    fd: i32
+    saved: i32
+}
+
+impl RedirectGuard {
+    /// The descriptor holding the original target, closed when the guard drops.
+    pub fn saved(&self) -> i32 {
+        self.saved
+    }
+}
+
+impl Drop for RedirectGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = shiba_rt_dup2(self.saved, self.fd)
+            shiba_rt_close(self.saved)
+        }
+    }
+}
+
+/// Point the descriptor `fd` at `to`, restoring its previous target when the
+/// returned guard drops.
+///
+/// This is how a process sends its own standard error to a log file for part of a
+/// run: `let _guard = redirect_fd(2, &log)?`. `Err` with `EBADF` when `fd` is not
+/// open, so a typo cannot silently redirect nothing.
+pub fn redirect_fd<F>(fd: i32, to: &F) -> Result<RedirectGuard, Error> where F: AsFd {
+    // The copy goes above 2: saving fd 2 onto a fresh descriptor that `dup2` could
+    // later land on would lose the original.
+    let saved = unsafe {
+        shiba_rt_dup_above_std(fd)
+    }
+    if saved < 0 {
+        return Err(Error::from_code(saved))
+    }
+    let code = unsafe {
+        shiba_rt_dup2(to.raw_fd(), fd)
+    }
+    if code < 0 {
+        unsafe {
+            shiba_rt_close(saved)
+        }
+        return Err(Error::from_code(code))
+    }
+    Ok(RedirectGuard { fd, saved })
+}
+
+/// Whether `fd` is open.
+pub fn fd_is_open(fd: i32) -> bool {
+    unsafe {
+        shiba_rt_fd_is_open(fd)
+    } == 1
+}
+
+/// Read one line from standard input, without its newline.
+pub fn read_line() -> String {
+    let mut line = String::new()
+    let mut byte = [0u8; 1]
+    loop {
+        let count = read(stdin().fd(), &mut byte)
+        if count == 0 {
+            return line
+        }
+        if byte[0] == 10 {
+            return line
+        }
+        line.push(byte[0] as char)
+    }
+}
+
+// ---- buffering ---------------------------------------------------------------
+/// A reader that asks the source for one block at a time, so `read_line` does
+/// not cost a call per byte.
+pub struct BufReader<R> {
+    inner: R
+    buffer: Vec<u8>
+    position: usize
+    capacity: usize
+}
+
+impl<R> BufReader<R> where R: Read {
+    /// Wrap `inner`.
+    pub fn new(inner: R) -> BufReader<R> {
+        BufReader::with_capacity(8192, inner)
+    }
+    /// Wrap `inner`, reading up to `capacity` bytes at a time.
+    pub fn with_capacity(capacity: usize, inner: R) -> BufReader<R> {
+        BufReader {
+            inner,
+            buffer: Vec::new(),
+            position: 0,
+            capacity,
+        }
+    }
+    /// The most one refill reads.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    /// The reader underneath.
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    /// The reader underneath, to change.
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+    /// Replace the used-up buffer with the next block; its length.
+    fn refill(&mut self) -> Result<usize, Error> {
+        self.buffer.clear()
+        self.position = 0
+        if self.capacity > 8192 {
+            let mut block = vec![0u8; self.capacity]
+            let count = self.inner.read(&mut block)?
+            block.truncate(count)
+            self.buffer = block
+            return Ok(count)
+        }
+        let mut block = [0u8; 8192]
+        let count = self.inner.read(&mut block[..self.capacity])?
+        let view: &[u8] = &block
+        self.buffer.extend_from_copy(view.slice(0, count))
+        Ok(count)
+    }
+    /// The reader underneath, without its buffer.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+    /// Read one line into `out`, newline included; the bytes read.
+    pub fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        let mut line: Vec<u8> = Vec::new()
+        loop {
+            if self.position >= self.buffer.len() && self.refill()? == 0 {
+                break
+            }
+            let byte = self.buffer.as_slice()[self.position]
+            self.position += 1
+            line.push(byte)
+            if byte == 10 {
+                break
+            }
+        }
+        let length = line.len()
+        let text = match String::from_utf8(line) {
+            Ok(text) => {
+                text
+            }
+            Err(_) => {
+                return Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+            }
+        }
+        out.push_str(&text)
+        Ok(length)
+    }
+    /// The buffered bytes, reading a block first when none are left; an empty
+    /// slice means end of input. Nothing is used up until `consume`.
+    ///
+    /// An HTTP parser bounds a header line by reading it through here: copy
+    /// bytes from `fill_buf` up to the `\n` or the limit, `consume` what was
+    /// copied, and stop with an error at the limit instead of growing without
+    /// end (`read_line` and `read_until` have no limit).
+    pub fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        if self.position >= self.buffer.len() {
+            self.refill()?
+        }
+        let all = self.buffer.as_slice()
+        Ok(all.slice(self.position, all.len()))
+    }
+    /// Mark `n` buffered bytes as used (at most what `fill_buf` returned).
+    pub fn consume(&mut self, n: usize) {
+        let left = self.buffer.len() - self.position
+        if n >= left {
+            self.position = self.buffer.len()
+        } else {
+            self.position += n
+        }
+    }
+    /// Read up to and including the next `byte` into `buf`; the bytes read. At
+    /// end of input without `byte` it returns what was left, and 0 when nothing was.
+    pub fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        let mut total = 0
+        loop {
+            let chunk = self.fill_buf()?
+            if chunk.len() == 0 {
+                return Ok(total)
+            }
+            let mut used = 0
+            let mut found = false
+            while used < chunk.len() && !found {
+                found = chunk[used] == byte
+                used += 1
+            }
+            buf.extend_from_copy(chunk.slice(0, used))
+            self.consume(used)
+            total += used
+            if found {
+                return Ok(total)
+            }
+        }
+    }
+    /// The pieces between occurrences of `byte`, without it.
+    pub fn split(self, byte: u8) -> Split<R> {
+        Split {
+            reader: self,
+            byte,
+        }
+    }
+    /// Read everything left into `out`; the bytes read.
+    pub fn read_to_string(&mut self, out: &mut String) -> Result<usize, Error> {
+        let mut bytes: Vec<u8> = Vec::new()
+        let all = self.buffer.as_slice()
+        bytes.extend_from_copy(all.slice(self.position, all.len()))
+        self.position = all.len()
+        self.inner.read_to_end(&mut bytes)?
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                out.push_str(&text)
+                Ok(text.len())
+            }
+            Err(_) => Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+        }
+    }
+    /// The lines the reader carries, one at a time.
+    pub fn lines(self) -> Lines<R> {
+        Lines { reader: self }
+    }
+}
+
+/// A buffered reader is a reader: the bytes it already holds come first,
+/// then it refills from `inner`. A request at least as large as what is
+/// buffered still takes at most one refill.
+impl<R> Read for BufReader<R> where R: Read {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        if buffer.len() == 0 {
+            return Ok(0)
+        }
+        // Rust's bypass, without which a capacity of 0 reads nothing.
+        if self.position >= self.buffer.len() && buffer.len() >= self.capacity {
+            return self.inner.read(buffer)
+        }
+        let take = {
+            let chunk = self.fill_buf()?
+            let take = if chunk.len() < buffer.len() {
+                chunk.len()
+            } else {
+                buffer.len()
+            }
+            let mut i = 0
+            while i < take {
+                buffer[i] = chunk[i]
+                i += 1
+            }
+            take
+        }
+        self.consume(take)
+        Ok(take)
+    }
+}
+
+/// The lines of a buffered reader, without their line endings.
+pub struct Lines<R> { reader: BufReader<R> }
+
+impl<R> Iterator for Lines<R> where R: Read {
+    type Item = Result<String, Error>
+    fn next(&mut self) -> Option<Result<String, Error>> {
+        let mut line = String::new()
+        match self.reader.read_line(&mut line) {
+            Ok(count) => {
+                if count == 0 {
+                    None
+                } else {
+                    Some(Ok(trim_newline(line)))
+                }
+            }
+            Err(error) => {
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+/// The pieces of a buffered reader between a delimiter byte.
+pub struct Split<R> {
+    reader: BufReader<R>
+    byte: u8
+}
+
+impl<R> Iterator for Split<R> where R: Read {
+    type Item = Result<Vec<u8>, Error>
+    fn next(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        let mut piece: Vec<u8> = Vec::new()
+        match self.reader.read_until(self.byte, &mut piece) {
+            Ok(count) => {
+                if count == 0 {
+                    None
+                } else {
+                    if piece[count - 1] == self.byte {
+                        let dropped = piece.pop()
+                    }
+                    Some(Ok(piece))
+                }
+            }
+            Err(error) => {
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+/// `line` without its line ending.
+fn trim_newline(line: String) -> String {
+    let mut text = line
+    if text.ends_with("\n") {
+        let dropped = text.pop()
+    }
+    if text.ends_with("\x0d") {
+        let dropped = text.pop()
+    }
+    text
+}
+
+/// A writer that collects bytes and hands them on a block at a time.
+pub struct BufWriter<W> {
+    inner: W
+    buffer: Vec<u8>
+    capacity: usize
+}
+
+impl<W> BufWriter<W> where W: Write {
+    /// Wrap `inner`.
+    pub fn new(inner: W) -> BufWriter<W> {
+        BufWriter::with_capacity(8192, inner)
+    }
+    /// Wrap `inner`, holding up to `capacity` bytes.
+    pub fn with_capacity(capacity: usize, inner: W) -> BufWriter<W> {
+        BufWriter {
+            inner,
+            buffer: Vec::new(),
+            capacity,
+        }
+    }
+    /// The bytes held before a write goes on.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    /// The bytes not yet written on.
+    pub fn buffer(&self) -> &[u8] {
+        self.buffer.as_slice()
+    }
+    /// The writer underneath.
+    pub fn get_ref(&self) -> &W {
+        &self.inner
+    }
+    /// The writer underneath, to change.
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.inner
+    }
+    /// Write the held bytes on.
+    fn drain(&mut self) -> Result<(), Error> {
+        if self.buffer.len() == 0 {
+            return Ok(())
+        }
+        let block = mem::replace(&mut self.buffer, Vec::new())
+        self.inner.write_all(block.as_slice())
+    }
+    /// Write the held bytes on, then give the writer back.
+    pub fn into_inner(mut self) -> Result<W, Error> {
+        self.drain()?
+        let empty = mem::replace(&mut self.buffer, Vec::new())
+        let inner = unsafe {
+            intrinsics::ptr_read(&self.inner as *const W)
+        }
+        mem::forget(self)
+        Ok(inner)
+    }
+}
+
+impl<W> Write for BufWriter<W> where W: Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        if self.buffer.len() + buffer.len() > self.capacity {
+            self.drain()?
+        }
+        if buffer.len() >= self.capacity {
+            return self.inner.write(buffer)
+        }
+        self.buffer.extend_from_copy(buffer)
+        Ok(buffer.len())
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.drain()?
+        self.inner.flush()
+    }
+}
+
+impl<W> Drop for BufWriter<W> where W: Write {
+    fn drop(&mut self) {
+        let done = self.drain()
+    }
+}
+
+impl Stdin {
+    /// Read one line into `out`, newline included; the bytes read. It reads
+    /// a byte at a time, so nothing past the line is taken from the stream.
+    pub fn read_line(&self, out: &mut String) -> Result<usize, Error> {
+        let mut line: Vec<u8> = Vec::new()
+        let mut byte = [0u8; 1]
+        loop {
+            let count = read_from(self.fd, &mut byte)?
+            if count == 0 {
+                break
+            }
+            line.push(byte[0])
+            if byte[0] == 10 {
+                break
+            }
+        }
+        let length = line.len()
+        match String::from_utf8(line) {
+            Ok(text) => {
+                out.push_str(&text)
+                Ok(length)
+            }
+            Err(_) => {
+                Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+            }
+        }
+    }
+}
+
+impl StdinLock {
+    /// Read one line into `out`, newline included; the bytes read.
+    pub fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        Stdin { fd: self.fd }.read_line(out)
+    }
+    /// The lines standard input carries, one at a time.
+    pub fn lines(self) -> Lines<StdinLock> {
+        BufReader::new(self).lines()
+    }
+}
+
+/// Rust's trait for a buffered reader. `BufReader` implements it over its
+/// buffer; `StdinLock` gets it through one, since a locked stdin already
+/// reads a byte at a time (nothing past the delimiter is taken). Declaring
+/// the methods on the trait is what makes them callable on `dyn BufRead`.
+pub trait BufRead: Read {
+    /// The buffered bytes, reading a block first when none are left.
+    fn fill_buf(&mut self) -> Result<&[u8], Error>
+    /// Mark `n` buffered bytes as used (at most what `fill_buf` returned).
+    fn consume(&mut self, n: usize)
+    /// Read up to and including the next `byte` into `buf`; the bytes read.
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        let mut total = 0
+        loop {
+            let chunk = self.fill_buf()?
+            if chunk.len() == 0 {
+                return Ok(total)
+            }
+            let mut used = 0
+            let mut found = false
+            while used < chunk.len() && !found {
+                found = chunk[used] == byte
+                used += 1
+            }
+            buf.extend_from_copy(chunk.slice(0, used))
+            self.consume(used)
+            total += used
+            if found {
+                return Ok(total)
+            }
+        }
+    }
+    /// Read one line into `out`, newline included; the bytes read.
+    fn read_line(&mut self, out: &mut String) -> Result<usize, Error> {
+        let mut bytes: Vec<u8> = Vec::new()
+        let count = self.read_until(10, &mut bytes)?
+        let length = bytes.len()
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => {
+                text
+            }
+            Err(_) => {
+                return Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+            }
+        }
+        out.push_str(&text)
+        let _ = count
+        Ok(length)
+    }
+}
+
+impl<R> BufRead for BufReader<R> where R: Read {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        BufReader::fill_buf(self)
+    }
+    fn consume(&mut self, n: usize) {
+        BufReader::consume(self, n)
+    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        BufReader::read_until(self, byte, buf)
+    }
+}
+
+impl BufRead for StdinLock {
+    fn fill_buf(&mut self) -> Result<&[u8], Error> {
+        if self.position >= self.buffer.len() {
+            self.buffer.clear()
+            self.position = 0
+            let mut block = [0u8; 8192]
+            let count = read_from(self.fd, &mut block)?
+            let view: &[u8] = &block
+            self.buffer.extend_from_copy(view.slice(0, count))
+        }
+        let all = self.buffer.as_slice()
+        Ok(all.slice(self.position, all.len()))
+    }
+    fn consume(&mut self, n: usize) {
+        let left = self.buffer.len() - self.position
+        if n >= left {
+            self.position = self.buffer.len()
+        } else {
+            self.position += n
+        }
+    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> Result<usize, Error> {
+        let mut total = 0
+        loop {
+            let chunk = self.fill_buf()?
+            if chunk.len() == 0 {
+                return Ok(total)
+            }
+            let mut used = 0
+            let mut found = false
+            while used < chunk.len() && !found {
+                found = chunk[used] == byte
+                used += 1
+            }
+            buf.extend_from_copy(chunk.slice(0, used))
+            self.consume(used)
+            total += used
+            if found {
+                return Ok(total)
+            }
+        }
+    }
+}

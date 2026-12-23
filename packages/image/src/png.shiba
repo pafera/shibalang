@@ -1,0 +1,1932 @@
+// ! PNG decoding as `png` 0.18.1 wrapped by `image` 0.25.10 (`codecs/png.rs`):
+// ! `Transformations::EXPAND`, 16 bits kept, the default image of an APNG only.
+// !
+// ! The chunk state machine, error order and error text follow
+// ! `decoder/{stream,read_decoder,unfiltering_buffer,zlib}.rs`: a row is
+// ! unfiltered once the inflater has moved 32 KiB past it (or ended), the
+// ! inflater delivers at most 8 KiB per step, and a chunk's CRC is checked when
+// ! its data is consumed. `flate` stands in for `fdeflate`; its errors map to
+// ! fdeflate's `DecompressionError` names (see README, "Differences").
+use std::mem
+
+use flate::Inflater
+use flate::Status
+use flate::crc32::crc32
+
+use pkg::Limits
+use pkg::dynimage::ColorType
+use pkg::dynimage::DynamicImage
+use pkg::dynimage::Img16
+use pkg::dynimage::Img8
+use pkg::error::ImageError
+use pkg::error::ImageFormat
+use pkg::error::LimitKind
+
+const IHDR: u32 = 1229472850
+
+const PLTE: u32 = 1347179589
+
+const IDAT: u32 = 1229209940
+
+const IEND: u32 = 1229278788
+
+const TRNS: u32 = 1951551059
+
+const BKGD: u32 = 1649100612
+
+const PHYS: u32 = 1883789683
+
+const CHRM: u32 = 1665684045
+
+const GAMA: u32 = 1732332865
+
+const SRGB: u32 = 1934772034
+
+const ICCP: u32 = 1766015824
+
+const CICP: u32 = 1665745744
+
+const MDCV: u32 = 1833190230
+
+const CLLI: u32 = 1665944649
+
+const EXIF: u32 = 1700284774
+
+const TEXT: u32 = 1950701684
+
+const ZTXT: u32 = 2052348020
+
+const ITXT: u32 = 1767135348
+
+const SBIT: u32 = 1933723988
+
+const ACTL: u32 = 1633899596
+
+const FCTL: u32 = 1717785676
+
+const FDAT: u32 = 1717846356
+
+/// `UnfilteringBuffer::GROWTH_BYTES`: the most one inflater step produces.
+const GROWTH: usize = 8192
+
+/// The inflater's look-back window; rows this close to the end are not final.
+const LOOKBACK: usize = 32768
+
+/// Output beyond the frame the inflater may produce before it is cut off.
+const SLACK: usize = 1048576
+
+/// `isize::MAX`.
+const ISIZE_MAX: u128 = 9223372036854775807
+
+/// How decoding stopped.
+pub enum PngError {
+    /// `io::Error` text.
+    Io(String)
+    /// `png::FormatError` text.
+    Format(String)
+    /// `png::DecodingError::LimitsExceeded`.
+    Limits
+    /// An `ImageError` raised by the `image` wrapper.
+    Img(ImageError)
+}
+
+enum St {
+    Sig1
+    Sig2
+    Length
+    Type(u32)
+    ReadData(u32)
+    ImageData(u32)
+    Crc(u32)
+}
+
+enum Decoded {
+    Nothing
+    ChunkBegin(u32)
+    ChunkComplete(u32)
+    Other
+    ImageData
+    Flushed
+}
+
+fn eof() -> PngError {
+    PngError::Io("unexpected end of file".to_string())
+}
+
+fn bad(text: String) -> PngError {
+    PngError::Format(text)
+}
+
+fn is_eof(e: &PngError) -> bool {
+    match e {
+        PngError::Io(text) => text == "unexpected end of file"
+        _ => false
+    }
+}
+
+fn is_critical(t: u32) -> bool {
+    ((t >> 24) & 32) == 0
+}
+
+/// `{:?}` of a `ChunkType`.
+fn chunk_debug(t: u32) -> String {
+    let mut name = String::new()
+    for shift in [24, 16, 8, 0] {
+        let c = ((t >> shift) & 255) as u8
+        name.push_str(&(c as char).escape_debug().to_string())
+    }
+    let critical = ((t >> 24) & 32) == 0
+    let private = ((t >> 16) & 32) != 0
+    let reserved = ((t >> 8) & 32) != 0
+    let safecopy = (t & 32) != 0
+    format(
+        "ChunkType {{ type: {name}, critical: {critical}, private: {private}, reserved: {reserved}, safecopy: {safecopy} }}",
+    )
+}
+
+fn color_name(c: u8) -> &'static str {
+    match c {
+        0 => "Grayscale"
+        2 => "Rgb"
+        3 => "Indexed"
+        4 => "GrayscaleAlpha"
+        _ => "Rgba"
+    }
+}
+
+fn depth_name(d: u8) -> &'static str {
+    match d {
+        1 => "One"
+        2 => "Two"
+        4 => "Four"
+        8 => "Eight"
+        _ => "Sixteen"
+    }
+}
+
+fn samples(c: u8) -> usize {
+    match c {
+        2 => 3
+        4 => 2
+        6 => 4
+        _ => 1
+    }
+}
+
+/// `ColorType::checked_raw_row_length`: filter byte plus the row, in u128.
+fn raw_row_length(c: u8, depth: u8, width: u32) -> u128 {
+    let bits = width as u128 * samples(c) as u128 * depth as u128
+    1 + (bits + 7) / 8
+}
+
+fn be32(b: &[u8], at: usize) -> u32 {
+    ((b[at] as u32) << 24) | ((b[at + 1] as u32) << 16) | ((b[at + 2] as u32) << 8) |
+        b[at + 3] as u32
+}
+
+/// `png::fdeflate::DecompressionError` name for a `flate` message.
+fn fdeflate_name(why: &str) -> &'static str {
+    if why == "a stored block's length does not match its complement" {
+        "InvalidUncompressedBlockLength"
+    } else if why == "block kind 3 does not exist" {
+        "InvalidBlockType"
+    } else if why == "too many literal or distance codes" {
+        "InvalidHlit"
+    } else if why == "an over-subscribed Huffman code" {
+        "BadCodeLengthHuffmanTree"
+    } else if why == "not a code-length code" {
+        "BadCodeLengthHuffmanTree"
+    } else if why == "a repeat with nothing to repeat" ||
+        why == "a repeat runs past the code lengths" {
+        "InvalidCodeLengthRepeat"
+    } else if why == "not a literal code" || why == "a length code above 285" {
+        "InvalidLiteralLengthCode"
+    } else if why == "not a distance code" || why == "a distance code above 29" {
+        "InvalidDistanceCode"
+    } else if why == "a distance reaches before the output" {
+        "DistanceTooFarBack"
+    } else {
+        "InsufficientInput"
+    }
+}
+
+enum TreeCheck {
+    BadTree(&'static str)
+    TreeOk
+    TreeUndecided
+}
+
+/// LSB-first bit reader over the first deflate bytes.
+struct PreBits<'a> {
+    data: &'a [u8]
+    pos: usize
+}
+
+impl<'a> PreBits<'a> {
+    fn take(&mut self, count: u32) -> Option<u32> {
+        if self.pos + count as usize > self.data.len() * 8 {
+            return None
+        }
+        let mut value: u32 = 0
+        for i in 0..count {
+            let at = self.pos + i as usize
+            let bit = ((self.data[at / 8] >> at % 8) & 1) as u32
+            value |= bit << i
+        }
+        self.pos += count as usize
+        Some(value)
+    }
+}
+
+/// Whether `lengths` form a complete Huffman code, as fdeflate's
+/// `build_table` requires (`codespace_used == 1 << max_length`). `flate`
+/// tolerates incomplete codes, so the first block is checked here.
+fn kraft_complete(lengths: &[u8]) -> bool {
+    let mut hist: [u32; 16] = [0; 16]
+    for &length in lengths {
+        hist[length as usize] += 1
+    }
+    let mut maxlen: usize = 15
+    while maxlen > 1 && hist[maxlen] == 0 {
+        maxlen -= 1
+    }
+    let mut used: u32 = 0
+    for len in 1..maxlen {
+        used = (used << 1) + hist[len]
+    }
+    used = (used << 1) + hist[maxlen]
+    used == (1u32 << maxlen)
+}
+
+const CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// The first block's tree verdict: fdeflate rejects a missing end-of-block
+/// code and any incomplete tree (a litlen failure is mislabelled
+/// `BadCodeLengthHuffmanTree` there), with distance-table exceptions for
+/// all-zero and single length-1 codes. Repeat errors pass through to
+/// `flate`, which reports the same name.
+fn first_tree_error(data: &[u8]) -> TreeCheck {
+    let mut br = PreBits { data, pos: 0 }
+    let Some(v) = br.take(3) else {
+        return TreeCheck::TreeUndecided
+    }
+    let kind = v >> 1
+    if kind != 2 {
+        return TreeCheck::TreeOk
+    }
+    let Some(v) = br.take(5) else {
+        return TreeCheck::TreeUndecided
+    }
+    let hlit = v as usize + 257
+    let Some(v) = br.take(5) else {
+        return TreeCheck::TreeUndecided
+    }
+    let hdist = v as usize + 1
+    let Some(v) = br.take(4) else {
+        return TreeCheck::TreeUndecided
+    }
+    let hclen = v as usize + 4
+    if hlit > 286 {
+        return TreeCheck::BadTree("InvalidHlit")
+    }
+    if hdist > 30 {
+        return TreeCheck::BadTree("InvalidHdist")
+    }
+    let mut cl: [u8; 19] = [0; 19]
+    for i in 0..hclen {
+        cl[CL_ORDER[i]] = match br.take(3) {
+            Some(v) => v as u8
+            None => return TreeCheck::TreeUndecided
+        }
+    }
+    if !kraft_complete(cl.as_slice()) {
+        return TreeCheck::BadTree("BadCodeLengthHuffmanTree")
+    }
+    // Canonical decode of the code lengths with the CL tree.
+    let mut counts: [u32; 16] = [0; 16]
+    let mut s = 0
+    while s < 19 {
+        counts[cl[s] as usize] += 1
+        s += 1
+    }
+    counts[0] = 0
+    let mut first: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    let mut bits = 1
+    while bits <= 15 {
+        code = code + counts[bits - 1] << 1
+        first[bits] = code
+        bits += 1
+    }
+    let mut offs: [u32; 16] = [0; 16]
+    for b2 in 1..15 {
+        offs[b2 + 1] = offs[b2] + counts[b2]
+    }
+    let mut sorted: [u8; 19] = [0; 19]
+    let mut next_idx = offs
+    s = 0
+    while s < 19 {
+        let l = cl[s] as usize
+        if l > 0 {
+            sorted[next_idx[l] as usize] = s as u8
+            next_idx[l] += 1
+        }
+        s += 1
+    }
+    let total = hlit + hdist
+    let mut lengths: [u8; 320] = [0; 320]
+    let mut at = 0
+    while at < total {
+        let mut code2: u32 = 0
+        let mut found: Option<u32> = None
+        let mut len = 1
+        while len <= 15 {
+            let Some(bit) = br.take(1) else {
+                return TreeCheck::TreeUndecided
+            }
+            code2 = (code2 << 1) | bit
+            let c = counts[len as usize]
+            if c > 0 && code2 >= first[len as usize] && code2 < first[len as usize] + c {
+                let at2 = (offs[len as usize] + (code2 - first[len as usize])) as usize
+                found = Some(sorted[at2] as u32)
+                break
+            }
+            len += 1
+        }
+        let Some(symbol) = found else {
+            return TreeCheck::TreeOk
+        }
+        if symbol < 16 {
+            lengths[at] = symbol as u8
+            at += 1
+        } else if symbol == 16 {
+            if at == 0 {
+                return TreeCheck::TreeOk
+            }
+            let Some(v) = br.take(2) else {
+                return TreeCheck::TreeUndecided
+            }
+            let repeat = v as usize + 3
+            if at + repeat > total {
+                return TreeCheck::TreeOk
+            }
+            let value = lengths[at - 1]
+            for k in 0..repeat {
+                lengths[at] = value
+                at += 1
+            }
+        } else if symbol == 17 {
+            let Some(v) = br.take(3) else {
+                return TreeCheck::TreeUndecided
+            }
+            let repeat = v as usize + 3
+            if at + repeat > total {
+                return TreeCheck::TreeOk
+            }
+            at += repeat
+        } else {
+            let Some(v) = br.take(7) else {
+                return TreeCheck::TreeUndecided
+            }
+            let repeat = v as usize + 11
+            if at + repeat > total {
+                return TreeCheck::TreeOk
+            }
+            at += repeat
+        }
+    }
+    if lengths[256] == 0 {
+        return TreeCheck::BadTree("BadLiteralLengthHuffmanTree")
+    }
+    if !kraft_complete(lengths.slice(0, hlit)) {
+        return TreeCheck::BadTree("BadCodeLengthHuffmanTree")
+    }
+    let dist = lengths.slice(hlit, total)
+    let mut nonzero = 0
+    let mut only_len: u8 = 0
+    for &item in dist {
+        if item > 0 {
+            nonzero += 1
+            only_len = item
+        }
+    }
+    if nonzero == 0 || (nonzero == 1 && only_len == 1) {
+        return TreeCheck::TreeOk
+    }
+    if !kraft_complete(dist) {
+        return TreeCheck::BadTree("BadDistanceHuffmanTree")
+    }
+    TreeCheck::TreeOk
+}
+
+fn corrupt(name: &str) -> PngError {
+    bad(format("Corrupt deflate stream. {name}"))
+}
+
+struct Dec<'a> {
+    data: &'a [u8]
+    pos: usize
+    st: St
+    have_info: bool
+    w: u32
+    h: u32
+    depth: u8
+    ctype: u8
+    interlaced: bool
+    palette: Option<Vec<u8>>
+    trns: Option<Vec<u8>>
+    actl: bool
+    fctl: bool
+    bkgd: bool
+    cicp: bool
+    seq: Option<u32>
+    have_idat: bool
+    ready_idat: bool
+    ready_fdat: bool
+    cur_type: u32
+    cur_remaining: u32
+    chunk_len: u32
+    cur_action: u8
+    type_pos: usize
+    raw: Vec<u8>
+    raw_cap: usize
+    limit: usize
+    z_hdr: Vec<u8>
+    z_inf: Inflater
+    z_fed: bool
+    z_started: bool
+    z_err: Option<String>
+    z_end: bool
+    z_end_at: usize
+    z_inf_fed: usize
+    z_done: bool
+    z_full: bool
+    z_checked: bool
+    z_pre: Vec<u8>
+    z_late: Option<PngError>
+    deferred: Option<PngError>
+    out: Vec<u8>
+    frame_bytes: u64
+    filled: usize
+    available: usize
+    cur_start: usize
+    has_prev: bool
+    prev_at: usize
+    flushed: bool
+}
+
+impl<'a> Dec<'a> {
+    fn new(data: &'a [u8], limit: usize) -> Dec<'a> {
+        Dec {
+            data,
+            pos: 0,
+            st: St::Sig1,
+            have_info: false,
+            w: 0,
+            h: 0,
+            depth: 0,
+            ctype: 0,
+            interlaced: false,
+            palette: None,
+            trns: None,
+            actl: false,
+            fctl: false,
+            bkgd: false,
+            cicp: false,
+            seq: None,
+            have_idat: false,
+            ready_idat: true,
+            ready_fdat: false,
+            cur_type: 0,
+            cur_remaining: 0,
+            chunk_len: 0,
+            cur_action: 0,
+            type_pos: 0,
+            raw: Vec::new(),
+            raw_cap: 128,
+            limit,
+            z_hdr: Vec::new(),
+            z_inf: Inflater::new(0),
+            z_fed: false,
+            z_started: false,
+            z_err: None,
+            z_end: false,
+            z_end_at: 0,
+            z_inf_fed: 0,
+            z_done: false,
+            z_full: false,
+            z_checked: false,
+            z_pre: Vec::new(),
+            z_late: None,
+            deferred: None,
+            out: Vec::new(),
+            frame_bytes: 0,
+            filled: 0,
+            available: 0,
+            cur_start: 0,
+            has_prev: false,
+            prev_at: 0,
+            flushed: false,
+        }
+    }
+    /// `Limits::reserve_bytes`.
+    fn reserve(&mut self, bytes: usize) -> Result<(), PngError> {
+        if self.limit >= bytes {
+            self.limit -= bytes
+            Ok(())
+        } else {
+            Err(PngError::Limits)
+        }
+    }
+    fn avail_in(&self) -> usize {
+        self.data.len() - self.pos
+    }
+    /// `ReadDecoder::decode_next`: one `StreamingDecoder::update`.
+    fn decode_next(&mut self, img: bool) -> Result<Decoded, PngError> {
+        if self.pos >= self.data.len() {
+            if let Some(e) = self.z_late.take() {
+                return Err(e)
+            }
+            return Err(eof())
+        }
+        loop {
+            if self.pos >= self.data.len() {
+                return Ok(Decoded::Nothing)
+            }
+            match self.next_state(img)? {
+                Decoded::Nothing => {}
+                other => return Ok(other)
+            }
+        }
+    }
+    fn next_state(&mut self, img: bool) -> Result<Decoded, PngError> {
+        match self.st {
+            St::Sig1 => {
+                if self.avail_in() < 4 {
+                    self.pos = self.data.len()
+                    return Ok(Decoded::Nothing)
+                }
+                let ok = be32(self.data, self.pos) == 2303741511
+                self.pos += 4
+                if !ok {
+                    return Err(bad("Invalid PNG signature.".to_string()))
+                }
+                self.st = St::Sig2
+                Ok(Decoded::Nothing)
+            }
+            St::Sig2 => {
+                if self.avail_in() < 4 {
+                    self.pos = self.data.len()
+                    return Ok(Decoded::Nothing)
+                }
+                let ok = be32(self.data, self.pos) == 218765834
+                self.pos += 4
+                if !ok {
+                    return Err(bad("Invalid PNG signature.".to_string()))
+                }
+                self.st = St::Length
+                Ok(Decoded::Nothing)
+            }
+            St::Length => {
+                if self.avail_in() < 4 {
+                    self.pos = self.data.len()
+                    return Ok(Decoded::Nothing)
+                }
+                let len = be32(self.data, self.pos)
+                self.pos += 4
+                self.st = St::Type(len)
+                Ok(Decoded::Nothing)
+            }
+            St::Type(length) => self.on_type(length, img)
+            St::ReadData(t) => self.on_read_data(t)
+            St::ImageData(t) => {
+                let avail = self.avail_in()
+                let len = if (self.cur_remaining as usize) < avail {
+                    self.cur_remaining as usize
+                } else {
+                    avail
+                }
+                let consumed = if img {
+                    self.z_decompress(len)?
+                } else {
+                    len
+                }
+                self.pos += consumed
+                self.cur_remaining -= consumed as u32
+                if self.cur_remaining == 0 {
+                    self.st = St::Crc(t)
+                } else {
+                    self.st = St::ImageData(t)
+                }
+                Ok(Decoded::ImageData)
+            }
+            St::Crc(t) => self.on_crc(t)
+        }
+    }
+    fn on_type(&mut self, length: u32, img: bool) -> Result<Decoded, PngError> {
+        if self.avail_in() < 4 {
+            self.pos = self.data.len()
+            return Ok(Decoded::Nothing)
+        }
+        let t = be32(self.data, self.pos)
+        if !self.have_info && t != IHDR {
+            self.pos += 4
+            return Err(bad(format("{} chunk appeared before IHDR chunk", chunk_debug(t))))
+        }
+        if t != self.cur_type && (self.cur_type == IDAT || self.cur_type == FDAT) {
+            let finished = if img {
+                self.z_finish()?
+            } else {
+                true
+            }
+            if finished {
+                self.cur_type = t
+                self.ready_idat = false
+                self.ready_fdat = false
+                return Ok(Decoded::Flushed)
+            }
+            return Ok(Decoded::ImageData)
+        }
+        self.type_pos = self.pos
+        self.pos += 4
+        self.cur_type = t
+        self.cur_remaining = length
+        self.chunk_len = length
+        self.raw.clear()
+        if t == FDAT {
+            if !self.ready_fdat {
+                return Err(
+                    bad(
+                        "Unexpected restart of ".to_string() +
+                            &chunk_debug(FDAT) +
+                            " chunk sequence",
+                    ),
+                )
+            }
+            if length < 4 {
+                return Err(bad("fdAT chunk shorter than 4 bytes".to_string()))
+            }
+            return Err(bad("fdAT chunk after the default image".to_string()))
+        } else if t == IDAT {
+            if !self.ready_idat {
+                return Err(
+                    bad(
+                        "Unexpected restart of ".to_string() +
+                            &chunk_debug(IDAT) +
+                            " chunk sequence",
+                    ),
+                )
+            }
+            self.have_idat = true
+            self.cur_action = 0
+            self.z_fed = false
+            self.st = St::ImageData(t)
+        } else {
+            self.start_chunk(t, length)?
+        }
+        Ok(Decoded::ChunkBegin(t))
+    }
+    /// `StreamingDecoder::start_chunk`: the length range and what to do with the data.
+    fn start_chunk(&mut self, t: u32, length: u32) -> Result<(), PngError> {
+        let mut lo: u32 = 0
+        let mut hi: u32 = 2147483647
+        if t == IHDR {
+            lo = 13
+            hi = 13
+        } else if t == PLTE {
+            lo = 3
+            hi = 768
+        } else if t == IEND {
+            hi = 0
+        } else if t == SBIT {
+            lo = 1
+            hi = 4
+        } else if t == TRNS {
+            lo = 1
+            hi = 256
+        } else if t == PHYS {
+            lo = 9
+            hi = 9
+        } else if t == GAMA || t == CICP {
+            lo = 4
+            hi = 4
+        } else if t == ACTL || t == CLLI {
+            lo = 8
+            hi = 8
+        } else if t == FCTL {
+            lo = 26
+            hi = 26
+        } else if t == CHRM {
+            lo = 32
+            hi = 32
+        } else if t == SRGB {
+            lo = 1
+            hi = 1
+        } else if t == MDCV {
+            lo = 24
+            hi = 24
+        } else if t == BKGD {
+            lo = 1
+            hi = 6
+        } else if t == EXIF || t == ICCP || t == TEXT || t == ZTXT ||
+            t == ITXT {} else if is_critical(t) {
+            return Err(bad(format("Unrecognized critical chunk: {}", chunk_debug(t))))
+        } else {
+            self.cur_action = 1
+            self.st = St::ReadData(t)
+            return Ok(())
+        }
+        if length < lo || length > hi {
+            if t == IHDR || t == PLTE || t == IEND || t == FCTL {
+                return Err(bad(format("Chunk length wrong: {}", chunk_debug(t))))
+            }
+            self.cur_action = 2
+        } else {
+            self.cur_action = 0
+        }
+        self.st = St::ReadData(t)
+        Ok(())
+    }
+    fn on_read_data(&mut self, t: u32) -> Result<Decoded, PngError> {
+        while self.cur_remaining > 0 && self.pos < self.data.len() {
+            let process = self.cur_action == 0
+            if process && self.raw.len() == self.raw_cap {
+                if self.limit == 0 {
+                    return Err(PngError::Limits)
+                }
+                let step = if self.raw_cap < self.limit {
+                    self.raw_cap
+                } else {
+                    self.limit
+                }
+                self.reserve(step)?
+                self.raw_cap += step
+            }
+            let room = self.raw_cap - self.raw.len()
+            let mut n = self.avail_in()
+            if n > room {
+                n = room
+            }
+            if (self.cur_remaining as usize) < n {
+                n = self.cur_remaining as usize
+            }
+            if process {
+                let from = self.pos
+                self.raw.extend_from_slice(&self.data[from..from + n])
+            }
+            self.pos += n
+            self.cur_remaining -= n as u32
+        }
+        if self.cur_remaining == 0 {
+            self.st = St::Crc(t)
+        }
+        Ok(Decoded::Nothing)
+    }
+    fn on_crc(&mut self, t: u32) -> Result<Decoded, PngError> {
+        if self.avail_in() < 4 {
+            self.pos = self.data.len()
+            return Ok(Decoded::Nothing)
+        }
+        let val = be32(self.data, self.pos)
+        let sum = crc32(&self.data[self.type_pos..self.pos])
+        self.pos += 4
+        if val == sum {
+            if (t == IDAT || t == FDAT) && self.z_late.is_some() &&
+                self.available > self.cur_start {
+                let e = self.z_late.take().unwrap()
+                return Err(e)
+            }
+            if self.cur_action == 0 {
+                let decoded = self.parse_chunk(t)?
+                if t != IEND {
+                    self.st = St::Length
+                }
+                Ok(decoded)
+            } else {
+                self.st = St::Length
+                Ok(Decoded::Other)
+            }
+        } else if !is_critical(t) {
+            self.st = St::Length
+            Ok(Decoded::Other)
+        } else {
+            if (t == IDAT || t == FDAT) && self.z_late.is_some() &&
+                self.available > self.cur_start {
+                let e = bad(
+                    format(
+                        "CRC error: expected 0x{val:x} have 0x{sum:x} while decoding {} chunk.",
+                        chunk_debug(t),
+                    ),
+                )
+                self.z_late = None
+                self.deferred = Some(e)
+                self.st = St::Length
+                return Ok(Decoded::Other)
+            }
+            Err(
+                bad(
+                    format(
+                        "CRC error: expected 0x{val:x} have 0x{sum:x} while decoding {} chunk.",
+                        chunk_debug(t),
+                    ),
+                ),
+            )
+        }
+    }
+    /// `StreamingDecoder::parse_chunk`: ancillary format errors are dropped.
+    fn parse_chunk(&mut self, t: u32) -> Result<Decoded, PngError> {
+        let r = self.parse_chunk_inner(t)
+        let r = match r {
+            Err(e) => {
+                if is_eof(&e) {
+                    Err(bad(format("Chunk length wrong: {}", chunk_debug(t))))
+                } else {
+                    Err(e)
+                }
+            }
+            Ok(()) => Ok(())
+        }
+        match r {
+            Ok(()) => Ok(Decoded::ChunkComplete(t))
+            Err(e) => {
+                if let PngError::Format(_) = &e {
+                    if t != FCTL && !is_critical(t) {
+                        return Ok(Decoded::Other)
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+    fn parse_chunk_inner(&mut self, t: u32) -> Result<(), PngError> {
+        if t == IHDR {
+            self.parse_ihdr()
+        } else if t == PLTE {
+            if self.palette.is_some() {
+                return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(PLTE))))
+            }
+            self.palette = Some(self.raw.clone())
+            Ok(())
+        } else if t == ACTL {
+            self.parse_actl()
+        } else if t == FCTL {
+            self.parse_fctl()
+        } else if t == TRNS {
+            self.parse_trns()
+        } else if t == CICP {
+            self.parse_cicp()
+        } else if t == BKGD {
+            self.parse_bkgd()
+        } else if t == TEXT || t == ZTXT || t == ITXT {
+            let n = self.raw.len()
+            self.reserve(n)
+        } else {
+            Ok(())
+        }
+    }
+    fn parse_ihdr(&mut self) -> Result<(), PngError> {
+        if self.have_info {
+            return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(IHDR))))
+        }
+        let width = be32(&self.raw, 0)
+        let height = be32(&self.raw, 4)
+        if width == 0 || height == 0 {
+            return Err(bad("Invalid image dimensions".to_string()))
+        }
+        let depth = self.raw[8]
+        if depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16 {
+            return Err(bad(format("Invalid bit depth {depth}.")))
+        }
+        let ctype = self.raw[9]
+        if ctype != 0 && ctype != 2 && ctype != 3 && ctype != 4 && ctype != 6 {
+            return Err(bad(format("Invalid color type {ctype}.")))
+        }
+        let sub = depth < 8
+        if (sub && (ctype == 2 || ctype == 4 || ctype == 6)) || (depth == 16 && ctype == 3) {
+            return Err(
+                bad(
+                    format(
+                        "Invalid color/depth combination in header: {}/{}",
+                        color_name(ctype),
+                        depth_name(depth),
+                    ),
+                ),
+            )
+        }
+        let compression = self.raw[10]
+        if compression != 0 {
+            return Err(bad(format("Unknown compression method {compression}.")))
+        }
+        let filter = self.raw[11]
+        if filter != 0 {
+            return Err(bad(format("Unknown filter method {filter}.")))
+        }
+        let interlace = self.raw[12]
+        if interlace > 1 {
+            return Err(bad(format("Unknown interlace method {interlace}.")))
+        }
+        self.have_info = true
+        self.w = width
+        self.h = height
+        self.depth = depth
+        self.ctype = ctype
+        self.interlaced = interlace == 1
+        Ok(())
+    }
+    fn parse_actl(&mut self) -> Result<(), PngError> {
+        if self.have_idat {
+            return Err(bad(format("Chunk {} is invalid after IDAT chunk.", chunk_debug(ACTL))))
+        }
+        if self.actl {
+            return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(ACTL))))
+        }
+        let frames = be32(&self.raw, 0)
+        let plays = be32(&self.raw, 4)
+        if frames == 0 || frames > 2147483647 || plays > 2147483647 {
+            return Ok(())
+        }
+        self.actl = true
+        Ok(())
+    }
+    fn parse_fctl(&mut self) -> Result<(), PngError> {
+        let next = be32(&self.raw, 0)
+        match self.seq {
+            Some(s) => {
+                let expected = s.wrapping_add(1)
+                if next != expected {
+                    return Err(
+                        bad(format("Sequence is not in order, expected #{expected} got #{next}.")),
+                    )
+                }
+            }
+            None => {
+                if next != 0 {
+                    return Err(bad(format("Sequence is not in order, expected #0 got #{next}.")))
+                }
+            }
+        }
+        self.seq = Some(next)
+        self.z_hdr.clear()
+        self.z_checked = false
+        self.z_pre.clear()
+        self.z_late = None
+        self.deferred = None
+        self.z_started = false
+        self.ready_fdat = self.have_idat
+        let fw = be32(&self.raw, 4)
+        let fh = be32(&self.raw, 8)
+        let fx = be32(&self.raw, 12)
+        let fy = be32(&self.raw, 16)
+        let dispose = self.raw[24]
+        if dispose > 2 {
+            return Err(bad(format("Invalid dispose op {dispose}.")))
+        }
+        let blend = self.raw[25]
+        if blend > 1 {
+            return Err(bad(format("Invalid blend op {blend}.")))
+        }
+        if fw == 0 || fh == 0 {
+            return Err(bad("Invalid image dimensions".to_string()))
+        }
+        let in_x = self.w >= fx && fw <= self.w - fx
+        let in_y = self.h >= fy && fh <= self.h - fy
+        if !in_x || !in_y {
+            return Err(bad("Sub frame is out-of-bounds.".to_string()))
+        }
+        if !self.have_idat {
+            if fx != 0 || fy != 0 || fw != self.w || fh != self.h {
+                return Err(bad("Sub frame is out-of-bounds.".to_string()))
+            }
+        }
+        self.fctl = true
+        Ok(())
+    }
+    fn parse_trns(&mut self) -> Result<(), PngError> {
+        if self.trns.is_some() {
+            return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(PLTE))))
+        }
+        let mut v = self.raw.clone()
+        let len = v.len()
+        if self.ctype == 0 {
+            if len < 2 {
+                return Err(bad(format("Not enough palette entries, expect 2 got {len}.")))
+            }
+            if self.depth < 16 {
+                let a = v[1]
+                v[0] = a
+                v.truncate(1)
+            }
+            self.trns = Some(v)
+            Ok(())
+        } else if self.ctype == 2 {
+            if len < 6 {
+                return Err(bad(format("Not enough palette entries, expect 6 got {len}.")))
+            }
+            if self.depth < 16 {
+                let (a, b, c) = (v[1], v[3], v[5])
+                v[0] = a
+                v[1] = b
+                v[2] = c
+                v.truncate(3)
+            }
+            self.trns = Some(v)
+            Ok(())
+        } else if self.ctype == 3 {
+            if self.palette.is_none() {
+                return Err(bad(format("Chunk {} is invalid before PLTE chunk.", chunk_debug(TRNS))))
+            }
+            if self.have_idat {
+                return Err(
+                    bad(
+                        format(
+                            "Chunk {} must appear between PLTE and IDAT chunks.",
+                            chunk_debug(TRNS),
+                        ),
+                    ),
+                )
+            }
+            self.trns = Some(v)
+            Ok(())
+        } else {
+            Err(bad(format("Transparency chunk found for color type {}.", color_name(self.ctype))))
+        }
+    }
+    fn parse_cicp(&mut self) -> Result<(), PngError> {
+        if self.cicp {
+            return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(CICP))))
+        }
+        if self.palette.is_some() {
+            return Err(bad(format("Chunk {} is invalid after PLTE chunk.", chunk_debug(CICP))))
+        }
+        if self.have_idat {
+            return Err(bad(format("Chunk {} is invalid after IDAT chunk.", chunk_debug(CICP))))
+        }
+        let matrix = self.raw[2]
+        let flag = self.raw[3]
+        if flag > 1 {
+            return Err(PngError::Io("invalid data".to_string()))
+        }
+        if matrix != 0 {
+            return Err(PngError::Io("invalid data".to_string()))
+        }
+        self.cicp = true
+        Ok(())
+    }
+    fn parse_bkgd(&mut self) -> Result<(), PngError> {
+        if self.bkgd {
+            return Err(bad(format("Chunk {} must appear at most once.", chunk_debug(BKGD))))
+        }
+        if self.have_idat {
+            return Err(bad(format("Chunk {} is invalid after IDAT chunk.", chunk_debug(BKGD))))
+        }
+        let expected = if self.ctype == 3 {
+            if self.palette.is_none() {
+                return Err(PngError::Io("invalid data".to_string()))
+            }
+            1
+        } else if self.ctype == 0 || self.ctype == 4 {
+            2
+        } else {
+            6
+        }
+        if self.raw.len() != expected {
+            return Err(bad(format("Chunk length wrong: {}", chunk_debug(BKGD))))
+        }
+        self.bkgd = true
+        Ok(())
+    }
+    // ---- the zlib stream (`decoder/zlib.rs`) ----
+    /// Pending output not yet delivered to the unfiltering buffer.
+    fn pending(&self) -> usize {
+        self.out.len() - self.filled
+    }
+    fn remaining_bytes(&self) -> u64 {
+        self.frame_bytes - self.filled as u64
+    }
+    /// Give the inflater a chunk's data once; collect what it makes.
+    fn z_feed(&mut self, from: usize, len: usize) {
+        let data = self.data
+        let mut at = from
+        let end = from + len
+        while self.z_hdr.len() < 2 && at < end {
+            self.z_hdr.push(data[at])
+            at += 1
+        }
+        if self.z_hdr.len() == 2 && !self.z_started_header() {
+            let b0 = self.z_hdr[0] as u32
+            let b1 = self.z_hdr[1] as u32
+            if (b0 & 15) != 8 || (b0 & 240) > 112 || (b1 & 32) != 0 || ((b0 << 8) | b1) % 31 != 0 {
+                self.z_err = Some("BadZlibHeader".to_string())
+                return
+            }
+            self.z_hdr.push(0)
+        }
+        if self.z_err.is_some() || self.z_full {
+            return
+        }
+        if self.z_hdr.len() < 3 {
+            return
+        }
+        let rest = &data[at..end]
+        self.z_inf_fed += rest.len()
+        // fdeflate rejects incomplete first-block trees that `flate`
+        // accepts; check the header bytes before feeding any of them.
+        // Undecided means the header is split across chunks (or the
+        // stream ends inside it): buffer, and let the CRC / finish
+        // flush decide. A stream ending mid-header is not zero-padded
+        // into a fabricated tree error.
+        if !self.z_checked {
+            self.z_pre.extend_from_slice(rest)
+            let dec = first_tree_error(self.z_pre.as_slice())
+            match dec {
+                TreeCheck::BadTree(name) => {
+                    self.z_err = Some(name.to_string())
+                    self.z_pre.clear()
+                    return
+                }
+                TreeCheck::TreeUndecided => {
+                    if self.z_pre.len() <= 8192 {
+                        return
+                    }
+                    self.z_checked = true
+                    let pre = self.z_pre.slice(0, self.z_pre.len()).to_vec()
+                    self.z_pre.clear()
+                    self.z_push(&pre, false)
+                }
+                TreeCheck::TreeOk => {
+                    self.z_checked = true
+                    let pre = self.z_pre.slice(0, self.z_pre.len()).to_vec()
+                    self.z_pre.clear()
+                    self.z_push(&pre, false)
+                }
+            }
+            return
+        }
+        self.z_push(rest, false)
+    }
+    /// Feed deflate bytes to the inflater; `force_finish` is the
+    /// end-of-stream flush of a buffered first-block header.
+    fn z_push(&mut self, rest: &[u8], force_finish: bool) {
+        let cap = self.frame_bytes as usize
+        let mut result = self.z_inf.push(rest, &mut self.out)
+        // `flate` keeps 48 bits of look-ahead; at the last IDAT chunk the rest is flushed.
+        if let Ok(Status::NeedInput) = &result {
+            if force_finish || self.last_idat_chunk() {
+                result = match self.z_inf.finish(&mut self.out) {
+                    Err(why) => {
+                        // Zero padding can fake an error when the chunk was cut short.
+                        let whole = self.type_pos + 12 + self.chunk_len as usize <= self.data.len()
+                        if why.message().starts_with("the stream ends") || !whole {
+                            Ok(Status::NeedInput)
+                        } else {
+                            Err(why)
+                        }
+                    }
+                    ok => ok
+                }
+            }
+        }
+        match result {
+            Ok(status) => {
+                if let Status::Done = status {
+                    if !self.z_end {
+                        self.z_end = true
+                        self.z_end_at = self.z_inf.consumed()
+                    }
+                }
+                if self.out.len() >= cap {
+                    self.out.truncate(cap)
+                    self.z_full = true
+                }
+            }
+            Err(why) => {
+                let name = fdeflate_name(why.message())
+                if name == "InvalidCodeLengthRepeat" && self.out.len() >= cap {
+                    // At a full frame this error sits in the next block's
+                    // code lengths: rows are unfiltered first (a filter
+                    // error wins), and it surfaces at the chunk CRC.
+                    self.out.truncate(cap)
+                    self.z_full = true
+                    self.z_late = Some(corrupt(name))
+                } else if self.out.len() > cap ||
+                    (self.out.len() == cap &&
+                        (name == "InvalidLiteralLengthCode" || name == "InvalidDistanceCode" ||
+                            name == "DistanceTooFarBack")) {
+                    // With the frame full only block-header errors still show:
+                    // fdeflate reads the end of block and the next header but
+                    // no further symbol.
+                    self.out.truncate(cap)
+                    self.z_full = true
+                } else {
+                    self.z_err = Some(name.to_string())
+                }
+            }
+        }
+    }
+    /// Whether the chunk being fed is the last of the IDAT run (the next chunk is not IDAT).
+    fn last_idat_chunk(&self) -> bool {
+        let next = self.type_pos + 12 + self.chunk_len as usize
+        if next + 4 > self.data.len() {
+            return true
+        }
+        be32(self.data, next) != IDAT
+    }
+    /// The zlib header was already accepted (a marker byte follows it).
+    fn z_started_header(&self) -> bool {
+        self.z_hdr.len() > 2
+    }
+    /// `ZlibStream::decompress` for the chunk bytes `[pos, pos + len)`: how many are consumed.
+    fn z_decompress(&mut self, len: usize) -> Result<usize, PngError> {
+        if self.z_done {
+            return Ok(len)
+        }
+        if !self.z_fed {
+            self.z_fed = true
+            let from = self.pos
+            self.z_feed(from, len)
+        }
+        let room = {
+            let rem = self.remaining_bytes()
+            if rem < GROWTH as u64 {
+                rem as usize
+            } else {
+                GROWTH
+            }
+        }
+        let avail = self.pending()
+        if avail <= room {
+            if let Some(name) = &self.z_err {
+                let name = name.clone()
+                if name == "BadZlibHeader" {
+                    return Err(bad("Corrupt deflate stream. BadZlibHeader".to_string()))
+                }
+                return Err(corrupt(&name))
+            }
+        }
+        let take = if avail < room {
+            avail
+        } else {
+            room
+        }
+        self.deliver(take)
+        self.z_started = true
+        if self.pending() == 0 && self.z_err.is_none() {
+            // Trailer complete: the stream is done.
+            if self.z_end && self.z_inf_fed >= self.z_end_at + 4 && !self.z_full {
+                self.z_done = true
+                self.available = self.filled
+            }
+            // A feed after the end only adds trailer bytes.
+            return Ok(len)
+        }
+        Ok(0)
+    }
+    /// Move `take` bytes into the unfiltering window and update `available`.
+    fn deliver(&mut self, take: usize) {
+        self.filled += take
+        if self.z_done {
+            self.available = self.filled
+        } else if self.filled >= LOOKBACK {
+            let na = self.filled - LOOKBACK
+            if na > self.available {
+                self.available = na
+            }
+        }
+        if self.remaining_bytes() == 0 {
+            self.available = self.filled
+        }
+    }
+    /// `ZlibStream::finish`: whether the stream's flush is complete.
+    fn z_finish(&mut self) -> Result<bool, PngError> {
+        if !self.z_checked && !self.z_pre.is_empty() {
+            // The stream ended inside the first block header: feed the
+            // buffered bytes with the finishing flush, as before.
+            self.z_checked = true
+            let pre = self.z_pre.slice(0, self.z_pre.len()).to_vec()
+            self.z_pre.clear()
+            self.z_push(&pre, true)
+            if let Some(name) = &self.z_err {
+                let name = name.clone()
+                return Err(corrupt(&name))
+            }
+        }
+        if let Some(e) = self.deferred.take() {
+            return Err(e)
+        }
+        if let Some(e) = self.z_late.take() {
+            return Err(e)
+        }
+        if !self.z_started || self.z_done {
+            return Ok(true)
+        }
+        if self.remaining_bytes() == 0 {
+            return Ok(true)
+        }
+        Err(corrupt("InsufficientInput"))
+    }
+}
+
+/// `Adam7` pass constants: x step, x offset, y step, y offset.
+const PASSES: [[u32; 4]; 7] = [
+    [8, 0, 8, 0],
+    [8, 4, 8, 0],
+    [4, 0, 8, 4],
+    [4, 2, 4, 0],
+    [2, 0, 4, 2],
+    [2, 1, 2, 0],
+    [1, 0, 2, 1],
+]
+
+fn count_samples(pass: usize, width: u32) -> u32 {
+    let p = PASSES[pass]
+    let w = if width > p[1] {
+        width - p[1]
+    } else {
+        0
+    }
+    (w + p[0] - 1) / p[0]
+}
+
+fn count_lines(pass: usize, height: u32) -> u32 {
+    let p = PASSES[pass]
+    let h = if height > p[3] {
+        height - p[3]
+    } else {
+        0
+    }
+    (h + p[2] - 1) / p[2]
+}
+
+/// Samples per row and rows of Adam7 pass `pass` (0-based) in a `w` x `h` image.
+pub fn pass_samples_lines(pass: usize, w: u32, h: u32) -> (u32, u32) {
+    (count_samples(pass, w), count_lines(pass, h))
+}
+
+/// `unfilter` of `filter/mod.rs`; `prev` empty is a zero row.
+fn unfilter(filter: u8, bpp: usize, prev: &[u8], row: &mut [u8]) {
+    let n = row.len()
+    let has_prev = prev.len() > 0
+    if filter == 1 || (filter == 4 && !has_prev) {
+        for i in bpp..n {
+            row[i] = row[i].wrapping_add(row[i - bpp])
+        }
+    } else if filter == 2 {
+        if has_prev {
+            let up = prev.slice(0, n)
+            for i in 0..n {
+                row[i] = row[i].wrapping_add(up[i])
+            }
+        }
+    } else if filter == 3 {
+        let k = bpp.min(n)
+        if has_prev {
+            let up = prev.slice(0, n)
+            for i in 0..k {
+                row[i] = row[i].wrapping_add(up[i] / 2)
+            }
+            for i in k..n {
+                let sum = row[i - bpp] as u32 + up[i] as u32
+                row[i] = row[i].wrapping_add((sum / 2) as u8)
+            }
+        } else {
+            for i in k..n {
+                row[i] = row[i].wrapping_add(row[i - bpp] / 2)
+            }
+        }
+    } else if filter == 4 {
+        // With `a` and `c` zero the predictor is `b`.
+        let up = prev.slice(0, n)
+        let k = bpp.min(n)
+        for i in 0..k {
+            row[i] = row[i].wrapping_add(up[i])
+        }
+        for i in k..n {
+            let a = row[i - bpp] as i32
+            let b = up[i] as i32
+            let c = up[i - bpp] as i32
+            let pa = (b - c).abs()
+            let pb = (a - c).abs()
+            let pc = (a - c + (b - c)).abs()
+            let mut out = a
+            let mut min = pa
+            if pb < min {
+                min = pb
+                out = b
+            }
+            if pc < min {
+                out = c
+            }
+            row[i] = row[i].wrapping_add(out as u8)
+        }
+    }
+}
+
+/// The value of pixel `i` in a row of `depth`-bit samples (MSB first).
+fn sample_at(row: &[u8], i: usize, depth: u8) -> u8 {
+    if depth == 8 {
+        return row[i]
+    }
+    let d = depth as usize
+    let bit = i * d
+    let shift = 8 - d - bit % 8
+    let mask = (1u32 << d) - 1
+    (((row[bit / 8] as u32) >> shift) & mask) as u8
+}
+
+/// A row transform built once from the header, palette and `tRNS`.
+struct Transform {
+    kind: u8
+    depth: u8
+    channels: usize
+    table: Vec<u8>
+    trns: Vec<u8>
+}
+
+impl Transform {
+    fn apply(&self, row: &[u8], out: &mut [u8]) {
+        let k = self.kind
+        if k == 0 {
+            out.copy_from_slice(row.slice(0, out.len()))
+        } else if k == 1 {
+            let n = out.len() / 3
+            for x in 0..n {
+                let t = sample_at(row, x, self.depth) as usize * 4
+                out[x * 3] = self.table[t]
+                out[x * 3 + 1] = self.table[t + 1]
+                out[x * 3 + 2] = self.table[t + 2]
+            }
+        } else if k == 2 {
+            let n = out.len() / 4
+            for x in 0..n {
+                let t = sample_at(row, x, self.depth) as usize * 4
+                out[x * 4] = self.table[t]
+                out[x * 4 + 1] = self.table[t + 1]
+                out[x * 4 + 2] = self.table[t + 2]
+                out[x * 4 + 3] = self.table[t + 3]
+            }
+        } else if k == 3 {
+            let scale = (255 / ((1u32 << self.depth) - 1)) as u8
+            let n = out.len()
+            for x in 0..n {
+                out[x] = sample_at(row, x, self.depth) * scale
+            }
+        } else if k == 4 {
+            let scale = (255 / ((1u32 << self.depth) - 1)) as u8
+            let n = out.len() / 2
+            for x in 0..n {
+                let p = sample_at(row, x, self.depth)
+                out[x * 2 + 1] = if p == self.trns[0] {
+                    0
+                } else {
+                    255
+                }
+                out[x * 2] = p * scale
+            }
+        } else if k == 5 {
+            let c = self.channels
+            let n = out.len() / (c + 1)
+            for x in 0..n {
+                let mut same = self.trns.len() == c
+                for j in 0..c {
+                    out[x * (c + 1) + j] = row[x * c + j]
+                    if same && self.trns[j] != row[x * c + j] {
+                        same = false
+                    }
+                }
+                out[x * (c + 1) + c] = if same {
+                    0
+                } else {
+                    255
+                }
+            }
+        } else {
+            let c = self.channels * 2
+            let n = out.len() / (c + 2)
+            for x in 0..n {
+                let mut same = self.trns.len() == c
+                for j in 0..c {
+                    out[x * (c + 2) + j] = row[x * c + j]
+                    if same && self.trns[j] != row[x * c + j] {
+                        same = false
+                    }
+                }
+                let a: u8 = if same {
+                    0
+                } else {
+                    255
+                }
+                out[x * (c + 2) + c] = a
+                out[x * (c + 2) + c + 1] = a
+            }
+        }
+    }
+}
+
+impl<'a> Dec<'a> {
+    /// The output color type and depth after `EXPAND`.
+    fn out_color(&self, with_trns: bool) -> (u8, u8) {
+        let depth = if self.depth < 8 {
+            8
+        } else {
+            self.depth
+        }
+        let has = with_trns && self.trns.is_some()
+        let c = if self.ctype == 0 && has {
+            4
+        } else if self.ctype == 2 && has {
+            6
+        } else if self.ctype == 3 && has {
+            6
+        } else if self.ctype == 3 {
+            2
+        } else {
+            self.ctype
+        }
+        (c, depth)
+    }
+    fn out_line(&self, width: u32) -> usize {
+        let (c, d) = self.out_color(true)
+        (raw_row_length(c, d, width) - 1) as usize
+    }
+    fn bytes_per_pixel_in(&self) -> usize {
+        let b = samples(self.ctype) * (self.depth as usize + 7 >> 3)
+        b
+    }
+    /// `read_until_image_data` and the frame setup that follows it.
+    fn read_until_image_data(&mut self) -> Result<(), PngError> {
+        loop {
+            match self.decode_next(false)? {
+                Decoded::ChunkBegin(t) => {
+                    if t == IDAT || t == FDAT {
+                        break
+                    }
+                }
+                Decoded::ChunkComplete(t) => {
+                    if t == IEND {
+                        return Err(bad("IDAT or fdAT chunk is missing.".to_string()))
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut bytes: u128 = 0
+        if self.interlaced {
+            for p in 0..7 {
+                bytes += raw_row_length(self.ctype, self.depth, count_samples(p, self.w)) *
+                    count_lines(p, self.h) as u128
+            }
+        } else {
+            bytes = raw_row_length(self.ctype, self.depth, self.w) * self.h as u128
+        }
+        self.frame_bytes = bytes as u64
+        // The whole stream is kept; deflate expands at most 1032:1.
+        let most = (self.data.len() - self.pos).saturating_mul(1032)
+        self.out = Vec::with_capacity((self.frame_bytes as usize).min(most).saturating_add(4096))
+        self.filled = 0
+        self.available = 0
+        self.cur_start = 0
+        self.has_prev = false
+        self.z_inf = Inflater::new((self.frame_bytes as usize).saturating_add(SLACK))
+        let line = self.out_line(self.w)
+        self.reserve(line)?
+        if self.interlaced {
+            // `out` keeps every pass's rows until the pixels are placed.
+            self.reserve(self.frame_bytes as usize)?
+        }
+        Ok(())
+    }
+    /// `next_raw_interlaced_row`: unfilter the next row of `rowlen` bytes (filter byte included)
+    /// in place in `out` and give where its data starts. The inflater no longer reads it: it is
+    /// 32 KiB behind the output, or the stream is over.
+    fn next_raw_row(&mut self, rowlen: usize, bpp: usize) -> Result<usize, PngError> {
+        loop {
+            let mutable = if self.available > self.cur_start {
+                self.available - self.cur_start
+            } else {
+                0
+            }
+            if mutable >= rowlen {
+                break
+            }
+            if self.flushed || self.remaining_bytes() == 0 {
+                return Err(
+                    bad("IDAT or fDAT chunk does not have enough data for image.".to_string()),
+                )
+            }
+            match self.decode_next(true) {
+                Ok(Decoded::Flushed) => {
+                    self.flushed = true
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    if is_eof(&e) && self.filled - self.cur_start >= rowlen {
+                        break
+                    }
+                    return Err(e)
+                }
+            }
+        }
+        let filter = self.out[self.cur_start]
+        if filter > 4 {
+            return Err(bad(format("Unknown filter method {filter}.")))
+        }
+        let from = self.cur_start + 1
+        let (head, tail) = self.out.split_at_mut(from)
+        let prev = if self.has_prev {
+            head.slice(self.prev_at, self.prev_at + rowlen - 1)
+        } else {
+            head.slice(0, 0)
+        }
+        unfilter(filter, bpp, prev, &mut tail[..rowlen - 1])
+        self.has_prev = true
+        self.prev_at = from
+        self.cur_start += rowlen
+        Ok(from)
+    }
+    /// `create_transform_fn`.
+    fn make_transform(&self) -> Result<Transform, PngError> {
+        let mut t = Transform {
+            kind: 0,
+            depth: self.depth,
+            channels: samples(self.ctype),
+            table: Vec::new(),
+            trns: Vec::new(),
+        }
+        let has_trns = self.trns.is_some()
+        if let Some(v) = &self.trns {
+            t.trns = v.clone()
+        }
+        if self.ctype == 3 {
+            let Some(p) = &self.palette else {
+                return Err(bad("Missing palette of indexed image.".to_string()))
+            }
+            let palette = p.clone()
+            if palette.len() % 3 != 0 {
+                return Err(
+                    PngError::Img(
+                        ImageError::Parameter(
+                            "png panics: palette length is not a multiple of 3".to_string(),
+                        ),
+                    ),
+                )
+            }
+            let n = palette.len() / 3
+            let mut table: Vec<u8> = Vec::new()
+            for _ in 0..256 {
+                table.push(0)
+                table.push(0)
+                table.push(0)
+                table.push(255)
+            }
+            for k in 0..n {
+                table[k * 4] = palette[k * 3]
+                table[k * 4 + 1] = palette[k * 3 + 1]
+                table[k * 4 + 2] = palette[k * 3 + 2]
+                table[k * 4 + 3] = 255
+            }
+            let alpha_len = if t.trns.len() <= n {
+                t.trns.len()
+            } else {
+                0
+            }
+            for k in 0..alpha_len {
+                table[k * 4 + 3] = t.trns[k]
+            }
+            t.table = table
+            t.kind = if has_trns {
+                2
+            } else {
+                1
+            }
+        } else if (self.ctype == 0 || self.ctype == 4) && self.depth < 8 {
+            t.kind = if has_trns {
+                4
+            } else {
+                3
+            }
+        } else if (self.ctype == 0 || self.ctype == 2) && has_trns {
+            t.kind = if self.depth == 8 {
+                5
+            } else {
+                6
+            }
+        }
+        Ok(t)
+    }
+    /// `finish_decoding`: read to the end of the image data.
+    fn finish_decoding(&mut self) -> Result<(), PngError> {
+        if !self.flushed {
+            loop {
+                if let Decoded::Flushed = self.decode_next(false)? {
+                    break
+                }
+            }
+            self.flushed = true
+        }
+        if let Some(e) = self.deferred.take() {
+            return Err(e)
+        }
+        if let Some(e) = self.z_late.take() {
+            return Err(e)
+        }
+        Ok(())
+    }
+    /// `Reader::next_frame` into `buf`: appended row by row, or for an interlaced image filled
+    /// in after `buf` is zeroed to `out_line * height`.
+    fn read_frame(&mut self, buf: &mut Vec<u8>, total: usize) -> Result<(), PngError> {
+        let bpp = self.bytes_per_pixel_in()
+        let stride = self.out_line(self.w)
+        let (oc, od) = self.out_color(true)
+        let opp = samples(oc) * (od as usize / 8)
+        let mut transform: Option<Transform> = None
+        let mut in_place = false
+        if !self.interlaced {
+            let rowlen = raw_row_length(self.ctype, self.depth, self.w) as usize
+            for y in 0..self.h as usize {
+                let from = self.next_raw_row(rowlen, bpp)?
+                if transform.is_none() {
+                    let t = self.make_transform()?
+                    in_place = t.kind == 0
+                    if !in_place {
+                        self.reserve(total)?
+                        buf.reserve(total)
+                    }
+                    transform = Some(t)
+                }
+                if in_place {
+                    // Rows already unfiltered are compacted to the front of `out`, which becomes
+                    // the image; the inflater only reads its last 32 KiB.
+                    self.out.copy_within(from..from + stride, y * stride)
+                    self.prev_at = y * stride
+                } else if let Some(t) = &transform {
+                    let at = buf.len()
+                    grow_zeroed(buf, at + stride)
+                    t.apply(self.out.slice(from, from + rowlen - 1), &mut buf[at..at + stride])
+                }
+            }
+        } else {
+            // The Adam7 pixel buffer lives next to the inflated rows.
+            self.reserve(total)?
+            buf.reserve(total)
+            grow_zeroed(buf, total)
+            for pass in 0..7 {
+                let samples_n = count_samples(pass, self.w)
+                if samples_n == 0 {
+                    continue
+                }
+                let lines = count_lines(pass, self.h)
+                let p = PASSES[pass]
+                for line in 0..lines {
+                    if line == 0 {
+                        self.has_prev = false
+                    }
+                    let rowlen = raw_row_length(self.ctype, self.depth, samples_n) as usize
+                    let from = self.next_raw_row(rowlen, bpp)?
+                    if transform.is_none() {
+                        transform = Some(self.make_transform()?)
+                    }
+                    let out_len = self.out_line(samples_n)
+                    let mut tmp: Vec<u8> = vec![0; out_len]
+                    if let Some(t) = &transform {
+                        t.apply(self.out.slice(from, from + rowlen - 1), &mut tmp)
+                    }
+                    let y = (p[2] * line + p[3]) as usize
+                    for i in 0..samples_n as usize {
+                        let x = i as u32 * p[0] + p[1]
+                        let dst = y * stride + x as usize * opp
+                        for j in 0..opp {
+                            buf[dst + j] = tmp[i * opp + j]
+                        }
+                    }
+                }
+            }
+        }
+        self.finish_decoding()?
+        if in_place {
+            *buf = mem::take(&mut self.out)
+            buf.truncate(total)
+        }
+        Ok(())
+    }
+}
+
+fn to_image_error(e: PngError) -> ImageError {
+    match e {
+        PngError::Io(text) => ImageError::Io(text)
+        PngError::Format(text) => ImageError::decoding(ImageFormat::Png, &text)
+        PngError::Limits => ImageError::Limits(LimitKind::InsufficientMemory)
+        PngError::Img(e) => e
+    }
+}
+
+fn check_dimensions(limits: &Limits, w: u32, h: u32) -> Result<(), PngError> {
+    if let Some(mw) = limits.max_image_width {
+        if w > mw {
+            return Err(PngError::Img(ImageError::Limits(LimitKind::Dimension)))
+        }
+    }
+    if let Some(mh) = limits.max_image_height {
+        if h > mh {
+            return Err(PngError::Img(ImageError::Limits(LimitKind::Dimension)))
+        }
+    }
+    Ok(())
+}
+
+fn run(d: &mut Dec, limits: &Limits) -> Result<DynamicImage, PngError> {
+    while !d.have_info {
+        d.decode_next(false)?
+    }
+    check_dimensions(limits, d.w, d.h)?
+    let (c0, d0) = d.out_color(false)
+    let line0 = raw_row_length(c0, d0, d.w) - 1
+    if line0 * d.h as u128 > ISIZE_MAX {
+        return Err(PngError::Limits)
+    }
+    d.read_until_image_data()?
+    let (oc, od) = d.out_color(true)
+    let ct = if oc == 0 && od == 8 {
+        ColorType::L8
+    } else if oc == 0 {
+        ColorType::L16
+    } else if oc == 4 && od == 8 {
+        ColorType::La8
+    } else if oc == 4 {
+        ColorType::La16
+    } else if oc == 2 && od == 8 {
+        ColorType::Rgb8
+    } else if oc == 2 {
+        ColorType::Rgb16
+    } else if od == 8 {
+        ColorType::Rgba8
+    } else {
+        ColorType::Rgba16
+    }
+    // `limits.reserve(total_bytes)` then the dimension re-check.
+    let total_u = d.w as u128 * d.h as u128 * ct.bytes_per_pixel() as u128
+    let total = if total_u > u64::MAX as u128 {
+        u64::MAX
+    } else {
+        total_u as u64
+    }
+    if let Some(max) = limits.max_alloc {
+        if max < total {
+            return Err(PngError::Img(ImageError::Limits(LimitKind::InsufficientMemory)))
+        }
+    }
+    check_dimensions(limits, d.w, d.h)?
+    if total as u128 > ISIZE_MAX {
+        return Err(PngError::Img(ImageError::Limits(LimitKind::InsufficientMemory)))
+    }
+    let mut buf: Vec<u8> = Vec::new()
+    d.read_frame(&mut buf, total as usize)?
+    Ok(make_image(ct, d.w, d.h, buf))
+}
+
+/// Append zeros to `v` until it is `len` long, a block at a time.
+pub fn grow_zeroed(v: &mut Vec<u8>, len: usize) {
+    let zeros: [u8; 1024] = [0; 1024]
+    while v.len() < len {
+        let k = (len - v.len()).min(1024)
+        v.extend_from_slice(zeros.slice(0, k))
+    }
+}
+
+fn make_image(ct: ColorType, w: u32, h: u32, buf: Vec<u8>) -> DynamicImage {
+    let wide = ct.bytes_per_pixel() / ct.channels() as u64 == 2
+    if !wide {
+        let img = Img8 { width: w, height: h, data: buf }
+        return match ct {
+            ColorType::L8 => DynamicImage::L8(img)
+            ColorType::La8 => DynamicImage::La8(img)
+            ColorType::Rgb8 => DynamicImage::Rgb8(img)
+            _ => DynamicImage::Rgba8(img)
+        }
+    }
+    let mut data: Vec<u16> = Vec::with_capacity(buf.len() / 2)
+    let mut i = 0
+    while i + 1 < buf.len() {
+        data.push(((buf[i] as u16) << 8) | buf[i + 1] as u16)
+        i += 2
+    }
+    let img = Img16 { width: w, height: h, data }
+    match ct {
+        ColorType::L16 => DynamicImage::L16(img)
+        ColorType::La16 => DynamicImage::La16(img)
+        ColorType::Rgb16 => DynamicImage::Rgb16(img)
+        _ => DynamicImage::Rgba16(img)
+    }
+}
+
+/// Decode a PNG as `image::load_from_memory` does, under `limits`.
+pub fn decode(data: &[u8], limits: &Limits) -> Result<DynamicImage, ImageError> {
+    let limit = match limits.max_alloc {
+        Some(n) => usize::saturating_from(n)
+        None => usize::MAX
+    }
+    let mut d = Dec::new(data, limit)
+    match run(&mut d, limits) {
+        Ok(img) => Ok(img)
+        Err(e) => Err(to_image_error(e))
+    }
+}

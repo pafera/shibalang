@@ -1,0 +1,180 @@
+// The matcher answers an impl's bounds from the caller's bounds, takes
+// a projection in the impl's type at its normal form, lets an unannotated
+// literal be rustc's `i32`, binds a const parameter once, and asks `Sized`
+// only of a parameter that is not a bare ADT argument. Every case has its
+// rustc twin, checked; E0801 is rustc's E0382, E0805 its lifetime error.
+use std::marker::PhantomData
+
+struct Pin<'a> {
+    x: &'a str
+}
+
+impl Clone for Pin<'static> {
+    fn clone(&self) -> Pin<'static> {
+        Pin { x: self.x }
+    }
+}
+
+impl Copy for Pin<'static> {}
+
+trait Tr {}
+
+impl Tr for u8 {}
+
+trait Pa {
+    type A
+}
+
+impl Pa for u8 {
+    type A = u16
+}
+
+// `PhantomData<str>` is a `Copy` unit: no `Sized` demand of a bare argument.
+fn ph_unsized() -> usize {
+    let p: PhantomData<str> = PhantomData
+    let a = p
+    let b = p
+    0
+}
+
+struct We<T> {
+    v: T
+}
+
+impl<T> Clone for We<T> where T: Copy {
+    fn clone(&self) -> We<T> {
+        We { v: self.v }
+    }
+}
+
+impl<T> Copy for We<T> where T: Copy + Tr {}
+
+fn env_holds<T>(w: We<T>) -> usize where T: Copy + Tr {
+    let a = w
+    let b = w
+    0
+}
+
+fn env_missing<T>(w: We<T>) -> usize where T: Copy {
+    let a = w
+    let b = w //~ E0801 60:13
+    0
+}
+
+struct Ws<T> {
+    v: T
+}
+
+impl<T> Clone for Ws<T> where T: Copy {
+    fn clone(&self) -> Ws<T> {
+        Ws { v: self.v }
+    }
+}
+
+impl<T> Copy for Ws<(T, Pin<'static>)> where T: Copy {}
+
+fn env_static<'a, T>(w: Ws<(T, Pin<'a>)>) -> usize where T: Copy {
+    let a = w //~ E0805 77:13
+    let b = w
+    0
+}
+
+struct Wq<T, U> {
+    t: T
+    u: PhantomData<U>
+}
+
+impl<T, U> Clone for Wq<T, U> where T: Copy {
+    fn clone(&self) -> Wq<T, U> {
+        Wq { t: self.t, u: PhantomData }
+    }
+}
+
+impl<T> Copy for Wq<T, <T as Pa>::A> where T: Pa + Copy {}
+
+fn proj_ok(w: Wq<u8, u16>) -> usize {
+    let a = w
+    let b = w
+    0
+}
+
+fn proj_bad(w: Wq<u8, u32>) -> usize {
+    let a = w
+    let b = w //~ E0801 103:13
+    0
+}
+
+struct CLit<T> {
+    v: T
+}
+
+impl<T> Clone for CLit<T> where T: Copy {
+    fn clone(&self) -> CLit<T> {
+        CLit { v: self.v }
+    }
+}
+
+impl<T> Copy for CLit<(T, i32)> where T: Copy {}
+
+fn lit_i32() -> usize {
+    let w = CLit { v: (2u8, 1) }
+    let a = w
+    let b = w
+    0
+}
+
+struct CLitU8<T> {
+    v: T
+}
+
+impl<T> Clone for CLitU8<T> where T: Copy {
+    fn clone(&self) -> CLitU8<T> {
+        CLitU8 { v: self.v }
+    }
+}
+
+impl<T> Copy for CLitU8<(T, u8)> where T: Copy {}
+
+fn lit_u8() -> usize {
+    let w = CLitU8 { v: (5u8, 1) }
+    let a = w
+    let b = w //~ E0801 141:13
+    0
+}
+
+struct CC1<T> {
+    v: T
+}
+
+impl<T> Clone for CC1<T> where T: Copy {
+    fn clone(&self) -> CC1<T> {
+        CC1 { v: self.v }
+    }
+}
+
+impl<const N: usize> Copy for CC1<[[&'static str; N]; N]> {}
+
+// `N` is 2 and 3 at once: the impl does not apply, so `s` owes no `'static`.
+fn const_twice(s: &str) -> usize {
+    let w = CC1 { v: [[s, s], [s, s], [s, s]] }
+    let a = w
+    0
+}
+
+struct CE2<T> {
+    v: T
+}
+
+impl<T> Clone for CE2<T> where T: Copy {
+    fn clone(&self) -> CE2<T> {
+        CE2 { v: self.v }
+    }
+}
+
+impl Copy for CE2<[&'static str; 2]> {}
+
+// `[_; M]` is not `[_; 2]` for a generic `M`.
+fn const_generic<const M: usize>(w: CE2<[&str; M]>) -> usize {
+    let a = w
+    0
+}

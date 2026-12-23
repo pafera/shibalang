@@ -1,0 +1,144 @@
+//! stdout:
+//! empty 0
+//! one 7
+//! front 1 2 3 4
+//! back 4 3 2 1
+//! meet 1 4 2 3
+//! empty len 0
+//! rev 4 3 2 1
+//! bytes 6 back 6
+//! u8 250 251 252 253 254
+//! near-max 9223372036854775805 9223372036854775806
+//! exit: 0
+use std::iter::DoubleEndedIterator
+use std::iter::ExactSizeIterator
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::slice::Iter
+
+fn main() {
+    let empty: Vec<i64> = Vec::new()
+    let mut count = 0
+    for value in empty.iter() {
+        count += *value
+    }
+    println("empty {count}")
+
+    let one = [7]
+    for value in one.iter() {
+        println("one {}", *value)
+    }
+
+    let four = [1, 2, 3, 4]
+    print("front")
+    let mut front = four.iter()
+    loop {
+        match front.next() {
+            Some(value) => {
+                print(" {}", *value)
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("")
+    print("back")
+    let mut back = four.iter()
+    loop {
+        match back.next_back() {
+            Some(value) => {
+                print(" {}", *value)
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("")
+
+    // Both ends at once: they meet in the middle and then stop.
+    print("meet")
+    let mut both = four.iter()
+    let mut more = true
+    while more {
+        match both.next() {
+            Some(value) => {
+                print(" {}", *value)
+            }
+            None => {
+                more = false
+            }
+        }
+        if more {
+            match both.next_back() {
+                Some(value) => {
+                    print(" {}", *value)
+                }
+                None => {
+                    more = false
+                }
+            }
+        }
+    }
+    println("")
+    println("empty len {}", empty.iter().len())
+
+    let mut reversed = four.iter().rev()
+    print("rev")
+    loop {
+        match reversed.next() {
+            Some(value) => {
+                print(" {}", *value)
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("")
+
+    let text = "héllo"
+    let mut bytes = text.bytes()
+    let mut total = 0
+    loop {
+        match bytes.next() {
+            Some(_) => {
+                total += 1
+            }
+            None => {
+                break
+            }
+        }
+    }
+    let mut back_bytes = text.bytes()
+    let mut tail = 0
+    loop {
+        match back_bytes.next_back() {
+            Some(_) => {
+                tail += 1
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("bytes {total} back {tail}")
+
+    print("u8")
+    let mut index = 250u8
+    while index < 255 {
+        print(" {index}")
+        index += 1
+    }
+    println("")
+
+    let top = i64::MAX
+    print("near-max")
+    let mut cursor = top - 2
+    while cursor < top {
+        print(" {cursor}")
+        cursor += 1
+    }
+    println("")
+}

@@ -1,0 +1,60 @@
+//! stdout:
+//! text x
+//! number 1
+//! NotFound
+//! exit: 0
+// Two types named `Error` in one program — this one and `std::io::Error` —
+// must not share drop glue: the first frees a `String`, the second does not.
+
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fs
+use std::io
+
+enum Error {
+    Text(String)
+    Number(i64)
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Error::Text(text) => {
+                formatter.write_str(format("text {text}").as_str())
+            }
+            Error::Number(n) => {
+                formatter.write_str(format("number {}", *n).as_str())
+            }
+        }
+    }
+}
+
+fn make(kind: i64) -> Result<i64, Error> {
+    if kind == 0 {
+        return Err(Error::Text(String::from("x")))
+    }
+    Err(Error::Number(kind))
+}
+
+fn main() {
+    let mut kind = 0
+    while kind < 2 {
+        match make(kind) {
+            Ok(value) => {
+                println("ok {value}")
+            }
+            Err(why) => {
+                println("{why}")
+            }
+        }
+        kind += 1
+    }
+    match fs::read_to_string("/no/such/file") {
+        Ok(text) => {
+            println("{text}")
+        }
+        Err(error) => {
+            println("{:?}", error.kind())
+        }
+    }
+}

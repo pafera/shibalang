@@ -1,0 +1,51 @@
+// Only the `[]` operator takes `&mut` before evaluating its argument
+// (Rust's `AllowTwoPhase::No`); an `index`/`index_mut` call the user wrote is
+// a method call, which is two-phase. rustc's verdict is on each line.
+use std::ops::IndexMut
+
+trait Index {
+    fn index(&mut self, i: usize) -> usize
+    fn len(&self) -> usize
+}
+
+struct W {
+    v: Vec<usize>
+}
+
+impl Index for W {
+    fn index(&mut self, i: usize) -> usize {
+        self.v[i]
+    }
+    fn len(&self) -> usize {
+        self.v.len()
+    }
+}
+
+// Accepted (rustc too): a method call's receiver is two-phase, whatever it
+// calls — even a user `trait Index`.
+fn user_trait<T>(mut w: T) -> usize
+where T: Index {
+    w.index(w.len() - 1)
+}
+
+// Rejected (rustc E0502 too): a path call is not two-phase.
+fn user_trait_path<T>(mut w: T) -> usize
+where T: Index {
+    Index::index(&mut w, w.len() - 1) //~ E0803 34:26
+}
+
+// Accepted (rustc too): an explicit `index_mut` is a method call.
+fn explicit_index_mut() -> usize {
+    let mut v = vec![1, 2, 3]
+    *v.index_mut(v.len() - 1) = 9
+    v[2]
+}
+
+// Accepted (rustc too): the operator itself stays non-two-phase.
+fn operator() -> usize {
+    let mut v = vec![1, 2, 3]
+    v[0] = 9
+    v[0]
+}
+
+fn main() {}

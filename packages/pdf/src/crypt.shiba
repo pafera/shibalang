@@ -1,0 +1,396 @@
+// ! lopdf's `encryption.rs` and `encryption/crypt_filters.rs` (the decrypting
+// ! half): `DecryptionError`, `EncryptionState::decode`, `decrypt_object` and
+// ! the four crypt filters. The key never reaches a log or a `Debug` text.
+use std::collections::BTreeMap
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+
+use pkg::Error
+use pkg::ObjectId
+use pkg::algorithms::PasswordAlgorithm
+use pkg::crypto::aes::Aes128
+use pkg::crypto::aes::Aes256
+use pkg::crypto::aes::Cipher
+use pkg::crypto::aes::cbc_decrypt
+use pkg::crypto::md5::Md5
+use pkg::crypto::rc4::Rc4
+use pkg::document::Document
+use pkg::object::Object
+
+/// `lopdf::encryption::DecryptionError` (less `StringPrep`: only the empty
+/// password is ever prepared, and it cannot fail).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DecryptionError {
+    MissingEncryptDictionary
+    MissingVersion
+    MissingRevision
+    MissingOwnerPassword
+    MissingUserPassword
+    MissingPermissions
+    MissingFileID
+    InvalidHashLength
+    InvalidKeyLength
+    InvalidCipherTextLength
+    InvalidPermissionLength
+    InvalidVersion
+    InvalidRevision
+    InvalidType
+    NotDecryptable
+    IncorrectPassword
+    UnsupportedEncryption
+    UnsupportedVersion
+    UnsupportedRevision
+    Padding
+}
+
+impl Display for DecryptionError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            DecryptionError::MissingEncryptDictionary => "the /Encrypt dictionary is missing"
+            DecryptionError::MissingVersion => "missing encryption version"
+            DecryptionError::MissingRevision => "missing encryption revision"
+            DecryptionError::MissingOwnerPassword => "missing the owner password (/O)"
+            DecryptionError::MissingUserPassword => "missing the user password (/U)"
+            DecryptionError::MissingPermissions => "missing the permissions field (/P)"
+            DecryptionError::MissingFileID => "missing the file /ID elements"
+            DecryptionError::InvalidHashLength => "invalid hash length"
+            DecryptionError::InvalidKeyLength => "invalid key length"
+            DecryptionError::InvalidCipherTextLength => "invalid ciphertext length"
+            DecryptionError::InvalidPermissionLength => "invalid permission length"
+            DecryptionError::InvalidVersion => "invalid version"
+            DecryptionError::InvalidRevision => "invalid revision"
+            DecryptionError::InvalidType => "unexpected type; document does not comply with the spec"
+            DecryptionError::NotDecryptable => "the object is not capable of being decrypted"
+            DecryptionError::IncorrectPassword => "the supplied password is incorrect"
+            DecryptionError::UnsupportedEncryption => {
+                "the document uses an encryption scheme that is not implemented in lopdf"
+            }
+            DecryptionError::UnsupportedVersion => "the encryption version is not implemented in lopdf"
+            DecryptionError::UnsupportedRevision => {
+                "the encryption revision is not implemented in lopdf"
+            }
+            DecryptionError::Padding => {
+                "invalid padding encountered when decrypting, key might be incorrect"
+            }
+        }
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for DecryptionError {}
+
+impl From<DecryptionError> for Error {
+    fn from(why: DecryptionError) -> Error {
+        Error::Decryption(why.to_string())
+    }
+}
+
+/// `CryptFilter`: the four methods lopdf knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CryptFilter {
+    Identity
+    /// `/V2`
+    Rc4
+    /// `/AESV2`
+    Aes128
+    /// `/AESV3`
+    Aes256
+}
+
+/// The first `n` bytes (3 for the object number, 2 for the generation) of the
+/// id, little-endian, as the per-object key wants them.
+fn id_bytes(id: ObjectId) -> [u8; 5] {
+    [id.0 as u8, (id.0 >> 8) as u8, (id.0 >> 16) as u8, id.1 as u8, (id.1 >> 8) as u8]
+}
+
+impl CryptFilter {
+    pub fn method(&self) -> &'static [u8] {
+        match self {
+            CryptFilter::Identity => b"Identity"
+            CryptFilter::Rc4 => b"V2"
+            CryptFilter::Aes128 => b"AESV2"
+            CryptFilter::Aes256 => b"AESV3"
+        }
+    }
+    /// The key for one object: MD5(key, id[, "sAlT"]) cut to `min(n + 5, 16)`.
+    pub fn compute_key(&self, key: &[u8], id: ObjectId) -> Vec<u8> {
+        match self {
+            CryptFilter::Identity => key.to_vec()
+            CryptFilter::Aes256 => key.to_vec()
+            CryptFilter::Rc4 => {
+                let mut hasher = Md5::new()
+                hasher.update(key)
+                hasher.update(&id_bytes(id))
+                let n = (key.len() + 5).min(16)
+                hasher.finish().slice(0, n).to_vec()
+            }
+            CryptFilter::Aes128 => {
+                let mut hasher = Md5::new()
+                hasher.update(key)
+                hasher.update(&id_bytes(id))
+                hasher.update(b"sAlT")
+                let n = (key.len() + 5).min(16)
+                hasher.finish().slice(0, n).to_vec()
+            }
+        }
+    }
+    pub fn decrypt(&self, key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, DecryptionError> {
+        match self {
+            CryptFilter::Identity => Ok(ciphertext.to_vec())
+            CryptFilter::Rc4 => Ok(Rc4::new(key).decrypt(ciphertext))
+            CryptFilter::Aes128 => {
+                if key.len() != 16 {
+                    return Err(DecryptionError::InvalidKeyLength)
+                }
+                let mut k: [u8; 16] = [0; 16]
+                for i in 0..16 {
+                    k[i] = key[i]
+                }
+                aes_cbc_unpad(&Cipher::A128(Aes128::new(&k)), ciphertext)
+            }
+            CryptFilter::Aes256 => {
+                if key.len() != 32 {
+                    return Err(DecryptionError::InvalidKeyLength)
+                }
+                let mut k: [u8; 32] = [0; 32]
+                for i in 0..32 {
+                    k[i] = key[i]
+                }
+                aes_cbc_unpad(&Cipher::A256(Aes256::new(&k)), ciphertext)
+            }
+        }
+    }
+}
+
+/// CBC with the IV in the first block, then a strict PKCS#5 unpad
+/// (`encryption/pkcs5.rs`).
+fn aes_cbc_unpad(cipher: &Cipher, ciphertext: &[u8]) -> Result<Vec<u8>, DecryptionError> {
+    if ciphertext.len() % 16 != 0 {
+        return Err(DecryptionError::InvalidCipherTextLength)
+    }
+    if ciphertext.len() <= 16 {
+        return Ok(Vec::new())
+    }
+    let mut data = ciphertext.slice(16, ciphertext.len()).to_vec()
+    cbc_decrypt(cipher, ciphertext.slice(0, 16), data.as_mut_slice())
+    let bs = data.len()
+    let n = data[bs - 1] as usize
+    if n == 0 || n > 16 {
+        return Err(DecryptionError::Padding)
+    }
+    for i in bs - n..bs - 1 {
+        if data[i] as usize != n {
+            return Err(DecryptionError::Padding)
+        }
+    }
+    data.truncate(bs - n)
+    Ok(data)
+}
+
+/// `EncryptionState`: what decrypting a document needs.
+#[derive(Clone)]
+pub struct EncryptionState {
+    pub version: i64
+    pub revision: i64
+    pub key_length: Option<usize>
+    pub encrypt_metadata: bool
+    /// `/CF` entries in name order (lopdf's `BTreeMap`).
+    pub crypt_filters: BTreeMap<Vec<u8>, CryptFilter>
+    pub file_encryption_key: Vec<u8>
+    pub stream_filter: Vec<u8>
+    pub string_filter: Vec<u8>
+    pub owner_value: Vec<u8>
+    pub owner_encrypted: Vec<u8>
+    pub user_value: Vec<u8>
+    pub user_encrypted: Vec<u8>
+    pub permissions: u64
+    pub permission_encrypted: Vec<u8>
+}
+
+/// Unlike lopdf's derived `Debug`, this leaves the file key out.
+impl Debug for EncryptionState {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format(
+                "EncryptionState {{ version: {}, revision: {}, key_length: {:?}, encrypt_metadata: {}, file_encryption_key: <{} bytes> }}",
+                self.version,
+                self.revision,
+                self.key_length,
+                self.encrypt_metadata,
+                self.file_encryption_key.len(),
+            ),
+        )
+    }
+}
+
+impl EncryptionState {
+    /// `EncryptionState::decode`.
+    pub fn decode(document: &Document, password: &[u8]) -> Result<EncryptionState, Error> {
+        if !document.is_encrypted() {
+            return Err(Error::NotEncrypted)
+        }
+        let filter = match document.get_encrypted() {
+            Ok(dict) => match dict.get(b"Filter") {
+                Ok(object) => object.as_name().ok()
+                Err(_) => None
+            }
+            Err(_) => None
+        }
+        let Some(filter) = filter else {
+            return Err(Error::DictKey("Filter".to_string()))
+        }
+        if filter != b"Standard" {
+            return Err(Error::UnsupportedSecurityHandler(filter.to_vec()))
+        }
+        let algorithm = PasswordAlgorithm::try_from(document)?
+        let file_encryption_key = algorithm.compute_file_encryption_key(document, password)?
+        let mut crypt_filters = get_crypt_filters(document)
+        if algorithm.version < 4 {
+            crypt_filters = BTreeMap::new()
+        }
+        let mut state = EncryptionState {
+            version: algorithm.version,
+            revision: algorithm.revision,
+            key_length: algorithm.length,
+            encrypt_metadata: algorithm.encrypt_metadata,
+            crypt_filters,
+            file_encryption_key,
+            stream_filter: Vec::new(),
+            string_filter: Vec::new(),
+            owner_value: algorithm.owner_value,
+            owner_encrypted: algorithm.owner_encrypted,
+            user_value: algorithm.user_value,
+            user_encrypted: algorithm.user_encrypted,
+            permissions: algorithm.permissions,
+            permission_encrypted: algorithm.permission_encrypted,
+        }
+        if algorithm.version == 4 || algorithm.version == 5 {
+            if let Ok(dict) = document.get_encrypted() {
+                if let Ok(Object::Name(name)) = dict.get(b"StmF") {
+                    state.stream_filter = name.clone()
+                }
+                if let Ok(Object::Name(name)) = dict.get(b"StrF") {
+                    state.string_filter = name.clone()
+                }
+            }
+        }
+        Ok(state)
+    }
+    /// The filter named by `name`, or RC4 when there is none by that name.
+    fn filter_named(&self, name: &[u8]) -> CryptFilter {
+        match self.crypt_filters.get(&name.to_vec()) {
+            Some(filter) => *filter
+            None => CryptFilter::Rc4
+        }
+    }
+}
+
+/// `Document::get_crypt_filters`.
+pub fn get_crypt_filters(document: &Document) -> BTreeMap<Vec<u8>, CryptFilter> {
+    let mut filters: BTreeMap<Vec<u8>, CryptFilter> = BTreeMap::new()
+    let Ok(encrypted) = document.get_encrypted() else {
+        return filters
+    }
+    let Ok(Object::Dictionary(dict)) = encrypted.get(b"CF") else {
+        return filters
+    }
+    for (name, entry) in dict.iter() {
+        let Object::Dictionary(filter) = entry else {
+            continue
+        }
+        if filter.get(b"Type").is_ok() && !filter.has_type(b"CryptFilter") {
+            continue
+        }
+        let method: Option<&[u8]> = match filter.get(b"CFM") {
+            Ok(Object::Name(cfm)) => Some(cfm.as_slice())
+            _ => None
+        }
+        let chosen = match method {
+            Some(b"V2") => CryptFilter::Rc4
+            Some(b"AESV2") => CryptFilter::Aes128
+            Some(b"AESV3") => CryptFilter::Aes256
+            Some(b"Identity") => CryptFilter::Identity
+            None => CryptFilter::Identity
+            Some(_) => {
+                continue
+            }
+        }
+        let _ = filters.insert(name.clone(), chosen)
+    }
+    filters
+}
+
+/// `decrypt_object`: strings and streams, through arrays and dictionaries
+/// (their depth is the parser's, at most 100). On an error the object keeps
+/// whatever was decrypted before it, as in lopdf.
+pub fn decrypt_object(state: &EncryptionState, id: ObjectId, object: &mut Object) -> Result<
+    (),
+    DecryptionError,
+> {
+    if let Object::Stream(stream) = object {
+        if stream.dict.has_type(b"XRef") {
+            return Ok(())
+        }
+    }
+    if let Ok(name) = object.type_name() {
+        if name == b"Metadata" && !state.encrypt_metadata {
+            return Ok(())
+        }
+    }
+    // A stream's own `/Crypt` filter overrides the default (Identity when it
+    // names no known filter).
+    let mut chosen: Option<CryptFilter> = None
+    if let Object::Stream(stream) = object {
+        let has_crypt = match stream.filters() {
+            Ok(names) => names.iter().any(fn(n) { n.as_slice() == b"Crypt" })
+            Err(_) => false
+        }
+        if has_crypt {
+            if let Ok(Object::Dictionary(parms)) = stream.dict.get(b"DecodeParms") {
+                chosen = match parms.get(b"Name") {
+                    Ok(Object::Name(name)) => match state.crypt_filters.get(name) {
+                        Some(filter) => Some(*filter)
+                        None => Some(CryptFilter::Identity)
+                    }
+                    _ => Some(CryptFilter::Identity)
+                }
+            }
+        }
+    }
+    match object {
+        Object::Array(items) => {
+            for item in items.iter_mut() {
+                decrypt_object(state, id, item)?
+            }
+            Ok(())
+        }
+        Object::Dictionary(dict) => {
+            for (_, item) in dict.iter_mut() {
+                decrypt_object(state, id, item)?
+            }
+            Ok(())
+        }
+        Object::String(text, _) => {
+            let filter = match chosen {
+                Some(f) => f
+                None => state.filter_named(state.string_filter.as_slice())
+            }
+            let key = filter.compute_key(state.file_encryption_key.as_slice(), id)
+            let plain = filter.decrypt(key.as_slice(), text.as_slice())?
+            *text = plain
+            Ok(())
+        }
+        Object::Stream(stream) => {
+            let filter = match chosen {
+                Some(f) => f
+                None => state.filter_named(state.stream_filter.as_slice())
+            }
+            let key = filter.compute_key(state.file_encryption_key.as_slice(), id)
+            let plain = filter.decrypt(key.as_slice(), stream.content.as_slice())?
+            stream.set_content(plain)
+            Ok(())
+        }
+        _ => Ok(())
+    }
+}

@@ -1,0 +1,84 @@
+//! windows: skip Unix path rules (`/` from join, `/x` absolute); Rust on Windows joins with `\` and needs a prefix
+//! stdout:
+//! "b/.": name=Some("b") parent=Some("") stem=Some("b") ext=None abs=false
+//! "a/b/": name=Some("b") parent=Some("a") stem=Some("b") ext=None abs=false
+//! "a//b": name=Some("b") parent=Some("a") stem=Some("b") ext=None abs=false
+//! "/": name=None parent=None stem=None ext=None abs=true
+//! "": name=None parent=None stem=None ext=None abs=false
+//! ".": name=None parent=Some("") stem=None ext=None abs=false
+//! "..": name=None parent=Some("") stem=None ext=None abs=false
+//! "a/..": name=None parent=Some("a") stem=None ext=None abs=false
+//! "/a/b.tar.gz": name=Some("b.tar.gz") parent=Some("/a") stem=Some("b.tar") ext=Some("gz") abs=true
+//! ".hidden": name=Some(".hidden") parent=Some("") stem=Some(".hidden") ext=None abs=false
+//! "a/.hidden": name=Some(".hidden") parent=Some("a") stem=Some(".hidden") ext=None abs=false
+//! "./a": name=Some("a") parent=Some(".") stem=Some("a") ext=None abs=false
+//! "a/./b": name=Some("b") parent=Some("a") stem=Some("b") ext=None abs=false
+//! "foo.": name=Some("foo.") parent=Some("") stem=Some("foo") ext=Some("") abs=false
+//! "a/b/c.txt": name=Some("c.txt") parent=Some("a/b") stem=Some("c") ext=Some("txt") abs=false
+//! "//x": name=Some("x") parent=Some("/") stem=Some("x") ext=None abs=true
+//! "x/y//": name=Some("y") parent=Some("x") stem=Some("y") ext=None abs=false
+//! "/usr/lib/x" "/etc"
+//! true false
+//! true false
+//! "a/b.md" "a/b"
+//! "a/c" "/c"
+//! true true
+//! true
+//! true
+//! ["a", "a/c", "b"]
+//! Some("hi")
+//! Some([5]) Some(3)
+//! Ok("x")
+//! exit: 0
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+fn show(s: &str) {
+    let p = Path::new(s);
+    println!(
+        "{:?}: name={:?} parent={:?} stem={:?} ext={:?} abs={}",
+        s,
+        p.file_name(),
+        p.parent(),
+        p.file_stem(),
+        p.extension(),
+        p.is_absolute(),
+    );
+}
+
+fn main() {
+    for s in [
+        "b/.", "a/b/", "a//b", "/", "", ".", "..", "a/..", "/a/b.tar.gz", ".hidden", "a/.hidden",
+        "./a", "a/./b", "foo.", "a/b/c.txt", "//x", "x/y//",
+    ] {
+        show(s);
+    }
+    let base = Path::new("/usr/lib");
+    println!("{:?} {:?}", base.join("x"), base.join("/etc"));
+    println!("{} {}", base.starts_with("/usr"), base.starts_with("/us"));
+    println!("{} {}", base.ends_with("lib"), base.ends_with("b"));
+    println!("{:?} {:?}", Path::new("a/b.txt").with_extension("md"), Path::new("a/b").with_extension(""));
+    println!("{:?} {:?}", Path::new("a/b.txt").with_file_name("c"), Path::new("/").with_file_name("c"));
+    let a = PathBuf::from("a/b");
+    let b = PathBuf::from("a//b/");
+    println!("{} {}", a == b, Path::new("a/b") == Path::new("a/./b"));
+    let v = vec![PathBuf::from("x"), PathBuf::from("y")];
+    println!("{}", v.contains(&PathBuf::from("y")));
+    let mut set = HashSet::new();
+    set.insert(a.clone());
+    println!("{}", set.contains(&b));
+    let mut sorted = vec![PathBuf::from("b"), PathBuf::from("a/c"), PathBuf::from("a")];
+    sorted.sort();
+    println!("{:?}", sorted);
+    let o: Option<String> = Some("hi".to_string());
+    let d: Option<&str> = o.as_deref();
+    println!("{:?}", d);
+    let mut ov: Option<Vec<u8>> = Some(vec![1]);
+    if let Some(s) = ov.as_deref_mut() {
+        s[0] = 5;
+    }
+    println!("{:?} {:?}", ov.as_deref(), Some(Box::new(3)).as_deref());
+    let r: Result<String, u8> = Ok("x".to_string());
+    println!("{:?}", r.as_deref());
+}

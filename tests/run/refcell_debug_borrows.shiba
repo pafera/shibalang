@@ -1,0 +1,31 @@
+//! stdout:
+//! exit: 134
+// `Debug` of a `RefCell` holds a borrow, so its value cannot change meanwhile.
+use std::cell::RefCell
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::rc::Rc
+use std::rc::Weak
+
+struct N {
+    me: Weak<RefCell<N>>
+    text: String
+}
+
+impl Debug for N {
+    fn fmt(&self, f: &mut Formatter) {
+        let t = self.text.as_str()
+        let up = self.me.upgrade().unwrap()
+        up.borrow_mut().text = String::new()
+        let other = "z".repeat(40)
+        f.write_str(t)
+        f.write_str(&other)
+    }
+}
+
+fn main() {
+    let n = Rc::new(RefCell::new(N { me: Weak::new(), text: "a".repeat(40) }))
+    let w = Rc::downgrade(&n)
+    n.borrow_mut().me = w
+    println("{n:?}")
+}

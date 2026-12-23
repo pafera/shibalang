@@ -1,0 +1,74 @@
+//! stdout:
+//! ls 2 ls cat 1 2
+//! exit: 0
+
+struct ToolSpec {
+    name: &'static str,
+}
+
+static SPECS: [ToolSpec; 2] = [ToolSpec { name: "ls" }, ToolSpec { name: "cat" }];
+
+fn lookup(name: &str) -> Option<&'static ToolSpec> {
+    SPECS.iter().find(|s| s.name == name)
+}
+
+type LookupFn = fn(&str) -> Option<&'static ToolSpec>;
+
+struct GateCall<'a> {
+    call: &'a String,
+    spec: Option<&'static ToolSpec>,
+}
+
+struct Seams {
+    lookup: LookupFn,
+    n: usize,
+}
+
+struct Job {
+    spec: &'static ToolSpec,
+    n: usize,
+}
+
+fn from_field(gc: &GateCall) -> Option<Job> {
+    let spec = gc.spec?;
+    Some(Job { spec, n: gc.call.len() })
+}
+
+fn from_match(gc: &GateCall) -> Option<Job> {
+    let spec: &'static ToolSpec = match gc.spec {
+        Some(s) => s,
+        None => return None,
+    };
+    Some(Job { spec, n: 1 })
+}
+
+fn from_alias(seams: &mut Seams, name: &str) -> Option<Job> {
+    let spec = (seams.lookup)(name)?;
+    seams.n += 1;
+    Some(Job { spec, n: seams.n })
+}
+
+fn from_table(seams: &mut Seams, names: &[String]) -> Vec<Job> {
+    let lookup = seams.lookup;
+    let specs: Vec<Option<&'static ToolSpec>> = names.iter().map(|n| lookup(n.as_str())).collect();
+    seams.n += 1;
+    let mut out = Vec::new();
+    for s in specs.iter() {
+        if let Some(spec) = s {
+            out.push(Job { spec: *spec, n: 0 });
+        }
+    }
+    out
+}
+
+fn main() {
+    let call = "ls".to_string();
+    let gc = GateCall { call: &call, spec: lookup("ls") };
+    let a = from_field(&gc).unwrap();
+    let b = from_match(&gc).unwrap();
+    let mut seams = Seams { lookup, n: 0 };
+    let c = from_alias(&mut seams, "cat").unwrap();
+    let names = vec!["cat".to_string(), "rm".to_string(), "ls".to_string()];
+    let d = from_table(&mut seams, &names);
+    println!("{} {} {} {} {} {}", a.spec.name, a.n, b.spec.name, c.spec.name, c.n, d.len());
+}

@@ -1,0 +1,22 @@
+//! wasm: skip process spawning (a P0007 stub on wasm32-wasip1)
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! a b
+//! c d
+//! e
+// `Command::args` takes a slice of `String` as well as of `&str`.
+use std::process::Command
+
+fn main() {
+    let owned: Vec<String> = Vec::from(&[String::from("a"), String::from("b")])
+    let first = Command::new("echo").args(&owned).output().unwrap()
+    let second = Command::new("echo").args(&["c", "d"]).output().unwrap()
+    let views: Vec<&str> = vec!["e"]
+    let third = Command::new("echo").args(&views).output().unwrap()
+    print(
+        "{}{}{}",
+        String::from_utf8(first.stdout).unwrap(),
+        String::from_utf8(second.stdout).unwrap(),
+        String::from_utf8(third.stdout).unwrap(),
+    )
+}

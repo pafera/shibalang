@@ -1,0 +1,14 @@
+// `Result::unwrap` and `expect` need `E: Debug`, as in Rust.
+struct Opaque {}
+
+fn main() {
+    let a: Result<i32, Opaque> = Ok(1)
+    let b: Result<i32, Opaque> = Ok(2)
+    let x = a.unwrap()
+//~ E0744 7:15
+//~ fix: #[derive(Debug)]
+    let y = b.expect("two")
+//~ E0744 10:15
+//~ fix: #[derive(Debug)]
+    println("{x} {y}")
+}

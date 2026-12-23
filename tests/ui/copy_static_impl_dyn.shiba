@@ -1,0 +1,139 @@
+// A parameter under a `dyn` or `fn` pointer binds to that argument,
+// not to every argument; a `'static` in a `dyn` binding is demanded. Each is a
+// rustc E0382 (reject) or accept.
+trait It<T> {}
+trait Ib { type Item }
+trait Ic<T> { type Item }
+trait It2 {}
+
+struct Ca1<T> { v: T }
+impl<T> Clone for Ca1<T> where T: Copy { fn clone(&self) -> Ca1<T> { Ca1 { v: self.v } } }
+impl<T> Copy for Ca1<*const (dyn It<T> + 'static)> {}
+fn f_a1(c: Ca1<*const (dyn It<u8> + 'static)>) {
+    let a = c
+    let b = c
+}
+
+struct Cp19<T> { v: T }
+impl<T> Clone for Cp19<T> where T: Copy { fn clone(&self) -> Cp19<T> { Cp19 { v: self.v } } }
+impl<T> Copy for Cp19<*const (dyn It<T> + 'static)> {}
+fn f_p19(c: Cp19<u8>) {
+    let a = c
+    let b = c
+//~ E0801 22:13
+}
+
+struct Cp21<T> { v: T }
+impl<T> Clone for Cp21<T> where T: Copy { fn clone(&self) -> Cp21<T> { Cp21 { v: self.v } } }
+impl<T> Copy for Cp21<*const (dyn It<T> + 'static)> {}
+fn f_p21(c: Cp21<String>) {
+    let a = c
+    let b = c
+//~ E0801 31:13
+}
+
+struct Cp24<T> { v: T }
+impl<T> Clone for Cp24<T> where T: Copy { fn clone(&self) -> Cp24<T> { Cp24 { v: self.v } } }
+impl<T> Copy for Cp24<*const (dyn Ib<Item = T> + 'static)> {}
+fn f_p24(c: Cp24<u8>) {
+    let a = c
+    let b = c
+//~ E0801 40:13
+}
+
+struct Ca2<T> { v: T }
+impl<T> Clone for Ca2<T> where T: Copy { fn clone(&self) -> Ca2<T> { Ca2 { v: self.v } } }
+impl<T> Copy for Ca2<*const (dyn Ib<Item = T> + 'static)> {}
+fn f_a2(c: Ca2<*const (dyn Ib<Item = u16> + 'static)>) {
+    let a = c
+    let b = c
+}
+
+struct Cp35<T> { v: T }
+impl<T> Clone for Cp35<T> where T: Copy { fn clone(&self) -> Cp35<T> { Cp35 { v: self.v } } }
+impl<T> Copy for Cp35<*const (dyn Ic<T, Item = u8> + 'static)> {}
+fn f_p35(c: Cp35<*const (dyn Ic<u8, Item = u16> + 'static)>) {
+    let a = c
+    let b = c
+//~ E0801 57:13
+}
+
+struct Ca3<T> { v: T }
+impl<T> Clone for Ca3<T> where T: Copy { fn clone(&self) -> Ca3<T> { Ca3 { v: self.v } } }
+impl<T> Copy for Ca3<*const (dyn Ic<T, Item = u8> + 'static)> {}
+fn f_a3(c: Ca3<*const (dyn Ic<u8, Item = u8> + 'static)>) {
+    let a = c
+    let b = c
+}
+
+struct Cp06<T> { v: T }
+impl<T> Clone for Cp06<T> where T: Copy { fn clone(&self) -> Cp06<T> { Cp06 { v: self.v } } }
+impl<T> Copy for Cp06<fn(T) -> usize> {}
+fn f_p06(c: Cp06<fn(u8) -> u16>) {
+    let a = c
+    let b = c
+//~ E0801 74:13
+}
+
+struct Cp12<T> { v: T }
+impl<T> Clone for Cp12<T> where T: Copy { fn clone(&self) -> Cp12<T> { Cp12 { v: self.v } } }
+impl<T> Copy for Cp12<fn(T) -> T> {}
+fn f_p12(c: Cp12<fn(u8) -> u16>) {
+    let a = c
+    let b = c
+//~ E0801 83:13
+}
+
+struct Ca4<T> { v: T }
+impl<T> Clone for Ca4<T> where T: Copy { fn clone(&self) -> Ca4<T> { Ca4 { v: self.v } } }
+impl<T> Copy for Ca4<fn(T) -> T> {}
+fn f_a4(c: Ca4<fn(u8) -> u8>) {
+    let a = c
+    let b = c
+}
+
+struct Cp17<T> { v: T }
+impl<T> Clone for Cp17<T> where T: Copy { fn clone(&self) -> Cp17<T> { Cp17 { v: self.v } } }
+impl<T> Copy for Cp17<*const (dyn It<fn(T) -> usize> + 'static)> {}
+fn f_p17(c: Cp17<*const (dyn It<fn(u8) -> u16> + 'static)>) {
+    let a = c
+    let b = c
+//~ E0801 100:13
+}
+
+struct Cp25<T> { v: T }
+impl<T> Clone for Cp25<T> where T: Copy { fn clone(&self) -> Cp25<T> { Cp25 { v: self.v } } }
+impl Copy for Cp25<*const (dyn Ib<Item = &'static u8> + 'static)> {}
+fn f_p25<'b>(c: Cp25<*const (dyn Ib<Item = &'b u8> + 'static)>) {
+    let a = c
+//~ E0805 108:13
+    let b = c
+}
+
+struct Cp32<T> { v: T }
+impl<T> Clone for Cp32<T> where T: Copy { fn clone(&self) -> Cp32<T> { Cp32 { v: self.v } } }
+impl<T> Copy for Cp32<*const (dyn Ib<Item = T> + 'static)> where T: 'static {}
+fn f_p32<'b>(c: Cp32<*const (dyn Ib<Item = &'b u8> + 'static)>) {
+    let a = c
+//~ E0805 117:13
+    let b = c
+}
+
+struct Ca5<T> { v: T }
+impl<T> Clone for Ca5<T> where T: Copy { fn clone(&self) -> Ca5<T> { Ca5 { v: self.v } } }
+impl Copy for Ca5<*const (dyn Ib<Item = &'static u8> + 'static)> {}
+fn f_a5(c: Ca5<*const (dyn Ib<Item = &'static u8> + 'static)>) {
+    let a = c
+    let b = c
+}
+
+struct Cp34<T> { v: T }
+impl<T> Clone for Cp34<T> where T: Copy { fn clone(&self) -> Cp34<T> { Cp34 { v: self.v } } }
+impl Copy for Cp34<*const (dyn Ib<Item = *const (dyn It2 + 'static)> + 'static)> {}
+fn f_p34<'b>(c: Cp34<*const (dyn Ib<Item = *const (dyn It2 + 'b)> + 'static)>) {
+    let a = c
+//~ E0805 134:13
+    let b = c
+}
+
+fn main() {}

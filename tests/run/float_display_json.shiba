@@ -1,0 +1,11 @@
+//! stdout:
+//! {"a":1.0}
+//! 1
+//! exit: 0
+use std::json::{self, Value}
+
+fn main() {
+    let v: Value = json!({"a": 1.0})
+    println!("{}", v.to_string())
+    println!("{}", 1.0)
+}

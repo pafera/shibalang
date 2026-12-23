@@ -1,0 +1,60 @@
+// `x as usize << 3` is refused, as rustc refuses it: the `<<` reads as
+// the start of `usize`'s generic arguments, not a shift. The note names
+// the type the user wrote, and a parenthesised cast type is unambiguous.
+fn shift_after_cast(x: u8) -> usize {
+    x as usize << 3 //~ E0010 5:16
+    //~ note: (x as usize) << ...
+}
+
+fn no_space(x: u8) -> usize {
+    x as usize<<3 //~ E0010 10:15
+}
+
+fn in_an_argument(x: u8) -> usize {
+    println("{}", x as usize << 3) //~ E0010 14:30
+    //~ E0010 14:30
+    x as usize
+}
+
+fn after_a_pointer_cast(x: u8) -> usize {
+    x as *const u8 as usize << 3 //~ E0010 20:29
+    //~ note: (x as *const u8 as usize) << ...
+}
+
+fn a_wider_cast(x: u8) -> u64 {
+    x as u64 << 3 //~ E0010 25:14
+    //~ note: (x as u64) << ...
+}
+
+// The note names the receiver the user wrote, not `x`, and
+// every cast of a chain, not just the last.
+fn another_receiver(p: u8) -> usize {
+    p as usize << 3 //~ E0010 32:16
+    //~ note: (p as usize) << ...
+}
+
+fn a_cast_chain(x: u8) -> u64 {
+    x as u8 as u64 << 3 //~ E0010 37:20
+    //~ note: (x as u8 as u64) << ...
+}
+
+fn a_shift_amount(x: u8) -> u64 {
+    x as u64 << 40 //~ E0010 42:14
+    //~ note: (x as u64) << ...
+}
+
+fn a_pointer_pointee(x: u8) -> *const u64 {
+    x as *const u64 << 3 //~ E0010 47:21
+    //~ note: (x as *const u64) << ...
+}
+
+// rustc accepts a parenthesised cast type, so these emit nothing.
+fn parenthesised(x: u8) -> usize {
+    x as (usize) << 3
+}
+
+fn parenthesised_chain(x: u8) -> u32 {
+    x as (u32) << 3 << 1
+}
+
+fn main() {}

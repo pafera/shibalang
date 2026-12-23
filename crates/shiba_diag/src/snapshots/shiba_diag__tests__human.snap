@@ -1,0 +1,14 @@
+---
+source: crates/shiba_diag/src/lib.rs
+expression: "render_human(&diag, &sm)"
+---
+error[E0330]: non-exhaustive match
+  --> src/main.shiba:2:5
+  |
+2 |     match x {
+  |     ^^^^^^^^^
+  |     patterns not covered
+  |
+  = note: missing: Shape::Empty
+help: insert `Shape::Empty => { todo() }`
+  = explain: shibac explain E0330

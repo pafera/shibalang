@@ -1,0 +1,143 @@
+// Function items that do not join, and what a joined pointer promises.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn size(x: u8) -> u8 {
+    x
+}
+
+extern "C" {
+    fn abs(x: i32) -> i32
+}
+
+fn neg(x: i32) -> i32 {
+    -x
+}
+
+unsafe fn danger(x: i64) -> i64 {
+    x
+}
+
+fn one<'a, 'b>(a: &'a str, _b: &'b str) -> &'a str {
+    a
+}
+
+fn two<'a, 'b>(_a: &'a str, b: &'b str) -> &'b str {
+    b
+}
+
+fn uno<'p, 'q>(a: &'p str, _b: &'q str) -> &'p str {
+    a
+}
+
+fn fixed(_a: &str) -> &'static str {
+    "x"
+}
+
+fn same(a: &str) -> &str {
+    a
+}
+
+fn signatures(b: bool) {
+    let _ = if b {
+        inc
+    } else {
+//~ E0710 45:12
+        size
+    }
+    let _ = if b {
+        inc
+    } else {
+//~ E0710 51:12
+        danger
+    }
+    let _ = if b {
+        danger
+    } else {
+//~ E0710 57:12
+        inc
+    }
+    let _ = if b {
+        neg
+    } else {
+//~ E0710 63:12
+        abs
+    }
+    let _ = match b {
+        true => inc
+        false => 3
+//~ E0710 69:9
+    }
+}
+
+fn swapped<'a>(b: bool, long: &'a str) -> &'a str {
+    let s = "x".to_string()
+    let f = if b {
+        one
+    } else {
+        two
+//~ E0805 79:9
+    }
+    f(long, &s)
+//~ E0805 82:13
+}
+
+fn forever(b: bool) -> &'static str {
+    let s = "x".to_string()
+    let f = if b {
+        fixed
+    } else {
+        same
+//~ E0805 91:9
+    }
+    f(&s)
+}
+
+fn dangling(b: bool) {
+    let f = if b {
+        same
+    } else {
+        fixed
+    }
+    let r = {
+        let s = "x".to_string()
+        f(&s)
+//~ E0805 105:11
+    }
+    println("{r}")
+}
+
+fn chain(b: bool) -> &'static str {
+    let s = "x".to_string()
+    let f = match b {
+        true if s.len() > 3 => fixed
+        true => fixed
+        _ => if b {
+            fixed
+        } else {
+            same
+//~ E0805 119:13
+        }
+    }
+    f(&s)
+}
+
+fn alike<'a>(b: bool, long: &'a str) -> &'a str {
+    let s = "x".to_string()
+    let f = if b {
+        one
+    } else {
+        uno
+    }
+    let _ = f(long, &s)
+    f(&s, long)
+//~ E0805 134:7
+}
+
+fn main() {
+    signatures(true)
+    dangling(true)
+    println("{} {} {}", swapped(true, "a"), forever(true), chain(true))
+    println("{}", alike(true, "a"))
+}

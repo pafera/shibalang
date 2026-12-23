@@ -1,0 +1,24 @@
+//! stdout:
+//! hi bob
+//! X=42
+//! up hi 1
+//!
+//! exit: 0
+// `writeln!(w, ...)` / `write!(w, ...)` write to any `Write` writer,
+// captured holes included (rustc accepts all of these).
+use std::io::Write
+
+fn shout<W>(w: &mut W) where W: Write {
+    writeln!(w, "up hi {}", 1)
+}
+
+fn main() {
+    let name = "bob"
+    let mut err: Vec<u8> = Vec::new()
+    writeln!(err, "hi {name}")
+    write!(err, "X={}", 42)
+    println("{}", String::from_utf8_lossy(&err))
+    let mut up: Vec<u8> = Vec::new()
+    shout(&mut up)
+    println("{}", String::from_utf8_lossy(&up))
+}

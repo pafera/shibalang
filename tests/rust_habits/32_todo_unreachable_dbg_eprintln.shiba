@@ -1,0 +1,19 @@
+//! stdout:
+//! 2
+//! exit: 0
+
+fn f(n: i32) -> i32 {
+    if n > 0 {
+        n
+    } else if n == 0 {
+        unreachable!("zero")
+    } else {
+        todo!()
+    }
+}
+fn main() {
+    eprintln!("x {}", 1);
+    let v = dbg!(f(2));
+    print!("{}\n", v);
+    assert!(v == 2);
+}

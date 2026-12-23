@@ -1,0 +1,10 @@
+//! stdout:
+//! exit: 134
+use std::ops::RangeFrom
+
+fn main() {
+    // Yielding `MAX` would leave `start` past it.
+    let mut from: RangeFrom<u32> = 4294967295..
+    let last = from.next()
+    println("{}", last.unwrap())
+}

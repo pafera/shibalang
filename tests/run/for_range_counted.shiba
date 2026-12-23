@@ -1,0 +1,40 @@
+//! stdout:
+//! 331 0,1,2 3
+// `for` over an integer range is a counted loop: `continue` still steps,
+// an empty range runs nothing, and the body decides the counter's type.
+fn main() {
+    let mut total = 0
+    for i in 0..10 {
+        if i == 3 {
+            continue
+        }
+        if i == 8 {
+            break
+        }
+        total = total + i
+    }
+    for _ in 0..3 {
+        total = total + 100
+    }
+    for i in 5..2 {
+        total = total + i * 1000
+    }
+    let mut names: Vec<String> = Vec::new()
+    for i in 0usize..3 {
+        names.push(i.to_string())
+    }
+    'outer: for a in 0..4 {
+        for b in 0..4 {
+            if b == 2 {
+                continue 'outer
+            }
+            total = total + a * b
+        }
+    }
+    let mut small: i32 = 0
+    for j in 0..3 {
+        let k: i32 = j
+        small = small + k
+    }
+    println("{total} {} {small}", names.join(","))
+}

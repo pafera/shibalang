@@ -1,0 +1,198 @@
+//! HTML5 tokenizer and tree builder, a port of html5ever 0.38's, building the
+//! DOM html2text 0.16.7 walks.
+use pkg::atoms_table
+pub use pkg::atoms_table::Atom
+use pkg::bufq
+pub use pkg::bufq::BufferQueue
+pub use pkg::bufq::SetResult
+use pkg::charref
+pub use pkg::charref::decode_entity_for_test
+use pkg::dom
+pub use pkg::dom::Attr
+pub use pkg::dom::Dom
+pub use pkg::dom::Node
+pub use pkg::dom::NodeData
+pub use pkg::dom::NodeId
+pub use pkg::dom::Ns
+pub use pkg::dom::QualName
+pub use pkg::dom::QuirksMode
+pub use pkg::dom::dump_html5lib
+pub use pkg::dom::dump_tree
+use pkg::entities_table
+use pkg::tb_data
+use pkg::tokenizer
+pub use pkg::tokenizer::Tokenizer
+pub use pkg::tokenizer::TokenizerOpts
+pub use pkg::tokenizer::atom_of
+use pkg::tree_builder
+pub use pkg::tree_builder::TreeBuilder
+use pkg::types
+pub use pkg::types::AttrValueKind
+pub use pkg::types::Attribute
+pub use pkg::types::Doctype
+pub use pkg::types::DoctypeIdKind
+pub use pkg::types::RawKind
+pub use pkg::types::ScriptEscapeKind
+pub use pkg::types::State
+pub use pkg::types::Tag
+pub use pkg::types::TagKind
+pub use pkg::types::Token
+pub use pkg::types::TokenSink
+pub use pkg::types::TokenSinkResult
+pub use pkg::types::TokenizerResult
+
+const READ_BLOCK: usize = 4096
+
+/// (valid prefix length, error): `None` all valid, `Some(Some(n))` an invalid
+/// sequence of `n` bytes next, `Some(None)` a truncated sequence at the end
+/// (`str::from_utf8`'s `valid_up_to` and `error_len`).
+fn utf8_scan(b: &[u8]) -> (usize, Option<Option<usize>>) {
+    let n = b.len()
+    let mut i = 0
+    while i < n {
+        let c = b[i]
+        if c < 0x80 {
+            i += 1
+            continue
+        }
+        let (len, lo, hi) = if c >= 0xC2 && c <= 0xDF {
+            (2, 0x80, 0xBF)
+        } else if c == 0xE0 {
+            (3, 0xA0, 0xBF)
+        } else if c == 0xED {
+            (3, 0x80, 0x9F)
+        } else if c >= 0xE1 && c <= 0xEF {
+            (3, 0x80, 0xBF)
+        } else if c == 0xF0 {
+            (4, 0x90, 0xBF)
+        } else if c >= 0xF1 && c <= 0xF3 {
+            (4, 0x80, 0xBF)
+        } else if c == 0xF4 {
+            (4, 0x80, 0x8F)
+        } else {
+            return (i, Some(Some(1)))
+        }
+        for k in 1..len {
+            if i + k >= n {
+                return (i, Some(None))
+            }
+            let d = b[i + k]
+            let ok = if k == 1 {
+                d >= lo && d <= hi
+            } else {
+                d >= 0x80 && d <= 0xBF
+            }
+            if !ok {
+                return (i, Some(Some(k)))
+            }
+        }
+        i += len
+    }
+    (n, None)
+}
+
+/// html2text's input path: tendril's `read_from` (4,096-byte reads) into
+/// `Utf8LossyDecoder` (a character split by a read is completed from at most 4
+/// bytes and fed alone, an ill-formed sequence becomes its own U+FFFD feed),
+/// each feed run until the tokenizer is done. Feeds matter: the tokenizer drops a
+/// U+FEFF at the start of each one.
+struct Feeder {
+    tk: Tokenizer<TreeBuilder>
+    q: BufferQueue
+    incomplete: Vec<u8>
+}
+
+impl Feeder {
+    fn feed(&mut self, b: &[u8]) {
+        let s = std::str::from_utf8(b).unwrap_or("\u{fffd}")
+        self.q.push_back(s.to_string())
+        while self.tk.feed(&mut self.q) != TokenizerResult::Done {}
+    }
+    fn process(&mut self, chunk: &[u8]) {
+        let mut rest = chunk
+        if !self.incomplete.is_empty() {
+            let k = self.incomplete.len()
+            let copied = std::cmp::min(4 - k, rest.len())
+            let mut spliced = std::mem::take(&mut self.incomplete)
+            spliced.extend_from_slice(&rest[..copied])
+            let (valid, err) = utf8_scan(&spliced)
+            let consumed = match err {
+                None => {
+                    self.feed(&spliced)
+                    copied
+                }
+                Some(e) => {
+                    if valid > 0 {
+                        self.feed(&spliced[..valid])
+                        valid.saturating_sub(k)
+                    } else {
+                        let Some(len) = e else {
+                            self.incomplete = spliced
+                            return
+                        }
+                        self.feed("\u{fffd}".as_bytes())
+                        len.saturating_sub(k)
+                    }
+                }
+            }
+            rest = &rest[consumed..]
+        }
+        while !rest.is_empty() {
+            let (valid, err) = utf8_scan(rest)
+            match err {
+                None => {
+                    self.feed(rest)
+                    return
+                }
+                Some(Some(len)) => {
+                    if valid > 0 {
+                        self.feed(&rest[..valid])
+                    }
+                    self.feed("\u{fffd}".as_bytes())
+                    rest = &rest[valid + len..]
+                }
+                Some(None) => {
+                    if valid > 0 {
+                        self.feed(&rest[..valid])
+                    }
+                    self.incomplete = rest[valid..].to_vec()
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// Parse a document as html2text 0.16.7 does: `parse_document(RcDom, opts)
+/// .from_utf8().read_from(..)` with scripting off; ill-formed UTF-8 becomes U+FFFD.
+pub fn parse_document_bytes(input: &[u8]) -> Dom {
+    parse_bytes_to_builder(input).into_dom()
+}
+
+/// `parse_document_bytes` of the UTF-8 text.
+pub fn parse_document(input: &str) -> Dom {
+    parse_bytes_to_builder(input.as_bytes()).into_dom()
+}
+
+pub(package) fn parse_to_builder(input: &str) -> TreeBuilder {
+    parse_bytes_to_builder(input.as_bytes())
+}
+
+fn parse_bytes_to_builder(input: &[u8]) -> TreeBuilder {
+    let mut f = Feeder {
+        tk: Tokenizer::new(TreeBuilder::new(), TokenizerOpts::default()),
+        q: BufferQueue::new(),
+        incomplete: Vec::new(),
+    }
+    let mut at = 0
+    while at < input.len() {
+        let end = std::cmp::min(at + READ_BLOCK, input.len())
+        f.process(&input[at..end])
+        at = end
+    }
+    if !f.incomplete.is_empty() {
+        f.feed("\u{fffd}".as_bytes())
+    }
+    f.tk.end()
+    f.tk.into_sink()
+}

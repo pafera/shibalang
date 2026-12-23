@@ -1,0 +1,14 @@
+// After an error in a body, no `W0007` for its discarded tail call.
+
+fn g() -> i32 {
+    1
+}
+
+fn k() {
+    let y: i32 = "a" //~ E0710 8:18
+    g()
+}
+
+fn main() {
+    k()
+}

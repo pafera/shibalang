@@ -1,0 +1,38 @@
+//! stdout:
+//! 10 5
+//! 3 5
+//! take hi
+//! still 7
+//! after 7
+//! exit: 0
+fn take(s: String) {
+    println("take {s}")
+}
+
+fn main() {
+    // Only `count` is written, so `name` is borrowed shared.
+    let mut count: i32 = 0
+    let name: i32 = 5
+    let r = &name
+    let mut f = fn() { count += name }
+    f()
+    f()
+    println("{count} {}", *r)
+    // Untyped literals are `Copy`; reading one does not move it.
+    let mut n = 0
+    let step = 1
+    let mut g = fn() { n += step }
+    g()
+    g()
+    g()
+    println("{n} {}", *r)
+    // Only `s` is moved; `keep` stays borrowed.
+    let s = String::from("hi")
+    let keep = String::from("7")
+    let h = fn() {
+        take(s)
+        println("still {keep}")
+    }
+    h()
+    println("after {keep}")
+}

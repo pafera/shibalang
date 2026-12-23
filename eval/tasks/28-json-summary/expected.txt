@@ -1,0 +1,5 @@
+alpha 3 8 4 yes
+beta 0 0 0 no
+gamma 2 8 10 yes
+malformed
+delta 1 5 5 no

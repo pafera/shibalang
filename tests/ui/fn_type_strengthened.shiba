@@ -1,0 +1,147 @@
+// A `fn` type that promises more than the callable it is made from.
+fn id(x: &str) -> &str {
+    x
+}
+
+fn ida<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+struct H { f: fn(&str) -> &'static str }
+
+fn k1(s: &str) -> &'static str {
+    let f: fn(&str) -> &'static str = id
+//~ E0805 17:39
+    f(s)
+}
+
+fn k2(s: &str) -> &'static str {
+    let f: fn(&str) -> &'static str = ida
+//~ E0805 23:39
+    f(s)
+}
+
+fn k3(s: &str) -> &'static str {
+    let g: fn(&str) -> &str = id
+    let f: fn(&str) -> &'static str = g
+//~ E0805 30:39
+    f(s)
+}
+
+fn k4(s: &str) -> &'static str {
+    let f: fn(&str) -> &'static str = fn(x) { x }
+//~ E0805 36:39
+    f(s)
+}
+
+fn k5(s: &str) -> &'static str {
+    let f: fn(&str) -> &'static str = fn(x: &str) -> &str { x }
+//~ E0805 42:39
+//~ W0008 42:39
+//~ fix: 
+    f(s)
+}
+
+fn ap(f: fn(&str) -> &'static str, s: &str) -> &'static str {
+    f(s)
+}
+
+fn k6(s: &str) -> &'static str {
+    ap(id, s)
+//~ E0805 54:8
+}
+
+fn k7(s: &str) -> &'static str {
+    let g: fn(&str) -> &str = id
+    ap(g, s)
+//~ E0805 60:5
+}
+
+fn k8(s: &str) -> &'static str {
+    let h = H { f: id }
+//~ E0805 65:20
+    (h.f)(s)
+}
+
+fn k9<'a>(s: &'a str) -> &'static str {
+    let g: fn(&'a str) -> &'a str = ida
+    let f: fn(&'a str) -> &'static str = g
+//~ E0805 72:42
+    f(s)
+}
+
+fn k10(s: &str) -> &'static str {
+    let mut h = H { f: lit }
+    h.f = id
+//~ E0805 79:11
+    (h.f)(s)
+}
+
+fn lit(x: &str) -> &'static str {
+    "l"
+}
+
+fn k11(s: &str) -> usize {
+    let f: fn(&str) -> usize = keep
+//~ E0805 89:32
+    f(s)
+}
+
+fn k12() -> fn(&str) -> &'static str {
+    id
+//~ E0805 95:5
+}
+
+fn k13(s: &str) -> &'static str {
+    let v: Vec<fn(&str) -> &'static str> = vec![id]
+//~ E0805 100:49
+    v[0](s)
+// The call is fine (rustc agrees); only the coercion above is an error.
+}
+
+fn k14(s: &str) -> &'static str {
+    let o: Option<fn(&str) -> &'static str> = Some(id)
+//~ E0805 107:52
+    o.unwrap()(s)
+}
+
+fn k16(s: &str) -> &'static str {
+    let mut f: fn(&str) -> &'static str = lit
+    f = id
+//~ E0805 114:9
+    f(s)
+}
+
+fn k17(s: &str, g: fn(&str) -> &str) -> &'static str {
+    ap(g, s)
+//~ E0805 120:5
+}
+
+fn k18(s: &str, g: fn(&str) -> Option<&str>) -> &'static str {
+    let f: fn(&str) -> Option<&'static str> = g
+//~ E0805 125:47
+    f(s).unwrap()
+}
+
+fn k19<'a>(s: &'a str) -> usize {
+    let f: fn(&'a str) -> usize = keep
+//~ E0805 131:35
+    f(s)
+}
+
+const G: fn(&str) -> &'static str = id
+
+fn k20(s: &str) -> &'static str {
+    G(s)
+//~ E0805 136:37
+//~ E0805 139:5
+// That second report repeats the const's own fault at its use (rustc reports only
+// the const). A false error at 102:5 would push it past the 20-error limit
+// and hide it.
+}
+
+fn main() {}

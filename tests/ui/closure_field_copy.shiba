@@ -1,0 +1,76 @@
+// A Copy field of a tuple or struct holding a `&` borrows no more than the field.
+struct S<'a> {
+    r: &'a i32
+    n: i32
+}
+
+fn ok_tuple() {
+    let mut x = 1
+    let p = (&x, 1)
+    let c = fn() { let _a = p.1 }
+    x = 5
+    c()
+}
+
+fn ok_move() {
+    let mut x = 1
+    let p = (&x, 1)
+    let c = move fn() { let _a = p.1 }
+    x = 5
+    c()
+}
+
+fn ok_struct() {
+    let mut x = 1
+    let s = S { r: &x, n: 1 }
+    let c = fn() { let _a = s.n }
+    x = 5
+    c()
+}
+
+fn ok_ref() {
+    let mut x = 1
+    let p = (&x, 1)
+    let q = &p.1
+    x = 5
+    println("{}", q)
+//~ W0006 36:5
+//~ fix: "{q}"
+}
+
+fn bad_ref_field() {
+    let mut x = 1
+    let p = (&x, 1)
+    let c = fn() { let _a = p.0 }
+    x = 5
+//~ E0804 45:5
+    c()
+}
+
+fn bad_move_ref_field() {
+    let mut x = 1
+    let p = (&x, 1)
+    let c = move fn() { let _a = p.0 }
+    x = 5
+//~ E0804 54:5
+    c()
+}
+
+fn bad_struct_ref_field() {
+    let mut x = 1
+    let s = S { r: &x, n: 1 }
+    let c = fn() { let _a = s.r }
+    x = 5
+//~ E0804 63:5
+    c()
+}
+
+fn bad_later_use() {
+    let mut x = 1
+    let p = (&x, 1)
+    let c = fn() { let _a = p.1 }
+    x = 5
+//~ E0804 72:5
+    let _z = p.1
+    c()
+}

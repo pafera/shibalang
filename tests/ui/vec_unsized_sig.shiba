@@ -1,0 +1,60 @@
+// The same rule for what no body owns — a signature's parameters and
+// result, and a struct's fields (rustc E0277, shibac E0744). This cannot share
+// `vec_unsized_elem.shiba`: a package-level error stops the body pass, and the
+// local's own case is a body diagnostic.
+struct S {
+    v: Vec<str> //~ E0744 6:5
+}
+
+// Rejected: a reference does not make the argument `Sized`.
+fn behind_ref(w: &Vec<str>) -> usize { //~ E0744 10:1
+    w.len()
+}
+
+// Rejected: `Box` takes `T: ?Sized`, but the `Vec` inside still needs its own.
+fn behind_box(b: Box<Vec<[u8]>>) -> usize { //~ E0744 15:1
+    b.len()
+}
+
+// Rejected: the result type is walked too.
+fn result() -> Option<Vec<str>> { //~ E0744 20:1
+    None
+}
+
+// Rejected: a tuple's element, nested in a reference.
+fn tuple(t: &(u8, Vec<[u8]>)) -> usize { //~ E0744 25:1
+    t.0 as usize
+}
+
+// Accepted: a `?Sized` head, and a sized argument.
+fn accepted(b: Box<str>, r: std::rc::Rc<dyn Tr>, w: &Vec<&str>) -> usize {
+    b.len() + r.n() + w.len()
+}
+
+// Accepted: a `fn` pointer's own arguments and result are not a `Sized`
+// position — rustc accepts `fn(str)` and `fn() -> str`.
+fn fn_ptr(f: fn(str) -> u8, g: fn() -> str, h: Option<fn(&u8) -> dyn Tr>) -> u8 {
+    f("x")
+}
+
+// Rejected: what is *inside* a `fn` pointer's types still is.
+fn fn_ptr_inner(f: fn(Vec<str>)) -> usize { //~ E0744 41:1
+    0
+}
+
+// Rejected: a `dyn` bound's associated-type binding is a `Sized` position.
+fn dyn_binding(d: &dyn Tr<A = Vec<str>>) -> usize { //~ E0744 51:1
+    d.n()
+}
+
+// Rejected: so is an `impl Trait`'s.
+fn opaque_binding() -> impl Iterator<Item = Vec<str>> { //~ E0744 46:1
+    std::iter::empty()
+}
+
+trait Tr {
+    type A
+    fn n(&self) -> usize
+}
+
+fn main() {}

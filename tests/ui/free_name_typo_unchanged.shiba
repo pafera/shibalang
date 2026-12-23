@@ -1,0 +1,6 @@
+// A bare name's typo list is the free scope's, unchanged — `drp` is
+// still a likely `drop`.
+fn main() {
+    let d = drp //~ E0409 4:13
+    drop(d)
+}

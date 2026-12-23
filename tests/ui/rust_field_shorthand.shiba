@@ -1,0 +1,19 @@
+//! `P { x }` is the field shorthand, canonical: no diagnostic.
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+fn main() {
+    let x = 1
+    let p = Point { x, y: 2 }
+    match p {
+        Point {
+            x,
+            y: _,
+        } => {
+            println("{x}")
+        }
+    }
+}

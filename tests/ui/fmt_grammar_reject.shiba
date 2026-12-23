@@ -1,0 +1,25 @@
+//! Holes and builder arguments rustc rejects.
+struct N {
+    x: i32,
+//~ W0006 3:11
+//~ fix: 
+}
+
+fn main() {
+    let b = true
+    println("{:x}", &b)
+//~ E0732 10:21
+    let w: i32 = 4
+    println("{:1$}", 1, w)
+//~ E0710 13:25
+    println("{:x?}", N { x: 1 })
+//~ E0732 15:22
+//~ fix: #[derive(Debug)]
+    println("{:.*}", 1.5)
+//~ E0731 18:5
+//~ E0710 18:22
+    println("{:x??}", 1)
+//~ E0730 21:13
+    println("{:z}", 1)
+//~ E0730 23:13
+}

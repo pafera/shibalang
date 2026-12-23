@@ -1,0 +1,80 @@
+//! html2text's whitespace helpers and computed style (the non-css paths).
+/// `WhiteSpace` (`lib.rs:160`); only `Pre` is ever set without css.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WhiteSpace {
+    Normal
+    Pre
+    PreWrap
+}
+
+impl WhiteSpace {
+    pub fn preserve_whitespace(&self) -> bool {
+        match self {
+            WhiteSpace::Normal => false
+            WhiteSpace::Pre | WhiteSpace::PreWrap => true
+        }
+    }
+    pub fn do_wrap(&self) -> bool {
+        match self {
+            WhiteSpace::Normal | WhiteSpace::PreWrap => true
+            WhiteSpace::Pre => false
+        }
+    }
+}
+
+/// The style a node carries. `content_before`/`content_after` are the `::before`/`::after`
+/// texts of the decorating agent rules; `internal_pre` marks a `<pre>`.
+#[derive(Clone, Debug, Default)]
+pub struct ComputedStyle {
+    pub white_space: Option<WhiteSpace>
+    pub content_before: Option<String>
+    pub content_after: Option<String>
+    pub internal_pre: bool
+}
+
+/// `WhitespaceExt::always_takes_space`: non-whitespace and no-break space.
+pub fn always_takes_space(c: char) -> bool {
+    c == '\u{a0}' || !c.is_whitespace()
+}
+
+/// `WhitespaceExt::is_wordbreak_point`: most whitespace, not NBSP; ZWSP is one.
+pub fn is_wordbreak_point(c: char) -> bool {
+    if c == '\u{a0}' {
+        return false
+    }
+    c == '\u{200b}' || c.is_whitespace()
+}
+
+/// `StrExt::trim_collapsible_ws`: trims whitespace except hard spaces.
+pub fn trim_collapsible_ws(s: &str) -> &str {
+    s.trim_matches(fn(c: char) -> bool { !always_takes_space(c) })
+}
+
+/// The agent rules `do_decorate` adds: `element::before`/`::after` text content.
+#[derive(Clone, Debug)]
+pub struct PseudoRule {
+    pub element: String
+    pub after: bool
+    pub content: String
+}
+
+/// `StyleData` without css: the agent rules, matched by local name.
+#[derive(Clone, Debug, Default)]
+pub struct StyleData { pub agent_rules: Vec<PseudoRule> }
+
+impl StyleData {
+    /// `computed_style` for an element; the parent style is always the default one.
+    pub fn computed_style(&self, parent: &ComputedStyle, local: &str) -> ComputedStyle {
+        let mut result = parent.clone()
+        for rule in &self.agent_rules {
+            if rule.element == local {
+                if rule.after {
+                    result.content_after = Some(rule.content.clone())
+                } else {
+                    result.content_before = Some(rule.content.clone())
+                }
+            }
+        }
+        result
+    }
+}

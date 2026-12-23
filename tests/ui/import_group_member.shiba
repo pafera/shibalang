@@ -1,0 +1,8 @@
+// A missing name in an import group names the member that failed, not the
+// module that holds it, and a name Rust's std has and shibalang does
+// not says what to write instead.
+use std::sync::atomic::{AtomicU64, SeqCst} //~ E0405 4:36
+//~ note: `Ordering` argument is accepted and ignored
+
+fn main() {
+}

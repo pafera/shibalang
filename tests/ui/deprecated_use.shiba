@@ -1,0 +1,10 @@
+//! `#[deprecated]` is a warning at every use site.
+
+#[deprecated(note = "use `add`")]
+fn old_add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let sum = old_add(1, 2) //~ W0003 9:15
+}

@@ -1,0 +1,31 @@
+//! stdout:
+//! 5 4 6
+// A block-local constant's locals are its own, not the enclosing fn's.
+fn f() -> usize {
+    static B: usize = {
+        let mut t = 3
+        t += 1
+        t
+    }
+    B
+}
+
+const F: fn() -> usize = fn() {
+    const A: usize = {
+        let mut t = 5
+        t += 1
+        t
+    }
+    A
+}
+
+fn main() {
+    const A: usize = {
+        let mut s = 1
+        while s < 5 {
+            s += 1
+        }
+        s
+    }
+    println("{} {} {}", A, f(), F())
+}

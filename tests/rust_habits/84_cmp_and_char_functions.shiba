@@ -1,0 +1,105 @@
+//! stdout:
+//! 2 1
+//! P(1, "a") "a"
+//! 2.5
+//! 2
+//! -3
+//! 2
+//! Some('A') Some('b')
+//! 2 1 true
+//! Some(35) None
+//! true true true
+//! true true
+//! 1114111 �
+//! 2
+//! x
+//! true true
+//! Ǆ
+//! Some('3')
+//! true
+//! A
+//! None
+//! "\\u{61}"
+//! Ok('B')
+//! A
+//! [a] [\u{61}] [a]
+//! 1
+//! [\n] [\u{a}] [\n]
+//! 2
+//! [\'] [\u{27}] [\']
+//! 2
+//! [\"] [\u{22}] [\"]
+//! 2
+//! [\\] [\u{5c}] [\\]
+//! 2
+//! [\u{0}] [\u{0}] [\0]
+//! 5
+//! [\u{e9}] [\u{e9}] [é]
+//! 6
+//! [\u{1f600}] [\u{1f600}] [😀]
+//! 9
+//! [\u{7f}] [\u{7f}] [\u{7f}]
+//! 6
+//! [ ] [\u{20}] [ ]
+//! 1
+//! [55357, 56832]
+//! 😀 4
+//! SS
+//! i̇ true
+//! exit: 0
+
+use std::cmp;
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct P(i32, &'static str);
+
+fn cmp_fns() {
+    println!("{} {}", std::cmp::max(1, 2), std::cmp::min(1, 2));
+    println!("{:?} {:?}", cmp::max(P(1, "a"), P(1, "a")), cmp::min("b", "a"));
+    println!("{}", cmp::max_by(1.5f64, 2.5, |a, b| a.total_cmp(b)));
+    println!("{}", cmp::min_by_key(-3i32, 2, |x| x.abs()));
+    println!("{}", cmp::max_by_key(-3i32, 2, |x| x.abs()));
+    println!("{}", cmp::min_by(3, 2, |a: &i32, b: &i32| a.cmp(b)));
+}
+fn char_fns() {
+    let c = 'ß';
+    println!("{:?} {:?}", std::char::from_u32(0x41), std::char::from_digit(11, 16));
+    println!("{} {} {}", c.len_utf8(), c.len_utf16(), c.is_alphanumeric());
+    println!("{:?} {:?}", 'z'.to_digit(36), '9'.to_digit(8));
+    println!("{} {} {}", 'A'.is_ascii_hexdigit(), ' '.is_ascii_whitespace(), 'a'.is_ascii_graphic());
+    println!("{} {}", 'a'.eq_ignore_ascii_case(&'A'), 'é'.is_lowercase());
+    println!("{} {}", char::MAX as u32, char::REPLACEMENT_CHARACTER);
+    let mut buf = [0u8; 4];
+    println!("{}", 'é'.encode_utf8(&mut buf).len());
+    println!("{}", 'x'.escape_default());
+    println!("{} {}", 'Ⅷ'.is_numeric(), '\u{7f}'.is_control());
+    println!("{}", 'ǅ'.to_uppercase());
+    println!("{:?}", char::from_digit(3, 10));
+    println!("{}", 'q'.is_ascii_alphabetic() && 'Q'.is_ascii_uppercase() && 'q'.is_ascii_lowercase() && '#'.is_ascii_punctuation() && '7'.is_ascii_digit() && 'z'.is_ascii());
+    let mut m = 'a';
+    m.make_ascii_uppercase();
+    println!("{}", m);
+    println!("{:?}", char::from_u32(0xD800));
+    println!("{:?}", 'a'.escape_unicode().to_string());
+    println!("{:?}", char::try_from(66u32));
+    println!("{}", char::from(65u8));
+}
+fn char_escapes() {
+    for c in ['a', '\n', '\'', '"', '\\', '\0', 'é', '\u{1F600}', '\u{7f}', ' '] {
+        println!("[{}] [{}] [{}]", c.escape_default(), c.escape_unicode(), c.escape_debug());
+        let v: Vec<char> = c.escape_default().collect();
+        println!("{}", v.len());
+    }
+    let mut buf = [0u16; 2];
+    println!("{:?}", '\u{1F600}'.encode_utf16(&mut buf));
+    let mut b = [0u8; 4];
+    let s = '\u{1F600}'.encode_utf8(&mut b);
+    println!("{} {}", s, s.len());
+    println!("{}", 'ß'.to_uppercase().to_string());
+    println!("{} {}", 'İ'.to_lowercase(), 'f'.is_digit(16));
+}
+fn main() {
+    cmp_fns();
+    char_fns();
+    char_escapes();
+}

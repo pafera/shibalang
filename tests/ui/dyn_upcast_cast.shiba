@@ -1,0 +1,70 @@
+// An upcast to a supertrait is accepted, as rustc's, through the
+// supertrait's own vtable (tests/run/dyn_upcast_cast.shiba runs it); what stays
+// refused is adding an auto trait.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Other {
+    fn o(&self) -> i32
+}
+trait Both: Other + Speak {}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Other for Dog {
+    fn o(&self) -> i32 {
+        7
+    }
+}
+impl Both for Dog {}
+
+fn up_speak(b: &dyn Both) -> i32 {
+    let s = b as &dyn Speak
+    s.say()
+}
+fn up_other(b: &dyn Both) -> i32 {
+    let o = b as &dyn Other
+    o.o()
+}
+fn up_reflected(b: &dyn Both) -> i32 {
+    let s: &dyn Speak = b
+    s.say()
+}
+
+// A three-level chain: each step to a supertrait is accepted too.
+trait Top {
+    fn top(&self) -> i32
+}
+trait Mid: Top {
+    fn mid(&self) -> i32
+}
+trait Low: Mid {
+    fn low(&self) -> i32
+}
+fn up_chain(l: &dyn Low) -> i32 {
+    let m = l as &dyn Mid
+    m.mid()
+}
+fn up_skips(l: &dyn Low) -> i32 {
+    let t = l as &dyn Top
+    t.top()
+}
+
+// Kept: the same principal trait, and dropping an auto trait.
+fn same(b: &dyn Both) -> i32 {
+    let s = b as &dyn Both
+    s.say()
+}
+fn drops_send(b: &(dyn Speak + Send)) -> i32 {
+    let s = b as &dyn Speak
+    s.say()
+}
+// Refused: an auto trait may never be added.
+fn adds_send(b: &dyn Speak) -> i32 {
+    let s = b as &(dyn Speak + Send) //~ E0718 67:13
+    s.say()
+}
+fn main() {}

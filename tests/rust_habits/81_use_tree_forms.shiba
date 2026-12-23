@@ -1,0 +1,83 @@
+//! stdout:
+//! 1-2 3 2 <x>
+//! 24
+//! exit: 0
+
+#![allow(dead_code)]
+#![allow(clippy::needless_return, unused_imports)]
+use std::collections::{BTreeMap, HashMap as Map, HashSet};
+use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::{
+    collections::{BinaryHeap, VecDeque},
+    fmt,
+};
+
+mod shapes {
+    pub mod round {
+        pub struct Circle {
+            pub r: f64,
+        }
+        pub fn unit() -> Circle {
+            Circle { r: 1.0 }
+        }
+    }
+    pub mod flat {
+        pub struct Square {
+            pub side: f64,
+        }
+    }
+    pub trait Area {
+        fn area(&self) -> f64;
+    }
+    impl Area for round::Circle {
+        fn area(&self) -> f64 {
+            3.0 * self.r * self.r
+        }
+    }
+    impl Area for flat::Square {
+        fn area(&self) -> f64 {
+            self.side * self.side
+        }
+    }
+}
+
+mod api {
+    pub use crate::shapes::round::{self, Circle as Disc};
+    pub use crate::shapes::{flat::Square, Area as _};
+    pub use crate::shapes::Area;
+}
+
+use api::{round, Area, Disc, Square};
+
+struct Label(String);
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "<{}>", self.0)
+    }
+}
+
+#[allow(unused_variables)]
+fn shapes() -> f64 {
+    let unused = 1;
+    let d = Disc { r: 2.0 };
+    let s = Square { side: 3.0 };
+    d.area() + s.area() + round::unit().area()
+}
+
+fn main() {
+    let mut m: Map<&str, i32> = Map::new();
+    m.insert("a", 1);
+    let set: HashSet<i32> = [1, 2, 2].into_iter().collect();
+    let mut b: BTreeMap<i32, char> = BTreeMap::new();
+    b.insert(2, 'x');
+    let first = Some(BinaryHeap::from(vec![3, 1]));
+    let q: VecDeque<i32> = VecDeque::from(vec![1, 2]);
+    let mut out = String::new();
+    write!(out, "{}-{}", m["a"], set.len()).unwrap();
+    println!("{} {} {} {}", out, first.map_or(0, |h| h.len() + b.len()), q.len(), Label("x".to_string()));
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    writeln!(lock, "{}", shapes()).unwrap();
+}

@@ -1,0 +1,48 @@
+// The mathematical constants of `f32`, as Rust's `std::f32::consts`.
+/// Archimedes' constant, π.
+pub const PI: f32 = 3.14159265
+
+/// The full circle constant, τ = 2π.
+pub const TAU: f32 = 6.28318531
+
+/// Euler's number, e.
+pub const E: f32 = 2.71828183
+
+/// √2.
+pub const SQRT_2: f32 = 1.41421356
+
+/// 1/√2.
+pub const FRAC_1_SQRT_2: f32 = 0.707106781
+
+/// ln 2.
+pub const LN_2: f32 = 0.693147181
+
+/// ln 10.
+pub const LN_10: f32 = 2.30258509
+
+/// log₂ e.
+pub const LOG2_E: f32 = 1.44269504
+
+/// log₁₀ e.
+pub const LOG10_E: f32 = 0.434294482
+
+/// π/2.
+pub const FRAC_PI_2: f32 = 1.57079633
+
+/// π/3.
+pub const FRAC_PI_3: f32 = 1.04719755
+
+/// π/4.
+pub const FRAC_PI_4: f32 = 0.785398163
+
+/// π/6.
+pub const FRAC_PI_6: f32 = 0.523598776
+
+/// π/8.
+pub const FRAC_PI_8: f32 = 0.392699082
+
+/// 1/π.
+pub const FRAC_1_PI: f32 = 0.318309886
+
+/// 2/π.
+pub const FRAC_2_PI: f32 = 0.636619772

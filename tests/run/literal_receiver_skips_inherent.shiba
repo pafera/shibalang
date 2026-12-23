@@ -1,0 +1,28 @@
+//! stdout:
+//! {"n":1}
+//! 7
+//! {"n":5,"r":2.5}
+//! 2.5
+//! exit: 0
+// A lone inherent `to_json` must not catch an `{integer}`/`{float}` receiver.
+use std::json::Value
+
+struct Tags {
+    n: i64
+}
+
+impl Tags {
+    fn to_json(&self) -> Value {
+        json!({ "n": self.n })
+    }
+}
+
+fn main() {
+    let t = Tags { n: 1 }
+    println("{}", t.to_json())
+    let x = 7
+    println("{}", x.to_json())
+    println("{}", json!({ "n": 5, "r": 2.5 }))
+    let r = 2.5
+    println("{}", r.to_json())
+}

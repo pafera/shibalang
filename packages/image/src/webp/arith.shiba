@@ -1,0 +1,103 @@
+// ! The VP8 boolean decoder of image-webp 0.2.4 (`vp8_arithmetic_decoder.rs`).
+// ! Reading past the data, plus the one zero byte libwebp tolerates, sets `eof`
+// ! (sticky); callers check it where the crate calls `check`.
+/// One partition's bit reader.
+pub struct Bd {
+    data: Vec<u8>
+    pos: usize
+    value: u64
+    range: u32
+    bits: i32
+    pub eof: bool
+}
+
+impl Bd {
+    pub fn new(data: Vec<u8>) -> Bd {
+        Bd { data, pos: 0, value: 0, range: 255, bits: -8, eof: false }
+    }
+    /// `ArithmeticDecoder::new()` before `init`: every read is past the end.
+    pub fn uninit() -> Bd {
+        Bd { data: Vec::new(), pos: 1, value: 0, range: 255, bits: -8, eof: false }
+    }
+    /// Load 4 bytes, else 1, else the tolerated zero byte; false at the end.
+    #[cold]
+    #[inline(never)]
+    fn fill(&mut self) -> bool {
+        let n = self.data.len()
+        let p = self.pos
+        if p + 4 <= n {
+            let w = ((self.data[p] as u64) << 24) | ((self.data[p + 1] as u64) << 16) |
+                ((self.data[p + 2] as u64) << 8) |
+                self.data[p + 3] as u64
+            self.value = (self.value << 32) | w
+            self.pos = p + 4
+            self.bits += 32
+            true
+        } else if p < n {
+            self.value = (self.value << 8) | self.data[p] as u64
+            self.pos = p + 1
+            self.bits += 8
+            true
+        } else if p == n {
+            self.value = self.value << 8
+            self.pos = p + 1
+            self.bits += 8
+            true
+        } else {
+            self.eof = true
+            false
+        }
+    }
+    /// `read_bool`.
+    #[inline]
+    pub fn get(&mut self, prob: u32) -> bool {
+        if self.bits < 0 {
+            if !self.fill() {
+                return false
+            }
+        }
+        let split = 1 + ((self.range - 1) * prob >> 8)
+        let big = (split as u64) << self.bits as u32
+        let hit = self.value >= big
+        if hit {
+            self.range -= split
+            self.value -= big
+        } else {
+            self.range = split
+        }
+        let shift = self.range.leading_zeros() - 24
+        self.range <<= shift
+        self.bits -= shift as i32
+        hit
+    }
+    /// `read_flag`: a bool of probability 128.
+    #[inline]
+    pub fn flag(&mut self) -> bool {
+        self.get(128)
+    }
+    /// `read_literal(n)`, n <= 8.
+    pub fn lit(&mut self, n: u32) -> u32 {
+        let mut v = 0u32
+        for _ in 0..n {
+            v = (v << 1) +
+                if self.flag() {
+                    1
+                } else {
+                    0
+                }
+        }
+        v
+    }
+    /// `read_optional_signed_value(n)`.
+    pub fn signed(&mut self, n: u32) -> i32 {
+        if !self.flag() {
+            return 0
+        }
+        let m = self.lit(n) as i32
+        if self.flag() {
+            -m
+        } else {
+            m
+        }
+    }
+}

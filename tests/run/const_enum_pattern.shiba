@@ -1,0 +1,78 @@
+//! stdout:
+//! slow fast 2
+//! stop go(3) other other
+//! origin elsewhere
+//! named other
+
+// A `const` enum is matched on, and a `const` tuple, struct or enum of
+// scalars and `&str` is a pattern.
+
+enum Speed {
+    Slow
+    Fast
+}
+
+enum Signal {
+    Stop
+    Go(u8)
+    Turn { left: bool }
+}
+
+struct Name {
+    first: &'static str
+    id: i32
+}
+
+const DEFAULT: Speed = Speed::Fast
+const SPEEDS: [Speed; 2] = [Speed::Slow, Speed::Fast]
+const STOP: Signal = Signal::Stop
+const GO3: Signal = Signal::Go(3)
+const ORIGIN: (i32, i32) = (0, 0)
+const ADA: Name = Name { first: "ada", id: 1 }
+
+fn speed(value: Speed) -> &'static str {
+    match value {
+        Speed::Slow => { "slow" }
+        Speed::Fast => { "fast" }
+    }
+}
+
+fn signal(value: Signal) -> String {
+    match value {
+        STOP => { "stop".to_string() }
+        GO3 => { "go(3)".to_string() }
+        _ => { "other".to_string() }
+    }
+}
+
+fn place(point: (i32, i32)) -> &'static str {
+    match point {
+        ORIGIN => { "origin" }
+        _ => { "elsewhere" }
+    }
+}
+
+fn name(value: Name) -> &'static str {
+    match value {
+        ADA => { "named" }
+        _ => { "other" }
+    }
+}
+
+fn main() {
+    let rank = match DEFAULT {
+        Speed::Slow => { 1 }
+        Speed::Fast => { 2 }
+    }
+    println("{} {} {rank}", speed(SPEEDS[0]), speed(DEFAULT))
+    println(
+        "{} {} {} {}",
+        signal(Signal::Stop),
+        signal(Signal::Go(3)),
+        signal(Signal::Go(4)),
+        signal(Signal::Turn { left: true })
+    )
+    println("{} {}", place((0, 0)), place((0, 1)))
+    let id = 1
+    println("{} {}", name(Name { first: "ada", id: id }), name(Name { first: "ada", id: 2 }))
+}

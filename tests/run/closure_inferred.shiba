@@ -1,0 +1,45 @@
+//! stdout:
+//! 6 3 2
+//! 11 20
+//! n3,n1,n2
+//! 1 2 3
+//! code 7
+//! 11 5 6
+//! exit: 0
+//! wasm: skip threads (thread::spawn is a P0007 stub on wasm32-wasip1)
+use std::thread
+
+fn apply(f: impl Fn(i32) -> i32, x: i32) -> i32 {
+    f(x)
+}
+
+fn fails() -> Result<i32, i32> {
+    Err(7)
+}
+
+fn mapped() -> Result<i32, String> {
+    let v = fails().map_err(fn(e) { format("code {e}") })?
+    Ok(v)
+}
+
+fn main() {
+    let v: Vec<i32> = vec![3, 1, 2]
+    let w: Vec<i32> = v.iter().map(fn(x) { *x * 2 }).collect()
+    let big: Vec<&i32> = v.iter().filter(fn(x) { **x > 1 }).collect()
+    println("{} {} {}", w[0], w.len(), big.len())
+    let k = 10
+    println("{} {}", apply(fn(x) { x + k }, 1), apply(|x| x * k, 2))
+    let names: Vec<String> = v.iter().map(|n| format("n{n}")).collect()
+    println("{}", names.join(","))
+    let mut s = v.clone()
+    s.sort_by(fn(a, b) { a.cmp(b) })
+    println("{} {} {}", s[0], s[1], s[2])
+    println("{}", mapped().unwrap_err())
+    let t = thread::spawn(move || k + 1)
+    let o = Some(4).map(|x| x + 1).unwrap_or(0)
+    let total = v.iter().fold(0, |mut acc, x| {
+        acc += *x
+        acc
+    })
+    println("{} {o} {total}", t.join().unwrap())
+}

@@ -1,0 +1,13 @@
+//! stdout:
+//! exit: 134
+// Bytes that are not UTF-8 never become a `&str`.
+use std::ffi::CString
+
+fn main() {
+    let c = CString::from_bytes(&[97, 97, 97, 97, 97, 97, 0xf7]).unwrap()
+    let s = c.as_str()
+    for ch in s.chars() {
+        println("{:x}", ch as u32)
+    }
+    println("{:?}", std::str::from_utf8(s.as_bytes()).is_ok())
+}

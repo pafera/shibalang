@@ -1,0 +1,8 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let values = vec![1, 2, 3]
+    let mut end: usize = 4
+    end = end + 0
+    println("{}", values[1..end].len()) //~ P0001
+}

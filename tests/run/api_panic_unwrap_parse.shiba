@@ -1,0 +1,9 @@
+//! stdout:
+//! 12
+//! exit: 134
+fn main() {
+    let ok: i32 = "12".parse().unwrap()
+    println("{ok}")
+    let bad: i32 = "1x".parse().unwrap()
+    println("{bad}")
+}

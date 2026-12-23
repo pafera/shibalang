@@ -1,0 +1,63 @@
+// A closure capturing a reference parameter, passed to a call, does
+// not make the result borrow the parameter when the result's type cannot
+// hold it (std `OnceCell::set`, an iterator collected into `'static` rows).
+use std::sync::LazyLock
+
+struct K {
+    key: String
+}
+
+impl K {
+    fn top(&self) -> &str {
+        self.key.as_str()
+    }
+}
+
+fn build() -> Vec<K> {
+    vec![K { key: "a".to_string() }]
+}
+
+static TABLE: LazyLock<Vec<K>> = LazyLock::new(build)
+
+fn group_rows(name: &str) -> Vec<&'static K> {
+    TABLE.iter().filter(fn(r) { r.top() == name }).collect()
+}
+
+fn find_key<'a>(keys: &'a Vec<K>, name: &str) -> Option<&'a K> {
+    keys.iter().find_map(fn(k) { if k.top() == name { Some(k) } else { None } })
+}
+
+struct Cell<T> {
+    value: Option<T>
+}
+
+impl<T> Cell<T> {
+    fn put(&self, v: Option<T>) {
+        let _ = v
+    }
+
+    fn set(&self, value: T) -> Result<(), T> {
+        let mut slot = Some(value)
+        call_once(fn() { self.put(slot.take()) })
+        match slot {
+            Some(value) => {
+                Err(value)
+            }
+            None => {
+                Ok(())
+            }
+        }
+    }
+}
+
+fn call_once<F>(f: F) where F: FnOnce() {
+    f()
+}
+
+fn main() {
+    println("{}", group_rows("a").len())
+    let keys = build()
+    println("{}", find_key(&keys, "a").is_some())
+    let c = Cell { value: None }
+    println("{}", c.set(1).is_ok())
+}

@@ -1,0 +1,145 @@
+// `W0008` `for_range`: the step may come before the end, the bound may be a
+// constant expression or a local the body leaves alone, and `i = 0` may start
+// another loop.
+const LIMIT: usize = 4
+
+fn first_step(names: &[&str]) -> usize {
+    let mut total = 0
+    let mut index = 0
+    while index < names.len() {
+//~ W0008 9:11
+//~ fix: for index in 0..
+        let odd = index % 2
+        index += 1
+        if odd == 0 {
+            continue
+        }
+        total += odd
+    }
+    total
+}
+
+fn bounds(cap: usize) -> usize {
+    let mut n = cap
+    if n > 8 {
+        n = 8
+    }
+    let mut sum = 0
+    let mut at = 0
+    while at < n {
+//~ W0008 29:11
+//~ fix: for at in 0..
+        sum += at
+        at += 1
+    }
+    let mut more = 0
+    while more < LIMIT * 2 + 1 {
+//~ W0008 36:11
+//~ fix: for more in 0..
+        sum += more
+        more += 1
+    }
+    sum
+}
+
+// Writing an element leaves the length alone.
+fn clear(rows: &mut Vec<u32>, out: &mut [u32]) {
+    let mut index = 0
+    while index < rows.len() {
+//~ W0008 48:11
+//~ fix: for index in 0..
+        rows[index] = 0
+        out[index] += 1
+        index += 1
+    }
+}
+
+// The loops after `i = 0` go first; the `let`'s is the next pass's.
+fn chain(left: &[u8], right: &[u8]) -> usize {
+    let mut seen = 0
+    let mut index = 0
+    while index < left.len() {
+        seen += index
+        index += 1
+    }
+    seen += 1
+    index = 0
+    while index < right.len() {
+//~ W0008 67:11
+//~ fix: for index in 0..
+        seen += index * 2
+        index += 1
+    }
+    index = 1
+    while index < LIMIT {
+//~ W0008 74:11
+//~ fix: for index in 1..
+        seen += index
+        index += 1
+    }
+    seen
+}
+
+// Not rewritten: the counter read after its step, a `continue` before the
+// step, a bound the body changes, a literal bound in a chain, and a counter
+// read after the last loop.
+fn kept(values: &[u32]) -> u32 {
+    let mut sum = 0
+    let mut tries = 0
+    while tries < 3 {
+        tries += 1
+        sum += tries
+    }
+    let mut at = 0
+    while at < values.len() {
+        if values[at] == 0 {
+            continue
+        }
+        at += 1
+        sum += 1
+    }
+    let mut end = values.len()
+    let mut cut = 0
+    while cut < end {
+        end -= 1
+        cut += 1
+    }
+    let mut step = 0
+    while step < 2 {
+        step += 1
+    }
+    step = 0
+    while step < values.len() {
+        step += 1
+    }
+    let mut last = 0
+    while last < values.len() {
+        last += 1
+    }
+    last = 0
+    while last < values.len() {
+        last += 1
+    }
+    if last > 1 { sum } else { 0 }
+}
+
+// Not rewritten: a body that pushes onto the bound's root.
+fn grow(rows: &mut Vec<u32>) {
+    let mut index = 0
+    while index < rows.len() {
+        if rows[index] > 9 {
+            rows.push(0)
+        }
+        index += 1
+    }
+}
+
+fn main() {
+    println("{} {} {}", first_step(&["a", "", "bc"]), bounds(3), chain(&[1, 2], &[3]))
+    let mut rows = vec![1, 20]
+    let mut out = [0, 0]
+    clear(&mut rows, &mut out)
+    grow(&mut rows)
+    println("{} {}", kept(&[1, 2]), rows.len())
+}
+//~ fix-ok

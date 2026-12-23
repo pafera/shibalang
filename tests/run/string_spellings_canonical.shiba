@@ -1,0 +1,22 @@
+//! stdout:
+//! xx true true
+//! exit: 0
+// `String::from(s)` and `s.to_string()` are both canonical, and so is
+// `.as_str()` in a comparison: no `W0008` for any of them.
+fn label(name: &str) -> String {
+    let a = String::from(name)
+    let b = name.to_string()
+    format("{a}{b}")
+}
+
+fn same(left: &String, right: String, text: &str) -> bool {
+    left.as_str() == text && right == text && text == right.as_str()
+}
+
+fn main() {
+    let other = "a".to_string()
+    let l = label("x")
+    let ok = same(&other, other.clone(), "a")
+    let eq = l.as_str() == "xx"
+    println("{l} {ok} {eq}")
+}

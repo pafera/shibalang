@@ -1,0 +1,52 @@
+// `W0008` `lazy_flag`: a `bool` field only set `true` and read as
+// `if x.f { return }` heading a fn is `LazyLock`; no fix.
+use std::sync::Mutex
+
+struct Cache {
+    loaded: bool
+    items: Vec<i32>
+}
+
+static CACHE: Mutex<Cache> = Mutex::new(Cache { loaded: false, items: Vec::new() }) //~ W0008 10:1
+//~ note: LazyLock<Mutex<Cache>>
+
+struct Table {
+    ready: bool
+    rows: Vec<i32>
+}
+
+static TABLE: Mutex<Table> = Mutex::new(Table { ready: false, rows: Vec::new() })
+
+fn load() -> Vec<i32> {
+    vec![1, 2, 3]
+}
+
+fn ensure() {
+    let mut cache = CACHE.lock()
+    if cache.loaded {
+        return
+    }
+    cache.items = load()
+    cache.loaded = true
+}
+
+fn ensure_table() {
+    let mut table = TABLE.lock()
+    if table.ready {
+        return
+    }
+    table.rows = load()
+    table.ready = true
+}
+
+fn reset_table() {
+    TABLE.lock().ready = false
+}
+
+fn main() {
+    ensure()
+    ensure()
+    ensure_table()
+    reset_table()
+    println("{} {}", CACHE.lock().items.len(), TABLE.lock().rows.len())
+}

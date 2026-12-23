@@ -1,0 +1,95 @@
+// `W0008` `try_from_impl`: where `?` cannot yet turn a `TryFromIntError`
+// into a local error, the fix inserts the `From` impl, once.
+const UNSPECIFIED: &str = "unspecified"
+
+struct AppError {
+    code: &'static str
+    message: String
+}
+
+impl AppError {
+    fn new(code: &'static str, message: String) -> AppError {
+        AppError { code: code, message: message }
+    }
+}
+
+fn first(x: u64) -> Result<u32, AppError> {
+    Ok(x as u32)
+//~ W0008 17:8
+//~ fix: impl From<std::num::TryFromIntError> for AppError { fn from(why: std::num::TryFromIntError) -> AppError { AppError::new(UNSPECIFIED, why.to_string()) } }
+}
+
+fn second(x: i64) -> Result<u8, AppError> {
+    Ok(x as u8)
+//~ W0008 23:8
+//~ fix: impl From<std::num::TryFromIntError> for AppError { fn from(why: std::num::TryFromIntError) -> AppError { AppError::new(UNSPECIFIED, why.to_string()) } }
+}
+
+// An integer code is `500`.
+struct CodeError {
+    status: u16
+    text: String
+}
+
+impl CodeError {
+    fn new(text: &str, status: u16) -> CodeError {
+        CodeError { status: status, text: text.to_string() }
+    }
+}
+
+fn coded(x: i64) -> Result<i32, CodeError> {
+    Ok(x as i32)
+//~ W0008 41:8
+//~ fix: impl From<std::num::TryFromIntError> for CodeError { fn from(why: std::num::TryFromIntError) -> CodeError { CodeError::new(&why.to_string(), 500) } }
+}
+
+// `From<String>` comes first.
+struct TextError {
+    text: String
+}
+
+impl From<String> for TextError {
+    fn from(text: String) -> TextError {
+        TextError { text: text }
+    }
+}
+
+fn texted(x: u32) -> Result<i16, TextError> {
+    Ok(x as i16)
+//~ W0008 58:8
+//~ fix: impl From<std::num::TryFromIntError> for TextError { fn from(why: std::num::TryFromIntError) -> TextError { why.to_string().into() } }
+}
+
+mod twice {
+    // Two `&str` consts: no code to pick, only the hint.
+    pub const BAD: &str = "bad"
+    pub const WORSE: &str = "worse"
+
+    pub struct TwiceError {
+        code: &'static str
+        message: String
+    }
+
+    impl TwiceError {
+        pub fn new(code: &'static str, message: String) -> TwiceError {
+            TwiceError { code: code, message: message }
+        }
+    }
+
+    pub fn twiced(x: u64) -> Result<u8, TwiceError> {
+        Ok(x as u8)
+//~ W0008 80:12
+    }
+}
+
+// A closure's `?` is not the fn's: only the hint.
+fn closed(xs: &Vec<u64>) -> Result<usize, AppError> {
+    Ok(xs.iter().map(fn(x) { *x as u8 }).count())
+//~ W0008 87:30
+}
+
+fn main() {
+    println("{} {}", first(1).is_ok(), second(2).is_ok())
+    println("{} {}", coded(3).is_ok(), texted(4).is_ok())
+    println("{} {}", twice::twiced(5).is_ok(), closed(&vec![6]).is_ok())
+}

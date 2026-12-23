@@ -1,0 +1,43 @@
+//! stdout:
+//! child cancelled alone: true false
+//! callback ran
+//! cancelled: true true
+//! late callback ran
+//! slept to the end: false
+//! woke on cancel: true
+//! timer fired: true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `CancelToken` children, callbacks, cancellable sleeps and the shared
+// timer thread of `cancel_after`.
+use std::sync::CancelToken
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let turn = CancelToken::new()
+    let tool = turn.child()
+    let other = turn.child()
+    other.cancel()
+    println("child cancelled alone: {} {}", other.is_cancelled(), turn.is_cancelled())
+    let _hook = tool.on_cancel(fn() { println("callback ran") })
+    let dropped = tool.on_cancel(fn() { println("never") })
+    drop(dropped)
+    turn.cancel()
+    println("cancelled: {} {}", turn.is_cancelled(), tool.is_cancelled())
+    let _late = tool.on_cancel(fn() { println("late callback ran") })
+    let fresh = CancelToken::new()
+    println("slept to the end: {}", fresh.sleep(Duration::from_millis(5)))
+    let remote = fresh.clone()
+    let canceller = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(10))
+            remote.cancel()
+        },
+    )
+    println("woke on cancel: {}", fresh.sleep(Duration::from_secs(30)))
+    canceller.join().unwrap()
+    let deadline = CancelToken::new()
+    deadline.cancel_after(Duration::from_millis(10))
+    println("timer fired: {}", deadline.wait_timeout(Duration::from_secs(30)))
+}

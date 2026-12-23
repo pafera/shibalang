@@ -1,0 +1,131 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shiba_span",
+    "crates/shiba_diag",
+    "crates/shiba_lexer",
+    "crates/shiba_ast",
+    "crates/shiba_parser",
+    "crates/shiba_fmt",
+    "crates/shiba_hir",
+    "crates/shiba_resolve",
+    "crates/shiba_types",
+    "crates/shiba_typeck",
+    "crates/shiba_sir",
+    "crates/shiba_borrowck",
+    "crates/shiba_mono",
+    "crates/shiba_codegen",
+    "crates/shiba_codegen_llvm",
+    "crates/shiba_link",
+    "crates/shiba_cimport",
+    "crates/shiba_pkg",
+    "crates/shiba_rsimport",
+    "crates/shiba_driver",
+    "crates/shibac",
+    "crates/shiba_eval",
+]
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Ids/spans/offsets are u32 and indices usize by design; try_from everywhere is noise.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+# Stylistic: long compiler passes and big matches are intentional.
+too_many_lines = "allow"
+# Internal compiler APIs; docs sections add no value.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Short names (a, b, ty, tcx) are idiomatic in compiler code.
+many_single_char_names = "allow"
+similar_names = "allow"
+# Separate arms kept for readability and per-variant evolution.
+match_same_arms = "allow"
+# Uniform signatures across handlers/visitors; changing them is churn.
+needless_pass_by_value = "allow"
+unused_self = "allow"
+ref_option = "allow"
+unnecessary_wraps = "allow"
+trivially_copy_pass_by_ref = "allow"
+# Churn without a readability win.
+format_push_string = "allow"
+format_collect = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+implicit_hasher = "allow"
+option_option = "allow"
+items_after_statements = "allow"
+comparison_chain = "allow"
+manual_let_else = "allow"
+map_unwrap_or = "allow"
+needless_continue = "allow"
+
+[workspace.package]
+version = "0.2.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+shiba_span = { path = "crates/shiba_span" }
+shiba_diag = { path = "crates/shiba_diag" }
+shiba_lexer = { path = "crates/shiba_lexer" }
+shiba_ast = { path = "crates/shiba_ast" }
+shiba_parser = { path = "crates/shiba_parser" }
+shiba_fmt = { path = "crates/shiba_fmt" }
+shiba_hir = { path = "crates/shiba_hir" }
+shiba_resolve = { path = "crates/shiba_resolve" }
+shiba_types = { path = "crates/shiba_types" }
+shiba_typeck = { path = "crates/shiba_typeck" }
+shiba_sir = { path = "crates/shiba_sir" }
+shiba_borrowck = { path = "crates/shiba_borrowck" }
+shiba_mono = { path = "crates/shiba_mono" }
+shiba_codegen = { path = "crates/shiba_codegen" }
+shiba_codegen_llvm = { path = "crates/shiba_codegen_llvm" }
+shiba_cimport = { path = "crates/shiba_cimport" }
+shiba_link = { path = "crates/shiba_link" }
+shiba_pkg = { path = "crates/shiba_pkg" }
+shiba_rsimport = { path = "crates/shiba_rsimport" }
+shiba_driver = { path = "crates/shiba_driver" }
+shiba_eval = { path = "crates/shiba_eval" }
+unicode-width = "0.2"
+
+cc = "1"
+clap = { version = "4", features = ["derive"] }
+cranelift-codegen = { version = "0.137", features = ["all-native-arch"] }
+cranelift-frontend = "0.137"
+cranelift-module = "0.137"
+cranelift-object = "0.137"
+insta = "1"
+libc = { version = "0.2", default-features = false, features = ["std"] }
+object = "0.40"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+rustc-hash = "2"
+semver = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+similar = "2.7"
+sha2 = "0.11"
+siphasher = "1"
+target-lexicon = "0.13"
+tempfile = "3"
+toml = "0.8"
+
+# Tests compile 256 fixtures in-process through Cranelift; unoptimized, the
+# suite took 398s, optimized 89s (and edit rebuilds 20s → 3s).
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+# File and line in a backtrace, no variables: a one-line edit rebuilds in 10.6 s, not 12.2 s.
+debug = "line-tables-only"
+# macOS's default ("unpacked") keeps every incremental rebuild's objects in
+# target/debug/deps forever; at 770k files a test rebuild took 60s, not 3s.
+split-debuginfo = "off"
+
+# For iterating on benchmarks (`SHIBA_BENCH_PROFILE=fastrel sh bench/runtime/count.sh`):
+# shibac's own speed doesn't change what it emits. `dist` keeps `release`.
+[profile.fastrel]
+inherits = "release"
+incremental = true

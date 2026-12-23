@@ -1,0 +1,321 @@
+//! Building a body's region constraints: variables for its locals and its
+//! calls, and the edges between them.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_hir::DefId;
+use shiba_sir::Body;
+use shiba_typeck::{GlobalCtxt, InferCtxt};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+
+use super::ty::{erase, map, vars_of, Site, Summaries, Var};
+use super::{infer, var, Build, STATIC};
+
+impl<'a, 'pkg> Build<'a, 'pkg> {
+    pub(super) fn new(
+        ctxt: &'a GlobalCtxt<'pkg>,
+        body: &'a Body,
+        summaries: &'a Summaries,
+        parent: Option<DefId>,
+    ) -> Build<'a, 'pkg> {
+        let tcx: &'a TyCtxt<'pkg> = ctxt.tcx();
+        let env: Vec<TraitRef> = parent
+            .map(|def| shiba_typeck::param_env(ctxt, def))
+            .unwrap_or_default();
+        let env_erased = env
+            .iter()
+            .map(|bound| TraitRef {
+                trait_: bound.trait_,
+                self_ty: erase(tcx, bound.self_ty),
+                substs: Substs(
+                    bound
+                        .substs
+                        .tys()
+                        .map(|ty| GenericArg::Ty(erase(tcx, ty)))
+                        .collect(),
+                ),
+            })
+            .collect();
+        let named = ctxt.lifetimes_above(parent);
+        let universals = 1 + named;
+        // One region variable per type parameter, numbered above the
+        // universal range so it is never reported as an undeclared `'a: 'b`.
+        let mut param_vars = FxHashMap::default();
+        let mut param_names = FxHashMap::default();
+        if let Some(def) = parent {
+            for (index, name) in ctxt.params_in_scope(def) {
+                let var = universals + param_vars.len() as u32;
+                param_vars.insert(index, var);
+                param_names.insert(var, name.as_str().to_string());
+            }
+        }
+        // One variable per projection the bounds or the locals name,
+        // and per parameter with none above: typeck's ambiguous `I::Item`
+        // (two parameters bounded by one trait) and a trait's `Self`.
+        let mut projs: Vec<Ty> = Vec::new();
+        let proj_outlives = parent.map_or_else(Vec::new, |def| ctxt.declared_proj_outlives(def));
+        let mut stack: Vec<Ty> = (env.iter())
+            .flat_map(|bound| std::iter::once(bound.self_ty).chain(bound.substs.tys()))
+            .chain(proj_outlives.iter().map(|&(ty, _)| ty))
+            .chain(body.locals.iter().map(|decl| decl.ty))
+            .collect();
+        let mut seen: FxHashSet<Ty> = FxHashSet::default();
+        while let Some(ty) = stack.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            let opaque = match tcx.kind(ty) {
+                TyKind::Projection { .. } => true,
+                TyKind::Param(index, _) => !param_vars.contains_key(&index),
+                _ => false,
+            };
+            if opaque {
+                projs.push(ty);
+            }
+            stack.extend(super::free_parts(tcx, ty));
+        }
+        projs.sort_unstable();
+        let mut proj_vars = FxHashMap::default();
+        for &ty in &projs {
+            let key = erase(tcx, ty);
+            if !proj_vars.contains_key(&key) {
+                let var = universals + (param_vars.len() + proj_vars.len()) as u32;
+                proj_vars.insert(key, var);
+                param_names.insert(var, key.display(tcx).to_string());
+            }
+        }
+        let mut build = Build {
+            ctxt,
+            body,
+            summaries,
+            infcx: InferCtxt::new(tcx),
+            kinds: FxHashMap::default(),
+            env,
+            env_erased,
+            bindings: parent
+                .map(|def| shiba_typeck::body_bindings(ctxt, def))
+                .unwrap_or_default(),
+            selected: FxHashMap::default(),
+            proved: FxHashMap::default(),
+            proved_at: body.span,
+            has_regions: FxHashMap::default(),
+            locals: Vec::new(),
+            next: universals + (param_vars.len() + proj_vars.len()) as u32,
+            universals,
+            placeholders: FxHashSet::default(),
+            early: FxHashSet::default(),
+            origins: FxHashMap::default(),
+            known: FxHashSet::default(),
+            edges: Vec::new(),
+            spans: Vec::new(),
+            span: body.span,
+            loans: FxHashMap::default(),
+            depth: 0,
+            named,
+            opaque: None,
+            gaps: Vec::new(),
+            owner: parent,
+            param_vars,
+            param_names,
+            proj_vars,
+            proj_parts: Vec::new(),
+            implied: FxHashMap::default(),
+        };
+        // `T: 'static` is a `Static` marker bound in the parameter
+        // environment (item.rs's `WhereBound` says so), not a `type_outlives`
+        // entry: read it there, or `fn ok<T: Debug + 'static>` is refused.
+        // A projection's `'static` bound is kept too, on its variable.
+        let statics: Vec<u32> = build
+            .env
+            .iter()
+            .filter(|bound| build.ctxt.lang_name(bound.trait_) == Some("Static"))
+            .filter_map(|bound| match build.tcx().kind(bound.self_ty) {
+                TyKind::Param(index, _) => (build.param_vars.get(&index))
+                    .or_else(|| build.proj_vars.get(&bound.self_ty))
+                    .copied(),
+                TyKind::Projection { .. } => {
+                    build.proj_vars.get(&erase(tcx, bound.self_ty)).copied()
+                }
+                _ => None,
+            })
+            .collect();
+        for var in statics {
+            // A declared bound is known, not a demand: `outlives` keeps an
+            // edge *to* STATIC, and solve.rs reports those from a universal.
+            build.known.insert((var, STATIC));
+        }
+        // `T: Trait<'r>` with `trait Trait<'a>: 'a` gives `T: 'r`; the
+        // elaborated env carries supertraits with their arguments mapped.
+        let mut implied = Vec::new();
+        for bound in &build.env {
+            let erased = erase(tcx, bound.self_ty);
+            let var = match tcx.kind(bound.self_ty) {
+                TyKind::Param(index, _) => build.param_vars.get(&index),
+                _ => None,
+            };
+            let vars = match var.or_else(|| build.proj_vars.get(&erased)) {
+                Some(&var) => vec![var],
+                // `Wr<T>: Trait<'r>` gives `T: 'r`.
+                None if matches!(tcx.kind(bound.self_ty), TyKind::Adt(..)) => {
+                    build.params_of(bound.self_ty)
+                }
+                None => continue,
+            };
+            for index in ctxt.trait_self_outlives(bound.trait_) {
+                for &var in &vars {
+                    match bound.substs.region(index as usize) {
+                        Some(Region::Param(short)) => implied.push((var, 1 + short)),
+                        Some(Region::Static) => implied.push((var, STATIC)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        build.known.extend(implied);
+        for (ty, short) in proj_outlives {
+            if let Some(&var) = build.proj_vars.get(&erase(tcx, ty)) {
+                build.known.insert((var, 1 + short));
+                continue;
+            }
+            // An impl's `Self: 'a` gives its parameters' (rustc's
+            // outlives components; regions via `declared_self_outlives`).
+            for var in build.params_of(ty) {
+                build.known.insert((var, 1 + short));
+            }
+        }
+        // Each projection's components, for `close`'s `P: 'r` rule.
+        let mut parts: FxHashMap<u32, Option<Vec<u32>>> = FxHashMap::default();
+        for &ty in &projs {
+            let pv = build.proj_vars[&erase(tcx, ty)];
+            // A parameter's own variable has no components: no rule.
+            let mut own: Option<Vec<u32>> = None;
+            if let TyKind::Projection { substs, .. } = tcx.kind(ty) {
+                let mut list = Vec::new();
+                let mut regions = Vec::new();
+                for arg in &substs.0 {
+                    match arg {
+                        GenericArg::Region(region) => regions.push(*region),
+                        GenericArg::Ty(ty) => {
+                            super::ty::regions_of(tcx, *ty, &mut regions);
+                            list.extend(build.params_of(*ty));
+                        }
+                    }
+                }
+                own = Some(list);
+                for region in regions {
+                    match (region, own.as_mut()) {
+                        (Region::Static, _) | (_, None) => {}
+                        (Region::Param(index), Some(list)) => list.push(1 + index),
+                        _ => own = None,
+                    }
+                }
+            }
+            let entry = parts.entry(pv).or_insert_with(|| Some(Vec::new()));
+            match (entry.as_mut(), own) {
+                (Some(list), Some(own)) => list.extend(own),
+                _ => *entry = None,
+            }
+        }
+        let mut parts: Vec<(u32, Option<Vec<u32>>)> = parts.into_iter().collect();
+        parts.sort_unstable();
+        build.proj_parts = parts;
+        // The `T: 'a` bounds the source declared are edges too.
+        if let Some(def) = parent {
+            for (index, short) in ctxt.declared_param_outlives(def) {
+                if let Some(&var) = build.param_vars.get(&index) {
+                    build.known.insert((var, 1 + short));
+                }
+            }
+        }
+        build
+    }
+
+    pub(super) fn tcx(&self) -> &'a TyCtxt<'pkg> {
+        self.ctxt.tcx()
+    }
+
+    pub(super) fn fresh(&mut self) -> u32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// Every region a fresh variable.
+    pub(super) fn renumber(&mut self, ty: Ty) -> Ty {
+        let mut next = self.next;
+        let out = map(self.ctxt, ty, Site::Plain, false, &mut |_| {
+            next += 1;
+            infer(next - 1)
+        });
+        self.next = next;
+        out
+    }
+
+    /// Named and `'static` regions are the body's, others fresh.
+    pub(super) fn own(&mut self, ty: Ty) -> Ty {
+        let mut next = self.next;
+        let named = self.named;
+        let out = map(
+            self.ctxt,
+            ty,
+            Site::Plain,
+            false,
+            &mut |region| match region {
+                Region::Static => infer(STATIC),
+                Region::Param(index) if index < named => infer(1 + index),
+                Region::Infer(_) => region,
+                _ => {
+                    next += 1;
+                    infer(next - 1)
+                }
+            },
+        );
+        self.next = next;
+        out
+    }
+
+    /// A named region of the body's own, as `own` gives it (`Param` below the
+    /// body's own count is one of them; anything else is fresh).
+    pub(super) fn own_region(&mut self, region: Region) -> Region {
+        match region {
+            Region::Static => infer(STATIC),
+            Region::Param(index) if index < self.named => infer(1 + index),
+            Region::Infer(_) => region,
+            _ => infer(self.fresh()),
+        }
+    }
+
+    pub(super) fn regions(&mut self, ty: Ty) -> bool {
+        if let Some(&found) = self.has_regions.get(&ty) {
+            return found;
+        }
+        let found = !vars_of(self.tcx(), ty).is_empty();
+        self.has_regions.insert(ty, found);
+        found
+    }
+
+    /// `long: short`.
+    pub(super) fn outlives(&mut self, long: u32, short: u32) {
+        if long == short || long == STATIC || self.known.contains(&(long, short)) {
+            return;
+        }
+        self.edges.push((long, short));
+        self.spans.push(self.span);
+    }
+
+    pub(super) fn region(&mut self, a: Region, b: Region, at: Var) {
+        let (a, b) = (var(a), var(b));
+        if matches!(at, Var::Co | Var::Inv) {
+            self.outlives(a, b);
+        }
+        if matches!(at, Var::Contra | Var::Inv) {
+            self.outlives(b, a);
+        }
+    }
+
+    pub(super) fn sub(&mut self, have: Ty, want: Ty) {
+        self.relate(have, want, Var::Co);
+    }
+
+    pub(super) fn eq(&mut self, have: Ty, want: Ty) {
+        self.relate(have, want, Var::Inv);
+    }
+}

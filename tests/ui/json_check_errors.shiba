@@ -1,0 +1,34 @@
+//! `#[json(check = "path")]` belongs on a field, beside neither `skip` nor
+//! `flatten`, and takes a fn path.
+fn ok(n: &i64) -> Result<(), String> {
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub enum Kind {
+    #[json(check = "ok")] //~ E0507 9:12
+    A
+}
+
+#[derive(Deserialize)]
+#[json(check = "ok")] //~ E0507 14:8
+pub struct Whole {
+    n: i64
+}
+
+#[derive(Deserialize)] //~ E0505 19:10
+pub struct Skipped {
+    #[json(check = "ok", skip)]
+    n: i64
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Inner {
+    a: i64
+}
+
+#[derive(Deserialize)] //~ E0505 30:10
+pub struct Flat {
+    #[json(check = "ok", flatten)]
+    inner: Inner
+}

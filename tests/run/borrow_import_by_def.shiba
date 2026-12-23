@@ -1,0 +1,50 @@
+//! stdout:
+//! 7
+//! 3
+//! exit: 0
+// an import counts by what it resolves to, not by its last name: a user
+// trait `other::Borrow` does not bring in std's, and std's re-exported as
+// `m::Bor` does.
+struct Point {
+    x: i32
+}
+
+mod other {
+    pub trait Borrow {
+        fn borrow(&self) -> i32
+    }
+
+    impl Borrow for super::Point {
+        fn borrow(&self) -> i32 {
+            7
+        }
+    }
+}
+
+mod m {
+    pub use std::borrow::Borrow as Bor
+}
+
+// `other::Borrow` is not `#[not_prelude]`, so it is visible everywhere; `Q`
+// has no impl of it.
+pub struct Q {
+    pub x: i32
+}
+
+mod n {
+    use super::m::Bor
+    use super::Q
+
+    pub fn x(q: Q) -> i32 {
+        let r: &Q = q.borrow()
+        r.x
+    }
+}
+
+use other::Borrow
+
+fn main() {
+    let p = Point { x: 3 }
+    println!("{}", p.borrow())
+    println!("{}", n::x(Q { x: 3 }))
+}

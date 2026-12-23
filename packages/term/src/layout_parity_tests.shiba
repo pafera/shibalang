@@ -1,0 +1,251 @@
+//! `Layout` gives the same sizes as ratatui.
+//!
+//! `tests/layout_parity.txt` holds, for a set of constraint lists from a real
+//! TUI and every area size from 0 to 300, what ratatui 0.30.2 returns from
+//! `Layout::split`. A Rust program that calls ratatui made
+//! the file.
+//!
+//! A row whose area is smaller than what the fixed constraints and `Min` floors
+//! ask for is marked infeasible: there ratatui's answer is the cassowary
+//! solver's tie-break about which piece loses the last cells, which is not a
+//! rule this port states. Those rows are still parsed, so the file's shape is
+//! checked, but only their total is asserted.
+use std::include::include_str
+use std::string::String
+use std::vec::Vec
+
+use pkg::Constraint
+use pkg::Direction
+use pkg::Layout
+use pkg::Rect
+
+const VECTORS: &'static str = include_str("../tests/layout_parity.txt")
+
+/// One mix's constraint list, by the name the fixture uses.
+fn constraints_for(name: &str) -> Vec<Constraint> {
+    match name {
+        "review" => {
+            vec![Constraint::Length(1), Constraint::Min(1), Constraint::Length(3)]
+        }
+        "usage_ratio" => vec![Constraint::Ratio(55, 100), Constraint::Ratio(45, 100)]
+        "usage_legend" => vec![Constraint::Length(2), Constraint::Min(0)]
+        "modal_min_len" => vec![Constraint::Min(1), Constraint::Length(1)]
+        "files" => {
+            vec![Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]
+        }
+        "pickers_5" => {
+            vec![
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ]
+        }
+        "mcp" => {
+            vec![
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(2),
+                Constraint::Length(1),
+            ]
+        }
+        "diff" => {
+            vec![Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]
+        }
+        "diff_pct" => vec![Constraint::Percentage(50), Constraint::Percentage(50)]
+        "approval" => vec![Constraint::Length(2), Constraint::Min(0), Constraint::Length(3)]
+        "fill_many" => {
+            vec![
+                Constraint::Fill(1),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+            ]
+        }
+        "len_min" => vec![Constraint::Length(8), Constraint::Min(1)]
+        "len_len" => vec![Constraint::Length(5), Constraint::Length(1)]
+        "fill_len" => vec![Constraint::Fill(1), Constraint::Length(4)]
+        "three_min" => {
+            vec![Constraint::Min(1), Constraint::Min(2), Constraint::Min(3)]
+        }
+        "ratio3" => {
+            vec![Constraint::Ratio(1, 3), Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)]
+        }
+        "max_mix" => vec![Constraint::Max(4), Constraint::Length(2), Constraint::Min(1)]
+        "main_body" => {
+            vec![
+                Constraint::Fill(1),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+                Constraint::Length(0),
+            ]
+        }
+        _ => Vec::new()
+    }
+}
+
+/// Which way a mix splits.
+fn direction_for(name: &str) -> Direction {
+    match name {
+        "usage_ratio" => Direction::Horizontal
+        "diff_pct" => Direction::Horizontal
+        "ratio3" => Direction::Horizontal
+        "len_min" => Direction::Horizontal
+        _ => Direction::Vertical
+    }
+}
+
+/// The margin of a mix, in cells.
+fn margin_for(name: &str) -> u16 {
+    match name {
+        "usage_ratio" => 1
+        _ => 0
+    }
+}
+
+/// The area a fixture row splits: the split axis is `size`, the other is fixed.
+fn area_for(name: &str, size: u16) -> Rect {
+    match direction_for(name) {
+        Direction::Horizontal => Rect::new(0, 0, size, 10)
+        Direction::Vertical => Rect::new(0, 0, 40, size)
+    }
+}
+
+/// The piece sizes along the split axis, as the fixture records them.
+fn sizes_of(rects: &[Rect], direction: Direction) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::with_capacity(rects.len())
+    for rect in rects {
+        out.push(
+            match direction {
+                Direction::Horizontal => rect.width
+                Direction::Vertical => rect.height
+            },
+        )
+    }
+    out
+}
+
+#[test]
+fn every_tui_constraint_mix_splits_exactly_as_ratatui_does() {
+    let mut checked = 0
+    let mut recorded = 0
+    let mut failures: Vec<String> = Vec::new()
+    for line in VECTORS.lines() {
+        if line.starts_with("#") || line.is_empty() {
+            continue
+        }
+        let mut fields: Vec<&str> = Vec::new()
+        for field in line.split('|') {
+            fields.push(field)
+        }
+        assert_eq(fields.len(), 4, &format("bad fixture line: {line}"))
+        let name = fields[0]
+        let size = fields[1].parse::<u16>().unwrap_or_else(
+            fn(_) { panic(&format("bad size in: {line}")) },
+        )
+        let feasible = fields[2] == "1"
+        let mut want: Vec<u16> = Vec::new()
+        for part in fields[3].split(',') {
+            let Ok(value) = part.parse::<u16>() else {
+                panic(&format("bad piece in: {line}"))
+            }
+            want.push(value)
+        }
+        let constraints = constraints_for(name)
+        assert(!constraints.is_empty(), &format("unknown mix {name}"))
+        let area = area_for(name, size)
+        let layout = Layout::default().direction(direction_for(name)).constraints(
+            constraints,
+        ).margin(margin_for(name))
+        let got = sizes_of(&layout.split(area), direction_for(name))
+        assert_eq(got.len(), want.len(), &format("{line}: piece count"))
+        if !feasible {
+            // Over-subscribed: ratatui's split of the last cells is a solver
+            // tie-break. The port only promises no panic and no overflow.
+            let mut total: u32 = 0
+            for value in &got {
+                total += u32::from(*value)
+            }
+            let axis = match direction_for(name) {
+                Direction::Horizontal => area.width
+                Direction::Vertical => area.height
+            }
+            assert(total <= u32::from(axis), &format("{line}: pieces overrun the area"))
+            recorded += 1
+            continue
+        }
+        checked += 1
+        if got != want {
+            failures.push(format("\n  {name} {size}: got {got:?}, ratatui {want:?}"))
+        }
+    }
+    assert(checked > 5000, &format("only {checked} feasible rows checked"))
+    assert(recorded > 0, "the fixture should carry its infeasible rows too")
+    assert(
+        failures.is_empty(),
+        &format("{}/{checked} rows differ from ratatui:{}", failures.len(), join(&failures)),
+    )
+}
+
+#[test]
+fn the_builder_is_ratatuis_builder() {
+    // The builder form: `Layout::default().direction(..).constraints(..)`,
+    // then `.margin(..)` where it wants one, then `.split(area)`.
+    let area = Rect::new(0, 0, 80, 24)
+    let rows = Layout::default().direction(Direction::Vertical).constraints(
+        vec![Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)],
+    ).split(area)
+    assert_eq(rows.len(), 3)
+    assert_eq(rows[0], Rect::new(0, 0, 80, 1))
+    assert_eq(rows[1], Rect::new(0, 1, 80, 22))
+    assert_eq(rows[2], Rect::new(0, 23, 80, 1))
+    // `horizontal` and `vertical` are the same layout with the direction set.
+    let across = Layout::horizontal(
+        vec![Constraint::Percentage(50), Constraint::Percentage(50)],
+    ).split(area)
+    assert_eq(across[0].width, 40)
+    assert_eq(across[1].x, 40)
+    let down = Layout::vertical(vec![Constraint::Percentage(50), Constraint::Percentage(50)]).split(
+        area,
+    )
+    assert_eq(down[0].height, 12)
+    assert_eq(down[1].y, 12)
+    // A margin insets the whole split, as ratatui's `Layout::margin` does.
+    let inset = Layout::default().direction(Direction::Vertical).constraints(
+        vec![Constraint::Fill(1)],
+    ).margin(2).split(area)
+    assert_eq(inset[0], Rect::new(2, 2, 76, 20))
+}
+
+#[test]
+fn one_layout_can_split_different_areas() {
+    // `split` takes the area, as ratatui's does, so a picker and the screen
+    // behind it can share one constraint list.
+    let layout = Layout::default().direction(Direction::Vertical).constraints(
+        vec![Constraint::Length(1), Constraint::Fill(1)],
+    )
+    let small = layout.split(Rect::new(0, 0, 10, 5))
+    let large = layout.split(Rect::new(0, 0, 10, 50))
+    assert_eq(small[1].height, 4)
+    assert_eq(large[1].height, 49)
+}
+
+/// Join failure lines for one assert message.
+fn join(parts: &[String]) -> String {
+    let mut text = String::new()
+    for part in parts {
+        text.push_str(part)
+    }
+    text
+}

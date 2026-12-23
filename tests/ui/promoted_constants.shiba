@@ -1,0 +1,67 @@
+// A `&` of a constant is promoted to `'static` — a unit struct, a
+// struct of constants, a tuple, an array, a literal — but not one with a
+// destructor or interior mutability, which rustc rejects with E0515.
+use std::cell::Cell
+
+struct A
+
+struct S {
+    v: i32
+}
+
+struct D {
+    v: i32
+}
+
+impl Drop for D {
+    fn drop(&mut self) {
+        self.v = 0
+    }
+}
+
+struct M {
+    v: Cell<i32>
+}
+
+fn unit() -> &'static A {
+    &A
+}
+
+fn fields() -> &'static S {
+    &S { v: 1 }
+}
+
+fn tuple() -> &'static (i32, i32) {
+    &(1, 2)
+}
+
+fn array() -> &'static [i32; 2] {
+    &[1, 2]
+}
+
+fn literal() -> &'static i32 {
+    &5
+}
+
+fn destructor() -> &'static D {
+    &D { v: 1 }
+//~ E0805 47:5
+}
+
+fn interior() -> &'static M {
+    &M { v: Cell::new(1) }
+//~ E0805 52:5
+}
+
+// A `&mut` is never promoted: the temporary dies at the end of the call, so
+// two calls would alias one dead slot (rustc's E0515).
+fn mutable() -> &'static mut i32 {
+    &mut 5
+//~ E0805 59:5
+}
+
+fn main() {
+    println("{}", *literal())
+    println("{} {}", *literal(), fields().v)
+    println("{}", fields().v + tuple().0 + array()[0])
+}

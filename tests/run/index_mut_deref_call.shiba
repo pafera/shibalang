@@ -1,0 +1,38 @@
+//! stdout:
+//! 1
+//! 2
+// `(*n[0])()` on a type with `IndexMut` builds and runs.
+use std::ops::IndexMut
+use std::ops::Index
+
+struct N {
+    x: [Box<dyn FnMut() -> i32>; 1]
+}
+
+impl Index<usize> for N {
+    type Output = Box<dyn FnMut() -> i32>
+    fn index(&self, _i: usize) -> &Self::Output { &self.x[0] }
+}
+
+impl IndexMut<usize> for N {
+    fn index_mut(&mut self, _i: usize) -> &mut Self::Output { &mut self.x[0] }
+}
+
+fn f(n: &mut N) -> i32 {
+    (*n[0])()
+}
+
+fn g(n: &mut Vec<N>) -> i32 {
+    (*n[0][0])()
+}
+
+fn main() {
+    let mut c = 0
+    let mut n = N { x: [Box::new(move fn() -> i32 {
+        c += 1
+        c
+    })] }
+    println("{}", f(&mut n))
+    let mut v = vec![n]
+    println("{}", g(&mut v))
+}

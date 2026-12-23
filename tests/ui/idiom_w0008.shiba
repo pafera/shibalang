@@ -1,0 +1,75 @@
+// `W0008`: a `match` that is `?`, `ok_or`, `unwrap_or`, and a counted `while`.
+fn first(items: &Vec<i32>) -> Option<i32> {
+    let found = match items.first() {
+//~ W0008 3:23
+//~ fix:
+        Some(item) => item
+        None => { return None }
+    }
+    Some(*found)
+}
+
+fn parse(text: &str) -> Result<i32, String> {
+    let value = match text.parse::<i32>() {
+//~ W0008 13:23
+//~ fix:
+        Ok(found) => found
+        Err(_) => 0
+    }
+    Ok(value)
+}
+
+fn need(items: &Vec<i32>) -> Result<i32, String> {
+    let value = match items.first() {
+//~ W0008 23:23
+//~ fix:
+        Some(value) => value
+        None => { return Err("missing".to_string()) }
+    }
+    Ok(*value)
+}
+
+// A coerced literal inside the error is not `ok_or_else`: a closure would not coerce it.
+fn tagged(items: &Vec<i32>) -> Result<i32, (i32, String)> {
+    let value = match items.first() {
+//~ W0008 34:23
+//~ fix: Some(value) =
+        Some(value) => value
+        None => { return Err((1, "missing")) }
+    }
+    Ok(*value)
+}
+
+fn total(items: &Vec<i32>) -> i32 {
+    let mut sum = 0
+    let mut index = 0
+    while index < items.len() {
+//~ W0008 46:11
+//~ fix: for index in 0..
+        sum += index as i32 //~ W0008 49:16
+        index = index + 1
+    }
+    sum
+}
+
+// Not rewritten: the body changes the bound, and the counter is read later.
+fn grows(items: &mut Vec<i32>) -> usize {
+    let mut index = 0
+    while index < items.len() {
+        if index < 2 {
+            items.push(1)
+        }
+        index += 1
+    }
+    let mut seen = 0
+    while seen < 3 {
+        seen += 1
+    }
+    seen
+}
+
+fn main() {
+    let mut items = vec![1, 2]
+    println("{:?} {:?} {:?}", first(&items), parse("4"), need(&items))
+    println("{} {}", total(&items), grows(&mut items))
+}

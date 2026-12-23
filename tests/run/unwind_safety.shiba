@@ -1,0 +1,234 @@
+//! stdout:
+//! dedup kept 3, dropped 2
+//! dedup done 5
+//! retain kept 2, dropped 2
+//! retain done 4
+//! truncate dropped 3, clear dropped 1
+//! insert remove 9, swap_remove 1
+//! append 4 0
+//! split_off 2 2
+//! extend [1, 2, 3, 4, 5]
+//! sort dropped 0, ids [1, 2, 3, 4, 5, 6]
+//! sort done 6
+//! sort_by_key [1, 2, 3]
+//! sort_unstable_by [3, 2, 1]
+//! sort_unstable [1, 2, 3]
+//! binary_search_by Ok(2) Err(5)
+//! swap [3, 2, 1]
+//! reverse [1, 2, 3]
+//! map remove dropped 1
+//! map retain kept 1, dropped 2
+//! map clear dropped 3
+//! map after clear 0 true
+//! deque clear dropped 2
+//! deque [2, 1, 3]
+//! deque pops 2 3
+//! btree remove dropped 1
+//! btree clear dropped 3
+//! heap top 5 len 3
+//! heap pop 5
+//! heap sorted [1, 3]
+//! collect [2, 4]
+//! exit: 0
+use std::collections::BTreeMap
+use std::collections::BinaryHeap
+use std::collections::VecDeque
+use std::iter_ext::IterExt
+
+static mut DROPS: i32 = 0
+
+/// A value whose drops are counted, so a container that dropped one twice or
+/// dropped a moved-out one would show it.
+#[derive(PartialEq)]
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+fn tracked(id: i32) -> Tracked {
+    Tracked { id: id }
+}
+
+fn drops() -> i32 {
+    unsafe { DROPS }
+}
+
+fn ids(items: &Vec<Tracked>) -> Vec<i32> {
+    let mut out: Vec<i32> = Vec::new()
+    for item in items.iter() {
+        out.push(item.id)
+    }
+    out
+}
+
+fn main() {
+    // `dedup` moves the duplicates aside instead of dropping them in place.
+    let mut start = drops()
+    {
+        let mut vec: Vec<Tracked> = Vec::new()
+        vec.push(tracked(1))
+        vec.push(tracked(1))
+        vec.push(tracked(2))
+        vec.push(tracked(2))
+        vec.push(tracked(3))
+        vec.dedup()
+        println("dedup kept {}, dropped {}", vec.len(), drops() - start)
+    }
+    println("dedup done {}", drops() - start)
+
+    // `retain` drops a removed element only once it is out of the vector.
+    start = drops()
+    {
+        let mut vec: Vec<Tracked> = Vec::new()
+        vec.push(tracked(1))
+        vec.push(tracked(2))
+        vec.push(tracked(3))
+        vec.push(tracked(4))
+        vec.retain(fn(item: &Tracked) -> bool { item.id % 2 == 0 })
+        println("retain kept {}, dropped {}", vec.len(), drops() - start)
+    }
+    println("retain done {}", drops() - start)
+
+    // `truncate` and `clear` shrink first, so each element is dropped once.
+    start = drops()
+    {
+        let mut vec: Vec<Tracked> = Vec::new()
+        vec.push(tracked(1))
+        vec.push(tracked(2))
+        vec.push(tracked(3))
+        vec.push(tracked(4))
+        vec.truncate(1)
+        let truncated = drops() - start
+        vec.clear()
+        println("truncate dropped {truncated}, clear dropped {}", drops() - start - truncated)
+    }
+
+    // The shifting operations move elements bitwise and call nothing.
+    let mut vec: Vec<i32> = Vec::new()
+    vec.push(1)
+    vec.push(2)
+    vec.push(3)
+    vec.insert(1, 9)
+    let removed = vec.remove(1)
+    let swapped = vec.swap_remove(0)
+    println("insert remove {removed}, swap_remove {swapped}")
+    let mut more: Vec<i32> = Vec::new()
+    more.push(3)
+    more.push(4)
+    vec.append(&mut more)
+    println("append {} {}", vec.len(), more.len())
+    let tail = vec.split_off(2)
+    println("split_off {} {}", vec.len(), tail.len())
+    let mut grown: Vec<i32> = Vec::new()
+    grown.push(1)
+    let extra: Vec<i32> = vec![2, 3]
+    grown.extend(extra)
+    grown.extend_from_slice(&[4, 5])
+    println("extend {grown:?}")
+
+    // A merge sort moves every element bitwise: no `Drop` runs during it, and
+    // the guard frees the scratch buffer without touching the order.
+    start = drops()
+    {
+        let mut items: Vec<Tracked> = Vec::new()
+        items.push(tracked(3))
+        items.push(tracked(1))
+        items.push(tracked(6))
+        items.push(tracked(2))
+        items.push(tracked(5))
+        items.push(tracked(4))
+        items.sort_by(fn(a: &Tracked, b: &Tracked) -> Ordering { a.id.cmp(&b.id) })
+        println("sort dropped {}, ids {:?}", drops() - start, ids(&items))
+    }
+    println("sort done {}", drops() - start)
+
+    let mut numbers: Vec<i32> = vec![3, 1, 2]
+    numbers.sort_by_key(fn(x: &i32) -> i32 { *x })
+    println("sort_by_key {numbers:?}")
+    numbers.sort_unstable_by(fn(a: &i32, b: &i32) -> Ordering { b.cmp(a) })
+    println("sort_unstable_by {numbers:?}")
+    numbers.sort_unstable()
+    println("sort_unstable {numbers:?}")
+
+    let sorted: Vec<i32> = vec![1, 2, 3, 4, 5]
+    let found = sorted.binary_search_by(fn(x: &i32) -> Ordering { x.cmp(&3) })
+    let missing = sorted.binary_search_by(fn(x: &i32) -> Ordering { x.cmp(&9) })
+    println("binary_search_by {found:?} {missing:?}")
+    let mut exchanged: Vec<i32> = vec![1, 2, 3]
+    exchanged.swap(0, 2)
+    println("swap {exchanged:?}")
+    exchanged.reverse()
+    println("reverse {exchanged:?}")
+
+    // A removed map entry is dead before its key or value is dropped.
+    start = drops()
+    let mut map: Map<i32, Tracked> = Map::new()
+    map.insert(1, tracked(1))
+    map.insert(2, tracked(2))
+    map.insert(3, tracked(3))
+    map.remove(&1)
+    println("map remove dropped {}", drops() - start)
+    map.retain(fn(key: &i32, value: &mut Tracked) -> bool { *key == 3 })
+    println("map retain kept {}, dropped {}", map.len(), drops() - start)
+    map.clear()
+    println("map clear dropped {}", drops() - start)
+    println("map after clear {} {}", map.len(), map.is_empty())
+
+    // `clear` on the queue empties it before the first drop.
+    start = drops()
+    {
+        let mut queue: VecDeque<Tracked> = VecDeque::new()
+        queue.push_back(tracked(1))
+        queue.push_back(tracked(2))
+        queue.clear()
+        println("deque clear dropped {}", drops() - start)
+    }
+    let mut ring: VecDeque<i32> = VecDeque::new()
+    ring.push_back(1)
+    ring.push_back(3)
+    ring.push_front(2)
+    println("deque {:?}", ring.iter().copied().collect::<Vec<i32>>())
+    println("deque pops {} {}", ring.pop_front().unwrap(), ring.pop_back().unwrap())
+
+    // The tree keeps its two vectors in step; removing drops the pair once.
+    let mut tree: BTreeMap<i32, Tracked> = BTreeMap::new()
+    tree.insert(1, tracked(1))
+    tree.insert(2, tracked(2))
+    tree.insert(3, tracked(3))
+    start = drops()
+    tree.remove(&2)
+    println("btree remove dropped {}", drops() - start)
+    tree.clear()
+    println("btree clear dropped {}", drops() - start)
+
+    // Sifting compares while the element is already in the vector: a heap
+    // that lost its order is still a valid vector.
+    let mut heap: BinaryHeap<i32> = BinaryHeap::new()
+    heap.push(3)
+    heap.push(1)
+    heap.push(5)
+    let top = match heap.peek() {
+        Some(value) => {
+            *value
+        }
+        None => {
+            0
+        }
+    }
+    println("heap top {top} len {}", heap.len())
+    println("heap pop {}", heap.pop().unwrap())
+    println("heap sorted {:?}", heap.into_sorted_vec())
+
+    let mut source: Vec<i32> = Vec::new()
+    source.push(1)
+    source.push(2)
+    let doubled: Vec<i32> = source.iter().map(fn(x: &i32) -> i32 { *x * 2 }).collect()
+    println("collect {doubled:?}")
+}

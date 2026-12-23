@@ -1,0 +1,35 @@
+// A reference parameter dies with the call too; a borrow of it (not
+// of what it points to) must not escape.
+struct H<'a> {
+    r: &'a &'a i64
+}
+
+fn f(x: &i64) -> &&i64 {
+    &x
+//~ E0805 8:5
+}
+
+fn via_let(x: &i64) -> &&i64 {
+    let r = &x
+    r
+//~ E0805 14:5
+}
+
+fn field<'a>(x: &'a i64) -> H<'a> {
+    H { r: &x }
+//~ E0805 19:5
+}
+
+fn via_closure<'a>(x: &'a i64) -> &'a &'a i64 {
+    let g = fn() -> &'a &'a i64 { &x } //~ E0805 24:33
+    g()
+//~ E0805 25:5
+}
+
+fn main() {
+    let a = 1
+    println("{}", f(&a))
+    println("{}", via_let(&a))
+    println("{}", field(&a).r)
+    println("{}", via_closure(&a))
+}

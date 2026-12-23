@@ -1,0 +1,409 @@
+//! The DOM html2text walks (its `markup5ever_rcdom.rs`), as an arena: nodes are
+//! `NodeId`s into one `Vec`, so there are no reference cycles and dropping a
+//! deep tree does not recurse.
+use pkg::atoms_table::Atom
+use pkg::tokenizer::atom_of
+
+/// A namespace (`ns!()`, `ns!(html)`, ...).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ns {
+    None
+    Html
+    MathMl
+    Svg
+    XLink
+    Xml
+    Xmlns
+}
+
+/// A qualified name: `prefix` is set only on adjusted foreign attributes (`xlink:href`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct QualName {
+    pub prefix: Option<String>
+    pub ns: Ns
+    pub local: String
+}
+
+impl QualName {
+    /// A name in no namespace (an attribute as the tokenizer gives it).
+    pub fn plain(local: String) -> QualName {
+        QualName { prefix: None, ns: Ns::None, local }
+    }
+}
+
+/// An attribute of an element.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Attr {
+    pub name: QualName
+    pub value: String
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum QuirksMode {
+    Quirks
+    LimitedQuirks
+    NoQuirks
+}
+
+/// A node of a `Dom`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NodeId(pub u32)
+
+impl NodeId {
+    pub fn index(self) -> usize {
+        usize::saturating_from(self.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum NodeData {
+    Document
+    Doctype {
+        name: String
+        public_id: String
+        system_id: String
+    }
+    Text { contents: String }
+    Comment { contents: String }
+    /// `atom` is the table entry of the lower-cased `name.local`.
+    Element {
+        name: QualName
+        atom: Atom
+        attrs: Vec<Attr>
+        template_contents: Option<NodeId>
+        mathml_annotation_xml_integration_point: bool
+    }
+    ProcessingInstruction {
+        target: String
+        contents: String
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub parent: Option<NodeId>
+    pub children: Vec<NodeId>
+    pub data: NodeData
+}
+
+/// What children are appended: a node or text (merged into a preceding text node).
+pub(package) enum NodeOrText {
+    AppendNode(NodeId)
+    AppendText(String)
+}
+
+/// A parsed document.
+pub struct Dom {
+    nodes: Vec<Node>
+    pub quirks_mode: QuirksMode
+}
+
+impl Dom {
+    pub(package) fn new() -> Dom {
+        let mut d = Dom { nodes: Vec::new(), quirks_mode: QuirksMode::NoQuirks }
+        d.new_node(NodeData::Document)
+        d
+    }
+    /// The document node.
+    pub fn document(&self) -> NodeId {
+        NodeId(0)
+    }
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        &self.nodes[id.index()].children
+    }
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[id.index()].parent
+    }
+    /// The contents (a `Document` node) of a `<template>`.
+    pub fn template_contents(&self, id: NodeId) -> Option<NodeId> {
+        match &self.nodes[id.index()].data {
+            NodeData::Element { template_contents, .. } => *template_contents
+            _ => None
+        }
+    }
+    /// How many nodes were created (detached ones included).
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    pub(package) fn new_node(&mut self, data: NodeData) -> NodeId {
+        let id = NodeId(u32::saturating_from(self.nodes.len()))
+        self.nodes.push(Node { parent: None, children: Vec::new(), data })
+        id
+    }
+    pub(package) fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
+        &mut self.nodes[id.index()].data
+    }
+    /// `create_element`, with the flags `markup5ever::create_element` computes.
+    pub(package) fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId {
+        let atom = local_atom(&name.local)
+        let mut template = false
+        let mut annotation = false
+        if name.ns == Ns::Html && atom == Atom::Template {
+            template = true
+        } else if name.ns == Ns::MathMl && atom == Atom::AnnotationXml {
+            for a in &attrs {
+                if a.name.ns == Ns::None && a.name.local == "encoding" &&
+                    (a.value.eq_ignore_ascii_case("text/html") ||
+                        a.value.eq_ignore_ascii_case("application/xhtml+xml")) {
+                    annotation = true
+                }
+            }
+        }
+        let contents = if template {
+            Some(self.new_node(NodeData::Document))
+        } else {
+            None
+        }
+        self.new_node(
+            NodeData::Element {
+                name,
+                atom,
+                attrs,
+                template_contents: contents,
+                mathml_annotation_xml_integration_point: annotation,
+            },
+        )
+    }
+    pub(package) fn create_comment(&mut self, text: String) -> NodeId {
+        self.new_node(NodeData::Comment { contents: text })
+    }
+    fn attach(&mut self, parent: NodeId, child: NodeId) {
+        self.remove_from_parent(child)
+        self.nodes[child.index()].parent = Some(parent)
+        self.nodes[parent.index()].children.push(child)
+    }
+    fn append_to_existing_text(&mut self, prev: NodeId, text: &str) -> bool {
+        match &mut self.nodes[prev.index()].data {
+            NodeData::Text { contents } => {
+                contents.push_str(text)
+                true
+            }
+            _ => false
+        }
+    }
+    pub(package) fn append(&mut self, parent: NodeId, child: NodeOrText) {
+        match child {
+            NodeOrText::AppendText(text) => {
+                if let Some(&last) = self.nodes[parent.index()].children.last() {
+                    if self.append_to_existing_text(last, &text) {
+                        return
+                    }
+                }
+                let t = self.new_node(NodeData::Text { contents: text })
+                self.attach(parent, t)
+            }
+            NodeOrText::AppendNode(node) => self.attach(parent, node)
+        }
+    }
+    fn index_in_parent(&self, target: NodeId) -> Option<(NodeId, usize)> {
+        let parent = self.nodes[target.index()].parent?
+        let i = self.nodes[parent.index()].children.position(&target)?
+        Some((parent, i))
+    }
+    pub(package) fn append_before_sibling(&mut self, sibling: NodeId, child: NodeOrText) {
+        let Some((parent, i)) = self.index_in_parent(sibling) else {
+            return
+        }
+        let node = match child {
+            NodeOrText::AppendText(text) => {
+                if i > 0 {
+                    let prev = self.nodes[parent.index()].children[i - 1]
+                    if self.append_to_existing_text(prev, &text) {
+                        return
+                    }
+                }
+                self.new_node(NodeData::Text { contents: text })
+            }
+            NodeOrText::AppendNode(n) => n
+        }
+        self.remove_from_parent(node)
+        // rcdom inserts at the index found before the removal.
+        let j = std::cmp::min(i, self.nodes[parent.index()].children.len())
+        self.nodes[node.index()].parent = Some(parent)
+        self.nodes[parent.index()].children.insert(j, node)
+    }
+    pub(package) fn append_based_on_parent_node(
+        &mut self,
+        element: NodeId,
+        prev_element: NodeId,
+        child: NodeOrText,
+    ) {
+        if self.nodes[element.index()].parent.is_some() {
+            self.append_before_sibling(element, child)
+        } else {
+            self.append(prev_element, child)
+        }
+    }
+    pub(package) fn append_doctype_to_document(
+        &mut self,
+        name: String,
+        public_id: String,
+        system_id: String,
+    ) {
+        let d = self.new_node(NodeData::Doctype { name, public_id, system_id })
+        self.attach(NodeId(0), d)
+    }
+    pub(package) fn add_attrs_if_missing(&mut self, target: NodeId, attrs: Vec<Attr>) {
+        if let NodeData::Element { attrs: existing, .. } = &mut self.nodes[target.index()].data {
+            let n = existing.len()
+            for a in attrs {
+                let mut found = false
+                for e in &existing[..n] {
+                    if e.name == a.name {
+                        found = true
+                        break
+                    }
+                }
+                if !found {
+                    existing.push(a)
+                }
+            }
+        }
+    }
+    pub(package) fn remove_from_parent(&mut self, target: NodeId) {
+        if let Some((parent, i)) = self.index_in_parent(target) {
+            self.nodes[parent.index()].children.remove(i)
+            self.nodes[target.index()].parent = None
+        }
+    }
+    pub(package) fn reparent_children(&mut self, node: NodeId, new_parent: NodeId) {
+        let kids = std::mem::take(&mut self.nodes[node.index()].children)
+        for &k in &kids {
+            self.nodes[k.index()].parent = Some(new_parent)
+        }
+        self.nodes[new_parent.index()].children.extend(kids)
+    }
+    /// Namespace and atom of an element (`Ns::None`, `Atom::Other` for other nodes).
+    pub(package) fn ns_atom(&self, id: NodeId) -> (Ns, Atom) {
+        match &self.nodes[id.index()].data {
+            NodeData::Element { name, atom, .. } => (name.ns, *atom)
+            _ => (Ns::None, Atom::Other)
+        }
+    }
+    pub(package) fn local_name(&self, id: NodeId) -> &str {
+        match &self.nodes[id.index()].data {
+            NodeData::Element { name, .. } => &name.local
+            _ => ""
+        }
+    }
+    pub(package) fn is_annotation_point(&self, id: NodeId) -> bool {
+        match &self.nodes[id.index()].data {
+            NodeData::Element { mathml_annotation_xml_integration_point, .. } => *mathml_annotation_xml_integration_point
+            _ => false
+        }
+    }
+}
+
+/// The atom of a local name (SVG names such as `foreignObject` fold to lower case).
+pub(package) fn local_atom(local: &str) -> Atom {
+    for b in local.as_bytes() {
+        if *b >= b'A' && *b <= b'Z' {
+            return atom_of(&local.to_ascii_lowercase())
+        }
+    }
+    atom_of(local)
+}
+
+enum Work {
+    Node(NodeId, usize)
+    Content(usize)
+}
+
+fn line(out: &mut String, depth: usize, s: &str) {
+    out.push('|')
+    for _ in 0..1 + 2 * depth {
+        out.push(' ')
+    }
+    out.push_str(s)
+    out.push('\n')
+}
+
+fn attr_text(a: &Attr) -> String {
+    let p = match a.name.ns {
+        Ns::XLink => "xlink "
+        Ns::Xml => "xml "
+        Ns::Xmlns => "xmlns "
+        _ => ""
+    }
+    format("{p}{}=\"{}\"", a.name.local, a.value)
+}
+
+/// The html5lib tree-test format, one line per node and attribute; `sort` orders
+/// each element's attributes by name, as html5lib does.
+pub fn dump_tree(dom: &Dom, sort: bool) -> String {
+    let mut out = String::new()
+    let mut stack: Vec<Work> = Vec::new()
+    for &c in dom.children(dom.document()).iter().rev() {
+        stack.push(Work::Node(c, 0))
+    }
+    while let Some(w) = stack.pop() {
+        let (id, depth) = match w {
+            Work::Content(d) => {
+                line(&mut out, d, "content")
+                continue
+            }
+            Work::Node(id, depth) => (id, depth)
+        }
+        match &dom.node(id).data {
+            NodeData::Document => line(&mut out, depth, "#document")
+            NodeData::Doctype { name, public_id, system_id } => {
+                if public_id.is_empty() && system_id.is_empty() {
+                    line(&mut out, depth, &format("<!DOCTYPE {name}>"))
+                } else {
+                    line(
+                        &mut out,
+                        depth,
+                        &format("<!DOCTYPE {name} \"{public_id}\" \"{system_id}\">"),
+                    )
+                }
+            }
+            NodeData::Text { contents } => line(&mut out, depth, &format("\"{contents}\""))
+            NodeData::Comment { contents } => line(&mut out, depth, &format("<!-- {contents} -->"))
+            NodeData::ProcessingInstruction { target, contents } => line(
+                &mut out,
+                depth,
+                &format("<?{target} {contents}>"),
+            )
+            NodeData::Element { name, attrs, template_contents, .. } => {
+                let pre = match name.ns {
+                    Ns::Svg => "svg "
+                    Ns::MathMl => "math "
+                    _ => ""
+                }
+                line(&mut out, depth, &format("<{pre}{}>", name.local))
+                let mut a: Vec<String> = Vec::new()
+                for at in attrs {
+                    a.push(attr_text(at))
+                }
+                if sort {
+                    a.sort()
+                }
+                for s in &a {
+                    line(&mut out, depth + 1, s)
+                }
+                for &c in dom.children(id).iter().rev() {
+                    stack.push(Work::Node(c, depth + 1))
+                }
+                if let Some(t) = template_contents {
+                    for &c in dom.children(*t).iter().rev() {
+                        stack.push(Work::Node(c, depth + 2))
+                    }
+                    stack.push(Work::Content(depth + 1))
+                }
+                continue
+            }
+        }
+        for &c in dom.children(id).iter().rev() {
+            stack.push(Work::Node(c, depth + 1))
+        }
+    }
+    out
+}
+
+/// `dump_tree` with sorted attributes: `| <html>\n|   <head>...`.
+pub fn dump_html5lib(dom: &Dom) -> String {
+    dump_tree(dom, true)
+}

@@ -1,0 +1,35 @@
+//! windows: skip Unix signals (no Windows equivalent)
+//! stdout:
+//! finished true
+//! BrokenPipe
+//! exit: 0
+//! wasm: skip processes and signals (P0007 stubs on wasm32-wasip1)
+// The runtime ignores `SIGPIPE`, as Rust does, so writing to the stdin of a
+// child that has exited is an error the program can handle instead of a death.
+
+use std::io::Write
+use std::process::Command
+use std::process::Stdio
+
+fn main() {
+    let mut command = Command::new("true")
+    command.stdin(Stdio::piped())
+    let mut child = command.spawn().unwrap()
+    let mut sink = child.stdin.take().unwrap()
+    let status = child.wait().unwrap()
+    println("finished {}", status.success())
+    let block = [1u8; 65536]
+    let mut written = 0
+    while written < 16 {
+        match sink.write_all(&block) {
+            Ok(_) => {
+                written += 1
+            }
+            Err(error) => {
+                println("{:?}", error.kind())
+                return
+            }
+        }
+    }
+    println("wrote")
+}

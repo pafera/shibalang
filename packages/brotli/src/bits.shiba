@@ -1,0 +1,73 @@
+// ! An LSB-first bit writer, the order brotli reads bits in.
+/// A writer of LSB-first bits.
+pub struct BitWriter {
+    /// The finished bytes.
+    pub out: Vec<u8>
+    bits: u64
+    held: u32
+}
+
+/// A writer's position, to go back to.
+pub struct Mark {
+    bytes: usize
+    bits: u64
+    held: u32
+}
+
+impl BitWriter {
+    /// An empty writer.
+    pub fn new() -> BitWriter {
+        BitWriter {
+            out: Vec::new(),
+            bits: 0,
+            held: 0,
+        }
+    }
+    /// Write the low `count` (at most 32) bits of `value`, lowest first;
+    /// `value` has no bits above them.
+    #[inline]
+    pub fn write(&mut self, value: u32, count: u32) {
+        self.bits |= (value as u64) << self.held
+        self.held += count
+        if self.held >= 32 {
+            let low = self.bits as u32
+            self.out.push(low as u8)
+            self.out.push((low >> 8) as u8)
+            self.out.push((low >> 16) as u8)
+            self.out.push((low >> 24) as u8)
+            self.bits = self.bits >> 32
+            self.held -= 32
+        }
+    }
+    /// Pad with zero bits to a byte boundary and flush.
+    pub fn align(&mut self) {
+        while self.held > 0 {
+            self.out.push((self.bits & 255) as u8)
+            self.bits = self.bits >> 8
+            self.held = if self.held > 8 {
+                self.held - 8
+            } else {
+                0
+            }
+        }
+        self.bits = 0
+    }
+    /// Bits written so far.
+    pub fn bit_len(&self) -> u64 {
+        self.out.len() as u64 * 8 + self.held as u64
+    }
+    /// Where the writer is now.
+    pub fn mark(&self) -> Mark {
+        Mark {
+            bytes: self.out.len(),
+            bits: self.bits,
+            held: self.held,
+        }
+    }
+    /// Go back to `mark`, dropping what was written since.
+    pub fn reset(&mut self, mark: &Mark) {
+        self.out.truncate(mark.bytes)
+        self.bits = mark.bits
+        self.held = mark.held
+    }
+}

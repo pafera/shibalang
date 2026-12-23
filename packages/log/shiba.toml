@@ -1,0 +1,6 @@
+[package]
+name = "log"
+version = "0.1.0"
+edition = "2026"
+description = "leveled logging to any std::io::Write sink: levels, timestamped lines, target prefixes"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

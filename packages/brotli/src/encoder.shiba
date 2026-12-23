@@ -1,0 +1,343 @@
+// ! The stream and meta-block layer, RFC 7932 §9: the window header, then
+// ! meta-blocks of up to `BLOCK` input bytes, each compressed or uncompressed
+// ! (whichever is smaller), then an empty last meta-block.
+use std::io
+use std::mem
+
+use pkg::bits::BitWriter
+use pkg::huffman::PrefixCode
+use pkg::lz77::Command
+use pkg::lz77::Matcher
+
+/// The window: 2^22 bytes, brotli's default.
+pub const WINDOW_BITS: u32 = 22
+
+/// The window's size.
+const WINDOW: usize = 4194304
+
+/// Input bytes per meta-block.
+const BLOCK: usize = 1048576
+
+/// Copy length codes: the base length of each.
+const COPY_BASE: [u32; 24] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
+]
+
+/// How many extra bits each copy length code carries.
+const COPY_EXTRA: [u32; 24] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24,
+]
+
+/// The first insert-and-copy symbol of each (insert code / 8, copy code / 8)
+/// cell whose distance is explicit.
+const CELL_BASE: [usize; 9] = [128, 192, 384, 256, 320, 512, 448, 576, 640]
+
+/// Insert length codes: the base length of each.
+const INSERT_BASE: [u32; 24] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210,
+    22594,
+]
+
+/// How many extra bits each insert length code carries.
+const INSERT_EXTRA: [u32; 24] = [
+    0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24,
+]
+
+/// The compressing state both `compress` and `Encoder` drive.
+struct State {
+    quality: u32
+    /// The input from position `base`: the window, then the pending input
+    /// from position `cursor`.
+    data: Vec<u8>
+    base: usize
+    cursor: usize
+    matcher: Matcher
+    writer: BitWriter
+}
+
+impl State {
+    fn new(quality: u32, size: usize) -> State {
+        let mut writer = BitWriter::new()
+        window_header(&mut writer, WINDOW_BITS)
+        let clamped = if quality > 6 {
+            6
+        } else {
+            quality
+        }
+        State {
+            quality: clamped,
+            data: Vec::new(),
+            base: 0,
+            cursor: 0,
+            matcher: Matcher::new(clamped, size),
+            writer,
+        }
+    }
+    /// Take `input`, writing a meta-block for each whole `BLOCK`.
+    fn push(&mut self, input: &[u8]) {
+        let mut at = 0
+        while at < input.len() {
+            let pending = self.base + self.data.len() - self.cursor
+            let mut take = BLOCK - pending
+            if take > input.len() - at {
+                take = input.len() - at
+            }
+            self.data.extend_from_slice(input.slice(at, at + take))
+            at += take
+            if pending + take == BLOCK {
+                self.block(false)
+            }
+        }
+    }
+    /// Write the pending input as one meta-block, the stream's last when
+    /// `last` and it is compressed; whether it was written as the last.
+    fn block(&mut self, last: bool) -> bool {
+        let start = self.cursor
+        let end = self.base + self.data.len()
+        if start == end {
+            return false
+        }
+        let mut ended = false
+        let bytes = self.data.slice(start - self.base, end - self.base)
+        if self.quality == 0 {
+            uncompressed(&mut self.writer, bytes)
+        } else {
+            let mark = self.writer.mark()
+            let cache = self.matcher.cache
+            let commands = self.matcher.commands(self.data.as_slice(), self.base, start, end)
+            let from = self.writer.bit_len()
+            compressed(&mut self.writer, bytes, commands.as_slice(), last)
+            ended = last
+            if self.writer.bit_len() - from > 8 * (bytes.len() as u64 + 8) {
+                // Stored is smaller; the decoder will not see these distances.
+                self.writer.reset(&mark)
+                self.matcher.cache = cache
+                uncompressed(&mut self.writer, bytes)
+                ended = false
+            }
+        }
+        self.cursor = end
+        // Keep the window a copy may reach.
+        if self.cursor - self.base >= WINDOW + BLOCK {
+            let keep = self.cursor - WINDOW
+            self.data = self.data.split_off(keep - self.base)
+            self.base = keep
+        }
+        ended
+    }
+    /// Write the pending input and an empty metadata block, so every bit so
+    /// far is in whole bytes.
+    fn flush(&mut self) {
+        self.block(false)
+        // ISLAST 0, MNIBBLES 3 (metadata), reserved 0, MSKIPBYTES 0.
+        self.writer.write(6, 6)
+        self.writer.align()
+    }
+    /// Write the pending input as the last meta-block, or follow it with an
+    /// empty one when it is stored.
+    fn finish(&mut self) {
+        if !self.block(true) {
+            // ISLAST 1, ISLASTEMPTY 1.
+            self.writer.write(3, 2)
+        }
+        self.writer.align()
+    }
+}
+
+/// Compress `data` at `quality`: 0 stores, 1-6 find matches with more effort
+/// as it rises; above 6 is 6.
+pub fn compress(data: &[u8], quality: u32) -> Vec<u8> {
+    let mut state = State::new(quality, data.len() + 1)
+    state.push(data)
+    state.finish()
+    state.writer.out
+}
+
+/// A streaming encoder into `inner`: each meta-block goes to `inner` once it
+/// is written, so the window and at most one pending block are held.
+pub struct Encoder<W> {
+    inner: W
+    state: State
+}
+
+impl<W> Encoder<W> where W: io::Write {
+    /// An encoder at `quality` into `inner`.
+    pub fn new(inner: W, quality: u32) -> Encoder<W> {
+        Encoder {
+            inner,
+            state: State::new(quality, 0),
+        }
+    }
+    /// The writer the stream goes to.
+    pub fn get_ref(&self) -> &W {
+        &self.inner
+    }
+    /// End the stream and give back the writer.
+    pub fn finish(mut self) -> Result<W, io::Error> {
+        self.state.finish()
+        self.drain()?
+        Ok(self.inner)
+    }
+    /// Write the whole bytes so far to `inner`.
+    fn drain(&mut self) -> Result<(), io::Error> {
+        let whole = self.state.writer.out.len()
+        if whole == 0 {
+            return Ok(())
+        }
+        // Only whole bytes are in `out`; the bits after them stay held.
+        let bytes = mem::take(&mut self.state.writer.out)
+        self.inner.write_all(bytes.as_slice())?
+        Ok(())
+    }
+}
+
+impl<W> io::Write for Encoder<W> where W: io::Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.state.push(buffer)
+        self.drain()?
+        Ok(buffer.len())
+    }
+    /// Write the pending input as a meta-block, byte-align the stream and
+    /// flush `inner`: a decoder can then decode everything written so far.
+    fn flush(&mut self) -> Result<(), io::Error> {
+        self.state.flush()
+        self.drain()?
+        self.inner.flush()
+    }
+}
+
+/// The stream header for a window of 2^`bits` bytes (10 to 24).
+fn window_header(writer: &mut BitWriter, bits: u32) {
+    if bits == 16 {
+        writer.write(0, 1)
+    } else if bits > 17 {
+        writer.write(1, 1)
+        writer.write(bits - 17, 3)
+    } else if bits == 17 {
+        writer.write(1, 7)
+    } else {
+        writer.write(1, 4)
+        writer.write(bits - 8, 3)
+    }
+}
+
+/// ISLAST (and ISLASTEMPTY 0 when it is set), then MNIBBLES and MLEN - 1
+/// for a meta-block of `length` bytes (1 to 2^24).
+fn meta_header(writer: &mut BitWriter, length: usize, last: bool) {
+    if last {
+        writer.write(1, 2)
+    } else {
+        writer.write(0, 1)
+    }
+    let value = (length - 1) as u32
+    let nibbles = if value < 65536 {
+        4
+    } else if value < 1048576 {
+        5
+    } else {
+        6
+    }
+    writer.write(nibbles - 4, 2)
+    writer.write(value, nibbles * 4)
+}
+
+/// `data` as an uncompressed meta-block.
+fn uncompressed(writer: &mut BitWriter, data: &[u8]) {
+    meta_header(writer, data.len(), false)
+    writer.write(1, 1)
+    writer.align()
+    writer.out.extend_from_slice(data)
+}
+
+/// The insert length code of `length`.
+pub fn insert_code(length: usize) -> usize {
+    let mut code = 23
+    while INSERT_BASE[code] as usize > length {
+        code -= 1
+    }
+    code
+}
+
+/// The copy length code of `length` (at least 2).
+fn copy_code(length: usize) -> usize {
+    let mut code = 23
+    while COPY_BASE[code] as usize > length {
+        code -= 1
+    }
+    code
+}
+
+/// The insert-and-copy symbol of `command`. The implicit-distance range
+/// (symbols below 128) serves a copy from the last distance, and an
+/// insert-only last command, whose distance is never read.
+fn command_symbol(command: &Command) -> usize {
+    let insert = insert_code(command.insert)
+    let copy = if command.copy == 0 {
+        0
+    } else {
+        copy_code(command.copy)
+    }
+    let low = ((insert & 7) << 3) | (copy & 7)
+    if (command.copy == 0 || command.distance_code == 0) && insert < 8 && copy < 16 {
+        if copy < 8 {
+            return low
+        }
+        return 64 + low
+    }
+    CELL_BASE[(insert >> 3) * 3 + (copy >> 3)] + low
+}
+
+/// `data` as a compressed meta-block of `commands`: one block type of each
+/// kind, context mode LSB6, one literal, command and distance prefix code.
+fn compressed(writer: &mut BitWriter, data: &[u8], commands: &[Command], last: bool) {
+    meta_header(writer, data.len(), last)
+    // ISUNCOMPRESSED 0 (only when not last), one block type each for
+    // literals, commands and distances (three 0 bits), NPOSTFIX 0, NDIRECT 0,
+    // context mode LSB6, one literal tree, one distance tree.
+    if !last {
+        writer.write(0, 1)
+    }
+    writer.write(0, 3 + 2 + 4 + 2 + 1 + 1)
+    let mut literal_counts: Vec<u32> = vec![0; 256]
+    let mut command_counts: Vec<u32> = vec![0; 704]
+    let mut distance_counts: Vec<u32> = vec![0; 64]
+    let mut symbols: Vec<usize> = Vec::with_capacity(commands.len())
+    let mut at = 0
+    for command in commands {
+        for &byte in data.slice(at, at + command.insert) {
+            literal_counts[byte as usize] += 1
+        }
+        at += command.insert + command.copy
+        let symbol = command_symbol(command)
+        symbols.push(symbol)
+        command_counts[symbol] += 1
+        if command.copy > 0 && symbol >= 128 {
+            distance_counts[command.distance_code] += 1
+        }
+    }
+    let literals = PrefixCode::new(literal_counts.as_slice())
+    let codes = PrefixCode::new(command_counts.as_slice())
+    let distances = PrefixCode::new(distance_counts.as_slice())
+    literals.store(writer, 8)
+    codes.store(writer, 10)
+    distances.store(writer, 6)
+    at = 0
+    for (i, command) in commands.iter().enumerate() {
+        let symbol = symbols[i]
+        codes.write(writer, symbol)
+        let insert = insert_code(command.insert)
+        writer.write((command.insert - INSERT_BASE[insert] as usize) as u32, INSERT_EXTRA[insert])
+        if command.copy > 0 {
+            let copy = copy_code(command.copy)
+            writer.write((command.copy - COPY_BASE[copy] as usize) as u32, COPY_EXTRA[copy])
+        }
+        for &byte in data.slice(at, at + command.insert) {
+            literals.write(writer, byte as usize)
+        }
+        at += command.insert + command.copy
+        if command.copy > 0 && symbol >= 128 {
+            distances.write(writer, command.distance_code)
+            writer.write(command.distance_extra, command.distance_bits)
+        }
+    }
+}

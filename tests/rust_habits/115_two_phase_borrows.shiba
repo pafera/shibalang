@@ -1,0 +1,30 @@
+//! stdout:
+//! [1, 1, 2, 1, 3, 4] [1, 2] [7, 7] aba
+//! exit: 0
+
+// An autoref `&mut` receiver is only reserved while its arguments are
+// evaluated, so they may read the same value, through an earlier `&` too.
+use std::collections::HashMap;
+
+fn main() {
+    let mut v = vec![1usize, 2];
+    let first = &v[0];
+    v.push(*first);
+    v.push(v.len());
+    v.insert(0, v[0]);
+    let last = v[v.len() - 1];
+    v.push(last + v[1]);
+    let mut m: HashMap<usize, usize> = HashMap::new();
+    m.insert(1, m.len());
+    m.insert(m.len() + 1, m[&1]);
+    let x = 7;
+    let mut refs: Vec<&usize> = Vec::new();
+    refs.push(&x);
+    refs.push(refs[0]);
+    let mut s = String::from("ab");
+    s.push_str(&s.clone());
+    s.truncate(s.len() - 1);
+    let mut keys: Vec<_> = m.keys().copied().collect();
+    keys.sort();
+    println!("{:?} {:?} {:?} {}", v, keys, refs, s);
+}

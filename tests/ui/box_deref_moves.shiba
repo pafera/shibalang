@@ -1,0 +1,156 @@
+// `*b` of a `Box` is a move path. Each reject is a rustc reject (E0382 is
+// E0801, E0507 is E0806, E0509 is E0811); each `ok_` is its nearest sound twin.
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {}
+}
+
+struct P {
+    a: String,
+//~ W0006 12:14
+//~ fix: 
+    b: String
+}
+
+struct D {
+    a: String
+}
+
+impl Drop for D {
+    fn drop(&mut self) {}
+}
+
+fn bad_twice(b: Box<String>) {
+    let s = *b
+    let t = *b
+//~ E0801 28:13
+}
+
+fn bad_whole(b: Box<String>) {
+    let s = *b
+    println("{}", b)
+//~ W0006 34:5
+//~ fix: "{b}"
+//~ E0801 34:5
+}
+
+fn bad_behind_ref(b: &Box<String>) {
+    let s = **b
+//~ E0806 41:13
+}
+
+fn bad_write_moved_box(mut b: Box<String>) {
+    let c = b
+    *b = String::new()
+//~ E0801 47:5
+}
+
+fn bad_field_write_moved_box(mut b: Box<P>) {
+    let c = b
+    b.a = String::new()
+//~ E0801 53:5
+}
+
+fn bad_field_of_moved_content(mut b: Box<P>) {
+    let s = *b
+    b.a = String::new()
+//~ E0801 59:5
+}
+
+fn bad_branch(b: Box<String>, f: bool) {
+    if f {
+        let s = *b
+    }
+    let r = &b
+//~ E0801 67:13
+}
+
+fn bad_loop(b: Box<String>) {
+    for _ in 0..2 {
+        let s = *b
+//~ E0801 73:17
+    }
+}
+
+fn bad_drop_field(b: Box<D>) {
+    let a = b.a
+//~ E0811 79:13
+}
+
+fn bad_method(b: Box<String>) {
+    let s = *b
+    let n = b.len()
+//~ E0801 85:13
+}
+
+fn bad_part_then_whole(b: Box<P>) {
+    let a = b.a
+    let c = b
+//~ E0801 91:13
+}
+
+fn bad_field_after_whole(b: Box<P>) {
+    let s = *b
+    let a = b.b
+//~ E0801 97:13
+}
+
+fn ok_twice(mut b: Box<String>) {
+    let s = *b
+    *b = s
+    let t = *b
+}
+
+fn ok_whole(mut b: Box<String>) {
+    let s = *b
+    *b = s
+    println("{}", b)
+//~ W0006 110:5
+//~ fix: "{b}"
+}
+
+fn ok_behind_ref(b: &Box<String>) {
+    let s = (**b).clone()
+}
+
+fn ok_write_box(mut b: Box<String>) {
+    *b = String::new()
+    let c = b
+}
+
+fn ok_field_write(mut b: Box<P>) {
+    let a = b.a
+    b.a = String::new()
+    let c = b
+}
+
+fn ok_branch(mut b: Box<String>, f: bool) {
+    if f {
+        let s = *b
+        *b = s
+    }
+    let r = &b
+}
+
+fn ok_loop(mut b: Box<String>) {
+    for _ in 0..2 {
+        let s = *b
+        *b = s
+    }
+}
+
+fn ok_drop_whole(b: Box<D>) {
+    let d = *b
+}
+
+fn ok_other_field(b: Box<P>) {
+    let a = b.a
+    let c = b.b
+}
+
+fn ok_drop_content(b: Box<N>) {
+    let n = *b
+}

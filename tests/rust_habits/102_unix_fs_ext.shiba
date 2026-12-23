@@ -1,0 +1,32 @@
+//! stdout:
+//! 640 0
+//! 600
+//! 755
+//! true
+//! true
+//! exit: 0
+//! windows: skip Unix permission bits (std::os::unix::fs)
+
+use std::fs;
+use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+fn main() {
+    let dir = std::env::temp_dir().join(format!("unix_ext{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.txt");
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).mode(0o640);
+    drop(opts.open(&file).unwrap());
+    let meta = fs::metadata(&file).unwrap();
+    println!("{:o} {}", meta.mode() & 0o777, meta.size());
+    let mut perms = meta.permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&file, perms).unwrap();
+    println!("{:o}", fs::metadata(&file).unwrap().permissions().mode() & 0o777);
+    println!("{:o}", fs::Permissions::from_mode(0o755).mode());
+    symlink(&file, dir.join("b")).unwrap();
+    println!("{}", fs::symlink_metadata(dir.join("b")).unwrap().file_type().is_symlink());
+    println!("{}", meta.nlink() >= 1 && meta.ino() > 0 && meta.uid() == meta.uid());
+    fs::remove_dir_all(&dir).unwrap();
+}

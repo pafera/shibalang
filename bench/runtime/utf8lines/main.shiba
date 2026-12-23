@@ -1,0 +1,17 @@
+// `String::from_utf8_lossy` per line on 100 MB of `yes` output:
+// 52M two-byte calls.
+fn main() {
+    let mut chunk: Vec<u8> = Vec::new()
+    while chunk.len() < 10485760 {
+        chunk.extend_from_slice("y\n".as_bytes())
+    }
+    let mut total: usize = 0
+    for round in 0..10 {
+        let mut at = 0
+        while at < chunk.len() {
+            total += String::from_utf8_lossy(&chunk[at..at + 2]).len()
+            at += 2
+        }
+    }
+    println("bytes {total}")
+}

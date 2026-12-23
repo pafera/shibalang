@@ -1,0 +1,231 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::AsRef
+use std::convert::From
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::iter::Iterator
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::option::Option
+use std::ptr
+
+/// A value owned through a pointer.
+pub struct Box<T> { pointer: *mut T }
+
+/// `get`/`get_mut`/`leak` read the heap value, which a `dyn` or a
+/// slice can be too, so they take `?Sized` — the shape rustc's `Box` has.
+impl<T> Box<T> where T: ?Sized {
+    /// The heap value.
+    pub fn get(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+    /// The heap value, mutably.
+    pub fn get_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.pointer
+        }
+    }
+}
+
+impl<T> Box<T> {
+    /// Move `value` onto the heap.
+    pub fn new(value: T) -> Box<T> {
+        let pointer = alloc::alloc(size_of::<T>(), align_of::<T>()) as *mut T
+        unsafe {
+            ptr::write(pointer, value)
+        }
+        Box { pointer }
+    }
+    /// Take the value back out of the box.
+    pub fn into_inner(self) -> T {
+        let mut this = self
+        let value = unsafe {
+            ptr::read(this.pointer)
+        }
+        unsafe {
+            alloc::dealloc(this.pointer as *mut u8, size_of::<T>(), align_of::<T>())
+        }
+        // A null pointer tells `drop` the value has moved out.
+        this.pointer = ptr::null_mut()
+        value
+    }
+    /// The heap value, never freed.
+    pub fn leak(b: Box<T>) -> &'static mut T {
+        let mut this = b
+        let pointer = this.pointer
+        // Null keeps `drop` from freeing it.
+        this.pointer = ptr::null_mut()
+        unsafe {
+            &mut *pointer
+        }
+    }
+    /// Free a box whose value was moved out (`let v = *b`); drop
+    /// elaboration calls it in place of `drop`.
+    fn free_moved(self) {
+        let mut this = self
+        unsafe {
+            alloc::dealloc(this.pointer as *mut u8, size_of::<T>(), align_of::<T>())
+        }
+        // A null pointer tells `drop` the value has moved out.
+        this.pointer = ptr::null_mut()
+    }
+}
+
+/// Rust's `boxed.as_ref()`: the boxed value, as `&*boxed` reads it.
+impl<T> AsRef<T> for Box<T> where T: ?Sized {
+    fn as_ref(&self) -> &T {
+        self.deref()
+    }
+}
+
+impl<T> Deref for Box<T> where T: ?Sized {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+}
+
+impl<T> DerefMut for Box<T> where T: ?Sized {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.pointer
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Box<T> where T: ?Sized {
+    fn drop(&mut self) {
+        if self.pointer as *mut u8 as usize == 0 {
+            return
+        }
+        // Frees the allocation once the value is dropped, or when its
+        // drop panics.
+        let free = Free::<T> { pointer: self.pointer }
+        unsafe {
+            ptr::drop_in_place(free.pointer)
+        }
+    }
+}
+
+/// Frees a box's allocation when dropped.
+struct Free<T> { pointer: *mut T }
+
+#[may_dangle]
+impl<T> Drop for Free<T> {
+    fn drop(&mut self) {
+        unsafe {
+            alloc::dealloc(self.pointer as *mut u8, size_of::<T>(), align_of::<T>())
+        }
+    }
+}
+
+/// A boxed iterator, `Box<dyn Iterator<Item = T>>` included, is one.
+impl<I, T> Iterator for Box<I> where I: ?Sized + Iterator<Item = T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (**self).size_hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        (**self).next()
+    }
+}
+
+impl<T> Display for Box<T> where T: ?Sized + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self.get(), formatter)
+    }
+}
+
+impl<T> Debug for Box<T> where T: ?Sized + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Debug::fmt(self.get(), formatter)
+    }
+}
+
+impl<T> Clone for Box<T> where T: Clone {
+    fn clone(&self) -> Box<T> {
+        Box::new(self.get().clone())
+    }
+}
+
+impl<T> PartialEq<Box<T>> for Box<T> where T: ?Sized + PartialEq<T> {
+    fn eq(&self, other: &Box<T>) -> bool {
+        self.get().eq(other.get())
+    }
+}
+
+impl<T> Eq for Box<T> where T: ?Sized + Eq {}
+
+impl<T> PartialOrd<Box<T>> for Box<T> where T: ?Sized + PartialOrd<T> {
+    fn partial_cmp(&self, other: &Box<T>) -> Option<Ordering> {
+        self.get().partial_cmp(other.get())
+    }
+}
+
+impl<T> Ord for Box<T> where T: ?Sized + Ord {
+    fn cmp(&self, other: &Box<T>) -> Ordering {
+        self.get().cmp(other.get())
+    }
+}
+
+impl<T> Hash for Box<T> where T: ?Sized + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.get().hash(&mut *state)
+    }
+}
+
+impl<T> Default for Box<T> where T: Default {
+    fn default() -> Box<T> {
+        Box::new(T::default())
+    }
+}
+
+impl<T> From<T> for Box<T> where T: Sized {
+    fn from(value: T) -> Box<T> {
+        Box::new(value)
+    }
+}
+
+/// `Box::from([1, 2])` as a `Box<[T]>`: the elements move to the heap.
+impl<T, const N: usize> From<[T; N]> for Box<[T]> {
+    fn from(value: [T; N]) -> Box<[T]> {
+        let pointer = alloc::alloc(size_of::<T>() * N, align_of::<T>()) as *mut T
+        let slice = unsafe {
+            ptr::write(pointer as *mut [T; N], value)
+            intrinsics::slice_from_raw_parts_mut(pointer, N) as *mut [T]
+        }
+        Box { pointer: slice }
+    }
+}
+
+/// `Box::from("x")` as a `Box<str>`: the bytes are copied to the heap.
+impl From<&str> for Box<str> {
+    fn from(value: &str) -> Box<str> {
+        let length = value.len()
+        let pointer = alloc::alloc(length, 1)
+        let slice = unsafe {
+            ptr::copy_nonoverlapping(value.as_ptr(), pointer, length)
+            intrinsics::slice_from_raw_parts_mut(pointer, length) as *mut [u8] as *mut str
+        }
+        Box { pointer: slice }
+    }
+}

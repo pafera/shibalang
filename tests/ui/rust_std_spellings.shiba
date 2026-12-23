@@ -1,0 +1,40 @@
+// Rust std habits that are spellings: each warns W0006 and carries the
+// certain fix that rewrites it.
+use std::env
+use std::io
+use std::sync::Mutex
+use std::sync::RwLock
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+
+static COUNT: AtomicUsize = AtomicUsize::new(0)
+
+fn read() -> io::Result<i32> { //~ W0006 12:14
+    //~ fix:
+    Ok(1)
+}
+
+fn main() {
+    let lock = Mutex::new(1)
+    let shared = RwLock::new(2)
+    let a = *lock.lock().unwrap() //~ W0006 20:26
+    //~ fix:
+    let b = *shared.read().expect("poisoned") //~ W0006 22:28
+    //~ fix:
+    COUNT.fetch_add(1, Ordering::SeqCst) //~ W0006 24:24
+    //~ fix:
+    let c = COUNT.load(Ordering::Relaxed) //~ W0006 26:24
+    //~ fix:
+    let mut text = String::new()
+    text += "x"
+    // `+=` on a `String` is `AddAssign`
+    let rest: Vec<String> = env::args().skip(1).collect() //~ W0006 31:41
+    //~ fix: .into_iter()
+    let nums: Vec<i32> = vec![1, 2]
+    let flipped: Vec<i32> = nums.iter().map(fn(x: &i32) -> i32 { -x }).collect() //~ W0006 34:67
+    //~ fix: *
+//~ W0008 34:45
+//~ fix:
+    println("{a} {b} {c} {text} {} {flipped:?} {:?}", rest.len(), read().is_ok())
+}
+//~ fix-ok

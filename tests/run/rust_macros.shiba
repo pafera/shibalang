@@ -1,0 +1,21 @@
+//! stdout:
+//! sum 3
+//! words 3
+//! zero 0
+//! sevens 3
+//! exit: 0
+fn main() {
+    println!("sum {}", 1 + 2)
+    let words = vec!["a", "b", "c"]
+    println!("words {}", words.len())
+    let empty: Vec<i32> = vec![]
+    println!("zero {}", empty.len())
+    let sevens = vec![7; 3]
+    assert!(sevens.len() == 3)
+    assert_eq!(sevens.len(), 3)
+    assert_ne!(sevens.len(), 4)
+    print!("")
+    eprint!("")
+    eprintln!("")
+    println!("sevens {}", sevens.len())
+}

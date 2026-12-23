@@ -1,0 +1,35 @@
+struct Node {
+    value: i64
+    next: Option<Box<Node>>
+}
+
+// Reading a field of the box while `*b` is mutably borrowed.
+fn read_under_mut() {
+    let mut b = Box::new(Node { value: 0, next: None })
+    let w = &mut *b
+    let x = b.value //~ E0803 10:13
+    w.value = 2
+    println("{x}")
+}
+
+// Two live `&mut`: one to a field, one to the whole boxed value.
+fn two_mut() {
+    let mut b = Box::new(Node { value: 0, next: None })
+    let w = &mut b.value
+    let x = &mut *b //~ E0802 19:13
+    *w = 2
+    x.value = 1
+}
+
+// No overlap in time: accepted.
+fn sequential() {
+    let mut b = Box::new(Node { value: 0, next: None })
+    let w = &mut *b
+    w.value = 2
+    let x = b.value
+    let y = &mut b.value
+    *y = x
+}
+
+fn main() {
+}

@@ -1,0 +1,52 @@
+struct P {
+    x: i64
+    y: i64
+}
+
+struct Q {
+    a: i64
+    b: i64
+}
+
+enum Shape {
+    Circle { r: i64 }
+    Square(i64)
+    Dot
+}
+
+enum Size {
+    Small
+    Big
+}
+
+fn name(s: Shape) -> i64 {
+    match s {
+        Shape::Circle { r } => {
+            r
+        }
+        Shape::Square(n) => {
+            n
+        }
+        Shape::Dot => {
+            0
+        }
+    }
+}
+
+fn main() {
+    let p = P { x: 3, y: 4 }
+    let q = Q { a: p.x, b: p.y }
+    println("{} {} {}", p.x, p.y, q.a + q.b)
+    println("circle {}", name(Shape::Circle { r: 2 }))
+    let s = Size::Big
+    let t = match s {
+        Size::Small => {
+            "small"
+        }
+        Size::Big => {
+            "big"
+        }
+    }
+    println("{} {t}", name(Shape::Square(10)) + name(Shape::Dot))
+    return
+}

@@ -1,0 +1,29 @@
+// A const reads fields and constant indexes of other consts only: an index
+// past the end, a call of a function that is not a `const fn` or a
+// non-const base is E0729.
+
+struct P {
+    x: i64
+    y: i64
+}
+
+const XS: [i64; 3] = [1, 2, 3]
+const ORIGIN: P = P { x: 1, y: 2 }
+const PAST: i64 = XS[3] //~ E0729 12:19
+const GRID: [[i64; 2]; 2] = [[1, 2], [3, 4]]
+const DEEP: i64 = GRID[1][2] //~ E0729 14:19
+const CALLED: i64 = two() //~ E0729 15:21
+const FIELD: i64 = make().x //~ E0729 16:20
+const UPDATE: P = P { x: 5, ..make() } //~ E0729 17:31
+
+fn two() -> i64 {
+    2
+}
+
+fn make() -> P {
+    ORIGIN
+}
+
+fn main() {
+    println("{PAST} {DEEP} {CALLED} {FIELD} {} {}", UPDATE.x, ORIGIN.y)
+}

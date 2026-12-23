@@ -1,0 +1,6 @@
+//! `linux` is not a predicate here either: `cfg(..)` is the same predicate
+//! language `#[cfg(..)]` takes, so an unknown name is the same `E0506`.
+fn main() {
+    let here = cfg(linux) //~ E0506 4:20
+    println("{here}")
+}

@@ -1,0 +1,7 @@
+// `Option<String>` is not `Copy`: it still moves.
+
+fn main() {
+    let a: Option<String> = Some(String::new())
+    let b = a
+    let c = a //~ E0801 6:13
+}

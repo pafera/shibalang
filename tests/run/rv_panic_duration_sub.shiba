@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+//! exit: 134
+use std::time::Duration
+
+fn main() {
+    let a = Duration::from_secs(1)
+    println("{}", 1)
+    let b = a - Duration::from_secs(2) //~ P0002 here
+}

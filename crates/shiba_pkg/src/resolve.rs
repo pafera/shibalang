@@ -1,0 +1,553 @@
+//! Walking a manifest's dependencies: a directory, a repository or a registry.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use rustc_hash::FxHashMap;
+use shiba_diag::{codes, Diagnostic, ErrorSink};
+use shiba_span::{FileId, SourceMap, Span};
+
+use crate::git;
+use crate::manifest::{DepSpec, Manifest, MANIFEST};
+use crate::registry;
+use crate::semver::{Version, VersionReq};
+
+/// One package of the graph.
+#[derive(Debug, Clone)]
+pub struct Package {
+    pub manifest: Manifest,
+    /// The directory holding the package's `shiba.toml`.
+    pub root: PathBuf,
+    /// The packages it depends on, as indices into the graph.
+    pub deps: Vec<usize>,
+    /// Where the package came from.
+    pub source: Source,
+}
+
+/// Where a package of the graph was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The package being built.
+    Root,
+    /// A directory a `path` dependency named.
+    Path,
+    /// A checkout of `url`, at `commit`.
+    Git { url: String, commit: String },
+    /// An unpacked tarball from the registry at `url` (SPEC §12.3).
+    Registry {
+        url: String,
+        version: String,
+        /// `sha256:<hex>` of the tarball the registry published.
+        checksum: String,
+    },
+}
+
+/// What `shiba.lock` pins for one package.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pinned {
+    /// The commit a `git` dependency was resolved at.
+    pub commit: Option<String>,
+    /// The version a registry dependency was resolved at.
+    pub version: Option<String>,
+    /// The tarball's `sha256:<hex>`, as the registry indexed it.
+    pub checksum: Option<String>,
+}
+
+/// What a lockfile pins, by package name and major version, so that two majors
+/// of one package can both be held.
+#[derive(Debug, Clone, Default)]
+pub struct Locked {
+    entries: HashMap<(String, u64), Pinned>,
+}
+
+impl Locked {
+    #[must_use]
+    pub fn new() -> Locked {
+        Locked::default()
+    }
+
+    /// The pins of `root/shiba.lock`, when it has one that reads.
+    #[must_use]
+    pub fn read(root: &Path) -> Locked {
+        let Ok(text) = crate::lockfile::read_regular(&root.join(crate::LOCKFILE)) else {
+            return Locked::new();
+        };
+        let Ok(lockfile) = crate::Lockfile::parse(&text) else {
+            return Locked::new();
+        };
+        Locked::of(&lockfile)
+    }
+
+    /// The pins of `lockfile`.
+    #[must_use]
+    pub fn of(lockfile: &crate::Lockfile) -> Locked {
+        let mut entries = HashMap::new();
+        for package in &lockfile.packages {
+            let Some(version) = Version::parse(&package.version) else {
+                continue;
+            };
+            let mut pinned = Pinned {
+                version: Some(package.version.clone()),
+                ..Pinned::default()
+            };
+            if let Some((_, commit)) = package.source.rsplit_once('#') {
+                if package.source.starts_with("git+") {
+                    pinned.commit = Some(commit.to_string());
+                }
+            }
+            if package.source.starts_with("registry+") {
+                pinned.checksum = Some(package.checksum.clone());
+            }
+            entries.insert((package.name.clone(), version.major), pinned);
+        }
+        Locked { entries }
+    }
+
+    /// What the lock pins for `name` at `major`.
+    #[must_use]
+    pub fn get(&self, name: &str, major: u64) -> Option<&Pinned> {
+        self.entries.get(&(name.to_string(), major))
+    }
+
+    /// The same pins without `name`, which `shibac update <name>` re-resolves.
+    #[must_use]
+    pub fn without(&self, name: Option<&str>) -> Locked {
+        let entries = self
+            .entries
+            .iter()
+            // `None` drops every pin; `Some(name)` only that package's.
+            .filter(|((held, _), _)| name.is_some_and(|name| held != name))
+            .map(|(key, pinned)| (key.clone(), pinned.clone()))
+            .collect();
+        Locked { entries }
+    }
+}
+
+/// How a resolve treats the lockfile and the network.
+#[derive(Debug, Clone, Default)]
+pub struct ResolveOptions {
+    /// What `shiba.lock` pins.
+    pub locked: Locked,
+    /// Read only the cache and the lock: `--offline` or `SHIBA_OFFLINE=1`.
+    pub offline: bool,
+}
+
+/// Resolve `root` and everything it depends on, dependencies first.
+///
+/// `None` means at least one diagnostic was emitted: a manifest that does not
+/// parse, a cycle, or two packages with one name.
+pub fn resolve(root: &Path, sink: &mut ErrorSink) -> Option<Vec<Package>> {
+    resolve_in(
+        root,
+        sink,
+        &mut SourceMap::new(),
+        &ResolveOptions::default(),
+    )
+}
+
+/// [`resolve`] under `options`, for a caller that does not keep the sources.
+pub fn resolve_with(
+    root: &Path,
+    sink: &mut ErrorSink,
+    options: &ResolveOptions,
+) -> Option<Vec<Package>> {
+    resolve_in(root, sink, &mut SourceMap::new(), options)
+}
+
+/// [`resolve`], registering each manifest in `sources` so that the
+/// diagnostics' spans point into real files, honouring what `options.locked`
+/// pins and refusing the network when `options.offline` is set.
+pub fn resolve_in(
+    root: &Path,
+    sink: &mut ErrorSink,
+    sources: &mut SourceMap,
+    options: &ResolveOptions,
+) -> Option<Vec<Package>> {
+    // A requirement found late (in a registry package, or deeper in the
+    // graph) can change what an earlier one should pick, so the walk repeats
+    // with every requirement seen so far until it finds no new one.
+    let mut indexes = registry::IndexCache::new();
+    let mut wanted = Wanted::default();
+    for round in 0.. {
+        let mut scratch = ErrorSink::new();
+        let mut scratch_sources = sources.clone();
+        let mut resolver = Resolver {
+            sink: &mut scratch,
+            sources: &mut scratch_sources,
+            options,
+            wanted: &wanted,
+            seen: Wanted::default(),
+            indexes: &mut indexes,
+            packages: Vec::new(),
+            done: FxHashMap::default(),
+            stack: Vec::new(),
+            names: FxHashMap::default(),
+            ids: FxHashMap::default(),
+        };
+        let found = resolver.visit(root, Source::Root);
+        let seen = std::mem::take(&mut resolver.seen);
+        let packages = std::mem::take(&mut resolver.packages);
+        let mut grew = false;
+        for (key, reqs) in seen {
+            let held = wanted.entry(key).or_default();
+            for req in reqs {
+                if !held.contains(&req) {
+                    held.push(req);
+                    grew = true;
+                }
+            }
+        }
+        if grew && round < 16 {
+            continue;
+        }
+        *sources = scratch_sources;
+        let failed = scratch.has_errors();
+        sink.extend(scratch.take());
+        if found.is_none() || failed {
+            return None;
+        }
+        return Some(packages);
+    }
+    None
+}
+
+/// Every registry requirement on a package, by registry URL and name.
+type Wanted = FxHashMap<(String, String), Vec<VersionReq>>;
+
+struct Resolver<'a> {
+    sink: &'a mut ErrorSink,
+    sources: &'a mut SourceMap,
+    options: &'a ResolveOptions,
+    /// The requirements the previous walk found.
+    wanted: &'a Wanted,
+    /// The requirements this walk finds.
+    seen: Wanted,
+    indexes: &'a mut registry::IndexCache,
+    packages: Vec<Package>,
+    /// The package each finished directory resolved to.
+    done: FxHashMap<PathBuf, usize>,
+    /// The directories being resolved, outermost first.
+    stack: Vec<PathBuf>,
+    /// The directory each `name@major` was first seen in.
+    names: FxHashMap<(String, u64), PathBuf>,
+    /// The file a manifest's spans belong to, one per directory.
+    ids: FxHashMap<PathBuf, FileId>,
+}
+
+impl Resolver<'_> {
+    fn visit(&mut self, root: &Path, source: Source) -> Option<usize> {
+        let root = normalize(root);
+        if let Some(&index) = self.done.get(&root) {
+            return Some(index);
+        }
+        if let Some(position) = self.stack.iter().position(|entry| *entry == root) {
+            let span = Span::new(self.ids.get(&root).copied().unwrap_or(FileId(0)), 0, 0);
+            let mut chain: Vec<String> = self.stack[position..]
+                .iter()
+                .map(|entry| entry.display().to_string())
+                .collect();
+            chain.push(root.display().to_string());
+            self.sink.emit(Diagnostic::error(
+                codes::E1006,
+                span,
+                format!(
+                    "these packages depend on each other: {}",
+                    chain.join(" -> ")
+                ),
+            ));
+            return None;
+        }
+        let path = root.join(MANIFEST);
+        let text = match crate::lockfile::read_regular(&path) {
+            Ok(text) => text,
+            Err(why) => {
+                self.sink.emit(Diagnostic::error(
+                    codes::E1001,
+                    Span::dummy(),
+                    format!("cannot read `{}`: {why}", path.display()),
+                ));
+                return None;
+            }
+        };
+        let id = self.sources.add_file(&path, text.clone());
+        self.ids.insert(root.clone(), id);
+        let (manifest, mut sink) = Manifest::parse(&text, id);
+        self.sink.extend(sink.take());
+        let mut manifest = manifest?;
+        let name = manifest.package.name.clone();
+        for bin in &mut manifest.bins {
+            bin.infer_path(&root, &name);
+        }
+        // `[[bin]] name = "<package>"` is the package's own program.
+        manifest
+            .bins
+            .retain(|bin| !(bin.inferred && bin.path == Path::new("src/main.shiba")));
+        let major = manifest.package.version.major;
+        match self.names.get(&(name.clone(), major)) {
+            Some(first) if *first != root => {
+                let first = first.display().to_string();
+                self.sink.emit(Diagnostic::error(
+                    codes::E1007,
+                    Span::new(id, 0, 0),
+                    format!(
+                        "`{name} {major}` is declared in `{first}` and in `{}`",
+                        root.display()
+                    ),
+                ));
+                return None;
+            }
+            Some(_) => {}
+            None => {
+                self.names.insert((name, major), root.clone());
+            }
+        }
+        let local = matches!(source, Source::Root | Source::Path);
+        if !local && !self.native_decls_are_safe(&root, &manifest, id) {
+            return None;
+        }
+        self.stack.push(root.clone());
+        let mut deps = Vec::new();
+        for dependency in &manifest.dependencies {
+            // Only a local package may name a directory.
+            if !local && matches!(dependency.spec, DepSpec::Path { .. }) {
+                self.sink.emit(Diagnostic::error(
+                    codes::E1002,
+                    dependency.span,
+                    format!(
+                        "`{}` is a `path` dependency of `{}`, which is not a path package; only a local package may use `path`",
+                        dependency.name, manifest.package.name
+                    ),
+                ));
+                continue;
+            }
+            let Some((dep_root, dep_source)) = self.dependency(&root, dependency, local) else {
+                continue;
+            };
+            if let Some(index) = self.visit(&dep_root, dep_source) {
+                let found = &self.packages[index].manifest.package.name;
+                if found != dependency.package_name() {
+                    let what = match &dependency.package {
+                        Some(package) => format!("`package = \"{package}\"`"),
+                        None => format!("dependency key `{}`", dependency.name),
+                    };
+                    self.sink.emit(Diagnostic::error(
+                        codes::E1011,
+                        dependency.span,
+                        format!("{what} is not the package's name `{found}`"),
+                    ));
+                }
+                deps.push(index);
+            }
+        }
+        self.stack.pop();
+        let index = self.packages.len();
+        self.packages.push(Package {
+            manifest,
+            root: root.clone(),
+            deps,
+            source,
+        });
+        self.done.insert(root, index);
+        Some(index)
+    }
+
+    /// What a git or registry package declares for native code stays
+    /// plain: paths under its own root, bare library names, plain names.
+    fn native_decls_are_safe(&mut self, root: &Path, manifest: &Manifest, id: FileId) -> bool {
+        let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut problem = None;
+        let plain = |text: &str| {
+            !text.is_empty()
+                && !text.starts_with('-')
+                && text
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '+' | '-'))
+        };
+        let names = manifest
+            .c_deps
+            .iter()
+            .map(|dep| &dep.name)
+            .chain(manifest.go_deps.iter().map(|dep| &dep.name))
+            .chain(manifest.zig_deps.iter().map(|dep| &dep.name))
+            .chain(manifest.rust_deps.iter().map(|dep| &dep.name));
+        for name in names {
+            if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+                problem = Some(format!("dependency name `{name}` is not a plain name"));
+            }
+        }
+        for dep in &manifest.c_deps {
+            for lib in &dep.link {
+                if !plain(lib) {
+                    problem = Some(format!(
+                        "link name `{lib}` of `{}` is not a bare library name",
+                        dep.name
+                    ));
+                }
+            }
+            if let Some(module) = &dep.pkg_config {
+                if !plain(module) {
+                    problem = Some(format!(
+                        "`pkg_config` value `{module}` of `{}` is not a plain module name",
+                        dep.name
+                    ));
+                }
+            }
+        }
+        for (path, _) in crate::lockfile::native_paths(manifest) {
+            // On Windows `/etc` and `C:x` are not absolute, yet the one names
+            // the current drive's root and the other a drive's current
+            // directory: a root or a prefix leaves the package too.
+            let escapes = path.is_absolute()
+                || path.components().any(|part| {
+                    matches!(
+                        part,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+                || root
+                    .join(&path)
+                    .canonicalize()
+                    .is_ok_and(|real| !real.starts_with(&base));
+            if escapes {
+                problem = Some(format!(
+                    "native path `{}` is outside the package; a git or registry package may not reach outside its own directory",
+                    path.display()
+                ));
+            }
+        }
+        if problem.is_none() {
+            if let Some(link) = crate::lockfile::escaping_symlink(root, manifest) {
+                problem = Some(format!(
+                    "symlink `{}` points outside the package; a git or registry package may not contain one",
+                    link.display()
+                ));
+            }
+        }
+        if let Some(why) = problem {
+            self.sink
+                .emit(Diagnostic::error(codes::E1002, Span::new(id, 0, 0), why));
+            return false;
+        }
+        true
+    }
+
+    /// Where `dependency` comes from, or `None` once a diagnostic says why not.
+    fn dependency(
+        &mut self,
+        root: &Path,
+        dependency: &crate::Dependency,
+        local: bool,
+    ) -> Option<(PathBuf, Source)> {
+        match &dependency.spec {
+            DepSpec::Path { path, .. } => Some((root.join(path), Source::Path)),
+            DepSpec::Git {
+                url,
+                rev,
+                tag,
+                branch,
+                ..
+            } => {
+                let selector = match (rev.as_deref(), tag.as_deref(), branch.as_deref()) {
+                    (Some(name), _, _) => git::Selector::Rev(name),
+                    (None, Some(name), _) => git::Selector::Tag(name),
+                    (None, None, Some(name)) => git::Selector::Branch(name),
+                    (None, None, None) => git::Selector::Head,
+                };
+                let pinned = self.options.locked.get(dependency.package_name(), 0);
+                let locked = pinned.and_then(|pinned| pinned.commit.as_deref());
+                match git::fetch(url, selector, locked, local, self.options.offline) {
+                    Ok(checkout) => Some((
+                        checkout.root,
+                        Source::Git {
+                            url: url.clone(),
+                            commit: checkout.commit,
+                        },
+                    )),
+                    Err(why) => {
+                        self.sink.emit(Diagnostic::error(
+                            codes::E1002,
+                            dependency.span,
+                            format!("`{}` could not be fetched: {why}", dependency.name),
+                        ));
+                        None
+                    }
+                }
+            }
+            DepSpec::Registry {
+                version, registry, ..
+            } => {
+                let found = match registry::find(registry.as_deref()) {
+                    Ok(found) => found,
+                    Err(why) => {
+                        self.sink.emit(Diagnostic::error(
+                            codes::E1002,
+                            dependency.span,
+                            format!("`{}` could not be installed: {why}", dependency.name),
+                        ));
+                        return None;
+                    }
+                };
+                let pinned = version
+                    .major()
+                    .and_then(|major| self.options.locked.get(dependency.package_name(), major));
+                let key = (found.index.clone(), dependency.package_name().to_string());
+                let seen = self.seen.entry(key.clone()).or_default();
+                if !seen.contains(version) {
+                    seen.push(version.clone());
+                }
+                let request = registry::Request {
+                    name: dependency.package_name(),
+                    req: version,
+                    others: self.wanted.get(&key).map_or(&[], Vec::as_slice),
+                    pinned_version: pinned.and_then(|pinned| pinned.version.as_deref()),
+                    pinned_checksum: pinned.and_then(|pinned| pinned.checksum.as_deref()),
+                    offline: self.options.offline,
+                };
+                let installed = registry::install(&found, &request, self.indexes);
+                match installed {
+                    Ok(installed) => Some((
+                        installed.root,
+                        Source::Registry {
+                            url: found.index,
+                            version: installed.version.to_string(),
+                            checksum: installed.checksum,
+                        },
+                    )),
+                    Err(refused) => {
+                        let code = if refused.conflict {
+                            codes::E1007
+                        } else {
+                            codes::E1002
+                        };
+                        self.sink.emit(Diagnostic::error(
+                            code,
+                            dependency.span,
+                            format!(
+                                "`{}` could not be installed: {}",
+                                dependency.name, refused.why
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `path` with `.` and `..` folded away, without touching the filesystem.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}

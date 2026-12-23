@@ -1,0 +1,61 @@
+//! stdout:
+//! true
+//! true
+//! true 1
+//! 2147483647 255 3.141592653589793
+//! 0.0000000000000002220446049250313 0 -9223372036854775808
+//! 340282366920938463463374607431768211455 340282350000000000000000000000000000000 2.7182817
+//! inf true true
+//! -128 32767 65535 4294967295
+//! 18446744073709551615 9223372036854775807 -170141183460469231731687303715884105728
+//! Ok("1")
+//! Ok("two")
+//! true
+//! exit: 0
+
+#![allow(deprecated)]
+use std::collections::hash_map::{DefaultHasher, HashMap};
+use std::env;
+use std::f64::consts::PI;
+use std::hash::{Hash, Hasher};
+
+fn digest<T: Hash>(value: &T) -> u64 {
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+fn hashing() {
+    let mut m: HashMap<&str, u32> = HashMap::new();
+    m.insert("a", 1);
+    println!("{}", digest(&"x") == digest(&"x"));
+    println!("{}", digest(&1u32) != digest(&2u32));
+    let mut h = std::hash::DefaultHasher::new();
+    h.write_u32(7);
+    h.write(b"abc");
+    println!("{} {}", h.finish() == h.finish(), m["a"]);
+}
+
+fn legacy_consts() {
+    println!("{} {} {}", std::i32::MAX, std::u8::MAX, std::f64::consts::PI);
+    println!("{} {} {}", std::f64::EPSILON, std::usize::MIN, std::i64::MIN);
+    println!("{} {} {}", std::u128::MAX, std::f32::MAX, std::f32::consts::E);
+    println!("{} {} {}", std::f64::INFINITY, std::f64::NAN.is_nan(), PI > 3.0);
+    println!("{} {} {} {}", std::i8::MIN, std::i16::MAX, std::u16::MAX, std::u32::MAX);
+    println!("{} {} {}", std::u64::MAX, std::isize::MAX, std::i128::MIN);
+}
+
+fn env_vars() {
+    env::set_var("SHIBA_TEST_X", "1");
+    println!("{:?}", env::var("SHIBA_TEST_X"));
+    let key = String::from("SHIBA_TEST_X");
+    env::set_var(&key, String::from("two"));
+    println!("{:?}", env::var(&key));
+    env::remove_var("SHIBA_TEST_X");
+    println!("{}", env::var("SHIBA_TEST_X").is_err());
+}
+fn main() {
+    hashing();
+    legacy_consts();
+    env_vars();
+}

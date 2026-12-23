@@ -1,0 +1,33 @@
+//! stdout:
+//! 7
+//! 8
+//! exit: 0
+// A type parameter may become a `dyn` when the `dyn`'s lifetime is not
+// `'static` — the bound the parameter needs is the one written on the `dyn`.
+trait Show {
+    fn show(&self) -> usize
+}
+
+struct Owned {
+    n: usize
+}
+
+impl Show for Owned {
+    fn show(&self) -> usize {
+        self.n
+    }
+}
+
+fn bounded<'r, T: Show + 'r>(x: T) -> Box<dyn Show + 'r> {
+    Box::new(x)
+}
+
+fn borrowed<'r>(x: &'r Owned) -> Box<dyn Show + 'r> {
+    Box::new(Owned { n: x.n })
+}
+
+fn main() {
+    println("{}", bounded(Owned { n: 7 }).show())
+    let o = Owned { n: 8 }
+    println("{}", borrowed(&o).show())
+}

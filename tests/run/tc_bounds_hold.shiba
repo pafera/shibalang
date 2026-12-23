@@ -1,0 +1,51 @@
+//! stdout:
+//! 7
+//! true false
+//! two two "two" 5
+//! -128
+//! 5
+//! exit: 0
+trait Tr {
+    fn go(&self) -> i32
+}
+
+struct W<T> {
+    v: T
+}
+
+impl<T> Tr for W<T> where T: Tr {
+    fn go(&self) -> i32 {
+        self.v.go() + 1
+    }
+}
+
+impl Tr for i32 {
+    fn go(&self) -> i32 {
+        *self
+    }
+}
+
+fn call<T>(x: T) -> i32 where T: Tr {
+    x.go()
+}
+
+fn less<T>(a: T, b: T) -> bool where T: Ord {
+    a < b
+}
+
+fn twice<F>(f: F) -> i32 where F: Fn(i32) -> i32 {
+    f(1) + f(2)
+}
+
+fn main() {
+    println("{}", call(W { v: W { v: 5i32 } }))
+    println("{} {}", less(1, 2), less('b', 'a'))
+    let t = String::from("two")
+    let e = &t
+    let r = &e
+    let n = 5
+    println("{e} {r} {e:?} {}", &n)
+    let small: i8 = -128
+    println("{small}")
+    println("{}", twice(fn(x: i32) -> i32 { x + 1 }))
+}

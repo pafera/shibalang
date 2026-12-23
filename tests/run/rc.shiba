@@ -1,0 +1,37 @@
+//! stdout:
+//! 1
+//! 2 7
+//! 3
+//! 2
+//! 1
+//! drop 7
+//! after
+//! exit: 0
+use std::ops::Deref
+use std::rc::Rc
+
+struct Noisy { id: i32 }
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn release(value: Rc<Noisy>) {}
+
+fn main() {
+    let shared = Rc::new(Noisy { id: 7 })
+    println("{}", Rc::strong_count(&shared))
+    let other = shared.clone()
+    println("{} {}", Rc::strong_count(&shared), other.deref().id)
+    {
+        let third = other.clone()
+        println("{}", Rc::strong_count(&third))
+    }
+    println("{}", Rc::strong_count(&shared))
+    release(other)
+    println("{}", Rc::strong_count(&shared))
+    release(shared)
+    println("after")
+}

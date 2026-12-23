@@ -1,0 +1,37 @@
+//! windows: skip needs a pty (Unix only)
+//! stdout:
+//! tty /dev/ true
+//! size 24 80
+//! hi
+//! end 0
+//! exit 0
+//! exit: 0
+//! wasm: skip pty (spawn_pty is Unsupported on wasm32-wasip1)
+// `Command::spawn_pty` starts a child on a new pseudo-terminal: its
+// standard streams are a terminal of the asked size, and the master reads
+// what it writes until the end (0 bytes).
+use std::process::Command
+
+fn main() {
+    let mut pty = Command::new("/bin/sh").arg("-c").arg("echo $(tty); stty size; echo hi").spawn_pty(
+        24,
+        80,
+    ).unwrap()
+    let mut out: Vec<u8> = Vec::new()
+    let mut buffer = vec![0u8; 256]
+    loop {
+        let count = pty.master.read(buffer.as_mut_slice()).unwrap()
+        if count == 0 {
+            break
+        }
+        out.extend(buffer.slice(0, count).iter().cloned())
+    }
+    let text = String::from_utf8_lossy(&out)
+    let lines: Vec<&str> = text.lines().collect()
+    println("tty /dev/ {}", lines[0].starts_with("/dev/"))
+    println("size {}", lines[1].trim())
+    pty.master.flush().unwrap()
+    println("{}", lines[2].trim())
+    println("end {}", pty.master.read(buffer.as_mut_slice()).unwrap())
+    println("exit {}", pty.child.wait().unwrap().code().unwrap())
+}

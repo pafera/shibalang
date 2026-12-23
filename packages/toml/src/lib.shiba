@@ -1,0 +1,246 @@
+// ! TOML 1.1: parse, typed read, pretty write and a lossless editor.
+use std::json
+
+pub use pkg::edit::Document
+use pkg::scan::parse_tree
+use pkg::tree::Item
+use pkg::tree::Kind
+use pkg::tree::Node
+use pkg::tree::Tab
+pub use pkg::value::Date
+pub use pkg::value::Datetime
+pub use pkg::value::Offset
+pub use pkg::value::Table
+pub use pkg::value::Time
+pub use pkg::value::TomlError
+pub use pkg::value::Value
+
+/// Parse `text` into a `Value::Table`.
+pub fn parse(text: &str) -> Result<Value, TomlError> {
+    let parsed = parse_tree(text, false)?
+    Ok(Value::Table(parsed.root.into_table()))
+}
+
+/// Read `text` as a `T` through `std::json`'s `Deserialize` (so the derive's
+/// `rename`, `default`, `flatten`, `untagged` and `tag` attributes apply).
+/// Datetimes read as strings. An error names the key path and carries the
+/// span of the offending value in `text` when the path is found there.
+pub fn from_str<T>(text: &str) -> Result<T, TomlError> where T: json::Deserialize {
+    let parsed = parse_tree(text, false)?
+    let doc = json::Value::Object(parsed.root.into_json())
+    match json::from_value::<T>(&doc) {
+        Ok(value) => Ok(value)
+        Err(e) => Err(read_error(text, e.message()))
+    }
+}
+
+/// Read a parsed value as a `T`.
+pub fn from_value<T>(value: &Value) -> Result<T, TomlError> where T: json::Deserialize {
+    match json::from_value::<T>(&value.to_json()) {
+        Ok(v) => Ok(v)
+        Err(e) => Err(TomlError::new(e.message()))
+    }
+}
+
+/// The span of the value `names` names in `table`: a value's own bytes, a
+/// table's header, an array-of-tables' headers. `None` when it is not there
+/// (a missing field, an unknown key, a flattened field).
+fn kind_word(node: &Node) -> &'static str {
+    match &node.kind {
+        Kind::Str(_) => "string"
+        Kind::Int(_) => "integer"
+        Kind::Float(_) => "floating point"
+        Kind::Bool(_) => "boolean"
+        Kind::Dt(_) => "string"
+        Kind::Arr(_) => "sequence"
+        Kind::Inline(_) => "map"
+    }
+}
+
+/// The kind word of the leaf `names` resolves to in `table`, "" when the
+/// leaf is a table or the path does not resolve.
+fn leaf_word(table: &Tab, names: &[&str]) -> &'static str {
+    let mut cur = table
+    for (i, &name) in names.iter().enumerate() {
+        let last = i + 1 == names.len()
+        let Some(entry) = cur.entries.get(name) else {
+            continue
+        }
+        if last {
+            return match &entry.item {
+                Item::Val(node) => kind_word(node)
+                _ => ""
+            }
+        }
+        match &entry.item {
+            Item::Tab(inner) => cur = inner
+            Item::Val(node) => match &node.kind {
+                Kind::Inline(inner) => cur = inner
+                _ => return ""
+            }
+            Item::Aot(list) => {
+                for t in list.iter() {
+                    let word = leaf_word(t, &names[i + 1..])
+                    if !word.is_empty() {
+                        return word
+                    }
+                }
+                return ""
+            }
+        }
+    }
+    ""
+}
+
+/// The span of the AoT element `names` faults in: the element whose leaf
+/// value the error describes (`invalid type: integer ...`), else the first
+/// element the rest of the path resolves in. The read path carries no
+/// element index (a `Vec` read reports the failing element's own value),
+/// so the wording is the only evidence. Datetimes read as strings.
+fn aot_value_span(list: &[Tab], names: &[&str], message: &str) -> Option<(usize, usize)> {
+    let mut fallback = None
+    for t in list.iter() {
+        let Some(span) = value_span(t, names, message) else {
+            continue
+        }
+        if fallback.is_none() {
+            fallback = Some(span)
+        }
+        let word = leaf_word(t, names)
+        if !word.is_empty() &&
+            (message.contains(&format("invalid type: {word}")) ||
+                (word == "integer" && message.contains("integer out of range"))) {
+            return Some(span)
+        }
+    }
+    fallback
+}
+
+fn value_span(table: &Tab, names: &[&str], message: &str) -> Option<(usize, usize)> {
+    let mut cur = table
+    for (i, &name) in names.iter().enumerate() {
+        let last = i + 1 == names.len()
+        // A flattened field's name is not a key of the document: skip it.
+        let Some(entry) = cur.entries.get(name) else {
+            continue
+        }
+        if last {
+            return Some(
+                match &entry.item {
+                    Item::Val(node) => node.span
+                    Item::Tab(inner) => inner.hdr_span
+                    Item::Aot(list) => {
+                        if list.len() == 1 {
+                            list[0].hdr_span
+                        } else {
+                            (list[0].hdr_span.0, list[list.len() - 1].hdr_span.1)
+                        }
+                    }
+                },
+            )
+        }
+        match &entry.item {
+            Item::Tab(inner) => cur = inner
+            Item::Val(node) => match &node.kind {
+                Kind::Inline(inner) => cur = inner
+                _ => return None
+            }
+            Item::Aot(list) => {
+                return aot_value_span(list, &names[i + 1..], message)
+            }
+        }
+    }
+    None
+}
+
+/// A typed-read failure, placed on the value its `field `a.b`` names: the
+/// value that did not fit, or, for a missing or unknown field, the table that
+/// was searched (the document start when no table was).
+fn read_error(text: &str, message: &str) -> TomlError {
+    let mut error = TomlError::new(message)
+    let Some(rest) = message.strip_prefix("field `") else {
+        // A root missing field names no table: place it at the document
+        // start, as the `toml` crate does (line 1, column 1).
+        if message.contains("missing field") {
+            return error.placed(text, 0, 0)
+        }
+        return error
+    }
+    let Some((path, _)) = rest.split_once('`') else {
+        return error
+    }
+    let Ok(parsed) = parse_tree(text, false) else {
+        return error
+    }
+    let names: Vec<&str> = path.split('.').collect()
+    let missing = message.contains("missing field")
+    let unknown = message.contains("unknown field")
+    let missing_name = match message.split_once("missing field `") {
+        Some((_, rest)) => match rest.split_once('`') {
+            Some((name, _)) => name
+            None => ""
+        }
+        None => ""
+    }
+    if missing || unknown {
+        // `field `a.host`: missing field `host`` names the table searched
+        // (`a`), not the missing key: walk to the deepest table the path
+        // resolves to, which is the parent when the path is complete.
+        let mut table = &parsed.root
+        let mut span = (0, 0)
+        for name in names.iter() {
+            let Some(entry) = table.entries.get(*name) else {
+                break
+            }
+            match &entry.item {
+                Item::Tab(inner) => {
+                    span = inner.hdr_span
+                    table = inner
+                }
+                Item::Val(node) => match &node.kind {
+                    Kind::Inline(inner) => {
+                        span = node.span
+                        table = inner
+                    }
+                    _ => break
+                }
+                Item::Aot(list) => {
+                    // The element searched is the first that lacks the
+                    // missing field: the read fails on it first.
+                    let mut found = list.last()
+                    if !missing_name.is_empty() {
+                        for t in list.iter() {
+                            if !t.entries.contains_key(missing_name) {
+                                found = Some(t)
+                                break
+                            }
+                        }
+                    }
+                    if let Some(t) = found {
+                        span = t.hdr_span
+                        table = t
+                    }
+                }
+            }
+        }
+        return error.placed(text, span.0, span.1)
+    }
+    if let Some((a, z)) = value_span(&parsed.root, names.as_slice(), message) {
+        return error.placed(text, a, z)
+    }
+    error
+}
+
+pub use pkg::write::to_string_json
+
+/// `value` as a TOML document, arrays on one line.
+pub fn to_string<T>(value: &T) -> Result<String, TomlError> where T: json::Serialize {
+    to_string_json(&value.to_json(), false, false)
+}
+
+/// `value` as a TOML document in toml 1.x's `to_string_pretty` layout: each
+/// array of two or more elements on one line per element. A `None` field is
+/// left out.
+pub fn to_string_pretty<T>(value: &T) -> Result<String, TomlError> where T: json::Serialize {
+    to_string_json(&value.to_json(), true, false)
+}

@@ -1,0 +1,13 @@
+// A value moved into a spawned thread's closure and used again: `Arc`.
+
+use std::sync::Mutex
+use std::thread
+
+fn main() {
+    let lock = Mutex::new(1)
+    let h = thread::spawn(move fn() {
+        let g = lock.lock()
+    })
+    let again = lock.lock() //~ E0801 11:17
+    //~ note: Arc::clone
+}

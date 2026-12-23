@@ -1,0 +1,26 @@
+//! stdout:
+//! Cfg { name: "dev", level: 1 }
+//! Cfg { name: "dev", level: 2 }
+//! 5
+//! exit: 0
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Debug)]
+struct Cfg {
+    name: String,
+    level: u8,
+}
+
+fn main() {
+    let cfg = Rc::new(RefCell::new(Cfg {
+        name: String::from("dev"),
+        level: 1,
+    }));
+    println!("{:?}", cfg.borrow());
+    cfg.borrow_mut().level = 2;
+    println!("{:?}", cfg.borrow_mut());
+    let n = RefCell::new(5);
+    println!("{}", n.borrow());
+}

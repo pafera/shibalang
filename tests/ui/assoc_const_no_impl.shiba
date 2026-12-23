@@ -1,0 +1,26 @@
+// Only `A for G<i32>` exists, so `G::<u8>::S` is E0599 in rustc
+// (shibac E0715); the applying instantiation is accepted.
+trait A {
+    const S: i32
+}
+
+struct G<T> {
+    t: T
+}
+
+impl A for G<i32> {
+    const S: i32 = 1
+}
+
+fn missing() -> i32 {
+    G::<u8>::S
+//~ E0715 16:5
+}
+
+fn present() -> i32 {
+    G::<i32>::S
+}
+
+fn main() {
+    println("{}", present())
+}

@@ -1,0 +1,34 @@
+//! stdout:
+//! 1 1 2 0
+//! 7 9
+//! 3 0
+//! exit: 0
+fn f(x: &str) -> i32 {
+    match x {
+        "a" | "b" => { 1 }
+        "c" => { 2 }
+        _ => { 0 }
+    }
+}
+
+fn g(x: &Option<&str>) -> i32 {
+    match x {
+        Some("x" | "y") => { 7 }
+        Some(_) => { 9 }
+        None => { 0 }
+    }
+}
+
+fn h(x: &str) -> i32 {
+    let n = match x {
+        "p" | "q" | "r" => { 3 }
+        _ => { 0 }
+    }
+    n
+}
+
+fn main() {
+    println("{} {} {} {}", f("a"), f("b"), f("c"), f("d"))
+    println("{} {}", g(&Some("y")), g(&Some("z")))
+    println("{} {}", h("r"), h("s"))
+}

@@ -1,0 +1,9 @@
+// A `static` may hold any `Sync` type, but its initializer is constant: an
+// empty `Option<String>` is, a `Box::new` call is not (SPEC §5.1).
+
+static NAME: Option<String> = None
+static PAIR: (i64, Box<i64>) = (1, Box::new(2)) //~ E0729 5:36
+
+fn main() {
+    println(format("{} {}", NAME.is_none(), PAIR.0))
+}

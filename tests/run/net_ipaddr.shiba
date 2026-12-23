@@ -1,0 +1,128 @@
+//! stdout:
+//! 0.0.0.0 utrue lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 127.0.0.1 ufalse ltrue pfalse kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 10.1.2.3 ufalse lfalse ptrue kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 172.16.0.1 ufalse lfalse ptrue kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 172.32.0.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gtrue
+//! 192.168.1.1 ufalse lfalse ptrue kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 169.254.1.1 ufalse lfalse pfalse ktrue mfalse bfalse dfalse sfalse nfalse gfalse
+//! 224.0.0.1 ufalse lfalse pfalse kfalse mtrue bfalse dfalse sfalse nfalse gfalse
+//! 239.255.255.250 ufalse lfalse pfalse kfalse mtrue bfalse dfalse sfalse nfalse gfalse
+//! 255.255.255.255 ufalse lfalse pfalse kfalse mfalse btrue dfalse sfalse nfalse gfalse
+//! 192.0.2.1 ufalse lfalse pfalse kfalse mfalse bfalse dtrue sfalse nfalse gfalse
+//! 198.51.100.7 ufalse lfalse pfalse kfalse mfalse bfalse dtrue sfalse nfalse gfalse
+//! 203.0.113.9 ufalse lfalse pfalse kfalse mfalse bfalse dtrue sfalse nfalse gfalse
+//! 100.64.0.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse strue nfalse gfalse
+//! 100.128.0.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gtrue
+//! 198.18.0.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse ntrue gfalse
+//! 198.19.255.255 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse ntrue gfalse
+//! 240.0.0.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gfalse
+//! 8.8.8.8 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gtrue
+//! 1.1.1.1 ufalse lfalse pfalse kfalse mfalse bfalse dfalse sfalse nfalse gtrue
+//! :: utrue lfalse mfalse qfalse kfalse dfalse gfalse
+//! ::1 ufalse ltrue mfalse qfalse kfalse dfalse gfalse
+//! ::ffff:192.168.0.1 ufalse lfalse mfalse qfalse kfalse dfalse gfalse
+//! fe80::1 ufalse lfalse mfalse qfalse ktrue dfalse gfalse
+//! febf:ffff::1 ufalse lfalse mfalse qfalse ktrue dfalse gfalse
+//! fec0::1 ufalse lfalse mfalse qfalse kfalse dfalse gtrue
+//! fc00::1 ufalse lfalse mfalse qfalse kfalse dfalse gtrue
+//! fd12:3456:789a::1 ufalse lfalse mfalse qfalse kfalse dfalse gtrue
+//! 2001:db8::1 ufalse lfalse mfalse qfalse kfalse dtrue gfalse
+//! 2001:db8:ffff::1 ufalse lfalse mfalse qfalse kfalse dtrue gfalse
+//! 2606:4700::1111 ufalse lfalse mfalse qfalse kfalse dfalse gtrue
+//! ff02::1 ufalse lfalse mtrue qfalse kfalse dfalse gfalse
+//! 1:2:3:4:5:6:7:8 ufalse lfalse mfalse qfalse kfalse dfalse gtrue
+//! parse4 4
+//! parse6 8
+//! bad4 true
+//! bad4z true
+//! bad6 true
+//! bad6d true
+//! mapped 1.2.3.4
+//! ipaddr ::1
+//! global true
+//! compat 1.2.3.4
+//! exit: 0
+// The address table: parsing, the RFC 5952 spelling `Display` gives back,
+// and every classification. This half is pure shiba, so it runs on wasm too.
+
+use std::net::IpAddr
+use std::net::Ipv4Addr
+use std::net::Ipv6Addr
+
+fn v4(text: &str) {
+    let ip = Ipv4Addr::parse(text).unwrap()
+    println(
+        "{ip} u{} l{} p{} k{} m{} b{} d{} s{} n{} g{}",
+        ip.is_unspecified(),
+        ip.is_loopback(),
+        ip.is_private(),
+        ip.is_link_local(),
+        ip.is_multicast(),
+        ip.is_broadcast(),
+        ip.is_documentation(),
+        ip.is_shared(),
+        ip.is_benchmarking(),
+        ip.is_global(),
+    )
+}
+
+fn v6(text: &str) {
+    let ip = Ipv6Addr::parse(text).unwrap()
+    println(
+        "{ip} u{} l{} m{} q{} k{} d{} g{}",
+        ip.is_unspecified(),
+        ip.is_loopback(),
+        ip.is_multicast(),
+        ip.is_unique_local(),
+        ip.is_unicast_link_local(),
+        ip.is_documentation(),
+        ip.is_global(),
+    )
+}
+
+fn main() {
+    v4("0.0.0.0")
+    v4("127.0.0.1")
+    v4("10.1.2.3")
+    v4("172.16.0.1")
+    v4("172.32.0.1")
+    v4("192.168.1.1")
+    v4("169.254.1.1")
+    v4("224.0.0.1")
+    v4("239.255.255.250")
+    v4("255.255.255.255")
+    v4("192.0.2.1")
+    v4("198.51.100.7")
+    v4("203.0.113.9")
+    v4("100.64.0.1")
+    v4("100.128.0.1")
+    v4("198.18.0.1")
+    v4("198.19.255.255")
+    v4("240.0.0.1")
+    v4("8.8.8.8")
+    v4("1.1.1.1")
+    v6("::")
+    v6("::1")
+    v6("::ffff:192.168.0.1")
+    v6("fe80::1")
+    v6("febf:ffff::1")
+    v6("fec0::1")
+    v6("fc00::1")
+    v6("fd12:3456:789a::1")
+    v6("2001:db8::1")
+    v6("2001:db8:ffff::1")
+    v6("2606:4700::1111")
+    v6("ff02::1")
+    v6("1:2:3:4:5:6:7:8")
+    println!("parse4 {}", Ipv4Addr::parse("1.2.3.4").unwrap().octets()[3])
+    println!("parse6 {}", Ipv6Addr::parse("1:2:3:4:5:6:7:8").unwrap().segments()[7])
+    println!("bad4 {}", Ipv4Addr::parse("1.2.3.256").is_none())
+    println!("bad4z {}", Ipv4Addr::parse("1.2.3.04").is_none())
+    println!("bad6 {}", Ipv6Addr::parse("1:2:3:4:5:6:7:8:9").is_none())
+    println!("bad6d {}", Ipv6Addr::parse("1::2::3").is_none())
+    println!("mapped {}", Ipv6Addr::parse("::ffff:1.2.3.4").unwrap().to_ipv4_mapped().unwrap())
+    println!("ipaddr {}", IpAddr::parse("::1").unwrap())
+    println!("global {}", IpAddr::parse("8.8.8.8").unwrap().is_global())
+    println!("compat {}", Ipv6Addr::parse("::1.2.3.4").unwrap().to_ipv4_compatible().unwrap())
+}

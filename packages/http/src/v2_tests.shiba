@@ -1,0 +1,2344 @@
+//! wasm: skip networking and threads (loopback servers run on threads)
+use std::io
+use std::io::Read
+use std::io::Write
+use std::marker::Static
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Condvar
+use std::sync::Mutex
+use std::sync::Notify
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use tls::TlsContext
+use tls::generate
+use tls::pem_fingerprint
+
+use pkg::Connector
+use pkg::Dialer
+use pkg::Endpoint
+use pkg::ErrorKind
+use pkg::HttpError
+use pkg::Phase
+use pkg::Request
+use pkg::TimeoutKind
+use pkg::connector::Connected
+use pkg::multipart::Form
+use pkg::multipart::Part
+use pkg::sse::EventReader
+use pkg::v2::Client
+use pkg::v2::Fixed
+use pkg::v2::ProxyConnector
+use pkg::v2::ProxyMatcher
+use pkg::v2::Screened
+
+/// What the scripted server does after reading a request.
+enum Act {
+    Send(Vec<u8>)
+    Sleep(u64)
+    /// Close the connection.
+    Close
+    /// Read until the client closes, then close.
+    Hold
+}
+
+/// What a server does with each request; boxed, since an `Arc` of a closure
+/// does not coerce to `Arc<dyn Fn>`.
+type Script = Arc<Box<dyn Fn(&str, usize) -> Vec<Act> + Send + Sync>>
+
+struct Seen {
+    accepts: usize
+    requests: Vec<String>
+}
+
+struct Shared {
+    seen: Mutex<Seen>
+    arrived: Condvar
+}
+
+/// A loopback server answering each request by its script.
+struct Server {
+    port: u16
+    shared: Arc<Shared>
+}
+
+impl Server {
+    /// `script(request, index)` says what to do with the `index`th request.
+    fn start(script: Script, tls: Option<Arc<TlsContext>>) -> Server {
+        Server::spawn(script, tls, false)
+    }
+    /// Accepts, reads the first bytes (a request or a ClientHello), then
+    /// holds every connection open until the client closes it.
+    fn holding() -> Server {
+        Server::spawn(script(fn(_, _) { vec![Act::Hold] }), None, true)
+    }
+    fn spawn(script: Script, tls: Option<Arc<TlsContext>>, raw: bool) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+        let port = listener.local_addr().unwrap().port()
+        let shared = Arc::new(
+            Shared {
+                seen: Mutex::new(
+                    Seen {
+                        accepts: 0,
+                        requests: Vec::new(),
+                    },
+                ),
+                arrived: Condvar::new(),
+            },
+        )
+        let state = shared.clone()
+        thread::spawn(
+            move fn() {
+                loop {
+                    let Ok((socket, _)) = listener.accept() else {
+                        return
+                    }
+                    state.seen.lock().accepts += 1
+                    state.arrived.notify_all()
+                    // The connection thread moves clones, never this closure's captures.
+                    let script = script.clone()
+                    let own = state.clone()
+                    let tls = tls.clone()
+                    thread::spawn(move fn() { serve_conn(socket, script, own, tls, raw) })
+                }
+            },
+        )
+        Server {
+            port,
+            shared,
+        }
+    }
+    fn url(&self, path: &str) -> String {
+        format("http://127.0.0.1:{}{path}", self.port)
+    }
+    fn https(&self, path: &str) -> String {
+        format("https://127.0.0.1:{}{path}", self.port)
+    }
+    fn addr(&self) -> SocketAddr {
+        SocketAddr::parse(&format("127.0.0.1:{}", self.port)).unwrap()
+    }
+    fn accepts(&self) -> usize {
+        self.shared.seen.lock().accepts
+    }
+    fn requests(&self) -> Vec<String> {
+        self.shared.seen.lock().requests.clone()
+    }
+    /// Waits until `count` requests arrived: whether they did within 5 s.
+    fn wait_requests(&self, count: usize) -> bool {
+        let start = Instant::now()
+        let mut seen = self.shared.seen.lock()
+        while seen.requests.len() < count {
+            let waited = start.elapsed()
+            if waited >= Duration::from_secs(5) {
+                return false
+            }
+            self.shared.arrived.wait_timeout(&mut seen, Duration::from_secs(5) - waited)
+        }
+        true
+    }
+}
+
+fn serve_conn(
+    socket: TcpStream,
+    script: Script,
+    shared: Arc<Shared>,
+    tls: Option<Arc<TlsContext>>,
+    raw: bool,
+) {
+    let mut socket = socket
+    if raw {
+        let mut first = [0u8; 4096]
+        let got = socket.read(&mut first).unwrap_or(0)
+        record(&shared, String::from_utf8_lossy(&first[..got]))
+        drain(&mut socket)
+        return
+    }
+    match tls {
+        Some(context) => {
+            let Ok(mut stream) = context.accept(socket) else {
+                return
+            }
+            converse(&mut stream, &script, &shared)
+        }
+        None => converse(&mut socket, &script, &shared)
+    }
+}
+
+fn record(shared: &Shared, request: String) -> usize {
+    let index = {
+        let mut seen = shared.seen.lock()
+        seen.requests.push(request)
+        seen.requests.len() - 1
+    }
+    shared.arrived.notify_all()
+    index
+}
+
+fn converse<S>(stream: &mut S, script: &Script, shared: &Shared) where S: Read + Write {
+    let mut pending: Vec<u8> = Vec::new()
+    loop {
+        let Some(request) = next_request(stream, &mut pending) else {
+            return
+        }
+        let index = record(shared, request.clone())
+        for act in (**script)(&request, index) {
+            match act {
+                Act::Send(bytes) => {
+                    if stream.write_all(&bytes).is_err() {
+                        return
+                    }
+                }
+                Act::Sleep(ms) => thread::sleep(Duration::from_millis(ms))
+                Act::Close => return
+                Act::Hold => {
+                    drain(stream)
+                    return
+                }
+            }
+        }
+    }
+}
+
+fn drain<S>(stream: &mut S) where S: Read {
+    let mut sink = [0u8; 4096]
+    loop {
+        match stream.read(&mut sink) {
+            Ok(0) => return
+            Ok(_) => {}
+            Err(_) => return
+        }
+    }
+}
+
+/// The next request (head and body) off `stream`, as text; `None` at EOF.
+fn next_request<S>(stream: &mut S, pending: &mut Vec<u8>) -> Option<String> where S: Read {
+    let mut buffer = [0u8; 8192]
+    loop {
+        if let Some(size) = request_size(pending) {
+            let text = String::from_utf8_lossy(&pending[..size])
+            pending.drain(..size)
+            return Some(text)
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return None
+            Ok(got) => pending.extend_from_slice(&buffer[..got])
+            Err(_) => return None
+        }
+    }
+}
+
+/// The length of a complete request at the front of `data`.
+fn request_size(data: &[u8]) -> Option<usize> {
+    let text = String::from_utf8_lossy(data)
+    let at = text.find("\r\n\r\n")?
+    let head = text[..at].to_ascii_lowercase()
+    let body = at + 4
+    if head.contains("transfer-encoding: chunked") {
+        let end = text[body..].find("0\r\n\r\n")?
+        return Some(body + end + 5)
+    }
+    let mut want = 0
+    for line in head.split("\r\n") {
+        if line.starts_with("content-length:") {
+            want = line[15..].trim().parse::<usize>().unwrap()
+        }
+    }
+    if data.len() >= body + want {
+        Some(body + want)
+    } else {
+        None
+    }
+}
+
+fn script<F>(answer: F) -> Script where F: Fn(&str, usize) -> Vec<Act> + Send + Sync + Static {
+    let boxed: Box<dyn Fn(&str, usize) -> Vec<Act> + Send + Sync> = Box::new(answer)
+    Arc::new(boxed)
+}
+
+/// `200 OK` with `body` and a `Content-Length`.
+fn ok(body: &str) -> Vec<u8> {
+    format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+}
+
+fn always_ok() -> Server {
+    Server::start(script(fn(_, _) { vec![Act::Send(ok("hi"))] }), None)
+}
+
+fn tls_pair() -> (Arc<TlsContext>, Vec<u8>) {
+    let mut names: Vec<String> = Vec::new()
+    names.push("localhost")
+    names.push("127.0.0.1")
+    let pair = generate(&names).unwrap()
+    let pin = pem_fingerprint(&pair.0).unwrap()
+    (Arc::new(TlsContext::new(pair.0.as_slice(), pair.1.as_slice()).unwrap()), pin)
+}
+
+fn get_text(client: &Client, url: &str) -> Result<String, HttpError> {
+    let mut response = client.send(&Request::get(url), &CancelToken::new())?
+    response.body.read_text(1 << 20)
+}
+
+fn kind_of<T>(result: Result<T, HttpError>) -> ErrorKind {
+    let Err(error) = result else {
+        panic("expected an error")
+    }
+    error.kind
+}
+
+// ---- pool -----------------------------------------------------------------
+#[test]
+fn v2_keep_alive_reuses_one_connection() {
+    let server = always_ok()
+    let client = Client::new()
+    for _ in 0..5 {
+        assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hi")
+    }
+    assert_eq(server.accepts(), 1)
+    assert_eq(client.connections_opened(), 1)
+    assert_eq(client.connections_reused(), 4)
+    assert_eq(client.idle_connections(), 1)
+    assert(!server.requests()[0].contains("Connection:"), "keep-alive is the default")
+}
+
+#[test]
+fn v2_no_idle_connections_close_each_time() {
+    let server = always_ok()
+    let client = Client::builder().max_idle_per_host(0).build()
+    for _ in 0..3 {
+        assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hi")
+    }
+    assert_eq(server.accepts(), 3)
+    assert_eq(client.idle_connections(), 0)
+    assert(server.requests()[2].contains("Connection: close\r\n"), "close asked for")
+}
+
+#[test]
+fn v2_an_unread_body_does_not_return_its_connection() {
+    let server = always_ok()
+    let client = Client::new()
+    let response = client.send(&Request::get(&server.url("/")), &CancelToken::new()).unwrap()
+    drop(response)
+    assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hi")
+    assert_eq(server.accepts(), 2)
+}
+
+#[test]
+fn v2_a_reason_phrase_is_kept() {
+    let server = replying(b"HTTP/1.1 200 Totally Fine\r\nContent-Length: 2\r\n\r\nhi")
+    let client = Client::new()
+    let response = client.send(&Request::get(&server.url("/")), &CancelToken::new()).unwrap()
+    assert_eq(response.status, 200)
+    assert_eq(response.reason(), Some("Totally Fine"))
+    let bare = replying(b"HTTP/1.1 204\r\n\r\n")
+    let quiet = client.send(&Request::get(&bare.url("/")), &CancelToken::new()).unwrap()
+    assert_eq(quiet.status, 204)
+    assert_eq(quiet.reason(), None)
+}
+
+/// TLS to an `https://` proxy, then a plain origin inside it.
+#[test]
+fn v2_an_https_proxy_carries_a_plain_origin() {
+    let (cert, key) = generate(&["localhost".to_string()]).unwrap()
+    let pin = pem_fingerprint(&cert).unwrap()
+    let context = Arc::new(TlsContext::new(&cert, &key).unwrap())
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let server = thread::spawn(
+        move fn() -> String {
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut pending: Vec<u8> = Vec::new()
+            let request = next_request(&mut stream, &mut pending).unwrap()
+            stream.write_all(&ok("plain")).unwrap()
+            request
+        },
+    )
+    let connector = ProxyConnector::new(&format("https://localhost:{port}")).unwrap().pinned(&pin)
+    let client = Client::builder().pinned(&pin).connector(Box::new(connector)).build()
+    assert_eq(get_text(&client, "http://example.invalid/t").unwrap().as_str(), "plain")
+    let seen = server.join().unwrap()
+    assert(
+        seen.starts_with("GET http://example.invalid/t HTTP/1.1\r\n"),
+        &format("absolute form: {seen}"),
+    )
+}
+
+/// TLS to an `https://` proxy, then the origin's TLS inside it.
+#[test]
+fn v2_an_https_proxy_carries_an_https_origin() {
+    let (cert, key) = generate(&["localhost".to_string()]).unwrap()
+    let pin = pem_fingerprint(&cert).unwrap()
+    let context = Arc::new(TlsContext::new(&cert, &key).unwrap())
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let server = thread::spawn(
+        move fn() -> String {
+            let (socket, _) = listener.accept().unwrap()
+            let mut proxy = context.accept(socket).unwrap()
+            let mut head: Vec<u8> = Vec::new()
+            let mut byte = [0u8; 1]
+            while !head.ends_with(b"\r\n\r\n") {
+                let _ = proxy.read(&mut byte).unwrap()
+                head.push(byte[0])
+            }
+            proxy.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap()
+            let mut origin = context.accept_over(proxy).unwrap()
+            let mut pending: Vec<u8> = Vec::new()
+            let request = next_request(&mut origin, &mut pending).unwrap()
+            origin.write_all(&ok("nested")).unwrap()
+            String::from_utf8_lossy(&head) + &request
+        },
+    )
+    let connector = ProxyConnector::new(&format("https://localhost:{port}")).unwrap().pinned(&pin)
+    let client = Client::builder().pinned(&pin).connector(Box::new(connector)).build()
+    assert_eq(get_text(&client, "https://localhost:4433/t").unwrap().as_str(), "nested")
+    let seen = server.join().unwrap()
+    assert(seen.starts_with("CONNECT localhost:4433 HTTP/1.1\r\n"), &format("connect: {seen}"))
+    assert(seen.contains("GET /t HTTP/1.1\r\n"), &format("origin form: {seen}"))
+}
+
+/// A proxy certificate that is not the pinned one is refused.
+#[test]
+fn v2_a_wrong_https_proxy_certificate_is_refused() {
+    let (cert, key) = generate(&["localhost".to_string()]).unwrap()
+    let (other, _other_key) = generate(&["localhost".to_string()]).unwrap()
+    let pin = pem_fingerprint(&cert).unwrap()
+    let wrong = pem_fingerprint(&other).unwrap()
+    let context = Arc::new(TlsContext::new(&cert, &key).unwrap())
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let server = thread::spawn(
+        move fn() {
+            let Ok((socket, _)) = listener.accept() else {
+                return
+            }
+            let Ok(mut stream) = context.accept(socket) else {
+                return
+            }
+            let mut sink = [0u8; 1024]
+            let _ = stream.read(&mut sink)
+        },
+    )
+    let connector = ProxyConnector::new(&format("https://localhost:{port}")).unwrap().pinned(&wrong)
+    let client = Client::builder().pinned(&pin).connector(Box::new(connector)).build()
+    let error = client.send(
+        &Request::get("http://example.invalid/"),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert(error.kind == ErrorKind::Tls, &format("{error}"))
+    let _ = server.join()
+}
+
+#[test]
+fn v2_an_idle_connection_expires() {
+    let server = always_ok()
+    let client = Client::builder().pool_idle_timeout(Duration::from_millis(50)).build()
+    assert(get_text(&client, &server.url("/")).is_ok(), "first")
+    thread::sleep(Duration::from_millis(80))
+    assert(get_text(&client, &server.url("/")).is_ok(), "second")
+    assert_eq(server.accepts(), 2)
+}
+
+#[test]
+fn v2_a_stale_pooled_get_is_retried_once() {
+    // The second request finds its pooled connection closed by the server
+    // after reading it: no answer byte, so an idempotent one goes again.
+    let server = Server::start(
+        script(
+            fn(_, index) {
+                if index == 1 {
+                    vec![Act::Close]
+                } else {
+                    vec![Act::Send(ok("hi"))]
+                }
+            },
+        ),
+        None,
+    )
+    let client = Client::new()
+    assert(get_text(&client, &server.url("/")).is_ok(), "first")
+    assert_eq(get_text(&client, &server.url("/again")).unwrap().as_str(), "hi")
+    assert_eq(server.accepts(), 2)
+    assert_eq(server.requests().len(), 3)
+    // PUT is idempotent too, with a rewindable body.
+    let put = Request::new("PUT", &server.url("/put")).body(b"payload".to_vec())
+    assert(client.send(&put, &CancelToken::new()).is_ok(), "put")
+}
+
+#[test]
+fn v2_a_posted_body_is_never_replayed() {
+    // The server read the whole POST and then closed: it may have acted on
+    // it, so the client reports the reset instead of sending it again.
+    let server = Server::start(
+        script(
+            fn(_, index) {
+                if index == 1 {
+                    vec![Act::Close]
+                } else {
+                    vec![Act::Send(ok("hi"))]
+                }
+            },
+        ),
+        None,
+    )
+    let client = Client::new()
+    assert(get_text(&client, &server.url("/")).is_ok(), "first")
+    let request = Request::post(&server.url("/again")).body(b"payload".to_vec())
+    let error = client.send(&request, &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Reset)
+    assert(error.reused && !error.responded, "a reused connection died before answering")
+    assert_eq(server.accepts(), 1)
+    assert_eq(server.requests().len(), 2)
+}
+
+#[test]
+fn v2_a_streamed_body_is_not_retried() {
+    let server = Server::start(
+        script(
+            fn(_, index) {
+                if index == 1 {
+                    vec![Act::Close]
+                } else {
+                    vec![Act::Send(ok("hi"))]
+                }
+            },
+        ),
+        None,
+    )
+    let client = Client::new()
+    assert(get_text(&client, &server.url("/")).is_ok(), "first")
+    let reader: Box<dyn Read + Send> = Box::new(Chunks::new(b"streamed".to_vec(), 3))
+    let request = Request::post(&server.url("/once")).body_reader(reader, None)
+    let error = client.send(&request, &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Reset)
+    assert(
+        error.reused && error.sent && !error.responded,
+        "a reused connection failed before answering",
+    )
+    assert_eq(server.accepts(), 1)
+}
+
+#[test]
+fn v2_a_pool_serves_sixteen_threads() {
+    let server = always_ok()
+    let client = Client::builder().max_idle_per_host(16).build()
+    let mut workers: Vec<thread::JoinHandle<usize>> = Vec::new()
+    for _ in 0..16 {
+        let client = client.clone()
+        let url = server.url("/")
+        workers.push(
+            thread::spawn(
+                move fn() {
+                    let mut good = 0
+                    for _ in 0..50 {
+                        if get_text(&client, &url).unwrap() == "hi" {
+                            good += 1
+                        }
+                    }
+                    good
+                },
+            ),
+        )
+    }
+    let mut good = 0
+    for worker in workers {
+        good += worker.join().unwrap()
+    }
+    assert_eq(good, 800)
+    assert(server.accepts() <= 16, "at most one connection per thread")
+    assert_eq(usize::saturating_from(client.connections_opened()), server.accepts())
+    assert_eq(usize::saturating_from(client.connections_reused()), 800 - server.accepts())
+}
+
+// ---- request bytes --------------------------------------------------------
+#[test]
+fn v2_request_bytes_keep_order_and_case() {
+    let server = always_ok()
+    let tap = Arc::new(Mutex::new(Vec::new()))
+    let client = Client::builder().header("X-Default", "d").header("x-first", "shadowed").tap(
+        tap.clone(),
+    ).build()
+    let request = Request::get(&server.url("/p?q=1")).header("X-First", "1").header(
+        "x-second",
+        "2",
+    ).header("X-First", "3")
+    let mut response = client.send(&request, &CancelToken::new()).unwrap()
+    let _ = response.body.read_all(100).unwrap()
+    let sent = String::from_utf8(tap.lock().clone()).unwrap()
+    let want = format(
+        "GET /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Default: d\r\nX-First: 1\r\nx-second: 2\r\nX-First: 3\r\nAccept-Encoding: gzip, deflate\r\n\r\n",
+        server.port,
+    )
+    assert_eq(sent.as_str(), want.as_str())
+}
+
+#[test]
+fn v2_bodies_carry_their_framing() {
+    let server = always_ok()
+    let tap = Arc::new(Mutex::new(Vec::new()))
+    let client = Client::builder().decode(false).tap(tap.clone()).build()
+    let cancel = CancelToken::new()
+    let mut first = client.send(
+        &Request::post(&server.url("/a")).header("Content-Length", "99").body(b"abc".to_vec()),
+        &cancel,
+    ).unwrap()
+    let _ = first.body.read_all(100).unwrap()
+    let reader: Box<dyn Read + Send> = Box::new(Chunks::new(b"hello world".to_vec(), 4))
+    let mut second = client.send(
+        &Request::new("PUT", &server.url("/b")).body_reader(reader, None),
+        &cancel,
+    ).unwrap()
+    let _ = second.body.read_all(100).unwrap()
+    let fixed: Box<dyn Read + Send> = Box::new(Chunks::new(b"xyz".to_vec(), 1))
+    let mut third = client.send(
+        &Request::post(&server.url("/c")).body_reader(fixed, Some(3)),
+        &cancel,
+    ).unwrap()
+    let _ = third.body.read_all(100).unwrap()
+    let mut fourth = client.send(&Request::post(&server.url("/d")), &cancel).unwrap()
+    let _ = fourth.body.read_all(100).unwrap()
+    let sent = String::from_utf8(tap.lock().clone()).unwrap()
+    let port = server.port
+    let host = format("Host: 127.0.0.1:{port}\r\n")
+    let mut want = format("POST /a HTTP/1.1\r\n{host}Content-Length: 3\r\n\r\nabc")
+    want.push_str(&format("PUT /b HTTP/1.1\r\n{host}Transfer-Encoding: chunked\r\n\r\n"))
+    want.push_str("4\r\nhell\r\n4\r\no wo\r\n3\r\nrld\r\n0\r\n\r\n")
+    want.push_str(&format("POST /c HTTP/1.1\r\n{host}Content-Length: 3\r\n\r\nxyz"))
+    want.push_str(&format("POST /d HTTP/1.1\r\n{host}Content-Length: 0\r\n\r\n"))
+    assert_eq(sent.as_str(), want.as_str())
+    assert_eq(server.accepts(), 1)
+}
+
+#[test]
+fn v2_a_header_with_crlf_is_invalid() {
+    let client = Client::new()
+    let request = Request::get("http://127.0.0.1:1/").header("X-A", "b\r\nEvil: 1")
+    assert_eq(kind_of(client.send(&request, &CancelToken::new())), ErrorKind::Invalid)
+    assert_eq(
+        kind_of(client.send(&Request::get("ftp://h/"), &CancelToken::new())),
+        ErrorKind::Invalid,
+    )
+}
+
+/// Serves `data` in reads of at most `step` bytes.
+struct Chunks {
+    data: Vec<u8>
+    at: usize
+    step: usize
+}
+
+impl Chunks {
+    fn new(data: Vec<u8>, step: usize) -> Chunks {
+        Chunks {
+            data,
+            at: 0,
+            step,
+        }
+    }
+}
+
+impl Read for Chunks {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        let mut take = self.data.len() - self.at
+        if take > self.step {
+            take = self.step
+        }
+        if take > out.len() {
+            take = out.len()
+        }
+        out[..take].copy_from_slice(&self.data[self.at..self.at + take])
+        self.at += take
+        Ok(take)
+    }
+}
+
+// ---- responses ------------------------------------------------------------
+/// A server that answers every request with `reply`.
+fn replying(reply: &[u8]) -> Server {
+    let owned = reply.to_vec()
+    Server::start(script(move fn(_, _) { vec![Act::Send(owned.clone())] }), None)
+}
+
+fn fetch(server: &Server) -> Result<(u16, String, Client), HttpError> {
+    let client = Client::new()
+    let mut response = client.send(&Request::get(&server.url("/")), &CancelToken::new())?
+    let text = response.body.read_text(1 << 20)?
+    Ok((response.status, text, client))
+}
+
+#[test]
+fn v2_chunk_extensions_and_trailers_are_read_and_the_connection_reused() {
+    let server = replying(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;name=value\r\nhello\r\n6 ; x\r\n world\r\n0\r\nX-Sum: 7\r\nX-Other: 8\r\n\r\n",
+    )
+    let client = Client::new()
+    let mut response = client.send(&Request::get(&server.url("/")), &CancelToken::new()).unwrap()
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "hello world")
+    assert_eq(response.body.trailers().unwrap().get("x-sum").unwrap(), "7")
+    assert_eq(response.body.trailers().unwrap().len(), 2)
+    assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hello world")
+    assert_eq(server.accepts(), 1)
+}
+
+#[test]
+fn v2_a_chunked_body_cut_short_is_reset() {
+    let server = Server::start(
+        script(
+            fn(_, _) {
+                vec![
+                    Act::Send(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel".to_vec(),
+                    ),
+                    Act::Close,
+                ]
+            },
+        ),
+        None,
+    )
+    assert_eq(kind_of(fetch(&server)), ErrorKind::Reset)
+    let ended = Server::start(
+        script(
+            fn(_, _) {
+                vec![
+                    Act::Send(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n".to_vec(),
+                    ),
+                    Act::Close,
+                ]
+            },
+        ),
+        None,
+    )
+    assert_eq(kind_of(fetch(&ended)), ErrorKind::Reset)
+}
+
+#[test]
+fn v2_a_bad_chunk_size_is_a_protocol_error() {
+    let server = replying(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n",
+    )
+    assert_eq(kind_of(fetch(&server)), ErrorKind::Protocol)
+    let long = replying(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhello\r\n0\r\n\r\n",
+    )
+    assert_eq(kind_of(fetch(&long)), ErrorKind::Protocol)
+}
+
+#[test]
+fn v2_a_content_length_body_cut_short_is_reset() {
+    let server = Server::start(
+        script(
+            fn(_, _) {
+                vec![
+                    Act::Send(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort".to_vec()),
+                    Act::Close,
+                ]
+            },
+        ),
+        None,
+    )
+    assert_eq(kind_of(fetch(&server)), ErrorKind::Reset)
+    let two = replying(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc")
+    assert_eq(kind_of(fetch(&two)), ErrorKind::Protocol)
+}
+
+#[test]
+fn v2_interim_responses_are_skipped() {
+    let server = replying(
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone",
+    )
+    let (status, text, _) = fetch(&server).unwrap()
+    assert_eq(status, 200)
+    assert_eq(text.as_str(), "done")
+}
+
+#[test]
+fn v2_head_limits_are_too_large() {
+    let mut many = "HTTP/1.1 200 OK\r\n".to_string()
+    for index in 0..150 {
+        many.push_str(&format("X-{index}: v\r\n"))
+    }
+    many.push_str("Content-Length: 0\r\n\r\n")
+    assert_eq(kind_of(fetch(&replying(many.as_bytes()))), ErrorKind::TooLarge)
+    let long = format(
+        "HTTP/1.1 200 OK\r\nX-Long: {}\r\nContent-Length: 0\r\n\r\n",
+        "a".repeat(70000),
+    )
+    assert_eq(kind_of(fetch(&replying(long.as_bytes()))), ErrorKind::TooLarge)
+    let endless = format("HTTP/1.1 200 {}", "a".repeat(100000))
+    assert_eq(kind_of(fetch(&replying(endless.as_bytes()))), ErrorKind::TooLarge)
+    let server = replying(
+        b"HTTP/1.1 200 OK\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\nContent-Length: 0\r\n\r\n",
+    )
+    let client = Client::builder().max_head(1000, 3).build()
+    assert_eq(
+        kind_of(client.send(&Request::get(&server.url("/")), &CancelToken::new())),
+        ErrorKind::TooLarge,
+    )
+}
+
+#[test]
+fn v2_a_body_limit_is_too_large() {
+    let server = replying(&ok("0123456789"))
+    let client = Client::new()
+    let mut response = client.send(&Request::get(&server.url("/")), &CancelToken::new()).unwrap()
+    response.body.set_limit(4)
+    let error = response.body.read_all(100).unwrap_err()
+    assert_eq(error.kind, ErrorKind::TooLarge)
+}
+
+#[test]
+fn v2_a_malformed_status_line_is_a_protocol_error() {
+    assert_eq(kind_of(fetch(&replying(b"HTTP/2 200 OK\r\n\r\n"))), ErrorKind::Protocol)
+    assert_eq(kind_of(fetch(&replying(b"HTTP/1.1 2x0 OK\r\n\r\n"))), ErrorKind::Protocol)
+}
+
+// ---- redirects ------------------------------------------------------------
+#[test]
+fn v2_no_redirects_returns_the_3xx() {
+    let server = replying(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n")
+    let client = Client::new()
+    let response = client.send(
+        &Request::get(&server.url("/")).max_redirects(0),
+        &CancelToken::new(),
+    ).unwrap()
+    assert_eq(response.status, 302)
+    assert_eq(response.header("location").unwrap(), "/next")
+    assert_eq(server.requests().len(), 1)
+}
+
+#[test]
+fn v2_redirects_are_followed_on_the_pooled_connection() {
+    let server = Server::start(
+        script(
+            fn(request, _) {
+                if request.starts_with("POST /one ") {
+                    vec![
+                        Act::Send(
+                            b"HTTP/1.1 303 See Other\r\nLocation: /two\r\nContent-Length: 4\r\n\r\nskip".to_vec(),
+                        ),
+                    ]
+                } else if request.starts_with("GET /two ") {
+                    vec![
+                        Act::Send(
+                            b"HTTP/1.1 307 Again\r\nLocation: /three\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ),
+                    ]
+                } else {
+                    vec![Act::Send(ok("end"))]
+                }
+            },
+        ),
+        None,
+    )
+    let client = Client::new()
+    let request = Request::post(&server.url("/one")).header("Content-Type", "text/plain").body(
+        b"data".to_vec(),
+    )
+    let mut response = client.send(&request, &CancelToken::new()).unwrap()
+    assert_eq(response.status, 200)
+    assert_eq(response.body.read_text(10).unwrap().as_str(), "end")
+    assert_eq(response.url, server.url("/three"))
+    let seen = server.requests()
+    assert(
+        seen[1].starts_with("GET /two ") && !seen[1].contains("Content-Type"),
+        "303 is a GET without the body headers",
+    )
+    assert(seen[2].starts_with("GET /three "), "307 keeps the method")
+    assert_eq(server.accepts(), 1)
+}
+
+#[test]
+fn v2_a_cross_origin_redirect_drops_credentials() {
+    let target = always_ok()
+    let location = target.url("/x")
+    let first = Server::start(
+        script(
+            move fn(_, _) {
+                vec![
+                    Act::Send(
+                        format(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n",
+                        ).into_bytes(),
+                    ),
+                ]
+            },
+        ),
+        None,
+    )
+    let client = Client::builder().header("Cookie", "c=1").build()
+    let request = Request::get(&first.url("/")).bearer("secret")
+    assert(client.send(&request, &CancelToken::new()).unwrap().ok(), "followed")
+    assert(first.requests()[0].contains("Authorization: Bearer secret\r\n"), "sent to the origin")
+    assert(first.requests()[0].contains("Cookie: c=1\r\n"), "default sent to the origin")
+    assert(!target.requests()[0].contains("Authorization"), "not to the other host")
+    assert(!target.requests()[0].contains("Cookie"), "nor the default")
+}
+
+// ---- encodings ------------------------------------------------------------
+fn encoded(coding: &str, body: &[u8], chunked: bool) -> Vec<u8> {
+    let mut out = format("HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\n").into_bytes()
+    if chunked {
+        out.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n")
+        for piece in body.chunks(7) {
+            out.extend_from_slice(format("{:x}\r\n", piece.len()).as_bytes())
+            out.extend_from_slice(piece)
+            out.extend_from_slice(b"\r\n")
+        }
+        out.extend_from_slice(b"0\r\n\r\n")
+    } else {
+        out.extend_from_slice(format("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
+        out.extend_from_slice(body)
+    }
+    out
+}
+
+fn sample(size: usize) -> Vec<u8> {
+    let mut data: Vec<u8> = Vec::with_capacity(size)
+    let mut state: u32 = 7
+    while data.len() < size {
+        state = state.wrapping_mul(1103515245).wrapping_add(12345)
+        let word = format("w{} ", (state >> 16) % 300)
+        data.extend_from_slice(word.as_bytes())
+    }
+    data.truncate(size)
+    data
+}
+
+#[test]
+fn v2_gzip_and_deflate_are_decoded() {
+    let body = sample(300000)
+    let cases = vec![
+        ("gzip", flate::gzip::compress(&body, 6)),
+        ("deflate", flate::zlib::compress(&body, 6)),
+        ("deflate", flate::deflate::deflate(&body, 6)),
+    ]
+    for (coding, data) in cases {
+        for chunked in [false, true] {
+            let server = replying(&encoded(coding, &data, chunked))
+            let client = Client::new()
+            let mut response = client.send(
+                &Request::get(&server.url("/")),
+                &CancelToken::new(),
+            ).unwrap()
+            assert(response.header("Content-Encoding").is_none(), "the coding header goes")
+            assert(response.body.declared_length().is_none(), "the length is the encoded one")
+            let got = response.body.read_all(1 << 20)
+            assert(
+                got.is_ok() && got.clone().unwrap() == body,
+                &format(
+                    "{coding} chunked={chunked}: {:?}",
+                    got.map(fn(bytes) -> usize { bytes.len() }),
+                ),
+            )
+            assert(server.requests()[0].contains("Accept-Encoding: gzip, deflate\r\n"), "asked for")
+            assert_eq(get_text(&client, &server.url("/")).unwrap().len(), body.len())
+            assert_eq(server.accepts(), 1)
+        }
+    }
+}
+
+#[test]
+fn v2_decoding_can_be_turned_off_and_corruption_is_a_protocol_error() {
+    let body = b"plain text plain text plain text".to_vec()
+    let data = flate::gzip::compress(&body, 6)
+    let server = replying(&encoded("gzip", &data, false))
+    let client = Client::new()
+    let mut raw = client.send(
+        &Request::get(&server.url("/")).decode(false),
+        &CancelToken::new(),
+    ).unwrap()
+    assert_eq(raw.header("content-encoding").unwrap(), "gzip")
+    assert(raw.body.read_all(1000).unwrap() == data, "left encoded")
+    assert(!server.requests()[0].contains("Accept-Encoding"), "not asked for")
+    let mut broken = data.clone()
+    let middle = broken.len() / 2
+    broken[middle] ^= 255
+    let last = broken.len() - 6
+    broken[last] ^= 1
+    assert_eq(kind_of(fetch(&replying(&encoded("gzip", &broken, false)))), ErrorKind::Protocol)
+    let cut = data[..data.len() - 4].to_vec()
+    assert_eq(kind_of(fetch(&replying(&encoded("gzip", &cut, true)))), ErrorKind::Protocol)
+}
+
+// ---- multipart ------------------------------------------------------------
+#[test]
+fn v2_multipart_golden_bytes() {
+    let form = Form::with_boundary("XyZ").text("name", "value").file(
+        "upload",
+        "a b.txt",
+        "text/plain",
+        b"file\r\nbody".to_vec(),
+    ).part(Part::bytes("raw", vec![0u8, 255u8]).header("X-Extra", "1")).text("caf\u{e9}", "x")
+    let mut want = "--XyZ\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nvalue\r\n".to_string()
+    want.push_str(
+        "--XyZ\r\nContent-Disposition: form-data; name=\"upload\"; filename*=utf-8''a%20b.txt\r\nContent-Type: text/plain\r\n\r\nfile\r\nbody\r\n",
+    )
+    want.push_str("--XyZ\r\nContent-Disposition: form-data; name=\"raw\"\r\nX-Extra: 1\r\n\r\n")
+    let mut expected = want.as_bytes().to_vec()
+    expected.push(0)
+    expected.push(255)
+    expected.extend_from_slice(
+        b"\r\n--XyZ\r\nContent-Disposition: form-data; name*=utf-8''caf%C3%A9\r\n\r\nx\r\n--XyZ--\r\n",
+    )
+    assert(form.to_bytes() == expected, "golden bytes")
+    assert_eq(form.content_type().as_str(), "multipart/form-data; boundary=XyZ")
+    let random = Form::new()
+    assert_eq(random.boundary().len(), 67)
+    assert(random.boundary() != Form::new().boundary(), "random")
+    let server = always_ok()
+    let client = Client::new()
+    assert(
+        client.send(
+            &Request::post(&server.url("/f")).multipart(&form),
+            &CancelToken::new(),
+        ).is_ok(),
+        "sent",
+    )
+    let seen = server.requests()
+    assert(seen[0].contains("Content-Type: multipart/form-data; boundary=XyZ\r\n"), "type")
+    assert(seen[0].contains(&format("Content-Length: {}\r\n", expected.len())), "length")
+}
+
+// ---- connectors -----------------------------------------------------------
+#[test]
+fn v2_a_screened_connector_dials_only_what_it_kept() {
+    let server = always_ok()
+    let port = server.port
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()))
+    let log = seen.clone()
+    // Keeps the IPv4 loopback only, steered to the server's port.
+    let screen = Screened::new(
+        move fn(endpoint, addrs) {
+            log.lock().push(format("{}:{}", endpoint.host, addrs.len()))
+            let mut kept: Vec<SocketAddr> = Vec::new()
+            for addr in addrs {
+                if addr.to_string().starts_with("127.0.0.1:") {
+                    kept.push(SocketAddr::parse(&format("127.0.0.1:{port}")).unwrap())
+                }
+            }
+            Ok(kept)
+        },
+    )
+    let client = Client::builder().connector(Box::new(screen)).build()
+    assert_eq(get_text(&client, "http://localhost:9/").unwrap().as_str(), "hi")
+    assert(
+        seen.lock().first().unwrap().starts_with("localhost:"),
+        "screened the resolved addresses",
+    )
+    assert(server.requests()[0].contains("Host: localhost:9\r\n"), "the URL's host")
+    let refuse = Screened::new(fn(_, _) { Err("private address") })
+    let guarded = Client::builder().connector(Box::new(refuse)).build()
+    let error = guarded.send(&Request::get(&server.url("/")), &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Dns)
+    assert(error.message.contains("private address"), "the screen's reason")
+    assert_eq(server.accepts(), 1)
+}
+
+// An IPv4 literal reaches the screen and the dial as itself, not 0.0.0.0.
+#[test]
+fn v2_a_screened_connector_sees_and_dials_the_ipv4_literal() {
+    let server = always_ok()
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()))
+    let log = seen.clone()
+    let screen = Screened::new(
+        move fn(_, addrs) {
+            for addr in &addrs {
+                log.lock().push(addr.to_string())
+            }
+            Ok(addrs)
+        },
+    )
+    let client = Client::builder().connector(Box::new(screen)).connect_timeout(
+        Duration::from_millis(300),
+    ).build()
+    let url = format("http://192.0.2.1:{}/", server.port)
+    assert(client.send(&Request::get(&url), &CancelToken::new()).is_err(), "TEST-NET answered")
+    assert_eq(seen.lock().clone(), vec![format("192.0.2.1:{}", server.port)])
+    assert_eq(server.accepts(), 0)
+}
+
+#[test]
+fn v2_a_fixed_connector_keeps_the_url_host() {
+    let server = always_ok()
+    let client = Client::builder().connector(Box::new(Fixed::new(vec![server.addr()]))).build()
+    assert_eq(get_text(&client, "http://example.invalid/x").unwrap().as_str(), "hi")
+    assert(
+        server.requests()[0].starts_with("GET /x HTTP/1.1\r\nHost: example.invalid\r\n"),
+        "host kept",
+    )
+}
+
+/// Counts connects and dials the server whatever the host.
+struct Counting {
+    addr: SocketAddr
+    calls: Arc<Mutex<usize>>
+}
+
+impl Connector for Counting {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError> {
+        *self.calls.lock() += 1
+        assert_eq(endpoint.scheme.as_str(), "http")
+        let addrs = vec![self.addr.clone()]
+        Ok(Connected::direct(dialer.dial(&addrs)?))
+    }
+}
+
+#[test]
+fn v2_a_custom_connector_is_called_once_per_connection() {
+    let server = always_ok()
+    let calls = Arc::new(Mutex::new(0))
+    let connector = Counting {
+        addr: server.addr(),
+        calls: calls.clone(),
+    }
+    let client = Client::builder().connector(Box::new(connector)).build()
+    for _ in 0..3 {
+        assert(get_text(&client, "http://a.invalid/").is_ok(), "sent")
+    }
+    assert_eq(*calls.lock(), 1)
+}
+
+#[test]
+fn v2_a_forward_proxy_gets_absolute_targets() {
+    let proxy = always_ok()
+    let connector = ProxyConnector::new(
+        &format("http://user:pa%20ss@127.0.0.1:{}", proxy.port),
+    ).unwrap()
+    let client = Client::builder().connector(Box::new(connector)).build()
+    assert_eq(get_text(&client, "http://example.invalid:8000/p?q").unwrap().as_str(), "hi")
+    let seen = proxy.requests()
+    assert(seen[0].starts_with("GET http://example.invalid:8000/p?q HTTP/1.1\r\n"), "absolute form")
+    assert(seen[0].contains("Proxy-Authorization: Basic dXNlcjpwYSBzcw==\r\n"), "credentials")
+}
+
+#[test]
+fn v2_a_connect_tunnel_carries_tls() {
+    let (context, pin) = tls_pair()
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    // A proxy that answers CONNECT itself and then is the TLS server.
+    let proxy = thread::spawn(
+        move fn() -> String {
+            let (mut socket, _) = listener.accept().unwrap()
+            let mut head: Vec<u8> = Vec::new()
+            let mut byte = [0u8; 1]
+            while !head.ends_with(b"\r\n\r\n") {
+                let _ = socket.read(&mut byte).unwrap()
+                head.push(byte[0])
+            }
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut pending: Vec<u8> = Vec::new()
+            let request = next_request(&mut stream, &mut pending).unwrap()
+            stream.write_all(&ok("tunneled")).unwrap()
+            String::from_utf8_lossy(&head) + &request
+        },
+    )
+    let connector = ProxyConnector::new(&format("127.0.0.1:{port}")).unwrap()
+    let client = Client::builder().pinned(&pin).connector(Box::new(connector)).build()
+    assert_eq(get_text(&client, "https://localhost:4433/t").unwrap().as_str(), "tunneled")
+    let seen = proxy.join().unwrap()
+    assert(
+        seen.starts_with(
+            "CONNECT localhost:4433 HTTP/1.1\r\nHost: localhost:4433\r\n\r\nGET /t HTTP/1.1\r\n",
+        ),
+        "tunnel then origin-form",
+    )
+}
+
+#[test]
+fn v2_a_refused_tunnel_is_a_proxy_error() {
+    let proxy = replying(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+    let connector = ProxyConnector::new(&format("127.0.0.1:{}", proxy.port)).unwrap()
+    let client = Client::builder().connector(Box::new(connector)).build()
+    let error = client.send(
+        &Request::get("https://example.invalid/"),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Proxy(407))
+    assert(!error.is_retryable(), "407 is final")
+}
+
+#[test]
+fn v2_no_proxy_matches_hosts_domains_and_networks() {
+    let connector = ProxyConnector::with_matcher(
+        ProxyMatcher::new().all("127.0.0.1:1").no("example.com, .internal, 10.0.0.0/8, ::1"),
+    )
+    assert(connector.bypasses("example.com") && connector.bypasses("api.example.com"), "domain")
+    assert(!connector.bypasses("badexample.com"), "not a suffix match")
+    assert(connector.bypasses("a.internal") && connector.bypasses("10.2.3.4"), "suffix and network")
+    assert(!connector.bypasses("11.0.0.1") && connector.bypasses("::1"), "address")
+}
+
+// ---- TLS ------------------------------------------------------------------
+#[test]
+fn v2_https_reuses_its_connection() {
+    let (context, pin) = tls_pair()
+    let server = Server::start(script(fn(_, _) { vec![Act::Send(ok("secure"))] }), Some(context))
+    let client = Client::builder().pinned(&pin).build()
+    for _ in 0..3 {
+        let mut response = client.send(
+            &Request::get(&server.https("/")),
+            &CancelToken::new(),
+        ).unwrap()
+        assert_eq(response.body.read_text(100).unwrap().as_str(), "secure")
+        assert(response.peer_fingerprint.clone().unwrap() == pin, "fingerprint")
+    }
+    assert_eq(server.accepts(), 1)
+    let verified = Client::new()
+    assert_eq(
+        kind_of(verified.send(&Request::get(&server.https("/")), &CancelToken::new())),
+        ErrorKind::Tls,
+    )
+}
+
+// ---- timeouts -------------------------------------------------------------
+#[test]
+fn v2_first_byte_idle_and_total_timeouts_have_their_kind() {
+    let silent = Server::start(script(fn(_, _) { vec![Act::Hold] }), None)
+    let client = Client::new()
+    let start = Instant::now()
+    let request = Request::get(&silent.url("/")).first_byte_timeout(Duration::from_millis(150))
+    let error = client.send(&request, &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::FirstByte))
+    assert(
+        // The 300 s default would not end it in 10 s.
+        start.elapsed() >= Duration::from_millis(140) && start.elapsed() < Duration::from_secs(10),
+        "on time",
+    )
+    assert(error.is_retryable() && error.is_reset() && !error.is_connect(), "classified")
+    let stalled = Server::start(
+        script(
+            fn(_, _) {
+                vec![
+                    Act::Send(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".to_vec()),
+                    Act::Hold,
+                ]
+            },
+        ),
+        None,
+    )
+    let request = Request::get(&stalled.url("/")).first_byte_timeout(
+        Duration::from_secs(5),
+    ).idle_timeout(Duration::from_millis(150))
+    let mut response = client.send(&request, &CancelToken::new()).unwrap()
+    let error = response.body.read_all(100).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Idle))
+    let trickle = Server::start(
+        script(
+            fn(_, _) {
+                let mut acts = vec![
+                    Act::Send(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".to_vec()),
+                ]
+                for _ in 0..40 {
+                    acts.push(Act::Send(b"x".to_vec()))
+                    acts.push(Act::Sleep(30))
+                }
+                acts
+            },
+        ),
+        None,
+    )
+    let start = Instant::now()
+    let request = Request::get(&trickle.url("/")).idle_timeout(
+        Duration::from_secs(1),
+    ).total_timeout(Duration::from_millis(300))
+    let mut response = client.send(&request, &CancelToken::new()).unwrap()
+    let error = response.body.read_all(1000).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Total))
+    // The kind proves the total fired; the trickle alone lasts 1.2 s.
+    assert(start.elapsed() < Duration::from_secs(5), "the total bounds the trickle")
+}
+
+#[test]
+fn v2_a_stalled_handshake_is_a_connect_timeout() {
+    let server = Server::holding()
+    let client = Client::builder().connect_timeout(Duration::from_millis(200)).build()
+    let start = Instant::now()
+    let error = client.send(&Request::get(&server.https("/")), &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Connect))
+    assert(error.is_connect(), "connect class")
+    // Well before the 10 s default connect timeout.
+    assert(start.elapsed() < Duration::from_secs(5), "on time")
+    // A blackhole address times out the TCP connect (or fails at once
+    // without a route).
+    let request = Request::get("http://10.255.255.1:9/").connect_timeout(Duration::from_millis(150))
+    let kind = kind_of(client.send(&request, &CancelToken::new()))
+    assert(
+        kind == ErrorKind::Timeout(TimeoutKind::Connect) || kind == ErrorKind::Connect,
+        "connect timeout",
+    )
+    // Port 1 has no listener; a port freed by `drop` could be taken by a
+    // parallel test's server before the connect.
+    let refused = client.send(
+        &Request::get("http://127.0.0.1:1/"),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert_eq(refused.kind, ErrorKind::Connect)
+    assert(refused.is_connect() && refused.is_retryable(), "classified")
+}
+
+/// The trust-store load is outside the connect deadline. The parent
+/// re-runs this binary on `v2_slow_bundle_child` with a huge `SSL_CERT_FILE`.
+#[test]
+fn v2_a_slow_trust_store_does_not_eat_the_connect_deadline() {
+    let (cert, _) = generate(&["127.0.0.1".to_string()]).unwrap()
+    let mut bundle: Vec<u8> = Vec::new()
+    for _ in 0..BUNDLE_COPIES {
+        bundle.extend_from_slice(&cert)
+    }
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("bundle.pem")
+    std::fs::write(&path, &bundle).unwrap()
+    let exe = std::env::current_exe().unwrap()
+    let status = std::process::Command::new(exe.to_str().unwrap()).arg("v2_slow_bundle_child").env(
+        "SSL_CERT_FILE",
+        path.to_str().unwrap(),
+    ).env("SLOW_BUNDLE_CHILD", "1").status().unwrap()
+    assert(status.success(), "the child's send stayed near the connect bound")
+}
+
+/// Copies of one certificate in the bundle: a load of a second or more.
+const BUNDLE_COPIES: usize = 40000
+
+#[test]
+fn v2_slow_bundle_child() {
+    if std::env::var("SLOW_BUNDLE_CHILD").is_err() {
+        return
+    }
+    let server = Server::holding()
+    let client = Client::builder().connect_timeout(Duration::from_millis(200)).build()
+    let start = Instant::now()
+    let error = client.send(&Request::get(&server.https("/")), &CancelToken::new()).unwrap_err()
+    let took = start.elapsed()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Connect))
+    assert(took < Duration::from_millis(600), "the ctx load is not in the deadline")
+}
+
+// ---- cancellation ---------------------------------------------------------
+/// How many rounds each cancel test runs.
+const ROUNDS: usize = 200
+
+/// Cancels `token` once `server` has seen `count` requests (`None`: after
+/// 5 ms); the instant it cancelled.
+fn cancel_later(
+    token: &CancelToken,
+    server: Option<Arc<Shared>>,
+    count: usize,
+) -> thread::JoinHandle<Instant> {
+    let token = token.clone()
+    thread::spawn(
+        move fn() {
+            match server {
+                Some(shared) => {
+                    let start = Instant::now()
+                    let mut seen = shared.seen.lock()
+                    while seen.requests.len() < count && start.elapsed() < Duration::from_secs(5) {
+                        shared.arrived.wait_timeout(&mut seen, Duration::from_millis(100))
+                    }
+                    drop(seen)
+                    // Long enough for the client to block in its read.
+                    thread::sleep(Duration::from_millis(1))
+                }
+                None => thread::sleep(Duration::from_millis(5))
+            }
+            let at = Instant::now()
+            token.cancel()
+            at
+        },
+    )
+}
+
+/// Runs `ROUNDS` sends of `url` cancelled mid-phase, asserting each ends
+/// `Cancelled`, 95% within 50 ms of the cancel and all within 1 s (every
+/// limit is 5 s, so no timeout ended them; the margin is for a loaded
+/// machine's scheduler); the slowest.
+fn cancel_rounds(client: &Client, url: &str, server: Option<&Server>, in_body: bool) -> Duration {
+    let mut took_all: Vec<Duration> = Vec::new()
+    for round in 0..ROUNDS {
+        let token = CancelToken::new()
+        let shared = match server {
+            Some(server) => Some(server.shared.clone())
+            None => None
+        }
+        let canceller = cancel_later(&token, shared, round + 1)
+        let request = Request::get(url).connect_timeout(Duration::from_secs(5))
+        let result: Result<(), HttpError> = match client.send(&request, &token) {
+            Ok(mut response) => {
+                assert(in_body, "a response came")
+                let Err(error) = response.body.read_all(1000) else {
+                    panic("the body ended")
+                }
+                Err(error)
+            }
+            Err(error) => Err(error)
+        }
+        let done = Instant::now()
+        let at = canceller.join().unwrap()
+        let error = result.unwrap_err()
+        if server.is_none() && error.kind == ErrorKind::Connect {
+            // No route to the blackhole here: nothing to interrupt.
+            return Duration::from_millis(0)
+        }
+        assert_eq(error.kind, ErrorKind::Cancelled)
+        let took = if done > at {
+            done.duration_since(at)
+        } else {
+            Duration::from_millis(0)
+        }
+        took_all.push(took)
+    }
+    took_all.sort()
+    let p95 = took_all[ROUNDS * 95 / 100]
+    let slowest = took_all[ROUNDS - 1]
+    assert(
+        p95 < Duration::from_millis(50) && slowest < Duration::from_secs(1),
+        &format("cancel p95 {p95:?}, max {slowest:?}"),
+    )
+    slowest
+}
+
+fn body_stall() -> Script {
+    script(
+        fn(_, _) {
+            vec![
+                Act::Send(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc".to_vec()),
+                Act::Hold,
+            ]
+        },
+    )
+}
+
+#[test]
+fn v2_cancel_ends_a_connect() {
+    let client = Client::new()
+    let _ = cancel_rounds(&client, "http://10.255.255.1:9/", None, false)
+}
+
+#[test]
+fn v2_cancel_ends_a_tls_handshake() {
+    let server = Server::holding()
+    let (_, pin) = tls_pair()
+    let client = Client::builder().pinned(&pin).build()
+    let _ = cancel_rounds(&client, &server.https("/"), Some(&server), false)
+    assert_eq(server.accepts(), ROUNDS)
+}
+
+#[test]
+fn v2_cancel_ends_a_head_read() {
+    let server = Server::holding()
+    let client = Client::new()
+    let _ = cancel_rounds(&client, &server.url("/"), Some(&server), false)
+    let (context, pin) = tls_pair()
+    let secure = Server::start(script(fn(_, _) { vec![Act::Hold] }), Some(context))
+    let tls_client = Client::builder().pinned(&pin).build()
+    let _ = cancel_rounds(&tls_client, &secure.https("/"), Some(&secure), false)
+}
+
+#[test]
+fn v2_cancel_ends_a_body_read() {
+    let server = Server::start(body_stall(), None)
+    let client = Client::new()
+    let _ = cancel_rounds(&client, &server.url("/"), Some(&server), true)
+    let (context, pin) = tls_pair()
+    let secure = Server::start(body_stall(), Some(context))
+    let tls_client = Client::builder().pinned(&pin).build()
+    let _ = cancel_rounds(&tls_client, &secure.https("/"), Some(&secure), true)
+    assert_eq(tls_client.idle_connections(), 0)
+}
+
+#[test]
+fn v2_an_abort_handle_ends_the_body_but_not_the_token() {
+    let server = Server::start(body_stall(), None)
+    let client = Client::new()
+    let token = CancelToken::new()
+    let mut response = client.send(&Request::get(&server.url("/")), &token).unwrap()
+    let handle = response.abort_handle()
+    let aborter = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(20))
+            handle.abort()
+        },
+    )
+    let error = response.body.read_all(1000).unwrap_err()
+    aborter.join().unwrap()
+    assert_eq(error.kind, ErrorKind::Cancelled)
+    assert(!token.is_cancelled(), "the request's token is untouched")
+}
+
+#[test]
+fn v2_a_cancelled_token_fails_at_once() {
+    let token = CancelToken::new()
+    token.cancel()
+    let error = Client::new().send(&Request::get("http://127.0.0.1:1/"), &token).unwrap_err()
+    assert(error.is_cancelled() && !error.is_retryable(), "cancelled is final")
+}
+
+#[test]
+fn v2_the_decoder_streams_any_split() {
+    let body = sample(200000)
+    let cases = vec![
+        (pkg::encoding::Coding::Gzip, flate::gzip::compress(&body, 6)),
+        (pkg::encoding::Coding::Deflate, flate::zlib::compress(&body, 6)),
+        (pkg::encoding::Coding::Deflate, flate::deflate::deflate(&body, 1)),
+    ]
+    for (case, (coding, data)) in cases.into_iter().enumerate() {
+        for step in [1usize, 7, 4096, 1 << 20] {
+            let mut decoder = pkg::encoding::Decoder::new(coding)
+            let mut out: Vec<u8> = Vec::new()
+            let mut buffer = [0u8; 4096]
+            for (index, piece) in data.chunks(step).enumerate() {
+                if let Err(why) = decoder.feed(piece) {
+                    panic(&format("case {case} step {step} piece {index}/{}: {why}", data.len()))
+                }
+                loop {
+                    let got = decoder.take(&mut buffer)
+                    if got == 0 {
+                        break
+                    }
+                    out.extend_from_slice(&buffer[..got])
+                }
+            }
+            if let Err(why) = decoder.finish() {
+                panic(&format("case {case} step {step} finish: {why}"))
+            }
+            loop {
+                let got = decoder.take(&mut buffer)
+                if got == 0 {
+                    break
+                }
+                out.extend_from_slice(&buffer[..got])
+            }
+            assert(
+                decoder.is_done() && out == body,
+                &format("case {case} step {step}: {} of {}", out.len(), body.len()),
+            )
+        }
+    }
+}
+
+// ---- error fidelity -------------------------------------------------------
+/// A server that reads one request head byte by byte, leaves the body unread,
+/// writes `prefix`, waits `pause` ms and closes: the unread bytes make the close a RST.
+fn reset_server(prefix: Vec<u8>, pause: u64) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    thread::spawn(
+        move fn() {
+            loop {
+                let Ok((socket, _)) = listener.accept() else {
+                    return
+                }
+                let prefix = prefix.clone()
+                thread::spawn(
+                    move fn() {
+                        let mut socket = socket
+                        let mut seen: Vec<u8> = Vec::new()
+                        let mut one = [0u8; 1]
+                        while !seen.ends_with(b"\r\n\r\n") {
+                            let Ok(1) = socket.read(&mut one) else {
+                                return
+                            }
+                            seen.push(one[0])
+                        }
+                        if !prefix.is_empty() {
+                            let _ = socket.write_all(&prefix)
+                        }
+                        thread::sleep(Duration::from_millis(pause))
+                    },
+                )
+            }
+        },
+    )
+    format("http://127.0.0.1:{port}/")
+}
+
+fn post(url: &str) -> Request {
+    Request::post(url).body(vec![b'x'; 4096])
+}
+
+const CHUNKED: &'static str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+/// The error of a request whose body read fails.
+fn body_error(url: &str, client: &Client) -> HttpError {
+    let mut response = client.send(&post(url), &CancelToken::new()).unwrap()
+    response.body.read_all(1 << 20).unwrap_err()
+}
+
+fn is_reset_errno(code: Option<i32>) -> bool {
+    // ECONNRESET is 54 on macOS, 104 on Linux and 108 on Windows (the UCRT's);
+    // EINVAL (22) is arming after the reset
+    code == Some(54) || code == Some(104) || code == Some(22) ||
+        (cfg(target_os = "windows") && code == Some(108))
+}
+
+#[test]
+fn a_reset_before_the_headers_is_a_reset_in_the_head() {
+    let url = reset_server(Vec::new(), 50)
+    let error = Client::new().send(&post(&url), &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Reset)
+    assert_eq(error.phase, Phase::ReadHead)
+    assert_eq(error.io, Some(io::ErrorKind::ConnectionReset))
+    assert(is_reset_errno(error.os_error), &format("errno {:?}", error.os_error))
+    assert(error.is_reset() && error.is_retryable(), "the reset class")
+}
+
+#[test]
+fn a_reset_in_a_chunk_size_line() {
+    let url = reset_server(format("{CHUNKED}5\r\nhello\r\n1").into_bytes(), 100)
+    let error = body_error(&url, &Client::new())
+    assert_eq(error.kind, ErrorKind::Reset)
+    assert_eq(error.phase, Phase::ReadBodyChunkSize)
+    assert_eq(error.io, Some(io::ErrorKind::ConnectionReset))
+    assert(is_reset_errno(error.os_error), &format("errno {:?}", error.os_error))
+    assert_eq(error.to_io().kind(), io::ErrorKind::ConnectionReset)
+    assert(error.message.contains("a chunk size"), &error.message)
+}
+
+#[test]
+fn a_reset_in_chunk_data() {
+    let url = reset_server(format("{CHUNKED}a\r\nhel").into_bytes(), 100)
+    let error = body_error(&url, &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadBodyData))
+    assert_eq(error.io, Some(io::ErrorKind::ConnectionReset))
+}
+
+#[test]
+fn a_reset_in_a_length_body() {
+    let url = reset_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc".to_vec(), 100)
+    let error = body_error(&url, &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadBodyLength))
+    assert_eq(error.io, Some(io::ErrorKind::ConnectionReset))
+}
+
+/// With a total deadline every read arms a new timeout; on macOS arming a
+/// reset socket fails with EINVAL, which must read as a reset.
+#[test]
+fn arming_a_timeout_on_a_reset_socket_is_a_reset() {
+    let url = reset_server(format("{CHUNKED}5\r\nhello\r\n").into_bytes(), 20)
+    let client = Client::builder().total_timeout(Duration::from_secs(30)).build()
+    let mut response = client.send(&post(&url), &CancelToken::new()).unwrap()
+    thread::sleep(Duration::from_millis(300))
+    let error = response.body.read_all(1 << 20).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Reset)
+    assert_eq(error.phase, Phase::ReadBodyChunkSize)
+    assert_eq(error.io, Some(io::ErrorKind::ConnectionReset))
+    assert(is_reset_errno(error.os_error), &format("errno {:?}", error.os_error))
+    assert_eq(error.to_io().kind(), io::ErrorKind::ConnectionReset)
+}
+
+fn closing(head_and_body: &str) -> Server {
+    let bytes = head_and_body.as_bytes().to_vec()
+    Server::start(script(move fn(_, _) { vec![Act::Send(bytes.clone()), Act::Close] }), None)
+}
+
+#[test]
+fn a_clean_eof_without_the_last_chunk_is_an_unexpected_eof() {
+    let server = closing(&format("{CHUNKED}5\r\nhello\r\n"))
+    let error = body_error(&server.url("/"), &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadBodyChunkSize))
+    assert_eq(error.io, None)
+    assert_eq(error.os_error, None)
+    assert_eq(error.to_io().kind(), io::ErrorKind::UnexpectedEof)
+}
+
+#[test]
+fn a_clean_eof_inside_a_length_body_or_a_chunk() {
+    let server = closing("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
+    let error = body_error(&server.url("/"), &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadBodyLength))
+    assert_eq(error.to_io().kind(), io::ErrorKind::UnexpectedEof)
+    let server = closing(&format("{CHUNKED}a\r\nhel"))
+    let error = body_error(&server.url("/"), &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadBodyData))
+}
+
+#[test]
+fn a_clean_close_before_the_headers_and_a_bad_chunk_size() {
+    let server = closing("")
+    let error = Client::new().send(&post(&server.url("/")), &CancelToken::new()).unwrap_err()
+    assert_eq((error.kind, error.phase), (ErrorKind::Reset, Phase::ReadHead))
+    let server = closing(&format("{CHUNKED}zz\r\n"))
+    let error = body_error(&server.url("/"), &Client::new())
+    assert_eq((error.kind, error.phase), (ErrorKind::Protocol, Phase::ReadBodyChunkSize))
+    let server = closing(&format("{CHUNKED}0\r\nX-A: b"))
+    let error = body_error(&server.url("/"), &Client::new())
+    assert_eq(error.phase, Phase::ReadTrailers)
+}
+
+#[test]
+fn phases_name_where_connect_dns_and_the_request_failed() {
+    let error = Client::new().send(
+        &Request::get("http://127.0.0.1:1/"),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert_eq((error.kind, error.phase), (ErrorKind::Connect, Phase::Connect))
+    assert(error.os_error.is_some(), "errno kept")
+    let error = Client::new().send(&Request::get("ftp://x/"), &CancelToken::new()).unwrap_err()
+    assert_eq(error.phase, Phase::Request)
+}
+
+#[test]
+fn a_body_error_never_reads_as_interrupted() {
+    for kind in [
+        ErrorKind::Reset,
+        ErrorKind::Cancelled,
+        ErrorKind::Protocol,
+        ErrorKind::TooLarge,
+        ErrorKind::Connect,
+        ErrorKind::Tls,
+        ErrorKind::Invalid,
+    ] {
+        let error = HttpError::new(kind, "x")
+        assert(error.to_io().kind() != io::ErrorKind::Interrupted, &format("{kind:?}"))
+    }
+    assert_eq(HttpError::new(ErrorKind::Cancelled, "x").to_io().kind(), io::ErrorKind::Other)
+}
+
+/// A reader that always says `Interrupted`.
+struct Stuck {}
+
+impl Read for Stuck {
+    fn read(&mut self, _: &mut [u8]) -> Result<usize, io::Error> {
+        Err(io::Error::new(io::ErrorKind::Interrupted, "again"))
+    }
+}
+
+#[test]
+fn an_event_reader_gives_up_on_a_reader_stuck_on_interrupted() {
+    let mut events = EventReader::new(Stuck {})
+    let error = events.advance().unwrap_err()
+    assert(error.to_string().contains("interrupted"), &error.to_string())
+    assert(error.kind() != io::ErrorKind::Interrupted, "not retried by callers")
+}
+
+/// Cancelling the token given to `send` ends a body read blocked on another
+/// thread, through `read_to_end` and through an `EventReader`.
+fn cancel_ends_reads(server_url: &str, client: &Client, by_abort: bool) {
+    for mode in 0..2 {
+        let token = CancelToken::new()
+        let mut response = client.send(&Request::get(server_url), &token).unwrap()
+        let handle = response.abort_handle()
+        let done = Arc::new(Notify::new())
+        let flag = done.clone()
+        let reader = thread::spawn(
+            move fn() -> Result<(), io::Error> {
+                let result = if mode == 0 {
+                    let mut sink: Vec<u8> = Vec::new()
+                    response.body.read_to_end(&mut sink).map(fn(_) {})
+                } else {
+                    let mut events = EventReader::new(response.body)
+                    loop {
+                        match events.advance() {
+                            Ok(Some(_)) => {}
+                            Ok(None) => break Ok(())
+                            Err(error) => break Err(error)
+                        }
+                    }
+                }
+                flag.notify_one()
+                result
+            },
+        )
+        assert(
+            !done.notified_timeout(Duration::from_millis(80)),
+            "the read is blocked on the stalled server",
+        )
+        if by_abort {
+            handle.abort()
+        } else {
+            token.cancel()
+        }
+        assert(done.notified_timeout(Duration::from_secs(3)), "the cancel unblocked the read")
+        let result = reader.join().unwrap()
+        let error = result.unwrap_err()
+        assert(error.kind() != io::ErrorKind::Interrupted, &error.to_string())
+    }
+}
+
+fn stalled(head: &str) -> Server {
+    let bytes = head.as_bytes().to_vec()
+    Server::start(script(move fn(_, _) { vec![Act::Send(bytes.clone()), Act::Hold] }), None)
+}
+
+#[test]
+fn cancelling_the_send_token_unblocks_a_body_read_in_every_framing() {
+    let client = Client::new()
+    let heads = [
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n8\r\ndata: a\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc",
+    ]
+    for head in heads {
+        let server = stalled(head)
+        cancel_ends_reads(&server.url("/"), &client, false)
+    }
+}
+
+#[test]
+fn an_abort_handle_unblocks_a_body_read_in_every_framing() {
+    let client = Client::new()
+    for head in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
+    ] {
+        let server = stalled(head)
+        cancel_ends_reads(&server.url("/"), &client, true)
+    }
+}
+
+// ---- No server input panics; nothing unchecked reaches the wire ----
+fn tap_client() -> (Client, Arc<Mutex<Vec<u8>>>) {
+    let tap = Arc::new(Mutex::new(Vec::new()))
+    (Client::builder().tap(tap.clone()).build(), tap)
+}
+
+#[test]
+fn v2_an_overlong_status_line_is_an_error_not_a_panic() {
+    for size in [65500, 65520, 65535, 65536, 65537, 70000, 200000] {
+        let head = format("HTTP/1.1 200 {}\r\nContent-Length: 0\r\n\r\n", "a".repeat(size))
+        let result = fetch(&replying(head.as_bytes()))
+        if size >= 65536 {
+            assert_eq(kind_of(result), ErrorKind::TooLarge)
+        }
+    }
+    let client = Client::builder().max_head(20, 5).build()
+    let server = replying(b"HTTP/1.1 200 0123456789abcdef\r\nContent-Length: 0\r\n\r\n")
+    assert_eq(
+        kind_of(client.send(&Request::get(&server.url("/")), &CancelToken::new())),
+        ErrorKind::TooLarge,
+    )
+}
+
+#[test]
+fn v2_a_body_reader_never_writes_past_its_length() {
+    let server = always_ok()
+    let (client, tap) = tap_client()
+    let reader: Box<dyn Read + Send> = Box::new(Chunks::new(b"0123456789".to_vec(), 4))
+    let request = Request::post(&server.url("/")).body_reader(reader, Some(6))
+    let error = client.send(&request, &CancelToken::new()).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Invalid)
+    let sent = String::from_utf8(tap.lock().clone()).unwrap()
+    assert(sent.ends_with("\r\n\r\n012345"), &format("wrote past the length: {sent:?}"))
+    assert_eq(client.idle_connections(), 0)
+    // Exactly the length is fine; fewer is an error and closes too.
+    let exact: Box<dyn Read + Send> = Box::new(Chunks::new(b"012345".to_vec(), 4))
+    assert(
+        client.send(
+            &Request::post(&server.url("/")).body_reader(exact, Some(6)),
+            &CancelToken::new(),
+        ).is_ok(),
+        "exact",
+    )
+    let short: Box<dyn Read + Send> = Box::new(Chunks::new(b"0123".to_vec(), 4))
+    let error = client.send(
+        &Request::post(&server.url("/")).body_reader(short, Some(6)),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Invalid)
+    assert_eq(client.idle_connections(), 0)
+}
+
+#[test]
+fn v2_a_bad_redirect_location_is_refused_and_never_written() {
+    for head in [
+        &b"HTTP/1.1 302 Found\r\nLocation: /a\rX-Inj: 1\r\nContent-Length: 0\r\n\r\n"[..],
+        &b"HTTP/1.1 302 Found\r\nLocation: /a\x01b\r\nContent-Length: 0\r\n\r\n"[..],
+        &b"HTTP/1.1 302 Found\r\nLocation: http://a\x01b/\r\nContent-Length: 0\r\n\r\n"[..],
+        &b"HTTP/1.1 302 Found\r\nLocation: http://u:p@host/\r\nContent-Length: 0\r\n\r\n"[..],
+    ] {
+        let server = replying(head)
+        let error = fetch(&server).err().unwrap()
+        assert_eq(error.kind, ErrorKind::Protocol)
+        assert_eq(server.requests().len(), 1)
+    }
+    // A space or non-ASCII byte is percent-encoded, not sent raw.
+    let server = Server::start(
+        script(
+            fn(_, index) {
+                if index == 0 {
+                    vec![
+                        Act::Send(
+                            "HTTP/1.1 302 Found\r\nLocation: /a b/é\r\nContent-Length: 0\r\n\r\n".as_bytes().to_vec(),
+                        ),
+                    ]
+                } else {
+                    vec![Act::Send(ok("hi"))]
+                }
+            },
+        ),
+        None,
+    )
+    assert_eq(get_text(&Client::new(), &server.url("/")).unwrap().as_str(), "hi")
+    assert(server.requests()[1].starts_with("GET /a%20b/%C3%A9 HTTP/1.1\r\n"), "encoded target")
+}
+
+#[test]
+fn v2_received_header_values_with_cr_or_nul_are_protocol_errors() {
+    for head in [
+        &b"HTTP/1.1 200 OK\r\nX-A: b\rc\r\nContent-Length: 0\r\n\r\n"[..],
+        &b"HTTP/1.1 200 OK\r\nX-A: b\x00c\r\nContent-Length: 0\r\n\r\n"[..],
+    ] {
+        assert_eq(kind_of(fetch(&replying(head))), ErrorKind::Protocol)
+    }
+}
+
+#[test]
+fn v2_control_bytes_never_reach_the_wire() {
+    let server = always_ok()
+    let (client, tap) = tap_client()
+    let bad_value = Request::get(&server.url("/")).header("X-A", "b\x01c")
+    assert_eq(kind_of(client.send(&bad_value, &CancelToken::new())), ErrorKind::Invalid)
+    let bad_host = Request::get(&server.url("/")).header("Host", "a\x7fb")
+    assert_eq(kind_of(client.send(&bad_host, &CancelToken::new())), ErrorKind::Invalid)
+    let bad_name = Request::get(&server.url("/")).header("X A", "b")
+    assert_eq(kind_of(client.send(&bad_name, &CancelToken::new())), ErrorKind::Invalid)
+    let bad_path = Request::get(&server.url("/a\x01b"))
+    assert_eq(kind_of(client.send(&bad_path, &CancelToken::new())), ErrorKind::Invalid)
+    assert(tap.lock().is_empty(), "nothing was written")
+    assert_eq(server.accepts(), 0)
+    // The request target is percent-encoded.
+    assert(get_text(&client, &server.url("/é")).is_ok(), "non-ASCII path")
+    let sent = String::from_utf8(tap.lock().clone()).unwrap()
+    assert(sent.starts_with("GET /%C3%A9 HTTP/1.1\r\n"), &format("{sent:?}"))
+}
+
+#[test]
+fn v2_a_caller_host_header_does_not_cross_origins() {
+    let target = always_ok()
+    let location = target.url("/x")
+    let first = Server::start(
+        script(
+            move fn(_, index) {
+                if index == 0 {
+                    vec![
+                        Act::Send(
+                            format(
+                                "HTTP/1.1 302 Found\r\nLocation: /same\r\nContent-Length: 0\r\n\r\n",
+                            ).into_bytes(),
+                        ),
+                    ]
+                } else {
+                    vec![
+                        Act::Send(
+                            format(
+                                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n",
+                            ).into_bytes(),
+                        ),
+                    ]
+                }
+            },
+        ),
+        None,
+    )
+    let client = Client::builder().header("Proxy-Authorization", "Basic x").build()
+    let request = Request::get(&first.url("/")).header("Host", "virtual.example").bearer("s")
+    assert(client.send(&request, &CancelToken::new()).unwrap().ok(), "followed")
+    assert(first.requests()[1].contains("Host: virtual.example\r\n"), "kept on the same origin")
+    assert(first.requests()[1].contains("Authorization: Bearer s\r\n"), "kept on the same origin")
+    let there = &target.requests()[0]
+    assert(!there.contains("virtual.example"), "Host dropped across origins")
+    assert(there.contains(&format("Host: 127.0.0.1:{}\r\n", target.port)), "derived Host")
+    assert(!there.contains("Authorization"), "credentials dropped")
+}
+
+#[test]
+fn v2_content_length_with_transfer_encoding_closes_the_connection() {
+    let server = replying(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    )
+    let client = Client::new()
+    assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hello")
+    assert_eq(client.idle_connections(), 0)
+    assert_eq(get_text(&client, &server.url("/")).unwrap().as_str(), "hello")
+    assert_eq(server.accepts(), 2)
+}
+
+#[test]
+fn v2_conflicting_content_lengths_are_rejected() {
+    let conflict = replying(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!",
+    )
+    let error = fetch(&conflict).err().unwrap()
+    assert_eq(error.kind, ErrorKind::Protocol)
+    let list = replying(b"HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\nhello!")
+    assert_eq(kind_of(fetch(&list)), ErrorKind::Protocol)
+    let same = replying(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello")
+    assert_eq(fetch(&same).unwrap().1.as_str(), "hello")
+}
+
+#[test]
+fn v2_default_limits_can_be_turned_off_per_request() {
+    let server = Server::start(
+        script(fn(_, _) { vec![Act::Sleep(500), Act::Send(ok("late"))] }),
+        None,
+    )
+    let client = Client::builder().first_byte_timeout(Duration::from_millis(100)).build()
+    let strict = Request::get(&server.url("/"))
+    assert_eq(
+        kind_of(client.send(&strict, &CancelToken::new())),
+        ErrorKind::Timeout(TimeoutKind::FirstByte),
+    )
+    let free = Request::get(&server.url("/")).no_first_byte_timeout().no_idle_timeout()
+    let mut response = client.send(&free, &CancelToken::new()).unwrap()
+    assert_eq(response.body.read_text(10).unwrap().as_str(), "late")
+    let off = Client::builder().no_first_byte_timeout().no_idle_timeout().build()
+    assert_eq(get_text(&off, &server.url("/")).unwrap().as_str(), "late")
+}
+
+#[test]
+fn v2_a_hostname_resolves_through_the_cancellable_lookup() {
+    let server = always_ok()
+    let url = format("http://localhost:{}/", server.port)
+    assert_eq(get_text(&Client::new(), &url).unwrap().as_str(), "hi")
+    let cancel = CancelToken::new()
+    cancel.cancel()
+    let error = Client::new().send(&Request::get(&url), &cancel).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Cancelled)
+    let missing = Client::new().send(
+        &Request::get("http://no-such-host.invalid/"),
+        &CancelToken::new(),
+    )
+    assert(missing.is_err(), "an unresolvable name fails")
+}
+
+// ---- fuzz: random and mutated responses return Ok or Err, never panic or hang ----
+struct Lcg { state: u64 }
+
+impl Lcg {
+    fn new(seed: u64) -> Lcg {
+        Lcg { state: seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493) }
+    }
+    fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        self.state >> 33
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % n as u64)
+    }
+}
+
+fn fuzz_seeds() -> Vec<Vec<u8>> {
+    let gz = flate::gzip::compress(&sample(2000), 6)
+    let zl = flate::zlib::compress(&sample(2000), 6)
+    let mut gzip_reply = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ".to_vec()
+    gzip_reply.extend_from_slice(format("{}\r\n\r\n", gz.len()).as_bytes())
+    gzip_reply.extend_from_slice(&gz)
+    let mut zlib_chunked = b"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec()
+    zlib_chunked.extend_from_slice(format("{:x}\r\n", zl.len()).as_bytes())
+    zlib_chunked.extend_from_slice(&zl)
+    zlib_chunked.extend_from_slice(b"\r\n0\r\n\r\n")
+    vec![
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+        b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\n\r\nclose-delimited".to_vec(),
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a=b\r\nhello\r\n6\r\n world\r\n0\r\nX-T: 1\r\n\r\n".to_vec(),
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n".to_vec(),
+        b"HTTP/1.1 302 Found\r\nLocation: /next?x=1\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 301 Moved\r\nLocation: http://other.example:81/a b\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 307 Redirect\r\nLocation: //h/p\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n".to_vec(),
+        gzip_reply,
+        zlib_chunked,
+    ]
+}
+
+fn mutate(seed: &[u8], rng: &mut Lcg) -> Vec<u8> {
+    let tokens: Vec<&[u8]> = vec![
+        &b"\r\n"[..],
+        &b"\n"[..],
+        &b"\r"[..],
+        &b":"[..],
+        &b" "[..],
+        &b"\x00"[..],
+        &b"ffffffffffffffff"[..],
+        &b"99999999999999999999"[..],
+        &b"-1"[..],
+        &b"0"[..],
+        &b"HTTP/1.1 "[..],
+        &b"Content-Length: "[..],
+        &b"Transfer-Encoding: chunked\r\n"[..],
+        &b"Location: "[..],
+        &b"\xff\xfe"[..],
+        &b";"[..],
+        &b"\t"[..],
+    ]
+    let mut out = seed.to_vec()
+    let rounds = 1 + rng.below(6)
+    for _ in 0..rounds {
+        if out.is_empty() {
+            out.push(u8::saturating_from(rng.below(256)))
+            continue
+        }
+        let at = rng.below(out.len())
+        match rng.below(6) {
+            0 => out[at] = u8::saturating_from(rng.below(256))
+            1 => {
+                let _ = out.remove(at)
+            }
+            2 => out.truncate(at)
+            3 => {
+                let token = tokens[rng.below(tokens.len())]
+                for (index, &byte) in token.iter().enumerate() {
+                    out.insert(at + index, byte)
+                }
+            }
+            4 => {
+                let end = (at + 1 + rng.below(40)).min(out.len())
+                let piece = out[at..end].to_vec()
+                for (index, &byte) in piece.iter().enumerate() {
+                    out.insert(end + index, byte)
+                }
+            }
+            _ => {
+                let long = 1 + rng.below(70000)
+                let mut grown = out[..at].to_vec()
+                for index in 0..long {
+                    grown.push(b'a' + u8::saturating_from(index % 26))
+                }
+                grown.extend_from_slice(&out[at..])
+                out = grown
+            }
+        }
+    }
+    out
+}
+
+fn fuzz_case(index: u64, seeds: &[Vec<u8>]) -> Vec<u8> {
+    let mut rng = Lcg::new(index)
+    if index % 10 == 9 {
+        let size = rng.below(600)
+        let mut junk: Vec<u8> = Vec::new()
+        for _ in 0..size {
+            junk.push(u8::saturating_from(rng.below(256)))
+        }
+        return junk
+    }
+    let seed = &seeds[rng.below(seeds.len())]
+    mutate(seed, &mut rng)
+}
+
+#[test]
+fn v2_fuzzed_responses_return_ok_or_err_and_never_panic_or_hang() {
+    let seeds = Arc::new(fuzz_seeds())
+    let served = seeds.clone()
+    let server = Server::start(
+        script(
+            move fn(request, _) {
+                let digits: String = request.chars().skip(5).take_while(
+                    fn(c) { c.is_ascii_digit() },
+                ).collect()
+                let index = digits.parse::<u64>().unwrap_or(0)
+                vec![Act::Send(fuzz_case(index, &served)), Act::Close]
+            },
+        ),
+        None,
+    )
+    let client = Client::builder().connector(
+        Box::new(Fixed::new(vec![server.addr()])),
+    ).max_idle_per_host(0).max_redirects(3).total_timeout(Duration::from_secs(20)).build()
+    let mut hung: Vec<u64> = Vec::new()
+    let mut oks = 0
+    for index in 0..4000u64 {
+        let request = Request::get(&format("http://fuzz.example/{index}"))
+        let outcome = match client.send(&request, &CancelToken::new()) {
+            Ok(mut response) => response.body.read_all(1 << 20).map(fn(_) -> () { () })
+            Err(error) => Err(error)
+        }
+        match outcome {
+            Ok(_) => oks += 1
+            Err(error) => {
+                if error.is_timeout() {
+                    hung.push(index)
+                }
+            }
+        }
+    }
+    assert(hung.is_empty(), &format("hung cases: {hung:?}"))
+    assert(oks > 100, &format("only {oks} fuzz cases parsed"))
+}
+
+#[test]
+fn v2_the_decoder_never_panics_on_random_input() {
+    let good = flate::gzip::compress(&sample(5000), 6)
+    for index in 0..3000u64 {
+        let mut rng = Lcg::new(index + 77)
+        let mut data = if index % 3 == 0 {
+            let mut junk: Vec<u8> = Vec::new()
+            for _ in 0..rng.below(300) {
+                junk.push(u8::saturating_from(rng.below(256)))
+            }
+            junk
+        } else {
+            mutate(&good, &mut rng)
+        }
+        for coding in [pkg::encoding::Coding::Gzip, pkg::encoding::Coding::Deflate] {
+            let mut decoder = pkg::encoding::Decoder::new(coding)
+            let mut sink = [0u8; 512]
+            let step = 1 + rng.below(200)
+            let mut failed = false
+            for piece in data.chunks(step) {
+                if decoder.feed(piece).is_err() {
+                    failed = true
+                    break
+                }
+                while decoder.take(&mut sink) > 0 {}
+            }
+            if !failed {
+                let _ = decoder.finish()
+                while decoder.take(&mut sink) > 0 {}
+            }
+        }
+    }
+}
+
+// ---- redirect header hygiene ----------------------------------------------
+fn redirector(location: String) -> Server {
+    Server::start(
+        script(
+            move fn(_, _) {
+                vec![
+                    Act::Send(
+                        format(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n",
+                        ).into_bytes(),
+                    ),
+                ]
+            },
+        ),
+        None,
+    )
+}
+
+#[test]
+fn v2_a_cross_origin_redirect_drops_api_keys_and_marked_headers() {
+    let target = always_ok()
+    let first = redirector(target.url("/x"))
+    let request = Request::get(&first.url("/")).header("X-Api-Key", "k1").header(
+        "x-goog-api-key",
+        "k2",
+    ).header("X-Auth-Token", "k3").header("X-Amz-Security-Token", "k4").header(
+        "Api-Key",
+        "k5",
+    ).header("X-Keep", "kept").sensitive_header("X-Custom-Secret", "s3cret")
+    assert(Client::new().send(&request, &CancelToken::new()).unwrap().ok(), "followed")
+    let origin = first.requests()[0].clone()
+    assert(
+        origin.contains("X-Api-Key: k1\r\n") && origin.contains("X-Custom-Secret: s3cret\r\n"),
+        "origin",
+    )
+    let seen = target.requests()[0].to_ascii_lowercase()
+    for name in [
+        "x-api-key",
+        "x-goog-api-key",
+        "x-auth-token",
+        "x-amz-security-token",
+        "api-key",
+        "x-custom-secret",
+        "s3cret",
+    ] {
+        assert(!seen.contains(name), &format("{name} leaked"))
+    }
+    assert(seen.contains("x-keep: kept"), "plain header still forwarded")
+}
+
+#[test]
+fn v2_strict_redirect_headers_forward_nothing_cross_origin() {
+    let target = always_ok()
+    let first = redirector(target.url("/x"))
+    let client = Client::builder().strict_redirect_headers(true).header("X-Default", "d").build()
+    let request = Request::get(&first.url("/")).header("X-Keep", "kept")
+    assert(client.send(&request, &CancelToken::new()).unwrap().ok(), "followed")
+    assert(first.requests()[0].contains("X-Keep: kept\r\n"), "origin")
+    let seen = target.requests()[0].to_ascii_lowercase()
+    assert(!seen.contains("x-keep") && !seen.contains("x-default"), "nothing forwarded")
+}
+
+#[test]
+fn v2_a_same_origin_redirect_keeps_sensitive_headers() {
+    let server = Server::start(
+        script(
+            fn(_, n) {
+                if n == 0 {
+                    vec![
+                        Act::Send(
+                            b"HTTP/1.1 302 Found\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ),
+                    ]
+                } else {
+                    vec![Act::Send(ok("hi"))]
+                }
+            },
+        ),
+        None,
+    )
+    let request = Request::get(&server.url("/")).sensitive_header("X-Api-Key", "k")
+    assert(Client::new().send(&request, &CancelToken::new()).unwrap().ok(), "followed")
+    assert(server.requests().iter().all(fn(r) { r.contains("X-Api-Key: k\r\n") }), "kept")
+}
+
+#[test]
+fn v2_an_https_to_http_redirect_is_refused_unless_allowed() {
+    let (context, pin) = tls_pair()
+    let plain = always_ok()
+    let location = plain.url("/x")
+    let secure = Server::start(
+        script(
+            move fn(_, _) {
+                vec![
+                    Act::Send(
+                        format(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n",
+                        ).into_bytes(),
+                    ),
+                ]
+            },
+        ),
+        Some(context),
+    )
+    let strict = Client::builder().pinned(&pin).build()
+    let error = strict.send(
+        &Request::get(&secure.https("/")).bearer("s"),
+        &CancelToken::new(),
+    ).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Protocol)
+    assert(plain.requests().is_empty(), "the plain origin was never contacted")
+    let lax = Client::builder().pinned(&pin).allow_https_downgrade(true).build()
+    let request = Request::get(&secure.https("/")).bearer("s")
+    assert(lax.send(&request, &CancelToken::new()).unwrap().ok(), "allowed")
+    assert(!plain.requests()[0].contains("Authorization"), "credentials still dropped")
+}
+
+#[test]
+fn v2_proxy_connector_new_keeps_its_public_fields() {
+    let mut connector = ProxyConnector::new("http://127.0.0.1:1").unwrap()
+    assert(connector.http.is_some() && connector.https.is_some(), "both servers")
+    connector.no_proxy = vec!["example.com".to_string()]
+    assert(connector.bypasses("a.example.com") && !connector.bypasses("other.org"), "legacy list")
+    connector.http = None
+    assert(!connector.bypasses("other.org"), "bypass depends on the list only")
+}
+
+#[test]
+fn v2_multipart_headers_cannot_inject_lines() {
+    let form = Form::with_boundary("b\r\nX: 1").part(
+        Part::bytes("n", vec![1u8]).mime("a/b\r\nEvil: 1").header("H\r\nK", "v\r\nEvil: 2"),
+    )
+    let text = String::from_utf8_lossy(&form.to_bytes())
+    assert(!text.contains("\r\nEvil"), "no injected line")
+    assert(!form.content_type().contains("\r"), "boundary")
+    assert_eq(form.content_type().as_str(), "multipart/form-data; boundary=bX: 1")
+}
+
+#[test]
+fn v2_a_unicode_space_around_a_length_is_not_trimmed() {
+    let server = replying("HTTP/1.1 200 OK\r\nContent-Length:\u{a0}2\r\n\r\nhi".as_bytes())
+    assert(fetch(&server).is_err(), "NBSP is not a space")
+}

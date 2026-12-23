@@ -1,0 +1,9 @@
+//! stdout:
+//! aé
+//! exit: 134
+fn main() {
+    let mut s = String::from("aé")
+    s.truncate(3)
+    println("{s}")
+    s.truncate(2)
+}

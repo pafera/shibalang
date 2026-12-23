@@ -1,0 +1,52 @@
+// `watch` halves and `Option::insert` under
+// the interior-mutable store rule; `output_timeout` and a borrow that
+// outlives the channel are accepted.
+
+use std::sync::watch
+use std::time::Duration
+
+fn watch_sent() {
+    let (tx, rx) = watch::channel(None)
+    {
+        let s: String = "x"
+        tx.send(Some(&s)).unwrap() //~ E0805 12:22
+    }
+    println("{:?}", rx.borrow())
+}
+
+fn watch_clone_sent() {
+    let (tx, rx) = watch::channel(None)
+    let tx2 = tx.clone()
+    {
+        let s: String = "x"
+        tx2.send(Some(&s)).unwrap() //~ E0805 22:23
+    }
+    drop(tx)
+    println("{:?}", rx.borrow())
+}
+
+fn watch_ok() {
+    let s: String = "x"
+    let (tx, rx) = watch::channel(None)
+    tx.send(Some(&s)).unwrap()
+    println("{:?}", rx.borrow())
+}
+
+fn timeout_ok() {
+    let mut c = std::process::Command::new("/bin/sh")
+    c.arg("-c").arg("echo hi")
+    let out = c.output_timeout(Duration::from_secs(5)).unwrap()
+    println("{}", out.is_some())
+}
+
+fn insert_then_use() {
+    let mut o: Option<&String> = None
+    let r = {
+        let s: String = "y"
+        o.insert(&s) //~ E0805 46:18
+    }
+    println("{r}")
+}
+
+fn main() {
+}

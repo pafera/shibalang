@@ -1,0 +1,373 @@
+//! Character references: html5ever 0.38's `tokenizer/char_ref/mod.rs`. The
+//! sub-tokenizer is a small state machine the main tokenizer steps while it
+//! is `Some`; names resolve by binary search over the sorted entity table.
+use pkg::bufq::BufferQueue
+use pkg::entities_table::ENTITIES
+use pkg::tokenizer::Tokenizer
+use pkg::tokenizer::cmp_bytes
+use pkg::types::TokenSink
+
+/// 0 for "no entry in the spec's table": the 27 holes of the C1 range map to themselves.
+const C1_REPLACEMENTS: [u32; 32] = [
+    0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122,
+    0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178,
+]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CrState {
+    Begin
+    Octothorpe
+    Numeric(u32)
+    NumericSemicolon
+    Named
+    BogusName
+}
+
+pub struct CharRefTokenizer {
+    state: CrState
+    is_consumed_in_attribute: bool
+    num: u32
+    num_too_big: bool
+    seen_digit: bool
+    hex_marker: Option<char>
+    name_buf: String
+    name_match: Option<(u32, u32)>
+    name_len: usize
+}
+
+/// `(status, c1, c2, n)`: status 0 = done with `n` characters, 1 = stuck, 2 = progress.
+type Out = (u32, char, char, u32)
+
+fn done_empty() -> Out {
+    (0, '\0', '\0', 0)
+}
+
+fn done_one(c: char) -> Out {
+    (0, c, '\0', 1)
+}
+
+fn stuck() -> Out {
+    (1, '\0', '\0', 0)
+}
+
+fn progress() -> Out {
+    (2, '\0', '\0', 0)
+}
+
+/// 0 = not a prefix of any name, 1 = a proper prefix, 2 = a name (then `a`, `b` are its code points).
+fn lookup(name: &str) -> (u32, u32, u32) {
+    let nb = name.as_bytes()
+    let mut lo = 0
+    let mut hi = ENTITIES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if cmp_bytes(ENTITIES[mid].0.as_bytes(), nb) < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= ENTITIES.len() {
+        return (0, 0, 0)
+    }
+    let e = ENTITIES[lo]
+    let eb = e.0.as_bytes()
+    if eb.len() < nb.len() {
+        return (0, 0, 0)
+    }
+    for (i, &item) in nb.iter().enumerate() {
+        if eb[i] != item {
+            return (0, 0, 0)
+        }
+    }
+    if eb.len() == nb.len() {
+        (2, e.1, e.2)
+    } else {
+        (1, 0, 0)
+    }
+}
+
+fn conv(n: u32) -> char {
+    char::from_u32(n).unwrap_or('\u{fffd}')
+}
+
+impl CharRefTokenizer {
+    pub fn new(is_consumed_in_attribute: bool) -> CharRefTokenizer {
+        CharRefTokenizer {
+            state: CrState::Begin,
+            is_consumed_in_attribute,
+            num: 0,
+            num_too_big: false,
+            seen_digit: false,
+            hex_marker: None,
+            name_buf: String::new(),
+            name_match: None,
+            name_len: 0,
+        }
+    }
+    fn unconsume_numeric<S>(
+        &mut self,
+        t: &mut Tokenizer<S>,
+        input: &mut BufferQueue,
+    ) -> Out where S: TokenSink {
+        let mut un = String::new()
+        un.push('#')
+        if let Some(c) = self.hex_marker {
+            un.push(c)
+        }
+        input.push_front(un)
+        t.emit_error("Numeric character reference without digits")
+        done_empty()
+    }
+    fn finish_numeric<S>(&mut self, t: &mut Tokenizer<S>) -> Out where S: TokenSink {
+        let n = self.num
+        let (c, error) = if n > 0x10FFFF || self.num_too_big {
+            ('\u{fffd}', true)
+        } else if n == 0 || (n >= 0xD800 && n <= 0xDFFF) {
+            ('\u{fffd}', true)
+        } else if n >= 0x80 && n <= 0x9F {
+            let r = C1_REPLACEMENTS[(n - 0x80) as usize]
+            if r != 0 {
+                (conv(r), true)
+            } else {
+                (conv(n), true)
+            }
+        } else if (n >= 0x01 && n <= 0x08) || n == 0x0B || (n >= 0x0D && n <= 0x1F) || n == 0x7F ||
+            (n >= 0xFDD0 && n <= 0xFDEF) {
+            (conv(n), true)
+        } else if (n & 0xFFFE) == 0xFFFE {
+            (conv(n), true)
+        } else {
+            (conv(n), false)
+        }
+        if error {
+            t.emit_error("Invalid numeric character reference")
+        }
+        done_one(c)
+    }
+    fn unconsume_name(&mut self, input: &mut BufferQueue) {
+        let b = std::mem::replace(&mut self.name_buf, String::new())
+        input.push_front(b)
+    }
+    fn finish_named<S>(
+        &mut self,
+        t: &mut Tokenizer<S>,
+        input: &mut BufferQueue,
+        end_char: Option<char>,
+    ) -> Out where S: TokenSink {
+        match self.name_match {
+            None => {
+                if let Some(c) = end_char {
+                    if c.is_ascii_alphanumeric() {
+                        self.state = CrState::BogusName
+                        return progress()
+                    }
+                    if c == ';' && self.name_buf.len() > 1 {
+                        t.emit_error("Invalid character reference")
+                    }
+                }
+                self.unconsume_name(input)
+                done_empty()
+            }
+            Some((c1, c2)) => {
+                let name_len = self.name_len
+                let last_matched = self.name_buf[name_len - 1..].chars().next().unwrap()
+                let next_after = if name_len == self.name_buf.len() {
+                    None
+                } else {
+                    self.name_buf[name_len..].chars().next()
+                }
+                let mut unconsume_all = false
+                if last_matched != ';' {
+                    match next_after {
+                        Some('=') if self.is_consumed_in_attribute => unconsume_all = true
+                        Some(c) if self.is_consumed_in_attribute &&
+                            c.is_ascii_alphanumeric() => unconsume_all = true
+                        _ => t.emit_error("Character reference does not end with semicolon")
+                    }
+                }
+                if unconsume_all {
+                    self.unconsume_name(input)
+                    done_empty()
+                } else {
+                    input.push_front(self.name_buf[name_len..].to_string())
+                    t.clear_ignore_lf()
+                    (
+                        0,
+                        conv(c1),
+                        conv(c2),
+                        if c2 == 0 {
+                            1
+                        } else {
+                            2
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// One step of the sub-tokenizer.
+pub fn cr_step<S>(
+    t: &mut Tokenizer<S>,
+    cr: &mut CharRefTokenizer,
+    input: &mut BufferQueue,
+) -> Out where S: TokenSink {
+    match cr.state {
+        CrState::Begin => {
+            match t.peek(input) {
+                Some(c) => {
+                    if c.is_ascii_alphanumeric() {
+                        cr.state = CrState::Named
+                        progress()
+                    } else if c == '#' {
+                        t.discard_char(input)
+                        cr.state = CrState::Octothorpe
+                        progress()
+                    } else {
+                        done_empty()
+                    }
+                }
+                None => stuck()
+            }
+        }
+        CrState::Octothorpe => {
+            match t.peek(input) {
+                Some(c) => {
+                    if c == 'x' || c == 'X' {
+                        t.discard_char(input)
+                        cr.hex_marker = Some(c)
+                        cr.state = CrState::Numeric(16)
+                    } else {
+                        cr.hex_marker = None
+                        cr.state = CrState::Numeric(10)
+                    }
+                    progress()
+                }
+                None => stuck()
+            }
+        }
+        CrState::Numeric(base) => {
+            let Some(c) = t.peek(input) else {
+                return stuck()
+            }
+            match c.to_digit(base) {
+                Some(n) => {
+                    t.discard_char(input)
+                    cr.num = cr.num.wrapping_mul(base)
+                    if cr.num > 0x10FFFF {
+                        cr.num_too_big = true
+                    }
+                    cr.num = cr.num.wrapping_add(n)
+                    cr.seen_digit = true
+                    progress()
+                }
+                None => {
+                    if !cr.seen_digit {
+                        cr.unconsume_numeric(t, input)
+                    } else {
+                        cr.state = CrState::NumericSemicolon
+                        progress()
+                    }
+                }
+            }
+        }
+        CrState::NumericSemicolon => {
+            match t.peek(input) {
+                Some(';') => t.discard_char(input)
+                Some(_) => t.emit_error("Semicolon missing after numeric character reference")
+                None => return stuck()
+            }
+            cr.finish_numeric(t)
+        }
+        CrState::Named => {
+            let Some(c) = t.peek(input) else {
+                return stuck()
+            }
+            t.discard_char(input)
+            cr.name_buf.push(c)
+            let (kind, a, b) = lookup(&cr.name_buf)
+            if kind == 2 {
+                cr.name_match = Some((a, b))
+                cr.name_len = cr.name_buf.len()
+                progress()
+            } else if kind == 1 {
+                progress()
+            } else {
+                cr.finish_named(t, input, Some(c))
+            }
+        }
+        CrState::BogusName => {
+            let Some(c) = t.peek(input) else {
+                return stuck()
+            }
+            t.discard_char(input)
+            cr.name_buf.push(c)
+            if c.is_ascii_alphanumeric() {
+                return progress()
+            }
+            if c == ';' {
+                t.emit_error("Invalid character reference")
+            }
+            cr.unconsume_name(input)
+            done_empty()
+        }
+    }
+}
+
+/// The input ended inside a reference: `(c1, c2, n)` of what to emit.
+pub fn cr_end_of_file<S>(
+    t: &mut Tokenizer<S>,
+    cr: &mut CharRefTokenizer,
+    input: &mut BufferQueue,
+) -> (char, char, u32) where S: TokenSink {
+    loop {
+        let out = match cr.state {
+            CrState::Begin => done_empty()
+            CrState::Numeric(_) => {
+                if !cr.seen_digit {
+                    cr.unconsume_numeric(t, input)
+                } else {
+                    t.emit_error("EOF in numeric character reference")
+                    cr.finish_numeric(t)
+                }
+            }
+            CrState::NumericSemicolon => {
+                t.emit_error("EOF in numeric character reference")
+                cr.finish_numeric(t)
+            }
+            CrState::Named => cr.finish_named(t, input, None)
+            CrState::BogusName => {
+                cr.unconsume_name(input)
+                done_empty()
+            }
+            CrState::Octothorpe => {
+                input.push_front("#".to_string())
+                t.emit_error("EOF after '#' in character reference")
+                done_empty()
+            }
+        }
+        if out.0 == 0 {
+            return (out.1, out.2, out.3)
+        }
+        if out.0 == 1 {
+            return ('\0', '\0', 0)
+        }
+    }
+}
+
+/// The characters a named reference stands for (`name` without `&`, e.g. `"amp;"`), if it is one.
+pub fn decode_entity_for_test(name: &str) -> Option<String> {
+    let (kind, a, b) = lookup(name)
+    if kind != 2 {
+        return None
+    }
+    let mut s = String::new()
+    s.push(conv(a))
+    if b != 0 {
+        s.push(conv(b))
+    }
+    Some(s)
+}

@@ -1,0 +1,17 @@
+// `println!()` is a blank line; `print!()` is an error, as in Rust.
+fn main() {
+    println!()
+//~ W0006 3:12
+//~ fix: (""
+    eprintln!( )
+//~ W0006 6:13
+//~ fix: (""
+    print!()
+//~ E0713 9:5
+//~ W0006 9:10
+//~ fix: 
+    eprint!()
+//~ E0713 13:5
+//~ W0006 13:11
+//~ fix: 
+}

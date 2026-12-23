@@ -1,0 +1,25 @@
+// `!` coerces to any type, so a diverging initializer is a fresh
+// variable, not a `!` a tuple pattern cannot match. rustc: the destructuring
+// assignment is accepted (the places already have types) and the `let` asks
+// for an annotation (E0284).
+fn accepted() -> i32 {
+    let mut a = 0
+    let mut b = 0
+    (a, b) = return 5
+    a + b
+}
+
+fn needs_annotation() -> i32 {
+    let (a, b) = return 5 //~ E0722 13:9
+    a + b
+}
+
+// A written type on the pattern is the ordinary case, and still accepted.
+fn annotated() -> i32 {
+    let (a, b): (i32, i32) = return 5
+    a + b
+}
+
+fn main() {
+    println("{} {}", accepted(), annotated())
+}

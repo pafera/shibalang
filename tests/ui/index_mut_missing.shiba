@@ -1,0 +1,100 @@
+// A mutable index of a type with `Index` but no `IndexMut` is refused.
+// rustc reports E0596 for an `FnMut` call and E0594 for a write; both are
+// E0809 here, shibac's code for E0596.
+use std::ops::IndexMut
+use std::ops::Index
+
+struct M {
+    x: [Box<dyn FnMut() -> i32>; 1]
+}
+
+impl Index<usize> for M {
+    type Output = Box<dyn FnMut() -> i32>
+    fn index(&self, _i: usize) -> &Self::Output { &self.x[0] }
+}
+
+// An `FnMut` call borrows the place `&mut`, through `IndexMut`.
+fn r1(m: &mut M) -> i32 {
+//~ E0809 19:5
+    m[0]()
+}
+
+// A write needs `IndexMut` too.
+fn r2(m: &mut M) {
+//~ E0809 25:5
+    m[0] = Box::new(fn() -> i32 { 1 })
+}
+
+// And so does an explicit `&mut`.
+fn r3(m: &mut M) {
+//~ E0809 31:19
+    let _r = &mut m[0]
+}
+
+// A deref around the index is the same `&mut` borrow of the place.
+fn r4(m: &mut M) -> i32 {
+    (*m[0])()
+//~ E0809 36:7
+}
+
+fn r5(m: &mut Vec<M>) -> i32 {
+    (*m[0][0])()
+//~ E0809 41:7
+}
+
+// The same type with `IndexMut` accepts all three.
+struct N {
+    x: [Box<dyn FnMut() -> i32>; 1]
+}
+
+impl Index<usize> for N {
+    type Output = Box<dyn FnMut() -> i32>
+    fn index(&self, _i: usize) -> &Self::Output { &self.x[0] }
+}
+
+impl IndexMut<usize> for N {
+    fn index_mut(&mut self, _i: usize) -> &mut Self::Output { &mut self.x[0] }
+}
+
+fn a1(n: &mut N) -> i32 {
+    n[0]()
+}
+
+fn a2(n: &mut N) {
+    n[0] = Box::new(fn() -> i32 { 1 })
+}
+
+fn a3(n: &mut N) {
+    let _r = &mut n[0]
+}
+
+// A shared index of the `Index`-only type is a read, so it accepts.
+fn a4(m: &M) -> i32 {
+    let _f = &m[0]
+    0
+}
+
+// Builtin indexing needs no `IndexMut`: `Vec`, an array and a slice.
+fn a5(v: &mut Vec<i32>) {
+    v[0] = 1
+}
+
+fn a6() {
+    let mut a = [1, 2]
+    a[0] = 3
+    let _r = &mut a[1]
+}
+
+fn a7(s: &mut [i32]) {
+    s[0] = 1
+}
+
+fn main() {
+    a1(&mut N { x: [Box::new(fn() -> i32 { 0 })] })
+    a2(&mut N { x: [Box::new(fn() -> i32 { 0 })] })
+    a3(&mut N { x: [Box::new(fn() -> i32 { 0 })] })
+    a4(&M { x: [Box::new(fn() -> i32 { 0 })] })
+    a5(&mut vec![0])
+    a6()
+    a7(&mut [0])
+}

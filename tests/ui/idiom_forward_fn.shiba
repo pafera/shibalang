@@ -1,0 +1,63 @@
+// `W0008` `forward_fn`: a closure that only calls a plain `fn` with its own
+// parameters, in order, is that `fn`.
+struct Ctx {
+    base: i64
+}
+
+fn handle(c: &Ctx, n: &mut i64) -> i64 {
+    *n += c.base
+    *n
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn first<T>(a: T, b: T) -> T {
+    a
+}
+
+fn text(s: &str) -> usize {
+    s.len()
+}
+
+struct Tool {
+    base: i64
+}
+
+impl Tool {
+    fn run(&self, a: i64) -> i64 {
+        a + self.base
+    }
+}
+
+fn boxed() -> Box<dyn Fn(&Ctx, &mut i64) -> i64> {
+    Box::new(fn(c: &Ctx, n: &mut i64) -> i64 { handle(c, n) })
+//~ W0008 35:14
+//~ fix:
+//~ fix-ok
+}
+
+fn summed(x: i64) -> i64 {
+    let f = fn(a: i64, b: i64) -> i64 { add(a, b) }
+//~ W0008 42:13
+//~ fix:
+//~ fix-ok
+    f(x, x)
+}
+
+fn piped(v: &Vec<String>) -> Vec<usize> {
+    v.iter().map(fn(s) { text(s) }).collect()
+}
+
+fn kept(x: i64, base: i64) -> i64 {
+    let a = fn(p: i64, q: i64) -> i64 { add(q, p) }
+    let b = fn(p: &Ctx) -> i64 { p.base }
+    let c = fn(p: i64, q: i64) -> i64 { first(p, q) }
+    let d = fn(p: i64) -> i64 { add(p, base) }
+    let e = fn(p: i64) -> i64 { Tool { base: 1 }.run(p) }
+    let f = fn(p: &String) -> usize { text(p) }
+    let g = fn(p: i64) -> i64 { add(p, p) }
+    f(&String::new())
+    a(x, x) + b(&Ctx { base: 1 }) + c(x, x) + d(x) + e(x) + g(x)
+}

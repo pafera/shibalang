@@ -1,0 +1,116 @@
+//! stdout:
+//! 7
+//! 1
+//! 2
+//! null
+//! 3
+//! [1,2]
+//! {"x":1}
+//! {"id":1,"m":null,"w":"a"}
+//! {"A":4}
+//! {"B":{"id":5}}
+//! {"a":1,"x":2}
+//! Id(7)
+//! invalid type: sequence, expected an integer
+//! Nest(W(Id(2)))
+//! M(None)
+//! M(Some(3))
+//! L([Id(1), Id(2)])
+//! WP(P { x: 1 })
+//! S { id: Id(1), m: M(None), w: W("a") }
+//! missing field `m`
+//! A(Id(4))
+//! F { a: 1, p: WP(P { x: 2 }) }
+//! D(P { x: 1 })
+//! Lax(0) Lax(4)
+//! exit: 0
+// A newtype struct is its field's JSON, as serde's.
+use std::json
+
+#[derive(Serialize, Deserialize, Debug)]
+struct Id(u64)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct W<T>(T)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct Nest(W<Id>)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct M(Option<u8>)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct L(Vec<Id>)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct P { x: i64 }
+
+#[derive(Serialize, Deserialize, Debug)]
+struct WP(P)
+
+#[derive(Serialize, Deserialize, Debug)]
+struct S {
+    id: Id
+    m: M
+    w: W<String>
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+enum E {
+    A(Id)
+    B { id: Id }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct F {
+    a: i64
+    #[json(flatten)]
+    p: WP
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(deny_unknown_fields)]
+struct D(P)
+
+#[derive(Deserialize, Debug)]
+#[json(lenient)]
+struct Lax(i64)
+
+fn read<T>(text: &str) -> String where T: json::Deserialize + std::fmt::Debug {
+    let got: Result<T, json::JsonError> = json::from_str(text)
+    match got {
+        Ok(v) => {
+            format("{v:?}")
+        }
+        Err(e) => {
+            format("{e}")
+        }
+    }
+}
+
+fn main() {
+    println("{}", json::to_string(&Id(7)))
+    println("{}", json::to_string(&W(Id(1))))
+    println("{}", json::to_string(&Nest(W(Id(2)))))
+    println("{}", json::to_string(&M(None)))
+    println("{}", json::to_string(&M(Some(3))))
+    println("{}", json::to_string(&L(vec![Id(1), Id(2)])))
+    println("{}", json::to_string(&WP(P { x: 1 })))
+    println("{}", json::to_string(&S { id: Id(1), m: M(None), w: W(String::from("a")) }))
+    println("{}", json::to_string(&E::A(Id(4))))
+    println("{}", json::to_string(&E::B { id: Id(5) }))
+    println("{}", json::to_string(&F { a: 1, p: WP(P { x: 2 }) }))
+    println("{}", read::<Id>("7"))
+    println("{}", read::<Id>("[7]"))
+    println("{}", read::<Nest>("2"))
+    println("{}", read::<M>("null"))
+    println("{}", read::<M>("3"))
+    println("{}", read::<L>("[1,2]"))
+    println("{}", read::<WP>("{\"x\":1}"))
+    println("{}", read::<S>("{\"id\":1,\"m\":null,\"w\":\"a\"}"))
+    println("{}", read::<S>("{\"id\":1,\"w\":\"a\"}"))
+    println("{}", read::<E>("{\"A\":4}"))
+    println("{}", read::<F>("{\"a\":1,\"x\":2}"))
+    println("{}", read::<D>("{\"x\":1,\"y\":2}"))
+    println("{} {}", read::<Lax>("\"no\""), read::<Lax>("4"))
+}

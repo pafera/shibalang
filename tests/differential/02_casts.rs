@@ -1,0 +1,31 @@
+fn main() {
+    let x: i32 = -1;
+    println!("{}", x as u32);
+    println!("{}", x as u8);
+    println!("{}", x as u64);
+    println!("{}", 300i32 as u8);
+    println!("{}", 200u8 as i8);
+    println!("{}", -128i8 as i32);
+    println!("{}", u64::MAX as i64);
+    println!("{}", 3.99f64 as i32);
+    println!("{}", -3.99f64 as i32);
+    println!("{}", 1e20f64 as i32);
+    println!("{}", -1e20f64 as i32);
+    println!("{}", f64::NAN as i32);
+    println!("{}", -1.5f64 as u8);
+    println!("{}", 300.0f64 as u8);
+    println!("{:?}", 255u8 as f32);
+    println!("{}", 'a' as u8 + 1);
+    println!("{}", (b'a' + 2) as char);
+    println!("{}", 0x1F600u32 as u8);
+    println!("{}", true as i32 + true as i32);
+    println!("{}", i64::MIN as i32);
+    println!("{}", (x as u32 & 0xff) as u8 ^ 0x0f);
+    println!("{}", x as u32 >> 28);
+    println!("{}", usize::MAX as u32);
+    println!("{:?}", 16777217i32 as f32);
+    println!("{:?}", 2.5f32 as f64 * 2.0);
+    println!("{}", x as i64 as u64 >> 60);
+    println!("{}", x as u8 as i32);
+    println!("{}", (x as u8) as i8 as i64);
+}

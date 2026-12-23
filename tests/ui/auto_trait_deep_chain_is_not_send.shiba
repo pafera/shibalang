@@ -1,0 +1,928 @@
+// Removing the budget for auto traits must not become "everything is `Send`".
+//
+// A finite structure ends at a leaf that fails, so the recursion terminates on its own.
+// This chain is deep enough to exhaust any budget a cycle would need, and it never
+// repeats a (trait, type) pair, so it must stay refused — rustc says
+// `error[E0277]: Rc<u8> cannot be sent between threads safely`.
+//
+// This is the guard: any fix that answers "yes" on running out of budget accepts it.
+use std::rc::Rc
+
+trait Facade: Send + Sync {
+    fn id(&self) -> &str
+}
+
+struct Bad0 {
+    r: Rc<u8>
+}
+struct Bad1 {
+    prev: Bad0
+}
+struct Bad2 {
+    prev: Bad1
+}
+struct Bad3 {
+    prev: Bad2
+}
+struct Bad4 {
+    prev: Bad3
+}
+struct Bad5 {
+    prev: Bad4
+}
+struct Bad6 {
+    prev: Bad5
+}
+struct Bad7 {
+    prev: Bad6
+}
+struct Bad8 {
+    prev: Bad7
+}
+struct Bad9 {
+    prev: Bad8
+}
+struct Bad10 {
+    prev: Bad9
+}
+struct Bad11 {
+    prev: Bad10
+}
+struct Bad12 {
+    prev: Bad11
+}
+struct Bad13 {
+    prev: Bad12
+}
+struct Bad14 {
+    prev: Bad13
+}
+struct Bad15 {
+    prev: Bad14
+}
+struct Bad16 {
+    prev: Bad15
+}
+struct Bad17 {
+    prev: Bad16
+}
+struct Bad18 {
+    prev: Bad17
+}
+struct Bad19 {
+    prev: Bad18
+}
+struct Bad20 {
+    prev: Bad19
+}
+struct Bad21 {
+    prev: Bad20
+}
+struct Bad22 {
+    prev: Bad21
+}
+struct Bad23 {
+    prev: Bad22
+}
+struct Bad24 {
+    prev: Bad23
+}
+struct Bad25 {
+    prev: Bad24
+}
+struct Bad26 {
+    prev: Bad25
+}
+struct Bad27 {
+    prev: Bad26
+}
+struct Bad28 {
+    prev: Bad27
+}
+struct Bad29 {
+    prev: Bad28
+}
+struct Bad30 {
+    prev: Bad29
+}
+struct Bad31 {
+    prev: Bad30
+}
+struct Bad32 {
+    prev: Bad31
+}
+struct Bad33 {
+    prev: Bad32
+}
+struct Bad34 {
+    prev: Bad33
+}
+struct Bad35 {
+    prev: Bad34
+}
+struct Bad36 {
+    prev: Bad35
+}
+struct Bad37 {
+    prev: Bad36
+}
+struct Bad38 {
+    prev: Bad37
+}
+struct Bad39 {
+    prev: Bad38
+}
+struct Bad40 {
+    prev: Bad39
+}
+struct Bad41 {
+    prev: Bad40
+}
+struct Bad42 {
+    prev: Bad41
+}
+struct Bad43 {
+    prev: Bad42
+}
+struct Bad44 {
+    prev: Bad43
+}
+struct Bad45 {
+    prev: Bad44
+}
+struct Bad46 {
+    prev: Bad45
+}
+struct Bad47 {
+    prev: Bad46
+}
+struct Bad48 {
+    prev: Bad47
+}
+struct Bad49 {
+    prev: Bad48
+}
+struct Bad50 {
+    prev: Bad49
+}
+struct Bad51 {
+    prev: Bad50
+}
+struct Bad52 {
+    prev: Bad51
+}
+struct Bad53 {
+    prev: Bad52
+}
+struct Bad54 {
+    prev: Bad53
+}
+struct Bad55 {
+    prev: Bad54
+}
+struct Bad56 {
+    prev: Bad55
+}
+struct Bad57 {
+    prev: Bad56
+}
+struct Bad58 {
+    prev: Bad57
+}
+struct Bad59 {
+    prev: Bad58
+}
+struct Bad60 {
+    prev: Bad59
+}
+struct Bad61 {
+    prev: Bad60
+}
+struct Bad62 {
+    prev: Bad61
+}
+struct Bad63 {
+    prev: Bad62
+}
+struct Bad64 {
+    prev: Bad63
+}
+struct Bad65 {
+    prev: Bad64
+}
+struct Bad66 {
+    prev: Bad65
+}
+struct Bad67 {
+    prev: Bad66
+}
+struct Bad68 {
+    prev: Bad67
+}
+struct Bad69 {
+    prev: Bad68
+}
+struct Bad70 {
+    prev: Bad69
+}
+struct Bad71 {
+    prev: Bad70
+}
+struct Bad72 {
+    prev: Bad71
+}
+struct Bad73 {
+    prev: Bad72
+}
+struct Bad74 {
+    prev: Bad73
+}
+struct Bad75 {
+    prev: Bad74
+}
+struct Bad76 {
+    prev: Bad75
+}
+struct Bad77 {
+    prev: Bad76
+}
+struct Bad78 {
+    prev: Bad77
+}
+struct Bad79 {
+    prev: Bad78
+}
+struct Bad80 {
+    prev: Bad79
+}
+struct Bad81 {
+    prev: Bad80
+}
+struct Bad82 {
+    prev: Bad81
+}
+struct Bad83 {
+    prev: Bad82
+}
+struct Bad84 {
+    prev: Bad83
+}
+struct Bad85 {
+    prev: Bad84
+}
+struct Bad86 {
+    prev: Bad85
+}
+struct Bad87 {
+    prev: Bad86
+}
+struct Bad88 {
+    prev: Bad87
+}
+struct Bad89 {
+    prev: Bad88
+}
+struct Bad90 {
+    prev: Bad89
+}
+struct Bad91 {
+    prev: Bad90
+}
+struct Bad92 {
+    prev: Bad91
+}
+struct Bad93 {
+    prev: Bad92
+}
+struct Bad94 {
+    prev: Bad93
+}
+struct Bad95 {
+    prev: Bad94
+}
+struct Bad96 {
+    prev: Bad95
+}
+struct Bad97 {
+    prev: Bad96
+}
+struct Bad98 {
+    prev: Bad97
+}
+struct Bad99 {
+    prev: Bad98
+}
+struct Bad100 {
+    prev: Bad99
+}
+struct Bad101 {
+    prev: Bad100
+}
+struct Bad102 {
+    prev: Bad101
+}
+struct Bad103 {
+    prev: Bad102
+}
+struct Bad104 {
+    prev: Bad103
+}
+struct Bad105 {
+    prev: Bad104
+}
+struct Bad106 {
+    prev: Bad105
+}
+struct Bad107 {
+    prev: Bad106
+}
+struct Bad108 {
+    prev: Bad107
+}
+struct Bad109 {
+    prev: Bad108
+}
+struct Bad110 {
+    prev: Bad109
+}
+struct Bad111 {
+    prev: Bad110
+}
+struct Bad112 {
+    prev: Bad111
+}
+struct Bad113 {
+    prev: Bad112
+}
+struct Bad114 {
+    prev: Bad113
+}
+struct Bad115 {
+    prev: Bad114
+}
+struct Bad116 {
+    prev: Bad115
+}
+struct Bad117 {
+    prev: Bad116
+}
+struct Bad118 {
+    prev: Bad117
+}
+struct Bad119 {
+    prev: Bad118
+}
+struct Bad120 {
+    prev: Bad119
+}
+struct Bad121 {
+    prev: Bad120
+}
+struct Bad122 {
+    prev: Bad121
+}
+struct Bad123 {
+    prev: Bad122
+}
+struct Bad124 {
+    prev: Bad123
+}
+struct Bad125 {
+    prev: Bad124
+}
+struct Bad126 {
+    prev: Bad125
+}
+struct Bad127 {
+    prev: Bad126
+}
+struct Bad128 {
+    prev: Bad127
+}
+struct Bad129 {
+    prev: Bad128
+}
+struct Bad130 {
+    prev: Bad129
+}
+struct Bad131 {
+    prev: Bad130
+}
+struct Bad132 {
+    prev: Bad131
+}
+struct Bad133 {
+    prev: Bad132
+}
+struct Bad134 {
+    prev: Bad133
+}
+struct Bad135 {
+    prev: Bad134
+}
+struct Bad136 {
+    prev: Bad135
+}
+struct Bad137 {
+    prev: Bad136
+}
+struct Bad138 {
+    prev: Bad137
+}
+struct Bad139 {
+    prev: Bad138
+}
+struct Bad140 {
+    prev: Bad139
+}
+struct Bad141 {
+    prev: Bad140
+}
+struct Bad142 {
+    prev: Bad141
+}
+struct Bad143 {
+    prev: Bad142
+}
+struct Bad144 {
+    prev: Bad143
+}
+struct Bad145 {
+    prev: Bad144
+}
+struct Bad146 {
+    prev: Bad145
+}
+struct Bad147 {
+    prev: Bad146
+}
+struct Bad148 {
+    prev: Bad147
+}
+struct Bad149 {
+    prev: Bad148
+}
+struct Bad150 {
+    prev: Bad149
+}
+struct Bad151 {
+    prev: Bad150
+}
+struct Bad152 {
+    prev: Bad151
+}
+struct Bad153 {
+    prev: Bad152
+}
+struct Bad154 {
+    prev: Bad153
+}
+struct Bad155 {
+    prev: Bad154
+}
+struct Bad156 {
+    prev: Bad155
+}
+struct Bad157 {
+    prev: Bad156
+}
+struct Bad158 {
+    prev: Bad157
+}
+struct Bad159 {
+    prev: Bad158
+}
+struct Bad160 {
+    prev: Bad159
+}
+struct Bad161 {
+    prev: Bad160
+}
+struct Bad162 {
+    prev: Bad161
+}
+struct Bad163 {
+    prev: Bad162
+}
+struct Bad164 {
+    prev: Bad163
+}
+struct Bad165 {
+    prev: Bad164
+}
+struct Bad166 {
+    prev: Bad165
+}
+struct Bad167 {
+    prev: Bad166
+}
+struct Bad168 {
+    prev: Bad167
+}
+struct Bad169 {
+    prev: Bad168
+}
+struct Bad170 {
+    prev: Bad169
+}
+struct Bad171 {
+    prev: Bad170
+}
+struct Bad172 {
+    prev: Bad171
+}
+struct Bad173 {
+    prev: Bad172
+}
+struct Bad174 {
+    prev: Bad173
+}
+struct Bad175 {
+    prev: Bad174
+}
+struct Bad176 {
+    prev: Bad175
+}
+struct Bad177 {
+    prev: Bad176
+}
+struct Bad178 {
+    prev: Bad177
+}
+struct Bad179 {
+    prev: Bad178
+}
+struct Bad180 {
+    prev: Bad179
+}
+struct Bad181 {
+    prev: Bad180
+}
+struct Bad182 {
+    prev: Bad181
+}
+struct Bad183 {
+    prev: Bad182
+}
+struct Bad184 {
+    prev: Bad183
+}
+struct Bad185 {
+    prev: Bad184
+}
+struct Bad186 {
+    prev: Bad185
+}
+struct Bad187 {
+    prev: Bad186
+}
+struct Bad188 {
+    prev: Bad187
+}
+struct Bad189 {
+    prev: Bad188
+}
+struct Bad190 {
+    prev: Bad189
+}
+struct Bad191 {
+    prev: Bad190
+}
+struct Bad192 {
+    prev: Bad191
+}
+struct Bad193 {
+    prev: Bad192
+}
+struct Bad194 {
+    prev: Bad193
+}
+struct Bad195 {
+    prev: Bad194
+}
+struct Bad196 {
+    prev: Bad195
+}
+struct Bad197 {
+    prev: Bad196
+}
+struct Bad198 {
+    prev: Bad197
+}
+struct Bad199 {
+    prev: Bad198
+}
+struct Bad200 {
+    prev: Bad199
+}
+struct Bad201 {
+    prev: Bad200
+}
+struct Bad202 {
+    prev: Bad201
+}
+struct Bad203 {
+    prev: Bad202
+}
+struct Bad204 {
+    prev: Bad203
+}
+struct Bad205 {
+    prev: Bad204
+}
+struct Bad206 {
+    prev: Bad205
+}
+struct Bad207 {
+    prev: Bad206
+}
+struct Bad208 {
+    prev: Bad207
+}
+struct Bad209 {
+    prev: Bad208
+}
+struct Bad210 {
+    prev: Bad209
+}
+struct Bad211 {
+    prev: Bad210
+}
+struct Bad212 {
+    prev: Bad211
+}
+struct Bad213 {
+    prev: Bad212
+}
+struct Bad214 {
+    prev: Bad213
+}
+struct Bad215 {
+    prev: Bad214
+}
+struct Bad216 {
+    prev: Bad215
+}
+struct Bad217 {
+    prev: Bad216
+}
+struct Bad218 {
+    prev: Bad217
+}
+struct Bad219 {
+    prev: Bad218
+}
+struct Bad220 {
+    prev: Bad219
+}
+struct Bad221 {
+    prev: Bad220
+}
+struct Bad222 {
+    prev: Bad221
+}
+struct Bad223 {
+    prev: Bad222
+}
+struct Bad224 {
+    prev: Bad223
+}
+struct Bad225 {
+    prev: Bad224
+}
+struct Bad226 {
+    prev: Bad225
+}
+struct Bad227 {
+    prev: Bad226
+}
+struct Bad228 {
+    prev: Bad227
+}
+struct Bad229 {
+    prev: Bad228
+}
+struct Bad230 {
+    prev: Bad229
+}
+struct Bad231 {
+    prev: Bad230
+}
+struct Bad232 {
+    prev: Bad231
+}
+struct Bad233 {
+    prev: Bad232
+}
+struct Bad234 {
+    prev: Bad233
+}
+struct Bad235 {
+    prev: Bad234
+}
+struct Bad236 {
+    prev: Bad235
+}
+struct Bad237 {
+    prev: Bad236
+}
+struct Bad238 {
+    prev: Bad237
+}
+struct Bad239 {
+    prev: Bad238
+}
+struct Bad240 {
+    prev: Bad239
+}
+struct Bad241 {
+    prev: Bad240
+}
+struct Bad242 {
+    prev: Bad241
+}
+struct Bad243 {
+    prev: Bad242
+}
+struct Bad244 {
+    prev: Bad243
+}
+struct Bad245 {
+    prev: Bad244
+}
+struct Bad246 {
+    prev: Bad245
+}
+struct Bad247 {
+    prev: Bad246
+}
+struct Bad248 {
+    prev: Bad247
+}
+struct Bad249 {
+    prev: Bad248
+}
+struct Bad250 {
+    prev: Bad249
+}
+struct Bad251 {
+    prev: Bad250
+}
+struct Bad252 {
+    prev: Bad251
+}
+struct Bad253 {
+    prev: Bad252
+}
+struct Bad254 {
+    prev: Bad253
+}
+struct Bad255 {
+    prev: Bad254
+}
+struct Bad256 {
+    prev: Bad255
+}
+struct Bad257 {
+    prev: Bad256
+}
+struct Bad258 {
+    prev: Bad257
+}
+struct Bad259 {
+    prev: Bad258
+}
+struct Bad260 {
+    prev: Bad259
+}
+struct Bad261 {
+    prev: Bad260
+}
+struct Bad262 {
+    prev: Bad261
+}
+struct Bad263 {
+    prev: Bad262
+}
+struct Bad264 {
+    prev: Bad263
+}
+struct Bad265 {
+    prev: Bad264
+}
+struct Bad266 {
+    prev: Bad265
+}
+struct Bad267 {
+    prev: Bad266
+}
+struct Bad268 {
+    prev: Bad267
+}
+struct Bad269 {
+    prev: Bad268
+}
+struct Bad270 {
+    prev: Bad269
+}
+struct Bad271 {
+    prev: Bad270
+}
+struct Bad272 {
+    prev: Bad271
+}
+struct Bad273 {
+    prev: Bad272
+}
+struct Bad274 {
+    prev: Bad273
+}
+struct Bad275 {
+    prev: Bad274
+}
+struct Bad276 {
+    prev: Bad275
+}
+struct Bad277 {
+    prev: Bad276
+}
+struct Bad278 {
+    prev: Bad277
+}
+struct Bad279 {
+    prev: Bad278
+}
+struct Bad280 {
+    prev: Bad279
+}
+struct Bad281 {
+    prev: Bad280
+}
+struct Bad282 {
+    prev: Bad281
+}
+struct Bad283 {
+    prev: Bad282
+}
+struct Bad284 {
+    prev: Bad283
+}
+struct Bad285 {
+    prev: Bad284
+}
+struct Bad286 {
+    prev: Bad285
+}
+struct Bad287 {
+    prev: Bad286
+}
+struct Bad288 {
+    prev: Bad287
+}
+struct Bad289 {
+    prev: Bad288
+}
+struct Bad290 {
+    prev: Bad289
+}
+struct Bad291 {
+    prev: Bad290
+}
+struct Bad292 {
+    prev: Bad291
+}
+struct Bad293 {
+    prev: Bad292
+}
+struct Bad294 {
+    prev: Bad293
+}
+struct Bad295 {
+    prev: Bad294
+}
+struct Bad296 {
+    prev: Bad295
+}
+struct Bad297 {
+    prev: Bad296
+}
+struct Bad298 {
+    prev: Bad297
+}
+struct Bad299 {
+    prev: Bad298
+}
+struct Bad300 {
+    prev: Bad299
+}
+
+impl Facade for Bad300 {
+    fn id(&self) -> &str {
+        "bad"
+    }
+}
+//~ E0744 919:17
+
+fn main() {
+    println("{}", Rc::strong_count(&Rc::new(1u8)))
+}

@@ -1,0 +1,35 @@
+//! stdout:
+//! 1 5
+//! 7
+// An associated-type binding written on a subtrait resolves through its supertraits.
+use std::ops::IndexMut
+
+fn set<T>(t: &mut T) where T: IndexMut<usize, Output = i32> {
+    t[0] = 1
+}
+
+trait A { type O
+    fn get(&self) -> Self::O
+}
+
+trait B: A {}
+
+struct S {}
+
+impl A for S {
+    type O = u8
+    fn get(&self) -> u8 { 7 }
+}
+
+impl B for S {}
+
+fn read<T>(t: &T) -> u8 where T: B<O = u8> {
+    t.get()
+}
+
+fn main() {
+    let mut v = vec![0, 5]
+    set(&mut v)
+    println("{} {}", v[0], v[1])
+    println("{}", read(&S {}))
+}

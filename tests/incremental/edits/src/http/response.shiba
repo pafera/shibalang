@@ -1,0 +1,42 @@
+/// A body produced a chunk at a time, as a streamed download is.
+pub trait Body: Send {
+    fn next_chunk(&mut self) -> Option<String>
+}
+
+pub struct Response {
+    pub status: i32
+    pub headers: Vec<(String, String)>
+    body: Box<dyn Body>
+}
+
+struct Fixed { text: Option<String> }
+
+impl Body for Fixed {
+    fn next_chunk(&mut self) -> Option<String> {
+        self.text.take()
+    }
+}
+
+impl Response {
+    pub fn text_response(status: i32, text: &str) -> Response {
+        Response::stream(status, Box::new(Fixed { text: Some(text.to_string()) }))
+    }
+    pub fn stream(status: i32, body: Box<dyn Body>) -> Response {
+        Response {
+            status: status,
+            headers: Vec::new(),
+            body: body,
+        }
+    }
+    pub fn set_header(&mut self, name: &str, value: &str) {
+        self.headers.push((name.to_string(), value.to_string()))
+    }
+    pub fn text(self) -> String {
+        let mut body = self.body
+        let mut out = String::new()
+        while let Some(chunk) = body.next_chunk() {
+            out.push_str(&chunk)
+        }
+        out
+    }
+}

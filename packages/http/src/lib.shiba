@@ -1,0 +1,29 @@
+//! A blocking HTTP/1.1 client over `std::net`.
+//!
+//! v1 (`Client`, `Response`, `Body`): one connection per request,
+//! `Connection: close`, `String` errors. v2 (`http::v2`): a keep-alive pool,
+//! typed `HttpError`s, per-request limits, `CancelToken` cancellation,
+//! gzip/deflate, a `Connector` hook; `http::sse` reads event streams and
+//! `http::multipart` encodes forms.
+pub use pkg::client::Body
+pub use pkg::client::Client
+pub use pkg::client::Response
+pub use pkg::connector::Connector
+pub use pkg::connector::Dialer
+pub use pkg::connector::Endpoint
+pub use pkg::error::ErrorKind
+pub use pkg::error::HttpError
+pub use pkg::error::Phase
+pub use pkg::error::TimeoutKind
+pub use pkg::headers::Headers
+pub use pkg::request::Request
+pub use pkg::server::Framing
+pub use pkg::server::Handler
+pub use pkg::server::Limits
+pub use pkg::server::Server
+pub use pkg::server::UpgradeFn
+pub use pkg::url::Target
+pub use pkg::url::host_header
+pub use pkg::url::join
+pub use pkg::url::parse_url
+pub use pkg::url::resolve

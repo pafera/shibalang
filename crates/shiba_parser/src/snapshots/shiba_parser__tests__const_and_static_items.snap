@@ -1,0 +1,146 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"const LIMIT: usize = 10\\nstatic COUNT: i32 = 0\\nstatic mut FLAG: bool = false\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 2,
+      "span": "0:0..23",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Const": {
+          "name": {
+            "name": "LIMIT",
+            "span": "0:6..11"
+          },
+          "ty": {
+            "id": 0,
+            "span": "0:13..18",
+            "kind": {
+              "Path": [
+                {
+                  "segments": [
+                    {
+                      "name": "usize",
+                      "span": "0:13..18"
+                    }
+                  ],
+                  "span": "0:13..18"
+                },
+                []
+              ]
+            }
+          },
+          "value": {
+            "id": 1,
+            "span": "0:21..23",
+            "kind": {
+              "Lit": {
+                "Int": {
+                  "value": 10,
+                  "suffix": null
+                }
+              }
+            }
+          },
+          "span": "0:0..23"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "span": "0:24..45",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Static": {
+          "name": {
+            "name": "COUNT",
+            "span": "0:31..36"
+          },
+          "ty": {
+            "id": 3,
+            "span": "0:38..41",
+            "kind": {
+              "Path": [
+                {
+                  "segments": [
+                    {
+                      "name": "i32",
+                      "span": "0:38..41"
+                    }
+                  ],
+                  "span": "0:38..41"
+                },
+                []
+              ]
+            }
+          },
+          "value": {
+            "id": 4,
+            "span": "0:44..45",
+            "kind": {
+              "Lit": {
+                "Int": {
+                  "value": 0,
+                  "suffix": null
+                }
+              }
+            }
+          },
+          "is_mut": false,
+          "span": "0:24..45"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "span": "0:46..75",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Static": {
+          "name": {
+            "name": "FLAG",
+            "span": "0:57..61"
+          },
+          "ty": {
+            "id": 6,
+            "span": "0:63..67",
+            "kind": {
+              "Path": [
+                {
+                  "segments": [
+                    {
+                      "name": "bool",
+                      "span": "0:63..67"
+                    }
+                  ],
+                  "span": "0:63..67"
+                },
+                []
+              ]
+            }
+          },
+          "value": {
+            "id": 7,
+            "span": "0:70..75",
+            "kind": {
+              "Lit": {
+                "Bool": false
+              }
+            }
+          },
+          "is_mut": true,
+          "span": "0:46..75"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

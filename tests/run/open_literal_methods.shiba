@@ -1,0 +1,35 @@
+//! stdout:
+//! 2 [1,2]
+//! 9 4294967295
+//! 2.25
+//! exit: 0
+// `to_json` and inherent methods on an unsuffixed literal leave its type open.
+fn count(xs: &[i32]) -> usize {
+    let mut n = 0
+    for _x in xs {
+        n += 1
+    }
+    let v = n.to_json()
+    print("{v} ")
+    n
+}
+
+fn power() -> u32 {
+    // `pow` on an unannotated literal is rustc's E0689.
+    let n: u32 = 3
+    let p = n.pow(2)
+    print("{p} ")
+    n.max(1)
+}
+
+fn float() -> f32 {
+    let x: f32 = 1.5
+    x.powi(2)
+}
+
+fn main() {
+    let n = count(&[1, 2])
+    println("{}", vec![1, n].to_json())
+    println("{}", power().wrapping_sub(4))
+    println("{}", float())
+}

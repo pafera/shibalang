@@ -1,0 +1,40 @@
+//! stdout:
+//! 1 0
+//! 2 7
+//! 3 8
+//! exit: 0
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+
+fn dijkstra(adj: &BTreeMap<u32, Vec<(u32, u64)>>, start: u32) -> BTreeMap<u32, u64> {
+    let mut dist = BTreeMap::new();
+    let mut heap = BinaryHeap::new();
+    dist.insert(start, 0u64);
+    heap.push(Reverse((0u64, start)));
+    while let Some(Reverse((d, node))) = heap.pop() {
+        if dist.get(&node).is_some_and(|&best| d > best) {
+            continue;
+        }
+        if let Some(edges) = adj.get(&node) {
+            for &(next, w) in edges {
+                let nd = d + w;
+                if dist.get(&next).map_or(true, |&best| nd < best) {
+                    dist.insert(next, nd);
+                    heap.push(Reverse((nd, next)));
+                }
+            }
+        }
+    }
+    dist
+}
+
+fn main() {
+    let mut adj = BTreeMap::new();
+    adj.entry(1).or_insert_with(Vec::new).push((2, 7));
+    adj.entry(2).or_default().push((3, 1));
+    let dist = dijkstra(&adj, 1);
+    for (node, d) in &dist {
+        println!("{} {}", node, d);
+    }
+}

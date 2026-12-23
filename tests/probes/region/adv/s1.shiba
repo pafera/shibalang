@@ -1,0 +1,36 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl<T> Len for Vec<T> where T: Len { fn sl(&self) -> &'static str { self[0].sl() } }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn id(x: &str) -> &str { x }
+fn kp(x: &'static str) -> usize { x.len() }
+fn ch<F: Fn(&str) -> &'static str>(f: F) -> usize { 1 }
+fn cs<F: Fn(&str) -> usize>(f: F, s: &str) -> usize { f(s) }
+fn cg<T, F: Fn(T) -> usize>(t: T, f: F) -> usize { f(t) }
+fn cv<F: FnMut(&str)>(f: F, s: &str) { let mut g = f; g(s) }
+fn cd(f: &dyn Fn(&str) -> usize, s: &str) -> usize { f(s) }
+fn r1() -> usize { ch(id) }
+fn r2(w: W) -> &'static str { usel(w) }
+fn r3() -> Box<dyn Fn(&str) -> &'static str> { Box::new(id) }
+fn r4(s: &str) -> &'static str { vec![vec![vec![vec![vec![vec![W { x: s }]]]]]].sl() }
+fn r5(s: &str) -> &'static str { usel(vec![vec![vec![vec![vec![vec![vec![W { x: s }]]]]]]]) }
+fn r6(s: &str) -> usize { cs(fn(x: &'static str) { kp(x) }, s) }
+fn r7(s: &str) -> usize { cg(s, fn(x: &'static str) { kp(x) }) }
+fn r8(s: &str) -> usize { cd(&fn(x: &'static str) { kp(x) }, s) }
+fn r9(s: &str) -> usize { let f: Box<dyn Fn(&str) -> usize> = Box::new(fn(x: &'static str) { kp(x) }); f(s) }
+fn r10(s: &str) -> usize { cs(kp, s) }
+fn r11(s: &str) { let mut k: Vec<&'static str> = Vec::new(); cv(fn(x: &'static str) { k.push(x) }, s) }
+fn r12() -> impl Fn(&str) -> usize { fn(x: &'static str) { kp(x) } }
+fn r13(s: &str) -> Vec<usize> { vec![s].into_iter().map(fn(x: &'static str) { kp(x) }).collect() }
+fn r14(s: &str) -> usize { let f = fn(x: &'static str) { kp(x) }; f(s) }
+fn r15() -> impl Fn(&str) -> &'static str { id }
+fn r16() -> usize { let f: fn(&str) -> usize = fn(x: &'static str) { kp(x) }; f("a") }
+fn k1() -> usize { cs(fn(x: &str) { x.len() }, "a") }
+fn k2() -> usize { cg("a", fn(x: &'static str) { kp(x) }) }
+fn k3(s: &str) -> usize { cg(s, fn(x: &str) { x.len() }) }
+fn k4(v: &[&'static str]) -> usize { v.iter().copied().map(fn(x: &'static str) { kp(x) }).sum() }
+fn k5() -> &'static str { vec![vec![vec![vec![vec![vec![W { x: "a" }]]]]]].sl() }
+fn k6<'a>(s: &'a str) -> usize { cg(s, fn(x: &'a str) { x.len() }) }
+fn k7() -> usize { Some("abc").map(fn(x: &'static str) { kp(x) }).unwrap_or(0) }
+fn main() {}

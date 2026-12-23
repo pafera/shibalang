@@ -1,0 +1,9 @@
+//! stdout:
+//! éx
+//! exit: 134
+fn main() {
+    let mut s = String::from("é")
+    s.insert(2, 'x')
+    println("{s}")
+    s.insert(1, 'y')
+}

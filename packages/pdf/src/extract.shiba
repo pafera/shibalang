@@ -1,0 +1,775 @@
+// ! pdf-extract 0.12.0 `lib.rs` 1242-1878, 2131-2200, 2284-2416: the content-stream
+// ! interpreter, `PlainTextOutput` and `extract_text_from_mem_by_pages`.
+use std::collections::BTreeMap
+use std::collections::Map
+use std::fmt::Display
+use std::fmt::Formatter
+use std::rc::Rc
+
+use pkg::Document
+use pkg::Error
+use pkg::content::Content
+use pkg::content::Operation
+use pkg::font::Fail
+use pkg::font::Font
+use pkg::font::Meter
+use pkg::font::R
+use pkg::object::Dictionary
+use pkg::object::Object
+
+/// The deepest chain of `Do` forms (pdf-extract recurses without a bound and overflows
+/// the stack on a form that names itself).
+pub const MAX_FORM_DEPTH: usize = 64
+
+/// Operations, shown characters and decoded stream bytes (content, forms,
+/// fonts, CMaps; a stream named twice counts twice) one page may cost
+/// (pdf-extract: no bound).
+pub const MAX_PAGE_WORK: u64 = 1 << 26
+
+/// The work one `Do` costs (form fan-out runs out of budget in seconds).
+pub const DO_WORK: u64 = 64
+
+/// Content operations one page may parse, forms included (each form is parsed
+/// once per page).
+pub const MAX_PAGE_OPS: usize = 1 << 22
+
+/// The same for one call.
+pub const MAX_TOTAL_WORK: u64 = 1 << 30
+
+/// The deepest `/Parent` chain `get_inherited` follows (it recurses forever on a cycle).
+const MAX_PARENT_DEPTH: usize = 1024
+
+/// `OutputError`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutputError {
+    FormatError(String)
+    IoError(String)
+    PdfError(Error)
+}
+
+impl Display for OutputError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            OutputError::FormatError(why) => format("Formating error: {why}")
+            OutputError::IoError(why) => format("IO error: {why}")
+            OutputError::PdfError(why) => format("PDF error: {why}")
+        }
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for OutputError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            OutputError::PdfError(why) => Some(why)
+            _ => None
+        }
+    }
+}
+
+/// What `extract_text_by_pages` can fail with: pdf-extract's `OutputError`, or a place
+/// where it panics (`Unsupported`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExtractError {
+    Output(OutputError)
+    Unsupported(String)
+}
+
+impl Display for ExtractError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            ExtractError::Output(why) => format("{why}")
+            ExtractError::Unsupported(site) => format("unsupported: {site}")
+        }
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for ExtractError {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            ExtractError::Output(why) => Some(why)
+            ExtractError::Unsupported(_) => None
+        }
+    }
+}
+
+/// euclid 0.20 `Transform2D<f64>`, row major.
+#[derive(Clone, Copy)]
+struct Tf {
+    m11: f64
+    m12: f64
+    m21: f64
+    m22: f64
+    m31: f64
+    m32: f64
+}
+
+impl Tf {
+    fn new(m11: f64, m12: f64, m21: f64, m22: f64, m31: f64, m32: f64) -> Tf {
+        Tf { m11, m12, m21, m22, m31, m32 }
+    }
+    fn identity() -> Tf {
+        Tf::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    }
+    fn translation(x: f64, y: f64) -> Tf {
+        Tf::new(1.0, 0.0, 0.0, 1.0, x, y)
+    }
+    /// `self` then `m`.
+    fn post(&self, m: &Tf) -> Tf {
+        Tf::new(
+            self.m11 * m.m11 + self.m12 * m.m21,
+            self.m11 * m.m12 + self.m12 * m.m22,
+            self.m21 * m.m11 + self.m22 * m.m21,
+            self.m21 * m.m12 + self.m22 * m.m22,
+            self.m31 * m.m11 + self.m32 * m.m21 + m.m31,
+            self.m31 * m.m12 + self.m32 * m.m22 + m.m32,
+        )
+    }
+    /// `m` then `self`.
+    fn pre(&self, m: &Tf) -> Tf {
+        m.post(self)
+    }
+}
+
+/// `PlainTextOutput`.
+struct Out {
+    text: String
+    last_end: f64
+    last_y: f64
+    first_char: bool
+    flip: Tf
+}
+
+impl Out {
+    fn new() -> Out {
+        Out {
+            text: String::new(),
+            last_end: 100000.0,
+            last_y: 0.0,
+            first_char: false,
+            flip: Tf::identity(),
+        }
+    }
+    fn output_character(&mut self, trm: &Tf, width: f64, font_size: f64, ch: &str) {
+        let position = trm.post(&self.flip)
+        let vx = font_size * trm.m11 + font_size * trm.m21
+        let vy = font_size * trm.m12 + font_size * trm.m22
+        let size = (vx * vy).sqrt()
+        let x = position.m31
+        let y = position.m32
+        if self.first_char {
+            if (y - self.last_y).abs() > size * 1.5 {
+                self.text.push('\n')
+            }
+            if x < self.last_end && (y - self.last_y).abs() > size * 0.5 {
+                self.text.push('\n')
+            }
+            if x > self.last_end + size * 0.1 {
+                self.text.push(' ')
+            }
+        }
+        self.text.push_str(ch)
+        self.first_char = false
+        self.last_y = y
+        self.last_end = x + width * size
+    }
+}
+
+#[derive(Clone)]
+struct Gs {
+    ctm: Tf
+    font: Option<usize>
+    font_size: f64
+    character_spacing: f64
+    word_spacing: f64
+    horizontal_scaling: f64
+    leading: f64
+    rise: f64
+    tm: Tf
+    fill_pattern: bool
+    stroke_pattern: bool
+}
+
+/// The end point a path operator leaves (`Path::current_point`); `None` for `re` and `h`.
+#[derive(Clone, Copy)]
+struct PathOp { point: Option<(f64, f64)> }
+
+fn arg<'a>(op: &'a Operation, i: usize) -> R<&'a Object> {
+    if i < op.operands.len() {
+        Ok(&op.operands[i])
+    } else {
+        Err("operand index".to_string())
+    }
+}
+
+fn num_arg(op: &Operation, i: usize) -> R<f64> {
+    pkg::font::as_num(arg(op, i)?)
+}
+
+fn name_arg<'a>(op: &'a Operation, i: usize) -> R<&'a [u8]> {
+    match arg(op, i)?.as_name() {
+        Ok(n) => Ok(n)
+        Err(_) => Err("name operand".to_string())
+    }
+}
+
+/// `apply_state`: only the panics.
+fn apply_state(doc: &Document, state: &Dictionary) -> R<()> {
+    for (k, v) in state.iter() {
+        if k.as_slice() == b"SMask" {
+            match pkg::font::deref(doc, v)? {
+                Object::Name(name) => {
+                    if name.as_slice() != b"None" {
+                        return Err("unexpected smask name".to_string())
+                    }
+                }
+                Object::Dictionary(_) => {}
+                _ => {
+                    return Err("unexpected smask type".to_string())
+                }
+            }
+        } else if k.as_slice() == b"Type" {
+            let Object::Name(name) = v else {
+                return Err("unexpected type".to_string())
+            }
+            if name.as_slice() != b"ExtGState" {
+                return Err("assert ExtGState".to_string())
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Proc<'a> {
+    doc: &'a Document
+    fonts: Vec<Font>
+    names: Map<Vec<u8>, usize>
+    meter: Meter
+    cancel: &'a dyn Fn() -> bool
+    /// Operations parsed on this page.
+    parsed: usize
+    /// Form XObjects already parsed on this page.
+    forms: BTreeMap<pkg::ObjectId, Rc<Content>>
+}
+
+impl<'a> Proc<'a> {
+    fn tick(&mut self, n: u64) -> R<()> {
+        let before = self.meter.used()
+        self.meter.tick(n)?
+        if (before >> 12) != (self.meter.used() >> 12) && (self.cancel)() {
+            return Err("cancelled".to_string())
+        }
+        Ok(())
+    }
+    /// The operations of `content`, within the page's `MAX_PAGE_OPS`.
+    fn parse(&mut self, content: &[u8]) -> R<Content> {
+        match Content::decode_max(content, MAX_PAGE_OPS - self.parsed) {
+            Ok(Some(c)) => {
+                self.parsed += c.operations.len()
+                Ok(c)
+            }
+            Ok(None) => Err("work budget".to_string())
+            Err(_) => Err("content decode".to_string())
+        }
+    }
+    fn show_text(&mut self, gs: &mut Gs, s: &[u8], out: &mut Out) -> R<()> {
+        let Some(idx) = gs.font else {
+            return Err("no font".to_string())
+        }
+        self.tick(s.len() as u64)?
+        let font = &self.fonts[idx]
+        out.first_char = true
+        let mut pos: usize = 0
+        loop {
+            let Some((c, length)) = font.next_char(s, &mut pos) else {
+                break
+            }
+            let tsm = Tf::new(gs.horizontal_scaling, 0.0, 0.0, 1.0, 0.0, gs.rise)
+            let trm = tsm.post(&gs.tm.post(&gs.ctm))
+            let w0 = font.get_width(c)? / 1000.0
+            let mut spacing = gs.character_spacing
+            if c == 32 && length == 1 {
+                spacing += gs.word_spacing
+            }
+            let text = font.decode_char(c)?
+            out.output_character(&trm, w0, gs.font_size, &text)
+            let tx = gs.horizontal_scaling * ((w0 - 0.0 / 1000.0) * gs.font_size + spacing)
+            gs.tm = gs.tm.pre(&Tf::translation(tx, 0.0))
+        }
+        Ok(())
+    }
+    fn adjust(&self, gs: &mut Gs, tj: f64) {
+        let tx = gs.horizontal_scaling * ((0.0 - tj / 1000.0) * gs.font_size)
+        gs.tm = gs.tm.pre(&Tf::translation(tx, 0.0))
+    }
+    fn process_stream<'r>(
+        &mut self,
+        decoded: Rc<Content>,
+        resources: &'r Dictionary,
+        out: &mut Out,
+        depth: usize,
+    ) -> R<()> {
+        let doc = self.doc
+        let mut gs = Gs {
+            ctm: Tf::identity(),
+            font: None,
+            font_size: f64::NAN,
+            character_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scaling: 100.0 / 100.0,
+            leading: 0.0,
+            rise: 0.0,
+            tm: Tf::identity(),
+            fill_pattern: false,
+            stroke_pattern: false,
+        }
+        let mut stack: Vec<Gs> = Vec::new()
+        let mut tlm = Tf::identity()
+        let mut path: Vec<PathOp> = Vec::new()
+        for operation in decoded.operations.iter() {
+            self.tick(1)?
+            match operation.operator {
+                "BT" | "ET" => {
+                    tlm = Tf::identity()
+                    gs.tm = tlm
+                }
+                "cm" => {
+                    if operation.operands.len() != 6 {
+                        return Err("cm operands".to_string())
+                    }
+                    let m = Tf::new(
+                        num_arg(operation, 0)?,
+                        num_arg(operation, 1)?,
+                        num_arg(operation, 2)?,
+                        num_arg(operation, 3)?,
+                        num_arg(operation, 4)?,
+                        num_arg(operation, 5)?,
+                    )
+                    gs.ctm = gs.ctm.pre(&m)
+                }
+                "CS" => {
+                    gs.stroke_pattern = pkg::font::make_colorspace(
+                        doc,
+                        name_arg(operation, 0)?,
+                        resources,
+                    )?
+                }
+                "cs" => {
+                    gs.fill_pattern = pkg::font::make_colorspace(
+                        doc,
+                        name_arg(operation, 0)?,
+                        resources,
+                    )?
+                }
+                "SC" | "SCN" => {
+                    if !gs.stroke_pattern {
+                        for x in operation.operands.iter() {
+                            pkg::font::as_num(x)?
+                        }
+                    }
+                }
+                "sc" | "scn" => {
+                    if !gs.fill_pattern {
+                        for x in operation.operands.iter() {
+                            pkg::font::as_num(x)?
+                        }
+                    }
+                }
+                "TJ" => {
+                    if let Object::Array(array) = arg(operation, 0)? {
+                        for e in array.iter() {
+                            match e {
+                                Object::String(s, _) => {
+                                    self.show_text(&mut gs, s.as_slice(), out)?
+                                }
+                                Object::Integer(i) => {
+                                    self.adjust(&mut gs, *i as f64)
+                                }
+                                Object::Real(f) => {
+                                    self.adjust(&mut gs, *f as f64)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                "Tj" => {
+                    match arg(operation, 0)? {
+                        Object::String(s, _) => {
+                            self.show_text(&mut gs, s.as_slice(), out)?
+                        }
+                        _ => {
+                            return Err("unexpected Tj operand".to_string())
+                        }
+                    }
+                }
+                // `'` is T* then Tj; `"` sets Tw and Tc first. The string is the last operand.
+                "'" | "\"" => {
+                    let n = operation.operands.len()
+                    if operation.operator == "\"" && n >= 3 {
+                        gs.word_spacing = num_arg(operation, n - 3).unwrap_or(0.0)
+                        gs.character_spacing = num_arg(operation, n - 2).unwrap_or(0.0)
+                    }
+                    tlm = tlm.pre(&Tf::translation(0.0, -gs.leading))
+                    gs.tm = tlm
+                    if let Some(Object::String(s, _)) = operation.operands.last() {
+                        self.show_text(&mut gs, s.as_slice(), out)?
+                    }
+                }
+                "Tc" => {
+                    gs.character_spacing = num_arg(operation, 0)?
+                }
+                "Tw" => {
+                    gs.word_spacing = num_arg(operation, 0)?
+                }
+                "Tz" => {
+                    gs.horizontal_scaling = num_arg(operation, 0)? / 100.0
+                }
+                "TL" => {
+                    gs.leading = num_arg(operation, 0)?
+                }
+                "Tf" => {
+                    let fonts = pkg::font::get_dict(doc, resources, b"Font")?
+                    let name = name_arg(operation, 0)?
+                    let key = name.to_vec()
+                    let idx = match self.names.get(&key) {
+                        Some(i) => *i
+                        None => {
+                            let fd = pkg::font::get_dict(doc, fonts, name)?
+                            let font = pkg::font::make_font(doc, fd, &self.meter)?
+                            self.fonts.push(font)
+                            let i = self.fonts.len() - 1
+                            self.names.insert(key, i)
+                            i
+                        }
+                    }
+                    gs.font = Some(idx)
+                    gs.font_size = num_arg(operation, 1)?
+                }
+                "Ts" => {
+                    gs.rise = num_arg(operation, 0)?
+                }
+                "Tm" => {
+                    if operation.operands.len() != 6 {
+                        return Err("Tm operands".to_string())
+                    }
+                    tlm = Tf::new(
+                        num_arg(operation, 0)?,
+                        num_arg(operation, 1)?,
+                        num_arg(operation, 2)?,
+                        num_arg(operation, 3)?,
+                        num_arg(operation, 4)?,
+                        num_arg(operation, 5)?,
+                    )
+                    gs.tm = tlm
+                }
+                "Td" => {
+                    if operation.operands.len() != 2 {
+                        return Err("Td operands".to_string())
+                    }
+                    let tx = num_arg(operation, 0)?
+                    let ty = num_arg(operation, 1)?
+                    tlm = tlm.pre(&Tf::translation(tx, ty))
+                    gs.tm = tlm
+                }
+                "TD" => {
+                    if operation.operands.len() != 2 {
+                        return Err("TD operands".to_string())
+                    }
+                    let tx = num_arg(operation, 0)?
+                    let ty = num_arg(operation, 1)?
+                    gs.leading = -ty
+                    tlm = tlm.pre(&Tf::translation(tx, ty))
+                    gs.tm = tlm
+                }
+                "T*" => {
+                    let ty = -gs.leading
+                    tlm = tlm.pre(&Tf::translation(0.0, ty))
+                    gs.tm = tlm
+                }
+                "q" => {
+                    stack.push(gs.clone())
+                }
+                "Q" => {
+                    if let Some(s) = stack.pop() {
+                        gs = s
+                    }
+                }
+                "gs" => {
+                    let ext = pkg::font::get_dict(doc, resources, b"ExtGState")?
+                    let state = pkg::font::get_dict(doc, ext, name_arg(operation, 0)?)?
+                    apply_state(doc, state)?
+                }
+                "w" => {
+                    let _ = num_arg(operation, 0)?
+                }
+                "m" | "l" => {
+                    let x = num_arg(operation, 0)?
+                    let y = num_arg(operation, 1)?
+                    path.push(PathOp { point: Some((x, y)) })
+                }
+                "c" => {
+                    for i in 0..4 {
+                        num_arg(operation, i)?
+                    }
+                    let x = num_arg(operation, 4)?
+                    let y = num_arg(operation, 5)?
+                    path.push(PathOp { point: Some((x, y)) })
+                }
+                "v" => {
+                    match path.last() {
+                        Some(PathOp { point: Some(_) }) => {}
+                        _ => {
+                            return Err("current point".to_string())
+                        }
+                    }
+                    num_arg(operation, 0)?
+                    num_arg(operation, 1)?
+                    let x = num_arg(operation, 2)?
+                    let y = num_arg(operation, 3)?
+                    path.push(PathOp { point: Some((x, y)) })
+                }
+                "y" => {
+                    num_arg(operation, 0)?
+                    num_arg(operation, 1)?
+                    let x = num_arg(operation, 2)?
+                    let y = num_arg(operation, 3)?
+                    path.push(PathOp { point: Some((x, y)) })
+                }
+                "h" => {
+                    path.push(PathOp { point: None })
+                }
+                "re" => {
+                    for i in 0..4 {
+                        num_arg(operation, i)?
+                    }
+                    path.push(PathOp { point: None })
+                }
+                "S" | "F" | "f" | "n" => {
+                    path.clear()
+                }
+                "Do" => {
+                    // A draw costs about as much as 64 plain operations.
+                    self.tick(DO_WORK - 1)?
+                    let xobject = pkg::font::get_dict(doc, resources, b"XObject")?
+                    let name = name_arg(operation, 0)?
+                    let xf = pkg::font::get_stream(doc, xobject, name)?
+                    let mut inner: &Dictionary = resources
+                    if let Some(found) = pkg::font::mgo(doc, &xf.dict, b"Resources")? {
+                        if let Ok(d) = found.as_dict() {
+                            inner = d
+                        }
+                    }
+                    if depth + 1 > MAX_FORM_DEPTH {
+                        return Err("form recursion".to_string())
+                    }
+                    // A form is decoded and parsed once per page, however often it is drawn.
+                    let key = match pkg::font::dget(xobject, name) {
+                        Some(Object::Reference(id)) => Some(*id)
+                        _ => None
+                    }
+                    let cached = match key {
+                        Some(id) => self.forms.get(&id).cloned()
+                        None => None
+                    }
+                    let form = match cached {
+                        Some(form) => form
+                        None => {
+                            let contents = pkg::font::get_contents(xf, &self.meter)?
+                            let form = Rc::new(self.parse(contents.as_slice())?)
+                            if let Some(id) = key {
+                                self.forms.insert(id, form.clone())
+                            }
+                            form
+                        }
+                    }
+                    self.process_stream(form, inner, out, depth + 1)?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parent_dict<'a>(doc: &'a Document, dict: &'a Dictionary) -> Option<&'a Dictionary> {
+    let id = dict.get(b"Parent").ok()?.as_reference().ok()?
+    doc.get_dictionary(id).ok()
+}
+
+/// `get_inherited::<&Dictionary>`.
+fn inherited_dict<'a>(
+    doc: &'a Document,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> R<Option<&'a Dictionary>> {
+    let mut at = dict
+    let mut depth = 0
+    loop {
+        if let Some(o) = pkg::font::dget(at, key) {
+            if let Some(found) = pkg::font::dict_of(doc, o)? {
+                return Ok(Some(found))
+            }
+        }
+        let Some(p) = parent_dict(doc, at) else {
+            return Ok(None)
+        }
+        at = p
+        depth += 1
+        if depth > MAX_PARENT_DEPTH {
+            return Err("parent chain".to_string())
+        }
+    }
+}
+
+/// `get_inherited::<Vec<f64>>`.
+fn inherited_floats(doc: &Document, dict: &Dictionary, key: &[u8]) -> R<Option<Vec<f64>>> {
+    let mut at = dict
+    let mut depth = 0
+    loop {
+        if let Some(o) = pkg::font::dget(at, key) {
+            if let Some(found) = pkg::font::vec_f64(doc, o)? {
+                return Ok(Some(found))
+            }
+        }
+        let Some(p) = parent_dict(doc, at) else {
+            return Ok(None)
+        }
+        at = p
+        depth += 1
+        if depth > MAX_PARENT_DEPTH {
+            return Err("parent chain".to_string())
+        }
+    }
+}
+
+/// `Document::get_page_content`, each stream decoded within (and charged to) `meter`.
+fn page_content(doc: &Document, page_id: pkg::ObjectId, meter: &Meter) -> R<Vec<u8>> {
+    let mut content: Vec<u8> = Vec::new()
+    for id in doc.get_page_contents(page_id) {
+        let Ok(object) = doc.get_object(id) else {
+            continue
+        }
+        if let Ok(stream) = object.as_stream() {
+            let data = match stream.decompressed_content_max(meter.left()) {
+                Ok(Some(data)) => data
+                Ok(None) => {
+                    return Err("work budget".to_string())
+                }
+                Err(_) => stream.content.clone()
+            }
+            meter.tick(data.len() as u64 + 1)?
+            content.extend_from_slice(data.as_slice())
+            content.push(b'\n')
+        }
+    }
+    Ok(content)
+}
+
+/// `output_doc_inner` into a fresh `PlainTextOutput`; `budget` is what the call has left.
+fn page_text(
+    doc: &Document,
+    id: pkg::ObjectId,
+    budget: &mut u64,
+    cancel: &dyn Fn() -> bool,
+) -> R<String> {
+    let Ok(o) = doc.get_object(id) else {
+        return Err("page object".to_string())
+    }
+    let page = o.as_dict().map_err(fn(_) { "page is not a dictionary".to_string() })?
+    let empty = Dictionary::new()
+    let resources = match inherited_dict(doc, page, b"Resources")? {
+        Some(r) => r
+        None => &empty
+    }
+    let media = inherited_floats(doc, page, b"MediaBox")?.ok_or_else(
+        fn() { "MediaBox".to_string() },
+    )?
+    if media.len() < 4 {
+        return Err("MediaBox index".to_string())
+    }
+    if let Some(o) = pkg::font::dget(page, b"ArtBox") {
+        if let Some(art) = pkg::font::vec_f64(doc, o)? {
+            if art.len() < 4 {
+                return Err("ArtBox index".to_string())
+            }
+        }
+    }
+    let mut out = Out::new()
+    out.flip = Tf::new(1.0, 0.0, 0.0, -1.0, 0.0, media[3] - media[1])
+    let limit = if *budget < MAX_PAGE_WORK {
+        *budget
+    } else {
+        MAX_PAGE_WORK
+    }
+    let mut p = Proc {
+        doc,
+        fonts: Vec::new(),
+        names: Map::new(),
+        meter: Meter::new(limit),
+        cancel,
+        parsed: 0,
+        forms: BTreeMap::new(),
+    }
+    let result = run_page(&mut p, doc, id, resources, &mut out)
+    *budget -= p.meter.used().min(*budget)
+    result?
+    Ok(out.text)
+}
+
+fn run_page(
+    p: &mut Proc,
+    doc: &Document,
+    id: pkg::ObjectId,
+    resources: &Dictionary,
+    out: &mut Out,
+) -> R<()> {
+    if (p.cancel)() {
+        return Err("cancelled".to_string())
+    }
+    let content = page_content(doc, id, &p.meter)?
+    let decoded = Rc::new(p.parse(content.as_slice())?)
+    drop(content)
+    p.process_stream(decoded, resources, out, 0)
+}
+
+/// `extract_text_from_mem_by_pages`: the text of each page, ending at the first page
+/// number the document lacks.
+pub fn extract_text_by_pages(pdf: &[u8]) -> Result<Vec<String>, ExtractError> {
+    extract_text_by_pages_with_cancel(pdf, &fn() -> bool { false })
+}
+
+/// `extract_text_by_pages` that stops with `Unsupported("cancelled")` soon
+/// after `cancelled` returns true (checked per page and every 4096 work units).
+pub fn extract_text_by_pages_with_cancel(pdf: &[u8], cancelled: &dyn Fn() -> bool) -> Result<
+    Vec<String>,
+    ExtractError,
+> {
+    let mut doc = Document::load_mem(pdf).map_err(
+        fn(why) { ExtractError::Output(OutputError::PdfError(why)) },
+    )?
+    if doc.is_encrypted() {
+        if let Err(why) = doc.decrypt() {
+            return Err(ExtractError::Output(OutputError::PdfError(why)))
+        }
+    }
+    let pages = doc.get_pages()
+    let mut out: Vec<String> = Vec::new()
+    let mut budget = MAX_TOTAL_WORK
+    let mut n: u32 = 1
+    loop {
+        let Some(id) = pages.get(&n) else {
+            break
+        }
+        let id = *id
+        match page_text(&doc, id, &mut budget, cancelled) {
+            Ok(text) => out.push(text)
+            Err(site) => {
+                return Err(ExtractError::Unsupported(site))
+            }
+        }
+        n += 1
+    }
+    Ok(out)
+}

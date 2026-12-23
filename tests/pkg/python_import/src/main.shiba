@@ -1,0 +1,84 @@
+import python "helpers" as h
+import python "math" as m
+use std::python
+
+fn main() {
+    let interpreter = python::Interpreter::init()
+    let gil = interpreter.gil()
+    match h::add(gil, 2, 3) {
+        Ok(sum) => {
+            println("add {sum}")
+        }
+        Err(error) => {
+            println("add failed: {error}")
+        }
+    }
+    match h::scale(gil, 2.5) {
+        Ok(value) => {
+            println("scale {value}")
+        }
+        Err(error) => {
+            println("scale failed: {error}")
+        }
+    }
+    match h::label(gil, "world") {
+        Ok(text) => {
+            println("label {text}")
+        }
+        Err(error) => {
+            println("label failed: {error}")
+        }
+    }
+    // `math.sqrt` is a builtin with no annotations, so its binding takes and
+    // returns a `PyObject`.
+    match m::sqrt(gil, &python::new_float(gil, 16.0)) {
+        Ok(object) => {
+            match object.as_f64(gil) {
+                Ok(value) => {
+                    println("sqrt {value}")
+                }
+                Err(error) => {
+                    println("sqrt failed: {error}")
+                }
+            }
+        }
+        Err(error) => {
+            println("sqrt failed: {error}")
+        }
+    }
+    // A raised exception becomes the `Err` the caller sees.
+    match h::boom(gil, 1.0) {
+        Ok(value) => {
+            println("boom {value}")
+        }
+        Err(error) => {
+            println("boom failed: {error}")
+        }
+    }
+    // A string with a NUL crosses whole.
+    match h::length(gil, "a\0b") {
+        Ok(count) => {
+            println("length {count}")
+        }
+        Err(error) => {
+            println("length failed: {error}")
+        }
+    }
+    // `as_string` keeps what follows a NUL.
+    match h::echo(gil, "a\0b") {
+        Ok(text) => {
+            println("echo {}", text.len())
+        }
+        Err(error) => {
+            println("echo failed: {error}")
+        }
+    }
+    match h::nothing(gil) {
+        Ok(_) => {
+            println("nothing ok")
+        }
+        Err(error) => {
+            println("nothing failed: {error}")
+        }
+    }
+}

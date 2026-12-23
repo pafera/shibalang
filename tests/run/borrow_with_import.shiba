@@ -1,0 +1,19 @@
+//! stdout:
+//! 3
+//! hello
+//! exit: 0
+// `use std::borrow::Borrow` brings `Borrow::borrow` into scope.
+use std::borrow::Borrow
+
+struct Point {
+    x: i32
+}
+
+fn main() {
+    let p = Point { x: 3 }
+    let r: &Point = p.borrow()
+    println!("{}", r.x)
+    let s = String::from("hello")
+    let view: &str = Borrow::<str>::borrow(&s)
+    println!("{}", view)
+}

@@ -1,0 +1,33 @@
+// What `Self` does not construct.
+struct N { x: i64 }
+
+enum O<T> { S(T) }
+
+impl O<i64> {
+    fn bad() -> O<u8> {
+        Self::S(1)
+//~ E0710 8:9
+    }
+
+    fn missing() -> Self {
+        Self::Q
+//~ E0409 13:15
+    }
+}
+
+impl N {
+    fn v() -> Self {
+        Self
+//~ E0710 20:9
+    }
+}
+
+impl i64 {
+//~ E0725 25:6
+    fn w() -> i64 {
+        Self(3)
+//~ E0710 28:9
+    }
+}
+
+fn main() {}

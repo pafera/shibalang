@@ -1,0 +1,11 @@
+import c "rustlib.h" as rustlib
+
+fn main() {
+    let sum = unsafe { rustlib::rust_add(2, 3) }
+    println("add {sum}")
+    let mut pair = rustlib::Pair { sum: 0, product: 0 }
+    unsafe { rustlib::rust_pair(3, 4, (&mut pair) as *mut rustlib::Pair) }
+    println("pair {} {}", pair.sum, pair.product)
+    let scaled = unsafe { rustlib::rust_scale(2.0) }
+    println("scale {scaled}")
+}

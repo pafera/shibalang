@@ -1,0 +1,13 @@
+//! stdout:
+//! true
+//! true
+//! exit: 0
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn main() {
+    let now = SystemTime::now();
+    let epoch = UNIX_EPOCH;
+    println!("{}", epoch <= now);
+    println!("{}", SystemTime::UNIX_EPOCH <= now);
+}

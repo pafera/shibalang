@@ -1,0 +1,45 @@
+// A nested closure that takes a capture by value moves it out of the
+// outer closure, which is then only `FnOnce`; `FnMut`/`Fn` bounds reject it.
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn twice<F>(mut f: F) where F: FnMut() {
+    f()
+    f()
+}
+
+fn shared<F>(f: F) where F: Fn() {
+    f()
+}
+
+fn consume(d: D) {
+    println("{}", d.0)
+}
+
+fn main() {
+    let a = D(1)
+    twice(move fn() { //~ E0744 27:5
+        let inner = move fn() { consume(a) }
+        inner()
+    })
+    let b = D(2)
+    shared(fn() { //~ E0744 32:5
+        let inner = move fn() { consume(b) }
+        inner()
+    })
+    // A nested closure that copies or borrows leaves the outer one `Fn`.
+    let c = D(3)
+    let n = 4
+    shared(move fn() {
+        let inner = fn() { println("{} {n}", c.0) }
+        inner()
+        let copy = move fn() { println("{n}") }
+        copy()
+    })
+}

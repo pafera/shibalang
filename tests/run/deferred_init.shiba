@@ -1,0 +1,42 @@
+//! stdout:
+//! 1 2
+//! 3
+//! 7
+//! exit: 0
+// A `let` naming one binding may defer its initializer. The binding is
+// initialized by a later assignment, and the definite-initialization check
+// accepts a read only where every path has assigned it.
+fn both_arms(c: bool) -> i32 {
+    let x: i32
+    if c {
+        x = 1
+    } else {
+        x = 2
+    }
+    x
+}
+
+// The type may be left out too: the assignment determines it.
+fn inferred() -> i32 {
+    let mut n
+    n = 3
+    n
+}
+
+// A loop that assigns before the read, with the read after it.
+fn counted() -> i32 {
+    let mut i = 0
+    let mut total: i32
+    total = 0
+    while i < 3 {
+        total = total + i
+        i = i + 1
+    }
+    total + 4
+}
+
+fn main() {
+    println("{} {}", both_arms(true), both_arms(false))
+    println("{}", inferred())
+    println("{}", counted())
+}

@@ -1,0 +1,9 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let mut a: i32 = -2147483647
+    a = a - 1
+    let mut b: i32 = -1
+    b = b + 0
+    println("{}", a % b) //~ P0002
+}

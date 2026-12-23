@@ -1,0 +1,13 @@
+[package]
+name = "shiba_hir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+shiba_ast.workspace = true
+shiba_span.workspace = true

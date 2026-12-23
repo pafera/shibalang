@@ -1,0 +1,9 @@
+//! stdout:
+//! 5
+//! hello
+//! exit: 0
+fn main() {
+    let text = "  hello  "
+    println("{}", text.trim().len())
+    println("{}", text.trim())
+}

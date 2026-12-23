@@ -1,0 +1,39 @@
+// With no `Vec` written, the impl is matched against the result's type,
+// as in Rust: `[for<'x> fn ..; 1]` is no `[fn(&'a str) -> &'a str; 1]`.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn h4<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let arr = [g]
+    let fs: Vec<fn(&'a str) -> &'a str> = From::from(arr)
+//~ E0805 10:43
+    (fs[0])(s)
+}
+
+fn h5<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let arr = [g]
+    let fs: Vec<fn(&'a str) -> &'a str> = arr.into()
+//~ E0805 18:43
+    (fs[0])(s)
+}
+
+// An instance is no `for<'x>` pointer, through `Vec::from` either.
+fn h6<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> usize {
+    let arr = [h]
+    let fs: Vec<fn(&str) -> &str> = Vec::from(arr)
+//~ E0805 26:37
+    (fs[0])(s).len()
+}
+
+// The nearest sound one: `'static` asks less than `for<'x>` gives.
+fn h7(s: &'static str) -> &'static str {
+    let g: fn(&str) -> &str = id
+    let arr = [g]
+    let fs: Vec<fn(&'static str) -> &'static str> = Vec::from(arr)
+    (fs[0])(s)
+}
+
+fn main() {}

@@ -1,0 +1,55 @@
+//! stdout:
+//! 200 528
+//! exit: 0
+//! release
+// A recursive caller inlines a callee with a 2 KiB local at 32 sites.
+// Before, each copy kept its own slot: 64 KiB a frame, so 200 levels overflowed 8 MiB.
+
+fn probe(d: u64, k: u64) -> u64 {
+    let mut buf = [0u8; 2048]
+    buf[((d * 31 + k) % 2048) as usize] = u8::saturating_from(k + 1)
+    buf[((d + k) % 2048) as usize] as u64
+}
+
+fn walk(d: u64, depth: u64) -> u64 {
+    if d == depth {
+        return 0
+    }
+    let here = probe(d, 0) +
+        probe(d, 1) +
+        probe(d, 2) +
+        probe(d, 3) +
+        probe(d, 4) +
+        probe(d, 5) +
+        probe(d, 6) +
+        probe(d, 7) +
+        probe(d, 8) +
+        probe(d, 9) +
+        probe(d, 10) +
+        probe(d, 11) +
+        probe(d, 12) +
+        probe(d, 13) +
+        probe(d, 14) +
+        probe(d, 15) +
+        probe(d, 16) +
+        probe(d, 17) +
+        probe(d, 18) +
+        probe(d, 19) +
+        probe(d, 20) +
+        probe(d, 21) +
+        probe(d, 22) +
+        probe(d, 23) +
+        probe(d, 24) +
+        probe(d, 25) +
+        probe(d, 26) +
+        probe(d, 27) +
+        probe(d, 28) +
+        probe(d, 29) +
+        probe(d, 30) +
+        probe(d, 31)
+    here + walk(d + 1, depth)
+}
+
+fn main() {
+    println("200 {}", walk(0, 200))
+}

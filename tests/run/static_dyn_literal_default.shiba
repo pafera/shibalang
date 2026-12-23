@@ -1,0 +1,23 @@
+//! stdout:
+//! i64 5 i64 6 i64 7
+//! exit: 0
+// An unsuffixed literal in a `&dyn` constant is `i64`, as typeck defaults it
+// (the evaluator took `i32`, which has no `Tr` vtable here: SIGBUS).
+trait Tr: Sync {
+    fn name(&self) -> String
+}
+
+impl Tr for i64 {
+    fn name(&self) -> String {
+        format("i64 {}", self)
+    }
+}
+
+static S: [&dyn Tr; 1] = [&5]
+
+const C: [&dyn Tr; 1] = [&6]
+
+fn main() {
+    let l: &dyn Tr = &7
+    println("{} {} {}", S[0].name(), C[0].name(), l.name())
+}

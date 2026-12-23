@@ -1,0 +1,19 @@
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn f1(s: &str) -> Vec<&'static str> { let k = lookup(s).unwrap_or(s); [1, 2].iter().map(fn(_) { k }).collect() }
+fn f2(s: &str) -> usize { let x = lookup("q").unwrap_or(s); let h = fn() { x }; let g = fn() { keep(h()) }; g() }
+fn f3() -> usize { let s = vec![String::from("z")]; let v = s.iter().map(fn(y) { if y.len() > 9 { "l" } else { y.as_str() } }).collect::<Vec<_>>(); drop(s); v[0].len() }
+fn f4(s: &str) -> &'static str { let x = lookup("q").unwrap_or(s); let b: Box<dyn Fn() -> &'static str + '_> = Box::new(move fn() { x }); b() }
+fn call<F: Fn() -> &'static str>(f: F) -> &'static str { f() }
+fn f5(s: &str) -> &'static str { let x = lookup("q").unwrap_or(s); call(fn() { x }) }
+fn f6(s: &str) -> &'static str { call(fn() { lookup("q").unwrap_or(s) }) }
+fn f7<'a>(s: &'a str) -> &'static str { let f: fn(&'static str) -> &'static str = fn(x) { x }; f(lookup("q").unwrap_or(s)) }
+fn call1<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn f8(s: &str) -> &'static str { call1(lookup("q").unwrap_or(s), fn(x) { x }) }
+fn f9(s: &str) -> &'static str { call1(s, fn(x) { x }) }
+fn f10(s: &str) -> &'static str { call1(s, fn(x) { if x.len() > 1 { "a" } else { x } }) }
+fn f11(s: &str) -> impl Fn() -> &'static str { let x = lookup("q").unwrap_or(s); move fn() { x } }
+struct S { f: Box<dyn Fn() -> &'static str> }
+fn f12(s: &str) -> S { let x = lookup("q").unwrap_or(s); S { f: Box::new(move fn() { x }) } }
+fn f13(s: &str) -> usize { let x = lookup("q").unwrap_or(s); Some(x).filter(fn(y) { keep(y) > 1 }).unwrap().len() }
+fn main() {}

@@ -1,0 +1,9 @@
+// fz_mutation seed 18 (minimised): after a parse error the size pass asked the
+// layout of the field reported as E0744, and a debug build panicked.
+struct Concrete {
+    v: <i64 as Iterator>::Item
+}
+)
+
+fn main() {
+}

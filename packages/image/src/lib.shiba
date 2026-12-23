@@ -1,0 +1,56 @@
+// ! Image decoding and resizing matching the Rust `image` crate (0.25.10).
+use std::error::Error
+
+pub use pkg::dynimage::ColorType
+pub use pkg::dynimage::DynamicImage
+pub use pkg::dynimage::FilterType
+pub use pkg::dynimage::Img16
+pub use pkg::dynimage::Img8
+pub use pkg::dynimage::RgbaImage
+pub use pkg::dynimage::resize_dimensions
+pub use pkg::error::ImageError
+pub use pkg::error::ImageFormat
+pub use pkg::error::LimitKind
+pub use pkg::reader::guess_format
+pub use pkg::reader::load_from_memory
+pub use pkg::reader::load_from_memory_with_limits
+
+/// `image::Limits`: `max_alloc` defaults to 512 MiB.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Limits {
+    pub max_image_width: Option<u32>
+    pub max_image_height: Option<u32>
+    pub max_alloc: Option<u64>
+}
+
+impl Limits {
+    /// `Limits::default()`.
+    pub fn new() -> Limits {
+        Limits { max_image_width: None, max_image_height: None, max_alloc: Some(536870912) }
+    }
+    /// `Limits::no_limits()`.
+    pub fn no_limits() -> Limits {
+        Limits { max_image_width: None, max_image_height: None, max_alloc: None }
+    }
+    /// `limits.reserve(total)` then `check_dimensions`; the `max_alloc` left.
+    pub fn reserve_total(&self, w: u32, h: u32, total: u64) -> Result<Option<u64>, ImageError> {
+        let mut left = self.max_alloc
+        if let Some(max) = self.max_alloc {
+            if max < total {
+                return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+            }
+            left = Some(max - total)
+        }
+        if let Some(mw) = self.max_image_width {
+            if w > mw {
+                return Err(ImageError::Limits(LimitKind::Dimension))
+            }
+        }
+        if let Some(mh) = self.max_image_height {
+            if h > mh {
+                return Err(ImageError::Limits(LimitKind::Dimension))
+            }
+        }
+        Ok(left)
+    }
+}

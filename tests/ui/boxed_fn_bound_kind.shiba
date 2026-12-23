@@ -1,0 +1,35 @@
+// A `Box<dyn Fn*>` meets an `Fn*` bound its `dyn` meets: a boxed
+// `FnOnce` is no `FnMut`/`Fn`, a boxed `FnMut` no `Fn`, and the signature counts.
+// `&F` is `Fn*` only when `F: Fn`, `&mut F` `FnMut` only when `F: FnMut`.
+
+fn twice<F>(mut f: F) where F: FnMut() {
+    f()
+    f()
+}
+
+fn shared<F>(f: F) where F: Fn() {
+    f()
+}
+
+fn takes_int<F>(f: F) where F: FnOnce(i32) {
+    f(1)
+}
+
+fn main() {
+    let once: Box<dyn FnOnce()> = Box::new(fn() {})
+    twice(once) //~ E0744 20:5
+    let mut n = 0
+    let counter: Box<dyn FnMut()> = Box::new(move fn() { n += 1 })
+    shared(counter) //~ E0744 23:5
+    let unit: Box<dyn Fn()> = Box::new(fn() {})
+    takes_int(unit) //~ E0744 25:5
+    let fine: Box<dyn Fn()> = Box::new(fn() {})
+    twice(fine)
+    let mut m = 0
+    let mut bump = fn() { m += 1 }
+    twice(&bump) //~ E0744 30:5
+    shared(&mut bump) //~ E0744 31:5
+    twice(&mut bump)
+    let boxed_once: Box<dyn FnOnce()> = Box::new(fn() {})
+    shared(&boxed_once) //~ E0744 34:5
+}

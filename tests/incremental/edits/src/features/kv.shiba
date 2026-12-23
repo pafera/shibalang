@@ -1,0 +1,42 @@
+use pkg::http::context::Context
+use pkg::http::request::Request
+use pkg::http::response::Response
+use pkg::util::stats
+
+pub fn health(context: &Context, request: &mut Request) -> Response {
+    let _ = request
+    Response::text_response(200, &format("ok {}", context.name))
+}
+
+pub fn put(context: &Context, request: &mut Request) -> Response {
+    let key = request.param("key")
+    match request.param("value").parse::<i64>() {
+        Ok(value) => {
+            context.store.put(&key, value)
+            Response::text_response(201, "stored")
+        }
+        Err(_) => Response::text_response(400, "not a number")
+    }
+}
+
+pub fn get(context: &Context, request: &mut Request) -> Response {
+    let key = request.param("key")
+    let found = context.store.lookup(&key).map(fn(value: i64) -> String { value.to_string() })
+    match found {
+        Some(text) => Response::text_response(200, &text)
+        None => Response::text_response(404, "no such key")
+    }
+}
+
+pub fn list(context: &Context, request: &mut Request) -> Response {
+    let _ = request
+    let keys = context.store.keys()
+    Response::text_response(200, &stats::joined(&keys, ","))
+}
+
+pub fn sum(context: &Context, request: &mut Request) -> Response {
+    let _ = request
+    let values = context.store.values()
+    let total = stats::fold_all(&values, 0, fn(acc: i64, value: &i64) -> i64 { acc + *value })
+    Response::text_response(200, &total.to_string())
+}

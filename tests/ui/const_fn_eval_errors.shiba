@@ -1,0 +1,26 @@
+// A `const fn` that overflows, divides by zero, indexes out of bounds or
+// panics while a constant is evaluated is an E0729 at the constant's call;
+// so is a call of a function that is not a `const fn`.
+
+const fn ratio(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+const fn at(i: usize) -> u8 {
+    let xs = [1u8, 2, 3]
+    xs[i]
+}
+
+fn plain() -> i64 {
+    1
+}
+
+const SHIFT: u32 = (1u32 << 40) //~ E0729 18:20
+const POW: i32 = 7i32.pow(20) //~ E0729 19:18
+const DIV: i64 = ratio(1, 0) //~ E0729 20:18
+const OOB: u8 = at(3) //~ E0729 21:17
+const PLAIN: i64 = plain() + 1 //~ E0729 22:20
+
+fn main() {
+    println("{SHIFT} {POW} {DIV} {OOB} {PLAIN}")
+}

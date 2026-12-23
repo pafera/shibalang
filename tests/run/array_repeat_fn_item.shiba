@@ -1,0 +1,36 @@
+//! stdout:
+//! a b c
+
+// A repeat expression's value is a coercion site for the expected
+// element type, so `[id; 3]` becomes an array of `fn` pointers. Checked
+// with no expectation, the item's own `for<'x>` type would not match the
+// instance element type (rustc E0308).
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn e<'a: 'a>(s: &'a str) -> &'a str {
+    s
+}
+
+// A `fn` item repeated into an instance pointer element type.
+fn repeat_item<'a>(s: &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 3] = [id; 3]
+    a[0](s)
+}
+
+// A pointer value repeated the same way.
+fn repeat_pointer<'a>(s: &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 2] = [e; 2]
+    a[0](s)
+}
+
+// With no expected type the item keeps its own type, as before.
+fn repeat_inferred<'a>(s: &'a str) -> &'a str {
+    let a = [id; 3]
+    a[0](s)
+}
+
+fn main() {
+    println("{} {} {}", repeat_item("a"), repeat_pointer("b"), repeat_inferred("c"))
+}

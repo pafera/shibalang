@@ -1,0 +1,92 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"pub struct Point<T> {\\n    x: T\\n    y: T\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 2,
+      "span": "0:0..41",
+      "doc": null,
+      "attrs": [],
+      "vis": "Public",
+      "kind": {
+        "Struct": {
+          "name": {
+            "name": "Point",
+            "span": "0:11..16"
+          },
+          "generics": {
+            "params": [
+              {
+                "Type": {
+                  "name": "T",
+                  "span": "0:17..18"
+                }
+              }
+            ],
+            "span": "0:16..19"
+          },
+          "kind": {
+            "Named": [
+              {
+                "vis": "Private",
+                "name": {
+                  "name": "x",
+                  "span": "0:26..27"
+                },
+                "ty": {
+                  "id": 0,
+                  "span": "0:29..30",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "T",
+                            "span": "0:29..30"
+                          }
+                        ],
+                        "span": "0:29..30"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "span": "0:26..30"
+              },
+              {
+                "vis": "Private",
+                "name": {
+                  "name": "y",
+                  "span": "0:35..36"
+                },
+                "ty": {
+                  "id": 1,
+                  "span": "0:38..39",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "T",
+                            "span": "0:38..39"
+                          }
+                        ],
+                        "span": "0:38..39"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "span": "0:35..39"
+              }
+            ]
+          },
+          "span": "0:4..41"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

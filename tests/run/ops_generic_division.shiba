@@ -1,0 +1,19 @@
+//! stdout:
+//! 3
+//! exit: 134
+// Generic arithmetic on a primitive has its checks: a zero divisor panics.
+use std::ops::Div
+
+struct V<T>(T)
+
+impl<T> Div for V<T> where T: Div<Output = T> {
+    type Output = V<T>
+    fn div(self, o: V<T>) -> V<T> {
+        V(self.0 / o.0)
+    }
+}
+
+fn main() {
+    println("{}", (V(6) / V(2)).0)
+    println("{}", (V(6) / V(0)).0)
+}

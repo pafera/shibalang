@@ -1,0 +1,87 @@
+// `W0008` `assign_op`: `x = x op y` is `x op= y` when `x` is a plain place
+// that `y` leaves alone.
+struct Counter {
+    hits: u64
+    pair: (i32, i32)
+    name: String
+}
+
+impl Counter {
+    fn bump(&mut self) -> u64 {
+        self.hits = self.hits + 1
+//~ W0008 11:9
+//~ fix: +=
+        self.pair.0 = self.pair.0 * 2
+//~ W0008 14:9
+//~ fix: *=
+        self.hits
+    }
+
+    // Not rewritten: `y` changes the place `x` names.
+    fn twice(&mut self) {
+        self.hits = self.hits + self.bump()
+    }
+}
+
+fn locals(mut n: i64, mask: u8, by: u32) -> i64 {
+    let mut bits: u8 = 0xff
+    bits = bits & mask
+//~ W0008 28:5
+//~ fix: &=
+    let mut shifted: u32 = 1
+    shifted = shifted << by
+//~ W0008 32:5
+//~ fix: <<=
+    n = n - 3
+//~ W0008 35:5
+//~ fix: -=
+    n = n % (n - 1)
+//~ W0008 38:5
+//~ fix: %=
+    // Not rewritten: `x - a - b` is `(x - a) - b`.
+    n = n - 1 - 2
+    // Not rewritten: the left operand is not the place.
+    n = 1 + n
+    n + bits as i64 + shifted as i64
+}
+
+fn texts(mut text: String, more: &str) -> String {
+    text = text + more
+//~ W0008 49:5
+//~ fix: +=
+    text
+}
+
+fn next(at: &mut usize) -> usize {
+    *at += 1
+    *at
+}
+
+fn indexes(mut v: Vec<i32>, i: usize) -> Vec<i32> {
+    v[i] = v[i] + 1
+//~ W0008 61:5
+//~ fix: +=
+    let mut at = 0
+    // Not rewritten: the index is a call.
+    v[next(&mut at)] = v[next(&mut at)] + 1
+    // Not rewritten: `y` runs before the bounds check in `x += y`.
+    v[i] = v[i] + next(&mut at) as i32 //~ W0008 68:19
+    v
+}
+
+fn shifts(mut wide: u64, by: u32) -> u64 {
+    // Not rewritten: `<<=` takes the place's own type.
+    wide = wide << by
+    wide
+}
+
+fn main() {
+    let mut c = Counter { hits: 0, pair: (1, 2), name: "a" }
+    c.name = c.name + "b"
+//~ W0008 80:5
+//~ fix: +=
+    c.twice()
+    println("{} {}", c.bump(), locals(10, 3, 2))
+    println("{} {:?}", texts("x", "y"), indexes(vec![1, 2], 1))
+    println("{}", shifts(1, 3))
+}

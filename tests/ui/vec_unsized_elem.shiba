@@ -1,0 +1,29 @@
+// A `Vec`'s element must be `Sized`, as rustc's implicit `T: Sized` on
+// a type parameter requires (`str` is not; rustc E0277, shibac E0744).
+fn g(x: &str) -> usize {
+    x.len()
+}
+
+// Rejected: unification makes the element `str`.
+fn h() -> usize {
+    let w = Vec::new()
+//~ E0744 9:9
+//~ E0744 9:13
+    g(&w[0])
+}
+
+// Accepted: the element is a reference, which is `Sized`.
+fn ok() -> usize {
+    let w: Vec<&str> = Vec::new()
+    g(w[0])
+}
+
+// Accepted: `Box<T>` may hold an unsized `T` (`Box<str>` is Rust's own).
+fn boxed() -> usize {
+    let b: Box<str> = Box::from("x")
+    b.len()
+}
+
+fn main() {
+    println("{} {} {}", h(), ok(), boxed())
+}

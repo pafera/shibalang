@@ -1,0 +1,1741 @@
+use std::convert::AsRef
+use std::env
+use std::ffi::CString
+use std::ffi::OsStr
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::io
+use std::io::Read
+use std::io::Write
+use std::option::Option
+use std::path::AsPath
+use std::path::Path
+use std::result::Result
+use std::string::String
+use std::thread
+use std::thread::Scope
+use std::time::Duration
+use std::vec::Vec
+
+/// The process calls the platform provides.
+extern "c" {
+    /// Sleep by the OS clock even while `time::testing` pauses it.
+    fn shiba_rt_thread_sleep_real(nanos: u64)
+    /// Stop the program with `code`.
+    fn shiba_rt_exit(code: i32) -> !
+    /// The process id of the running program.
+    fn shiba_rt_pid() -> i32
+    /// Run `program` with `count` arguments, returning its exit status.
+    fn shiba_rt_run(program: *const u8, arguments: *const *const u8, count: usize) -> i32
+    /// Start a child; `out` receives the pid and the pipes the parent holds.
+    fn shiba_rt_spawn(
+        program: *const u8,
+        args: *const *const u8,
+        argc: usize,
+        env: *const *const u8,
+        envc: usize,
+        env_clear: i32,
+        cwd: *const u8,
+        in_mode: i32,
+        out_mode: i32,
+        err_mode: i32,
+        process_group: i32,
+        pre: *const i64,
+        pre_len: usize,
+        creation_flags: u32,
+        out: *mut i32,
+    ) -> i32
+    /// Start a child on a new pseudo-terminal; `out` receives the pid and
+    /// the parent's master descriptor.
+    fn shiba_rt_spawn_pty(
+        program: *const u8,
+        args: *const *const u8,
+        argc: usize,
+        env: *const *const u8,
+        envc: usize,
+        env_clear: i32,
+        cwd: *const u8,
+        rows: i32,
+        cols: i32,
+        pre: *const i64,
+        pre_len: usize,
+        out: *mut i32,
+    ) -> i32
+    /// A second descriptor for `fd`, close-on-exec, or `-errno`.
+    fn shiba_rt_pty_dup(fd: i32) -> i32
+    /// The terminal `fd`'s foreground process group, or 0.
+    fn shiba_rt_pty_foreground_pgrp(fd: i32) -> i32
+    /// The file name of `pid`'s executable into `out`: its length, or `-errno`.
+    fn shiba_rt_process_name(pid: i32, out: *mut u8, cap: usize) -> i32
+    /// `pid`'s working directory into `out`: its length, or `-errno`.
+    fn shiba_rt_process_cwd(pid: i32, out: *mut u8, cap: usize) -> i32
+    /// Set the terminal `fd`'s size; on a master this signals `SIGWINCH`.
+    fn shiba_rt_tty_set_size(fd: i32, rows: i32, cols: i32) -> i32
+    /// Reap `pid`: 1 when it finished, 0 while it runs, or `-errno`.
+    fn shiba_rt_wait(pid: i32, nohang: i32, status: *mut i32) -> i32
+    /// Send `sig` to `pid`, or to its group when `pid` is negative.
+    fn shiba_rt_kill(pid: i32, sig: i32) -> i32
+    /// Wait up to `timeout_ms` for `fd` to have bytes: 1 ready, 0 timed out.
+    fn shiba_rt_poll_read(fd: i32, timeout_ms: i32) -> i32
+    /// Read up to `length` bytes from `fd`: the count, or `-errno`.
+    fn shiba_rt_read(fd: i32, buffer: *mut u8, length: usize) -> isize
+    /// Write `length` bytes to `fd`.
+    fn shiba_rt_write(fd: i32, text: *const u8, length: usize) -> isize
+    /// Close `fd`.
+    fn shiba_rt_close(fd: i32)
+    /// What kind of failure the negative errno `code` is.
+    fn shiba_rt_error_kind(code: i32) -> i32
+    /// The process's real user id.
+    fn shiba_rt_uid() -> i32
+    /// The process's real group id.
+    fn shiba_rt_gid() -> i32
+    /// The Landlock ABI the kernel implements; 0 when it has none.
+    fn shiba_rt_landlock_abi() -> i32
+    /// A Landlock ruleset handling what `abi` defines; `out` receives it.
+    fn shiba_rt_landlock_new(abi: i64, net: i32, out: *mut i32) -> i32
+    /// Allow `path` the read rights (`write` 0) or the write rights `abi` defines.
+    fn shiba_rt_landlock_allow(ruleset: i32, path: *const u8, abi: i64, write: i32) -> i32
+}
+
+/// Stop the program with `code`.
+pub fn exit(code: i32) -> ! {
+    unsafe {
+        shiba_rt_exit(code)
+    }
+}
+
+/// The process id of the running program.
+pub fn id() -> i32 {
+    unsafe {
+        shiba_rt_pid()
+    }
+}
+
+/// The real user id the process runs as.
+pub fn uid() -> u32 {
+    let id = unsafe {
+        shiba_rt_uid()
+    }
+    id as u32
+}
+
+/// The real group id the process runs as.
+pub fn gid() -> u32 {
+    let id = unsafe {
+        shiba_rt_gid()
+    }
+    id as u32
+}
+
+/// The largest buffer `name_of` needs: `PROC_PIDPATHINFO_MAXSIZE` on macOS,
+/// and `/proc/<pid>/comm` is far shorter.
+const NAME_CAP: usize = 4096
+
+/// The first buffer `cwd_of` tries; each retry is 4x.
+const CWD_FIRST: usize = 1024
+
+/// The largest buffer `cwd_of` tries.
+const CWD_LIMIT: usize = 65536
+
+/// The file name of `pid`'s executable (`"cargo"`, `"vim"`), the conventional
+/// terminal-tab label; `None` when the process is gone or the platform cannot
+/// say. A shebang script reports its interpreter, the program actually
+/// running. macOS asks `proc_pidpath`; Linux reads `/proc/<pid>/comm`.
+pub fn name_of(pid: i32) -> Option<String> {
+    let mut buffer = vec![0u8; NAME_CAP]
+    let length = unsafe {
+        shiba_rt_process_name(pid, buffer.as_mut_ptr(), NAME_CAP)
+    }
+    if length < 0 {
+        return None
+    }
+    let text = String::from_utf8_lossy(buffer.slice(0, length as usize))
+    if text.is_empty() {
+        return None
+    }
+    Some(text)
+}
+
+/// `pid`'s working directory, or `None` when the process is gone or the
+/// platform cannot say. macOS asks `proc_pidinfo`; Linux reads the
+/// `/proc/<pid>/cwd` link.
+pub fn cwd_of(pid: i32) -> Option<String> {
+    let mut cap = CWD_FIRST
+    loop {
+        let mut buffer = vec![0u8; cap]
+        let length = unsafe {
+            shiba_rt_process_cwd(pid, buffer.as_mut_ptr(), cap)
+        }
+        if length >= 0 {
+            return Some(String::from_utf8_lossy(buffer.slice(0, length as usize)))
+        }
+        if !name_too_long(length) || cap >= CWD_LIMIT {
+            return None
+        }
+        cap = cap * 4
+    }
+}
+
+/// Whether the negative errno `code` is `ENAMETOOLONG`.
+fn name_too_long(code: i32) -> bool {
+    unsafe {
+        shiba_rt_error_kind(code)
+    } == 22
+}
+
+/// Send `sig` to the process `pid`, which need not be a `Child` of this
+/// program. `sig` 0 only asks whether the process exists and may be signalled.
+pub fn kill(pid: u32, sig: i32) -> Result<(), io::Error> {
+    signal_to(pid, false, sig)
+}
+
+/// Send `sig` to every process of the group `pgid`.
+pub fn kill_group(pgid: u32, sig: i32) -> Result<(), io::Error> {
+    signal_to(pgid, true, sig)
+}
+
+/// `kill(2)` on one process or one group. Id 0 is refused: to `kill(2)` it
+/// means the caller's own group.
+fn signal_to(id: u32, group: bool, sig: i32) -> Result<(), io::Error> {
+    if id == 0 || id > 2147483647 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a process id"))
+    }
+    let target = if group {
+        -(id as i32)
+    } else {
+        id as i32
+    }
+    let code = unsafe {
+        shiba_rt_kill(target, sig)
+    }
+    if code != 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(())
+}
+
+/// How a child's standard stream is set up.
+#[derive(Clone, Copy)]
+pub enum Stdio {
+    /// The parent's own stream.
+    Inherit
+    /// `/dev/null`.
+    Null
+    /// A pipe, whose parent end the `Child` holds.
+    Piped
+}
+
+impl Stdio {
+    /// The parent's own stream.
+    pub fn inherit() -> Stdio {
+        Stdio::Inherit
+    }
+    /// `/dev/null`.
+    pub fn null() -> Stdio {
+        Stdio::Null
+    }
+    /// A pipe.
+    pub fn piped() -> Stdio {
+        Stdio::Piped
+    }
+    /// The mode `shiba_rt_spawn` takes.
+    fn mode(&self) -> i32 {
+        match self {
+            Stdio::Inherit => {
+                0
+            }
+            Stdio::Null => {
+                1
+            }
+            Stdio::Piped => {
+                2
+            }
+        }
+    }
+}
+
+/// The status of a child that has finished.
+#[derive(Debug, Clone, Copy)]
+pub struct ExitStatus {
+    code: i32
+    signal: i32
+    /// Whether the child dumped core, from `WCOREDUMP`.
+    core: bool
+}
+
+impl ExitStatus {
+    /// Whether the child exited with 0.
+    pub fn success(&self) -> bool {
+        self.code == 0 && self.signal == 0
+    }
+    /// The exit code, when a signal did not end the child.
+    pub fn code(&self) -> Option<i32> {
+        if self.signal != 0 {
+            return None
+        }
+        Some(self.code)
+    }
+    /// The signal that ended the child, when one did.
+    pub fn signal(&self) -> Option<i32> {
+        if self.signal == 0 {
+            return None
+        }
+        Some(self.signal)
+    }
+    /// Whether the child dumped core, as Rust's `ExitStatusExt::core_dumped`.
+    pub fn core_dumped(&self) -> bool {
+        self.core
+    }
+}
+
+impl Display for ExitStatus {
+    /// As Rust prints it (`exit status: 1`, `signal: 11 (SIGSEGV)`; on Windows
+    /// `exit code: 1`, and in hex when the high bit is set: `exit code: 0xc0000005`).
+    fn fmt(&self, formatter: &mut Formatter) {
+        if let Some(code) = self.code() {
+            if cfg(target_os = "windows") {
+                if code < 0 {
+                    formatter.write_str(&format("exit code: {code:#x}"))
+                } else {
+                    formatter.write_str(&format("exit code: {code}"))
+                }
+            } else {
+                formatter.write_str(&format("exit status: {code}"))
+            }
+        } else if let Some(signal) = self.signal() {
+            formatter.write_str(&format("signal: {signal} ({})", signal_name(signal)))
+            if self.core {
+                formatter.write_str(" (core dumped)")
+            }
+        } else {
+            formatter.write_str("unrecognized wait status")
+        }
+    }
+}
+
+/// The name of `signal` as Rust's `signal_string` writes it, in this
+/// platform's numbering (`""` for one it does not name).
+#[cfg(target_os = "linux")]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        1 => "SIGHUP"
+        2 => "SIGINT"
+        3 => "SIGQUIT"
+        4 => "SIGILL"
+        5 => "SIGTRAP"
+        6 => "SIGABRT"
+        7 => "SIGBUS"
+        8 => "SIGFPE"
+        9 => "SIGKILL"
+        10 => "SIGUSR1"
+        11 => "SIGSEGV"
+        12 => "SIGUSR2"
+        13 => "SIGPIPE"
+        14 => "SIGALRM"
+        15 => "SIGTERM"
+        16 => "SIGSTKFLT"
+        17 => "SIGCHLD"
+        18 => "SIGCONT"
+        19 => "SIGSTOP"
+        20 => "SIGTSTP"
+        21 => "SIGTTIN"
+        22 => "SIGTTOU"
+        23 => "SIGURG"
+        24 => "SIGXCPU"
+        25 => "SIGXFSZ"
+        26 => "SIGVTALRM"
+        27 => "SIGPROF"
+        28 => "SIGWINCH"
+        29 => "SIGIO"
+        30 => "SIGPWR"
+        31 => "SIGSYS"
+        _ => ""
+    }
+}
+
+/// The name of `signal` as Rust's `signal_string` writes it, in this
+/// platform's numbering (`""` for one it does not name).
+#[cfg(not(target_os = "linux"))]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        1 => "SIGHUP"
+        2 => "SIGINT"
+        3 => "SIGQUIT"
+        4 => "SIGILL"
+        5 => "SIGTRAP"
+        6 => "SIGABRT"
+        7 => "SIGEMT"
+        8 => "SIGFPE"
+        9 => "SIGKILL"
+        10 => "SIGBUS"
+        11 => "SIGSEGV"
+        12 => "SIGSYS"
+        13 => "SIGPIPE"
+        14 => "SIGALRM"
+        15 => "SIGTERM"
+        16 => "SIGURG"
+        17 => "SIGSTOP"
+        18 => "SIGTSTP"
+        19 => "SIGCONT"
+        20 => "SIGCHLD"
+        21 => "SIGTTIN"
+        22 => "SIGTTOU"
+        23 => "SIGIO"
+        24 => "SIGXCPU"
+        25 => "SIGXFSZ"
+        26 => "SIGVTALRM"
+        27 => "SIGPROF"
+        28 => "SIGWINCH"
+        29 => "SIGINFO"
+        30 => "SIGUSR1"
+        31 => "SIGUSR2"
+        _ => ""
+    }
+}
+
+/// `bytes` as text where they are UTF-8, else as numbers.
+fn debug_bytes(bytes: &[u8]) -> String {
+    match str::from_utf8(bytes) {
+        Ok(text) => format("{text:?}")
+        Err(_) => format("{bytes:?}")
+    }
+}
+
+impl Debug for Output {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format(
+                "Output {{ status: {:?}, stdout: {}, stderr: {} }}",
+                self.status,
+                debug_bytes(&self.stdout),
+                debug_bytes(&self.stderr),
+            ),
+        )
+    }
+}
+
+/// What a finished child wrote and how it ended.
+pub struct Output {
+    /// How the child ended.
+    pub status: ExitStatus
+    /// Everything the child wrote to standard output.
+    pub stdout: Vec<u8>
+    /// Everything the child wrote to standard error.
+    pub stderr: Vec<u8>
+}
+
+/// A program to run.
+pub struct Command {
+    /// The program's own bytes, which `new_os` may leave un-UTF-8.
+    program: Vec<u8>
+    /// Each argument's bytes, which an `arg_os` may leave un-UTF-8.
+    arguments: Vec<Vec<u8>>
+    keys: Vec<String>
+    values: Vec<String>
+    removed: Vec<String>
+    clear: bool
+    cwd: Option<String>
+    stdin: Stdio
+    stdout: Stdio
+    stderr: Stdio
+    to_stdout: bool
+    group: i32
+    session: bool
+    mask: i64
+    death_signal: i32
+    limits: Vec<i64>
+    landlock: i32
+    creation_flags: u32
+}
+
+/// A resource `Command::rlimit` limits, as `setrlimit`'s.
+pub enum Rlimit {
+    /// CPU seconds.
+    Cpu
+    /// The largest file the child may write, in bytes.
+    FileSize
+    /// The data segment, in bytes.
+    Data
+    /// The stack, in bytes.
+    Stack
+    /// The largest core file, in bytes.
+    Core
+    /// The address space, in bytes.
+    AddressSpace
+    /// Open file descriptors.
+    NoFile
+    /// Processes of the user.
+    NProc
+}
+
+/// How much of a `LandlockRuleset` the running kernel enforces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LandlockEnforcement {
+    /// Every right the ruleset handles.
+    Full
+    /// Some of them: the kernel or this library lacks the rest.
+    Partial
+    /// Nothing: the kernel has no Landlock, or none of the rights.
+    None
+}
+
+/// The Landlock ABI the running kernel implements, or 0 when it has no
+/// Landlock (an older kernel, or the LSM is not enabled).
+pub fn landlock_abi() -> u32 {
+    let version = unsafe {
+        shiba_rt_landlock_abi()
+    }
+    if version < 1 {
+        return 0
+    }
+    version as u32
+}
+
+/// The filesystem rights Landlock ABI `abi` defines, as far as ABI 9 (the
+/// bits of `shiba_landlock_fs_write` and `SHIBA_LL_FS_READ` in `rt.c`).
+fn landlock_fs_rights(abi: u32) -> u64 {
+    if abi == 0 {
+        return 0
+    }
+    // EXECUTE through MAKE_SYM: every ABI.
+    let mut bits: u64 = 0x1fff
+    if abi >= 2 {
+        bits = bits | 0x2000
+    }
+    if abi >= 3 {
+        bits = bits | 0x4000
+    }
+    if abi >= 5 {
+        bits = bits | 0x8000
+    }
+    if abi >= 9 {
+        bits = bits | 0x10000
+    }
+    bits
+}
+
+/// How much of a ruleset for ABI `requested` (with `net`, the network
+/// too) a kernel of ABI `kernel` enforces — the `landlock` crate's
+/// `try_compat` (`access.rs:59-89`, `compat.rs` `CompatState`). Rights past
+/// ABI 9 are unknown here, so asking for them is at most `Partial`.
+pub(package) fn landlock_enforcement(
+    requested: u32,
+    net: bool,
+    kernel: u32,
+) -> LandlockEnforcement {
+    let asked = landlock_fs_rights(requested)
+    let fs = asked & landlock_fs_rights(kernel)
+    let net_held = net && kernel >= 4
+    if kernel == 0 || (fs == 0 && !net_held) {
+        return LandlockEnforcement::None
+    }
+    if fs == asked && net_held == net && requested <= 9 {
+        return LandlockEnforcement::Full
+    }
+    LandlockEnforcement::Partial
+}
+
+/// The ABI a request for `requested` is built against — the kernel's own
+/// when it is older, as the `landlock` crate's compat path intersects them.
+fn granted_abi(requested: u32) -> u32 {
+    let kernel = landlock_abi() as u32
+    if requested < kernel {
+        requested
+    } else {
+        kernel
+    }
+}
+
+/// A Landlock ruleset: the paths a child may still reach, built in this
+/// process and handed to `Command::landlock`. Landlock allows only what a rule
+/// names, so a fresh ruleset denies every file operation it handles.
+///
+/// The descriptor is opened in this process, never in the child: the child only
+/// restricts itself with it, which is async-signal-safe.
+pub struct LandlockRuleset {
+    abi: u32
+    net: bool
+    fd: i32
+    /// The rules given so far, so `deny_net` can rebuild the descriptor.
+    paths: Vec<CString>
+    writes: Vec<bool>
+}
+
+impl LandlockRuleset {
+    /// A ruleset handling every filesystem right `abi` knows, and the network
+    /// too when `abi` is 4 or later. `abi` is what this library asks for: a
+    /// kernel that knows fewer handles the ones it has, and `status` reports
+    /// `Partial`, so a newer request is no error.
+    pub fn new(abi: u32) -> Result<LandlockRuleset, io::Error> {
+        let mut fd = [0i32; 1]
+        let code = unsafe {
+            shiba_rt_landlock_new(granted_abi(abi) as i64, 0, fd.as_mut_ptr())
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(
+            LandlockRuleset {
+                abi,
+                net: false,
+                fd: fd[0],
+                paths: Vec::new(),
+                writes: Vec::new(),
+            },
+        )
+    }
+    /// Also deny every TCP bind and connect. Needs ABI 4 (Linux 6.7); an older
+    /// kernel fails with `Unsupported` rather than leaving egress open.
+    pub fn deny_net(&mut self) -> Result<(), io::Error> {
+        if self.abi < 4 {
+            return Err(
+                io::Error::new(io::ErrorKind::Unsupported, "landlock network rules need ABI 4"),
+            )
+        }
+        if self.net {
+            return Ok(())
+        }
+        self.rebuild(true)?
+        self.net = true
+        Ok(())
+    }
+    /// Allow `path` — one file, or a directory and everything under it — to be
+    /// read and executed. A path the ruleset does not name stays denied.
+    pub fn allow_read(&mut self, path: &str) -> Result<(), io::Error> {
+        self.allow(path, false)
+    }
+    /// Allow `path` to be written, created in, removed from and renamed in.
+    pub fn allow_write(&mut self, path: &str) -> Result<(), io::Error> {
+        self.allow(path, true)
+    }
+    /// How much of this ruleset the running kernel enforces: its handled
+    /// rights against `landlock_abi()`. Restricts nothing.
+    pub fn status(&self) -> LandlockEnforcement {
+        if self.fd < 0 {
+            return LandlockEnforcement::None
+        }
+        landlock_enforcement(self.abi, self.net, landlock_abi())
+    }
+    /// Add one rule to the descriptor.
+    fn allow(&mut self, path: &str, write: bool) -> Result<(), io::Error> {
+        let owned = CString::new(path)?
+        let code = unsafe {
+            shiba_rt_landlock_allow(
+                self.fd,
+                owned.as_ptr(),
+                granted_abi(self.abi) as i64,
+                write as i32,
+            )
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        self.paths.push(owned)
+        self.writes.push(write)
+        Ok(())
+    }
+    /// Replace the descriptor with one that handles network too, re-adding the
+    /// rules already given. The old descriptor stays in use when this fails.
+    fn rebuild(&mut self, net: bool) -> Result<(), io::Error> {
+        let mut fd = [0i32; 1]
+        let code = unsafe {
+            shiba_rt_landlock_new(granted_abi(self.abi) as i64, net as i32, fd.as_mut_ptr())
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        let mut index = 0
+        while index < self.paths.len() {
+            let added = unsafe {
+                shiba_rt_landlock_allow(
+                    fd[0],
+                    self.paths.as_slice()[index].as_ptr(),
+                    granted_abi(self.abi) as i64,
+                    self.writes.as_slice()[index] as i32,
+                )
+            }
+            if added != 0 {
+                unsafe {
+                    shiba_rt_close(fd[0])
+                }
+                return Err(io::Error::from_code(added))
+            }
+            index += 1
+        }
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+        self.fd = fd[0]
+        Ok(())
+    }
+    /// The descriptor, taken out of the ruleset so `Drop` leaves it alone.
+    fn take(&mut self) -> i32 {
+        let fd = self.fd
+        self.fd = -1
+        fd
+    }
+}
+
+impl Drop for LandlockRuleset {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                shiba_rt_close(self.fd)
+            }
+            self.fd = -1
+        }
+    }
+}
+
+/// The C strings and pointer lists `shiba_rt_spawn` and `shiba_rt_spawn_pty`
+/// take. The pointers point into the owners here, which must outlive the call.
+struct SpawnArgs {
+    program: CString
+    arguments: Vec<CString>
+    argument_pointers: Vec<*const u8>
+    environment: Vec<CString>
+    environment_pointers: Vec<*const u8>
+    directory: CString
+    has_directory: bool
+}
+
+impl Command {
+    /// A command that runs `program`.
+    pub fn new(program: &str) -> Command {
+        Command::new_os(OsStr::from_bytes(program.as_bytes()))
+    }
+    /// A command that runs `program`, whose own name need not be UTF-8.
+    pub fn new_os(program: OsStr) -> Command {
+        Command {
+            program: program.as_bytes().to_vec(),
+            arguments: Vec::new(),
+            keys: Vec::new(),
+            values: Vec::new(),
+            removed: Vec::new(),
+            clear: false,
+            cwd: None,
+            stdin: Stdio::Inherit,
+            stdout: Stdio::Inherit,
+            stderr: Stdio::Inherit,
+            to_stdout: false,
+            group: -1,
+            session: false,
+            mask: -1,
+            death_signal: 0,
+            limits: Vec::new(),
+            landlock: -1,
+            creation_flags: 0,
+        }
+    }
+    /// Pass `argument` to the program.
+    pub fn arg(&mut self, argument: &str) -> &mut Command {
+        self.arguments.push(argument.as_bytes().to_vec())
+        self
+    }
+    /// Pass every argument of `list`: a slice of `&str` or of `String`.
+    pub fn args<S>(&mut self, list: &[S]) -> &mut Command where S: AsRef<str> {
+        for index in 0..list.len() {
+            self.arguments.push(list[index].as_ref().as_bytes().to_vec())
+        }
+        self
+    }
+    /// Pass `argument`, whose bytes need not be UTF-8.
+    pub fn arg_os(&mut self, argument: OsStr) -> &mut Command {
+        self.arguments.push(argument.as_bytes().to_vec())
+        self
+    }
+    /// Set environment variable `key` to `value` in the child.
+    pub fn env<K, V>(
+        &mut self,
+        key: K,
+        value: V,
+    ) -> &mut Command where K: AsRef<str>, V: AsRef<str> {
+        self.keys.push(String::from(key.as_ref()))
+        self.values.push(String::from(value.as_ref()))
+        self
+    }
+    /// Leave environment variable `key` out of the child's environment.
+    pub fn env_remove<K>(&mut self, key: K) -> &mut Command where K: AsRef<str> {
+        self.removed.push(String::from(key.as_ref()))
+        self
+    }
+    /// Set each variable of `vars`.
+    pub fn envs<I, K, V>(
+        &mut self,
+        vars: I,
+    ) -> &mut Command where I: std::iter::IntoIterator<Item = (K, V)>, K: AsRef<str>,
+        V: AsRef<str> {
+        for (key, value) in vars {
+            self.env(key, value)
+        }
+        self
+    }
+    /// Start the child with an empty environment.
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.clear = true
+        self
+    }
+    /// Run the child in `dir`.
+    pub fn current_dir<P>(&mut self, dir: P) -> &mut Command where P: AsPath {
+        self.cwd = Some(String::from(dir.as_path().as_str()))
+        self
+    }
+    /// The program this command runs, as Rust's `get_program`.
+    pub fn get_program(&self) -> OsStr {
+        OsStr::from_bytes(self.program.as_slice())
+    }
+    /// The arguments it passes, as Rust's `get_args`.
+    pub fn get_args(&self) -> impl Iterator<Item = OsStr> {
+        self.arguments.iter().map(fn(argument) { OsStr::from_bytes(argument.as_slice()) })
+    }
+    /// The environment it sets, as Rust's `get_envs`: `None` is a variable it
+    /// removes.
+    pub fn get_envs(&self) -> impl Iterator<Item = (OsStr, Option<OsStr>)> {
+        let set = self.keys.iter().zip(self.values.iter()).map(
+            fn(pair) {
+                (OsStr::from_bytes(pair.0.as_bytes()), Some(OsStr::from_bytes(pair.1.as_bytes())))
+            },
+        )
+        let removed = self.removed.iter().map(fn(key) { (OsStr::from_bytes(key.as_bytes()), None) })
+        set.chain(removed)
+    }
+    /// The directory it runs in, as Rust's `get_current_dir`.
+    pub fn get_current_dir(&self) -> Option<Path> {
+        match &self.cwd {
+            Some(dir) => Some(Path::new(dir))
+            None => None
+        }
+    }
+    /// How the child's standard input is set up.
+    pub fn stdin(&mut self, stdio: Stdio) -> &mut Command {
+        self.stdin = stdio
+        self
+    }
+    /// How the child's standard output is set up.
+    pub fn stdout(&mut self, stdio: Stdio) -> &mut Command {
+        self.stdout = stdio
+        self
+    }
+    /// How the child's standard error is set up.
+    pub fn stderr(&mut self, stdio: Stdio) -> &mut Command {
+        self.stderr = stdio
+        self
+    }
+    /// Point the child's standard error at its standard output.
+    pub fn stderr_to_stdout(&mut self) -> &mut Command {
+        self.to_stdout = true
+        self
+    }
+    /// Put the child in a new process group (0), or join `pgroup`.
+    pub fn process_group(&mut self, pgroup: i32) -> &mut Command {
+        self.group = pgroup
+        self
+    }
+    /// Start the child in a new session (`setsid`), which also makes it
+    /// its group's leader; `process_group` is then ignored.
+    pub fn setsid(&mut self, on: bool) -> &mut Command {
+        self.session = on
+        self
+    }
+    /// The child's file-mode creation mask.
+    pub fn umask(&mut self, mask: u32) -> &mut Command {
+        self.mask = mask as i64
+        self
+    }
+    /// The child's `resource` limits; `u64::MAX` is unlimited.
+    pub fn rlimit(&mut self, resource: Rlimit, soft: u64, hard: u64) -> &mut Command {
+        self.limits.push(rlimit_code(resource))
+        self.limits.push(limit_value(soft))
+        self.limits.push(limit_value(hard))
+        self
+    }
+    /// The child's soft limit for `resource`, leaving the hard limit it
+    /// inherits alone (a process may lower its own soft limit without touching
+    /// the hard one, and may not raise a hard limit at all). A `soft` above the
+    /// hard limit is clamped to it.
+    pub fn rlimit_soft(&mut self, resource: Rlimit, soft: u64) -> &mut Command {
+        self.limits.push(rlimit_code(resource))
+        self.limits.push(limit_value(soft))
+        self.limits.push(-2)
+        self
+    }
+    /// The signal the child gets when the spawning thread's process
+    /// dies (Linux `PR_SET_PDEATHSIG`); elsewhere `spawn` fails with
+    /// `Unsupported`.
+    pub fn parent_death_signal(&mut self, sig: i32) -> &mut Command {
+        self.death_signal = sig
+        self
+    }
+    /// Windows: extra `dwCreationFlags` for `CreateProcessW`, as Rust's
+    /// `std::os::windows::process::CommandExt::creation_flags`. They are ORed
+    /// with the flags the runtime always sets (`CREATE_UNICODE_ENVIRONMENT`,
+    /// and its own for a process group), never replacing them; a later call
+    /// replaces an earlier one. `CREATE_NO_WINDOW` is `0x08000000`: a console
+    /// program then gets no console window of its own. Elsewhere it is
+    /// recorded and `get_creation_flags` returns it, but `spawn` ignores it.
+    pub fn creation_flags(&mut self, flags: u32) -> &mut Command {
+        self.creation_flags = flags
+        self
+    }
+    /// The flags `creation_flags` set: 0 when none.
+    pub fn get_creation_flags(&self) -> u32 {
+        self.creation_flags
+    }
+    /// The `pre` array of `shiba_rt_spawn`: empty when no option is set.
+    fn pre_exec_options(&self) -> Vec<i64> {
+        let mut pre: Vec<i64> = Vec::new()
+        if self.session || self.mask >= 0 || self.death_signal != 0 || !self.limits.is_empty() ||
+            self.landlock >= 0 {
+            pre.push(self.session as i64)
+            pre.push(self.mask)
+            pre.push(self.death_signal as i64)
+            pre.push(self.landlock as i64)
+            pre.extend_from_copy(&self.limits)
+        }
+        pre
+    }
+    /// Confine the child to `rules` before `exec` (Landlock; elsewhere
+    /// `spawn` fails with `Unsupported`). The ruleset is consumed by the
+    /// command and closed when the command is dropped.
+    pub fn landlock(&mut self, mut rules: LandlockRuleset) -> &mut Command {
+        if self.landlock >= 0 {
+            unsafe {
+                shiba_rt_close(self.landlock)
+            }
+        }
+        self.landlock = rules.take()
+        self
+    }
+    /// The C strings this command hands the runtime.
+    fn spawn_args(&self) -> Result<SpawnArgs, io::Error> {
+        let program = CString::from_bytes(self.program.as_slice())?
+        // The owners outlive the call, so the pointers into them stay valid.
+        let mut arguments: Vec<CString> = Vec::new()
+        let mut index = 0
+        while index < self.arguments.len() {
+            arguments.push(CString::from_bytes(self.arguments.as_slice()[index].as_slice())?)
+            index += 1
+        }
+        let mut argument_pointers: Vec<*const u8> = Vec::new()
+        index = 0
+        while index < arguments.len() {
+            argument_pointers.push(arguments.as_slice()[index].as_ptr())
+            index += 1
+        }
+        let environment = self.environment()?
+        let mut environment_pointers: Vec<*const u8> = Vec::new()
+        index = 0
+        while index < environment.len() {
+            environment_pointers.push(environment.as_slice()[index].as_ptr())
+            index += 1
+        }
+        let mut directory = CString::new("")?
+        let mut has_directory = false
+        match &self.cwd {
+            Some(text) => {
+                directory = CString::new(text)?
+                has_directory = true
+            }
+            None => {}
+        }
+        Ok(
+            SpawnArgs {
+                program,
+                arguments,
+                argument_pointers,
+                environment,
+                environment_pointers,
+                directory,
+                has_directory,
+            },
+        )
+    }
+    /// Start the child.
+    pub fn spawn(&mut self) -> Result<Child, io::Error> {
+        let args = self.spawn_args()?
+        let pre = self.pre_exec_options()
+        let mut out = [0i32; 4]
+        let err_mode = if self.to_stdout {
+            3
+        } else {
+            self.stderr.mode()
+        }
+        let code = unsafe {
+            shiba_rt_spawn(
+                args.program.as_ptr(),
+                args.argument_pointers.as_ptr(),
+                args.argument_pointers.len(),
+                args.environment_pointers.as_ptr(),
+                args.environment_pointers.len(),
+                self.clear as i32,
+                if args.has_directory {
+                    args.directory.as_ptr()
+                } else {
+                    0 as *const u8
+                },
+                self.stdin.mode(),
+                self.stdout.mode(),
+                err_mode,
+                self.group,
+                pre.as_ptr(),
+                pre.len(),
+                self.creation_flags,
+                out.as_mut_ptr(),
+            )
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(
+            Child {
+                pid: out[0],
+                stdin: if out[1] >= 0 {
+                    Some(ChildStdin { fd: out[1] })
+                } else {
+                    None
+                },
+                stdout: if out[2] >= 0 {
+                    Some(ChildStdout { fd: out[2] })
+                } else {
+                    None
+                },
+                stderr: if out[3] >= 0 {
+                    Some(ChildStderr { fd: out[3] })
+                } else {
+                    None
+                },
+            },
+        )
+    }
+    /// Start the child on a new pseudo-terminal of `rows` by `cols`.
+    ///
+    /// The child is a session leader and its standard streams are the
+    /// terminal, so `stdin`/`stdout`/`stderr`, `stderr_to_stdout`,
+    /// `process_group` and `setsid` do not apply here. `current_dir`, the
+    /// environment, `umask`, `parent_death_signal`, `rlimit`, `rlimit_soft`
+    /// and `landlock` do. Elsewhere than macOS, Linux and Windows it fails
+    /// with `Unsupported`. macOS holds an exiting child until the master has
+    /// read its output: read (or drain on a thread) before `wait`.
+    ///
+    /// On Windows the terminal is a ConPTY pseudo console (Windows 10 1809 and
+    /// later; `Unsupported` before it) and the child is in a job of its own,
+    /// so `signal_group` reaches it and what it started. `umask`,
+    /// `parent_death_signal`, `rlimit` and `landlock` are `Unsupported` there.
+    /// The master is the read end of the console's output pipe, whose output
+    /// carries the console's VT sequences; `write_all` reaches the console's
+    /// input, `resize` resizes the console, and `foreground_pgid` is always
+    /// `None`.
+    pub fn spawn_pty(&mut self, rows: u16, cols: u16) -> Result<PtyChild, io::Error> {
+        let args = self.spawn_args()?
+        let pre = self.pre_exec_options()
+        let mut out = [0i32; 2]
+        let code = unsafe {
+            shiba_rt_spawn_pty(
+                args.program.as_ptr(),
+                args.argument_pointers.as_ptr(),
+                args.argument_pointers.len(),
+                args.environment_pointers.as_ptr(),
+                args.environment_pointers.len(),
+                self.clear as i32,
+                if args.has_directory {
+                    args.directory.as_ptr()
+                } else {
+                    0 as *const u8
+                },
+                rows as i32,
+                cols as i32,
+                pre.as_ptr(),
+                pre.len(),
+                out.as_mut_ptr(),
+            )
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(
+            PtyChild {
+                child: Child { pid: out[0], stdin: None, stdout: None, stderr: None },
+                master: Pty { fd: out[1] },
+            },
+        )
+    }
+    /// Run the child and wait for it.
+    pub fn status(&mut self) -> Result<ExitStatus, io::Error> {
+        let mut child = self.spawn()?
+        child.wait()
+    }
+    /// Run the child with both output streams piped and collect them.
+    pub fn output(&mut self) -> Result<Output, io::Error> {
+        self.stdout = Stdio::Piped
+        self.stderr = Stdio::Piped
+        let child = self.spawn()?
+        child.wait_with_output()
+    }
+    /// Run to completion and collect the output, but give up after `limit`:
+    /// the child is killed and reaped, and the result is `None`.
+    pub fn output_timeout(&mut self, limit: Duration) -> Result<Option<Output>, io::Error> {
+        self.stdout = Stdio::Piped
+        self.stderr = Stdio::Piped
+        // Its own group, so the kill reaches what it started (they hold the pipes).
+        if self.group < 0 && !self.session {
+            self.group = 0
+        }
+        let child = self.spawn()?
+        child.wait_with_output_timeout(limit)
+    }
+    /// The environment entries the child changes: `NAME=VALUE` to set one and
+    /// a bare `NAME` to remove it.
+    fn environment(&self) -> Result<Vec<CString>, io::Error> {
+        let mut entries: Vec<CString> = Vec::new()
+        let mut index = 0
+        while index < self.keys.len() {
+            let line = format(
+                "{}={}",
+                self.keys.as_slice()[index].as_str(),
+                self.values.as_slice()[index].as_str(),
+            )
+            entries.push(CString::new(&line)?)
+            index += 1
+        }
+        index = 0
+        while index < self.removed.len() {
+            entries.push(CString::new(&self.removed.as_slice()[index])?)
+            index += 1
+        }
+        Ok(entries)
+    }
+}
+
+/// The `Rlimit` code `shiba_rt_spawn` takes.
+fn rlimit_code(resource: Rlimit) -> i64 {
+    match resource {
+        Rlimit::Cpu => {
+            0
+        }
+        Rlimit::FileSize => {
+            1
+        }
+        Rlimit::Data => {
+            2
+        }
+        Rlimit::Stack => {
+            3
+        }
+        Rlimit::Core => {
+            4
+        }
+        Rlimit::AddressSpace => {
+            5
+        }
+        Rlimit::NoFile => {
+            6
+        }
+        Rlimit::NProc => {
+            7
+        }
+    }
+}
+
+/// `value` as `setrlimit` takes it: -1 is unlimited, and so is anything past
+/// what the field can hold.
+fn limit_value(value: u64) -> i64 {
+    if value > 9223372036854775807 {
+        return -1
+    }
+    value as i64
+}
+
+impl Drop for Command {
+    fn drop(&mut self) {
+        if self.landlock >= 0 {
+            unsafe {
+                shiba_rt_close(self.landlock)
+            }
+            self.landlock = -1
+        }
+    }
+}
+
+/// The parent's end of a child's standard input.
+pub struct ChildStdin { fd: i32 }
+
+impl Debug for ChildStdin {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("ChildStdin { .. }")
+    }
+}
+
+impl ChildStdin {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl Write for ChildStdin {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_write(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Drop for ChildStdin {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// The parent's end of a child's standard output.
+pub struct ChildStdout { fd: i32 }
+
+impl Debug for ChildStdout {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("ChildStdout { .. }")
+    }
+}
+
+impl ChildStdout {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Read up to `buffer.len()` bytes, giving up after `limit`: `None` when
+    /// nothing arrived in time.
+    pub fn read_timeout(&mut self, buffer: &mut [u8], limit: Duration) -> Result<
+        Option<usize>,
+        io::Error,
+    > {
+        let ready = unsafe {
+            shiba_rt_poll_read(self.fd, duration_ms(limit) as i32)
+        }
+        if ready < 0 {
+            return Err(io::Error::from_code(ready))
+        }
+        if ready == 0 {
+            return Ok(None)
+        }
+        match Read::read(self, buffer) {
+            Ok(count) => {
+                Ok(Some(count))
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Read for ChildStdout {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        read_pipe(self.fd, buffer)
+    }
+}
+
+impl Drop for ChildStdout {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// The parent's end of a child's standard error.
+pub struct ChildStderr { fd: i32 }
+
+impl Debug for ChildStderr {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str("ChildStderr { .. }")
+    }
+}
+
+impl ChildStderr {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Read up to `buffer.len()` bytes, giving up after `limit`.
+    pub fn read_timeout(&mut self, buffer: &mut [u8], limit: Duration) -> Result<
+        Option<usize>,
+        io::Error,
+    > {
+        let ready = unsafe {
+            shiba_rt_poll_read(self.fd, duration_ms(limit) as i32)
+        }
+        if ready < 0 {
+            return Err(io::Error::from_code(ready))
+        }
+        if ready == 0 {
+            return Ok(None)
+        }
+        match Read::read(self, buffer) {
+            Ok(count) => {
+                Ok(Some(count))
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Read for ChildStderr {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        read_pipe(self.fd, buffer)
+    }
+}
+
+impl Drop for ChildStderr {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// `limit` in whole milliseconds, rounded up so a short wait is never zero.
+fn duration_ms(limit: Duration) -> u64 {
+    let millis = limit.saturating_millis_ceil()
+    if millis > 2147483647 {
+        return 2147483647
+    }
+    millis
+}
+
+/// Read up to `buffer.len()` bytes from `fd`.
+fn read_pipe(fd: i32, buffer: &mut [u8]) -> Result<usize, io::Error> {
+    let count = unsafe {
+        shiba_rt_read(fd, buffer.as_mut_ptr(), buffer.len())
+    }
+    if count < 0 {
+        return Err(io::Error::from_code(count as i32))
+    }
+    Ok(count as usize)
+}
+
+/// A child process.
+///
+/// Dropping a `Child` neither kills nor waits for it: until it exits it is a
+/// zombie, and `wait` is how the parent reaps it.
+pub struct Child {
+    /// The parent's end of the child's standard input, when it is piped.
+    pub stdin: Option<ChildStdin>
+    /// The parent's end of the child's standard output, when it is piped.
+    pub stdout: Option<ChildStdout>
+    /// The parent's end of the child's standard error, when it is piped.
+    pub stderr: Option<ChildStderr>
+    pid: i32
+}
+
+impl Debug for Child {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format(
+                "Child {{ stdin: {:?}, stdout: {:?}, stderr: {:?}, .. }}",
+                self.stdin,
+                self.stdout,
+                self.stderr,
+            ),
+        )
+    }
+}
+
+impl Child {
+    /// The child's process id.
+    pub fn id(&self) -> u32 {
+        self.pid as u32
+    }
+    /// Close the child's standard input and wait for it to finish.
+    pub fn wait(&mut self) -> Result<ExitStatus, io::Error> {
+        let closed = self.stdin.take()
+        wait_for(self.pid)
+    }
+    /// Whether the child has finished, without waiting for it.
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, io::Error> {
+        match poll_child(self.pid)? {
+            Some(status) => {
+                Ok(Some(status))
+            }
+            None => {
+                Ok(None)
+            }
+        }
+    }
+    /// Wait up to `limit` for the child, polling every 10 ms; `None` when it
+    /// is still running. Nothing is killed.
+    pub fn wait_timeout(&mut self, limit: Duration) -> Result<Option<ExitStatus>, io::Error> {
+        let step = Duration::from_millis(10)
+        let mut waited = Duration::new(0, 0)
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(Some(status))
+            }
+            if waited >= limit {
+                return Ok(None)
+            }
+            // A child runs on the real clock.
+            unsafe {
+                shiba_rt_thread_sleep_real(step.saturating_nanos())
+            }
+            waited = waited + step
+        }
+    }
+    /// Send `SIGKILL` to the child.
+    pub fn kill(&mut self) -> Result<(), io::Error> {
+        self.signal(9)
+    }
+    /// Send `sig` to the child.
+    pub fn signal(&mut self, sig: i32) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_kill(self.pid, sig)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+    /// Send `sig` to the child's whole process group.
+    pub fn signal_group(&mut self, sig: i32) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_kill(-self.pid, sig)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+    /// Read both piped streams and wait for the child.
+    ///
+    /// Standard error is read on a scoped thread, so a child that fills it
+    /// while we read standard output cannot deadlock.
+    pub fn wait_with_output(mut self) -> Result<Output, io::Error> {
+        // Close stdin first: a child reading it to EOF would never exit.
+        self.stdin = None
+        let mut output: Vec<u8> = Vec::new()
+        let mut errors: Vec<u8> = Vec::new()
+        let mut error_pipe = self.stderr.take()
+        let mut output_pipe = self.stdout.take()
+        // The buffers are lent to the scope through bindings of their own, so
+        // the closure borrows rather than takes them.
+        let mut into_output = &mut output
+        let mut into_errors = &mut errors
+        thread::scope(
+            fn(scope: &Scope) {
+                scope.spawn(
+                    fn() {
+                        let taken = error_pipe.take()
+                        if let Some(mut pipe) = taken {
+                            let _read = pipe.read_to_end(&mut *into_errors)
+                        }
+                    },
+                )
+                let taken = output_pipe.take()
+                if let Some(mut pipe) = taken {
+                    let _read = pipe.read_to_end(&mut *into_output)
+                }
+            },
+        )
+        let status = self.wait()?
+        Ok(
+            Output {
+                status,
+                stdout: output,
+                stderr: errors,
+            },
+        )
+    }
+    /// Like `wait_with_output`, but `None` when the child outlives `limit`: it
+    /// is then killed (`SIGKILL`, its group too) and reaped, and its output dropped.
+    pub(package) fn wait_with_output_timeout(mut self, limit: Duration) -> Result<
+        Option<Output>,
+        io::Error,
+    > {
+        self.stdin = None
+        let mut output: Vec<u8> = Vec::new()
+        let mut errors: Vec<u8> = Vec::new()
+        let mut error_pipe = self.stderr.take()
+        let mut output_pipe = self.stdout.take()
+        let mut into_output = &mut output
+        let mut into_errors = &mut errors
+        let mut finished: Option<ExitStatus> = None
+        let mut into_finished = &mut finished
+        let mut failure: Option<io::Error> = None
+        let mut into_failure = &mut failure
+        let mut reap_failure: Option<io::Error> = None
+        let mut into_reap_failure = &mut reap_failure
+        let me = &mut self
+        thread::scope(
+            fn(scope: &Scope) {
+                scope.spawn(
+                    fn() {
+                        let taken = error_pipe.take()
+                        if let Some(mut pipe) = taken {
+                            let _read = pipe.read_to_end(&mut *into_errors)
+                        }
+                    },
+                )
+                scope.spawn(
+                    fn() {
+                        let taken = output_pipe.take()
+                        if let Some(mut pipe) = taken {
+                            let _read = pipe.read_to_end(&mut *into_output)
+                        }
+                    },
+                )
+                match me.wait_timeout(limit) {
+                    Ok(Some(status)) => {
+                        *into_finished = Some(status)
+                    }
+                    Ok(None) => {
+                        if let Err(why) = me.kill_and_reap() {
+                            *into_reap_failure = Some(why)
+                        }
+                    }
+                    Err(why) => {
+                        *into_failure = Some(why)
+                        let _reaped = me.kill_and_reap()
+                    }
+                }
+            },
+        )
+        if let Some(why) = failure {
+            return Err(why)
+        }
+        match finished {
+            Some(status) => {
+                Ok(Some(Output { status, stdout: output, stderr: errors }))
+            }
+            None => {
+                if let Some(why) = reap_failure {
+                    return Err(why)
+                }
+                Ok(None)
+            }
+        }
+    }
+    /// `SIGKILL` the child and its group, reap it, then re-kill the group
+    /// until it is empty: a process the child forks while the first kill
+    /// lands can miss it (macOS) and would hold the pipes open.
+    fn kill_and_reap(&mut self) -> Result<ExitStatus, io::Error> {
+        let _group = self.signal_group(9)
+        let _killed = self.kill()
+        let reaped = self.wait()
+        let mut sweeps = 0
+        while sweeps < 1000 && self.signal_group(9).is_ok() {
+            unsafe {
+                shiba_rt_thread_sleep_real(1000000)
+            }
+            sweeps += 1
+        }
+        reaped
+    }
+}
+
+/// Ask the platform about `pid`: `None` while it runs.
+fn poll_child(pid: i32) -> Result<Option<ExitStatus>, io::Error> {
+    let mut status = [0i32; 3]
+    let code = unsafe {
+        shiba_rt_wait(pid, 1, status.as_mut_ptr())
+    }
+    if code < 0 {
+        return Err(io::Error::from_code(code))
+    }
+    if code == 0 {
+        return Ok(None)
+    }
+    Ok(
+        Some(
+            ExitStatus {
+                code: status[0],
+                signal: status[1],
+                core: status[2] != 0,
+            },
+        ),
+    )
+}
+
+/// Wait for `pid` to finish.
+fn wait_for(pid: i32) -> Result<ExitStatus, io::Error> {
+    let mut status = [0i32; 3]
+    let code = unsafe {
+        shiba_rt_wait(pid, 0, status.as_mut_ptr())
+    }
+    if code < 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(
+        ExitStatus {
+            code: status[0],
+            signal: status[1],
+            core: status[2] != 0,
+        },
+    )
+}
+
+/// The parent's end of a pseudo-terminal, the descriptor `PtyChild`
+/// hands back: what the child writes to its standard output arrives here.
+pub struct Pty { fd: i32 }
+
+/// A child whose standard streams are a pseudo-terminal.
+pub struct PtyChild {
+    /// The child process.
+    pub child: Child
+    /// The parent's end of the terminal.
+    pub master: Pty
+}
+
+impl PtyChild {
+    /// Wait for the child, draining the terminal while it exits.
+    ///
+    /// A `SIGKILL`ed session leader on a pty does not become a zombie: it stays
+    /// in `?Es` (exiting) until its terminal's output is read, so a plain
+    /// `waitpid` never returns. rustc's `Child::wait` hangs on the same
+    /// program, so this is the kernel's rule, not a borrow or scheduling
+    /// quirk — `wait` is what has to drain. The bytes read are
+    /// discarded: whoever wants them calls `master.read` before waiting.
+    pub fn wait(&mut self) -> Result<ExitStatus, io::Error> {
+        loop {
+            if let Some(status) = self.pump()? {
+                return Ok(status)
+            }
+            unsafe {
+                shiba_rt_thread_sleep_real(Duration::from_millis(10).saturating_nanos())
+            }
+        }
+    }
+    /// [`Child::wait_timeout`], draining the terminal the same way.
+    pub fn wait_timeout(&mut self, limit: Duration) -> Result<Option<ExitStatus>, io::Error> {
+        let step = Duration::from_millis(10)
+        let mut waited = Duration::new(0, 0)
+        loop {
+            if let Some(status) = self.pump()? {
+                return Ok(Some(status))
+            }
+            if waited >= limit {
+                return Ok(None)
+            }
+            unsafe {
+                shiba_rt_thread_sleep_real(step.saturating_nanos())
+            }
+            waited = waited + step
+        }
+    }
+    /// One non-blocking step: read whatever the terminal holds, then ask
+    /// whether the child finished.
+    fn pump(&mut self) -> Result<Option<ExitStatus>, io::Error> {
+        self.drain()?
+        self.child.try_wait()
+    }
+    /// Read every byte the terminal holds right now, discarding them.
+    fn drain(&mut self) -> Result<(), io::Error> {
+        loop {
+            let ready = unsafe {
+                shiba_rt_poll_read(self.master.fd(), 0)
+            }
+            if ready < 0 {
+                return Err(io::Error::from_code(ready))
+            }
+            if ready == 0 {
+                return Ok(())
+            }
+            let mut buffer = [0u8; 4096]
+            let count = self.master.read(&mut buffer)?
+            // 0 is the end of the terminal. A short read is not the end: the
+            // terminal hands over what it holds, which is under 4096 bytes
+            // whenever the child writes in smaller pieces. The next `poll`
+            // decides whether anything is left.
+            if count == 0 {
+                return Ok(())
+            }
+        }
+    }
+}
+
+/// `EIO`, the same number on Linux and macOS: the master reports the slave's
+/// hangup with it (Linux; macOS reads the end of the file as 0 bytes).
+const EIO: i32 = 5
+
+impl Pty {
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Read up to `buffer.len()` bytes, blocking until some arrive. The end of
+    /// the terminal reads as 0 bytes, which Linux reports as `EIO` and is no
+    /// error here.
+    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_read(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        if count < 0 {
+            let code = count as i32
+            if code == -EIO {
+                return Ok(0)
+            }
+            return Err(io::Error::from_code(code))
+        }
+        Ok(count as usize)
+    }
+    /// Write every byte of `data`, looping over short writes.
+    pub fn write_all(&mut self, data: &[u8]) -> Result<(), io::Error> {
+        io::try_write(self.fd, data)
+    }
+    /// Nothing is buffered.
+    pub fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+    /// A second handle on the same terminal, for a reader thread.
+    pub fn try_clone(&self) -> Result<Pty, io::Error> {
+        let fd = unsafe {
+            shiba_rt_pty_dup(self.fd)
+        }
+        if fd < 0 {
+            return Err(io::Error::from_code(fd))
+        }
+        Ok(Pty { fd })
+    }
+    /// The terminal's foreground process group, which is how a tab
+    /// tells a running job from a prompt; `None` when the descriptor is not a
+    /// terminal or the kernel has no foreground group for it yet.
+    pub fn foreground_pgid(&self) -> Option<i32> {
+        let pgrp = unsafe {
+            shiba_rt_pty_foreground_pgrp(self.fd)
+        }
+        if pgrp <= 0 {
+            return None
+        }
+        Some(pgrp)
+    }
+    /// Resize the terminal. The child's foreground group receives
+    /// `SIGWINCH`, so a TUI on the far side redraws at the new size.
+    pub fn resize(&self, rows: u16, cols: u16) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_tty_set_size(self.fd, rows as i32, cols as i32)
+        }
+        if code < 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+}
+
+impl Read for Pty {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        Pty::read(self, buffer)
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}

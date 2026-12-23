@@ -1,0 +1,2 @@
+use std::collections::HashMap
+fn main() { let s = String::from("zz"); let mut m: HashMap<i64, &str> = HashMap::new(); m.entry(1).or_insert(s.as_str()); drop(s); println("{}", m[&1]) }

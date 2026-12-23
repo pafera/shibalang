@@ -1,0 +1,44 @@
+//! stdout:
+//! Handle { id: 1 } 1
+//! [Handle { id: 2 }] 2 2
+//! Some(Handle { id: 1 }) Some(Handle { id: 1 })
+//! (Handle { id: 1 }, 7) Some(Handle { id: 2 })
+//! [Handle { id: 2 }] Handle { id: 1 }
+//! exit: 0
+
+#[derive(Debug)]
+struct Handle {
+    id: u32,
+}
+
+fn pick<'a>(items: &[&'a Handle]) -> Vec<&'a Handle> {
+    items.iter().cloned().filter(|h| h.id > 1).collect()
+}
+
+fn main() {
+    let a = Handle { id: 1 };
+    let b = Handle { id: 2 };
+    let r = &a;
+    let r2 = r.clone();
+    println!("{:?} {}", r2, r2.id);
+
+    let refs: Vec<&Handle> = vec![&a, &b];
+    let copied: Vec<&Handle> = refs.iter().copied().collect();
+    let again = refs.clone();
+    println!("{:?} {} {}", pick(&refs), copied.len(), again.len());
+
+    let first: Option<&&Handle> = refs.first();
+    let one: Option<&Handle> = first.cloned();
+    let two: Option<&Handle> = first.copied();
+    println!("{:?} {:?}", one, two);
+
+    let pair = (r, 7);
+    let pair2 = pair.clone();
+    let maybe = Some(&b).clone();
+    println!("{:?} {:?}", pair2, maybe);
+
+    let rr = &&b;
+    let held: Vec<&Handle> = vec![rr.clone()];
+    let outlives: &Handle = (&&a).clone();
+    println!("{:?} {:?}", held, outlives);
+}

@@ -1,0 +1,12 @@
+struct N { n: i32 }
+fn take(n: N) {
+}
+fn main() {
+    let x = Some(N { n: 1 })
+    if let Some(n) = x {
+        take(n)
+    }
+    if let Some(n) = x { //~ E0801 9:5
+        take(n)
+    }
+}

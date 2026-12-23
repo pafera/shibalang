@@ -1,0 +1,13 @@
+// No input reference to borrow from: return an owned value, no certain `<'a>`.
+
+fn longest() -> &String { //~ E0706 3:1
+    //~ note: return an owned value
+    todo()
+}
+
+fn name() -> &str { //~ E0706 8:1
+    //~ note: `String` for `&String` or `&str`
+    "x"
+}
+
+fn main() {}

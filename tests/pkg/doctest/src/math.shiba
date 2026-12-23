@@ -1,0 +1,28 @@
+/// Doubles a number.
+///
+/// ```shiba
+/// assert_eq(pkg::math::double(2), 4)
+/// ```
+pub fn double(n: i64) -> i64 {
+    n * 2
+}
+
+/// Triples a number, shown as a whole program.
+///
+/// ```shiba
+/// fn main() {
+///     assert_eq(triple(3), 9)
+/// }
+/// ```
+pub fn triple(n: i64) -> i64 {
+    n * 3
+}
+
+/// Panics on purpose.
+///
+/// ```shiba,should_panic
+/// panic("boom")
+/// ```
+pub fn boom() -> i64 {
+    0
+}

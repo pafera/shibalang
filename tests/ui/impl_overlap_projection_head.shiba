@@ -1,0 +1,59 @@
+// An impl headed by a projection is an impl of whatever the
+// projection normalizes to, so it overlaps a direct impl of that type.
+struct S {}
+
+trait As {
+    type X
+}
+
+impl As for u8 {
+    type X = S
+}
+
+trait Tr {
+    fn t(&self) -> i32
+}
+
+impl Tr for <u8 as As>::X {
+    fn t(&self) -> i32 {
+        1
+    }
+}
+
+impl Tr for S {
+    fn t(&self) -> i32 {
+//~ E0119 23:1
+        2
+    }
+}
+
+// Accepted: two projections that normalize to different types do not meet.
+struct Q {}
+
+trait As2 {
+    type Y
+}
+
+impl As2 for u8 {
+    type Y = Q
+}
+
+trait Other {
+    fn o(&self) -> i32
+}
+
+impl Other for <u8 as As>::X {
+    fn o(&self) -> i32 {
+        1
+    }
+}
+
+impl Other for <u8 as As2>::Y {
+    fn o(&self) -> i32 {
+        2
+    }
+}
+
+fn main() {
+    println("{} {}", S {}.t(), Q {}.o())
+}

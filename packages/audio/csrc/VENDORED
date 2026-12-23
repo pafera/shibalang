@@ -1,0 +1,16 @@
+miniaudio 0.11.25, copied unmodified from vendor/miniaudio/miniaudio.h of llama.cpp b11461.
+Upstream: https://github.com/mackron/miniaudio
+
+miniaudio is public domain OR MIT-0 (No Attribution); the license statements are at
+the end of miniaudio.h. It bundles dr_mp3 (also public domain / MIT-0), which is
+what decodes the MP3s, so there is no separate dr_mp3 file to vendor.
+
+csrc/miniaudio_impl.c is the single translation unit that defines
+MINIAUDIO_IMPLEMENTATION; csrc/shiba_audio.{c,h} are this package's own shim.
+
+Unused backends are not disabled: miniaudio selects them by platform, and the Apple
+backend dlopens CoreAudio/AudioToolbox rather than linking them, so the manifest's
+one flat link list (dl, pthread, m) works on macOS and Linux unchanged.
+
+sha256  path:
+ac7af4de748b7e26b777f37e01cee313a308a7296a3eb080e2906b320cc55c89  ./miniaudio.h

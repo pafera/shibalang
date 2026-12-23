@@ -1,0 +1,63 @@
+//! stdout:
+//! a 1
+//! a 2
+//! a 3
+//! b 2
+//! b 3
+//! b 4
+//! c 11
+//! c 21
+//! c 31
+//! d 4
+//! d 5
+//! d 6
+//! e 101
+//! e 102
+//! f hi!
+//! f yo!
+//! exit: 0
+fn main() {
+    let mut v: Vec<i64> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    for x in v.as_slice() {
+        println("a {x}")
+    }
+    for x in &v {
+        println("b {}", *x + 1)
+    }
+    for x in &mut v {
+        *x = *x * 10
+    }
+    for x in v.as_mut_slice() {
+        *x += 1
+    }
+    for x in v.iter() {
+        println("c {x}")
+    }
+    let arr = [4, 5, 6]
+    for x in arr {
+        println("d {x}")
+    }
+    let mut arr2 = [1, 2]
+    for x in &mut arr2 {
+        *x += 100
+    }
+    for x in &arr2 {
+        println("e {x}")
+    }
+    let mut names: Vec<String> = Vec::new()
+    names.push(String::from("hi"))
+    names.push(String::from("yo"))
+    for n in &mut names {
+        n.push_str("!")
+    }
+    for n in &names {
+        println("f {n}")
+    }
+    let empty: Vec<String> = Vec::new()
+    for n in empty.as_slice() {
+        println("never {n}")
+    }
+}

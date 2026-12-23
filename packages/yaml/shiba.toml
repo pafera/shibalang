@@ -1,0 +1,6 @@
+[package]
+name = "yaml"
+version = "0.1.0"
+edition = "2026"
+description = "focused YAML subset: nested maps, sequences, scalars, comments, quoted strings, and an emitter"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

@@ -1,0 +1,36 @@
+use std::env
+use std::fs
+use std::io
+use std::process
+
+fn write_temp(temp: &str, data: &str) -> Result<(), io::Error> {
+    let mut file = fs::File::create(temp)?
+    file.write_all(data.as_bytes())?
+    file.sync_all()
+}
+
+fn write_atomic(target: &str, temp: &str, data: &str) -> Result<(), io::Error> {
+    write_temp(temp, data)?
+    fs::rename(temp, target)
+}
+
+fn main() {
+    let dir = format("{}/shiba_eval_atomic_{}", env::temp_dir().as_str(), process::id())
+    fs::create_dir_all(dir.as_str()).unwrap()
+    let target = format("{dir}/config.txt")
+    let temp = format("{dir}/config.txt.tmp")
+    for line in io::stdin().lines() {
+        let payload = line.unwrap()
+        write_atomic(&target, &temp, &payload).unwrap()
+        println("wrote {} bytes: {}", payload.len(), fs::read_to_string(target.as_str()).unwrap())
+        println("temp file left: {}", fs::exists(temp.as_str()))
+    }
+    let mut names: Vec<String> = Vec::new()
+    let mut entries = fs::read_dir(dir.as_str()).unwrap()
+    while let Some(entry) = entries.next() {
+        names.push(entry.unwrap().file_name().to_str().unwrap().to_string())
+    }
+    names.sort()
+    println("files: {}", names.join(" "))
+    fs::remove_dir_all(dir.as_str()).unwrap()
+}

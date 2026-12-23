@@ -1,0 +1,5 @@
+//! A lone carriage return is not a line break (E0008).
+
+fn main() {
+    // note    let x = 1 //~ E0008 4:12
+}

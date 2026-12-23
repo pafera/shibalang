@@ -1,0 +1,19 @@
+use std::fmt::Display
+
+struct Named<T> where T: Display { v: T }
+
+struct Pair<T>(T, T) where T: Display
+
+struct Ord2<T>(T) where T: Ord
+
+enum Shape<'a, T> where T: Display + 'a {
+    Dot(&'a T)
+}
+
+fn main() {
+    let n = Named { v: 1 }
+    let p = Pair(1, 2)
+    let o = Ord2(3)
+    let s = Shape::Dot(&4)
+    println("{} {} {}", n.v, p.0, o.0)
+}

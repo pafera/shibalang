@@ -1,0 +1,36 @@
+//! stdout:
+//! raw 5 1
+//! raw 5
+//! q"5
+//! one
+//! two
+//! three
+//! exit: 0
+// a raw template interpolates; an arm's guard and `=>` may
+// start a line; an assert message is any `&str` expression.
+fn arm(n: i32, x: i32) -> &'static str {
+    match n {
+        1 | 2
+            if x > 3 => "one"
+        3 if x > 3
+            => "two"
+        _
+            if x > 100
+            => "big"
+        _ => "three"
+    }
+}
+
+fn main() {
+    let x = 5
+    println(r"raw {x} {}", 1)
+    println(r"raw {x}")
+    println(&format(r#"q"{x}"#))
+    println(arm(1, x))
+    println(arm(3, x))
+    println(arm(9, x))
+    let why: String = "because"
+    assert_eq(x, 5, &why)
+    assert_ne(x, 6, why.as_str())
+    assert_eq(x, 5, "x is {x}")
+}

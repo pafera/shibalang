@@ -1,0 +1,7 @@
+wrote 5 bytes: hello
+temp file left: false
+wrote 11 bytes: version two
+temp file left: false
+wrote 1 bytes: x
+temp file left: false
+files: config.txt

@@ -1,0 +1,64 @@
+//! stdout:
+//! hello
+//! hello ["hello", "static"]
+//! ["x", "y"]
+//! exit: 0
+
+// Lifetime bounds, in the parameter list and in a `where` clause, on a
+// function, an impl and a method.
+struct Pair<'a> {
+    first: &'a str,
+}
+
+impl<'a> Pair<'a> {
+    fn longer<'b>(&self, other: &'b str) -> &'a str
+    where
+        'b: 'a,
+    {
+        if self.first.len() >= other.len() {
+            self.first
+        } else {
+            other
+        }
+    }
+}
+
+struct Holder<'a> {
+    items: Vec<&'a str>,
+}
+
+impl<'a, 'b: 'a> Holder<'a> {
+    fn add_all(&mut self, items: &[&'b str]) {
+        for item in items {
+            self.items.push(item);
+        }
+    }
+}
+
+fn pick<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {
+    if x.len() > y.len() {
+        x
+    } else {
+        y
+    }
+}
+
+fn store<'a, 'b>(out: &mut Vec<&'a str>, s: &'b str)
+where
+    'b: 'a,
+{
+    out.push(s);
+}
+
+fn main() {
+    let text = String::from("hello");
+    let pair = Pair { first: "hi" };
+    println!("{}", pair.longer(&text));
+    let mut out = Vec::new();
+    store(&mut out, &text);
+    store(&mut out, "static");
+    println!("{} {:?}", pick("a", &text), out);
+    let mut holder = Holder { items: Vec::new() };
+    holder.add_all(&["x", "y"]);
+    println!("{:?}", holder.items);
+}

@@ -1,0 +1,3 @@
+numbers 4
+words 3
+total 10

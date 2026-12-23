@@ -1,0 +1,90 @@
+//! stdout:
+//! 8 2
+//! 8
+//! text
+//! 40 0
+//! pair 4 4
+//! 4
+//! 9
+//! exit: 0
+// A name an enum's variant also has is the `Deref` target's field.
+use std::ops::{Deref, DerefMut}
+
+struct T {
+    a: i64
+    f: fn(i64) -> i64
+}
+
+enum V {
+    A { a: String, t: T }
+    B(T)
+}
+
+impl Deref for V {
+    type Target = T
+    fn deref(&self) -> &T {
+        match self {
+            V::A { t, .. } => t,
+            V::B(t) => t,
+        }
+    }
+}
+
+impl DerefMut for V {
+    fn deref_mut(&mut self) -> &mut T {
+        match self {
+            V::A { t, .. } => t,
+            V::B(t) => t,
+        }
+    }
+}
+
+enum W {
+    Only(i64, (String, i64))
+}
+
+impl Deref for W {
+    type Target = (String, i64)
+    fn deref(&self) -> &(String, i64) {
+        let W::Only(_, pair) = self
+        pair
+    }
+}
+
+impl DerefMut for W {
+    fn deref_mut(&mut self) -> &mut (String, i64) {
+        let W::Only(_, pair) = self
+        pair
+    }
+}
+
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn dec(x: i64) -> i64 {
+    x - 1
+}
+
+fn main() {
+    let mut v = V::A { a: "text".to_string(), t: T { a: 7, f: inc } }
+    v.a += 1
+    println("{} {}", v.a, (v.f)(1))
+    let read = fn() -> i64 { v.a }
+    println("{}", read())
+    if let V::A { a, .. } = &v {
+        println("{}", a)
+    }
+    let mut b = Box::new(V::B(T { a: 1, f: dec }))
+    let at = &mut b.a
+    *at = 40
+    println("{} {}", b.a, (b.f)(1))
+
+    let mut w = W::Only(9, ("pair".to_string(), 3))
+    w.1 += 1
+    println("{} {} {}", w.0, w.0.len(), w.1)
+    let len = fn() -> usize { w.0.len() }
+    println("{}", len())
+    let W::Only(first, _) = &w
+    println("{}", first)
+}

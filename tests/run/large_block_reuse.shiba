@@ -1,0 +1,42 @@
+//! stdout:
+//! zero 2097152 0
+//! kept 3145728 8 7
+//! reused 4194304 0
+//! text 3 3
+//! exit: 0
+// A freed block over 1 MiB is kept for the next request of its size
+// instead of being unmapped, so a repeated large decode reuses resident
+// pages. What must not change: a zeroed allocation is all zero (a reused
+// block still holds the last owner's bytes), and a realloc keeps the data.
+fn main() {
+    // A zeroed large allocation: every byte zero, from a fresh mapping.
+    let zero: Vec<u8> = vec![0u8; 2 << 20]
+    let mut sum = 0
+    for byte in zero.as_slice() {
+        sum += *byte as usize
+    }
+    println("zero {} {}", zero.len(), sum)
+
+    // A large buffer filled and dropped, then a second one of the same size:
+    // the second may be the first's mapping, so it must be clean.
+    let mut kept: Vec<u8> = Vec::with_capacity(3 << 20)
+    kept.resize(3 << 20, 7u8)
+    kept[0] = 8
+    println("kept {} {} {}", kept.len(), kept[0], kept[(3 << 20) - 1])
+    drop(kept)
+
+    let reused: Vec<u8> = vec![0u8; 4 << 20]
+    let mut again = 0
+    for byte in reused.as_slice() {
+        again += *byte as usize
+    }
+    println("reused {} {}", reused.len(), again)
+
+    // A realloc of a large block keeps what it held.
+    let mut grown: Vec<u8> = Vec::with_capacity(1 << 20)
+    grown.push(1u8)
+    grown.push(2u8)
+    grown.push(3u8)
+    grown.reserve(2 << 20)
+    println("text {} {}", grown.len(), grown[2])
+}

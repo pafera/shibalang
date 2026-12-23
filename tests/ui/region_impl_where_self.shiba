@@ -1,0 +1,73 @@
+// An impl's `where Self: 'a` gives its components' outlives, as
+// rustc's outlives components do: `W<T>: 'a` gives `T: 'a`.
+use std::fmt::Debug
+
+pub trait K<'a>: Debug + Sized {
+    fn bx(self) -> Box<dyn Debug + 'a>
+}
+
+pub trait KS: Debug + Sized {
+    fn bx(self) -> Box<dyn Debug>
+}
+
+pub trait KU<'a, U>: Debug + Sized {
+    fn bx(self, u: U) -> Box<dyn Debug + 'a>
+}
+
+#[derive(Debug)]
+pub struct W<T>(pub T)
+
+#[derive(Debug)]
+pub struct V<T>(pub T)
+
+#[derive(Debug)]
+pub struct X<T>(pub T)
+
+#[derive(Debug)]
+pub struct Y<T>(pub T)
+
+#[derive(Debug)]
+pub struct Z<T>(pub T)
+
+impl<'a, T> K<'a> for W<T> where T: Debug, Self: 'a {
+    fn bx(self) -> Box<dyn Debug + 'a> {
+        Box::new(self.0)
+    }
+}
+
+impl<'a, T> K<'a> for V<T> where T: Debug, Self: 'a {
+    fn bx(self) -> Box<dyn Debug + 'a> {
+        Box::new(self)
+    }
+}
+
+// A reference's region is a component too: `'b: 'a`.
+impl<'a, 'b> K<'a> for X<&'b u8> where Self: 'a {
+    fn bx(self) -> Box<dyn Debug + 'a> {
+        Box::new(self)
+    }
+}
+
+// No bound: rustc E0309.
+impl<'a, T> K<'a> for Y<T> where T: Debug {
+    fn bx(self) -> Box<dyn Debug + 'a> {
+        Box::new(self)
+//~ E0805 54:9
+    }
+}
+
+// `Self: 'a` says nothing of `'static`: rustc E0310.
+impl<'a, T> KS for Z<W<(T, &'a u8)>> where T: Debug, Self: 'a {
+    fn bx(self) -> Box<dyn Debug> {
+        Box::new(self)
+//~ E0805 62:9
+    }
+}
+
+// `U` is no component of `Self`: rustc E0309.
+impl<'a, T, U> KU<'a, U> for W<T> where T: Debug, U: Debug, Self: 'a {
+    fn bx(self, u: U) -> Box<dyn Debug + 'a> {
+        Box::new(u)
+//~ E0805 70:9
+    }
+}

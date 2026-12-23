@@ -1,0 +1,34 @@
+//! stdout:
+//! wrapped -9223372036854775808
+//! wrapped 9223372036854775807
+//! wrapped -2
+//! wrapped -9223372036854775808
+//! still checked none
+//! division 0
+//! exit: 0
+//! overflow-checks: false
+fn main() {
+    let mut top = i64::MAX
+    top += 1
+    println("wrapped {top}")
+    let mut bottom = i64::MIN
+    bottom -= 1
+    println("wrapped {bottom}")
+    let mut doubled = 9223372036854775807
+    doubled *= 2
+    println("wrapped {doubled}")
+    let low = i64::MIN
+    println("wrapped {}", -low)
+    // The explicit checked spelling still reports the overflow.
+    let sum = i64::MAX.checked_add(1)
+    match sum {
+        Some(value) => {
+            println("still checked {value}")
+        }
+        None => {
+            println("still checked none")
+        }
+    }
+    // Division is still checked: 1 / 2 does not overflow, and is 0.
+    println("division {}", 1 / 2)
+}

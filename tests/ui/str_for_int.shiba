@@ -1,0 +1,5 @@
+// A `&str` where an `i32` is wanted is no `*` away.
+
+fn main() {
+    let x: i32 = "hello" //~ E0710 4:18
+}

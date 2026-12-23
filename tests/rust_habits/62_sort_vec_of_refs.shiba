@@ -1,0 +1,37 @@
+//! stdout:
+//! [Person { name: "al", age: 30 }, Person { name: "bo", age: 41 }]
+//! true
+//! {"al": 1, "bo": 0}
+//! [(1, "a"), (2, "b")] Some((2, "b"))
+//! exit: 0
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Person {
+    name: String,
+    age: u32,
+}
+
+fn main() {
+    let people = vec![
+        Person { name: "bo".to_string(), age: 41 },
+        Person { name: "al".to_string(), age: 30 },
+    ];
+    let mut by_name: Vec<&Person> = people.iter().collect();
+    by_name.sort_by_key(|p| &p.name);
+    println!("{:?}", by_name);
+    let mut sorted: Vec<&Person> = people.iter().collect();
+    sorted.sort();
+    println!("{}", sorted[0] < sorted[1]);
+    let names: Vec<&String> = people.iter().map(|p| &p.name).collect();
+    let mut index: BTreeMap<&String, usize> = BTreeMap::new();
+    for (i, n) in names.iter().enumerate() {
+        index.insert(n, i);
+    }
+    println!("{:?}", index);
+    let data = vec![(2, "b".to_string()), (1, "a".to_string())];
+    let mut pairs: Vec<&(u32, String)> = data.iter().collect();
+    pairs.sort();
+    println!("{:?} {:?}", pairs, pairs.iter().max());
+}

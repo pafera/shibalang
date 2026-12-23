@@ -1,0 +1,88 @@
+//! windows: skip tty/pty support is not ported yet (docs/windows.md)
+//! stdout:
+//! size 24 80
+//! resized 40 120
+//! saw winched true
+//! exited true
+//! timed out true
+//! exit: 0
+//! wasm: skip pty and termios (spawn_pty and raw mode are Unsupported on wasm32-wasip1)
+// The tty calls Rust programs get from crossterm — `terminal::size()`,
+// a resize, and a timed read — plus the `SIGWINCH` a resize delivers.
+use std::io::tty
+use std::process::Command
+use std::process::Pty
+use std::time::Duration
+
+fn main() {
+    // A shell that reports its size and then loops, so a trap can run: `read`
+    // restarts after the signal, so its `WINCH` trap would never fire.
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("trap 'echo winched; exit 0' WINCH; stty size; while :; do sleep 0.05; done")
+        .spawn_pty(24, 80)
+        .unwrap()
+    let fd = child.master.fd()
+    // `stty size` prints rows then columns.
+    let first = read_until(&mut child.master, "80", 40)
+    println("size {}", first.trim())
+    // The trap has to be installed before the resize, and `stty size` running
+    // means it is.
+    child.master.resize(40, 120).unwrap()
+    // The size the runtime sees is the size we set.
+    println("resized {}", match tty::size(fd) {
+        Some((rows, cols)) => format("{rows} {cols}")
+        None => String::from("none")
+    })
+    let after = read_until(&mut child.master, "winched", 40)
+    println("saw winched {}", after.contains("winched"))
+    // Bounded: a signal this run missed kills the shell rather than hanging.
+    let exited = match child.wait_timeout(Duration::from_secs(5)) {
+        Ok(Some(_)) => true
+        _ => {
+            let _ = child.child.kill()
+            let _ = child.wait()
+            false
+        }
+    }
+    println("exited {}", exited)
+    // A wait with nothing to read returns `None`, not an error.
+    let mut buffer = [0u8; 16]
+    let idle = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("sleep 1")
+        .spawn_pty(24, 80)
+        .unwrap()
+    let mut idle = idle
+    let quiet = tty::read_timeout(idle.master.fd(), &mut buffer, Duration::from_millis(50))
+    println("timed out {}", match quiet {
+        Ok(None) => true
+        _ => false
+    })
+    let _ = idle.wait_timeout(Duration::from_secs(5))
+    let _ = idle.child.kill()
+    let _ = idle.wait()
+}
+
+/// Read from `master` until `want` appears, or `rounds` timeouts pass.
+fn read_until(master: &mut Pty, want: &str, rounds: u32) -> String {
+    let mut buffer = [0u8; 256]
+    let mut text = String::new()
+    let mut left = rounds
+    while left > 0 && !text.contains(want) {
+        left -= 1
+        match tty::read_timeout(master.fd(), &mut buffer, Duration::from_millis(100)) {
+            Ok(Some(count)) => {
+                if count == 0 {
+                    break
+                }
+                text.push_str(&String::from_utf8_lossy(buffer.slice(0, count)))
+            }
+            Ok(None) => {}
+            Err(_) => {
+                break
+            }
+        }
+    }
+    text
+}

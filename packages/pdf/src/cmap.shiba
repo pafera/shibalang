@@ -1,0 +1,712 @@
+// ! adobe-cmap-parser 0.4.1: the pom lexer (ordered choice, no memo) and the two CMap readers.
+// !
+// ! Every Rust `panic!`/`expect`/`unwrap`/`Err` on these paths is an `Err(site)`: the caller
+// ! turns it into `Unsupported`. Nesting is capped at `MAX_DEPTH` and one CMap at `MAX_ENTRIES`
+// ! inserted codes (the crate has neither; a range of 2^32 codes would not finish).
+use std::collections::Map
+
+pub const MAX_DEPTH: usize = 512
+
+pub const MAX_ENTRIES: usize = 1 << 20
+
+#[derive(Clone)]
+pub enum Tok {
+    Str(Vec<u8>)
+    Name(Vec<u8>)
+    Number
+    Int(i64)
+    Array(Vec<Tok>)
+    Op(String)
+    Bool
+    Dict
+    Proc
+}
+
+/// A mismatch backtracks; a panic ends the parse.
+enum Pf {
+    Miss
+    Panic
+}
+
+type Pr<T> = Result<(T, usize), Pf>
+
+fn is_alpha(c: u8) -> bool {
+    (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= 0x30 && c <= 0x39
+}
+
+fn is_hex(c: u8) -> bool {
+    is_digit(c) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66)
+}
+
+fn is_oct(c: u8) -> bool {
+    c >= 0x30 && c <= 0x37
+}
+
+fn is_multispace(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
+}
+
+fn is_space6(c: u8) -> bool {
+    is_multispace(c) || c == 0 || c == 0x0C
+}
+
+fn skip_while(d: &[u8], mut p: usize, f: fn(u8) -> bool) -> usize {
+    while p < d.len() && f(d[p]) {
+        p += 1
+    }
+    p
+}
+
+fn starts(d: &[u8], p: usize, lit: &[u8]) -> bool {
+    p <= d.len() && d.len() - p >= lit.len() && &d[p..p + lit.len()] == lit
+}
+
+fn eol(d: &[u8], p: usize) -> Option<usize> {
+    if p < d.len() {
+        if d[p] == b'\r' {
+            if p + 1 < d.len() && d[p + 1] == b'\n' {
+                return Some(p + 2)
+            }
+            return Some(p + 1)
+        }
+        if d[p] == b'\n' {
+            return Some(p + 1)
+        }
+    }
+    None
+}
+
+/// `sym('%') * none_of("\r\n").repeat(0..) * eol()`.
+fn comment(d: &[u8], p: usize) -> Option<usize> {
+    if p >= d.len() || d[p] != b'%' {
+        return None
+    }
+    let mut q = p + 1
+    while q < d.len() && d[q] != b'\r' && d[q] != b'\n' {
+        q += 1
+    }
+    eol(d, q)
+}
+
+fn hex_char(d: &[u8], p: usize) -> Option<(u8, usize)> {
+    if p + 1 < d.len() && is_hex(d[p]) && is_hex(d[p + 1]) {
+        let hi = (d[p] as char).to_digit(16).unwrap()
+        let lo = (d[p + 1] as char).to_digit(16).unwrap()
+        return Some(((hi * 16 + lo) as u8, p + 2))
+    }
+    None
+}
+
+/// 1 to 3 octal digits, a value above 255 is a mismatch.
+fn oct_char(d: &[u8], p: usize) -> Option<(u8, usize)> {
+    let mut q = p
+    let mut v: u32 = 0
+    while q < d.len() && q - p < 3 && is_oct(d[q]) {
+        v = v * 8 + (d[q] - 0x30) as u32
+        q += 1
+    }
+    if q == p || v > 255 {
+        return None
+    }
+    Some((v as u8, q))
+}
+
+fn escape_sequence(d: &[u8], p: usize) -> Option<(Vec<u8>, usize)> {
+    if p >= d.len() || d[p] != b'\\' {
+        return None
+    }
+    let q = p + 1
+    if q < d.len() {
+        let one = match d[q] {
+            b'\\' => Some(b'\\')
+            b'(' => Some(b'(')
+            b')' => Some(b')')
+            b'n' => Some(b'\n')
+            b'r' => Some(b'\r')
+            b't' => Some(b'\t')
+            b'b' => Some(8)
+            b'f' => Some(12)
+            _ => None
+        }
+        if let Some(c) = one {
+            return Some((vec![c], q + 1))
+        }
+        if let Some((c, e)) = oct_char(d, q) {
+            return Some((vec![c], e))
+        }
+        if let Some(e) = eol(d, q) {
+            return Some((Vec::new(), e))
+        }
+    }
+    Some((Vec::new(), q))
+}
+
+/// The body of `(...)`: `nested` keeps the inner parentheses.
+fn string_body(d: &[u8], start: usize, nested: bool, depth: usize) -> Pr<Vec<u8>> {
+    if start >= d.len() || d[start] != b'(' || depth > MAX_DEPTH {
+        return Err(Pf::Miss)
+    }
+    let mut out: Vec<u8> = Vec::new()
+    if nested {
+        out.push(b'(')
+    }
+    let mut p = start + 1
+    loop {
+        if p < d.len() && d[p] != b'\\' && d[p] != b'(' && d[p] != b')' {
+            let mut q = p
+            while q < d.len() && d[q] != b'\\' && d[q] != b'(' && d[q] != b')' {
+                q += 1
+            }
+            out.extend_from_slice(&d[p..q])
+            p = q
+            continue
+        }
+        if let Some((seg, q)) = escape_sequence(d, p) {
+            out.extend_from_slice(seg.as_slice())
+            p = q
+            continue
+        }
+        if let Ok((seg, q)) = string_body(d, p, true, depth + 1) {
+            out.extend_from_slice(seg.as_slice())
+            p = q
+            continue
+        }
+        break
+    }
+    if p < d.len() && d[p] == b')' {
+        if nested {
+            out.push(b')')
+        }
+        return Ok((out, p + 1))
+    }
+    Err(Pf::Miss)
+}
+
+/// A name with its `#xx` escapes decoded.
+fn name(d: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    if start >= d.len() || d[start] != b'/' {
+        return None
+    }
+    let mut out: Vec<u8> = Vec::new()
+    let mut p = start + 1
+    while p < d.len() {
+        let c = d[p]
+        let stop = c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 0x0C || c == b'(' ||
+            c == b')' ||
+            c == b'<' ||
+            c == b'>' ||
+            c == b'[' ||
+            c == b']' ||
+            c == b'{' ||
+            c == b'}' ||
+            c == b'/' ||
+            c == b'%' ||
+            c == b'#'
+        if !stop {
+            out.push(c)
+            p += 1
+            continue
+        }
+        if c == b'#' {
+            if let Some((b, e)) = hex_char(d, p + 1) {
+                out.push(b)
+                p = e
+                continue
+            }
+        }
+        break
+    }
+    Some((out, p))
+}
+
+fn integer(d: &[u8], p: usize) -> Option<(i64, usize)> {
+    let mut q = p
+    let mut neg = false
+    if q < d.len() && (d[q] == b'+' || d[q] == b'-') {
+        neg = d[q] == b'-'
+        q += 1
+    }
+    let first = q
+    let mut v: i64 = 0
+    while q < d.len() && is_digit(d[q]) {
+        let digit = (d[q] - 0x30) as i64
+        v = v.checked_mul(10)?
+        v = if neg {
+            v.checked_sub(digit)?
+        } else {
+            v.checked_add(digit)?
+        }
+        q += 1
+    }
+    if q == first {
+        return None
+    }
+    Some((v, q))
+}
+
+/// `number()`: its digit alternative takes no `.`, so `1.5` lexes as `1` then `.5`.
+fn number(d: &[u8], p: usize) -> Option<usize> {
+    let mut q = p
+    if q < d.len() && (d[q] == b'+' || d[q] == b'-') {
+        q += 1
+    }
+    if q < d.len() && is_digit(d[q]) {
+        return Some(skip_while(d, q, is_digit))
+    }
+    if q + 1 < d.len() && d[q] == b'.' && is_digit(d[q + 1]) {
+        return Some(skip_while(d, q + 1, is_digit))
+    }
+    None
+}
+
+fn is_op_char(c: u8) -> bool {
+    is_alpha(c) || c == b'*' || c == b'\'' || c == b'"'
+}
+
+fn dictionary(d: &[u8], start: usize, depth: usize, t1: bool) -> Pr<Tok> {
+    if !starts(d, start, b"<<") || depth > MAX_DEPTH {
+        return Err(Pf::Miss)
+    }
+    let mut p = skip_while(d, start + 2, is_space6)
+    let mut bad_key = false
+    loop {
+        let Some((key, e)) = name(d, p) else {
+            break
+        }
+        let after = skip_while(d, e, is_space6)
+        match value(d, after, depth + 1, t1) {
+            Ok((_, q)) => {
+                if std::str::from_utf8(key.as_slice()).is_err() {
+                    bad_key = true
+                }
+                p = q
+            }
+            Err(Pf::Panic) => {
+                return Err(Pf::Panic)
+            }
+            Err(Pf::Miss) => break
+        }
+    }
+    if !starts(d, p, b">>") {
+        return Err(Pf::Miss)
+    }
+    if bad_key {
+        return Err(Pf::Panic)
+    }
+    Ok((Tok::Dict, p + 2))
+}
+
+/// `spaced`: the CMap form lets space precede each pair and the `>`; Type 1's does not.
+fn hex_string(d: &[u8], start: usize, spaced: bool) -> Pr<Tok> {
+    if start >= d.len() || d[start] != b'<' {
+        return Err(Pf::Miss)
+    }
+    let mut out: Vec<u8> = Vec::new()
+    let mut p = start + 1
+    loop {
+        let q = if spaced {
+            skip_while(d, p, is_space6)
+        } else {
+            p
+        }
+        let Some((b, e)) = hex_char(d, q) else {
+            break
+        }
+        out.push(b)
+        p = e
+    }
+    let q = if spaced {
+        skip_while(d, p, is_space6)
+    } else {
+        p
+    }
+    if q < d.len() && d[q] == b'>' {
+        return Ok((Tok::Str(out), q + 1))
+    }
+    Err(Pf::Miss)
+}
+
+fn array(d: &[u8], start: usize, depth: usize, t1: bool) -> Pr<Tok> {
+    if start >= d.len() || d[start] != b'[' || depth > MAX_DEPTH {
+        return Err(Pf::Miss)
+    }
+    let mut items: Vec<Tok> = Vec::new()
+    let mut p = skip_while(d, start + 1, is_space6)
+    loop {
+        match value(d, p, depth + 1, t1) {
+            Ok((t, q)) => {
+                items.push(t)
+                p = q
+            }
+            Err(Pf::Panic) => {
+                return Err(Pf::Panic)
+            }
+            Err(Pf::Miss) => break
+        }
+    }
+    if p < d.len() && d[p] == b']' {
+        return Ok((Tok::Array(items), p + 1))
+    }
+    Err(Pf::Miss)
+}
+
+/// `value()`: the alternatives in pom's order, then `content_space()`.
+fn value(d: &[u8], p: usize, depth: usize, t1: bool) -> Pr<Tok> {
+    let (tok, q) = value_inner(d, p, depth, t1)?
+    Ok((tok, skip_while(d, q, is_multispace)))
+}
+
+fn value_inner(d: &[u8], p: usize, depth: usize, t1: bool) -> Pr<Tok> {
+    if starts(d, p, b"true") || starts(d, p, b"false") {
+        return Ok(
+            (
+                Tok::Bool,
+                if starts(d, p, b"true") {
+                    p + 4
+                } else {
+                    p + 5
+                },
+            ),
+        )
+    }
+    if let Some((v, q)) = integer(d, p) {
+        return Ok((Tok::Int(v), q))
+    }
+    if let Some(q) = number(d, p) {
+        return Ok((Tok::Number, q))
+    }
+    if let Some((n, q)) = name(d, p) {
+        return Ok((Tok::Name(n), q))
+    }
+    let q = skip_while(d, p, is_op_char)
+    if q > p {
+        let text = String::from_utf8_lossy(&d[p..q])
+        return Ok((Tok::Op(text), q))
+    }
+    if let Ok((s, q)) = string_body(d, p, false, depth) {
+        return Ok((Tok::Str(s), q))
+    }
+    match dictionary(d, p, depth, t1) {
+        Ok(found) => {
+            return Ok(found)
+        }
+        Err(Pf::Panic) => {
+            return Err(Pf::Panic)
+        }
+        Err(Pf::Miss) => {}
+    }
+    if let Ok(found) = hex_string(d, p, !t1) {
+        return Ok(found)
+    }
+    match array(d, p, depth, t1) {
+        Ok(found) => {
+            return Ok(found)
+        }
+        Err(Pf::Panic) => {
+            return Err(Pf::Panic)
+        }
+        Err(Pf::Miss) => {}
+    }
+    if t1 {
+        return procedure(d, p, depth)
+    }
+    Err(Pf::Miss)
+}
+
+/// Type 1's `{ value* }`: only its extent matters, so the items are not kept.
+fn procedure(d: &[u8], start: usize, depth: usize) -> Pr<Tok> {
+    if start >= d.len() || d[start] != b'{' || depth > MAX_DEPTH {
+        return Err(Pf::Miss)
+    }
+    let mut p = skip_while(d, start + 1, is_space6)
+    loop {
+        match value(d, p, depth + 1, true) {
+            Ok((_, q)) => {
+                p = q
+            }
+            Err(Pf::Panic) => {
+                return Err(Pf::Panic)
+            }
+            Err(Pf::Miss) => break
+        }
+    }
+    if p < d.len() && d[p] == b'}' {
+        return Ok((Tok::Proc, p + 1))
+    }
+    Err(Pf::Miss)
+}
+
+/// adobe-cmap-parser's `file()`: items of (comments, space, value) until one fails; at least one.
+pub fn lex(d: &[u8]) -> Result<Vec<Tok>, String> {
+    lex_file(d, false)
+}
+
+/// type1-encoding-parser's `file()`: spaces may separate the comments, no `\0`/`\f` in
+/// them, `<..>` takes no space, `{..}` is a value.
+pub fn lex_type1(d: &[u8]) -> Result<Vec<Tok>, String> {
+    lex_file(d, true)
+}
+
+fn lex_file(d: &[u8], t1: bool) -> Result<Vec<Tok>, String> {
+    let mut out: Vec<Tok> = Vec::new()
+    let mut p = 0
+    loop {
+        let mut q = p
+        if t1 {
+            loop {
+                let s = skip_while(d, q, is_multispace)
+                let Some(e) = comment(d, s) else {
+                    q = s
+                    break
+                }
+                q = e
+            }
+        } else {
+            while let Some(e) = comment(d, q) {
+                q = e
+            }
+            q = skip_while(d, q, is_multispace)
+        }
+        match value(d, q, 0, t1) {
+            Ok((t, e)) => {
+                out.push(t)
+                p = e
+            }
+            Err(Pf::Panic) => {
+                return Err("dictionary key".to_string())
+            }
+            Err(Pf::Miss) => break
+        }
+    }
+    if out.is_empty() {
+        return Err("parse".to_string())
+    }
+    Ok(out)
+}
+
+fn as_code(s: &[u8]) -> u32 {
+    let mut code: u32 = 0
+    for c in s {
+        code = code.wrapping_shl(8) | *c as u32
+    }
+    code
+}
+
+fn count_at(lexed: &Vec<Tok>, i: usize) -> Result<i64, String> {
+    if i == 0 || i > lexed.len() {
+        return Err("cmap index".to_string())
+    }
+    match &lexed[i - 1] {
+        Tok::Int(c) => Ok(*c)
+        _ => Err("cmap count".to_string())
+    }
+}
+
+fn str_at(lexed: &Vec<Tok>, i: usize) -> Result<&Vec<u8>, String> {
+    if i >= lexed.len() {
+        return Err("cmap index".to_string())
+    }
+    match &lexed[i] {
+        Tok::Str(s) => Ok(s)
+        _ => Err("cmap hexstring".to_string())
+    }
+}
+
+/// `get_unicode_map`: code to UTF-16BE bytes.
+pub fn get_unicode_map(input: &[u8]) -> Result<Map<u32, Vec<u8>>, String> {
+    let lexed = lex(input)?
+    let mut map: Map<u32, Vec<u8>> = Map::new()
+    let mut budget = MAX_ENTRIES
+    let mut i: usize = 0
+    while i < lexed.len() {
+        let Tok::Op(o) = &lexed[i] else {
+            i += 1
+            continue
+        }
+        let op = o.as_str()
+        if op == "beginbfchar" {
+            let count = count_at(&lexed, i)?
+            i += 1
+            for n in 0..count {
+                let code = str_at(&lexed, i)?
+                let uni = str_at(&lexed, i + 1)?
+                if budget == 0 {
+                    return Err("cmap size".to_string())
+                }
+                budget -= 1
+                map.insert(as_code(code.as_slice()), uni.clone())
+                i += 2
+            }
+            i += 1
+        } else if op == "beginbfrange" {
+            let count = count_at(&lexed, i)?
+            i += 1
+            for n in 0..count {
+                let lower = as_code(str_at(&lexed, i)?.as_slice())
+                let upper = as_code(str_at(&lexed, i + 1)?.as_slice())
+                if i + 2 >= lexed.len() {
+                    return Err("cmap index".to_string())
+                }
+                match &lexed[i + 2] {
+                    Tok::Str(start) => {
+                        let wide = start.len() == 4
+                        if !wide && start.len() != 2 {
+                            return Err("cmap bad length of hexstring".to_string())
+                        }
+                        let val = as_code(start.as_slice())
+                        if lower <= upper {
+                            let mut c = lower
+                            loop {
+                                if budget == 0 {
+                                    return Err("cmap size".to_string())
+                                }
+                                budget -= 1
+                                let off = c - lower
+                                let bytes = if wide {
+                                    val.wrapping_add(off).to_be_bytes().to_vec()
+                                } else {
+                                    (val as u16).wrapping_add(off as u16).to_be_bytes().to_vec()
+                                }
+                                map.insert(c, bytes)
+                                if c == upper {
+                                    break
+                                }
+                                c += 1
+                            }
+                        }
+                    }
+                    Tok::Array(codes) => {
+                        let want = upper.wrapping_sub(lower).wrapping_add(1) as usize
+                        if want != codes.len() {
+                            return Err("cmap bad length of array".to_string())
+                        }
+                        let mut k: usize = 0
+                        if lower <= upper {
+                            let mut c = lower
+                            loop {
+                                if k >= codes.len() {
+                                    return Err("cmap index".to_string())
+                                }
+                                let Tok::Str(s) = &codes[k] else {
+                                    return Err("cmap hexstring".to_string())
+                                }
+                                if budget == 0 {
+                                    return Err("cmap size".to_string())
+                                }
+                                budget -= 1
+                                map.insert(c, s.clone())
+                                k += 1
+                                if c == upper {
+                                    break
+                                }
+                                c += 1
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err("cmap array or literal".to_string())
+                    }
+                }
+                i += 3
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    Ok(map)
+}
+
+/// `CodeRange`.
+pub struct CodeRange {
+    pub width: u32
+    pub start: u32
+    pub end: u32
+}
+
+/// `CIDRange`.
+pub struct CidRange {
+    pub lo: u32
+    pub hi: u32
+    pub dst: u32
+}
+
+pub struct ByteMapping {
+    pub codespace: Vec<CodeRange>
+    pub cid: Vec<CidRange>
+}
+
+/// `get_byte_mapping` (its `begincidrange` loop advances by 2, as the crate does).
+pub fn get_byte_mapping(input: &[u8]) -> Result<ByteMapping, String> {
+    let lexed = lex(input)?
+    let mut result = ByteMapping { codespace: Vec::new(), cid: Vec::new() }
+    let mut budget = MAX_ENTRIES
+    let mut i: usize = 0
+    while i < lexed.len() {
+        let Tok::Op(o) = &lexed[i] else {
+            i += 1
+            continue
+        }
+        let op = o.as_str()
+        if op == "begincodespacerange" {
+            let count = count_at(&lexed, i)?
+            i += 1
+            for n in 0..count {
+                let start = str_at(&lexed, i)?
+                let end = str_at(&lexed, i + 1)?
+                if start.len() != end.len() {
+                    return Err("cmap codespace lengths".to_string())
+                }
+                if budget == 0 {
+                    return Err("cmap size".to_string())
+                }
+                budget -= 1
+                result.codespace.push(
+                    CodeRange {
+                        width: start.len() as u32 / 2,
+                        start: as_code(start.as_slice()),
+                        end: as_code(end.as_slice()),
+                    },
+                )
+                i += 2
+            }
+            i += 1
+        } else if op == "begincidrange" {
+            let count = count_at(&lexed, i)?
+            i += 1
+            for n in 0..count {
+                let start = str_at(&lexed, i)?
+                let end = str_at(&lexed, i + 1)?
+                if i + 2 >= lexed.len() {
+                    return Err("cmap index".to_string())
+                }
+                let offset = match &lexed[i + 2] {
+                    Tok::Int(v) => *v
+                    _ => {
+                        return Err("cmap int".to_string())
+                    }
+                }
+                if budget == 0 {
+                    return Err("cmap size".to_string())
+                }
+                budget -= 1
+                result.cid.push(
+                    CidRange {
+                        lo: as_code(start.as_slice()),
+                        hi: as_code(end.as_slice()),
+                        dst: offset as u32,
+                    },
+                )
+                i += 2
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    Ok(result)
+}

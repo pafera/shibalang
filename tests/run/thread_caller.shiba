@@ -1,0 +1,40 @@
+//! stdout:
+//! exit: 134
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::sync::atomic::AtomicBool
+use std::thread
+use std::time::Duration
+
+// `CALLER` is per thread: threads busy with `#[track_caller]` calls on other
+// lines don't move the location of this thread's panic.
+#[track_caller]
+fn fail(depth: i32) -> i32 {
+    if depth == 0 {
+        panic("here")
+    }
+    fail(depth - 1)
+}
+
+fn main() {
+    let stop = Arc::new(AtomicBool::new(false))
+    let mut count = 0
+    while count < 4 {
+        let flag = stop.clone()
+        let busy = thread::spawn(move fn() -> i64 {
+            let mut sum: i64 = 0
+            while !flag.get().load() {
+                let some: Option<i64> = Some(1)
+                sum = sum + some.unwrap()
+            }
+            sum
+        })
+        count = count + 1
+    }
+    thread::sleep(Duration::from_millis(20))
+    let mut round = 0
+    while round < 1000 {
+        let some: Option<i32> = Some(1)
+        round = round + some.unwrap()
+    }
+    let never = fail(200) //~ P0007 here
+}

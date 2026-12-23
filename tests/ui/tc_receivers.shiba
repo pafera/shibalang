@@ -1,0 +1,34 @@
+struct S {
+    x: i32
+}
+
+impl S {
+    fn new() -> S {
+        S { x: 0 }
+    }
+    fn bump(&mut self) {
+        self.x += 1
+    }
+    fn get(&self) -> i32 {
+        self.x
+    }
+    fn pick<T>(&self, value: T) -> T {
+        value
+    }
+}
+
+fn through(s: &S) {
+    s.bump() //~ E0809 21:5
+}
+
+fn main() {
+    let s = S::new()
+    s.bump() //~ E0809 26:5
+    let t = s.new() //~ E0715 27:15
+    let mut m = S::new()
+    m.bump()
+    let r = &mut m
+    r.bump()
+    let v = m.pick::<i64>(true) //~ E0710 32:27
+    let w = m.pick::<i64, i64>(1) //~ E0702 33:15
+}

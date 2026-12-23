@@ -1,0 +1,20 @@
+//! stdout:
+//! 9
+//! hi
+//! exit: 0
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+impl<A, B> Pair<A, B> {
+    fn first(&self) -> &A {
+        &self.first
+    }
+}
+
+fn main() {
+    let pair = Pair { first: 9, second: String::from("hi") }
+    println("{}", *pair.first())
+    println("{}", pair.second)
+}

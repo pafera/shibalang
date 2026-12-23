@@ -1,0 +1,67 @@
+//! stdout:
+//! 3
+//! 2
+//! 1
+//! 2 2
+//! 7
+//! 1 1
+//! 1 2
+//! exit: 0
+// The repeated value is checked at the expected element type, so a
+// nested repeat, a closure literal and a generic item all fit an annotated
+// array. rustc accepts every program here.
+fn id(s: &str) -> &str {
+    s
+}
+
+fn h(s: &str) -> &str {
+    s
+}
+
+fn g<T: Copy>(x: T) -> T {
+    x
+}
+
+// A nested repeat: the inner array is the outer one's element.
+fn nested() -> usize {
+    let c: [[fn(&str) -> &str; 2]; 3] = [[id; 2]; 3]
+    c.len()
+}
+
+// A closure literal reifies to the pointer the element type names.
+fn closure_literal() -> i32 {
+    let a: [fn(i32) -> i32; 2] = [fn(x: i32) -> i32 { x + 1 }; 2]
+    a[0](1)
+}
+
+// A generic item: the expected element type decides `T` (rustc: no E0283).
+fn generic_item() -> i64 {
+    let b: [fn(i64) -> i64; 2] = [g; 2]
+    b[0](1)
+}
+
+// Two different items in one annotated repeat: both reify.
+fn two_items() -> usize {
+    let c: [[fn(&str) -> &str; 2]; 2] = [[id; 2], [h; 2]]
+    c.len()
+}
+
+fn boxed_dyn() -> usize {
+    let a: [Box<dyn std::fmt::Display>; 1] = [Box::new(7); 1]
+    println("{}", a[0])
+    a.len()
+}
+
+fn ref_dyn() -> usize {
+    let a: [&dyn std::fmt::Display; 2] = [&1; 2]
+    println("{} {}", a[0], a[1])
+    a.len()
+}
+
+fn main() {
+    println("{}", nested())
+    println("{}", closure_literal())
+    println("{}", generic_item())
+    println("{} {}", two_items(), 2)
+    println("{} {}", boxed_dyn(), ref_dyn())
+}

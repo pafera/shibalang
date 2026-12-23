@@ -1,0 +1,20 @@
+//! stdout:
+//! 3
+//! exit: 0
+use std::vec::Vec
+
+fn main() {
+    let mut values: Vec<i32> = Vec::new()
+    values.push(1)
+    values.push(2)
+    values.push(3)
+    values.as_mut_slice().reverse()
+    match values.as_slice().first() {
+        Some(value) => {
+            println("{}", *value)
+        }
+        None => {
+            println("{}", 0)
+        }
+    }
+}

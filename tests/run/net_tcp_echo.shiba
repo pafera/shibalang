@@ -1,0 +1,32 @@
+//! stdout:
+//! connected true true
+//! server got: hello, shiba
+//! client got: hello, shiba
+//! eof 0
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap()
+    let target = format("127.0.0.1:{}", addr.port())
+    let mut client = TcpStream::connect(target.as_str()).unwrap()
+    client.write_all("hello, shiba".as_bytes()).unwrap()
+    let (mut server, peer) = listener.accept().unwrap()
+    let local = client.local_addr().unwrap()
+    println("connected {} {}", peer == local, server.peer_addr().unwrap() == local)
+    let mut buffer = [0u8; 64]
+    let count = server.read(&mut buffer).unwrap()
+    let got: &[u8] = &buffer
+    let text = String::from_utf8(got.slice(0, count).to_vec()).unwrap()
+    println("server got: {text}")
+    server.write_all(text.as_bytes()).unwrap()
+    server.shutdown(Shutdown::Write).unwrap()
+    let mut reply = String::new()
+    client.read_to_string(&mut reply).unwrap()
+    println("client got: {reply}")
+    println("eof {}", client.read(&mut buffer).unwrap())
+}

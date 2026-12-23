@@ -1,0 +1,27 @@
+//! stdout:
+//! a hi A
+//! exit: 0
+
+trait Named {
+    const KIND: &'static str;
+    fn name(&self) -> String;
+    fn hello(&self) -> String {
+        format!("hi {}", self.name())
+    }
+}
+struct A;
+impl Named for A {
+    const KIND: &'static str = "a";
+    fn name(&self) -> String {
+        "A".into()
+    }
+}
+fn show<T>(t: &T) -> String
+where
+    T: Named,
+{
+    format!("{} {}", T::KIND, t.hello())
+}
+fn main() {
+    println!("{}", show(&A));
+}

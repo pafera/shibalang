@@ -1,0 +1,24 @@
+// A private constant stays private in a signature above its impl
+// (rustc's E0624), through an alias or not.
+static A: [u8; Alias::LEN] = [8; 9]
+//~ E0407 3:23
+static B: [u8; m::Wide::LEN] = [8; 9]
+//~ E0407 5:25
+static C: [u8; Alias::OPEN] = [8; 9]
+static D: [u8; Alias::NONE] = [8; 9]
+//~ E0409 8:23
+
+type Alias = m::Wide
+
+mod m {
+    static OWN: [u8; Wide::LEN] = [8; 9]
+
+    pub struct Wide
+
+    impl Wide {
+        const LEN: usize = 9
+        pub const OPEN: usize = 9
+    }
+}
+
+fn main() {}

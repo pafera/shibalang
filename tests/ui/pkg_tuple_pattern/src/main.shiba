@@ -1,0 +1,10 @@
+use pkg::m
+
+// A tuple struct's positional fields are as private as a named field's; `_`
+// and `..` name no field, so they stay legal.
+fn main() {
+    let m::W(x) = m::make() //~ E0407
+    let m::W(..) = m::make()
+    let m::W(_) = m::make()
+    println("{x}")
+}

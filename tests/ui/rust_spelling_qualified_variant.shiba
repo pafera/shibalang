@@ -1,0 +1,16 @@
+// `Option::Some`, `Option::None`, `Result::Ok` and `Result::Err` are accepted
+// spellings of the prelude's bare names, in expressions and in patterns.
+fn pick(o: Option<i32>) -> Result<i32, i32> {
+    match o {
+        Option::Some(x) => { Result::Ok(x) }
+        //~ W0006 5:9
+        //~ fix:
+        //~ W0006 5:30
+        //~ fix:
+        None => { Err(0) }
+    }
+}
+
+fn main() {
+    let _ = pick(Some(1))
+}

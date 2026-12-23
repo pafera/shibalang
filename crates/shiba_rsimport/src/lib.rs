@@ -1,0 +1,174 @@
+//! `shibac import`: a Cargo project read into the files of a shiba one
+//! (docs/design/importer.md). Reads the source tree and never writes; `shibac` writes.
+
+mod behaviour;
+mod cargo;
+mod comments;
+mod consts;
+mod deps;
+mod edits;
+mod layout;
+mod manifest;
+mod names;
+mod oracle;
+mod paths;
+mod rules;
+mod tree;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub use cargo::Unmapped;
+pub use deps::{table, Changed, Entry};
+pub use layout::words;
+
+/// What the caller asks for.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// Workspace members to import, by package name; empty for all.
+    pub members: Vec<String>,
+    /// The version `shibac = ">=…"` names.
+    pub shibac: String,
+}
+
+/// Everything an import produces. Paths are relative to the destination.
+#[derive(Debug, Default)]
+pub struct Imported {
+    pub packages: Vec<Package>,
+    pub files: Vec<OutFile>,
+    pub findings: Vec<Finding>,
+    /// Methods the project gives to types it does not define: a finding each,
+    /// if that type has a method of that name in shiba.
+    pub extensions: Vec<Extension>,
+    /// `shibac check` would never end.
+    pub hangs: bool,
+}
+
+/// One shiba package.
+#[derive(Debug)]
+pub struct Package {
+    pub name: String,
+    pub dir: PathBuf,
+    /// The Cargo package it came from.
+    pub cargo: String,
+    pub files: usize,
+    pub lines: usize,
+    /// `#[test]` and `#[…::test]` functions.
+    pub tests: usize,
+    /// The crates it used that are not shiba packages yet.
+    pub unmapped: Vec<Unmapped>,
+    /// How often each rewrite was made.
+    pub rules: BTreeMap<&'static str, usize>,
+    /// Functions whose statements shiba's parser and Rust's were compared on.
+    pub compared: usize,
+    /// Functions with an error that ruled the comparison out.
+    pub skipped: usize,
+    pub formatted: usize,
+    /// What each outside crate was used for, by Cargo package.
+    pub crates: BTreeMap<String, CrateUse>,
+    /// The name each outside crate has in the code, and its Cargo package.
+    pub externs: BTreeMap<String, String>,
+    pub sources: Vec<Source>,
+}
+
+/// One Rust file of a package.
+#[derive(Debug)]
+pub struct Source {
+    pub rust: PathBuf,
+    /// Its shiba file; an inlined module has its parent's.
+    pub out: PathBuf,
+    pub inlined: bool,
+    /// The names it imports from outside crates, by Cargo package.
+    pub names: BTreeMap<String, String>,
+    /// The project's other shiba files it names.
+    pub uses: BTreeSet<PathBuf>,
+}
+
+/// How a package used one outside crate.
+#[derive(Debug, Default, Clone)]
+pub struct CrateUse {
+    /// How often each item was named.
+    pub items: BTreeMap<String, usize>,
+    pub files: BTreeSet<PathBuf>,
+    /// Attributes and derives of the crate that were dropped.
+    pub dropped: BTreeMap<String, usize>,
+}
+
+/// One file to write.
+#[derive(Debug)]
+pub struct OutFile {
+    pub path: PathBuf,
+    pub contents: Vec<u8>,
+}
+
+/// Where a finding belongs in `PORT.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The code may compile and behave differently.
+    Check,
+    /// Something was left out.
+    NotConverted,
+    /// A manifest setting with no counterpart.
+    Manifest,
+}
+
+/// One thing the port must know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub kind: Kind,
+    /// The Rust file, relative to the source.
+    pub file: PathBuf,
+    /// 1-based; 0 for the whole file.
+    pub line: usize,
+    pub text: String,
+    pub within: Option<Within>,
+}
+
+/// A method of a trait of the project, on another's type.
+#[derive(Debug)]
+pub struct Extension {
+    pub ty: String,
+    pub method: String,
+    pub finding: Finding,
+}
+
+/// Where in its file a finding is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Within {
+    /// The function around it.
+    pub name: String,
+    /// How many functions of that name come before.
+    pub nth: usize,
+    /// How many lines with the same words come before in that function.
+    pub same: usize,
+    /// The Rust line itself.
+    pub code: String,
+}
+
+impl Finding {
+    fn new(kind: Kind, file: &Path, line: usize, text: impl Into<String>) -> Finding {
+        Finding {
+            kind,
+            file: file.to_path_buf(),
+            line,
+            text: text.into(),
+            within: None,
+        }
+    }
+}
+
+/// Why there is nothing to write.
+#[derive(Debug)]
+pub enum Error {
+    /// The project cannot be imported as asked.
+    Project(String),
+    /// The importer wrote something wrong.
+    Internal(String),
+}
+
+/// Read the Cargo project at `source`, a canonical directory.
+pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
+    let mut findings = Vec::new();
+    let project = cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    layout::build(source, &project, options, findings)
+}

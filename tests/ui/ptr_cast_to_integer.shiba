@@ -1,0 +1,65 @@
+// A raw pointer casts to an integer of any size, not just `usize`.
+// rustc accepts every cast below (truncating or extending as the target says);
+// shibac allowed only `*T as usize`, so the rest were E0718.
+fn ptr_to_signed_and_unsigned() -> usize {
+    let v: u64 = 7u64
+    let raw: *mut u64 = &v as *const u64 as *mut u64
+    let a: i64 = raw as i64
+    let b: u32 = raw as u32
+    let c: u8 = raw as u8
+    let d: i128 = raw as i128
+    let e: u128 = raw as u128
+    let f: isize = raw as isize
+    // `usize` and `*const` were already allowed; keep them working.
+    let g: usize = raw as usize
+    let h: *const u64 = raw as *const u64
+    let mut n = 0usize
+    if a != 0 {
+        n += 1
+    }
+    if b != 0 {
+        n += 1
+    }
+    if c != 0 {
+        n += 1
+    }
+    if d != 0 {
+        n += 1
+    }
+    if e != 0 {
+        n += 1
+    }
+    if f != 0 {
+        n += 1
+    }
+    if g != 0 {
+        n += 1
+    }
+    if h != std::ptr::null() {
+        n += 1
+    }
+    n
+}
+
+// The same rule for a reference, which the existing arm already named, and for
+// a pointer to a different pointee type — the cast is to the integer, so the
+// pointee does not matter.
+fn any_pointee_casts() -> usize {
+    let v: u32 = 3u32
+    let p: *const u32 = &v as *const u32
+    let a: u16 = p as u16
+    let s: &u32 = &v
+    let b: u64 = s as *const u32 as u64
+    let mut n = 0usize
+    if a != 0 {
+        n += 1
+    }
+    if b != 0 {
+        n += 1
+    }
+    n
+}
+
+pub fn run() -> usize {
+    ptr_to_signed_and_unsigned() + any_pointee_casts()
+}

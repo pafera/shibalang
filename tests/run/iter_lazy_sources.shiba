@@ -1,0 +1,78 @@
+//! stdout:
+//! search from 0
+//! Some("a")
+//! search from 0
+//! search from 2
+//! ["a", "b", "c,d"]
+//! ["a", "b", "c", "d"]
+//! ["x", "", "y"]
+//! ["", "a", "b", ""]
+//! ["one", "two", "", "three"]
+//! Some("one") 4
+//! ["pear", "fig"] [4, 3] Some("pear")
+//! ["fig", "kiwi"]
+//! 2 [1, 2, 3] 3 ["a", "bb"]
+//! exit: 0
+use std::iter_ext::IterExt
+use std::iter_ext::IterRefExt
+use std::str::Pattern
+
+/// A comma that reports each search.
+struct LoudComma {}
+
+impl Pattern for LoudComma {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        println("search from {start}")
+        match text.slice_from(start).find(',') {
+            Some(at) => {
+                Some((start + at, start + at + 1))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        None
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        None
+    }
+}
+
+// `T` comes from `I`'s `IterExt` impl at each call; no turbofish.
+fn gather<T, I>(it: I) -> Vec<T> where I: IterExt<T> {
+    let mut iter = it
+    iter.drain_all()
+}
+
+fn first<T, I>(it: I) -> Option<T> where I: IterExt<T> {
+    let mut iter = it
+    iter.next_item()
+}
+
+fn main() {
+    // `split` searches only as far as the pieces asked for.
+    let text = "a,b,c,d"
+    let mut pieces = text.split(LoudComma {})
+    println("{:?}", pieces.next())
+    println("{:?}", text.splitn(3, LoudComma {}).collect::<Vec<&str>>())
+    println("{:?}", text.split(',').collect::<Vec<&str>>())
+    println("{:?}", "x,,y".split(",").collect::<Vec<&str>>())
+    println("{:?}", "ab".split("").collect::<Vec<&str>>())
+    println("{:?}", "one\ntwo\n\nthree\n".lines().collect::<Vec<&str>>())
+    let mut lines = "one\ntwo\nthree\nfour".lines()
+    println("{:?} {}", lines.next(), "one\ntwo\nthree\nfour".lines().count())
+    let mut sizes: Map<&str, usize> = Map::new()
+    sizes.insert("pear", 4)
+    sizes.insert("fig", 3)
+    println("{:?} {:?} {:?}", sizes.keys().copied().collect::<Vec<&str>>(), sizes.values().copied().collect::<Vec<usize>>(), sizes.keys().next())
+    let mut fruit: Set<&str> = Set::new()
+    fruit.insert("fig")
+    fruit.insert("kiwi")
+    println("{:?}", fruit.iter().copied().collect::<Vec<&str>>())
+    let words: Vec<String> = Vec::from(&[String::from("a"), String::from("bb")])
+    let all = gather(words.clone().into_iter())
+    let lens = first(words.iter().map(fn(s: &String) -> usize { s.len() })).unwrap() + 2
+    println("{} {:?} {lens} {:?}", all.len(), gather(1i32..4), gather(words.into_iter()))
+}

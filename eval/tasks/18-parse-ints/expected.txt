@@ -1,0 +1,20 @@
+line 1: ok 42
+line 2: ok -17
+line 3: error: empty
+line 4: ok 8
+line 5: error: invalid character 'a' at index 2
+line 6: error: no digits
+line 7: ok 2147483647
+line 8: error: out of range
+line 9: ok -2147483648
+line 10: error: out of range
+line 11: error: out of range
+line 12: ok 7
+line 13: ok 0
+line 14: error: invalid character ' ' at index 1
+line 15: error: invalid character '-' at index 1
+line 16: error: invalid character 'x' at index 0
+line 17: error: empty
+line 18: error: invalid character '.' at index 1
+sum 39
+ok 7 errors 11

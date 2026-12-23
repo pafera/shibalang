@@ -1,0 +1,4 @@
+trait Conv<A> { fn conv(a: A) -> Self }
+impl Conv<&'static str> for &'static str { fn conv(a: &'static str) -> &'static str { a } }
+fn f<T: Conv<&'static str>>(x: &str) -> T { T::conv(x) }
+fn main() { let s = String::from("zz"); let r: &'static str = f(s.as_str()); drop(s); println("{r}") }

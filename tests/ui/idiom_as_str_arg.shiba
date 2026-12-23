@@ -1,0 +1,81 @@
+// `s.as_str()` where the parameter's type is exactly `&str` is `&s`
+// for a `String` and `s` for a `&String` — a `String` coerces to `&str` there.
+fn takes(s: &str) -> usize {
+    s.len()
+}
+
+fn two(a: &str, b: usize) -> usize {
+    a.len() + b
+}
+
+struct H {
+    n: usize
+}
+
+impl H {
+    fn take(&self, s: &str) -> usize {
+        s.len() + self.n
+    }
+}
+
+fn main() {
+    let a = String::from("abc")
+    let r = &a
+    let h = H { n: 1 }
+    // Fires: a call argument of a non-generic fn.
+    let x = takes(a.as_str())
+//~ W0008 26:19
+//~ fix: &
+    // Fires: not the first argument.
+    let y = two(a.as_str(), 1)
+//~ W0008 30:17
+//~ fix: &
+    // Fires: a method argument whose parameter is `&str`.
+    let z = h.take(a.as_str())
+//~ W0008 34:20
+//~ fix: &
+    // Fires: a `&String` receiver needs no `&`.
+    let w = takes(r.as_str())
+//~ W0008 38:19
+//~ fix: 
+    // Fires: a `let` whose annotation is `&str`.
+    let s: &str = a.as_str()
+//~ W0008 42:19
+//~ fix: &
+    let _ = (x, y, z, w, s.len())
+    // Never fires: a method receiver.
+    let _ = a.as_str().len()
+    // Never fires: `Some(..)`'s argument is an inference variable, so `&a`
+    // would change its type to `&String`.
+    let _ = Some(a.as_str())
+    // Never fires: `==` has its own idiom.
+    let _ = a.as_str() == "abc"
+}
+
+// Never fires: a method an impl supplies for a *generic*
+// trait is dispatched through that trait's parameter, so `&a` would infer
+// `X = &String` and select the other impl — a different method, printing 2
+// where `a.as_str()` prints 1.
+trait Eat<X> {
+    fn eat(&self, x: X) -> i32
+}
+
+struct D {}
+
+impl Eat<&str> for D {
+    fn eat(&self, x: &str) -> i32 {
+        1
+    }
+}
+
+impl Eat<&String> for D {
+    fn eat(&self, x: &String) -> i32 {
+        2
+    }
+}
+
+fn generic_trait() -> i32 {
+    let d = D {}
+    let a = String::from("x")
+    d.eat(a.as_str())
+}

@@ -1,0 +1,70 @@
+//! What the link carries for `packages/webview`, per target.
+//!
+//! macOS links AppKit, WebKit and Security. Windows links the WebView2 static
+//! loader (`csrc/win/x64/WebView2LoaderStatic.lib`) and the system libraries
+//! the Win32 and COM code in `csrc/shiba_webview_win.c` calls. Everything else
+//! links nothing: `csrc/shiba_webview.c` then compiles a stub that answers
+//! "no window server on this platform".
+//!
+//! An entry in `shiba.toml`'s `link` is passed to every target's link, which is
+//! why the flags come from here instead, where `SHIBA_TARGET` says which target
+//! this build is for (the shape is `packages/keyring`'s).
+//!
+//! A consumer's build runs this script itself and its directives
+//! reach the consumer's link, so a program with a `[[bin]]` that uses this
+//! package need not repeat them.
+//!
+//! The script names only itself (`shiba:rerun-if-changed=build.shiba`),
+//! so a build reuses its directives until the script changes; the target is
+//! in the replay record, so a macOS directive is never reused for a Windows link.
+use std::env
+
+/// Whether `target` is one AppKit and WebKit are linked for.
+fn links_appkit(target: &str) -> bool {
+    target.contains("apple") || target.contains("darwin") || target.contains("macos")
+}
+
+/// Whether `target` is one the WebView2 backend is built for.
+fn links_windows(target: &str) -> bool {
+    target.contains("windows")
+}
+
+fn main() {
+    println("shiba:rerun-if-changed=build.shiba")
+    // A build that names no target is the host's, so ask the host.
+    let macos = match env::var("SHIBA_TARGET") {
+        Ok(target) => links_appkit(&target),
+        Err(_) => cfg!(target_os = "macos")
+    }
+    let windows = match env::var("SHIBA_TARGET") {
+        Ok(target) => links_windows(&target),
+        Err(_) => cfg!(target_os = "windows")
+    }
+    if macos {
+        println("shiba:link-lib=-framework Cocoa")
+        println("shiba:link-lib=-framework WebKit")
+        println("shiba:link-lib=-framework Security")
+        return
+    }
+    if !windows {
+        return
+    }
+    // `link-search` is relative to the package root (`shiba_driver`
+    // `apply_build_directives`); a bare `link-lib` name becomes `-l<name>`,
+    // which clang links as `<name>.lib`.
+    println("shiba:link-search=csrc/win/x64")
+    println("shiba:link-lib=WebView2LoaderStatic")
+    // The static loader pulls in the registry and ETW (advapi32, already in
+    // the driver's Windows list, and repeated here because a consumer that
+    // drops it would lose the loader's symbols). WebView2.h's MIDL
+    // declarations need ole32/oleaut32 for the COM plumbing the code calls
+    // directly; user32/gdi32 for the window, shlwapi for `IStream`, version
+    // for the runtime version query the environment creation uses.
+    println("shiba:link-lib=user32")
+    println("shiba:link-lib=gdi32")
+    println("shiba:link-lib=ole32")
+    println("shiba:link-lib=oleaut32")
+    println("shiba:link-lib=shlwapi")
+    println("shiba:link-lib=version")
+    println("shiba:link-lib=advapi32")
+}

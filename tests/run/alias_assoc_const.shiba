@@ -1,0 +1,58 @@
+//! stdout:
+//! 9 9 4 3
+//! 5 5 9 3
+//! 9 8
+//! exit: 0
+// `Alias::LEN` in a signature above the alias, the type and the impl.
+static A: [u8; Alias::LEN] = [8; 9]
+static B: [u8; Chain::LEN] = [8; 9]
+static C: [u8; Path::LEN] = [8; 4]
+static D: [u8; Applied::LEN] = [8; 3]
+static E: [u8; Wide::OWN] = [8; 5]
+static F: [u8; Alias::OWN] = [8; 5]
+static G: [u8; m::Up::LEN] = [8; 9]
+static H: [u8; Gen::<i64>::LEN] = [8; 3]
+
+struct Holder {
+    bytes: [u8; Alias::LEN]
+}
+
+fn first(bytes: [u8; Chain::LEN]) -> u8 {
+    bytes[0]
+}
+
+type Chain = Alias
+type Alias = Wide
+type Path = pkg::m::Deep
+type Applied = Gen<i64>
+
+struct Wide
+
+impl Alias {
+    const OWN: usize = 5
+}
+
+impl Wide {
+    const LEN: usize = 9
+}
+
+struct Gen<T>(T)
+
+impl<T> Gen<T> {
+    const LEN: usize = 3
+}
+
+mod m {
+    pub type Up = pkg::Alias
+    pub struct Deep
+    impl Deep {
+        pub const LEN: usize = 4
+    }
+}
+
+fn main() {
+    let holder = Holder { bytes: [1; 9] }
+    println("{} {} {} {}", A.len(), B.len(), C.len(), D.len())
+    println("{} {} {} {}", E.len(), F.len(), G.len(), H.len())
+    println("{} {}", holder.bytes.len(), first(A))
+}

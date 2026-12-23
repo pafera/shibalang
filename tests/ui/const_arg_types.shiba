@@ -1,0 +1,25 @@
+// A const argument has its parameter's type. No const parameter in arithmetic.
+struct Buf<const N: usize> {
+    d: [u8; N]
+}
+
+struct Small<const N: u8> {
+    x: i32
+}
+
+const S: u32 = 3
+
+fn a(_s: Small<300>) {}
+//~ E0202 12:16
+fn b(_s: Small<{ 200 + 100 }>) {}
+//~ E0202 14:18
+fn c(_b: Buf<true>) {}
+//~ E0202 16:14
+fn d(_b: Buf<S>) {}
+//~ E0202 18:14
+fn e<const N: usize>(_b: Buf<{ N * 2 }>, _d: [u8; N + 1]) {}
+//~ E0202 20:32
+//~ E0703 20:51
+fn ok(_s: Small<{ 200 + 55 }>, _b: Buf<{ S as usize }>) {}
+
+fn main() {}

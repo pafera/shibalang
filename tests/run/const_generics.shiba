@@ -1,0 +1,137 @@
+//! stdout:
+//! 16 4 4 [9, 9, 9]
+//! 6 9 20
+//! 7 x
+//! Grid { cells: [[1, 2, 3], [4, 5, 6]] } true
+//! 9 3 0
+//! 6 7 5
+//! 40 -1 0
+//! exit: 0
+const SIZE: usize = 4
+
+struct Buf<const N: usize> { data: [u8; N] }
+
+impl<const N: usize> Buf<N> {
+    fn new() -> Buf<N> {
+        Buf { data: [0u8; N] }
+    }
+    fn cap(&self) -> usize {
+        N
+    }
+    // `{ N }` is `N`; `shibac fmt` writes it bare.
+    fn filled(byte: u8) -> Buf<{ N }> {
+        let mut out: Buf<N> = Buf::new()
+        for i in 0..N {
+            out.data[i] = byte
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Grid<T, const W: usize, const H: usize> { cells: [[T; W]; H] }
+
+enum Slot<const N: usize> {
+    Empty
+    Full([u8; N])
+}
+
+trait Shape<const N: usize> {
+    fn dims(&self) -> [usize; N]
+}
+
+struct Square { side: usize }
+
+impl Shape<2> for Square {
+    fn dims(&self) -> [usize; 2] {
+        [self.side, self.side]
+    }
+}
+
+trait Total {
+    fn total(&self) -> i32
+}
+
+impl<const N: usize> Total for [i32; N] {
+    fn total(&self) -> i32 {
+        let mut out = 0
+        for x in self.iter() {
+            out += *x
+        }
+        out
+    }
+}
+
+trait FirstOr<T> {
+    fn first_or(&self, fallback: T) -> T
+}
+
+impl<T, const N: usize> FirstOr<T> for [T; N] where T: Copy {
+    fn first_or(&self, fallback: T) -> T {
+        if N == 0 {
+            return fallback
+        }
+        self[0]
+    }
+}
+
+fn sum<const N: usize>(a: [i32; N]) -> i32 {
+    let mut total = 0
+    for i in 0..N {
+        total += a[i]
+    }
+    total
+}
+
+// A generic function hands its `N` on.
+fn twice<const N: usize>(a: [i32; N]) -> i32 {
+    sum(a) + sum::<N>(a)
+}
+
+fn first<T, const N: usize>(a: [T; N]) -> T where T: Copy {
+    a[0]
+}
+
+// A const parameter in a bound.
+fn area<T, const N: usize>(shape: &T) -> usize where T: Shape<N> {
+    let mut out = 1
+    for side in shape.dims() {
+        out *= side
+    }
+    out
+}
+
+fn width<const N: usize>(slot: &Slot<N>) -> usize {
+    match slot {
+        Slot::Empty => {
+            0
+        }
+        Slot::Full(bytes) => {
+            bytes.len()
+        }
+    }
+}
+
+fn zeros<const N: usize>() -> [u8; N] {
+    [0u8; N]
+}
+
+fn main() {
+    let a = Buf::<16>::new()
+    let b: Buf<SIZE> = Buf::new()
+    let c: Buf<{ SIZE }> = Buf::filled(7)
+    let d = Buf::<3>::filled(9)
+    println("{} {} {} {:?}", a.cap(), b.cap(), c.data.len(), d.data)
+    println("{} {} {}", sum([1, 2, 3]), sum::<2>([4, 5]), twice([1, 2, 3, 4]))
+    println("{} {}", first([7u8, 8u8]), first(["x", "y", "z"]))
+    let grid: Grid<i32, 3, 2> = Grid { cells: [[1, 2, 3], [4, 5, 6]] }
+    let same = grid
+    println("{grid:?} {}", same == grid)
+    let full: Slot<3> = Slot::Full([1u8, 2u8, 3u8])
+    let empty: Slot<5> = Slot::Empty
+    println("{} {} {}", area::<Square, 2>(&Square { side: 3 }), width(&full), width(&empty))
+    println("{} {} {}", [1, 2, 3].total(), [7, 8].first_or(0), zeros::<5>().len())
+    let long: [u8; 40] = zeros()
+    let none: [i32; 0] = []
+    println("{} {} {}", long.len(), none.first_or(-1), sum(none))
+}

@@ -1,0 +1,2924 @@
+//! A VT100 terminal stream parser: bytes in, the rendered screen out.
+//!
+//! This is the Rust `vt100` 0.15.2 crate's surface, narrowed to what
+//! reading a screen needs: `Parser::new`/`process`/
+//! `set_size`/`screen`, then `Screen::size`, `rows`, `contents`,
+//! `contents_between`, `state_formatted`, `contents_formatted`,
+//! `cursor_position`, `alternate_screen` and `cell`, and
+//! `Cell::contents`/`has_contents`. `README.md` has the full API table.
+//!
+//! `fixtures/vt.json` holds results recorded from the crate. The byte-level state machine mirrors `vte` 0.11
+//! (Paul Williams' DEC ANSI parser, plus its UTF-8 out-of-band handling);
+//! the grid/cell/screen semantics mirror `vt100` 0.15.2 file for file
+//! (parser → `Parser::process`, screen → `Screen`, grid → `Grid`,
+//! row → `Row`, cell → `Cell`, attrs/term → the formatted writers).
+//!
+//! `Parser` owns the `Screen` rather than lending it: Rust's
+//! `parser.screen()` returns `&Screen`, but a borrowed view cannot outlive
+//! a later `process(&mut self)` call in shiba, so `screen()` returns
+//! `&Screen` for call-site parity and the caller keeps feeding the
+//! `Parser`; the `&Screen` is only valid until the next
+//! `process`/`set_size`.
+//!
+//! Scrollback is honoured when `scrollback_len > 0` (0 discards
+//! scrolled-off rows).
+use unicode_width::char_width
+
+/// A terminal colour, as `vt100::Color`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Color {
+    /// The default terminal colour.
+    Default
+    /// An indexed colour (0-255).
+    Idx(u8)
+    /// A truecolour colour (red, green, blue).
+    Rgb(u8, u8, u8)
+}
+
+impl Default for Color {
+    fn default() -> Color {
+        Color::Default
+    }
+}
+
+/// The xterm mouse handling mode, as `vt100::MouseProtocolMode`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MouseProtocolMode {
+    /// Mouse handling is disabled.
+    None
+    /// Mouse button events on press (X10).
+    Press
+    /// Mouse button events on press and release (VT200).
+    PressRelease
+    /// Button events plus motion while a button is held.
+    ButtonMotion
+    /// Motion events regardless of buttons.
+    AnyMotion
+}
+
+impl Default for MouseProtocolMode {
+    fn default() -> MouseProtocolMode {
+        MouseProtocolMode::None
+    }
+}
+
+/// The mouse report encoding, as `vt100::MouseProtocolEncoding`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MouseProtocolEncoding {
+    /// Default single-printable-byte encoding.
+    Default
+    /// UTF-8-based encoding.
+    Utf8
+    /// SGR-like encoding.
+    Sgr
+}
+
+impl Default for MouseProtocolEncoding {
+    fn default() -> MouseProtocolEncoding {
+        MouseProtocolEncoding::Default
+    }
+}
+
+/// Drawing attributes, as `vt100::Attrs` (fg/bg colours plus the mode bits).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Attrs {
+    fg: Color
+    bg: Color
+    bold: bool
+    italic: bool
+    underline: bool
+    inverse: bool
+}
+
+/// One terminal cell, as `vt100::Cell`: up to six codepoints (a base
+/// character plus combining marks) and the attributes it was drawn with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// The text in the cell: `""` when blank, a wide character's text in
+    /// its first cell, and `""` in the continuation cell after it.
+    pub text: String
+    /// Whether this cell holds the first half of a wide character.
+    pub wide: bool
+    /// Whether this cell is the second half of a wide character.
+    pub wide_continuation: bool
+    /// Foreground colour.
+    pub fgcolor: Color
+    /// Background colour.
+    pub bgcolor: Color
+    /// Bold.
+    pub bold: bool
+    /// Italic.
+    pub italic: bool
+    /// Underline.
+    pub underline: bool
+    /// Inverse video.
+    pub inverse: bool
+}
+
+impl Default for Cell {
+    fn default() -> Cell {
+        Cell {
+            text: String::new(),
+            wide: false,
+            wide_continuation: false,
+            fgcolor: Color::Default,
+            bgcolor: Color::Default,
+            bold: false,
+            italic: false,
+            underline: false,
+            inverse: false,
+        }
+    }
+}
+
+fn cell_attrs(cell: &Cell) -> Attrs {
+    Attrs {
+        fg: cell.fgcolor,
+        bg: cell.bgcolor,
+        bold: cell.bold,
+        italic: cell.italic,
+        underline: cell.underline,
+        inverse: cell.inverse,
+    }
+}
+
+fn apply_attrs(cell: &mut Cell, attrs: Attrs) {
+    cell.fgcolor = attrs.fg
+    cell.bgcolor = attrs.bg
+    cell.bold = attrs.bold
+    cell.italic = attrs.italic
+    cell.underline = attrs.underline
+    cell.inverse = attrs.inverse
+}
+
+/// `Cell::clear`: drop the text and both wide flags, keep the new attrs.
+fn cell_clear(cell: &mut Cell, attrs: Attrs) {
+    cell.text.clear()
+    cell.wide = false
+    cell.wide_continuation = false
+    apply_attrs(cell, attrs)
+}
+
+/// `Cell::set`: one codepoint, wide when its width exceeds 1.
+fn cell_set(cell: &mut Cell, c: char, attrs: Attrs) {
+    cell.text.clear()
+    cell.text.push(c)
+    cell.wide = char_width(c).unwrap_or(1) > 1
+    cell.wide_continuation = false
+    apply_attrs(cell, attrs)
+}
+
+/// `Cell::append`: a zero-width codepoint joins the cell (max 6 codepoints;
+/// an empty cell first becomes a blank holding the mark).
+fn cell_append(cell: &mut Cell, c: char) {
+    let count = cell.text.chars().count()
+    if count >= 6 {
+        return
+    }
+    if count == 0 {
+        cell.text.push(' ')
+    }
+    cell.text.push(c)
+}
+
+impl Cell {
+    /// The text contents of the cell.
+    pub fn contents(&self) -> String {
+        self.text.clone()
+    }
+    /// Whether the cell contains any text data.
+    pub fn has_contents(&self) -> bool {
+        !self.text.is_empty()
+    }
+    /// Whether the text is a wide character (owns the next cell too).
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+    /// Whether this cell is the second half of a wide character.
+    pub fn is_wide_continuation(&self) -> bool {
+        self.wide_continuation
+    }
+    /// Foreground colour.
+    pub fn fgcolor(&self) -> Color {
+        self.fgcolor
+    }
+    /// Background colour.
+    pub fn bgcolor(&self) -> Color {
+        self.bgcolor
+    }
+    /// Bold.
+    pub fn bold(&self) -> bool {
+        self.bold
+    }
+    /// Italic.
+    pub fn italic(&self) -> bool {
+        self.italic
+    }
+    /// Underline.
+    pub fn underline(&self) -> bool {
+        self.underline
+    }
+    /// Inverse video.
+    pub fn inverse(&self) -> bool {
+        self.inverse
+    }
+}
+
+/// One grid row, as `vt100::Row`.
+#[derive(Clone, Debug)]
+struct Row {
+    cells: Vec<Cell>
+    wrapped: bool
+}
+
+fn row_cols(row: &Row) -> u16 {
+    u16::saturating_from(row.cells.len())
+}
+
+fn new_row(cols: u16) -> Row {
+    Row { cells: vec![Cell::default(); cols as usize], wrapped: false }
+}
+
+fn row_clear(row: &mut Row, attrs: Attrs) {
+    for cell in row.cells.iter_mut() {
+        cell_clear(cell, attrs)
+    }
+    row.wrapped = false
+}
+
+fn row_clear_wide(row: &mut Row, col: u16) {
+    let index = col as usize
+    if index >= row.cells.len() {
+        return
+    }
+    if row.cells[index].wide {
+        let other = index + 1
+        if other < row.cells.len() {
+            let attrs = cell_attrs(&row.cells[other])
+            cell_clear(&mut row.cells[other], attrs)
+        }
+    } else if row.cells[index].wide_continuation {
+        if index > 0 {
+            let other = index - 1
+            let attrs = cell_attrs(&row.cells[other])
+            cell_clear(&mut row.cells[other], attrs)
+        }
+    }
+}
+
+fn row_erase(row: &mut Row, col: u16, attrs: Attrs) {
+    let index = col as usize
+    if index >= row.cells.len() {
+        return
+    }
+    let wide = row.cells[index].wide
+    row_clear_wide(row, col)
+    cell_clear(&mut row.cells[index], attrs)
+    let last = row.cells.len().saturating_sub(
+        if wide {
+            2
+        } else {
+            1
+        },
+    )
+    if index == last {
+        row.wrapped = false
+    }
+}
+
+fn row_insert(row: &mut Row, col: u16, cell: Cell) {
+    row.cells.insert(col as usize, cell)
+    row.wrapped = false
+}
+
+fn row_remove(row: &mut Row, col: u16) {
+    row_clear_wide(row, col)
+    row.cells.remove(col as usize)
+    row.wrapped = false
+}
+
+fn row_truncate(row: &mut Row, len: u16) {
+    row.cells.truncate(len as usize)
+    row.wrapped = false
+    let count = row.cells.len()
+    if count > 0 {
+        let last = count - 1
+        if row.cells[last].wide {
+            let attrs = cell_attrs(&row.cells[last])
+            cell_clear(&mut row.cells[last], attrs)
+        }
+    }
+}
+
+fn row_resize(row: &mut Row, len: u16, cell: Cell) {
+    row.cells.resize(len as usize, cell)
+    row.wrapped = false
+}
+
+/// The plain-text walk shared by `contents`, `rows` and `contents_between`
+/// (`Row::write_contents`): pad gaps with spaces before a content cell,
+/// stop at the last content cell, skip wide continuations.
+fn write_row_contents(out: &mut String, row: &Row, start: u16, width: u16, wrapping: bool) {
+    let mut prev_was_wide = false
+    let mut prev_col = start
+    let end = start.saturating_add(width).min(row_cols(row))
+    let mut col = start
+    while col < end {
+        let cell = &row.cells[col as usize]
+        if prev_was_wide {
+            prev_was_wide = false
+            col = col.saturating_add(1)
+            continue
+        }
+        prev_was_wide = cell.wide
+        if !cell.text.is_empty() {
+            let mut pad = prev_col
+            while pad < col {
+                out.push(' ')
+                pad = pad.saturating_add(1)
+            }
+            prev_col = col
+            out.push_str(&cell.text)
+            prev_col = prev_col.saturating_add(
+                if cell.wide {
+                    2
+                } else {
+                    1
+                },
+            )
+        }
+        col = col.saturating_add(1)
+    }
+    if prev_col == start && wrapping {
+        out.push('\n')
+    }
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(text.as_bytes())
+}
+
+fn write_erase_char(out: &mut Vec<u8>, count: u16) {
+    if count == 0 {
+        return
+    }
+    if count == 1 {
+        put_str(out, "\u{1b}[X")
+        return
+    }
+    put_str(out, &format("\u{1b}[{count}X"))
+}
+
+fn write_move_right(out: &mut Vec<u8>, count: u16) {
+    if count == 0 {
+        return
+    }
+    if count == 1 {
+        put_str(out, "\u{1b}[C")
+        return
+    }
+    put_str(out, &format("\u{1b}[{count}C"))
+}
+
+fn write_move_to(out: &mut Vec<u8>, row: u16, col: u16) {
+    if row == 0 && col == 0 {
+        put_str(out, "\u{1b}[H")
+        return
+    }
+    put_str(out, &format("\u{1b}[{};{}H", row.saturating_add(1), col.saturating_add(1)))
+}
+
+fn write_move_from_to(out: &mut Vec<u8>, from: (u16, u16), to: (u16, u16)) {
+    if to.0 == from.0.saturating_add(1) && to.1 == 0 {
+        put_str(out, "\r\n")
+    } else if from.0 == to.0 && from.1 < to.1 {
+        write_move_right(out, to.1.saturating_sub(from.1))
+    } else if to != from {
+        write_move_to(out, to.0, to.1)
+    }
+}
+
+fn push_color_params(params: &mut Vec<String>, color: Color, foreground: bool) {
+    match color {
+        Color::Default => {
+            if foreground {
+                params.push("39")
+            } else {
+                params.push("49")
+            }
+        }
+        Color::Idx(i) => {
+            let index = i as u16
+            if foreground {
+                if index < 8 {
+                    params.push(format("{}", index + 30))
+                } else if index < 16 {
+                    params.push(format("{}", index + 82))
+                } else {
+                    params.push("38")
+                    params.push("5")
+                    params.push(format("{index}"))
+                }
+            } else if index < 8 {
+                params.push(format("{}", index + 40))
+            } else if index < 16 {
+                params.push(format("{}", index + 92))
+            } else {
+                params.push("48")
+                params.push("5")
+                params.push(format("{index}"))
+            }
+        }
+        Color::Rgb(r, g, b) => {
+            if foreground {
+                params.push("38")
+            } else {
+                params.push("48")
+            }
+            params.push("2")
+            params.push(format("{r}"))
+            params.push(format("{g}"))
+            params.push(format("{b}"))
+        }
+    }
+}
+
+/// `Attrs::write_escape_code_diff` (`vt100` attrs.rs + term.rs `Attrs`):
+/// a reset shortcut when the target is fully default, else only the
+/// attributes that differ, in fg, bg, bold, italic, underline, inverse order.
+fn write_attrs_diff(out: &mut Vec<u8>, me: Attrs, other: Attrs) {
+    if me != other && me == Attrs::default() {
+        put_str(out, "\u{1b}[m")
+        return
+    }
+    let mut params: Vec<String> = Vec::new()
+    if me.fg != other.fg {
+        push_color_params(&mut params, me.fg, true)
+    }
+    if me.bg != other.bg {
+        push_color_params(&mut params, me.bg, false)
+    }
+    if me.bold != other.bold {
+        params.push(
+            String::from(
+                if me.bold {
+                    "1"
+                } else {
+                    "22"
+                },
+            ),
+        )
+    }
+    if me.italic != other.italic {
+        params.push(
+            String::from(
+                if me.italic {
+                    "3"
+                } else {
+                    "23"
+                },
+            ),
+        )
+    }
+    if me.underline != other.underline {
+        params.push(
+            String::from(
+                if me.underline {
+                    "4"
+                } else {
+                    "24"
+                },
+            ),
+        )
+    }
+    if me.inverse != other.inverse {
+        params.push(
+            String::from(
+                if me.inverse {
+                    "7"
+                } else {
+                    "27"
+                },
+            ),
+        )
+    }
+    if params.is_empty() {
+        return
+    }
+    put_str(out, "\u{1b}[")
+    let mut first = true
+    for param in params.iter() {
+        if !first {
+            out.push(59)
+        }
+        first = false
+        out.extend_from_slice(param.as_bytes())
+    }
+    out.push(109)
+}
+
+/// One formatted row (`Row::write_contents_formatted`), returning the new
+/// (prev_pos, prev_attrs) the caller threads into the next row.
+fn write_row_formatted(
+    out: &mut Vec<u8>,
+    row: &Row,
+    start: u16,
+    width: u16,
+    row_index: u16,
+    wrapping: bool,
+    prev_pos_in: (u16, u16),
+    prev_attrs_in: Attrs,
+) -> ((u16, u16), Attrs) {
+    let cols = row_cols(row)
+    let default_cell = Cell::default()
+    let mut prev_pos = prev_pos_in
+    let mut prev_attrs = prev_attrs_in
+    let end = start.saturating_add(width).min(cols)
+    if wrapping && (start as usize) < row.cells.len() && row.cells[start as usize] == default_cell {
+        let default_attrs = Attrs::default()
+        if prev_attrs != default_attrs {
+            write_attrs_diff(out, default_attrs, prev_attrs)
+            prev_attrs = default_attrs
+        }
+        out.push(32)
+        out.push(8)
+        write_erase_char(out, 1)
+        prev_pos = (row_index, 0)
+    }
+    let mut erase: Option<(u16, Attrs)> = None
+    let mut prev_was_wide = false
+    let mut col = start
+    while col < end {
+        let cell = &row.cells[col as usize]
+        if prev_was_wide {
+            prev_was_wide = false
+            col = col.saturating_add(1)
+            continue
+        }
+        prev_was_wide = cell.wide
+        let pos = (row_index, col)
+        if let Some((prev_col, erase_attrs)) = erase {
+            let cell_attrs_now = cell_attrs(cell)
+            if !cell.text.is_empty() || cell_attrs_now != erase_attrs {
+                let new_pos = (row_index, prev_col)
+                if wrapping && prev_pos.0.saturating_add(1) == new_pos.0 && prev_pos.1 >= cols {
+                    if new_pos.1 > 0 {
+                        let mut n = 0
+                        while n < new_pos.1 {
+                            out.push(32)
+                            n = n.saturating_add(1)
+                        }
+                    } else {
+                        out.push(32)
+                        out.push(8)
+                    }
+                } else {
+                    write_move_from_to(out, prev_pos, new_pos)
+                }
+                prev_pos = new_pos
+                if prev_attrs != erase_attrs {
+                    write_attrs_diff(out, erase_attrs, prev_attrs)
+                    prev_attrs = erase_attrs
+                }
+                write_erase_char(out, col.saturating_sub(prev_col))
+                erase = None
+            }
+        }
+        if *cell != default_cell {
+            let attrs = cell_attrs(cell)
+            if !cell.text.is_empty() {
+                if pos != prev_pos {
+                    let wide_bit: u16 = if cell.wide {
+                        1
+                    } else {
+                        0
+                    }
+                    if !wrapping || prev_pos.0.saturating_add(1) != pos.0 ||
+                        prev_pos.1 < cols.saturating_sub(wide_bit) ||
+                        pos.1 != 0 {
+                        write_move_from_to(out, prev_pos, pos)
+                    }
+                    prev_pos = pos
+                }
+                if prev_attrs != attrs {
+                    write_attrs_diff(out, attrs, prev_attrs)
+                    prev_attrs = attrs
+                }
+                prev_pos.1 = prev_pos.1.saturating_add(
+                    if cell.wide {
+                        2
+                    } else {
+                        1
+                    },
+                )
+                out.extend_from_slice(cell.text.as_bytes())
+            } else if erase.is_none() {
+                erase = Some((col, attrs))
+            }
+        }
+        col = col.saturating_add(1)
+    }
+    if let Some((prev_col, erase_attrs)) = erase {
+        let new_pos = (row_index, prev_col)
+        if wrapping && prev_pos.0.saturating_add(1) == new_pos.0 && prev_pos.1 >= cols {
+            if new_pos.1 > 0 {
+                let mut n = 0
+                while n < new_pos.1 {
+                    out.push(32)
+                    n = n.saturating_add(1)
+                }
+            } else {
+                out.push(32)
+                out.push(8)
+            }
+        } else {
+            write_move_from_to(out, prev_pos, new_pos)
+        }
+        prev_pos = new_pos
+        if prev_attrs != erase_attrs {
+            write_attrs_diff(out, erase_attrs, prev_attrs)
+            prev_attrs = erase_attrs
+        }
+        put_str(out, "\u{1b}[K")
+    }
+    (prev_pos, prev_attrs)
+}
+
+/// One terminal grid, as `vt100::Grid`: drawing rows plus the retained
+/// scrollback rows above them (empty at scrollback_len 0).
+#[derive(Clone, Debug)]
+struct Grid {
+    size_rows: u16
+    size_cols: u16
+    pos_row: u16
+    pos_col: u16
+    saved_row: u16
+    saved_col: u16
+    rows_data: Vec<Row>
+    scroll_top: u16
+    scroll_bottom: u16
+    origin_mode: bool
+    saved_origin_mode: bool
+    scrollback: Vec<Row>
+    scrollback_len: usize
+    scrollback_offset: usize
+}
+
+impl Grid {
+    fn new(rows: u16, cols: u16, scrollback_len: usize) -> Grid {
+        Grid {
+            size_rows: rows,
+            size_cols: cols,
+            pos_row: 0,
+            pos_col: 0,
+            saved_row: 0,
+            saved_col: 0,
+            rows_data: Vec::new(),
+            scroll_top: 0,
+            scroll_bottom: rows.saturating_sub(1),
+            origin_mode: false,
+            saved_origin_mode: false,
+            scrollback: Vec::new(),
+            scrollback_len,
+            scrollback_offset: 0,
+        }
+    }
+    fn allocate_rows(&mut self) {
+        if self.rows_data.is_empty() {
+            let mut row = 0
+            while row < self.size_rows {
+                self.rows_data.push(new_row(self.size_cols))
+                row = row.saturating_add(1)
+            }
+        }
+    }
+    fn clear(&mut self) {
+        self.pos_row = 0
+        self.pos_col = 0
+        self.saved_row = 0
+        self.saved_col = 0
+        for row in self.rows_data.iter_mut() {
+            row_clear(row, Attrs::default())
+        }
+        self.scroll_top = 0
+        self.scroll_bottom = self.size_rows.saturating_sub(1)
+        self.origin_mode = false
+        self.saved_origin_mode = false
+    }
+    fn set_size(&mut self, rows: u16, cols: u16) {
+        if cols != self.size_cols {
+            for row in self.rows_data.iter_mut() {
+                row.wrapped = false
+            }
+        }
+        if self.scroll_bottom == self.size_rows.saturating_sub(1) {
+            self.scroll_bottom = rows.saturating_sub(1)
+        }
+        self.size_rows = rows
+        self.size_cols = cols
+        for row in self.rows_data.iter_mut() {
+            row_resize(row, cols, Cell::default())
+        }
+        self.rows_data.resize(rows as usize, new_row(cols))
+        if self.scroll_bottom >= rows {
+            self.scroll_bottom = rows.saturating_sub(1)
+        }
+        if self.scroll_bottom < self.scroll_top {
+            self.scroll_top = 0
+        }
+        self.row_clamp_top(false)
+        self.row_clamp_bottom(false)
+        self.col_clamp()
+    }
+    fn set_pos(&mut self, row: u16, col: u16) {
+        let mut target_row = row
+        if self.origin_mode {
+            target_row = target_row.saturating_add(self.scroll_top)
+        }
+        self.pos_row = target_row
+        self.pos_col = col
+        self.row_clamp_top(self.origin_mode)
+        self.row_clamp_bottom(self.origin_mode)
+        self.col_clamp()
+    }
+    fn save_cursor(&mut self) {
+        self.saved_row = self.pos_row
+        self.saved_col = self.pos_col
+        self.saved_origin_mode = self.origin_mode
+    }
+    fn restore_cursor(&mut self) {
+        self.pos_row = self.saved_row
+        self.pos_col = self.saved_col
+        self.origin_mode = self.saved_origin_mode
+    }
+    fn visible_count(&self) -> usize {
+        let from_scrollback = self.scrollback.len().saturating_sub(self.scrollback_offset)
+        let from_rows = self.rows_data.len().saturating_sub(self.scrollback_offset)
+        from_scrollback + from_rows
+    }
+    fn visible_row(&self, row: u16) -> Option<&Row> {
+        let index = row as usize
+        let from_scrollback = self.scrollback.len().saturating_sub(self.scrollback_offset)
+        if index < from_scrollback {
+            let at = self.scrollback.len() - self.scrollback_offset + index
+            self.scrollback.get(at)
+        } else {
+            self.rows_data.get(index - from_scrollback)
+        }
+    }
+    fn visible_cell(&self, row: u16, col: u16) -> Option<&Cell> {
+        match self.visible_row(row) {
+            Some(found) => found.cells.get(col as usize)
+            None => None
+        }
+    }
+    fn drawing_cell(&self, row: u16, col: u16) -> Option<&Cell> {
+        match self.rows_data.get(row as usize) {
+            Some(found) => found.cells.get(col as usize)
+            None => None
+        }
+    }
+    fn drawing_cell_mut(&mut self, row: u16, col: u16) -> Option<&mut Cell> {
+        match self.rows_data.get_mut(row as usize) {
+            Some(found) => found.cells.get_mut(col as usize)
+            None => None
+        }
+    }
+    fn set_scrollback(&mut self, rows: usize) {
+        self.scrollback_offset = rows.min(self.scrollback.len())
+    }
+    fn write_contents(&self, out: &mut String) {
+        let mut wrapping = false
+        let count = self.visible_count()
+        for index in 0..count {
+            let row_u16 = u16::saturating_from(index)
+            if let Some(row) = self.visible_row(row_u16) {
+                write_row_contents(out, row, 0, self.size_cols, wrapping)
+                if !row.wrapped {
+                    out.push('\n')
+                }
+                wrapping = row.wrapped
+            }
+        }
+        while out.ends_with("\n") {
+            out.pop()
+        }
+    }
+    fn write_contents_formatted(&self, out: &mut Vec<u8>) -> Attrs {
+        put_str(out, "\u{1b}[m")
+        put_str(out, "\u{1b}[H\u{1b}[J")
+        let mut prev_attrs = Attrs::default()
+        let mut prev_pos: (u16, u16) = (0, 0)
+        let mut wrapping = false
+        let count = self.visible_count()
+        for index in 0..count {
+            let row_u16 = u16::saturating_from(index)
+            if let Some(row) = self.visible_row(row_u16) {
+                let result = write_row_formatted(
+                    out,
+                    row,
+                    0,
+                    self.size_cols,
+                    row_u16,
+                    wrapping,
+                    prev_pos,
+                    prev_attrs,
+                )
+                prev_pos = result.0
+                prev_attrs = result.1
+                wrapping = row.wrapped
+            }
+        }
+        write_cursor_position_formatted(self, out, Some(prev_pos), Some(prev_attrs))
+        prev_attrs
+    }
+    fn erase_all(&mut self, attrs: Attrs) {
+        for row in self.rows_data.iter_mut() {
+            row_clear(row, attrs)
+        }
+    }
+    fn erase_all_forward(&mut self, attrs: Attrs) {
+        let at = self.pos_row as usize
+        for index in at + 1..self.rows_data.len() {
+            row_clear(&mut self.rows_data[index], attrs)
+        }
+        self.erase_row_forward(attrs)
+    }
+    fn erase_all_backward(&mut self, attrs: Attrs) {
+        let at = self.pos_row as usize
+        let mut index = 0
+        while index < at && index < self.rows_data.len() {
+            row_clear(&mut self.rows_data[index], attrs)
+            index += 1
+        }
+        self.erase_row_backward(attrs)
+    }
+    fn erase_row_forward(&mut self, attrs: Attrs) {
+        let start = self.pos_col
+        let end = self.size_cols
+        let at = self.pos_row as usize
+        if at >= self.rows_data.len() {
+            return
+        }
+        let mut col = start
+        while col < end {
+            row_erase(&mut self.rows_data[at], col, attrs)
+            col = col.saturating_add(1)
+        }
+    }
+    fn erase_row_backward(&mut self, attrs: Attrs) {
+        let last = self.size_cols.saturating_sub(1)
+        let end = self.pos_col.min(last)
+        let at = self.pos_row as usize
+        if at >= self.rows_data.len() {
+            return
+        }
+        let mut col = 0
+        loop {
+            row_erase(&mut self.rows_data[at], col, attrs)
+            if col >= end {
+                break
+            }
+            col = col.saturating_add(1)
+        }
+    }
+    fn insert_cells(&mut self, count: u16) {
+        let size_cols = self.size_cols
+        let pos_col = self.pos_col
+        let pos_row = self.pos_row
+        let mut wide = false
+        if pos_col < size_cols {
+            if let Some(cell) = self.drawing_cell(pos_row, pos_col) {
+                wide = cell.wide_continuation
+            }
+        }
+        let at = pos_row as usize
+        if at >= self.rows_data.len() {
+            return
+        }
+        let mut inserted = 0
+        while inserted < count {
+            if wide {
+                if let Some(cell) = self.drawing_cell_mut(pos_row, pos_col) {
+                    cell.wide_continuation = false
+                }
+            }
+            row_insert(&mut self.rows_data[at], pos_col, Cell::default())
+            if wide {
+                if let Some(cell) = self.drawing_cell_mut(pos_row, pos_col) {
+                    cell.wide_continuation = true
+                }
+            }
+            inserted = inserted.saturating_add(1)
+        }
+        row_truncate(&mut self.rows_data[at], size_cols)
+    }
+    fn delete_cells(&mut self, count: u16) {
+        let size_cols = self.size_cols
+        let pos_col = self.pos_col
+        let pos_row = self.pos_row
+        let at = pos_row as usize
+        if at >= self.rows_data.len() {
+            return
+        }
+        let limit = count.min(size_cols.saturating_sub(pos_col))
+        let mut removed = 0
+        while removed < limit {
+            row_remove(&mut self.rows_data[at], pos_col)
+            removed = removed.saturating_add(1)
+        }
+        row_resize(&mut self.rows_data[at], size_cols, Cell::default())
+    }
+    fn erase_cells(&mut self, count: u16, attrs: Attrs) {
+        let start = self.pos_col
+        let end = start.saturating_add(count).min(self.size_cols)
+        let at = self.pos_row as usize
+        if at >= self.rows_data.len() {
+            return
+        }
+        let mut col = start
+        while col < end {
+            row_erase(&mut self.rows_data[at], col, attrs)
+            col = col.saturating_add(1)
+        }
+    }
+    fn insert_lines(&mut self, count: u16) {
+        let mut done = 0
+        while done < count {
+            let bottom = self.scroll_bottom as usize
+            if bottom < self.rows_data.len() {
+                self.rows_data.remove(bottom)
+            }
+            let at = self.pos_row as usize
+            if at <= self.rows_data.len() {
+                self.rows_data.insert(at, new_row(self.size_cols))
+            }
+            if bottom < self.rows_data.len() {
+                self.rows_data[bottom].wrapped = false
+            }
+            done = done.saturating_add(1)
+        }
+    }
+    fn delete_lines(&mut self, count: u16) {
+        let limit = count.min(self.size_rows.saturating_sub(self.pos_row))
+        let mut done = 0
+        while done < limit {
+            let bottom = self.scroll_bottom as usize
+            if bottom + 1 <= self.rows_data.len() {
+                self.rows_data.insert(bottom + 1, new_row(self.size_cols))
+            }
+            let at = self.pos_row as usize
+            if at < self.rows_data.len() {
+                self.rows_data.remove(at)
+            }
+            done = done.saturating_add(1)
+        }
+    }
+    fn scroll_up(&mut self, count: u16) {
+        let limit = count.min(self.size_rows.saturating_sub(self.scroll_top))
+        let mut done = 0
+        while done < limit {
+            let bottom = self.scroll_bottom as usize
+            if bottom + 1 <= self.rows_data.len() {
+                self.rows_data.insert(bottom + 1, new_row(self.size_cols))
+            }
+            let top = self.scroll_top as usize
+            if top < self.rows_data.len() {
+                let removed = self.rows_data.remove(top)
+                if self.scrollback_len > 0 && !self.scroll_region_active() {
+                    self.scrollback.push(removed)
+                    while self.scrollback.len() > self.scrollback_len {
+                        self.scrollback.remove(0)
+                    }
+                    if self.scrollback_offset > 0 {
+                        self.scrollback_offset = self.scrollback.len().min(
+                            self.scrollback_offset + 1,
+                        )
+                    }
+                }
+            }
+            done = done.saturating_add(1)
+        }
+    }
+    fn scroll_down(&mut self, count: u16) {
+        let mut done = 0
+        while done < count {
+            let bottom = self.scroll_bottom as usize
+            if bottom < self.rows_data.len() {
+                self.rows_data.remove(bottom)
+            }
+            let top = self.scroll_top as usize
+            if top <= self.rows_data.len() {
+                self.rows_data.insert(top, new_row(self.size_cols))
+            }
+            if bottom < self.rows_data.len() {
+                self.rows_data[bottom].wrapped = false
+            }
+            done = done.saturating_add(1)
+        }
+    }
+    fn set_scroll_region(&mut self, top: u16, bottom: u16) {
+        let clamped_bottom = bottom.min(self.size_rows.saturating_sub(1))
+        if top < clamped_bottom {
+            self.scroll_top = top
+            self.scroll_bottom = clamped_bottom
+        } else {
+            self.scroll_top = 0
+            self.scroll_bottom = self.size_rows.saturating_sub(1)
+        }
+        self.pos_row = self.scroll_top
+        self.pos_col = 0
+    }
+    fn in_scroll_region(&self) -> bool {
+        self.pos_row >= self.scroll_top && self.pos_row <= self.scroll_bottom
+    }
+    fn scroll_region_active(&self) -> bool {
+        self.scroll_top != 0 || self.scroll_bottom != self.size_rows.saturating_sub(1)
+    }
+    fn set_origin_mode(&mut self, mode: bool) {
+        self.origin_mode = mode
+        self.set_pos(0, 0)
+    }
+    fn row_inc_clamp(&mut self, count: u16) {
+        let in_region = self.in_scroll_region()
+        self.pos_row = self.pos_row.saturating_add(count)
+        let _ = self.row_clamp_bottom(in_region)
+    }
+    fn row_inc_scroll(&mut self, count: u16) -> u16 {
+        let in_region = self.in_scroll_region()
+        self.pos_row = self.pos_row.saturating_add(count)
+        let lines = self.row_clamp_bottom(in_region)
+        if in_region {
+            self.scroll_up(lines)
+            lines
+        } else {
+            0
+        }
+    }
+    fn row_dec_clamp(&mut self, count: u16) {
+        let in_region = self.in_scroll_region()
+        self.pos_row = self.pos_row.saturating_sub(count)
+        let _ = self.row_clamp_top(in_region)
+    }
+    fn row_dec_scroll(&mut self, count: u16) {
+        let in_region = self.in_scroll_region()
+        let extra_lines = if count > self.pos_row {
+            count - self.pos_row
+        } else {
+            0
+        }
+        self.pos_row = self.pos_row.saturating_sub(count)
+        let lines = self.row_clamp_top(in_region)
+        self.scroll_down(lines.saturating_add(extra_lines))
+    }
+    fn row_set(&mut self, row: u16) {
+        self.pos_row = row
+        self.row_clamp()
+    }
+    fn col_inc(&mut self, count: u16) {
+        self.pos_col = self.pos_col.saturating_add(count)
+    }
+    fn col_inc_clamp(&mut self, count: u16) {
+        self.pos_col = self.pos_col.saturating_add(count)
+        self.col_clamp()
+    }
+    fn col_dec(&mut self, count: u16) {
+        self.pos_col = self.pos_col.saturating_sub(count)
+    }
+    fn col_tab(&mut self) {
+        self.pos_col = self.pos_col.saturating_sub(self.pos_col % 8).saturating_add(8)
+        self.col_clamp()
+    }
+    fn col_set(&mut self, col: u16) {
+        self.pos_col = col
+        self.col_clamp()
+    }
+    fn col_wrap(&mut self, width: u16, wrap: bool) {
+        if self.pos_col > self.size_cols.saturating_sub(width) {
+            let mut prev_row = self.pos_row
+            self.pos_col = 0
+            let scrolled = self.row_inc_scroll(1)
+            prev_row = prev_row.saturating_sub(scrolled)
+            let new_row_pos = self.pos_row
+            let at = prev_row as usize
+            if at < self.rows_data.len() {
+                self.rows_data[at].wrapped = wrap && prev_row.saturating_add(1) == new_row_pos
+            }
+        }
+    }
+    fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {
+        if limit_to_scroll_region && self.pos_row < self.scroll_top {
+            let rows = self.scroll_top - self.pos_row
+            self.pos_row = self.scroll_top
+            rows
+        } else {
+            0
+        }
+    }
+    fn row_clamp_bottom(&mut self, limit_to_scroll_region: bool) -> u16 {
+        let bottom = if limit_to_scroll_region {
+            self.scroll_bottom
+        } else {
+            self.size_rows.saturating_sub(1)
+        }
+        if self.pos_row > bottom {
+            let rows = self.pos_row - bottom
+            self.pos_row = bottom
+            rows
+        } else {
+            0
+        }
+    }
+    fn row_clamp(&mut self) {
+        let bottom = self.size_rows.saturating_sub(1)
+        if self.pos_row > bottom {
+            self.pos_row = bottom
+        }
+    }
+    fn col_clamp(&mut self) {
+        let right = self.size_cols.saturating_sub(1)
+        if self.pos_col > right {
+            self.pos_col = right
+        }
+    }
+}
+
+/// `Grid::write_cursor_position_formatted`: place the cursor, redrawing the
+/// last-column cell when it sits in pending wrap (`col == cols`).
+fn write_cursor_position_formatted(
+    grid: &Grid,
+    out: &mut Vec<u8>,
+    prev_pos: Option<(u16, u16)>,
+    prev_attrs_in: Option<Attrs>,
+) {
+    let mut prev_attrs = match prev_attrs_in {
+        Some(attrs) => attrs
+        None => Attrs::default()
+    }
+    let current = (grid.pos_row, grid.pos_col)
+    let pending = match prev_pos {
+        Some(found) => found != current
+        None => true
+    }
+    if pending && grid.pos_col >= grid.size_cols {
+        let cols = grid.size_cols
+        let mut pos = (grid.pos_row, cols.saturating_sub(1))
+        let last_is_continuation = match grid.drawing_cell(pos.0, pos.1) {
+            Some(cell) => cell.wide_continuation
+            None => false
+        }
+        if last_is_continuation {
+            pos.1 = cols.saturating_sub(2)
+        }
+        let target = grid.drawing_cell(pos.0, pos.1).cloned()
+        if let Some(cell) = target {
+            if !cell.text.is_empty() {
+                match prev_pos {
+                    Some(found) => write_move_from_to(out, found, pos)
+                    None => write_move_to(out, pos.0, pos.1)
+                }
+                let attrs = cell_attrs(&cell)
+                if attrs != prev_attrs {
+                    write_attrs_diff(out, attrs, prev_attrs)
+                }
+                out.extend_from_slice(cell.text.as_bytes())
+                if prev_attrs != attrs {
+                    write_attrs_diff(out, prev_attrs, attrs)
+                }
+            } else {
+                let mut found = false
+                let mut i = grid.pos_row
+                while i > 0 {
+                    i = i.saturating_sub(1)
+                    let mut scan = (i, cols.saturating_sub(1))
+                    let scan_continuation = match grid.drawing_cell(scan.0, scan.1) {
+                        Some(scanned) => scanned.wide_continuation
+                        None => false
+                    }
+                    if scan_continuation {
+                        scan.1 = cols.saturating_sub(2)
+                    }
+                    let scanned = grid.drawing_cell(scan.0, scan.1).cloned()
+                    if let Some(scanned_cell) = scanned {
+                        if !scanned_cell.text.is_empty() {
+                            let attrs = cell_attrs(&scanned_cell)
+                            match prev_pos {
+                                Some(found_pos) => {
+                                    if found_pos.0 != i || found_pos.1 < cols {
+                                        write_move_from_to(out, found_pos, scan)
+                                        if attrs != prev_attrs {
+                                            write_attrs_diff(out, attrs, prev_attrs)
+                                        }
+                                        out.extend_from_slice(scanned_cell.text.as_bytes())
+                                        if prev_attrs != attrs {
+                                            write_attrs_diff(out, prev_attrs, attrs)
+                                        }
+                                    }
+                                }
+                                None => {
+                                    write_move_to(out, scan.0, scan.1)
+                                    if attrs != prev_attrs {
+                                        write_attrs_diff(out, attrs, prev_attrs)
+                                    }
+                                    out.extend_from_slice(scanned_cell.text.as_bytes())
+                                    if prev_attrs != attrs {
+                                        write_attrs_diff(out, prev_attrs, attrs)
+                                    }
+                                }
+                            }
+                            let mut newlines = 0
+                            while newlines < grid.pos_row.saturating_sub(i) {
+                                out.push(10)
+                                newlines = newlines.saturating_add(1)
+                            }
+                            found = true
+                            break
+                        }
+                    }
+                }
+                if !found {
+                    let end_pos = (grid.pos_row, cols.saturating_sub(1))
+                    match prev_pos {
+                        Some(found_pos) => write_move_from_to(out, found_pos, end_pos)
+                        None => write_move_to(out, end_pos.0, end_pos.1)
+                    }
+                    out.push(32)
+                    let end_cell = grid.drawing_cell(end_pos.0, end_pos.1).cloned()
+                    if let Some(end) = end_cell {
+                        let attrs = cell_attrs(&end)
+                        if attrs != prev_attrs {
+                            write_attrs_diff(out, attrs, prev_attrs)
+                        }
+                        put_str(out, "\u{1b}7")
+                        out.push(8)
+                        write_erase_char(out, 1)
+                        put_str(out, "\u{1b}8")
+                        if prev_attrs != attrs {
+                            write_attrs_diff(out, prev_attrs, attrs)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        match prev_pos {
+            Some(found) => write_move_from_to(out, found, current)
+            None => write_move_to(out, current.0, current.1)
+        }
+    }
+}
+
+const MODE_APPLICATION_KEYPAD: u8 = 1
+
+const MODE_APPLICATION_CURSOR: u8 = 2
+
+const MODE_HIDE_CURSOR: u8 = 4
+
+const MODE_ALTERNATE_SCREEN: u8 = 8
+
+const MODE_BRACKETED_PASTE: u8 = 16
+
+/// The rendered terminal state, as `vt100::Screen`: the visible grid
+/// (normal or alternate), the cursor, the modes and the current drawing
+/// attributes. Obtained from `Parser::screen`.
+#[derive(Clone, Debug)]
+pub struct Screen {
+    grid: Grid
+    alternate_grid: Grid
+    attrs: Attrs
+    saved_attrs: Attrs
+    title: String
+    icon_name: String
+    modes: u8
+    mouse_mode: MouseProtocolMode
+    mouse_encoding: MouseProtocolEncoding
+    audible_bell_count: usize
+    visual_bell_count: usize
+    errors: usize
+}
+
+fn canonicalize_1(params: &Vec<Vec<u16>>, default: u16) -> u16 {
+    let mut first = 0
+    if !params.is_empty() && !params[0].is_empty() {
+        first = params[0][0]
+    }
+    if first == 0 {
+        default
+    } else {
+        first
+    }
+}
+
+fn canonicalize_2(params: &Vec<Vec<u16>>, default1: u16, default2: u16) -> (u16, u16) {
+    let mut first = 0
+    let mut second = 0
+    if params.len() > 0 && !params[0].is_empty() {
+        first = params[0][0]
+    }
+    if first == 0 {
+        first = default1
+    }
+    if params.len() > 1 && !params[1].is_empty() {
+        second = params[1][0]
+    }
+    if second == 0 {
+        second = default2
+    }
+    (first, second)
+}
+
+fn canonicalize_decstbm(params: &Vec<Vec<u16>>, rows: u16) -> (u16, u16) {
+    let mut top = 0
+    let mut bottom = 0
+    if params.len() > 0 && !params[0].is_empty() {
+        top = params[0][0]
+    }
+    if top == 0 {
+        top = 1
+    }
+    if params.len() > 1 && !params[1].is_empty() {
+        bottom = params[1][0]
+    }
+    if bottom == 0 {
+        bottom = rows
+    }
+    (top, bottom)
+}
+
+fn to_u8(value: u16) -> Option<u8> {
+    if value > 255 {
+        None
+    } else {
+        Some(value as u8)
+    }
+}
+
+fn next_param_u8(params: &Vec<Vec<u16>>, index: &mut usize) -> Option<u8> {
+    if *index >= params.len() {
+        return None
+    }
+    let param = &params[*index]
+    *index += 1
+    if param.len() == 1 {
+        to_u8(param[0])
+    } else {
+        None
+    }
+}
+
+fn write_change_title(
+    out: &mut Vec<u8>,
+    icon: &str,
+    title: &str,
+    prev_icon: &str,
+    prev_title: &str,
+) {
+    if icon == title && (icon != prev_icon || title != prev_title) {
+        put_str(out, "\u{1b}]0;")
+        out.extend_from_slice(icon.as_bytes())
+        out.push(7)
+    } else {
+        if icon != prev_icon {
+            put_str(out, "\u{1b}]1;")
+            out.extend_from_slice(icon.as_bytes())
+            out.push(7)
+        }
+        if title != prev_title {
+            put_str(out, "\u{1b}]2;")
+            out.extend_from_slice(title.as_bytes())
+            out.push(7)
+        }
+    }
+}
+
+impl Screen {
+    fn new_internal(rows: u16, cols: u16, scrollback_len: usize) -> Screen {
+        let mut grid = Grid::new(rows, cols, scrollback_len)
+        grid.allocate_rows()
+        Screen {
+            grid,
+            alternate_grid: Grid::new(rows, cols, 0),
+            attrs: Attrs::default(),
+            saved_attrs: Attrs::default(),
+            title: String::new(),
+            icon_name: String::new(),
+            modes: 0,
+            mouse_mode: MouseProtocolMode::None,
+            mouse_encoding: MouseProtocolEncoding::Default,
+            audible_bell_count: 0,
+            visual_bell_count: 0,
+            errors: 0,
+        }
+    }
+    fn set_size_internal(&mut self, rows: u16, cols: u16) {
+        self.grid.set_size(rows, cols)
+        self.alternate_grid.set_size(rows, cols)
+    }
+    fn grid(&self) -> &Grid {
+        if self.mode(MODE_ALTERNATE_SCREEN) {
+            &self.alternate_grid
+        } else {
+            &self.grid
+        }
+    }
+    fn grid_mut(&mut self) -> &mut Grid {
+        if self.mode(MODE_ALTERNATE_SCREEN) {
+            &mut self.alternate_grid
+        } else {
+            &mut self.grid
+        }
+    }
+    fn enter_alternate_grid(&mut self) {
+        self.grid_mut().set_scrollback(0)
+        self.set_mode(MODE_ALTERNATE_SCREEN)
+        self.alternate_grid.allocate_rows()
+    }
+    fn exit_alternate_grid(&mut self) {
+        self.clear_mode(MODE_ALTERNATE_SCREEN)
+    }
+    fn save_cursor(&mut self) {
+        self.grid_mut().save_cursor()
+        self.saved_attrs = self.attrs
+    }
+    fn restore_cursor(&mut self) {
+        self.grid_mut().restore_cursor()
+        self.attrs = self.saved_attrs
+    }
+    fn set_mode(&mut self, mode: u8) {
+        self.modes |= mode
+    }
+    fn clear_mode(&mut self, mode: u8) {
+        self.modes &= !mode
+    }
+    fn mode(&self, mode: u8) -> bool {
+        (self.modes & mode) != 0
+    }
+    fn set_mouse_mode(&mut self, mode: MouseProtocolMode) {
+        self.mouse_mode = mode
+    }
+    fn clear_mouse_mode(&mut self, mode: MouseProtocolMode) {
+        if self.mouse_mode == mode {
+            self.mouse_mode = MouseProtocolMode::None
+        }
+    }
+    fn set_mouse_encoding(&mut self, encoding: MouseProtocolEncoding) {
+        self.mouse_encoding = encoding
+    }
+    fn clear_mouse_encoding(&mut self, encoding: MouseProtocolEncoding) {
+        if self.mouse_encoding == encoding {
+            self.mouse_encoding = MouseProtocolEncoding::Default
+        }
+    }
+    /// The current size: `(rows, cols)`.
+    pub fn size(&self) -> (u16, u16) {
+        (self.grid().size_rows, self.grid().size_cols)
+    }
+    /// The plain-text contents: rows joined by `\n`, trailing blank rows
+    /// trimmed, a wrapped row joined to the next with no newline.
+    pub fn contents(&self) -> String {
+        let mut out = String::new()
+        self.grid().write_contents(&mut out)
+        out
+    }
+    /// The plain-text contents by row, from column `start`, `width` wide.
+    /// No newlines; a trailing blank span ends at the last content cell.
+    pub fn rows(&self, start: u16, width: u16) -> Vec<String> {
+        let grid = self.grid()
+        let mut out: Vec<String> = Vec::new()
+        let count = grid.visible_count()
+        for index in 0..count {
+            let row_u16 = u16::saturating_from(index)
+            match grid.visible_row(row_u16) {
+                Some(row) => {
+                    let mut text = String::new()
+                    write_row_contents(&mut text, row, start, width, false)
+                    out.push(text)
+                }
+                None => out.push(String::new())
+            }
+        }
+        out
+    }
+    /// The plain-text contents between two cells: the rest of `start_row`
+    /// from `start_col`, whole rows between, then `end_row` up to
+    /// `end_col`. Equal rows with `start_col >= end_col`, and
+    /// `start_row > end_row`, give `""`.
+    pub fn contents_between(
+        &self,
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
+    ) -> String {
+        let grid = self.grid()
+        if start_row < end_row {
+            let cols = grid.size_cols
+            let mut out = String::new()
+            let mut i = start_row
+            loop {
+                let Some(row) = grid.visible_row(i) else {
+                    break
+                }
+                if i == start_row {
+                    write_row_contents(
+                        &mut out,
+                        row,
+                        start_col,
+                        cols.saturating_sub(start_col),
+                        false,
+                    )
+                    if !row.wrapped {
+                        out.push('\n')
+                    }
+                } else if i == end_row {
+                    write_row_contents(&mut out, row, 0, end_col, false)
+                } else {
+                    write_row_contents(&mut out, row, 0, cols, false)
+                    if !row.wrapped {
+                        out.push('\n')
+                    }
+                }
+                if i >= end_row {
+                    break
+                }
+                i = i.saturating_add(1)
+            }
+            out
+        } else if start_row == end_row {
+            if start_col < end_col {
+                let all = self.rows(start_col, end_col.saturating_sub(start_col))
+                let index = start_row as usize
+                if index < all.len() {
+                    all[index].clone()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    }
+    /// Escape codes reproducing the whole state on a blank terminal:
+    /// `contents_formatted` + input modes + title. Does not carry the
+    /// alternate-screen switch.
+    pub fn state_formatted(&self) -> Vec<u8> {
+        let mut out = self.contents_formatted()
+        if self.application_keypad() {
+            put_str(&mut out, "\u{1b}=")
+        } else {
+            put_str(&mut out, "\u{1b}>")
+        }
+        if self.application_cursor() {
+            put_str(&mut out, "\u{1b}[?1h")
+        } else {
+            put_str(&mut out, "\u{1b}[?1l")
+        }
+        if self.bracketed_paste() {
+            put_str(&mut out, "\u{1b}[?2004h")
+        } else {
+            put_str(&mut out, "\u{1b}[?2004l")
+        }
+        match self.mouse_mode {
+            MouseProtocolMode::None => {}
+            MouseProtocolMode::Press => put_str(&mut out, "\u{1b}[?9h")
+            MouseProtocolMode::PressRelease => put_str(&mut out, "\u{1b}[?1000h")
+            MouseProtocolMode::ButtonMotion => put_str(&mut out, "\u{1b}[?1002h")
+            MouseProtocolMode::AnyMotion => put_str(&mut out, "\u{1b}[?1003h")
+        }
+        match self.mouse_encoding {
+            MouseProtocolEncoding::Default => {}
+            MouseProtocolEncoding::Utf8 => put_str(&mut out, "\u{1b}[?1005h")
+            MouseProtocolEncoding::Sgr => put_str(&mut out, "\u{1b}[?1006h")
+        }
+        write_change_title(&mut out, &self.icon_name, &self.title, "", "")
+        out
+    }
+    /// Escape codes reproducing the visible contents (with attributes and
+    /// cursor), without input modes or title.
+    pub fn contents_formatted(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new()
+        if self.hide_cursor() {
+            put_str(&mut out, "\u{1b}[?25l")
+        } else {
+            put_str(&mut out, "\u{1b}[?25h")
+        }
+        let prev_attrs = self.grid().write_contents_formatted(&mut out)
+        write_attrs_diff(&mut out, self.attrs, prev_attrs)
+        out
+    }
+    /// The current cursor position: `(row, col)`, 0-based. May be
+    /// `col == cols` (pending wrap) right after filling the last column.
+    pub fn cursor_position(&self) -> (u16, u16) {
+        (self.grid().pos_row, self.grid().pos_col)
+    }
+    /// The cell at `(row, col)`, or `None` outside the grid.
+    pub fn cell(&self, row: u16, col: u16) -> Option<&Cell> {
+        self.grid().visible_cell(row, col)
+    }
+    /// Whether `row` wraps into the next row.
+    pub fn row_wrapped(&self, row: u16) -> bool {
+        match self.grid().visible_row(row) {
+            Some(found) => found.wrapped
+            None => false
+        }
+    }
+    /// Whether the alternate screen is in use.
+    pub fn alternate_screen(&self) -> bool {
+        self.mode(MODE_ALTERNATE_SCREEN)
+    }
+    /// Whether application keypad mode is on.
+    pub fn application_keypad(&self) -> bool {
+        self.mode(MODE_APPLICATION_KEYPAD)
+    }
+    /// Whether application cursor mode is on.
+    pub fn application_cursor(&self) -> bool {
+        self.mode(MODE_APPLICATION_CURSOR)
+    }
+    /// Whether the cursor is hidden.
+    pub fn hide_cursor(&self) -> bool {
+        self.mode(MODE_HIDE_CURSOR)
+    }
+    /// Whether bracketed paste is on.
+    pub fn bracketed_paste(&self) -> bool {
+        self.mode(MODE_BRACKETED_PASTE)
+    }
+    /// The active mouse protocol mode.
+    pub fn mouse_protocol_mode(&self) -> MouseProtocolMode {
+        self.mouse_mode
+    }
+    /// The active mouse protocol encoding.
+    pub fn mouse_protocol_encoding(&self) -> MouseProtocolEncoding {
+        self.mouse_encoding
+    }
+    /// The window title (OSC 0/2).
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    /// The icon name (OSC 1).
+    pub fn icon_name(&self) -> &str {
+        &self.icon_name
+    }
+    /// Audible bells (`BEL`) seen so far.
+    pub fn audible_bell_count(&self) -> usize {
+        self.audible_bell_count
+    }
+    /// Visual bells (`ESC g`) seen so far.
+    pub fn visual_bell_count(&self) -> usize {
+        self.visual_bell_count
+    }
+    /// Parse errors so far (invalid UTF-8, U+FFFD, C1 controls, unknown
+    /// control bytes outside 0x07-0x0f).
+    pub fn errors(&self) -> usize {
+        self.errors
+    }
+    /// The currently active foreground colour.
+    pub fn fgcolor(&self) -> Color {
+        self.attrs.fg
+    }
+    /// The currently active background colour.
+    pub fn bgcolor(&self) -> Color {
+        self.attrs.bg
+    }
+    /// Whether new text is bold.
+    pub fn bold(&self) -> bool {
+        self.attrs.bold
+    }
+    /// Whether new text is italic.
+    pub fn italic(&self) -> bool {
+        self.attrs.italic
+    }
+    /// Whether new text is underlined.
+    pub fn underline(&self) -> bool {
+        self.attrs.underline
+    }
+    /// Whether new text is inverse.
+    pub fn inverse(&self) -> bool {
+        self.attrs.inverse
+    }
+    /// Rows of scrollback retained above the visible grid (the offset
+    /// `set_scrollback` chose; always 0 at scrollback 0).
+    pub fn scrollback(&self) -> usize {
+        self.grid().scrollback_offset
+    }
+    fn print_char(&mut self, c: char) {
+        let codepoint = c as u32
+        if codepoint == 0xfffd || (codepoint >= 0x80 && codepoint < 0xa0) {
+            self.errors = self.errors.saturating_add(1)
+        }
+        self.text(c)
+    }
+    fn text(&mut self, c: char) {
+        let size_cols = self.grid().size_cols
+        let pos_row = self.grid().pos_row
+        let pos_col = self.grid().pos_col
+        let width_option = char_width(c)
+        if width_option.is_none() && (c as u32) < 256 {
+            return
+        }
+        let width: u16 = u16::saturating_from(width_option.unwrap_or(1))
+        let mut wrap = false
+        if pos_col > size_cols.saturating_sub(width) {
+            if let Some(last) = self.grid().drawing_cell(pos_row, size_cols.saturating_sub(1)) {
+                if !last.text.is_empty() || last.wide_continuation {
+                    wrap = true
+                }
+            }
+        }
+        self.grid_mut().col_wrap(width, wrap)
+        let row = self.grid().pos_row
+        let col = self.grid().pos_col
+        if width == 0 {
+            if col > 0 {
+                let mut target = col.saturating_sub(1)
+                let is_continuation = match self.grid().drawing_cell(row, target) {
+                    Some(cell) => cell.wide_continuation
+                    None => false
+                }
+                if is_continuation {
+                    target = target.saturating_sub(1)
+                }
+                if let Some(cell) = self.grid_mut().drawing_cell_mut(row, target) {
+                    cell_append(cell, c)
+                }
+            } else if row > 0 {
+                let prev_wrapped = match self.grid().visible_row(row.saturating_sub(1)) {
+                    Some(prev) => prev.wrapped
+                    None => false
+                }
+                let drawing_prev_wrapped = {
+                    let prev_row = row.saturating_sub(1)
+                    match self.grid().drawing_cell(prev_row, 0) {
+                        Some(_) => prev_wrapped
+                        None => false
+                    }
+                }
+                if drawing_prev_wrapped {
+                    let mut target = size_cols.saturating_sub(1)
+                    let prev_row = row.saturating_sub(1)
+                    let is_continuation = match self.grid().drawing_cell(prev_row, target) {
+                        Some(cell) => cell.wide_continuation
+                        None => false
+                    }
+                    if is_continuation {
+                        target = target.saturating_sub(1)
+                    }
+                    if let Some(cell) = self.grid_mut().drawing_cell_mut(prev_row, target) {
+                        cell_append(cell, c)
+                    }
+                }
+            }
+            return
+        }
+        let attrs = self.attrs
+        let at_continuation = match self.grid().drawing_cell(row, col) {
+            Some(cell) => cell.wide_continuation
+            None => false
+        }
+        if at_continuation {
+            if let Some(cell) = self.grid_mut().drawing_cell_mut(row, col.saturating_sub(1)) {
+                cell_clear(cell, attrs)
+            }
+        }
+        let at_wide = match self.grid().drawing_cell(row, col) {
+            Some(cell) => cell.wide
+            None => false
+        }
+        if at_wide {
+            if let Some(cell) = self.grid_mut().drawing_cell_mut(row, col.saturating_add(1)) {
+                cell_set(cell, ' ', attrs)
+            }
+        }
+        if let Some(cell) = self.grid_mut().drawing_cell_mut(row, col) {
+            cell_set(cell, c, attrs)
+        }
+        self.grid_mut().col_inc(1)
+        if width > 1 {
+            let next_row = self.grid().pos_row
+            let next_col = self.grid().pos_col
+            let next_is_wide = match self.grid().drawing_cell(next_row, next_col) {
+                Some(cell) => cell.wide
+                None => false
+            }
+            if next_is_wide {
+                let after = next_col.saturating_add(1)
+                if let Some(cell) = self.grid_mut().drawing_cell_mut(next_row, after) {
+                    cell_clear(cell, attrs)
+                }
+                if after == size_cols.saturating_sub(1) {
+                    let at = next_row as usize
+                    let grid = self.grid_mut()
+                    if at < grid.rows_data.len() {
+                        grid.rows_data[at].wrapped = false
+                    }
+                }
+            }
+            if let Some(cell) = self.grid_mut().drawing_cell_mut(next_row, next_col) {
+                cell_clear(cell, Attrs::default())
+                cell.wide_continuation = true
+            }
+            self.grid_mut().col_inc(1)
+        }
+    }
+    fn execute(&mut self, byte: u8) {
+        if byte == 7 {
+            self.audible_bell_count = self.audible_bell_count.saturating_add(1)
+        } else if byte == 8 {
+            self.grid_mut().col_dec(1)
+        } else if byte == 9 {
+            self.grid_mut().col_tab()
+        } else if byte == 10 || byte == 11 || byte == 12 {
+            self.grid_mut().row_inc_scroll(1)
+        } else if byte == 13 {
+            self.grid_mut().col_set(0)
+        } else if byte == 14 || byte == 15 {} else {
+            self.errors = self.errors.saturating_add(1)
+        }
+    }
+    fn esc_dispatch(&mut self, intermediates: &Vec<u8>, byte: u8) {
+        if !intermediates.is_empty() {
+            return
+        }
+        if byte == b'7' {
+            self.save_cursor()
+        } else if byte == b'8' {
+            self.restore_cursor()
+        } else if byte == b'=' {
+            self.set_mode(MODE_APPLICATION_KEYPAD)
+        } else if byte == b'>' {
+            self.clear_mode(MODE_APPLICATION_KEYPAD)
+        } else if byte == b'M' {
+            self.grid_mut().row_dec_scroll(1)
+        } else if byte == b'c' {
+            self.ris()
+        } else if byte == b'g' {
+            self.visual_bell_count = self.visual_bell_count.saturating_add(1)
+        }
+    }
+    fn ris(&mut self) {
+        let title = self.title.clone()
+        let icon_name = self.icon_name.clone()
+        let audible = self.audible_bell_count
+        let visual = self.visual_bell_count
+        let errors = self.errors
+        let size = (self.grid.size_rows, self.grid.size_cols)
+        let scrollback_len = self.grid.scrollback_len
+        *self = Screen::new_internal(size.0, size.1, scrollback_len)
+        self.title = title
+        self.icon_name = icon_name
+        self.audible_bell_count = audible
+        self.visual_bell_count = visual
+        self.errors = errors
+    }
+    fn ed(&mut self, mode: u16) {
+        let attrs = self.attrs
+        if mode == 0 {
+            self.grid_mut().erase_all_forward(attrs)
+        } else if mode == 1 {
+            self.grid_mut().erase_all_backward(attrs)
+        } else if mode == 2 {
+            self.grid_mut().erase_all(attrs)
+        }
+    }
+    fn el(&mut self, mode: u16) {
+        let attrs = self.attrs
+        if mode == 0 {
+            let grid = self.grid_mut()
+            let at = grid.pos_row as usize
+            if at < grid.rows_data.len() {
+                let start = grid.pos_col
+                let end = grid.size_cols
+                let mut col = start
+                while col < end {
+                    row_erase(&mut grid.rows_data[at], col, attrs)
+                    col = col.saturating_add(1)
+                }
+            }
+        } else if mode == 1 {
+            let grid = self.grid_mut()
+            let at = grid.pos_row as usize
+            if at < grid.rows_data.len() {
+                let end = grid.pos_col.min(grid.size_cols.saturating_sub(1))
+                let mut col = 0
+                loop {
+                    row_erase(&mut grid.rows_data[at], col, attrs)
+                    if col >= end {
+                        break
+                    }
+                    col = col.saturating_add(1)
+                }
+            }
+        } else if mode == 2 {
+            let grid = self.grid_mut()
+            let at = grid.pos_row as usize
+            if at < grid.rows_data.len() {
+                row_clear(&mut grid.rows_data[at], attrs)
+            }
+        }
+    }
+    fn decset(&mut self, params: &Vec<Vec<u16>>) {
+        for param in params.iter() {
+            if param.len() == 1 {
+                let value = param[0]
+                if value == 1 {
+                    self.set_mode(MODE_APPLICATION_CURSOR)
+                } else if value == 6 {
+                    self.grid_mut().set_origin_mode(true)
+                } else if value == 9 {
+                    self.set_mouse_mode(MouseProtocolMode::Press)
+                } else if value == 25 {
+                    self.clear_mode(MODE_HIDE_CURSOR)
+                } else if value == 47 {
+                    self.enter_alternate_grid()
+                } else if value == 1000 {
+                    self.set_mouse_mode(MouseProtocolMode::PressRelease)
+                } else if value == 1002 {
+                    self.set_mouse_mode(MouseProtocolMode::ButtonMotion)
+                } else if value == 1003 {
+                    self.set_mouse_mode(MouseProtocolMode::AnyMotion)
+                } else if value == 1005 {
+                    self.set_mouse_encoding(MouseProtocolEncoding::Utf8)
+                } else if value == 1006 {
+                    self.set_mouse_encoding(MouseProtocolEncoding::Sgr)
+                } else if value == 1049 {
+                    self.save_cursor()
+                    self.alternate_grid.clear()
+                    self.enter_alternate_grid()
+                } else if value == 2004 {
+                    self.set_mode(MODE_BRACKETED_PASTE)
+                }
+            }
+        }
+    }
+    fn decrst(&mut self, params: &Vec<Vec<u16>>) {
+        for param in params.iter() {
+            if param.len() == 1 {
+                let value = param[0]
+                if value == 1 {
+                    self.clear_mode(MODE_APPLICATION_CURSOR)
+                } else if value == 6 {
+                    self.grid_mut().set_origin_mode(false)
+                } else if value == 9 {
+                    self.clear_mouse_mode(MouseProtocolMode::Press)
+                } else if value == 25 {
+                    self.set_mode(MODE_HIDE_CURSOR)
+                } else if value == 47 {
+                    self.exit_alternate_grid()
+                } else if value == 1000 {
+                    self.clear_mouse_mode(MouseProtocolMode::PressRelease)
+                } else if value == 1002 {
+                    self.clear_mouse_mode(MouseProtocolMode::ButtonMotion)
+                } else if value == 1003 {
+                    self.clear_mouse_mode(MouseProtocolMode::AnyMotion)
+                } else if value == 1005 {
+                    self.clear_mouse_encoding(MouseProtocolEncoding::Utf8)
+                } else if value == 1006 {
+                    self.clear_mouse_encoding(MouseProtocolEncoding::Sgr)
+                } else if value == 1049 {
+                    self.exit_alternate_grid()
+                    self.restore_cursor()
+                } else if value == 2004 {
+                    self.clear_mode(MODE_BRACKETED_PASTE)
+                }
+            }
+        }
+    }
+    fn sgr(&mut self, params: &Vec<Vec<u16>>) {
+        if params.is_empty() {
+            self.attrs = Attrs::default()
+            return
+        }
+        let mut index = 0
+        loop {
+            if index >= params.len() {
+                break
+            }
+            let param = params[index].clone()
+            index += 1
+            if param.len() == 1 {
+                let value = param[0]
+                if value == 0 {
+                    self.attrs = Attrs::default()
+                } else if value == 1 {
+                    self.attrs.bold = true
+                } else if value == 3 {
+                    self.attrs.italic = true
+                } else if value == 4 {
+                    self.attrs.underline = true
+                } else if value == 7 {
+                    self.attrs.inverse = true
+                } else if value == 22 {
+                    self.attrs.bold = false
+                } else if value == 23 {
+                    self.attrs.italic = false
+                } else if value == 24 {
+                    self.attrs.underline = false
+                } else if value == 27 {
+                    self.attrs.inverse = false
+                } else if value >= 30 && value <= 37 {
+                    self.attrs.fg = Color::Idx((value - 30) as u8)
+                } else if value == 39 {
+                    self.attrs.fg = Color::Default
+                } else if value >= 40 && value <= 47 {
+                    self.attrs.bg = Color::Idx((value - 40) as u8)
+                } else if value == 49 {
+                    self.attrs.bg = Color::Default
+                } else if value >= 90 && value <= 97 {
+                    self.attrs.fg = Color::Idx((value - 82) as u8)
+                } else if value >= 100 && value <= 107 {
+                    self.attrs.bg = Color::Idx((value - 92) as u8)
+                } else if value == 38 {
+                    if index >= params.len() {
+                        return
+                    }
+                    let sub = params[index].clone()
+                    index += 1
+                    if sub.len() == 1 && sub[0] == 2 {
+                        let Some(r) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        let Some(g) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        let Some(b) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        self.attrs.fg = Color::Rgb(r, g, b)
+                    } else if sub.len() == 1 && sub[0] == 5 {
+                        let Some(found) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        self.attrs.fg = Color::Idx(found)
+                    } else {
+                        return
+                    }
+                } else if value == 48 {
+                    if index >= params.len() {
+                        return
+                    }
+                    let sub = params[index].clone()
+                    index += 1
+                    if sub.len() == 1 && sub[0] == 2 {
+                        let Some(r) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        let Some(g) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        let Some(b) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        self.attrs.bg = Color::Rgb(r, g, b)
+                    } else if sub.len() == 1 && sub[0] == 5 {
+                        let Some(found) = next_param_u8(params, &mut index) else {
+                            return
+                        }
+                        self.attrs.bg = Color::Idx(found)
+                    } else {
+                        return
+                    }
+                }
+            } else if param.len() == 5 && param[0] == 38 && param[1] == 2 {
+                let Some(r) = to_u8(param[2]) else {
+                    return
+                }
+                let Some(g) = to_u8(param[3]) else {
+                    return
+                }
+                let Some(b) = to_u8(param[4]) else {
+                    return
+                }
+                self.attrs.fg = Color::Rgb(r, g, b)
+            } else if param.len() == 3 && param[0] == 38 && param[1] == 5 {
+                let Some(found) = to_u8(param[2]) else {
+                    return
+                }
+                self.attrs.fg = Color::Idx(found)
+            } else if param.len() == 5 && param[0] == 48 && param[1] == 2 {
+                let Some(r) = to_u8(param[2]) else {
+                    return
+                }
+                let Some(g) = to_u8(param[3]) else {
+                    return
+                }
+                let Some(b) = to_u8(param[4]) else {
+                    return
+                }
+                self.attrs.bg = Color::Rgb(r, g, b)
+            } else if param.len() == 3 && param[0] == 48 && param[1] == 5 {
+                let Some(found) = to_u8(param[2]) else {
+                    return
+                }
+                self.attrs.bg = Color::Idx(found)
+            }
+        }
+    }
+    fn csi_dispatch(&mut self, params: &Vec<Vec<u16>>, intermediates: &Vec<u8>, action: u8) {
+        let first = if intermediates.is_empty() {
+            None
+        } else {
+            Some(intermediates[0])
+        }
+        match first {
+            None => {
+                if action == b'@' {
+                    self.grid_mut().insert_cells(canonicalize_1(params, 1))
+                } else if action == b'A' {
+                    self.grid_mut().row_dec_clamp(canonicalize_1(params, 1))
+                } else if action == b'B' {
+                    self.grid_mut().row_inc_clamp(canonicalize_1(params, 1))
+                } else if action == b'C' {
+                    self.grid_mut().col_inc_clamp(canonicalize_1(params, 1))
+                } else if action == b'D' {
+                    self.grid_mut().col_dec(canonicalize_1(params, 1))
+                } else if action == b'G' {
+                    self.grid_mut().col_set(canonicalize_1(params, 1).saturating_sub(1))
+                } else if action == b'H' {
+                    let position = canonicalize_2(params, 1, 1)
+                    self.grid_mut().set_pos(
+                        position.0.saturating_sub(1),
+                        position.1.saturating_sub(1),
+                    )
+                } else if action == b'J' {
+                    self.ed(canonicalize_1(params, 0))
+                } else if action == b'K' {
+                    self.el(canonicalize_1(params, 0))
+                } else if action == b'L' {
+                    self.grid_mut().insert_lines(canonicalize_1(params, 1))
+                } else if action == b'M' {
+                    self.grid_mut().delete_lines(canonicalize_1(params, 1))
+                } else if action == b'P' {
+                    self.grid_mut().delete_cells(canonicalize_1(params, 1))
+                } else if action == b'S' {
+                    self.grid_mut().scroll_up(canonicalize_1(params, 1))
+                } else if action == b'T' {
+                    self.grid_mut().scroll_down(canonicalize_1(params, 1))
+                } else if action == b'X' {
+                    let attrs = self.attrs
+                    self.grid_mut().erase_cells(canonicalize_1(params, 1), attrs)
+                } else if action == b'd' {
+                    self.grid_mut().row_set(canonicalize_1(params, 1).saturating_sub(1))
+                } else if action == b'h' || action == b'l' {} else if action == b'm' {
+                    self.sgr(params)
+                } else if action == b'r' {
+                    let region = canonicalize_decstbm(params, self.grid().size_rows)
+                    self.grid_mut().set_scroll_region(
+                        region.0.saturating_sub(1),
+                        region.1.saturating_sub(1),
+                    )
+                }
+            }
+            Some(b'?') => {
+                if action == b'J' {
+                    self.ed(canonicalize_1(params, 0))
+                } else if action == b'K' {
+                    self.el(canonicalize_1(params, 0))
+                } else if action == b'h' {
+                    self.decset(params)
+                } else if action == b'l' {
+                    self.decrst(params)
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    fn osc_dispatch(&mut self, params: &Vec<Vec<u8>>) {
+        if params.len() >= 2 {
+            if params[0].len() == 1 && params[0][0] == b'0' {
+                self.osc_set(&params[1], true)
+                self.osc_set(&params[1], false)
+            } else if params[0].len() == 1 && params[0][0] == b'1' {
+                self.osc_set(&params[1], false)
+            } else if params[0].len() == 1 && params[0][0] == b'2' {
+                self.osc_set(&params[1], true)
+            }
+        }
+    }
+    fn osc_set(&mut self, bytes: &Vec<u8>, is_title: bool) {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let mut owned = String::new()
+            owned.push_str(text)
+            if is_title {
+                self.title = owned
+            } else {
+                self.icon_name = owned
+            }
+        }
+    }
+}
+
+/// `vte::Params`: up to 32 subparameters with group boundaries, mirroring
+/// the flat array + `subparams`/`current_subparams` bookkeeping.
+#[derive(Clone, Debug)]
+struct Params {
+    flat: Vec<u16>
+    sub: Vec<u8>
+    current_subparams: u8
+    len: usize
+}
+
+impl Params {
+    fn new() -> Params {
+        Params { flat: vec![0; 32], sub: vec![0; 32], current_subparams: 0, len: 0 }
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn is_full(&self) -> bool {
+        self.len == 32
+    }
+    fn clear(&mut self) {
+        self.current_subparams = 0
+        self.len = 0
+    }
+    fn push(&mut self, item: u16) {
+        let start = self.len - self.current_subparams as usize
+        self.sub[start] = self.current_subparams.saturating_add(1)
+        self.flat[self.len] = item
+        self.current_subparams = 0
+        self.len += 1
+    }
+    fn extend(&mut self, item: u16) {
+        let start = self.len - self.current_subparams as usize
+        self.sub[start] = self.current_subparams.saturating_add(1)
+        self.flat[self.len] = item
+        self.current_subparams = self.current_subparams.saturating_add(1)
+        self.len += 1
+    }
+    fn groups(&self) -> Vec<Vec<u16>> {
+        let mut out: Vec<Vec<u16>> = Vec::new()
+        let mut index = 0
+        while index < self.len {
+            let count = self.sub[index] as usize
+            let mut group: Vec<u16> = Vec::new()
+            for offset in 0..count {
+                group.push(self.flat[index + offset])
+            }
+            out.push(group)
+            index += count
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum VState {
+    Ground
+    Escape
+    EscapeIntermediate
+    CsiEntry
+    CsiIgnore
+    CsiIntermediate
+    CsiParam
+    DcsEntry
+    DcsIgnore
+    DcsIntermediate
+    DcsParam
+    DcsPassthrough
+    OscString
+    SosPmApcString
+    Utf8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum VAction {
+    None
+    Clear
+    Collect
+    CsiDispatch
+    EscDispatch
+    Execute
+    Hook
+    Ignore
+    OscEnd
+    OscPut
+    OscStart
+    Param
+    Print
+    Put
+    Unhook
+    BeginUtf8
+}
+
+fn in_range(byte: u8, low: u8, high: u8) -> bool {
+    byte >= low && byte <= high
+}
+
+fn is_c0_execute(byte: u8) -> bool {
+    in_range(byte, 0x00, 0x17) || byte == 0x19 || in_range(byte, 0x1c, 0x1f)
+}
+
+/// `vte`'s Anywhere row: CAN/SUB execute in place, ESC always re-enters Escape.
+fn anywhere_transition(byte: u8) -> Option<(VState, VAction)> {
+    if byte == 0x18 || byte == 0x1a {
+        Some((VState::Ground, VAction::Execute))
+    } else if byte == 0x1b {
+        Some((VState::Escape, VAction::None))
+    } else {
+        None
+    }
+}
+
+/// The `vte` 0.11 state-change table (`table.rs`), as a function returning
+/// `(target, action)`; `None` is the table's zero entry. A target of
+/// `Ground` here means the caller stays in its current state only when the
+/// table says `Anywhere`; the table below encodes `Anywhere` as `Ground`
+/// targets paired with the stay-in-state handling in `apply_transition`:
+/// callers must therefore check the returned target against the per-state
+/// rows. To keep that exact, `transition` returns the literal target state
+/// from the table and `apply_transition` treats a target equal to the
+/// table's `Anywhere` sentinel (encoded as `VState::Ground` with a flag
+/// here) — see `transition`'s return convention below.
+fn transition(state: VState, byte: u8) -> Option<(VState, VAction)> {
+    match state {
+        VState::Ground => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0x20, 0x7f) {
+                Some((VState::Ground, VAction::Print))
+            } else if in_range(byte, 0x80, 0x8f) || in_range(byte, 0x91, 0x9a) || byte == 0x9c {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0xc2, 0xdf) || in_range(byte, 0xe0, 0xef) ||
+                in_range(byte, 0xf0, 0xf4) {
+                Some((VState::Utf8, VAction::BeginUtf8))
+            } else {
+                None
+            }
+        }
+        VState::Escape => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::EscapeIntermediate, VAction::Collect))
+            } else if byte == 0x5b {
+                Some((VState::CsiEntry, VAction::None))
+            } else if byte == 0x5d {
+                Some((VState::OscString, VAction::None))
+            } else if byte == 0x50 {
+                Some((VState::DcsEntry, VAction::None))
+            } else if byte == 0x58 || byte == 0x5e || byte == 0x5f {
+                Some((VState::SosPmApcString, VAction::None))
+            } else if in_range(byte, 0x30, 0x4f) || in_range(byte, 0x51, 0x57) || byte == 0x59 ||
+                byte == 0x5a ||
+                byte == 0x5c ||
+                in_range(byte, 0x60, 0x7e) {
+                Some((VState::Ground, VAction::EscDispatch))
+            } else {
+                None
+            }
+        }
+        VState::EscapeIntermediate => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::Ground, VAction::Collect))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x30, 0x7e) {
+                Some((VState::Ground, VAction::EscDispatch))
+            } else {
+                None
+            }
+        }
+        VState::CsiEntry => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::CsiIntermediate, VAction::Collect))
+            } else if in_range(byte, 0x30, 0x39) || in_range(byte, 0x3a, 0x3b) {
+                Some((VState::CsiParam, VAction::Param))
+            } else if in_range(byte, 0x3c, 0x3f) {
+                Some((VState::CsiParam, VAction::Collect))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::Ground, VAction::CsiDispatch))
+            } else {
+                None
+            }
+        }
+        VState::CsiIgnore => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0x20, 0x3f) || byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::Ground, VAction::None))
+            } else {
+                None
+            }
+        }
+        VState::CsiParam => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0x30, 0x39) || in_range(byte, 0x3a, 0x3b) {
+                Some((VState::Ground, VAction::Param))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x3c, 0x3f) {
+                Some((VState::CsiIgnore, VAction::None))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::CsiIntermediate, VAction::Collect))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::Ground, VAction::CsiDispatch))
+            } else {
+                None
+            }
+        }
+        VState::CsiIntermediate => {
+            if is_c0_execute(byte) {
+                Some((VState::Ground, VAction::Execute))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::Ground, VAction::Collect))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x30, 0x3f) {
+                Some((VState::CsiIgnore, VAction::None))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::Ground, VAction::CsiDispatch))
+            } else {
+                None
+            }
+        }
+        VState::DcsEntry => {
+            if is_c0_execute(byte) || byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::DcsIntermediate, VAction::Collect))
+            } else if in_range(byte, 0x30, 0x39) || in_range(byte, 0x3a, 0x3b) {
+                Some((VState::DcsParam, VAction::Param))
+            } else if in_range(byte, 0x3c, 0x3f) {
+                Some((VState::DcsParam, VAction::Collect))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::DcsPassthrough, VAction::None))
+            } else {
+                None
+            }
+        }
+        VState::DcsIntermediate => {
+            if is_c0_execute(byte) || byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::Ground, VAction::Collect))
+            } else if in_range(byte, 0x30, 0x3f) {
+                Some((VState::DcsIgnore, VAction::None))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::DcsPassthrough, VAction::None))
+            } else {
+                None
+            }
+        }
+        VState::DcsIgnore => {
+            if byte == 0x9c {
+                Some((VState::Ground, VAction::None))
+            } else if is_c0_execute(byte) || in_range(byte, 0x20, 0x7f) {
+                Some((VState::Ground, VAction::Ignore))
+            } else {
+                None
+            }
+        }
+        VState::DcsParam => {
+            if is_c0_execute(byte) || byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else if in_range(byte, 0x30, 0x39) || in_range(byte, 0x3a, 0x3b) {
+                Some((VState::Ground, VAction::Param))
+            } else if in_range(byte, 0x3c, 0x3f) {
+                Some((VState::DcsIgnore, VAction::None))
+            } else if in_range(byte, 0x20, 0x2f) {
+                Some((VState::DcsIntermediate, VAction::Collect))
+            } else if in_range(byte, 0x40, 0x7e) {
+                Some((VState::DcsPassthrough, VAction::None))
+            } else {
+                None
+            }
+        }
+        VState::DcsPassthrough => {
+            if byte == 0x9c {
+                Some((VState::Ground, VAction::None))
+            } else if is_c0_execute(byte) || in_range(byte, 0x20, 0x7e) {
+                Some((VState::Ground, VAction::Put))
+            } else if byte == 0x7f {
+                Some((VState::Ground, VAction::Ignore))
+            } else {
+                None
+            }
+        }
+        VState::SosPmApcString => {
+            if byte == 0x9c {
+                Some((VState::Ground, VAction::None))
+            } else if is_c0_execute(byte) || in_range(byte, 0x20, 0x7f) {
+                Some((VState::Ground, VAction::Ignore))
+            } else {
+                None
+            }
+        }
+        VState::OscString => {
+            if byte == 0x07 {
+                Some((VState::Ground, VAction::None))
+            } else if in_range(byte, 0x00, 0x06) || in_range(byte, 0x08, 0x17) || byte == 0x19 ||
+                in_range(byte, 0x1c, 0x1f) {
+                Some((VState::Ground, VAction::Ignore))
+            } else if byte >= 0x20 {
+                Some((VState::Ground, VAction::OscPut))
+            } else {
+                None
+            }
+        }
+        VState::Utf8 => None
+    }
+}
+
+/// Whether a table target means `vte`'s `Anywhere` ("stay in the current
+/// state, just run the action"). The table above encodes those rows with a
+/// `Ground` target; genuine `Ground` targets are exactly the rows whose
+/// action is a dispatch (EscDispatch/CsiDispatch), a `None` exit from a
+/// string/ignore state, or `BeginUtf8`'s sibling exits — distinguished in
+/// `apply_transition` by the originating state, mirroring `vte` where the
+/// `Anywhere` target never assigns `self.state`.
+fn target_is_anywhere(from: VState, action: VAction) -> bool {
+    match from {
+        VState::Ground => true
+        VState::Escape => action == VAction::Execute || action == VAction::Ignore
+        VState::EscapeIntermediate => action == VAction::Execute || action == VAction::Collect ||
+            action == VAction::Ignore
+        VState::CsiEntry => action == VAction::Execute || action == VAction::Ignore
+        VState::CsiIgnore => action == VAction::Execute || action == VAction::Ignore
+        VState::CsiParam => action == VAction::Execute || action == VAction::Param ||
+            action == VAction::Ignore
+        VState::CsiIntermediate => action == VAction::Execute || action == VAction::Collect ||
+            action == VAction::Ignore
+        VState::DcsEntry => action == VAction::Ignore
+        VState::DcsIntermediate => action == VAction::Ignore || action == VAction::Collect
+        VState::DcsIgnore => action == VAction::Ignore
+        VState::DcsParam => action == VAction::Ignore || action == VAction::Param
+        VState::DcsPassthrough => action == VAction::Put || action == VAction::Ignore
+        VState::SosPmApcString => action == VAction::Ignore
+        VState::OscString => action == VAction::Ignore || action == VAction::OscPut
+        VState::Utf8 => false
+    }
+}
+
+/// The `utf8parse` DFA (`types.rs`): states 0 Ground, 1 Tail3, 2 Tail2,
+/// 3 Tail1, 4 U3_2_e0, 5 U3_2_ed, 6 Utf8_4_3_f0, 7 Utf8_4_3_f4; actions
+/// 0 InvalidSequence, 1 EmitByte, 2 SetByte1, 3 SetByte2, 4 SetByte2Top,
+/// 5 SetByte3, 6 SetByte3Top, 7 SetByte4.
+fn utf8_advance(state: u8, byte: u8) -> (u8, u8) {
+    if state == 0 {
+        if byte <= 0x7f {
+            (0, 1)
+        } else if in_range(byte, 0xc2, 0xdf) {
+            (3, 4)
+        } else if byte == 0xe0 {
+            (4, 6)
+        } else if in_range(byte, 0xe1, 0xec) {
+            (2, 6)
+        } else if byte == 0xed {
+            (5, 6)
+        } else if in_range(byte, 0xee, 0xef) {
+            (2, 6)
+        } else if byte == 0xf0 {
+            (6, 7)
+        } else if in_range(byte, 0xf1, 0xf3) {
+            (1, 7)
+        } else if byte == 0xf4 {
+            (7, 7)
+        } else {
+            (0, 0)
+        }
+    } else if state == 4 {
+        if in_range(byte, 0xa0, 0xbf) {
+            (3, 3)
+        } else {
+            (0, 0)
+        }
+    } else if state == 5 {
+        if in_range(byte, 0x80, 0x9f) {
+            (3, 3)
+        } else {
+            (0, 0)
+        }
+    } else if state == 6 {
+        if in_range(byte, 0x90, 0xbf) {
+            (2, 5)
+        } else {
+            (0, 0)
+        }
+    } else if state == 7 {
+        if in_range(byte, 0x80, 0x8f) {
+            (2, 5)
+        } else {
+            (0, 0)
+        }
+    } else if state == 1 {
+        if in_range(byte, 0x80, 0xbf) {
+            (2, 5)
+        } else {
+            (0, 0)
+        }
+    } else if state == 2 {
+        if in_range(byte, 0x80, 0xbf) {
+            (3, 3)
+        } else {
+            (0, 0)
+        }
+    } else if state == 3 {
+        if in_range(byte, 0x80, 0xbf) {
+            (0, 2)
+        } else {
+            (0, 0)
+        }
+    } else {
+        (0, 0)
+    }
+}
+
+/// `vte::MAX_OSC_RAW`: the OSC raw buffer's capacity under `no_std`, vte's
+/// default feature, which `vt100` leaves enabled.
+const OSC_RAW_CAP: usize = 1024
+
+/// A parser for terminal output, as `vt100::Parser`: a `vte`-style byte
+/// state machine driving a `Screen`.
+pub struct Parser {
+    /// The screen being built; `screen()` lends it.
+    pub screen_data: Screen
+    state: VState
+    intermediates: Vec<u8>
+    params: Params
+    param: u16
+    osc_raw: Vec<u8>
+    osc_params: Vec<(usize, usize)>
+    osc_num_params: usize
+    ignoring: bool
+    utf8_state: u8
+    utf8_point: u32
+}
+
+impl Parser {
+    /// A parser of `rows` x `cols` with `scrollback_len` rows of
+    /// scrollback retained (0 discards scrolled-off rows; production
+    /// always passes 0).
+    pub fn new(rows: u16, cols: u16, scrollback_len: usize) -> Parser {
+        Parser {
+            screen_data: Screen::new_internal(rows, cols, scrollback_len),
+            state: VState::Ground,
+            intermediates: Vec::new(),
+            params: Params::new(),
+            param: 0,
+            osc_raw: Vec::new(),
+            osc_params: vec![(0, 0); 16],
+            osc_num_params: 0,
+            ignoring: false,
+            utf8_state: 0,
+            utf8_point: 0,
+        }
+    }
+    /// Process a chunk of terminal output, updating the screen. Chunks
+    /// may split anywhere: escape sequences and UTF-8 codepoints carry
+    /// over to the next call.
+    pub fn process(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.advance_byte(byte)
+        }
+    }
+    /// Resize the grid to `rows` x `cols`. No reflow: rows are truncated
+    /// or blank-extended, wrapped flags cleared on a column change, and
+    /// the cursor clamped into the new grid.
+    pub fn set_size(&mut self, rows: u16, cols: u16) {
+        self.screen_data.set_size_internal(rows, cols)
+    }
+    /// Scroll the normal screen to `rows` into its scrollback (clamped).
+    /// Does not affect `process`. Unused at scrollback 0.
+    pub fn set_scrollback(&mut self, rows: usize) {
+        self.screen_data.grid_mut().set_scrollback(rows)
+    }
+    /// The screen built so far. Valid until the next `process` or
+    /// `set_size` on this parser.
+    pub fn screen(&self) -> &Screen {
+        &self.screen_data
+    }
+    fn advance_byte(&mut self, byte: u8) {
+        if self.state == VState::Utf8 {
+            self.process_utf8(byte)
+            return
+        }
+        let from = self.state
+        // The Anywhere row is distinguishable from the state tables because
+        // only it can produce a `Ground` target that means "stay put". CAN and
+        // SUB are the exception: `0x18/0x1a => (Ground, Execute)` is a real
+        // state change, so they must not be read as the stay-put sentinel.
+        let (target, action, from_anywhere_row) = match anywhere_transition(byte) {
+            Some(found) => (found.0, found.1, true)
+            None => {
+                let Some(found) = transition(from, byte) else {
+                    return
+                }
+                (found.0, found.1, false)
+            }
+        }
+        self.apply_transition(from, target, action, byte, from_anywhere_row)
+    }
+    fn apply_transition(
+        &mut self,
+        from: VState,
+        target: VState,
+        action: VAction,
+        byte: u8,
+        from_anywhere_row: bool,
+    ) {
+        // A `Ground` target is the stay-put sentinel only when it came from
+        // the state tables' `Anywhere` encoding. The Anywhere row itself
+        // always assigns a real target (`Ground` for CAN/SUB, `Escape` for
+        // ESC), matching `vte`'s `perform_state_change`, which only skips the
+        // assignment for `State::Anywhere`.
+        let anywhere = !from_anywhere_row && target_is_anywhere(from, action) &&
+            target == VState::Ground
+        if anywhere {
+            self.perform_action(action, byte)
+            return
+        }
+        if from == VState::DcsPassthrough {
+            self.perform_action(VAction::Unhook, byte)
+        }
+        if from == VState::OscString {
+            self.perform_action(VAction::OscEnd, byte)
+        }
+        self.perform_action(action, byte)
+        if target == VState::CsiEntry || target == VState::DcsEntry || target == VState::Escape {
+            self.perform_action(VAction::Clear, byte)
+        }
+        if target == VState::DcsPassthrough {
+            self.perform_action(VAction::Hook, byte)
+        }
+        if target == VState::OscString {
+            self.perform_action(VAction::OscStart, byte)
+        }
+        self.state = target
+    }
+    fn perform_action(&mut self, action: VAction, byte: u8) {
+        match action {
+            VAction::None => {}
+            VAction::Ignore => {}
+            VAction::Print => {
+                let c = byte as char
+                self.screen_data.print_char(c)
+            }
+            VAction::Execute => {
+                self.screen_data.execute(byte)
+            }
+            VAction::Hook => {
+                if self.params.is_full() {
+                    self.ignoring = true
+                } else {
+                    let param = self.param
+                    self.params.push(param)
+                }
+            }
+            VAction::Put => {}
+            VAction::Unhook => {}
+            VAction::OscStart => {
+                self.osc_raw.clear()
+                self.osc_num_params = 0
+            }
+            VAction::OscPut => {
+                self.osc_put(byte)
+            }
+            VAction::OscEnd => {
+                self.osc_end(byte)
+            }
+            VAction::CsiDispatch => {
+                if self.params.is_full() {
+                    self.ignoring = true
+                } else {
+                    let param = self.param
+                    self.params.push(param)
+                }
+                let params = self.params.groups()
+                let intermediates = self.intermediates.clone()
+                self.screen_data.csi_dispatch(&params, &intermediates, byte)
+            }
+            VAction::EscDispatch => {
+                let intermediates = self.intermediates.clone()
+                self.screen_data.esc_dispatch(&intermediates, byte)
+            }
+            VAction::Collect => {
+                if self.intermediates.len() >= 2 {
+                    self.ignoring = true
+                } else {
+                    self.intermediates.push(byte)
+                }
+            }
+            VAction::Param => {
+                if self.params.is_full() {
+                    self.ignoring = true
+                    return
+                }
+                if byte == b';' {
+                    let param = self.param
+                    self.params.push(param)
+                    self.param = 0
+                } else if byte == b':' {
+                    let param = self.param
+                    self.params.extend(param)
+                    self.param = 0
+                } else {
+                    self.param = self.param.saturating_mul(10).saturating_add((byte - 48) as u16)
+                }
+            }
+            VAction::Clear => {
+                self.intermediates.clear()
+                self.ignoring = false
+                self.param = 0
+                self.params.clear()
+            }
+            VAction::BeginUtf8 => {
+                self.process_utf8(byte)
+            }
+        }
+    }
+    fn osc_put(&mut self, byte: u8) {
+        // `vte`'s `no_std` buffer is an `ArrayVec<u8, MAX_OSC_RAW>`: once it
+        // is full every further byte is dropped, the `;` separator included.
+        if self.osc_raw.len() >= OSC_RAW_CAP {
+            return
+        }
+        if byte == b';' {
+            let param_index = self.osc_num_params
+            if param_index >= 16 {
+                return
+            }
+            let at = self.osc_raw.len()
+            if param_index == 0 {
+                self.osc_params[0] = (0, at)
+            } else {
+                let begin = self.osc_params[param_index - 1].1
+                self.osc_params[param_index] = (begin, at)
+            }
+            self.osc_num_params += 1
+        } else {
+            self.osc_raw.push(byte)
+        }
+    }
+    fn osc_end(&mut self, _byte: u8) {
+        let param_index = self.osc_num_params
+        let at = self.osc_raw.len()
+        if param_index < 16 {
+            if param_index == 0 {
+                self.osc_params[0] = (0, at)
+            } else {
+                let begin = self.osc_params[param_index - 1].1
+                self.osc_params[param_index] = (begin, at)
+            }
+            self.osc_num_params += 1
+        }
+        let mut slices: Vec<Vec<u8>> = Vec::new()
+        for index in 0..self.osc_num_params {
+            let range = self.osc_params[index]
+            let mut slice: Vec<u8> = Vec::new()
+            for at_byte in range.0..range.1 {
+                slice.push(self.osc_raw[at_byte])
+            }
+            slices.push(slice)
+        }
+        self.screen_data.osc_dispatch(&slices)
+    }
+    fn process_utf8(&mut self, byte: u8) {
+        let result = utf8_advance(self.utf8_state, byte)
+        let next_state = result.0
+        let action = result.1
+        if action == 0 {
+            self.utf8_point = 0
+            self.screen_data.print_char('\u{fffd}')
+            self.state = VState::Ground
+        } else if action == 1 {
+            self.screen_data.print_char(byte as char)
+            self.state = VState::Ground
+        } else if action == 2 {
+            let point = self.utf8_point | (byte & 0x3f) as u32
+            self.utf8_point = 0
+            let c = char::from_u32(point).unwrap_or('\u{fffd}')
+            self.screen_data.print_char(c)
+            self.state = VState::Ground
+        } else if action == 3 {
+            self.utf8_point |= ((byte & 0x3f) as u32) << 6
+        } else if action == 4 {
+            self.utf8_point |= ((byte & 0x1f) as u32) << 6
+        } else if action == 5 {
+            self.utf8_point |= ((byte & 0x3f) as u32) << 12
+        } else if action == 6 {
+            self.utf8_point |= ((byte & 0x0f) as u32) << 12
+        } else if action == 7 {
+            self.utf8_point |= ((byte & 0x07) as u32) << 18
+        }
+        self.utf8_state = next_state
+    }
+}
+
+impl Default for Parser {
+    /// 24 rows x 80 cols, no scrollback (`vt100::Parser::default`).
+    fn default() -> Parser {
+        Parser::new(24, 80, 0)
+    }
+}

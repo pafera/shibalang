@@ -1,0 +1,515 @@
+//! URLs: parse scheme, user info, host, port, path, query and fragment;
+//! percent-encode and decode; extract query pairs; resolve a relative
+//! reference against a base URL.
+use std::fmt::Display
+use std::fmt::Formatter
+
+/// A parsed absolute URL.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Url {
+    /// The scheme, lowercased (`https`).
+    pub scheme: String
+    /// `user[:password]` before the host, when the URL has one.
+    pub userinfo: Option<String>
+    /// The host, without brackets; an IPv6 literal contains `:`.
+    pub host: String
+    /// The port, when the URL names one.
+    pub port: Option<u16>
+    /// The path, `/` when the URL names none under a host.
+    pub path: String
+    /// The raw query, without `?`.
+    pub query: Option<String>
+    /// The raw fragment, without `#`.
+    pub fragment: Option<String>
+}
+
+impl Url {
+    /// The port, or the scheme's default (80 for http, 443 for https).
+    pub fn port_or_default(&self) -> Option<u16> {
+        match self.port {
+            Some(port) => Some(port)
+            None => default_port(&self.scheme)
+        }
+    }
+    /// The query pairs, decoded (`+` as a space), in order.
+    pub fn query_pairs(&self) -> Vec<(String, String)> {
+        match &self.query {
+            Some(query) => parse_query(query)
+            None => Vec::new()
+        }
+    }
+}
+
+impl Display for Url {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{}://", self.scheme))
+        if let Some(userinfo) = &self.userinfo {
+            f.write_str(userinfo)
+            f.write_str("@")
+        }
+        f.write_str(&host_text(&self.host))
+        if let Some(port) = self.port {
+            f.write_str(&format(":{port}"))
+        }
+        f.write_str(&self.path)
+        if let Some(query) = &self.query {
+            f.write_str(&format("?{query}"))
+        }
+        if let Some(fragment) = &self.fragment {
+            f.write_str(&format("#{fragment}"))
+        }
+    }
+}
+
+/// Parses `raw` into a `Url`. An empty host is allowed (`file:///x`).
+#[track_caller]
+pub fn parse(raw: &str) -> Result<Url, String> {
+    let text = raw.trim()
+    if text.chars().any(fn(c: char) -> bool { c.is_control() || c == ' ' }) {
+        return Err("the URL holds a space or a control character".to_string())
+    }
+    let Some(split) = text.find("://") else {
+        if has_scheme(text) {
+            return Err(format("`{text}` has a scheme but no `//authority`, which `Url` needs"))
+        }
+        return Err("the URL has no scheme".to_string())
+    }
+    let scheme = text[..split].to_ascii_lowercase()
+    if !valid_scheme(&scheme) {
+        return Err(format("not a URL scheme: {scheme}"))
+    }
+    let rest = &text[split + 3..]
+    let (before_fragment, fragment) = match rest.split_once("#") {
+        Some((before, after)) => (before, Some(after.to_string()))
+        None => (rest, None)
+    }
+    let mut authority_end = before_fragment.len()
+    if let Some(at) = before_fragment.find('/') {
+        authority_end = at
+    }
+    if let Some(at) = before_fragment.find('?') {
+        if at < authority_end {
+            authority_end = at
+        }
+    }
+    let authority = &before_fragment[..authority_end]
+    let path_query = &before_fragment[authority_end..]
+    let (path, query) = match path_query.split_once("?") {
+        Some((before, after)) => (before.to_string(), Some(after.to_string()))
+        None => (path_query.to_string(), None)
+    }
+    let (userinfo, host, port) = parse_authority(authority)?
+    let path = if path.is_empty() && !host.is_empty() {
+        "/".to_string()
+    } else {
+        path
+    }
+    Ok(
+        Url {
+            scheme,
+            userinfo,
+            host,
+            port,
+            path,
+            query,
+            fragment,
+        },
+    )
+}
+
+fn has_scheme(reference: &str) -> bool {
+    match reference.split_once(":") {
+        Some((head, _)) => valid_scheme(&head.to_ascii_lowercase())
+        None => false
+    }
+}
+
+fn valid_scheme(scheme: &str) -> bool {
+    let bytes = scheme.as_bytes()
+    if bytes.len() == 0 {
+        return false
+    }
+    let first = bytes[0]
+    if !(first >= b'a' && first <= b'z') {
+        return false
+    }
+    for &byte in bytes {
+        let letter = (byte >= b'a' && byte <= b'z') || (byte >= b'0' && byte <= b'9')
+        if !(letter || byte == b'+' || byte == b'-' || byte == b'.') {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_authority(authority: &str) -> Result<(Option<String>, String, Option<u16>), String> {
+    let (userinfo, hostport) = match authority.rsplit_once("@") {
+        Some((before, after)) => (Some(before.to_string()), after)
+        None => (None, authority)
+    }
+    let mut host = hostport
+    let mut port_text: Option<&str> = None
+    if hostport.starts_with("[") {
+        let Some(close) = hostport.find(']') else {
+            return Err("the host's `[` is not closed".to_string())
+        }
+        host = &hostport[1..close]
+        let after = &hostport[close + 1..]
+        if !after.is_empty() {
+            if let Some(rest) = after.strip_prefix(":") {
+                port_text = Some(rest)
+            } else {
+                return Err(format("unexpected text after the host: {after}"))
+            }
+        }
+    } else if let Some((before, after)) = hostport.rsplit_once(":") {
+        host = before
+        port_text = Some(after)
+    }
+    let mut port: Option<u16> = None
+    if let Some(text) = port_text {
+        if text.is_empty() {
+            return Err("the URL's port is empty".to_string())
+        }
+        match text.parse::<u16>() {
+            Ok(found) => port = Some(found)
+            Err(_) => return Err(format("the URL's port is not a number: {text}"))
+        }
+    }
+    Ok((userinfo, host.to_string(), port))
+}
+
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" | "ws" => Some(80)
+        "https" | "wss" => Some(443)
+        "ftp" => Some(21)
+        _ => None
+    }
+}
+
+fn host_text(host: &str) -> String {
+    if host.contains(':') && !host.starts_with("[") {
+        format("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Percent-encodes `text`, keeping RFC 3986's unreserved bytes
+/// (`A-Z a-z 0-9 - . _ ~`) and escaping every other UTF-8 byte as `%XX`.
+pub fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len())
+    for &byte in text.as_bytes() {
+        if unreserved(byte) {
+            out.push(byte as char)
+        } else {
+            out.push('%')
+            out.push(nibble(byte >> 4))
+            out.push(nibble(byte & 15))
+        }
+    }
+    out
+}
+
+fn unreserved(byte: u8) -> bool {
+    (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z') ||
+        (byte >= b'0' && byte <= b'9') ||
+        byte == b'-' ||
+        byte == b'.' ||
+        byte == b'_' ||
+        byte == b'~'
+}
+
+fn nibble(value: u8) -> char {
+    if value < 10 {
+        (b'0' + value) as char
+    } else {
+        (b'A' + (value - 10)) as char
+    }
+}
+
+/// Decodes `%XX` escapes into UTF-8 text; `+` stays `+`.
+pub fn percent_decode(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes()
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len())
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            out.push(bytes[i])
+            i += 1
+            continue
+        }
+        if i + 2 >= bytes.len() {
+            return Err(format("a `%` at {i} needs two hex digits"))
+        }
+        let Some(high) = hex_digit(bytes[i + 1]) else {
+            return Err(format("`{}` is not a hex digit", bytes[i + 1] as char))
+        }
+        let Some(low) = hex_digit(bytes[i + 2]) else {
+            return Err(format("`{}` is not a hex digit", bytes[i + 2] as char))
+        }
+        out.push((high << 4) | low)
+        i += 3
+    }
+    match String::from_utf8(out) {
+        Ok(text) => Ok(text)
+        Err(_) => Err("the decoded bytes are not UTF-8".to_string())
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    if byte >= b'0' && byte <= b'9' {
+        return Some(byte - b'0')
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some(byte - b'a' + 10)
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some(byte - b'A' + 10)
+    }
+    None
+}
+
+fn form_decode(raw: &str) -> String {
+    let mut plain = String::with_capacity(raw.len())
+    for c in raw.chars() {
+        if c == '+' {
+            plain.push(' ')
+        } else {
+            plain.push(c)
+        }
+    }
+    match percent_decode(&plain) {
+        Ok(decoded) => decoded
+        Err(_) => raw.to_string()
+    }
+}
+
+/// Splits `a=1&b=two+words&flag` into decoded pairs; a field with no `=` has
+/// an empty value and an empty field is skipped. Malformed escapes are kept raw.
+pub fn parse_query(query: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new()
+    for field in query.split("&") {
+        if field.is_empty() {
+            continue
+        }
+        let (raw_name, raw_value) = match field.split_once("=") {
+            Some((before, after)) => (before, after)
+            None => (field, "")
+        }
+        pairs.push((form_decode(raw_name), form_decode(raw_value)))
+    }
+    pairs
+}
+
+/// Resolves `reference` (absolute or relative) against `base`.
+pub fn join(base: &Url, reference: &str) -> Result<Url, String> {
+    let reference = reference.trim()
+    if reference.is_empty() {
+        return Ok(base.clone())
+    }
+    // RFC 3986 5.2.2: a scheme makes it absolute; `parse` refuses one with
+    // no authority.
+    if has_scheme(reference) {
+        return parse(reference)
+    }
+    let origin = match base.port {
+        Some(port) => format("{}://{}:{port}", base.scheme, host_text(&base.host))
+        None => format("{}://{}", base.scheme, host_text(&base.host))
+    }
+    if let Some(rest) = reference.strip_prefix("//") {
+        return parse(&format("{}://{rest}", base.scheme))
+    }
+    if let Some(rest) = reference.strip_prefix("#") {
+        let mut assembled = format("{origin}{}", base.path)
+        if let Some(query) = &base.query {
+            assembled.push('?')
+            assembled.push_str(query)
+        }
+        assembled.push('#')
+        assembled.push_str(rest)
+        return parse(&assembled)
+    }
+    if let Some(rest) = reference.strip_prefix("?") {
+        return parse(&format("{origin}{}?{rest}", base.path))
+    }
+    let (before_fragment, fragment) = match reference.split_once("#") {
+        Some((before, after)) => (before, Some(after))
+        None => (reference, None)
+    }
+    let (path_only, query_only) = match before_fragment.split_once("?") {
+        Some((before, after)) => (before, Some(after))
+        None => (before_fragment, None)
+    }
+    let merged = if path_only.is_empty() {
+        base.path.clone()
+    } else if path_only.starts_with("/") {
+        normalize_path(path_only)
+    } else {
+        let base_dir = match base.path.rfind("/") {
+            Some(at) => &base.path[..at + 1]
+            None => "/"
+        }
+        normalize_path(&format("{base_dir}{path_only}"))
+    }
+    let mut assembled = format("{origin}{merged}")
+    // RFC 3986 5.2.2: a reference with a path drops the base query; an empty
+    // path keeps it unless the reference names its own.
+    let keep_base_query = path_only.is_empty()
+    if let Some(query) = query_only {
+        assembled.push('?')
+        assembled.push_str(query)
+    } else if keep_base_query {
+        if let Some(query) = &base.query {
+            assembled.push('?')
+            assembled.push_str(query)
+        }
+    }
+    if let Some(fragment) = fragment {
+        assembled.push('#')
+        assembled.push_str(fragment)
+    }
+    parse(&assembled)
+}
+
+fn normalize_path(path: &str) -> String {
+    let trailing = path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..")
+    let mut parts: Vec<&str> = Vec::new()
+    for part in path.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            parts.pop()
+            continue
+        }
+        parts.push(part)
+    }
+    let mut out = String::new()
+    for part in parts {
+        out.push('/')
+        out.push_str(part)
+    }
+    if out.is_empty() || trailing {
+        out.push('/')
+    }
+    out
+}
+
+#[test]
+fn parse_reads_every_part() {
+    let url = parse("HTTPS://user:pw@Example.com:8443/a/b?x=1#top").unwrap()
+    assert(url.scheme == "https", url.scheme.as_str())
+    assert(url.userinfo == Some("user:pw".to_string()), format("{:?}", url.userinfo))
+    assert(url.host == "Example.com", url.host.as_str())
+    assert(url.port == Some(8443), format("{:?}", url.port))
+    assert(url.path == "/a/b", url.path.as_str())
+    assert(url.query == Some("x=1".to_string()), format("{:?}", url.query))
+    assert(url.fragment == Some("top".to_string()), format("{:?}", url.fragment))
+    let shown = format("{url}")
+    assert(shown == "https://user:pw@Example.com:8443/a/b?x=1#top", shown)
+}
+
+#[test]
+fn defaults_and_ipv6_hosts() {
+    let plain = parse("http://example.com").unwrap()
+    assert(plain.path == "/", plain.path.as_str())
+    assert(plain.port == None, "no explicit port")
+    assert(plain.port_or_default() == Some(80), "http defaults to 80")
+    assert(parse("https://example.com").unwrap().port_or_default() == Some(443), "https 443")
+    let v6 = parse("http://[::1]:8080/x").unwrap()
+    assert(v6.host == "::1", v6.host.as_str())
+    assert(v6.port == Some(8080), "port")
+    let shown = format("{v6}")
+    assert(shown == "http://[::1]:8080/x", shown)
+    let query_only = parse("http://host?q=1").unwrap()
+    assert(query_only.host == "host", query_only.host.as_str())
+    assert(query_only.query == Some("q=1".to_string()), "query on the authority")
+}
+
+#[test]
+fn percent_encoding_round_trips_and_refuses_bad_escapes() {
+    assert(percent_encode("a b/c") == "a%20b%2Fc", percent_encode("a b/c"))
+    assert(percent_encode("-_.~Az09") == "-_.~Az09", "unreserved stays")
+    assert(percent_encode("\u{e9}") == "%C3%A9", percent_encode("\u{e9}"))
+    assert(percent_decode("a%20b%2Fc").unwrap() == "a b/c", "decode")
+    assert(percent_decode("a+b").unwrap() == "a+b", "plus stays")
+    assert(percent_decode("%C3%A9").unwrap() == "\u{e9}", "utf-8")
+    assert(percent_decode("%zz").is_err(), "not hex")
+    assert(percent_decode("abc%2").is_err(), "short escape")
+    assert(percent_decode("%FF").is_err(), "not UTF-8")
+}
+
+#[test]
+fn query_pairs_decode_names_and_values() {
+    let url = parse("http://x/?a=1&b=two+words&flag&c=%C3%A9").unwrap()
+    let pairs = url.query_pairs()
+    assert(pairs.len() == 4, "four pairs")
+    assert(pairs[0].0 == "a" && pairs[0].1 == "1", "a")
+    assert(pairs[1].0 == "b" && pairs[1].1 == "two words", pairs[1].1.as_str())
+    assert(pairs[2].0 == "flag" && pairs[2].1 == "", "flag")
+    assert(pairs[3].0 == "c" && pairs[3].1 == "\u{e9}", pairs[3].1.as_str())
+    assert(parse("http://x/").unwrap().query_pairs().len() == 0, "no query")
+}
+
+#[test]
+fn join_resolves_relative_references() {
+    let base = parse("https://example.com/a/b/c?x=1").unwrap()
+    let same_dir = format("{}", join(&base, "d").unwrap())
+    assert(same_dir == "https://example.com/a/b/d", same_dir)
+    let parent = format("{}", join(&base, "../e").unwrap())
+    assert(parent == "https://example.com/a/e", parent)
+    let root = format("{}", join(&base, "/abs").unwrap())
+    assert(root == "https://example.com/abs", root)
+    let host = format("{}", join(&base, "//other/p").unwrap())
+    assert(host == "https://other/p", host)
+    let absolute = format("{}", join(&base, "http://other/q").unwrap())
+    assert(absolute == "http://other/q", absolute)
+    let query = format("{}", join(&base, "?y=2").unwrap())
+    assert(query == "https://example.com/a/b/c?y=2", query)
+    let fragment = format("{}", join(&base, "#frag").unwrap())
+    assert(fragment == "https://example.com/a/b/c?x=1#frag", fragment)
+    let with_fragment = format("{}", join(&base, "d#f").unwrap())
+    assert(with_fragment == "https://example.com/a/b/d#f", with_fragment)
+}
+
+#[test]
+fn malformed_urls_are_errors() {
+    assert(parse("example.com").is_err(), "no scheme")
+    assert(parse("1http://x").is_err(), "bad scheme")
+    assert(parse("http://x:abc/").is_err(), "bad port")
+    assert(parse("http://x:/y").is_err(), "empty port")
+    assert(parse("http://[::1/x").is_err(), "unclosed bracket")
+    assert(parse("file:///etc/hosts").is_ok(), "empty host is allowed")
+}
+
+#[test]
+fn a_scheme_reference_is_never_merged() {
+    let base = parse("http://a/b/c/d;p?q").unwrap()
+    for reference in ["g:h", "mailto:x@y", "http:g"] {
+        assert(join(&base, reference).is_err(), reference)
+    }
+    let colon_later = format("{}", join(&base, "./g:h").unwrap())
+    assert(colon_later == "http://a/b/c/g:h", colon_later)
+    let in_query = format("{}", join(&base, "g?u=http://x").unwrap())
+    assert(in_query == "http://a/b/c/g?u=http://x", in_query)
+}
+
+#[test]
+fn spaces_and_control_characters_are_refused() {
+    for raw in ["http://a b/", "http://a/b c", "http://a/\u{0}x", "http://a/?q=\t1"] {
+        assert(parse(raw).is_err(), raw)
+    }
+    assert(parse("http://a/x\ny").is_err(), "newline inside")
+    assert(parse("  http://a/  ").is_ok(), "outer space is trimmed")
+}
+
+#[test]
+fn a_refused_reference_says_it_has_no_authority() {
+    let base = parse("http://a/b").unwrap()
+    let Err(why) = join(&base, "g:h") else {
+        panic("accepted")
+    }
+    assert(why.contains("no `//authority`"), why.as_str())
+}

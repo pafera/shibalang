@@ -1,0 +1,107 @@
+//! stdout:
+//! pair 3
+//! pair 0
+//! three 6
+//! three 0
+//! mixed big 5
+//! mixed none
+//! else-if q 7
+//! else-if r 1
+//! else-if none
+//! loop 1 10
+//! loop 2 20
+//! label 0 0
+//! label 2 4
+//! count 4
+//! drop a
+//! else a
+//! body b 4
+//! drop b
+//! after b
+//! exit: 0
+// let-chains, Rust 2024 scoping and drop order.
+struct Noisy { name: String }
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn make(name: &str, value: Option<i32>) -> (Noisy, Option<i32>) {
+    (Noisy { name: name.to_string() }, value)
+}
+
+fn pair(a: Option<i32>, b: Option<i32>) -> i32 {
+    if let Some(x) = a && let Some(y) = b {
+        return x + y
+    }
+    0
+}
+
+fn three(a: Option<i32>, b: Option<i32>) -> i32 {
+    if let Some(x) = a && x > 0 && let Some(y) = b && let Some(z) = Some(x + y) {
+        x + y + z
+    } else {
+        0
+    }
+}
+
+fn mixed(w: Option<i32>) {
+    if w.is_some() && let Some(z) = w && z > 3 {
+        println("mixed big {z}")
+    } else {
+        println("mixed none")
+    }
+}
+
+fn else_if(a: Option<i32>, b: Option<i32>) {
+    if let Some(q) = a && let Some(r) = b && q > r {
+        println("else-if q {q}")
+    } else if let Some(r) = b && r < a.unwrap_or(0) + 2 && let Some(_) = a {
+        println("else-if r {r}")
+    } else {
+        println("else-if none")
+    }
+}
+
+fn main() {
+    println("pair {}", pair(Some(1), Some(2)))
+    println("pair {}", pair(Some(1), None))
+    println("three {}", three(Some(1), Some(2)))
+    println("three {}", three(Some(-1), Some(2)))
+    mixed(Some(5))
+    mixed(Some(1))
+    else_if(Some(7), Some(1))
+    else_if(Some(0), Some(1))
+    else_if(None, Some(5))
+    let v = vec![1, 2, 3]
+    let mut it = v.iter()
+    while let Some(x) = it.next() && *x < 3 && let Some(y) = Some(x * 10) {
+        println("loop {x} {y}")
+    }
+    let mut count = 0
+    'outer: while let Some(i) = Some(count) && let (_, Some(j)) = (count, Some(i * 2)) {
+        count += 1
+        if i == 1 {
+            continue 'outer
+        }
+        if j > 4 {
+            break
+        }
+        println("label {i} {j}")
+    }
+    println("count {count}")
+    let flag = true
+    if flag && let (_, Some(n)) = make("a", Some(4)) && n > 10 {
+        println("big {n}")
+    } else {
+        println("else a")
+    }
+    if let (_, Some(n)) = make("b", Some(4)) && let Some(m) = Some(n) && m == 4 {
+        println("body b {m}")
+    } else {
+        println("else b")
+    }
+    println("after b")
+}

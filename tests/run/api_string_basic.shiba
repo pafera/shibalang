@@ -1,0 +1,101 @@
+//! stdout:
+//! [] 0 true
+//! héllo! 7 6
+//! ¡héllo! ok
+//! Some('k') Some('o')
+//! ¡héllo! 
+//! ¡ héllo! 
+//! [hé]
+//! [] true
+//! None
+//! ababab
+//! []
+//! false true true
+//! true true
+//! true false Less
+//! Greater Less
+//! true false
+//! true false true
+//! "tab\there \"quoted\" back\\slash\nnewline"
+//! '\'' '"' '\n'
+//! "é中😀"
+//! hello, world HELLO, WORLD
+//! àéî ñ ж ÀÉÎ Ñ Ж
+//! mixed 123
+//! 10 4
+//! 0 a
+//! 1 ñ
+//! 3 中
+//! 6 😀
+//! 😀中ña
+//! 10
+//! {"to": 2, "be": 2, "or": 1, "not": 1}
+//! Some(2) None
+//! true
+//! exit: 0
+use std::collections::Map
+use std::collections::Set
+
+fn main() {
+    let mut s = String::new()
+    println("[{s}] {} {}", s.len(), s.is_empty())
+    s.push_str("héllo")
+    s.push('!')
+    println("{s} {} {}", s.len(), s.chars().count())
+    s.insert(0, '¡')
+    s.insert_str(s.len(), " ok")
+    println("{s}")
+    println("{:?} {:?}", s.pop(), s.pop())
+    println("{s}")
+    let removed = s.remove(0)
+    println("{removed} {s}")
+    s.truncate(3)
+    println("[{s}]")
+    s.clear()
+    println("[{s}] {}", s.is_empty())
+    println("{:?}", s.pop())
+    println("{}", "ab".repeat(3))
+    println("[{}]", "ab".repeat(0))
+    // equality, ordering, hashing
+    let a = String::from("apple")
+    let b = String::from("banana")
+    println("{} {} {}", a == b, a != b, a == "apple")
+    println("{} {}", "apple" == a, "x" == "x")
+    println("{} {} {:?}", a < b, a > b, a.cmp(&b))
+    let lo: &str = "a"
+    let hi: &str = "b"
+    println("{:?} {:?}", hi.cmp(&lo), String::from("").cmp(&String::from("a")))
+    println("{} {}", a.eq_ignore_ascii_case("APPLE"), a.eq_ignore_ascii_case("apples"))
+    let mut seen: Set<String> = Set::new()
+    println("{} {} {}", seen.insert(a.clone()), seen.insert(a.clone()), seen.contains(&a))
+    // Debug escapes
+    println("{:?}", "tab\there \"quoted\" back\\slash\nnewline")
+    println("{:?} {:?} {:?}", '\'', '"', '\n')
+    println("{:?}", String::from("é中😀"))
+    // case
+    println("{} {}", "Hello, World".to_lowercase(), "Hello, World".to_uppercase())
+    println("{} {}", "ÀÉÎ ñ ж".to_lowercase(), "àéî ñ ж".to_uppercase())
+    println("{}", "MiXed 123".to_ascii_lowercase())
+    // chars / bytes
+    let word = "añ中😀"
+    println("{} {}", word.len(), word.chars().count())
+    for (i, c) in word.char_indices() {
+        println("{i} {c}")
+    }
+    let reversed: String = word.chars().rev().collect()
+    println("{reversed}")
+    println("{:?}", word.bytes().collect::<Vec<u8>>().len())
+    // Map with String keys, end to end
+    let mut counts: Map<String, usize> = Map::new()
+    for w in "to be or not to be".split_whitespace() {
+        let n = match counts.get(&String::from(w)) {
+            Some(n) => { *n }
+            None => { 0 }
+        }
+        counts.insert(String::from(w), n + 1)
+    }
+    println("{counts:?}")
+    println("{:?} {:?}", counts.get(&String::from("be")), counts.get(&String::from("xyz")))
+    let owned: String = String::from("to")
+    println("{}", counts.contains_key(&owned))
+}

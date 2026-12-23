@@ -1,0 +1,156 @@
+//! Terminal control: raw mode, size, and timed reads.
+//!
+//! This is the tty part of Rust's crossterm crate
+//! (`enable_raw_mode`/`disable_raw_mode`, `terminal::size()`, and a timed read
+//! on the terminal). Everything else crossterm does — cursor
+//! moves, alternate screen, bracketed paste — is escape sequences the caller
+//! writes, which belongs to the `term` package, not here.
+//!
+//! A separate file rather than part of `std::io` because the raw-mode state is
+//! process-wide and must be restorable from a panic: the runtime owns that
+//! table, and this module is its only interface.
+use std::io
+use std::option::Option
+use std::result::Result
+use std::time::Duration
+
+/// The terminal calls the runtime provides.
+extern "c" {
+    /// Put `fd` in raw mode, remembering the old settings: 0, or `-errno`.
+    fn shiba_rt_tty_raw(fd: i32) -> i32
+    /// Put `fd` back: 0 when it was not raw, or `-errno`.
+    fn shiba_rt_tty_restore(fd: i32) -> i32
+    /// The terminal's rows into `*rows` and columns into `*cols`: 0, or `-errno`.
+    fn shiba_rt_tty_size(fd: i32, rows: *mut i32, cols: *mut i32) -> i32
+    /// Set the terminal's size: 0, or `-errno`.
+    fn shiba_rt_tty_set_size(fd: i32, rows: i32, cols: i32) -> i32
+    /// Wait up to `timeout_ms` for `fd` to be readable: 1 ready, 0 timed out, `-errno`.
+    fn shiba_rt_poll_read(fd: i32, timeout_ms: i32) -> i32
+    /// Read up to `length` bytes from `fd`: the count, or `-errno`.
+    fn shiba_rt_read(fd: i32, buffer: *mut u8, length: usize) -> isize
+}
+
+/// A terminal in raw mode, restored when this drops.
+///
+/// Raw mode turns off line buffering, echo and `SIGINT`: a keypress reaches the
+/// program as bytes the moment it happens, which is what a TUI needs. Dropping
+/// the guard puts the previous settings back, and the runtime also restores
+/// every raw terminal from its panic and exit paths, so a crash does not leave
+/// the user's shell without echo.
+#[derive(Debug)]
+pub struct RawGuard { fd: i32 }
+
+impl RawGuard {
+    /// Put `fd` in raw mode.
+    pub fn enable(fd: i32) -> Result<RawGuard, io::Error> {
+        let code = unsafe {
+            shiba_rt_tty_raw(fd)
+        }
+        if code < 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(RawGuard { fd })
+    }
+    /// The descriptor this put in raw mode.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Put it back now instead of at the end of the scope. Dropping afterwards
+    /// is a no-op.
+    pub fn restore(self) {}
+}
+
+impl Drop for RawGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _code = shiba_rt_tty_restore(self.fd)
+        }
+    }
+}
+
+/// The terminal's size as `(rows, columns)`, or `None` when `fd` is not a
+/// terminal.
+///
+pub fn size(fd: i32) -> Option<(u16, u16)> {
+    let mut rows: i32 = 0
+    let mut cols: i32 = 0
+    let code = unsafe {
+        shiba_rt_tty_size(fd, &mut rows, &mut cols)
+    }
+    if code != 0 {
+        return None
+    }
+    Some((rows as u16, cols as u16))
+}
+
+/// Set the terminal's size. On a pseudo-terminal's master this also delivers
+/// `SIGWINCH` to the slave's foreground group, which is how a resize reaches a
+/// program that catches it.
+pub fn set_size(fd: i32, rows: u16, cols: u16) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_tty_set_size(fd, rows as i32, cols as i32)
+    }
+    if code < 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(())
+}
+
+/// Read up to `buffer.len()` bytes from `fd`, waiting at most `limit` for the
+/// first one: `None` when the wait ran out, `Some(0)` at the end of the file.
+///
+/// The wait is a `poll`, not a non-blocking read, so a terminal the program
+/// inherited keeps its flags: changing them would affect the shell it returns
+/// to.
+pub fn read_timeout(fd: i32, buffer: &mut [u8], limit: Duration) -> Result<
+    Option<usize>,
+    io::Error,
+> {
+    let ready = unsafe {
+        shiba_rt_poll_read(fd, millis(limit))
+    }
+    if ready < 0 {
+        return Err(io::Error::from_code(ready))
+    }
+    if ready == 0 {
+        return Ok(None)
+    }
+    let count = unsafe {
+        shiba_rt_read(fd, buffer.as_mut_ptr(), buffer.len())
+    }
+    if count < 0 {
+        return Err(io::Error::from_code(count as i32))
+    }
+    Ok(Some(count as usize))
+}
+
+/// Wait until `fd` has a byte to read, or `timeout` runs out: `true` when it
+/// is readable, `false` when the wait ran out. `None` blocks until it is.
+///
+/// This is the `poll` [`read_timeout`] uses, without the read, so a TUI
+/// can block on a terminal instead of polling it every few milliseconds. A
+/// `poll` on a tty fd works on macOS; kqueue on `/dev/tty` does not, which is
+/// why this is a `poll` and not a `Poller`.
+pub fn poll_readable(fd: i32, timeout: Option<Duration>) -> Result<bool, io::Error> {
+    // A negative timeout is `poll`'s "wait forever".
+    let wait = match timeout {
+        Some(limit) => millis(limit)
+        None => -1
+    }
+    let ready = unsafe {
+        shiba_rt_poll_read(fd, wait)
+    }
+    if ready < 0 {
+        return Err(io::Error::from_code(ready))
+    }
+    Ok(ready > 0)
+}
+
+/// `limit` in whole milliseconds, rounded up, clamped to what a `poll` takes.
+fn millis(limit: Duration) -> i32 {
+    let millis = limit.saturating_millis_ceil()
+    if millis > 2147483647 {
+        return 2147483647
+    }
+    millis as i32
+}

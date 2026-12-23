@@ -1,0 +1,51 @@
+use std::io
+use std::json
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        match json::parse(&text) {
+            Ok(value) => {
+                let mut name = ""
+                let name_field = value.get("name")
+                if name_field.is_some() {
+                    let inner = name_field.unwrap()
+                    if inner.is_string() {
+                        name = inner.as_str().unwrap_or("")
+                    }
+                }
+                let mut count: i64 = 0
+                let mut sum: i64 = 0
+                let mut largest: i64 = 0
+                let items_field = value.get("items")
+                if items_field.is_some() {
+                    let inner = items_field.unwrap()
+                    if inner.is_array() {
+                        for item in inner.as_array().unwrap().iter() {
+                            let number = item.as_i64().unwrap_or(0)
+                            if count == 0 || number > largest {
+                                largest = number
+                            }
+                            count += 1
+                            sum += number
+                        }
+                    }
+                }
+                let mut active = false
+                let active_field = value.get("active")
+                if active_field.is_some() {
+                    active = active_field.unwrap().as_bool().unwrap_or(false)
+                }
+                let flag = if active {
+                    "yes"
+                } else {
+                    "no"
+                }
+                println("{name} {count} {sum} {largest} {flag}")
+            }
+            Err(_) => {
+                println("malformed")
+            }
+        }
+    }
+}

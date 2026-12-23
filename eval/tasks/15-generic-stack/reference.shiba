@@ -1,0 +1,98 @@
+use std::io
+
+struct Stack<T> { items: Vec<T> }
+
+impl<T> Stack<T> {
+    fn new() -> Stack<T> {
+        Stack { items: Vec::new() }
+    }
+    fn push(&mut self, item: T) {
+        self.items.push(item)
+    }
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+    fn peek(&self) -> Option<&T> {
+        self.items.last()
+    }
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+fn run(values: &mut Stack<i64>, line: &str) -> Result<(), String> {
+    let words: Vec<&str> = line.split(" ").collect()
+    let command = words[0]
+    if command == "push" {
+        values.push(words[1].parse::<i64>().unwrap())
+    } else if command == "pop" {
+        match values.pop() {
+            Some(v) => {
+                println("{v}")
+            }
+            None => {
+                return Err("empty")
+            }
+        }
+    } else if command == "peek" {
+        match values.peek() {
+            Some(v) => {
+                println("{}", *v)
+            }
+            None => {
+                return Err("empty")
+            }
+        }
+    } else if command == "dup" {
+        let top = match values.peek() {
+            Some(v) => {
+                *v
+            }
+            None => {
+                return Err("empty")
+            }
+        }
+        values.push(top)
+    } else if command == "add" || command == "sub" || command == "mul" {
+        if values.len() < 2 {
+            return Err("need two values")
+        }
+        let b = values.pop().unwrap()
+        let a = values.pop().unwrap()
+        if command == "add" {
+            values.push(a + b)
+        } else if command == "sub" {
+            values.push(a - b)
+        } else {
+            values.push(a * b)
+        }
+    } else if command == "size" {
+        println("{}", values.len())
+    } else {
+        panic("unknown command")
+    }
+    Ok(())
+}
+
+fn main() {
+    let mut values: Stack<i64> = Stack::new()
+    let mut history: Stack<String> = Stack::new()
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        match run(&mut values, &text) {
+            Ok(()) => {
+                history.push(text)
+            }
+            Err(msg) => {
+                println("error: {msg}")
+            }
+        }
+    }
+    println("history:")
+    while !history.is_empty() {
+        println("{}", history.pop().unwrap())
+    }
+}

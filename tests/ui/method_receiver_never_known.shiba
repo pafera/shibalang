@@ -1,0 +1,10 @@
+// Nothing before `.push` decides `V`; Rust rejects it too.
+use std::collections::BTreeMap
+
+fn main() {
+    let mut adj = BTreeMap::new()
+    adj.entry(2).or_default().push((3, 1))
+//~ E0714 6:31
+    let n: u32 = 2
+    adj.insert(n, vec![(1, 2)])
+}

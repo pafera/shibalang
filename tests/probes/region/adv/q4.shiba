@@ -1,0 +1,2 @@
+fn r14<'b>(v: &'b [String]) -> Vec<&'static String> { let u: Vec<&String> = v.iter().collect(); u.iter().copied().collect() }
+fn main() {}

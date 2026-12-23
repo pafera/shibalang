@@ -1,0 +1,104 @@
+// ! Format sniffing and the decoder dispatch (`io/free_functions.rs`,
+// ! `io/image_reader_type.rs`).
+use pkg::DynamicImage
+use pkg::ImageError
+use pkg::ImageFormat
+use pkg::Limits
+use pkg::bmp
+use pkg::gif
+use pkg::jpeg
+use pkg::png
+use pkg::webp
+
+/// `MAGIC_BYTES`: signature, mask (empty = exact), format, in the crate's order.
+fn magic() -> Vec<(Vec<u8>, Vec<u8>, ImageFormat)> {
+    vec![
+        (b"\x89PNG\r\n\x1a\n".to_vec(), Vec::new(), ImageFormat::Png),
+        (vec![255, 216, 255], Vec::new(), ImageFormat::Jpeg),
+        (b"GIF89a".to_vec(), Vec::new(), ImageFormat::Gif),
+        (b"GIF87a".to_vec(), Vec::new(), ImageFormat::Gif),
+        (b"RIFF\0\0\0\0WEBP".to_vec(), vec![255, 255, 255, 255, 0, 0, 0, 0], ImageFormat::WebP),
+        (b"MM\x00*".to_vec(), Vec::new(), ImageFormat::Tiff),
+        (b"II*\x00".to_vec(), Vec::new(), ImageFormat::Tiff),
+        (b"DDS ".to_vec(), Vec::new(), ImageFormat::Dds),
+        (b"BM".to_vec(), Vec::new(), ImageFormat::Bmp),
+        (vec![0, 0, 1, 0], Vec::new(), ImageFormat::Ico),
+        (b"#?RADIANCE".to_vec(), Vec::new(), ImageFormat::Hdr),
+        (b"\0\0\0\0ftypavif".to_vec(), vec![255, 255, 0, 0], ImageFormat::Avif),
+        (vec![118, 47, 49, 1], Vec::new(), ImageFormat::OpenExr),
+        (b"qoif".to_vec(), Vec::new(), ImageFormat::Qoi),
+        (b"P1".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P2".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P3".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P4".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P5".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P6".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"P7".to_vec(), Vec::new(), ImageFormat::Pnm),
+        (b"farbfeld".to_vec(), Vec::new(), ImageFormat::Farbfeld),
+    ]
+}
+
+/// `guess_format_impl`: the format named by the first bytes.
+pub fn guess_format(bytes: &[u8]) -> Option<ImageFormat> {
+    let n = if bytes.len() < 16 {
+        bytes.len()
+    } else {
+        16
+    }
+    let start = &bytes[..n]
+    for (sig, mask, format) in magic() {
+        if mask.is_empty() {
+            if start.starts_with(&sig) {
+                return Some(format)
+            }
+        } else if start.len() >= sig.len() {
+            let mut all = true
+            for (i, &item) in sig.iter().enumerate() {
+                let m = if i < mask.len() {
+                    mask[i]
+                } else {
+                    255
+                }
+                if (start[i] & m) != item {
+                    all = false
+                    break
+                }
+            }
+            if all {
+                return Some(format)
+            }
+        }
+    }
+    None
+}
+
+/// `image::load_from_memory`: guess the format and decode under the default limits.
+pub fn load_from_memory(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
+    load_from_memory_with_limits(bytes, Limits::new())
+}
+
+/// `ImageReader::new(Cursor)` + `limits(..)` + `with_guessed_format()` + `decode()`.
+pub fn load_from_memory_with_limits(bytes: &[u8], limits: Limits) -> Result<
+    DynamicImage,
+    ImageError,
+> {
+    match guess_format(bytes) {
+        None => Err(ImageError::UnknownFormat)
+        Some(format) => make_decoder(format, bytes, &limits)
+    }
+}
+
+/// `make_decoder`: one arm per compiled codec; c/d/e add `Jpeg` and `WebP`.
+fn make_decoder(format: ImageFormat, bytes: &[u8], limits: &Limits) -> Result<
+    DynamicImage,
+    ImageError,
+> {
+    match format {
+        ImageFormat::Png => png::decode(bytes, limits)
+        ImageFormat::Jpeg => jpeg::decode(bytes, limits)
+        ImageFormat::Gif => gif::decode(bytes, limits)
+        ImageFormat::Bmp => bmp::decode(bytes, limits)
+        ImageFormat::WebP => webp::decode(bytes, limits)
+        other => Err(ImageError::UnsupportedFormat(other.name()))
+    }
+}

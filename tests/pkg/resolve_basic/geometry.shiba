@@ -1,0 +1,7 @@
+pub struct Shape {
+    name: str
+}
+
+pub fn area(shape: Shape) -> f64 {
+    0.0
+}

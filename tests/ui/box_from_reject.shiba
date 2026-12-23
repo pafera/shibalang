@@ -1,0 +1,40 @@
+// See box_from_std; rustc twins checked.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+// Rejected (rustc rejects): the box keeps its element type and its lifetimes.
+fn r1<'a>(g: fn(&'static str) -> &'static str) -> Box<fn(&'a str) -> &'a str> {
+    Box::from(g)
+//~ E0805 8:5
+}
+fn r2<'a>(s: &'a str) -> Box<&'static str> {
+    Box::from(s)
+//~ E0805 12:5
+}
+fn r3<'a>(s: &'a str) -> &'static str {
+    *Box::<&str>::from(s)
+//~ E0805 16:5
+}
+fn a1() -> u8 {
+    let b: Box<u8> = Box::from(1u16)
+//~ E0744 20:22
+    *b
+}
+fn a13(n: u8) -> u8 {
+    let b: Box<Box<u8>> = Box::from(n)
+//~ E0744 25:27
+    **b
+}
+fn x1() -> usize {
+    let b: Box<[u8]> = Box::from([1u16, 2])
+//~ E0744 30:24
+    b.len()
+}
+fn x3() -> usize {
+    let b: Box<str> = Box::from(5u8)
+//~ E0744 35:23
+    b.len()
+}
+
+fn main() {}

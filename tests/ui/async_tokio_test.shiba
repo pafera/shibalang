@@ -1,0 +1,12 @@
+// `#[tokio::test]` becomes `#[test]`: a test is already a plain function
+// (E0755), and the `async` on its `fn` goes too.
+#[tokio::test] //~ E0755 3:1
+//~ fix: #[test]
+async fn adds() { //~ E0755 5:1
+//~ fix:
+    println("adds")
+}
+
+fn main() {
+    println("hi")
+}

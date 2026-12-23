@@ -1,0 +1,7 @@
+the quick brown fox
+  jumps   over	the lazy dog  
+
+hello
+a b c d e f
+   
+Rust and shiba, side by side.

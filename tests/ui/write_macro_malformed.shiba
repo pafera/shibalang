@@ -1,0 +1,7 @@
+// `write!` needs a writer and a template literal.
+use std::io
+
+fn main() {
+    let mut out = io::stdout()
+    write!(out) //~ E0013 6:10
+}

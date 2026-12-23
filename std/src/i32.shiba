@@ -1,0 +1,6 @@
+// `std::i32`: Rust's deprecated constant module; `i32::MAX` is the spelling to prefer.
+/// The smallest `i32`.
+pub const MIN: i32 = i32::MIN
+
+/// The largest `i32`.
+pub const MAX: i32 = i32::MAX

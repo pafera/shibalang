@@ -1,0 +1,4 @@
+fn main() {
+    let s = "first half second half"
+    println("{s}")
+}

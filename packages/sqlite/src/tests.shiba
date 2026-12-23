@@ -1,0 +1,951 @@
+//! Tests against the system libsqlite3.
+use std::fs::TempDir
+use std::process::Command
+use std::sync::Mutex
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use pkg::ColumnType
+use pkg::Connection
+use pkg::Flags
+use pkg::Value
+
+fn mem() -> Connection {
+    Connection::open_in_memory().unwrap()
+}
+
+/// The `Ok` values of a per-row query, panicking on a row error.
+fn ok_rows<T>(rows: Vec<pkg::Result<T>>) -> Vec<T> {
+    let mut out = Vec::new()
+    for row in rows {
+        out.push(row.unwrap())
+    }
+    out
+}
+
+/// A scratch directory and a database path inside it.
+fn scratch() -> (TempDir, String) {
+    let dir = TempDir::new().unwrap()
+    let path = dir.path().join("t.db").to_string_lossy()
+    (dir, path)
+}
+
+fn cli_present() -> bool {
+    match Command::new("sqlite3").arg("-version").output() {
+        Ok(out) => out.status.success()
+        Err(_) => false
+    }
+}
+
+#[test]
+fn crud_round_trip() {
+    let db = mem()
+    db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, n REAL)").unwrap()
+    assert_eq(
+        db.execute("INSERT INTO t(name, n) VALUES (?, ?)", &["a".into(), 1.5.into()]).unwrap(),
+        1,
+    )
+    assert_eq(db.last_insert_rowid(), 1)
+    db.execute("INSERT INTO t(name, n) VALUES (?, ?)", &["b".into(), 2.5.into()]).unwrap()
+    assert_eq(db.execute("UPDATE t SET n = n * 2", &[]).unwrap(), 2)
+    assert_eq(db.changes(), 2)
+    let names = ok_rows(
+        db.query_map_rows("SELECT name FROM t ORDER BY id", &[], fn(r) { r.text(0) }),
+    )
+    assert_eq(names, vec!["a".to_string(), "b".to_string()])
+    let n = db.query_row(
+        "SELECT n FROM t WHERE name = ?",
+        &["b".into()],
+        fn(r) { Ok(r.f64(0)) },
+    ).unwrap()
+    assert_eq(n, 5.0)
+    assert_eq(db.execute("DELETE FROM t WHERE id = ?", &[1.into()]).unwrap(), 1)
+    let count = db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(count, 1)
+}
+
+#[test]
+fn every_column_type() {
+    let db = mem()
+    let mut s = db.prepare("SELECT 42, 2.5, 'hi', x'0102', NULL").unwrap()
+    assert(s.step().unwrap(), "one row")
+    assert_eq(s.column_count(), 5)
+    assert(s.column_type(0) == ColumnType::Integer, "int")
+    assert(s.column_type(1) == ColumnType::Real, "real")
+    assert(s.column_type(2) == ColumnType::Text, "text")
+    assert(s.column_type(3) == ColumnType::Blob, "blob")
+    assert(s.column_type(4) == ColumnType::Null, "null")
+    assert(s.column_type(9) == ColumnType::Null, "out of range reads as null")
+    assert_eq(s.column_i64(0), 42)
+    assert_eq(s.column_f64(1), 2.5)
+    assert_eq(s.column_text(2).unwrap(), "hi")
+    // rusqlite's `get::<_, String>` errors on INTEGER/REAL/BLOB too, where
+    // sqlite3_column_text would coerce them; the lossy read still coerces.
+    assert(s.column_text(0).is_err(), "integer is not text")
+    assert(s.column_text(1).is_err(), "real is not text")
+    assert(s.column_text(3).is_err(), "blob is not text")
+    assert_eq(s.column_text_lossy(0), "42")
+    assert_eq(s.column_text_lossy(1), "2.5")
+    assert_eq(s.column_blob(3), vec![1u8, 2u8])
+    assert(s.column_is_null(4), "null")
+    assert_eq(s.column_i64(4), 0)
+    assert_eq(s.column_value(2).unwrap(), Value::Text("hi".to_string()))
+    assert(!s.step().unwrap(), "done")
+}
+
+#[test]
+fn null_blob_empty_large_and_unicode_round_trip() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a, b)").unwrap()
+    let big: String = "x".repeat(1_000_000)
+    let uni = "héllo \u{4e16}\u{754c} \u{1f415}"
+    let blob: Vec<u8> = vec![0u8, 255u8, 0u8, 7u8]
+    let mut big_blob: Vec<u8> = Vec::new()
+    for i in 0..200_000 {
+        big_blob.push(u8::saturating_from(i % 251))
+    }
+    let rows: Vec<(Value, Value)> = vec![
+        (Value::Null, Value::Null),
+        (Value::Text(String::new()), Value::Blob(Vec::new())),
+        (Value::Text(big.clone()), Value::Blob(big_blob.clone())),
+        (Value::Text(uni.to_string()), Value::Blob(blob.clone())),
+        (Value::Text("nul\0inside".to_string()), Value::Integer(-9223372036854775807)),
+        (Value::Real(0.1), Value::Integer(9223372036854775807)),
+    ]
+    for row in &rows {
+        db.execute("INSERT INTO t VALUES (?, ?)", &[row.0.clone(), row.1.clone()]).unwrap()
+    }
+    let got = ok_rows(
+        db.query_map_rows(
+            "SELECT a, b FROM t ORDER BY rowid",
+            &[],
+            fn(r) { Ok((r.value(0)?, r.value(1)?)) },
+        ),
+    )
+    assert_eq(got.len(), rows.len())
+    for (i, item) in rows.iter().enumerate() {
+        assert(got[i] == *item, "row round-trips")
+    }
+    let kinds = ok_rows(
+        db.query_map_rows(
+            "SELECT typeof(a), typeof(b) FROM t WHERE rowid = 2",
+            &[],
+            fn(r) { Ok(r.text(0)? + "/" + &r.text(1)?) },
+        ),
+    )
+    assert(kinds[0] == "text/blob", "empty text and empty blob are not NULL")
+}
+
+#[test]
+fn positional_and_named_binds() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a, b, c)").unwrap()
+    let mut s = db.prepare("INSERT INTO t VALUES (?1, ?2, ?1)").unwrap()
+    assert_eq(s.parameter_count(), 2)
+    s.bind_i64(1, 7).unwrap()
+    s.bind_text(2, "x").unwrap()
+    assert(!s.step().unwrap(), "insert is done")
+    s.reset().unwrap()
+    let mut n = db.prepare("INSERT INTO t VALUES (:a, :b, @c)").unwrap()
+    assert_eq(n.parameter_index(":b").unwrap(), 2)
+    n.bind_named(":a", &Value::Integer(1)).unwrap()
+    n.bind_named(":b", &Value::Real(2.0)).unwrap()
+    n.bind_named("@c", &Value::Null).unwrap()
+    n.step().unwrap()
+    n.reset().unwrap()
+    n.bind_bool(1, true).unwrap()
+    n.bind_blob(2, &[9u8]).unwrap()
+    n.bind_f64(3, 0.5).unwrap()
+    n.step().unwrap()
+    let rows = ok_rows(
+        db.query_map_rows(
+            "SELECT a, b, c FROM t ORDER BY rowid",
+            &[],
+            fn(r) { Ok((r.value(0)?, r.value(1)?, r.value(2)?)) },
+        ),
+    )
+    assert(
+        rows[0] == (Value::Integer(7), Value::Text("x".to_string()), Value::Integer(7)),
+        "positional",
+    )
+    assert(rows[1] == (Value::Integer(1), Value::Real(2.0), Value::Null), "named")
+    assert(rows[2] == (Value::Integer(1), Value::Blob(vec![9u8]), Value::Real(0.5)), "typed")
+}
+
+#[test]
+fn bad_bind_index_and_name_are_errors() {
+    let db = mem()
+    let mut s = db.prepare("SELECT ?").unwrap()
+    assert(s.bind_i64(0, 1).is_err(), "index 0")
+    assert(s.bind_i64(2, 1).is_err(), "past the last parameter")
+    assert(s.bind_named(":nope", &Value::Null).is_err(), "unknown name")
+    assert(db.execute("SELECT ?", &[1.into(), 2.into()]).is_err(), "too many values")
+}
+
+#[test]
+fn bind_all_converts_rust_values() {
+    let db = mem()
+    let got = db.query_row(
+        "SELECT ?, ?, ?, ?, ?, ?",
+        &[
+            5i32.into(),
+            true.into(),
+            "s".into(),
+            Some(2.5).into(),
+            None::<i64>.into(),
+            vec![1u8].into(),
+        ],
+        fn(r) { Ok((r.i64(0), r.i64(1), r.text(2)?, (r.f64(3), r.is_null(4), r.blob(5)))) },
+    ).unwrap()
+    assert_eq(got, (5, 1, "s".to_string(), (2.5, true, vec![1u8])))
+}
+
+#[test]
+fn constraint_errors_are_typed() {
+    let db = mem()
+    db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, u TEXT UNIQUE NOT NULL)").unwrap()
+    db.execute("INSERT INTO t(u) VALUES (?)", &["a".into()]).unwrap()
+    let e = db.execute("INSERT INTO t(u) VALUES (?)", &["a".into()]).unwrap_err()
+    assert(e.is_constraint(), "unique violation")
+    assert(!e.is_busy(), "not busy")
+    assert_eq(e.code, 19)
+    assert_eq(e.extended_code, 2067)
+    assert(e.message.contains("UNIQUE"), "message names the constraint")
+    let e = db.execute("INSERT INTO t(u) VALUES (NULL)", &[]).unwrap_err()
+    assert_eq(e.extended_code, 1299)
+    // the connection and the statement survive the error
+    assert_eq(db.execute("INSERT INTO t(u) VALUES ('b')", &[]).unwrap(), 1)
+}
+
+#[test]
+fn sql_errors_do_not_panic() {
+    let db = mem()
+    let e = db.exec("SELEC 1").unwrap_err()
+    assert_eq(e.code, 1)
+    assert(e.message.contains("syntax"), "syntax error text")
+    assert(db.prepare("SELECT * FROM missing").is_err(), "no table")
+    assert(db.prepare("   ").is_err(), "empty text")
+    assert(db.exec("SELECT 1; SELEC 2").is_err(), "error in a later statement")
+    assert(db.exec("SELECT 'a\0b'").is_err(), "NUL in SQL text")
+    assert(Connection::open("/nonexistent-dir/x.db", Flags::create()).is_err(), "open failure")
+    let e = db.query_row("SELECT 1 WHERE 0", &[], fn(r) { Ok(r.i64(0)) }).unwrap_err()
+    assert(e.message.contains("no rows"), "no row")
+}
+
+#[test]
+fn exec_runs_many_statements() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);").unwrap()
+    let sum = db.query_row("SELECT sum(a) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(sum, 3)
+}
+
+#[test]
+fn column_names_and_reuse() {
+    let db = mem()
+    let mut s = db.prepare("SELECT ?1 AS first, ?1 * 2 AS second").unwrap()
+    assert_eq(s.column_name(0), "first")
+    assert_eq(s.column_name(1), "second")
+    assert_eq(s.column_name(2), "")
+    assert_eq(s.column_index("second").unwrap(), 1)
+    let mut out = Vec::new()
+    for k in 1..4 {
+        let v = s.query_row(&[k.into()], fn(r) { Ok(r.i64(1)) }).unwrap()
+        out.push(v)
+    }
+    assert_eq(out, vec![2i64, 4i64, 6i64])
+    s.clear_bindings().unwrap()
+    s.step().unwrap()
+    assert(s.column_is_null(0), "cleared binding is NULL")
+}
+
+#[test]
+fn null_text_errors_and_query_map_rows_continues() {
+    let db = mem()
+    db.exec("CREATE TABLE t(v TEXT)").unwrap()
+    db.execute("INSERT INTO t VALUES ('a'), (NULL), ('b')", &[]).unwrap()
+    let mut s = db.prepare("SELECT v FROM t ORDER BY rowid").unwrap()
+    s.step().unwrap()
+    assert_eq(s.column_text(0).unwrap(), "a")
+    s.step().unwrap()
+    assert(s.column_text(0).is_err(), "NULL text errors (rusqlite parity)")
+    assert(s.column_blob_checked(0).is_err(), "NULL blob errors")
+    assert_eq(s.column_text_lossy(0), "")
+    assert_eq(s.column_blob(0).len(), 0)
+    s.step().unwrap()
+    assert_eq(s.column_text(0).unwrap(), "b")
+    let got: Vec<pkg::Result<String>> = db.query_map_rows(
+        "SELECT v FROM t ORDER BY rowid",
+        &[],
+        fn(r) { r.text(0) },
+    )
+    assert_eq(got.len(), 3)
+    let first = got[0].clone().unwrap_or_else(fn(_) { String::new() })
+    let first: String = first
+    let third = got[2].clone().unwrap_or_else(fn(_) { String::new() })
+    let third: String = third
+    assert_eq(first, "a")
+    assert(got[1].is_err(), "the bad row is its own Err")
+    assert_eq(third, "b")
+    // The aborting shape is unchanged.
+    assert(
+        db.query_map("SELECT v FROM t ORDER BY rowid", &[], fn(r) { r.text(0) }).is_err(),
+        "query_map still aborts on the first bad row",
+    )
+    assert(
+        db.query_map_cached("SELECT v FROM t ORDER BY rowid", &[], fn(r) { r.text(0) }).is_err(),
+        "query_map_cached still aborts on the first bad row",
+    )
+    // Every per-row entry point keeps the middle row's error.
+    let cached: Vec<pkg::Result<String>> = db.query_map_rows_cached(
+        "SELECT v FROM t ORDER BY rowid",
+        &[],
+        fn(r) { r.text(0) },
+    )
+    assert(cached.len() == 3, "cached row count")
+    assert_eq(cached[0].clone().ok().unwrap(), "a")
+    assert(cached[1].is_err(), "cached bad row is its own Err")
+    assert_eq(cached[2].clone().ok().unwrap(), "b")
+    let from_stmt: Vec<pkg::Result<String>> = s.query_map_rows(&[], fn(r) { r.text(0) })
+    assert(from_stmt.len() == 3, "statement row count")
+    assert(from_stmt[0].clone().is_ok(), "statement first row")
+    assert(from_stmt[1].is_err(), "statement bad row is its own Err")
+    assert(from_stmt[2].clone().is_ok(), "statement third row")
+    // A non-TEXT column read as text is a per-row Err too.
+    db.exec("CREATE TABLE n(v INTEGER)").unwrap()
+    db.execute("INSERT INTO n VALUES (1), (NULL), (2)", &[]).unwrap()
+    let ints: Vec<pkg::Result<String>> = db.query_map_rows(
+        "SELECT v FROM n ORDER BY rowid",
+        &[],
+        fn(r) { r.text(0) },
+    )
+    assert(ints.len() == 3, "non-text row count")
+    assert(ints[0].is_err(), "an integer is not text")
+    assert(ints[1].is_err(), "NULL is not text")
+    assert(ints[2].is_err(), "an integer is not text")
+    // A query that will not prepare, or whose parameters are wrong, is one
+    // Err item (rusqlite's outer Err), never an empty Ok list.
+    let bad: Vec<pkg::Result<i64>> = db.query_map_rows("SELEC 1", &[], fn(r) { Ok(r.i64(0)) })
+    assert(bad.len() == 1 && bad[0].is_err(), "prepare error is one Err")
+    let bad_cached: Vec<pkg::Result<i64>> = db.query_map_rows_cached(
+        "SELEC 1",
+        &[],
+        fn(r) { Ok(r.i64(0)) },
+    )
+    assert(bad_cached.len() == 1 && bad_cached[0].is_err(), "cached prepare error")
+    let wrong: Vec<pkg::Result<i64>> = db.query_map_rows("SELECT ?", &[], fn(r) { Ok(r.i64(0)) })
+    assert(wrong.len() == 1 && wrong[0].is_err(), "parameter count error is one Err")
+}
+
+#[test]
+fn text_that_is_not_utf8_is_an_error_or_lossy() {
+    let db = mem()
+    let mut s = db.prepare("SELECT CAST(x'41ff42' AS TEXT)").unwrap()
+    s.step().unwrap()
+    assert(s.column_text(0).is_err(), "strict read refuses")
+    assert_eq(s.column_text_lossy(0), "A\u{fffd}B")
+}
+
+#[test]
+fn transaction_commits_and_rolls_back() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a INTEGER PRIMARY KEY)").unwrap()
+    db.transaction(
+        fn(tx) {
+            tx.execute("INSERT INTO t VALUES (1)", &[])?
+            tx.execute("INSERT INTO t VALUES (2)", &[])?
+            Ok(())
+        },
+    ).unwrap()
+    let r = db.transaction(
+        fn(tx) {
+            tx.execute("INSERT INTO t VALUES (3)", &[])?
+            tx.execute("INSERT INTO t VALUES (1)", &[])?
+            Ok(())
+        },
+    )
+    assert(r.unwrap_err().is_constraint(), "the duplicate fails the transaction")
+    assert(db.is_autocommit(), "rolled back, no transaction left open")
+    let n = db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert(n == 2, "row 3 was rolled back")
+    let v = db.transaction_immediate(
+        fn(tx) {
+            tx.execute("INSERT INTO t VALUES (10)", &[])?
+            Ok(tx.last_insert_rowid())
+        },
+    ).unwrap()
+    assert_eq(v, 10)
+}
+
+#[test]
+fn user_version_and_journal_mode() {
+    let (_dir, path) = scratch()
+    let db = Connection::open(&path, Flags::create()).unwrap()
+    assert_eq(db.user_version().unwrap(), 0)
+    db.set_user_version(42).unwrap()
+    assert_eq(db.user_version().unwrap(), 42)
+    assert_eq(db.set_journal_mode("WAL").unwrap(), "wal")
+    assert(db.set_journal_mode("wal; DROP TABLE x").is_err(), format("no injection").as_str())
+    drop(db)
+    let again = Connection::open(&path, Flags::read_write()).unwrap()
+    assert(again.user_version().unwrap() == 42, "persisted")
+}
+
+#[test]
+fn read_only_refuses_writes() {
+    let (_dir, path) = scratch()
+    let db = Connection::open(&path, Flags::create()).unwrap()
+    db.exec("CREATE TABLE t(a)").unwrap()
+    drop(db)
+    let ro = Connection::open(&path, Flags::read_only()).unwrap()
+    let e = ro.exec("INSERT INTO t VALUES (1)").unwrap_err()
+    assert(e.code == 8, "SQLITE_READONLY")
+    assert(Connection::open(&format("{path}.missing"), Flags::read_only()).is_err(), "no such file")
+}
+
+#[test]
+fn busy_timeout_with_two_connections() {
+    let (_dir, path) = scratch()
+    let a = Connection::open(&path, Flags::create()).unwrap()
+    assert_eq(a.set_journal_mode("WAL").unwrap(), "wal")
+    a.exec("CREATE TABLE t(a)").unwrap()
+    let b = Connection::open(&path, Flags::create()).unwrap()
+    a.exec("BEGIN IMMEDIATE").unwrap()
+    // A reader is not blocked by the writer in WAL mode.
+    assert_eq(b.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 0)
+    b.busy_timeout(Duration::from_millis(0)).unwrap()
+    let e = b.exec("BEGIN IMMEDIATE").unwrap_err()
+    assert(e.is_busy(), "a second writer is busy at once")
+    b.busy_timeout(Duration::from_millis(200)).unwrap()
+    let t = Instant::now()
+    let e = b.exec("BEGIN IMMEDIATE").unwrap_err()
+    let waited = t.elapsed().as_millis_u64()
+    assert(e.is_busy(), "still busy after the timeout")
+    assert(waited >= 150 && waited < 5000, "it waited about 200 ms")
+    a.exec("COMMIT").unwrap()
+    b.exec("BEGIN IMMEDIATE").unwrap()
+    b.exec("ROLLBACK").unwrap()
+}
+
+#[test]
+fn a_second_thread_waits_out_the_writer() {
+    let (_dir, path) = scratch()
+    let a = Connection::open(&path, Flags::create()).unwrap()
+    a.set_journal_mode("WAL").unwrap()
+    a.exec("CREATE TABLE t(a)").unwrap()
+    a.exec("BEGIN IMMEDIATE").unwrap()
+    let p = path.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let b = Connection::open(&p, Flags::create()).unwrap()
+            b.busy_timeout(Duration::from_secs(5)).unwrap()
+            b.execute("INSERT INTO t VALUES (2)", &[]).unwrap()
+        },
+    )
+    thread::sleep(Duration::from_millis(100))
+    a.execute("INSERT INTO t VALUES (1)", &[]).unwrap()
+    a.exec("COMMIT").unwrap()
+    handle.join().unwrap()
+    let n = a.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(n, 2)
+}
+
+#[test]
+fn reader_sees_committed_rows_while_a_writer_runs() {
+    let (_dir, path) = scratch()
+    let w = Connection::open(&path, Flags::create()).unwrap()
+    w.set_journal_mode("WAL").unwrap()
+    w.exec("CREATE TABLE t(a)").unwrap()
+    let r = Connection::open(&path, Flags::read_only()).unwrap()
+    r.busy_timeout(Duration::from_secs(5)).unwrap()
+    let handle = thread::spawn(
+        move fn() {
+            for i in 0..300 {
+                w.execute("INSERT INTO t VALUES (?)", &[i.into()]).unwrap()
+            }
+        },
+    )
+    let mut last = 0
+    for _ in 0..100 {
+        let n = r.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
+        assert(n >= last, "committed rows never disappear")
+        last = n
+    }
+    handle.join().unwrap()
+    let n = r.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
+    assert_eq(n, 300)
+}
+
+#[test]
+fn another_process_writes_while_we_read() {
+    if !cli_present() {
+        return
+    }
+    let (_dir, path) = scratch()
+    let w = Connection::open(&path, Flags::create()).unwrap()
+    w.set_journal_mode("WAL").unwrap()
+    w.exec("CREATE TABLE t(a)").unwrap()
+    let mut script = String::new()
+    for i in 0..500 {
+        script.push_str(&format("INSERT INTO t VALUES ({i});"))
+    }
+    let mut child = Command::new("sqlite3").arg(&path).arg(&script).spawn().unwrap()
+    let mut last = 0
+    loop {
+        let n = w.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
+        assert(n >= last, "counts only grow")
+        last = n
+        if child.try_wait().unwrap().is_some() {
+            break
+        }
+    }
+    let n = w.query_row("SELECT count(*) FROM t", &[], fn(x) { Ok(x.i64(0)) }).unwrap()
+    assert_eq(n, 500)
+}
+
+#[test]
+fn reads_a_database_made_by_the_sqlite3_cli() {
+    if !cli_present() {
+        return
+    }
+    let (_dir, path) = scratch()
+    let out = Command::new("sqlite3").arg(&path).arg(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, name TEXT, w REAL, b BLOB); INSERT INTO p VALUES (1, 'ada', 1.5, x'beef'), (2, NULL, 2.5, NULL); PRAGMA user_version = 7;",
+    ).output().unwrap()
+    assert(out.status.success(), "the CLI wrote the file")
+    let db = Connection::open(&path, Flags::read_only()).unwrap()
+    assert_eq(db.user_version().unwrap(), 7)
+    let rows = ok_rows(
+        db.query_map_rows(
+            "SELECT id, name, w, b FROM p ORDER BY id",
+            &[],
+            fn(r) { Ok((r.i64(0), r.is_null(1), r.f64(2), r.blob(3))) },
+        ),
+    )
+    assert_eq(rows, vec![(1i64, false, 1.5, vec![0xbeu8, 0xefu8]), (2i64, true, 2.5, Vec::new())])
+}
+
+#[test]
+fn compile_options_and_fts5() {
+    assert(Connection::version().starts_with("3."), "a 3.x library")
+    let opts = Connection::compile_options()
+    println("sqlite {} with {} compile options", Connection::version(), opts.len())
+    assert(!opts.is_empty(), "options are listed")
+    if !Connection::has_fts5() {
+        println("FTS5 not available: skipped")
+        return
+    }
+    let db = mem()
+    db.exec("CREATE VIRTUAL TABLE docs USING fts5(body)").unwrap()
+    db.execute("INSERT INTO docs VALUES (?)", &["the quick brown fox".into()]).unwrap()
+    db.execute("INSERT INTO docs VALUES (?)", &["lazy dogs sleep".into()]).unwrap()
+    let hits = ok_rows(
+        db.query_map_rows(
+            "SELECT body FROM docs WHERE docs MATCH ?",
+            &["fox".into()],
+            fn(r) { r.text(0) },
+        ),
+    )
+    assert_eq(hits, vec!["the quick brown fox".to_string()])
+}
+
+#[test]
+fn connections_move_between_threads() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a)").unwrap()
+    let handle = thread::spawn(
+        move fn() {
+            db.execute("INSERT INTO t VALUES (1)", &[]).unwrap()
+            db.last_insert_rowid()
+        },
+    )
+    assert_eq(handle.join().unwrap(), 1)
+}
+
+#[test]
+fn ten_thousand_inserts_reuse_one_statement() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a INTEGER, b TEXT, c REAL)").unwrap()
+    let start = Instant::now()
+    db.transaction(
+        fn(tx) {
+            let mut s = tx.prepare("INSERT INTO t VALUES (?, ?, ?)")?
+            for i in 0..10_000 {
+                s.bind_i64(1, i)?
+                s.bind_text(2, "row")?
+                s.bind_f64(3, 0.5)?
+                s.step()?
+                s.reset()?
+            }
+            Ok(())
+        },
+    ).unwrap()
+    let ms = start.elapsed().as_millis_u64()
+    println("10000 inserts in one transaction, one prepared statement: {ms} ms")
+    assert(ms < 5000, "10000 prepared inserts are fast")
+    let sum = db.query_row(
+        "SELECT count(*), sum(a) FROM t",
+        &[],
+        fn(r) { Ok((r.i64(0), r.i64(1))) },
+    ).unwrap()
+    assert_eq(sum, (10_000, 49_995_000))
+}
+
+#[test]
+fn pragma_query_and_update() {
+    let db = mem()
+    assert_eq(db.pragma_query("foreign_keys").unwrap(), Value::Integer(0))
+    db.pragma_update("foreign_keys", 1).unwrap()
+    assert_eq(db.pragma_query("foreign_keys").unwrap(), Value::Integer(1))
+    db.pragma_update("synchronous", "NORMAL").unwrap()
+    assert_eq(db.pragma_query("synchronous").unwrap(), Value::Integer(1))
+    db.pragma_update("main.user_version", 7).unwrap()
+    assert_eq(db.user_version().unwrap(), 7)
+    assert_eq(db.pragma_query("main.user_version").unwrap(), Value::Integer(7))
+    // a pragma that answers a row on update, and one with no value at all
+    let (_dir, path) = scratch()
+    let file = Connection::open(&path, Flags::create()).unwrap()
+    file.pragma_update("journal_mode", "WAL").unwrap()
+    assert_eq(file.pragma_query("journal_mode").unwrap(), Value::Text("wal".to_string()))
+    assert_eq(db.pragma_query("shrink_memory").unwrap(), Value::Null)
+    // names are identifiers: nothing is spliced into the SQL
+    for bad in ["", "a b", "x; DROP TABLE t", ".a", "a.", "a.b.c", "a-b"] {
+        assert(db.pragma_query(bad).is_err(), bad)
+        assert(db.pragma_update(bad, 1).is_err(), bad)
+    }
+    assert(db.pragma_update("foreign_keys", Value::Null).is_err(), "null")
+    assert(db.pragma_update("foreign_keys", 1.5).is_ok(), "real")
+    // text is quoted
+    db.exec("CREATE TABLE t(a)").unwrap()
+    db.pragma_update("synchronous", "x'; DROP TABLE t; --").unwrap()
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 0)
+}
+
+#[test]
+fn columns_by_name() {
+    let db = mem()
+    db.exec("CREATE TABLE t(id INTEGER, name TEXT, score REAL, data BLOB, note TEXT)").unwrap()
+    db.execute(
+        "INSERT INTO t VALUES (?, ?, ?, ?, NULL)",
+        &[7.into(), "ada".into(), 2.5.into(), vec![1u8, 2].into()],
+    ).unwrap()
+    let mut s = db.prepare("SELECT id, name AS who, score, data, note FROM t").unwrap()
+    assert_eq(s.column_index("who"), Some(1))
+    assert_eq(s.column_index("name"), None)
+    assert(s.step().unwrap(), "a row")
+    assert_eq(s.get_i64_by_name("id").unwrap(), 7)
+    assert_eq(s.get_text_by_name("who").unwrap(), "ada".to_string())
+    assert_eq(s.get_text_lossy_by_name("who").unwrap(), "ada".to_string())
+    assert_eq(s.get_f64_by_name("score").unwrap(), 2.5)
+    assert_eq(s.get_blob_by_name("data").unwrap(), vec![1u8, 2])
+    assert_eq(s.get_value_by_name("id").unwrap(), Value::Integer(7))
+    assert_eq(s.is_null_by_name("note").unwrap(), true)
+    assert_eq(s.is_null_by_name("id").unwrap(), false)
+    let missing = s.get_i64_by_name("nope").unwrap_err()
+    assert_eq(missing.code, 25)
+    assert(missing.message.contains("no column nope"), "names the column")
+    let row = db.query_row(
+        "SELECT id, name FROM t",
+        &[],
+        fn(r) {
+            Ok((r.get_i64_by_name("id")?, r.get_text_by_name("name")?, r.column_index("name")))
+        },
+    ).unwrap()
+    assert_eq(row, (7, "ada".to_string(), Some(1)))
+}
+
+#[test]
+fn path_and_readonly() {
+    let db = mem()
+    assert_eq(db.path(), None)
+    assert(!db.is_readonly(), "memory is writable")
+    let (_dir, path) = scratch()
+    {
+        let rw = Connection::open(&path, Flags::create()).unwrap()
+        rw.exec("CREATE TABLE t(a)").unwrap()
+        assert(rw.path().unwrap().ends_with("t.db"), "the file")
+        assert(!rw.is_readonly(), "read-write")
+    }
+    let ro = Connection::open(&path, Flags::read_only()).unwrap()
+    assert(ro.is_readonly(), "read-only")
+    assert(ro.exec("CREATE TABLE u(a)").is_err(), "writes are refused")
+}
+
+#[test]
+fn a_cached_statement_is_prepared_once_and_returns_clean() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a INTEGER, b TEXT)").unwrap()
+    assert_eq(db.cached_statements(), 0)
+    {
+        let mut s = db.prepare_cached("INSERT INTO t VALUES (?, ?)").unwrap()
+        s.bind_i64(1, 1).unwrap()
+        s.bind_text(2, "x").unwrap()
+        s.step().unwrap()
+        // dropped with bindings set and the statement not reset
+    }
+    assert_eq(db.cached_statements(), 1)
+    let mut s = db.prepare_cached("INSERT INTO t VALUES (?, ?)").unwrap()
+    assert_eq(db.cached_statements(), 0)
+    s.step().unwrap()
+    drop(s)
+    // the bindings were cleared: a NULL row
+    let nulls = db.query_row(
+        "SELECT count(*) FROM t WHERE a IS NULL",
+        &[],
+        fn(r) { Ok(r.i64(0)) },
+    ).unwrap()
+    assert_eq(nulls, 1)
+    // the same text twice at once: two statements, one kept
+    let a = db.prepare_cached("SELECT 1").unwrap()
+    let b = db.prepare_cached("SELECT 1").unwrap()
+    drop(a)
+    drop(b)
+    assert_eq(db.cached_statements(), 2)
+    // a schema change reprepares by itself
+    db.exec("ALTER TABLE t ADD COLUMN c").unwrap()
+    assert_eq(db.execute_cached("INSERT INTO t(a) VALUES (?)", &[5.into()]).unwrap(), 1)
+}
+
+#[test]
+fn the_cache_is_a_lru_and_can_be_resized_or_off() {
+    let db = mem()
+    assert_eq(db.statement_cache_capacity(), 16)
+    db.set_statement_cache_capacity(2)
+    for sql in ["SELECT 1", "SELECT 2", "SELECT 3"] {
+        let _ = db.query_row_cached(sql, &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    }
+    assert_eq(db.cached_statements(), 2)
+    // "SELECT 1" was the least recently used and is gone; touching 2 keeps it
+    let _ = db.query_row_cached("SELECT 2", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    let _ = db.query_row_cached("SELECT 4", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    let held = db.prepare_cached("SELECT 2").unwrap()
+    assert_eq(db.cached_statements(), 1)
+    drop(held)
+    let one = db.prepare_cached("SELECT 3")
+    assert_eq(db.cached_statements(), 2)
+    drop(one)
+    db.set_statement_cache_capacity(1)
+    assert_eq(db.cached_statements(), 1)
+    db.set_statement_cache_capacity(0)
+    assert_eq(db.cached_statements(), 0)
+    let _ = db.execute_cached("SELECT 1", &[]).unwrap()
+    assert_eq(db.cached_statements(), 0)
+    db.set_statement_cache_capacity(4)
+    let _ = db.execute_cached("SELECT 1", &[]).unwrap()
+    db.flush_statement_cache()
+    assert_eq(db.cached_statements(), 0)
+}
+
+#[test]
+fn cached_statements_are_finalized_before_the_file_closes() {
+    let (_dir, path) = scratch()
+    {
+        let db = Connection::open(&path, Flags::create()).unwrap()
+        db.pragma_update("journal_mode", "WAL").unwrap()
+        db.exec("CREATE TABLE t(a)").unwrap()
+        for i in 0..10 {
+            db.execute_cached("INSERT INTO t VALUES (?)", &[i.into()]).unwrap()
+        }
+        db.query_row_cached("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+        assert_eq(db.cached_statements(), 2)
+        assert_eq(db.open_statements(), 2)
+        let held = db.prepare_cached("SELECT 1").unwrap()
+        assert_eq(db.open_statements(), 3)
+        drop(held)
+        db.flush_statement_cache()
+        assert_eq(db.open_statements(), 0)
+        db.execute_cached("INSERT INTO t VALUES (?)", &[10.into()]).unwrap()
+        assert_eq(db.open_statements(), 1)
+        // the drop finalizes the rest before sqlite3_close_v2
+    }
+    let db = Connection::open(&path, Flags::read_only()).unwrap()
+    let n = db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(n, 11)
+}
+
+static GLOBAL: Mutex<Option<Connection>> = Mutex::new(None)
+
+#[test]
+fn a_connection_in_a_global_reuses_its_statements() {
+    {
+        let db = Connection::open_in_memory().unwrap()
+        db.exec("CREATE TABLE t(a INTEGER)").unwrap()
+        *GLOBAL.lock() = Some(db)
+    }
+    let insert = fn(n: i64) -> i64 {
+        let guard = GLOBAL.lock()
+        let db = guard.as_ref().unwrap()
+        let mut s = db.prepare_cached("INSERT INTO t VALUES (?)").unwrap()
+        s.bind_i64(1, n).unwrap()
+        s.step().unwrap()
+        db.last_insert_rowid()
+    }
+    for i in 0..100 {
+        insert(i)
+    }
+    let guard = GLOBAL.lock()
+    let db = guard.as_ref().unwrap()
+    assert_eq(db.cached_statements(), 1)
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 100)
+}
+
+#[test]
+fn file_backed_inserts_in_one_transaction() {
+    let (_dir, path) = scratch()
+    let db = Connection::open(&path, Flags::create()).unwrap()
+    db.pragma_update("journal_mode", "WAL").unwrap()
+    db.exec("CREATE TABLE t(a INTEGER, b TEXT, c REAL)").unwrap()
+    let mut rows = 0
+    let mut ms = Vec::new()
+    for sync in ["FULL", "NORMAL"] {
+        db.pragma_update("synchronous", sync).unwrap()
+        let start = Instant::now()
+        db.transaction(
+            fn(tx) {
+                let mut s = tx.prepare("INSERT INTO t VALUES (?, ?, ?)")?
+                for i in 0..10_000 {
+                    s.bind_i64(1, i)?
+                    s.bind_text(2, "row")?
+                    s.bind_f64(3, 0.5)?
+                    s.step()?
+                    s.reset()?
+                }
+                Ok(())
+            },
+        ).unwrap()
+        rows += 10_000
+        ms.push(start.elapsed().as_millis_u64())
+    }
+    println(
+        "10000 file-backed WAL inserts in one transaction: {} ms (synchronous FULL), {} ms (NORMAL)",
+        ms[0],
+        ms[1],
+    )
+    assert(ms[0] < 5000 && ms[1] < 5000, "file-backed inserts are fast")
+    let n = db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(n, rows)
+}
+
+// ---- panics and rollback ----
+#[cfg(panic = "unwind")]
+#[test]
+fn a_panic_inside_a_transaction_rolls_it_back() {
+    let start = mem()
+    start.exec("CREATE TABLE t(a INTEGER)").unwrap()
+    // A spawned thread unwinds; the connection comes back out of it.
+    let (db, caught) = thread::spawn(
+        move fn() {
+            let db = start
+            let caught = std::panic::catch(
+                fn() {
+                    let _ = db.transaction::<(), _>(
+                        fn(tx) {
+                            tx.execute("INSERT INTO t VALUES (1)", &[])?
+                            panic("boom")
+                        },
+                    )
+                },
+            ).is_err()
+            (db, caught)
+        },
+    ).join().unwrap()
+    assert(caught, "the panic was caught")
+    assert(db.is_autocommit(), "no transaction left open")
+    let n = db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap()
+    assert_eq(n, 0)
+    db.transaction(
+        fn(tx) { tx.execute("INSERT INTO t VALUES (2)", &[]).map(fn(_) { () }) },
+    ).unwrap()
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 1)
+}
+
+/// Hands the connection back as its thread unwinds.
+struct Back {
+    db: Option<Connection>
+    to: std::sync::Sender<Connection>
+}
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        if let Some(db) = self.db.take() {
+            let _ = self.to.send(db)
+        }
+    }
+}
+
+/// A panic in a spawned thread unwinds: the guard rolls back
+/// before the connection leaves the thread.
+#[test]
+fn a_thread_panic_inside_a_transaction_rolls_it_back() {
+    let start = mem()
+    start.exec("CREATE TABLE t(a INTEGER)").unwrap()
+    let (to, from) = std::sync::channel::<Connection>()
+    let joined = thread::spawn(
+        move fn() {
+            let back = Back { db: Some(start), to }
+            let _ = back.db.as_ref().unwrap().transaction::<(), _>(
+                fn(tx) {
+                    tx.execute("INSERT INTO t VALUES (1)", &[])?
+                    panic("boom")
+                },
+            )
+        },
+    ).join()
+    assert(joined.is_err(), "the thread panicked")
+    let db = from.recv().unwrap()
+    assert(db.is_autocommit(), "no transaction left open")
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 0)
+}
+
+#[test]
+fn execute_refuses_trailing_statements_but_exec_runs_them() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a INTEGER)").unwrap()
+    let err = db.execute("INSERT INTO t VALUES (1); DROP TABLE t", &[]).unwrap_err()
+    assert_eq(err.code, 21)
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 0)
+    assert(db.query_row("SELECT 1; SELECT 2", &[], fn(r) { Ok(r.i64(0)) }).is_err(), "query_row")
+    let rows = db.query_map_rows("SELECT 1; SELECT 2", &[], fn(r) { Ok(r.i64(0)) })
+    assert(rows.len() == 1 && rows[0].is_err(), "query_map_rows")
+    assert(db.execute_cached("INSERT INTO t VALUES (1); DROP TABLE t", &[]).is_err(), "cached")
+    // Whitespace, `;` and comments after the statement are fine.
+    db.execute("INSERT INTO t VALUES (1) ; \n -- done\n /* x */ ;", &[]).unwrap()
+    db.execute("INSERT INTO t VALUES (2);", &[]).unwrap()
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 2)
+    db.exec("INSERT INTO t VALUES (3); INSERT INTO t VALUES (4)").unwrap()
+    assert_eq(db.query_row("SELECT count(*) FROM t", &[], fn(r) { Ok(r.i64(0)) }).unwrap(), 4)
+}
+
+#[test]
+fn the_parameter_count_must_match() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a, b)").unwrap()
+    let none = db.execute("INSERT INTO t VALUES (?, ?)", &[Value::Integer(1)])
+    assert_eq(none.unwrap_err().code, 25)
+    assert(
+        db.execute("INSERT INTO t VALUES (?, ?)", &[1.into(), 2.into(), 3.into()]).is_err(),
+        "check",
+    )
+    assert(db.query_row("SELECT ?", &[], fn(r) { Ok(r.i64(0)) }).is_err(), "check")
+    let rows = db.query_map_rows_cached("SELECT ?, ?", &[1.into()], fn(r) { Ok(r.i64(0)) })
+    assert(rows.len() == 1 && rows[0].is_err(), "check")
+    assert_eq(db.execute("INSERT INTO t VALUES (?, ?)", &[1.into(), 2.into()]).unwrap(), 1)
+    assert_eq(db.execute("DELETE FROM t", &[]).unwrap(), 1)
+}
+
+#[test]
+fn a_cached_statement_cannot_be_swapped_and_returns_clean() {
+    let db = mem()
+    db.exec("CREATE TABLE t(a)").unwrap()
+    {
+        let mut s = db.prepare_cached("SELECT ?1 UNION ALL SELECT ?1").unwrap()
+        s.bind_i64(1, 7).unwrap()
+        assert(s.step().unwrap(), "mid-step")
+    }
+    let mut again = db.prepare_cached("SELECT ?1 UNION ALL SELECT ?1").unwrap()
+    assert_eq(db.cached_statements(), 0)
+    assert(again.step().unwrap(), "check")
+    assert(again.column_is_null(0), "bindings were cleared")
+    assert_eq(again.parameter_count(), 1)
+}

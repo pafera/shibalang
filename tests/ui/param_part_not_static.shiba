@@ -1,0 +1,76 @@
+// A reference a call takes into a parameter's referent (`Option<i64>`'s
+// `i64`, a map's value, a field) keeps the parameter's region.
+use std::collections::{BTreeMap, HashMap}
+use std::json::Value
+
+struct W<T> {
+    inner: T
+}
+
+impl<T> W<T> {
+    fn get(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
+fn map(m: &mut HashMap<i64, i64>) -> &'static mut i64 {
+    m.get_mut(&1).unwrap() //~ E0805 17:5
+}
+
+fn option(o: &mut Option<i64>) -> &'static mut i64 {
+    o.as_mut().unwrap() //~ E0805 21:5
+}
+
+fn btree(m: &mut BTreeMap<i64, i64>) -> Option<&'static mut i64> {
+    m.get_mut(&1) //~ E0805 25:5
+}
+
+fn shared(m: &HashMap<i64, String>) -> &'static String {
+    m.get(&1).unwrap() //~ E0805 29:5
+}
+
+fn field(w: &mut W<i64>) -> &'static mut i64 {
+    w.get() //~ E0805 33:5
+}
+
+fn slice(v: &[&str]) -> &'static str {
+    v[0] //~ E0805 37:5
+}
+
+fn slice_mut(v: &mut [&str]) -> &'static str {
+    v[0] //~ E0805 41:5
+}
+
+fn slice_call(v: &[&str]) -> &'static str {
+    *v.first().unwrap() //~ E0805 45:5
+}
+
+fn slice_part(v: &[i64]) -> &'static i64 {
+    v.first().unwrap() //~ E0805 49:5
+}
+
+fn slice_part_mut(v: &mut [i64]) -> &'static mut i64 {
+    v.first_mut().unwrap() //~ E0805 53:5
+}
+
+fn json(v: &Value) -> &'static Vec<Value> {
+    v.as_array().unwrap() //~ E0805 57:5
+}
+
+fn json_mut(v: &mut Value) -> &'static mut Vec<Value> {
+    v.as_array_mut().unwrap() //~ E0805 61:5
+}
+
+fn chunk(v: &[u8]) -> &[u8; 4] {
+    loop {}
+}
+
+fn array(v: &[u8]) -> &'static [u8; 4] {
+    chunk(v) //~ E0805 69:5
+}
+
+fn byte(s: &str) -> &'static u8 {
+    s.as_bytes().first().unwrap() //~ E0805 73:5
+}
+
+fn main() {}

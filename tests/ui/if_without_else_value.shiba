@@ -1,0 +1,13 @@
+// An `if` with no `else` whose block ends in a value, where `()` is
+// wanted, says why and offers `let _ =`.
+fn report(x: i32) {
+    if x > 2 {
+        x
+//~ E0710 5:9
+//~ fix: let _ = 
+    }
+}
+
+fn main() {
+    report(3)
+}

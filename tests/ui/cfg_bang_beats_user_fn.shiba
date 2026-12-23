@@ -1,0 +1,11 @@
+//! `cfg!(..)` is the builtin whatever else is in scope, as Rust's macro
+//! always wins over a name. Only the plain `cfg(..)` call is the user's — and
+//! because dropping the `!` here would call that function, the fix is a
+//! `likely` one, so no certain fix is reported.
+fn cfg(n: i32) -> i32 {
+    n + 1
+}
+
+fn main() {
+    println("{} {}", cfg!(test), cfg(1)) //~ W0006 10:25
+}

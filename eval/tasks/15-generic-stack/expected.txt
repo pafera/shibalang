@@ -1,0 +1,25 @@
+7
+7
+error: empty
+error: need two values
+1
+2
+5
+history:
+dup
+peek
+size
+sub
+push 2
+push 7
+size
+sub
+push -25
+mul
+dup
+push 10
+pop
+peek
+add
+push 4
+push 3

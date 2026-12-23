@@ -1,0 +1,150 @@
+//! stdout:
+//! a l 11 2 8 8
+//! 6 2 2 0 0 2
+//! 2 2 2 2 4 5
+//! 5 q
+//! 4
+//! 2 2 3 2 A 7 4
+// `as fn(..)` and a `fn` pointer made from a value.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn lit(x: &str) -> &'static str {
+    "l"
+}
+
+fn gen<T>(x: T) -> T {
+    x
+}
+
+struct K { n: i64 }
+
+impl K {
+    fn get(&self, d: i64) -> i64 {
+        self.n + d
+    }
+}
+
+const C: fn(i64) -> i64 = inc as fn(i64) -> i64
+
+static TS: [fn(i64) -> i64; 2] = [inc as fn(i64) -> i64, inc]
+
+fn pick(b: bool) -> fn(i64) -> i64 {
+    if b {
+        inc as fn(i64) -> i64
+    } else {
+        fn(x) { x * 3 }
+    }
+}
+
+fn via<F>(f: F, x: i64) -> i64 where F: Fn(i64) -> i64 {
+    f(x)
+}
+
+fn choose(c: bool) -> fn(&str) -> &str {
+    if c {
+        id as fn(&str) -> &str
+    } else {
+        lit
+    }
+}
+
+fn chosen(b: bool) -> i64 {
+    let f = if b {
+        inc as fn(i64) -> i64
+    } else {
+        C as fn(i64) -> i64
+    }
+    f(10)
+}
+
+fn mk<F>(f: F) -> F where F: Fn(i64) -> i64 {
+    f
+}
+
+fn generic<T>(x: T) -> T {
+    (gen::<T> as fn(T) -> T)(x)
+}
+
+fn main() {
+    let p: fn(i64) -> i64 = mk(inc)
+    let q: fn(i64) -> i64 = mk(fn(x) { x + 7 })
+    println(
+        "{} {} {} {} {} {}",
+        choose(true)("a"),
+        choose(false)("a"),
+        chosen(true),
+        p(1),
+        q(1),
+        generic(8),
+    )
+    let k = K { n: 5 }
+    let m = K::get as fn(&K, i64) -> i64
+    let f = inc
+    let g = f as fn(i64) -> i64
+    let h: fn(i64) -> i64 = f
+    let c = fn(x) { x - 1 }
+    let d = c as fn(i64) -> i64
+    let e = fn(x) { x - 1 } as fn(i64) -> i64
+    let i = if k.n > 2 {
+        inc
+    } else {
+        gen
+    } as fn(i64) -> i64
+    let j = {
+        inc
+    } as fn(i64) -> i64
+    let l = match k.n {
+        1 => inc as fn(i64) -> i64
+        2 => gen
+        _ => fn(x) { x * 2 }
+    }
+    let s = g as fn(i64) -> i64
+    println("{} {} {} {} {} {}", m(&k, 1), g(1), h(1), d(1), e(1), i(1))
+    println(
+        "{} {} {} {} {} {}",
+        j(1),
+        l(1),
+        s(1),
+        C(1),
+        TS[0](1) + TS[1](1),
+        pick(true)(1) + pick(false)(1),
+    )
+    println("{} {}", via(inc as fn(i64) -> i64, 4), (id as fn(&str) -> &str)("q"))
+    let n = gen as fn(_) -> _
+    println("{}", n(4))
+    infer()
+}
+
+fn ret(b: bool) -> i64 {
+    let f = if b {
+        inc
+    } else {
+        return 4
+    } as fn(i64) -> i64
+    f(1)
+}
+
+fn infer() {
+    let f = inc as _
+    let g: fn(i64) -> i64 = f
+    let c = fn(x) { x * 2 }
+    let mut h = c as _
+    h = g
+    let k: fn(i64) -> i64 = fn(x) { x * 3 } as _
+    let i = if true {
+        inc as fn(i64) -> i64
+    } else {
+        inc as _
+    }
+    let p: *const i64 = 0 as _
+    let z: char = 65 as _
+    let y = 7 as _
+    let w: u8 = y
+    println("{} {} {} {} {z} {w} {}", g(1), h(1), k(1), i(1), ret(false))
+}

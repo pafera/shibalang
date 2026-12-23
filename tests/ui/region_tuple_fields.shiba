@@ -1,0 +1,31 @@
+// An aggregate keeps each field's loans apart, so a `'static` literal
+// beside a borrowed `&str` does not take the borrow's region.
+fn o24(s: &str) -> &'static str {
+    let p = ("k", s)
+    p.0
+}
+
+fn o22(s: &str) -> &'static str {
+    let r = if s.len() > 3 { Ok("a") } else { Err(s) }
+    match r {
+        Ok(x) => x
+        Err(e) => "err"
+    }
+}
+
+fn o25(s: &str) -> &'static str {
+    let mut best = ("k", s)
+    best = ("j", s)
+    best.0
+}
+
+// The borrowed field still holds the borrow (rustc rejects).
+fn bad(s: &str) -> &'static str {
+    let p = (s, "k")
+//~ E0805 26:5
+    p.0
+}
+
+fn main() {
+    println("{} {} {} {}", o24("abc"), o22("abc"), o25("abc"), o24("a"))
+}

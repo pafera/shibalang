@@ -1,0 +1,312 @@
+//! Colours, attribute bits, and the SGR bytes they become.
+//!
+//! The colour model is ratatui's `Color` reduced to the sixteen ANSI slots, `Indexed`, `Rgb` and `Reset`. A terminal that
+//! cannot show a colour gets the nearest one it can, chosen by distance in the
+//! palette it actually has, so a truecolor theme stays legible at 16 colours.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+/// One colour a cell can carry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Color {
+    /// The terminal's own default foreground or background.
+    Reset
+    Black
+    Red
+    Green
+    Yellow
+    Blue
+    Magenta
+    Cyan
+    Gray
+    DarkGray
+    LightRed
+    LightGreen
+    LightYellow
+    LightBlue
+    LightMagenta
+    LightCyan
+    White
+    /// One of the 256 palette entries.
+    Indexed(u8)
+    /// 24-bit colour.
+    Rgb(u8, u8, u8)
+}
+
+/// How many colours the terminal can show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Depth {
+    /// No colour at all (`NO_COLOR`).
+    Mono
+    /// The sixteen ANSI slots.
+    Ansi16
+    /// The xterm 256 palette.
+    Ansi256
+    /// 24-bit colour.
+    TrueColor
+}
+
+/// The sixteen ANSI slots as RGB, in the xterm defaults' order.
+const PALETTE16: [(u8, u8, u8); 16] = [
+    (0, 0, 0),
+    (128, 0, 0),
+    (0, 128, 0),
+    (128, 128, 0),
+    (0, 0, 128),
+    (128, 0, 128),
+    (0, 128, 128),
+    (192, 192, 192),
+    (128, 128, 128),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (0, 0, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+]
+
+/// The six levels of the 6x6x6 colour cube.
+const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255]
+
+/// The 256-palette entry `index` as RGB.
+pub fn palette256(index: u8) -> (u8, u8, u8) {
+    if index < 16 {
+        return PALETTE16[index as usize]
+    }
+    if index < 232 {
+        let n = (index - 16) as usize
+        return (CUBE[n / 36], CUBE[n % 36 / 6], CUBE[n % 6])
+    }
+    let level = 8 + 10 * (index - 232)
+    (level, level, level)
+}
+
+fn distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> i32 {
+    let dr = diff(a.0, b.0)
+    let dg = diff(a.1, b.1)
+    let db = diff(a.2, b.2)
+    dr * dr + dg * dg + db * db
+}
+
+fn diff(a: u8, b: u8) -> i32 {
+    let left = a as i32
+    let right = b as i32
+    if left > right {
+        return left - right
+    }
+    right - left
+}
+
+/// The palette entry of the first `count` that is closest to `(r, g, b)`.
+fn nearest(r: u8, g: u8, b: u8, count: u16) -> u8 {
+    let mut best: u8 = 0
+    let mut best_distance = -1
+    for index in 0..count {
+        let at = palette256(u8::saturating_from(index))
+        let d = distance((r, g, b), at)
+        if best_distance < 0 || d < best_distance {
+            best_distance = d
+            best = u8::saturating_from(index)
+        }
+    }
+    best
+}
+
+/// `color` as one of the sixteen slots, by nearest RGB.
+pub fn to_ansi16(color: Color) -> u8 {
+    match color {
+        Color::Reset => 7
+        Color::Black => 0
+        Color::Red => 1
+        Color::Green => 2
+        Color::Yellow => 3
+        Color::Blue => 4
+        Color::Magenta => 5
+        Color::Cyan => 6
+        Color::Gray => 7
+        Color::DarkGray => 8
+        Color::LightRed => 9
+        Color::LightGreen => 10
+        Color::LightYellow => 11
+        Color::LightBlue => 12
+        Color::LightMagenta => 13
+        Color::LightCyan => 14
+        Color::White => 15
+        Color::Indexed(index) => nearest(
+            palette256(index).0,
+            palette256(index).1,
+            palette256(index).2,
+            16,
+        )
+        Color::Rgb(r, g, b) => nearest(r, g, b, 16)
+    }
+}
+
+/// `color` as one of the 256 palette entries, by nearest RGB.
+pub fn to_ansi256(color: Color) -> u8 {
+    match color {
+        Color::Indexed(index) => index
+        Color::Reset => 7
+        Color::Rgb(r, g, b) => nearest(r, g, b, 256)
+        _ => to_ansi16(color)
+    }
+}
+
+/// The named colour of ANSI slot `index` (0-15).
+pub fn from_ansi16(index: u8) -> Color {
+    match index {
+        0 => Color::Black
+        1 => Color::Red
+        2 => Color::Green
+        3 => Color::Yellow
+        4 => Color::Blue
+        5 => Color::Magenta
+        6 => Color::Cyan
+        7 => Color::Gray
+        8 => Color::DarkGray
+        9 => Color::LightRed
+        10 => Color::LightGreen
+        11 => Color::LightYellow
+        12 => Color::LightBlue
+        13 => Color::LightMagenta
+        14 => Color::LightCyan
+        _ => Color::White
+    }
+}
+
+/// `color` at `depth`: unchanged when the terminal can show it, otherwise the
+/// nearest colour it can.
+///
+/// A downgrade to `Ansi16` lands on a *named* colour, never on `Indexed`: the
+/// sixteen-colour SGR codes are `30`-`37`/`90`-`97`, and an `Indexed` value
+/// would be written as `38;5;N`, which such a terminal ignores.
+pub fn downgrade(color: Color, depth: Depth) -> Color {
+    match depth {
+        Depth::TrueColor => color
+        Depth::Ansi256 => match color {
+            Color::Rgb(_, _, _) => Color::Indexed(to_ansi256(color))
+            _ => color
+        }
+        Depth::Ansi16 => match color {
+            Color::Rgb(_, _, _) | Color::Indexed(_) => from_ansi16(to_ansi16(color))
+            _ => color
+        }
+        Depth::Mono => Color::Reset
+    }
+}
+
+/// The depth the environment describes, `NO_COLOR` first.
+///
+/// An explicit `SHIBACODE_COLOR` wins, then `COLORTERM`, then `TERM`, and a
+/// terminal that says nothing is assumed to have sixteen colours.
+/// `NO_COLOR` is presence-with-content (`NO_COLOR=0` still means no colour).
+pub fn detect_depth(
+    shibacode_color: Option<&str>,
+    colorterm: Option<&str>,
+    term: Option<&str>,
+    no_color: bool,
+) -> Depth {
+    if no_color {
+        return Depth::Mono
+    }
+    if let Some(text) = shibacode_color {
+        match text.trim() {
+            "truecolor" => return Depth::TrueColor
+            "256" => return Depth::Ansi256
+            "16" => return Depth::Ansi16
+            _ => {}
+        }
+    }
+    if let Some(value) = colorterm {
+        if value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit") {
+            return Depth::TrueColor
+        }
+    }
+    if let Some(value) = term {
+        if value.contains("256color") {
+            return Depth::Ansi256
+        }
+    }
+    Depth::Ansi16
+}
+
+/// `NO_COLOR` as the no-color.org convention reads it: set and non-empty.
+pub fn no_color_from(value: Option<&str>) -> bool {
+    match value {
+        Some(text) => !text.is_empty()
+        None => false
+    }
+}
+
+/// The SGR parameters that select `color` as a foreground, `"39"` for `Reset`.
+pub fn fg_params(color: Color, depth: Depth) -> String {
+    let color = downgrade(color, depth)
+    match color {
+        Color::Reset => "39"
+        Color::Indexed(index) => format("38;5;{index}")
+        Color::Rgb(r, g, b) => format("38;2;{r};{g};{b}")
+        _ => format("{}", 30 + slot(color))
+    }
+}
+
+/// The SGR parameters that select `color` as a background, `"49"` for `Reset`.
+pub fn bg_params(color: Color, depth: Depth) -> String {
+    let color = downgrade(color, depth)
+    match color {
+        Color::Reset => "49"
+        Color::Indexed(index) => format("48;5;{index}")
+        Color::Rgb(r, g, b) => format("48;2;{r};{g};{b}")
+        _ => format("{}", 40 + slot(color))
+    }
+}
+
+/// The ANSI slot number of a named colour: 0-7 for the dark ones, 8-15 for the
+/// bright ones (`DarkGray` is slot 8, `Gray` slot 7).
+fn slot(color: Color) -> u8 {
+    match color {
+        Color::Black => 0
+        Color::Red => 1
+        Color::Green => 2
+        Color::Yellow => 3
+        Color::Blue => 4
+        Color::Magenta => 5
+        Color::Cyan => 6
+        Color::Gray => 7
+        Color::DarkGray => 60
+        Color::LightRed => 61
+        Color::LightGreen => 62
+        Color::LightYellow => 63
+        Color::LightBlue => 64
+        Color::LightMagenta => 65
+        Color::LightCyan => 66
+        Color::White => 67
+        _ => 7
+    }
+}
+
+/// The SGR parameters for `modifiers`, the attribute bits of `pkg::grid`.
+pub fn modifier_params(modifiers: u16) -> String {
+    let mut text = String::new()
+    let mut first = true
+    let mut bit: u16 = 1
+    let mut code: u16 = 0
+    while bit <= 16 {
+        if (modifiers & bit) != 0 {
+            if !first {
+                text.push_str(";")
+            }
+            first = false
+            match bit {
+                1 => text.push_str("1")
+                2 => text.push_str("2")
+                4 => text.push_str("3")
+                8 => text.push_str("4")
+                _ => text.push_str("7")
+            }
+        }
+        bit *= 2
+    }
+    text
+}

@@ -1,0 +1,62 @@
+//! stdout:
+//! item 1
+//! item 2
+//! item 3
+//! dropped 7
+//! drops 1
+//! items 0
+//! exit: 0
+//! a call that ends a block whose value is unused is a statement; its
+//! value is dropped exactly once, at the end of that block.
+use std::ops::Drop
+
+static mut DROPS: i32 = 0
+
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+        println("dropped {}", self.id)
+    }
+}
+
+fn make(id: i32) -> Tracked {
+    Tracked { id: id }
+}
+
+/// A function returning `()` may end in a call of any type.
+fn ignore() {
+    make(7)
+}
+
+fn main() {
+    let mut items = vec![1, 2, 3]
+    for item in items.iter() {
+        println("item {item}")
+    }
+    let mut n = 0
+    while n < 2 {
+        n += 1
+        items.pop()
+    }
+    if items.len() > 0 {
+        items.pop()
+    }
+    match n {
+        0 => {
+            items.pop()
+        }
+        _ => {
+            items.pop()
+        }
+    }
+    ignore()
+    let a = unsafe { DROPS }
+    println("drops {a}")
+    println("items {}", items.len())
+}

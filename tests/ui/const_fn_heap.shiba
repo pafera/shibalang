@@ -1,0 +1,15 @@
+// A `const fn` cannot allocate on the heap (E0752).
+
+const fn boxed(x: i64) -> Box<i64> {
+    Box::new(x) //~ E0752 4:5
+}
+
+const fn text() -> String {
+    String::from("hi") //~ E0752 8:5
+//~ W0008 8:5
+//~ fix:
+}
+
+fn main() {
+    println("{} {}", *boxed(1), text())
+}

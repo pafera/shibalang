@@ -1,0 +1,16 @@
+//! A discarded `Result` warns, as a statement and as a loop body's last call.
+
+fn send(x: i64) -> Result<i64, String> {
+    if x > 1 {
+        return Err("big")
+    }
+    Ok(x)
+}
+
+fn main() {
+    for i in 0..3 {
+        send(i) //~ W0004 12:9
+    }
+    send(5) //~ W0004 14:5
+    let _ = send(6)
+}

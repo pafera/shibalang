@@ -1,0 +1,17 @@
+// `vec![..]` is canonical; the call it builds is its long spelling.
+fn main() {
+    let n = 2
+    let a = Vec::from([1, 2]) //~ W0006 4:13
+    //~ fix: vec![1, 2]
+    let b = Vec::from_elem(0, n) //~ W0006 6:13
+    //~ fix: vec![0; n]
+    let c = Vec::from(&["a"]) //~ W0006 8:13
+    //~ fix: vec!["a"]
+    let d: Vec<i32> = Vec::from(&a)
+    let e: Vec<i32> = Vec::from(&b[..])
+    let f = Vec::from(&[n])
+    let g = vec![1]
+    let h = vec![0; n]
+    println("{a:?} {b:?} {c:?} {d:?} {e:?} {f:?} {g:?} {h:?}")
+}
+//~ fix-ok

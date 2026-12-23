@@ -1,0 +1,35 @@
+//! `-framework UserNotifications -framework Foundation -lobjc`, and only for a macOS target.
+//!
+//! The C side is UserNotifications through the Objective-C runtime, and that
+//! framework (with Foundation and libobjc, which Cocoa drags in for webview
+//! but UserNotifications does not) exists on macOS alone. An entry in
+//! `shiba.toml`'s `link` is passed to every target's link, so a Linux build
+//! reached the linker with `-framework UserNotifications` and failed; the
+//! flag comes from here instead, where `SHIBA_TARGET` says which target this
+//! build is for (the shape is `packages/webview`'s).
+//!
+//! The script names only itself (`shiba:rerun-if-changed=build.shiba`),
+//! so a build reuses its directives until the script changes; the target is
+//! in the replay record, so a macOS directive is never reused for a Linux link.
+use std::env
+
+/// Whether `target` is one UserNotifications is linked for.
+fn links_usernotifications(target: &str) -> bool {
+    target.contains("apple") || target.contains("darwin") || target.contains("macos")
+}
+
+fn main() {
+    println("shiba:rerun-if-changed=build.shiba")
+    // A build that names no target is the host's, which is a Mac when
+    // UserNotifications is there to link at all.
+    let macos = match env::var("SHIBA_TARGET") {
+        Ok(target) => links_usernotifications(&target),
+        Err(_) => true
+    }
+    if !macos {
+        return
+    }
+    println("shiba:link-lib=-framework UserNotifications")
+    println("shiba:link-lib=-framework Foundation")
+    println("shiba:link-lib=-lobjc")
+}

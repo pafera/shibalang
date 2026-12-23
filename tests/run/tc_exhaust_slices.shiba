@@ -1,0 +1,25 @@
+//! stdout:
+//! 0 1
+//! 5
+//! exit: 0
+fn head(x: &[i32]) -> i32 {
+    match x {
+        [] => { 0 }
+        [a, ..] => { *a }
+    }
+}
+
+fn ends(x: [i32; 3]) -> i32 {
+    match x {
+        [a, .., b] => { a + b }
+    }
+}
+
+fn main() {
+    let empty: Vec<i32> = Vec::new()
+    let mut two: Vec<i32> = Vec::new()
+    two.push(1)
+    two.push(9)
+    println("{} {}", head(empty.as_slice()), head(two.as_slice()))
+    println("{}", ends([2, 0, 3]))
+}

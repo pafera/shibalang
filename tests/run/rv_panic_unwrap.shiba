@@ -1,0 +1,8 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn main() {
+    let a: Option<i32> = None
+    println("{}", 1)
+    let b = a.unwrap() //~ P0007 here
+}

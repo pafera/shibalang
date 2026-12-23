@@ -1,0 +1,34 @@
+//! wasm: skip process spawning (a P0007 stub on wasm32-wasip1)
+//! stdout:
+//! cstring InvalidInput
+//! write InvalidInput
+//! evil.sh created: false
+//! program InvalidInput
+//! arg InvalidInput
+//! env InvalidInput
+//! cwd InvalidInput
+//! get_var none
+//! exit: 0
+// A NUL in a name is an `InvalidInput` error, never a silent cut at the NUL.
+use std::env
+use std::ffi::CString
+use std::fs
+use std::io::ErrorKind
+use std::process::Command
+use std::time::SystemTime
+
+fn main() {
+    println("cstring {:?}", CString::new("a\0b").err().unwrap().kind())
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_nul_names_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    let bad = format("{root}/evil.sh\0.txt")
+    println("write {:?}", fs::write(bad.as_str(), "x").err().unwrap().kind())
+    println("evil.sh created: {}", fs::exists(format("{root}/evil.sh").as_str()))
+    println("program {:?}", Command::new("echo\0x").spawn().err().unwrap().kind())
+    println("arg {:?}", Command::new("echo").arg("a\0b").spawn().err().unwrap().kind())
+    println("env {:?}", Command::new("echo").env("K", "a\0b").spawn().err().unwrap().kind())
+    println("cwd {:?}", Command::new("echo").current_dir("/tmp\0x").spawn().err().unwrap().kind())
+    println("get_var {}", if env::var("A\0B").is_err() { "none" } else { "set" })
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

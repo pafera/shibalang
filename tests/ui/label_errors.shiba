@@ -1,0 +1,6 @@
+fn main() {
+    'outer: loop {
+        break 'missing //~ E0410 3:15
+    }
+    break //~ E0411 5:5
+}

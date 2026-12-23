@@ -1,0 +1,12 @@
+// An open literal's inherent method must exist on the type it settles on;
+// `u128` has no `signum`.
+// `signum` is inherent on the signed types only, so the call on an open
+// `{integer}` is E0689 — rustc reports the same, so no E0710
+// is reported.
+
+fn main() {
+    let n = 3 //~ E0722 9:13
+    let p = n.signum()
+    let m: u128 = p
+    println("{m}")
+}

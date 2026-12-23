@@ -1,0 +1,814 @@
+//! wasm: skip networking and threads (loopback servers run on threads)
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::thread
+use std::time::Duration
+
+use tls::TlsContext
+use tls::generate
+use tls::pem_fingerprint
+
+use pkg::Client
+use pkg::host_header
+use pkg::join
+use pkg::parse_url
+
+/// A listener on a free loopback port and its `host:port`.
+fn listen() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    (listener, format("127.0.0.1:{port}"))
+}
+
+/// Reads one request's head (and `Content-Length` body) off `socket`.
+fn read_request(socket: &mut TcpStream) -> String {
+    let mut data: Vec<u8> = Vec::new()
+    let mut buffer = [0u8; 4096]
+    loop {
+        let got = socket.read(&mut buffer).unwrap()
+        if got == 0 {
+            break
+        }
+        data.extend_from_slice(&buffer[..got])
+        let text = String::from_utf8_lossy(&data)
+        if let Some(at) = text.find("\r\n\r\n") {
+            let mut want = 0
+            for line in text[..at].split("\r\n") {
+                let lower = line.to_lowercase()
+                if lower.starts_with("content-length:") {
+                    want = lower[15..].trim().parse::<usize>().unwrap()
+                }
+            }
+            if data.len() >= at + 4 + want {
+                break
+            }
+        }
+    }
+    String::from_utf8_lossy(&data)
+}
+
+/// Serves `replies` one connection each, returning the requests seen.
+fn serve(listener: TcpListener, replies: Vec<Vec<u8>>) -> thread::JoinHandle<Vec<String>> {
+    thread::spawn(
+        move fn() {
+            let mut seen: Vec<String> = Vec::new()
+            for reply in &replies {
+                let (mut socket, _) = listener.accept().unwrap()
+                seen.push(read_request(&mut socket))
+                socket.write_all(reply).unwrap()
+            }
+            seen
+        },
+    )
+}
+
+#[test]
+fn urls_split_resolve_and_join() {
+    let target = parse_url("HTTP://Example.com:8080/a/b?q=1#frag").unwrap()
+    assert_eq(target.scheme.as_str(), "http")
+    assert_eq(target.host.as_str(), "Example.com")
+    assert_eq(target.port, 8080)
+    assert_eq(target.path.as_str(), "/a/b?q=1")
+    assert_eq(host_header(&target).as_str(), "Example.com:8080")
+    let bare = parse_url("http://h?x=1").unwrap()
+    assert_eq(bare.path.as_str(), "/?x=1")
+    assert_eq(host_header(&bare).as_str(), "h")
+    let v6 = parse_url("http://[::1]:81/").unwrap()
+    assert_eq(v6.host.as_str(), "::1")
+    assert_eq(host_header(&v6).as_str(), "[::1]:81")
+    assert_eq(parse_url("https://x/").unwrap().port, 443)
+    assert(parse_url("http://u:p@h/").is_err(), "credentials")
+    assert(parse_url("nothing").is_err(), "no scheme")
+    assert(parse_url("http://h:99999/").is_err(), "port range")
+    let base = parse_url("http://h:9/a/b?z").unwrap()
+    assert_eq(join(&base, "/c").unwrap().path.as_str(), "/c")
+    assert_eq(join(&base, "c").unwrap().path.as_str(), "/a/c")
+    assert_eq(join(&base, "?q").unwrap().path.as_str(), "/a/b?q")
+    assert_eq(join(&base, "http://o/x").unwrap().host.as_str(), "o")
+    assert_eq(join(&base, "//o/x").unwrap().host.as_str(), "o")
+}
+
+#[test]
+fn a_content_length_body_is_read() {
+    let (listener, addr) = listen()
+    let server = serve(
+        listener,
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhello".to_vec()],
+    )
+    let mut response = Client::new().get(&format("http://{addr}/p?q=1")).unwrap()
+    assert_eq(response.status, 200)
+    assert(response.ok(), "ok")
+    assert_eq(response.header("x-a").unwrap(), "b")
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "hello")
+    assert(response.body.is_finished(), "finished")
+    let seen = server.join().unwrap()
+    assert(seen[0].starts_with("GET /p?q=1 HTTP/1.1\r\n"), "request line")
+    assert(seen[0].contains("Connection: close"), "keep-alive off")
+    assert(seen[0].contains(&format("Host: {addr}\r\n")), "host")
+}
+
+#[test]
+fn a_chunked_body_is_read() {
+    let (listener, addr) = listen()
+    let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nT: v\r\n\r\n"
+    let server = serve(listener, vec![reply.to_vec()])
+    let mut response = Client::new().get(&format("http://{addr}/")).unwrap()
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "hello world")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn a_body_without_framing_ends_at_close() {
+    let (listener, addr) = listen()
+    let server = serve(listener, vec![b"HTTP/1.1 200 OK\r\n\r\nuntil eof".to_vec()])
+    let mut response = Client::new().get(&format("http://{addr}/")).unwrap()
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "until eof")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn a_truncated_body_is_an_error() {
+    let (listener, addr) = listen()
+    let server = serve(
+        listener,
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort".to_vec()],
+    )
+    let mut response = Client::new().get(&format("http://{addr}/")).unwrap()
+    assert(response.body.read_all(100).is_err(), "cut short")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn redirects_are_followed_and_post_becomes_get() {
+    let (listener, addr) = listen()
+    let server = serve(
+        listener,
+        vec![
+            b"HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            b"HTTP/1.1 307 Temporary\r\nLocation: /three\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        ],
+    )
+    let headers = vec![("Content-Type".to_string(), "text/plain".to_string())]
+    let mut response = Client::new().request(
+        "POST",
+        &format("http://{addr}/one"),
+        &headers,
+        b"data",
+    ).unwrap()
+    assert_eq(response.body.read_text(10).unwrap().as_str(), "ok")
+    let seen = server.join().unwrap()
+    assert(seen[0].starts_with("POST /one "), "first")
+    assert(seen[0].ends_with("data"), "body sent")
+    assert(seen[1].starts_with("GET /two "), "302 turns a POST into GET")
+    assert(!seen[1].contains("Content-Type"), "and drops the body headers")
+    assert(seen[2].starts_with("GET /three "), "third")
+}
+
+#[test]
+fn the_redirect_limit_stops_a_loop() {
+    let (listener, addr) = listen()
+    let mut replies: Vec<Vec<u8>> = Vec::new()
+    for _ in 0..3 {
+        replies.push(b"HTTP/1.1 301 Moved\r\nLocation: /\r\nContent-Length: 0\r\n\r\n".to_vec())
+    }
+    let server = serve(listener, replies)
+    let response = Client::new().max_redirects(2).get(&format("http://{addr}/")).unwrap()
+    assert_eq(response.status, 301)
+    assert_eq(server.join().unwrap().len(), 3)
+}
+
+#[test]
+fn a_caller_host_header_does_not_cross_hosts() {
+    let (first, first_addr) = listen()
+    let (second, second_addr) = listen()
+    let location = format("Location: http://{second_addr}/x")
+    let hop = format("HTTP/1.1 302 Found\r\n{location}\r\nContent-Length: 0\r\n\r\n")
+    let a = serve(first, vec![hop.into_bytes()])
+    let b = serve(second, vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()])
+    let headers = vec![("Host".to_string(), "vhost.example".to_string())]
+    Client::new().request("GET", &format("http://{first_addr}/"), &headers, b"").unwrap()
+    assert(a.join().unwrap()[0].contains("Host: vhost.example"), "sent to the origin")
+    let seen = b.join().unwrap()
+    assert(!seen[0].contains("vhost.example"), "not to the other host")
+    assert(seen[0].contains(&format("Host: {second_addr}")), "derived Host")
+}
+
+#[test]
+fn authorization_does_not_cross_hosts() {
+    let (first, first_addr) = listen()
+    let (second, second_addr) = listen()
+    let location = format("Location: http://{second_addr}/x")
+    let hop = format("HTTP/1.1 302 Found\r\n{location}\r\nContent-Length: 0\r\n\r\n")
+    let a = serve(first, vec![hop.into_bytes()])
+    let b = serve(second, vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()])
+    let headers = vec![("Authorization".to_string(), "secret".to_string())]
+    Client::new().request("GET", &format("http://{first_addr}/"), &headers, b"").unwrap()
+    assert(a.join().unwrap()[0].contains("Authorization: secret"), "sent to the origin")
+    assert(!b.join().unwrap()[0].contains("Authorization"), "not to the other host")
+}
+
+#[test]
+fn a_silent_server_times_out() {
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            thread::sleep(Duration::new(1, 0))
+        },
+    )
+    let client = Client::new().read_timeout(Duration::new(0, 200_000_000))
+    assert(client.get(&format("http://{addr}/")).is_err(), "no answer within the timeout")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn a_refused_connection_and_a_bad_scheme_are_errors() {
+    // Port 1 has no listener; a freed port could be taken by a parallel test.
+    assert(Client::new().get("http://127.0.0.1:1/").is_err(), "refused")
+    assert(Client::new().get("https://127.0.0.1:1/").is_err(), "refused https")
+    assert(Client::new().get("ftp://h/").is_err(), "scheme")
+}
+
+#[test]
+fn a_four_megabyte_body_streams() {
+    let (listener, addr) = listen()
+    let total = 4 * 1024 * 1024
+    let server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            let head = format("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n")
+            socket.write_all(head.as_bytes()).unwrap()
+            let mut block = [0u8; 65536]
+            let mut at = 0
+            while at < total {
+                for i in 0..65536 {
+                    block[i] = ((at + i) % 251) as u8
+                }
+                socket.write_all(&block).unwrap()
+                at += 65536
+            }
+        },
+    )
+    let mut response = Client::new().get(&format("http://{addr}/")).unwrap()
+    let mut buffer = [0u8; 8192]
+    let mut at: usize = 0
+    loop {
+        let got = response.body.read(&mut buffer).unwrap()
+        if got == 0 {
+            break
+        }
+        for i in 0..got {
+            assert(buffer[i] == ((at + i) % 251) as u8, "byte content")
+        }
+        at += got
+    }
+    assert_eq(at, total)
+    assert_eq(response.body.received(), total as u64)
+    assert(server.join().is_ok(), "server")
+}
+
+/// A self-signed pair for loopback and the SHA-256 of its certificate.
+fn tls_pair() -> (TlsContext, Vec<u8>) {
+    let mut names: Vec<String> = Vec::new()
+    names.push("localhost")
+    names.push("127.0.0.1")
+    let pair = generate(&names).unwrap()
+    let pin = pem_fingerprint(&pair.0).unwrap()
+    (TlsContext::new(pair.0.as_slice(), pair.1.as_slice()).unwrap(), pin)
+}
+
+/// Accepts `count` TLS connections, answering each with `reply` (or just
+/// failing the handshake), and returns how many handshakes succeeded.
+fn serve_tls(
+    listener: TcpListener,
+    context: TlsContext,
+    count: usize,
+    reply: Vec<u8>,
+) -> thread::JoinHandle<usize> {
+    thread::spawn(
+        move fn() {
+            let mut done = 0
+            for _ in 0..count {
+                let (socket, _) = listener.accept().unwrap()
+                if let Ok(mut stream) = context.accept(socket) {
+                    let mut buffer = [0u8; 4096]
+                    let _ = stream.read(&mut buffer)
+                    stream.write_all(&reply).unwrap()
+                    stream.shutdown()
+                    done += 1
+                }
+            }
+            done
+        },
+    )
+}
+
+#[test]
+fn a_pinned_https_get_succeeds() {
+    let (context, pin) = tls_pair()
+    let (listener, addr) = listen()
+    let server = serve_tls(
+        listener,
+        context,
+        1,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure".to_vec(),
+    )
+    let mut response = Client::pinned(&pin).get(&format("https://{addr}/")).unwrap()
+    assert_eq(response.status, 200)
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "secure")
+    assert_eq(server.join().unwrap(), 1)
+}
+
+#[test]
+fn a_pinned_close_delimited_https_body_is_read() {
+    let (context, pin) = tls_pair()
+    let (listener, addr) = listen()
+    let server = serve_tls(listener, context, 1, b"HTTP/1.1 200 OK\r\n\r\nuntil close".to_vec())
+    let mut response = Client::pinned(&pin).get(&format("https://{addr}/")).unwrap()
+    assert_eq(response.body.read_text(100).unwrap().as_str(), "until close")
+    assert_eq(server.join().unwrap(), 1)
+}
+
+#[test]
+fn a_verified_https_get_of_a_self_signed_peer_fails() {
+    let (context, _) = tls_pair()
+    let (listener, addr) = listen()
+    let server = serve_tls(listener, context, 1, b"".to_vec())
+    let Err(why) = Client::new().get(&format("https://{addr}/")) else {
+        assert(false, "a self-signed chain does not verify")
+        return
+    }
+    assert(why.contains("verified"), "it fails on verification")
+    assert_eq(server.join().unwrap(), 0)
+}
+
+#[test]
+fn a_wrong_pin_fails_the_https_get() {
+    let (context, _) = tls_pair()
+    let (_, other) = tls_pair()
+    let (listener, addr) = listen()
+    let server = serve_tls(listener, context, 1, b"".to_vec())
+    assert(Client::pinned(&other).get(&format("https://{addr}/")).is_err(), "wrong pin")
+    let _ = server.join()
+}
+
+#[test]
+fn an_address_override_and_a_host_header_replace_the_url_host() {
+    let (listener, addr) = listen()
+    let server = serve(listener, vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()])
+    let target: std::net::SocketAddr = std::net::SocketAddr::parse(&addr).unwrap()
+    let mut headers: Vec<(String, String)> = Vec::new()
+    headers.push(("Host".to_string(), "peer.example:99".to_string()))
+    let mut response = Client::new().address(target).max_redirects(0).request(
+        "GET",
+        "http://unresolvable.invalid/x",
+        &headers,
+        b"",
+    ).unwrap()
+    assert_eq(response.body.declared_length(), 2)
+    assert_eq(response.body.read_text(10).unwrap().as_str(), "ok")
+    let seen = server.join().unwrap()
+    assert(seen[0].contains("Host: peer.example:99\r\n"), "host override")
+    assert(!seen[0].contains("unresolvable"), "no derived host")
+}
+
+/// A reader of `left` letters `a`.
+struct Letters { left: usize }
+
+impl Read for Letters {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, std::io::Error> {
+        let mut count = 0
+        while count < out.len() && self.left > 0 {
+            out[count] = b'a'
+            count += 1
+            self.left -= 1
+        }
+        Ok(count)
+    }
+}
+
+#[test]
+fn a_body_limit_fails_the_read_and_a_reader_body_streams() {
+    let (listener, addr) = listen()
+    let server = serve(
+        listener,
+        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678".to_vec()],
+    )
+    let mut reader = Letters { left: 6 }
+    let response = Client::new().request_reader(
+        "PUT",
+        &format("http://{addr}/u"),
+        &[],
+        &mut reader,
+        6,
+    ).unwrap()
+    let mut body = response.body.limit(4)
+    assert(body.read_all(100).is_err(), "over the limit")
+    let seen = server.join().unwrap()
+    assert(seen[0].contains("Content-Length: 6\r\n"), "length")
+    assert(seen[0].ends_with("aaaaaa"), "body")
+}
+
+#[test]
+fn a_pinned_https_response_carries_the_peer_fingerprint() {
+    let (context, pin) = tls_pair()
+    let (listener, addr) = listen()
+    let server = serve_tls(
+        listener,
+        context,
+        1,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    )
+    let response = Client::pinned(&pin).get(&format("https://{addr}/")).unwrap()
+    assert_eq(response.peer_fingerprint.unwrap(), pin)
+    assert_eq(server.join().unwrap(), 1)
+}
+
+#[test]
+fn an_empty_host_parses_and_is_refused_on_send() {
+    assert_eq(parse_url("file:///etc/passwd").unwrap().host.as_str(), "")
+    assert(Client::new().get("http:///x").is_err(), "no host")
+}
+
+#[test]
+fn crlf_in_a_header_path_or_method_is_refused() {
+    let (listener, addr) = listen()
+    // Answers anything, so only refusing to send makes a call fail.
+    thread::spawn(
+        move fn() {
+            loop {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    return
+                }
+                let _ = read_request(&mut socket)
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            }
+        },
+    )
+    let url = format("http://{addr}/")
+    assert(Client::new().get(&url).is_ok(), "a clean request goes through")
+    let bad = vec![("X-A".to_string(), "1\r\nX-Injected: 2".to_string())]
+    assert(Client::new().request("GET", &url, &bad, b"").is_err(), "CRLF in a value")
+    let name = vec![("X-A\r\nX-B".to_string(), "1".to_string())]
+    assert(Client::new().request("GET", &url, &name, b"").is_err(), "CRLF in a name")
+    assert(Client::new().header("X-A", "a\nb").get(&url).is_err(), "LF in a default header")
+    assert(Client::new().get(&format("http://{addr}/a\r\nX-I: 1")).is_err(), "CRLF in the path")
+    assert(Client::new().request("GET /x", &url, &[], b"").is_err(), "space in the method")
+}
+
+#[test]
+fn an_endless_status_line_is_refused() {
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            let _ = socket.write_all(b"HTTP/1.1 200 OK")
+            let filler = vec![97u8; 16384]
+            let mut sent = 0
+            while sent < 200000 {
+                if socket.write_all(&filler).is_err() {
+                    break
+                }
+                sent += filler.len()
+            }
+        },
+    )
+    let result = Client::new().get(&format("http://{addr}/"))
+    assert(result.is_err(), "a status line past the cap fails")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn a_reason_phrase_is_kept() {
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            let _ = socket.write_all(b"HTTP/1.1 200 Totally Fine\r\nContent-Length: 0\r\n\r\n")
+        },
+    )
+    let response = Client::new().get(&format("http://{addr}/")).unwrap()
+    assert_eq(response.status, 200)
+    assert_eq(response.reason(), Some("Totally Fine"))
+    assert(server.join().is_ok(), "server")
+    let (bare_listener, bare_addr) = listen()
+    let bare_server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = bare_listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            let _ = socket.write_all(b"HTTP/1.1 204\r\n\r\n")
+        },
+    )
+    let bare = Client::new().get(&format("http://{bare_addr}/")).unwrap()
+    assert_eq(bare.status, 204)
+    assert_eq(bare.reason(), None)
+    assert(bare_server.join().is_ok(), "server")
+}
+
+#[test]
+fn authorization_does_not_follow_a_scheme_change() {
+    let (context, pin) = tls_pair()
+    let (listener, addr) = listen()
+    let hop = format("HTTP/1.1 302 Found\r\nLocation: http://{addr}/x\r\nContent-Length: 0\r\n\r\n")
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut buffer = [0u8; 4096]
+            let _ = stream.read(&mut buffer)
+            stream.write_all(hop.as_bytes()).unwrap()
+            stream.shutdown()
+            let (mut plain, _) = listener.accept().unwrap()
+            let seen = read_request(&mut plain)
+            plain.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap()
+            seen
+        },
+    )
+    let headers = vec![("Authorization".to_string(), "secret".to_string())]
+    let url = format("https://{addr}/")
+    let response = Client::pinned(&pin).allow_https_downgrade(true).request(
+        "GET",
+        &url,
+        &headers,
+        b"",
+    ).unwrap()
+    assert_eq(response.status, 200)
+    assert(!server.join().unwrap().contains("Authorization"), "not sent over plain http")
+}
+
+#[test]
+fn a_default_authorization_does_not_cross_hosts() {
+    let (first, first_addr) = listen()
+    let (second, second_addr) = listen()
+    let hop = format(
+        "HTTP/1.1 302 Found\r\nLocation: http://{second_addr}/x\r\nContent-Length: 0\r\n\r\n",
+    )
+    let a = serve(first, vec![hop.into_bytes()])
+    let b = serve(second, vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()])
+    let client = Client::new().header("Authorization", "secret").header("X-K", "v")
+    client.get(&format("http://{first_addr}/")).unwrap()
+    assert(a.join().unwrap()[0].contains("Authorization: secret"), "sent to the origin")
+    let seen = b.join().unwrap()
+    assert(!seen[0].contains("Authorization"), "not to the other host")
+    assert(seen[0].contains("X-K: v"), "other defaults still sent")
+}
+
+#[test]
+fn a_chunk_longer_than_its_size_is_an_error() {
+    let (listener, addr) = listen()
+    let reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhello\r\n0\r\n\r\n"
+    let server = serve(listener, vec![reply.to_vec()])
+    let mut response = Client::new().get(&format("http://{addr}/")).unwrap()
+    assert(response.body.read_text(100).is_err(), "the extra bytes are not skipped")
+    assert(server.join().is_ok(), "server")
+}
+
+#[test]
+fn a_query_ends_the_authority_and_a_relative_location_may_hold_a_url() {
+    let target = parse_url("http://h?next=/a:1").unwrap()
+    assert_eq(target.host.as_str(), "h")
+    assert_eq(target.port, 80)
+    assert_eq(target.path.as_str(), "/?next=/a:1")
+    let base = parse_url("http://h:9/a/b").unwrap()
+    let next = join(&base, "/login?to=http://o/x").unwrap()
+    assert_eq(next.host.as_str(), "h")
+    assert_eq(next.path.as_str(), "/login?to=http://o/x")
+}
+
+#[test]
+fn api_keys_do_not_cross_hosts_and_strict_drops_everything() {
+    for strict in [false, true] {
+        let (first, first_addr) = listen()
+        let (second, second_addr) = listen()
+        let location = format("Location: http://{second_addr}/x")
+        let hop = format("HTTP/1.1 302 Found\r\n{location}\r\nContent-Length: 0\r\n\r\n")
+        let a = serve(first, vec![hop.into_bytes()])
+        let b = serve(second, vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()])
+        let headers = vec![
+            ("X-Api-Key".to_string(), "k".to_string()),
+            ("X-Keep".to_string(), "v".to_string()),
+        ]
+        Client::new().strict_redirect_headers(strict).request(
+            "GET",
+            &format("http://{first_addr}/"),
+            &headers,
+            b"",
+        ).unwrap()
+        assert(a.join().unwrap()[0].contains("X-Api-Key: k"), "sent to the origin")
+        let seen = b.join().unwrap()[0].clone()
+        assert(!seen.contains("X-Api-Key"), "api key not forwarded")
+        assert_eq(seen.contains("X-Keep"), !strict)
+    }
+}
+
+#[test]
+fn v1_refuses_an_https_to_http_redirect_by_default() {
+    let (context, pin) = tls_pair()
+    let (listener, addr) = listen()
+    let hop = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/x\r\nContent-Length: 0\r\n\r\n"
+    let server = thread::spawn(
+        move fn() {
+            let (socket, _) = listener.accept().unwrap()
+            let mut stream = context.accept(socket).unwrap()
+            let mut buffer = [0u8; 4096]
+            let _ = stream.read(&mut buffer)
+            stream.write_all(hop.as_bytes()).unwrap()
+            stream.shutdown()
+        },
+    )
+    let url = format("https://{addr}/")
+    let error = Client::pinned(&pin).request("GET", &url, &[], b"").unwrap_err()
+    assert(error.contains("https to http"), "refused")
+    server.join().unwrap()
+}
+
+/// What the client makes of `reply` sent raw by a one-shot server that then closes.
+fn hostile(reply: Vec<u8>) -> Result<String, String> {
+    let (listener, addr) = listen()
+    let server = thread::spawn(
+        move fn() {
+            let (mut socket, _) = listener.accept().unwrap()
+            let _ = read_request(&mut socket)
+            let _ = socket.write_all(&reply)
+        },
+    )
+    let client = Client::new().read_timeout(Duration::from_secs(3))
+    let outcome = match client.get(&format("http://{addr}/")) {
+        Ok(mut response) => response.body.read_text(1 << 20)
+        Err(error) => Err(error)
+    }
+    server.join().unwrap()
+    outcome
+}
+
+fn head(tail: &str) -> Vec<u8> {
+    format("HTTP/1.1 200 OK\r\n{tail}").into_bytes()
+}
+
+#[test]
+fn v1_hostile_servers_are_refused() {
+    let mut huge_header = String::from("X: ")
+    huge_header.push_str(&"a".repeat(70000))
+    let mut many = String::new()
+    for i in 0..150 {
+        many.push_str(&format("H{i}: v\r\n"))
+    }
+    let mut floods: Vec<u8> = Vec::new()
+    for _ in 0..300 {
+        floods.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n")
+    }
+    floods.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    let bad: Vec<(&str, Vec<u8>)> = vec![
+        ("chunk size not hex", head("Transfer-Encoding: chunked\r\n\r\nzz\r\nab\r\n0\r\n\r\n")),
+        (
+            "chunk size overflow",
+            head("Transfer-Encoding: chunked\r\n\r\nffffffffffffffffff\r\nab\r\n0\r\n\r\n"),
+        ),
+        (
+            "chunk size 2^64",
+            head("Transfer-Encoding: chunked\r\n\r\n10000000000000000\r\nab\r\n0\r\n\r\n"),
+        ),
+        ("chunk size negative", head("Transfer-Encoding: chunked\r\n\r\n-1\r\nab\r\n0\r\n\r\n")),
+        ("chunk size empty", head("Transfer-Encoding: chunked\r\n\r\n\r\nab\r\n0\r\n\r\n")),
+        ("chunk size with space", head("Transfer-Encoding: chunked\r\n\r\n 2\r\nab\r\n0\r\n\r\n")),
+        ("chunk size with plus", head("Transfer-Encoding: chunked\r\n\r\n+2\r\nab\r\n0\r\n\r\n")),
+        (
+            "chunk data not followed by CRLF",
+            head("Transfer-Encoding: chunked\r\n\r\n2\r\nabXY0\r\n\r\n"),
+        ),
+        ("chunk bare LF", head("Transfer-Encoding: chunked\r\n\r\n2\nab\n0\n\n")),
+        ("chunk truncated", head("Transfer-Encoding: chunked\r\n\r\n10\r\nab")),
+        ("no last chunk", head("Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n")),
+        ("missing final CRLF", head("Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n")),
+        (
+            "endless chunk extension",
+            head(
+                &format(
+                    "Transfer-Encoding: chunked\r\n\r\n2;{}\r\nab\r\n0\r\n\r\n",
+                    "e".repeat(70000),
+                ),
+            ),
+        ),
+        (
+            "endless trailer",
+            head(&format("Transfer-Encoding: chunked\r\n\r\n0\r\nT: {}\r\n\r\n", "v".repeat(70000))),
+        ),
+        ("oversized header", head(&format("{huge_header}\r\nContent-Length: 0\r\n\r\n"))),
+        ("too many headers", head(&format("{many}Content-Length: 0\r\n\r\n"))),
+        ("headers never end", head(&"A: b\r\n".repeat(20000))),
+        (
+            "CL and TE",
+            head("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"),
+        ),
+        ("two different CL", head("Content-Length: 5\r\nContent-Length: 6\r\n\r\nhello!")),
+        ("CL list", head("Content-Length: 5, 5\r\n\r\nhello")),
+        ("CL negative", head("Content-Length: -1\r\n\r\nhello")),
+        ("CL plus", head("Content-Length: +5\r\n\r\nhello")),
+        ("CL overflow", head("Content-Length: 99999999999999999999999\r\n\r\nhello")),
+        ("CL not a number", head("Content-Length: five\r\n\r\nhello")),
+        ("unknown TE", head("Transfer-Encoding: gzip\r\n\r\nhello")),
+        ("TE chunked then identity", head("Transfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\n")),
+        ("short body", head("Content-Length: 10\r\n\r\nhello")),
+        ("close before status", Vec::new()),
+        ("close inside status", b"HTTP/1.1 2".to_vec()),
+        ("close inside headers", head("Content-Length: 5\r\nX-A")),
+        ("obs-fold", head("X-A: b\r\n c\r\nContent-Length: 0\r\n\r\n")),
+        ("obs-fold first line", head(" X-A: b\r\nContent-Length: 0\r\n\r\n")),
+        ("space before colon", head("Content-Length : 0\r\n\r\n")),
+        ("no colon", head("Garbage\r\nContent-Length: 0\r\n\r\n")),
+        ("NUL in value", head("X: a\0b\r\nContent-Length: 0\r\n\r\n")),
+        ("bare CR in value", head("X: a\rb\r\nContent-Length: 0\r\n\r\n")),
+        ("empty header name", head(": v\r\nContent-Length: 0\r\n\r\n")),
+        ("1xx flood", floods),
+        ("status 2 digits", b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("status 4 digits", b"HTTP/1.1 2000 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("status letters", b"HTTP/1.1 abc OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("status below 100", b"HTTP/1.1 099 X\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("version 9.9", b"HTTP/9.9 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("not HTTP", b"ICY 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("lower-case http", b"http/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("no space after version", b"HTTP/1.1200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("bare LF status", b"HTTP/1.1 200 OK\nContent-Length: 0\n\n".to_vec()),
+        ("NUL in status", b"HTTP/1.1 200 O\0K\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        (
+            "oversized status line",
+            format("HTTP/1.1 200 {}\r\n\r\n", "x".repeat(70000)).into_bytes(),
+        ),
+        ("binary garbage", vec![0u8, 1, 2, 3, 255, 254, 13, 10, 13, 10]),
+    ]
+    let mut accepted: Vec<&str> = Vec::new()
+    for (name, reply) in bad {
+        if hostile(reply).is_ok() {
+            accepted.push(name)
+        }
+    }
+    assert(accepted.is_empty(), &format("accepted: {}", accepted.join(", ")))
+}
+
+#[test]
+fn v1_benign_oddities_are_read() {
+    assert_eq(
+        hostile(head("Content-Length: 2\r\nContent-Length: 2\r\n\r\nhi")).unwrap().as_str(),
+        "hi",
+    )
+    assert_eq(
+        hostile(head("Transfer-Encoding: Chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n")).unwrap().as_str(),
+        "hi",
+    )
+    assert_eq(
+        hostile(
+            head("Transfer-Encoding: chunked\r\n\r\n2;x=\"y\"\r\nhi\r\n0\r\n\r\n"),
+        ).unwrap().as_str(),
+        "hi",
+    )
+    assert_eq(
+        hostile(
+            head("Transfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n"),
+        ).unwrap().as_str(),
+        "0123456789",
+    )
+    assert_eq(
+        hostile(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx".to_vec(),
+        ).unwrap().as_str(),
+        "x",
+    )
+    assert_eq(
+        hostile(b"HTTP/1.0 200 OK\r\n\r\nuntil close".to_vec()).unwrap().as_str(),
+        "until close",
+    )
+    assert_eq(hostile(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()).unwrap().as_str(), "")
+}
+
+#[test]
+fn a_unicode_space_around_a_response_header_value_is_not_trimmed() {
+    // Unicode `trim` made `\u{a0}5` look like `5` (framing a strict peer rejects).
+    let (listener, addr) = listen()
+    let server = serve(
+        listener,
+        vec!["HTTP/1.1 200 OK\r\nContent-Length:\u{a0}5\r\n\r\nhello".as_bytes().to_vec()],
+    )
+    assert(Client::new().get(&format("http://{addr}/")).is_err(), "NBSP is not a space")
+    assert(server.join().is_ok(), "server")
+    let mut headers = pkg::headers::Headers::new()
+    headers.add("Connection", " \tclose ,\u{a0}x")
+    assert(headers.has_token("connection", "close"), "SP and HTAB are trimmed")
+    assert(!headers.has_token("connection", "x"), "NBSP is not")
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn fetch() -> Result<(), Error> {
+        Client::new().get("nonsense://x/")?
+        Ok(())
+    }
+    let shown = Client::new().get("nonsense://x/").err().unwrap().to_string()
+    assert_eq(fetch().unwrap_err().to_string(), shown)
+}

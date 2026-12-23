@@ -1,0 +1,156 @@
+//! stdout:
+//! first 1
+//! len 3
+//! a b
+//! sum 3
+//! abc
+//! chars 3
+//! view abc
+//! longest bbb
+//! stashed 2
+//! filled xyz
+//! closure 3
+//! moved 42
+//! reborrow ab!
+//! take 1
+//! drop 1
+//! drop 3
+//! drop 2
+//! exit: 0
+use std::boxed::Box
+use std::vec::Vec
+
+struct View<'a> {
+    text: &'a String
+}
+
+struct N {
+    n: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+struct P {
+    a: N
+    b: N
+}
+
+fn take(n: N) {
+    println("take {}", n.n)
+}
+
+fn view(text: &String) -> View {
+    View { text: text }
+}
+
+fn longest<'a>(a: &'a String, b: &'a String) -> &'a String {
+    if a.len() >= b.len() {
+        return a
+    }
+    b
+}
+
+fn stash<'a>(out: &mut Vec<&'a String>, s: &'a String) {
+    out.push(s)
+}
+
+fn fill(out: &mut String) {
+    let s = String::from("xyz")
+    out.push_str(s.as_str())
+}
+
+fn counter() -> Box<dyn FnOnce() -> i32> {
+    let x = 41
+    let f: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 { x + 1 })
+    f
+}
+
+fn main() {
+    // A borrow from a call ends at its last use, before the push.
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    let first = v.get(0)
+    match first {
+        Some(r) => {
+            println("first {}", *r)
+        }
+        None => {}
+    }
+    v.push(2)
+    v.push(3)
+    println("len {}", v.len())
+
+    // References to longer-lived locals in a vector.
+    let a = String::from("a")
+    let b = String::from("b")
+    let mut refs: Vec<&String> = Vec::new()
+    refs.push(&a)
+    refs.push(&b)
+    println("{} {}", refs.as_slice()[0].as_str(), refs.as_slice()[1].as_str())
+
+    // A copy read through a reference does not keep the borrow.
+    let mut n = 1
+    let r = &n
+    let copied = *r
+    n = 2
+    println("sum {}", copied + n)
+
+    // Iterating a string's characters, then changing it afterwards.
+    let mut t = String::from("abc")
+    let mut count = 0
+    for c in t.as_str().chars() {
+        print("{c}")
+        count += 1
+    }
+    println("")
+    t = String::from("changed")
+    println("chars {count}")
+
+    // A view ends before its string is replaced.
+    let mut s = String::from("abc")
+    let w = view(&s)
+    println("view {}", w.text.as_str())
+    s = String::from("x")
+
+    let long = String::from("bbb")
+    let short = String::from("a")
+    println("longest {}", longest(&long, &short).as_str())
+
+    let mut stashed: Vec<&String> = Vec::new()
+    stash(&mut stashed, &long)
+    stash(&mut stashed, &short)
+    println("stashed {}", stashed.len())
+
+    let mut filled = String::new()
+    fill(&mut filled)
+    println("filled {}", filled.as_str())
+
+    // A closure's borrow ends at its last call.
+    let mut items: Vec<i32> = Vec::new()
+    items.push(1)
+    items.push(2)
+    let size = fn() -> usize { items.len() }
+    let before = size()
+    items.push(3)
+    println("closure {}", before + 1)
+
+    let f = counter()
+    println("moved {}", f())
+
+    // A reborrow ends, then the original is used again.
+    let mut text = String::from("a")
+    let outer = &mut text
+    let inner = &mut *outer
+    inner.push_str("b")
+    outer.push_str("!")
+    println("reborrow {}", text.as_str())
+
+    // A moved field may be assigned again.
+    let mut p = P { a: N { n: 1 }, b: N { n: 2 } }
+    take(p.a)
+    p.a = N { n: 3 }
+}

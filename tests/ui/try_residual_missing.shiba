@@ -1,0 +1,20 @@
+// `?` needs the function's own type to implement `FromResidual`: a `Response`
+// with no impl cannot end the chain.
+
+struct Response {
+    code: i32
+}
+
+fn fails(n: i32) -> Result<i32, i32> {
+    Err(n)
+}
+
+fn handler(n: i32) -> Response {
+    let value = fails(n)?
+//~ E0717 13:17
+    Response { code: value }
+}
+
+fn main() {
+    println("{}", handler(1).code)
+}

@@ -1,0 +1,357 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch stops the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # rust-toolchain.toml pins the channel and components; cargo installs them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # `build.shiba` runs under `bwrap`, which needs user namespaces.
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libssl-dev libsqlite3-dev pkg-config  # packages/tls, packages/sqlite
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # packages/tls links OpenSSL 3 through pkg-config.
+      - name: Install OpenSSL
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3 pkg-config
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --no-default-features --locked
+
+  # docs/windows.md: the Windows host suite without the LLVM backend.
+  # `--no-default-features` skips `llvm-sys`, which needs the LLVM 23.1
+  # release archive (setup-llvm-windows.ps1) that the runner does not carry;
+  # tests that need Unix tools are `#[cfg(unix)]` and do not compile here.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Test (Windows, no LLVM)
+        run: cargo test --workspace --no-default-features --locked
+
+  # Optimized code differs from debug code (overflow checks, inlining), so the
+  # tests also run in release mode.
+  test-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # `build.shiba` runs under `bwrap`, which needs user namespaces.
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libssl-dev libsqlite3-dev pkg-config  # packages/tls, packages/sqlite
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Test (release)
+        run: cargo test --workspace --release --no-default-features --locked
+
+  # Heap misuse in generated code aborts under ASan/UBSan.
+  sanitize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Fixtures under ASan and UBSan
+        env:
+          SHIBA_SANITIZE: "1"
+          # A request it cannot satisfy is NULL, as malloc gives.
+          ASAN_OPTIONS: detect_leaks=0:allocator_may_return_null=1
+        run: "cargo test -p shiba_driver --test main run:: --no-default-features --locked"
+      - name: Sanitize flag
+        run: "cargo test -p shibac --test main fz_sanitize:: --no-default-features --locked"
+
+  # rustc is the oracle: Rust programs (tests/differential, tests/rust_habits,
+  # the eval and bench references) run under `rustc -O` and `shibac run`, in
+  # debug and release; stdout and exit status must match.
+  differential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build shibac
+        run: cargo build -p shibac --no-default-features --locked
+      - name: Compare against rustc
+        env:
+          DIFF_RELEASE: "1"
+          DIFF_BACKEND: cranelift
+        run: sh scripts/differential.sh
+
+  # Every fixture that exits must have freed what it allocated. LeakSanitizer
+  # does not run on macOS and `leaks` does not run on Linux, so this is the
+  # macOS half.
+  leaks:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Fixtures under leaks
+        env:
+          SHIBA_LEAKS: "1"
+        run: "cargo test -p shiba_driver --test main run::every_fixture_prints --no-default-features --locked"
+
+  # Memory under load: a small HTTP server on `std::net::Server`, driven for
+  # 20 s by a python3 client, must not end over an RSS ceiling or grow between
+  # two readings. `leaks` checks programs that exit; this checks one that
+  # serves.
+  load:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: RSS ceiling under load
+        env:
+          SHIBA_BUILD_FLAGS: --no-default-features
+        run: sh scripts/loadgate.sh
+
+  # Seeded random edits of a small generated package, each build checked
+  # against the whole program's mono (SHIBA_MONO_VERIFY). About a minute.
+  edits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Random edits under SHIBA_MONO_VERIFY
+        env:
+          SHIBA_BUILD_FLAGS: --no-default-features
+        run: sh scripts/editgate.sh
+      - name: Driver tests under SHIBA_MONO_VERIFY
+        env:
+          SHIBA_MONO_VERIFY: "1"
+        run: cargo test -p shiba_driver --test main --no-default-features --locked
+
+  # Large sets of small programs with rustc's verdict on each, random programs
+  # that check drop order against rustc, and the markers a pull request drops.
+  probes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build shibac
+        run: cargo build --release --locked -p shibac --no-default-features
+      - name: Borrow, constant and idiom probes
+        run: |
+          sh scripts/probes.sh
+          python3 tests/probes/const/run.py target/release/shibac
+          python3 tests/probes/idiom/run.py target/release/shibac
+      - name: Drop order against rustc
+        run: python3 scripts/dropgen.py --shibac target/release/shibac --seeds 0-19 --modes dev,relcl
+      - name: Lost markers
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: sh scripts/markers.sh "origin/$BASE"
+
+  # The largest shiba program there is: `shibac fix` must rewrite it without
+  # taking anything back, and what it leaves must check, pass its tests and
+  # build. The port is its own repository, named by the `SHIBA_PORT_REPO`
+  # variable; with none set the job has nothing to check out and is skipped.
+  port:
+    if: vars.SHIBA_PORT_REPO != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ vars.SHIBA_PORT_REPO }}
+          path: port
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install LLVM 23.1
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          . /etc/os-release
+          echo "deb http://apt.llvm.org/${UBUNTU_CODENAME}/ llvm-toolchain-${UBUNTU_CODENAME}-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-23-dev libpolly-23-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
+      - name: Fix, check, test and build the port
+        run: sh scripts/port.sh port
+
+  # A short seeded fuzz run; failures print their seed and program.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Differential and mutation fuzzers
+        env:
+          SHIBA_FUZZ_ITERS: "150"
+          SHIBA_FUZZ_SEED: ${{ github.run_number }}000
+        # `cargo test` takes one filter before `--`; libtest runs every test
+        # matching any of the filters after it.
+        run: "cargo test -p shiba_driver --test main --no-default-features --locked -- fz_differential:: fz_mutation::"
+
+  # LLVM is the release backend of every released binary. The other test jobs
+  # build with `--no-default-features`, so only this one tests it.
+  llvm:
+    runs-on: ubuntu-latest
+    env:
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
+      LD_LIBRARY_PATH: /usr/lib/llvm-23/lib
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # `build.shiba` runs under `bwrap`, which needs user namespaces.
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libssl-dev libsqlite3-dev pkg-config  # packages/tls, packages/sqlite
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      # llvm-sys 231 wants LLVM 23.1.x; a distro's own llvm may be another version.
+      - name: Install LLVM 23.1
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          . /etc/os-release
+          echo "deb http://apt.llvm.org/${UBUNTU_CODENAME}/ llvm-toolchain-${UBUNTU_CODENAME}-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-23-dev libpolly-23-dev
+          "$LLVM_SYS_231_PREFIX/bin/llvm-config" --version | grep -q '^23\.1\.' ||
+            { echo "llvm-config is not 23.1.x"; exit 1; }
+      - name: Install wasi-sdk
+        run: sh scripts/fetch-wasi-sdk.sh
+      - name: Clippy (llvm)
+        run: >-
+          cargo clippy -p shiba_codegen_llvm -p shiba_driver -p shibac
+          --features shiba_driver/llvm,shiba_codegen_llvm/llvm,shibac/llvm
+          --all-targets --locked -- -D warnings
+      # Both backends over every fixture, plus wasm32-wasip1 under node.
+      # `shibac` is named because its own llvm-gated tests — the wasm suite
+      # under node and three CLI cases — are dead without it.
+      - name: Test (llvm)
+        run: >-
+          cargo test -p shiba_driver -p shiba_codegen_llvm -p shibac
+          --features shiba_driver/llvm,shiba_codegen_llvm/llvm,shibac/llvm --locked
+      - name: Packages in release
+        env:
+          SHIBA_PACKAGES_RELEASE: "1"
+        run: cargo test -p shibac --test main --locked packages::canonical_and_green
+      - name: Compare against rustc
+        env:
+          DIFF_RELEASE: "1"
+        run: |
+          cargo build -p shibac --locked
+          sh scripts/differential.sh
+
+  dist:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The tarball must carry the release backend, so LLVM is installed here
+      # rather than hoped for: `package.sh` refuses to ship without it.
+      - name: Install LLVM 23.1 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          . /etc/os-release
+          echo "deb http://apt.llvm.org/${UBUNTU_CODENAME}/ llvm-toolchain-${UBUNTU_CODENAME}-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y llvm-23-dev libpolly-23-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
+      - name: Install LLVM 23.1 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
+      - name: Package
+        run: sh scripts/package.sh
+      - name: Smoke test the package
+        run: sh scripts/smoke.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shibalang-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  # The bench gate builds the base branch's compiler in the same job and
+  # compares the two on the same machine, so a noisy shared runner cannot fail
+  # it on its own: a pull request may be at most 1.25x the baseline's `check`.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build the baseline compiler
+        env:
+          BASE: ${{ github.base_ref || 'main' }}
+        run: |
+          git worktree add "$RUNNER_TEMP/baseline" "origin/$BASE"
+          cd "$RUNNER_TEMP/baseline"
+          cargo build --release --locked -p shibac --no-default-features
+      - name: Benchmark against the baseline
+        run: sh bench/run.sh --baseline "$RUNNER_TEMP/baseline/target/release/shibac" 1.25
+      # Absolute, so looser than the local 0.2 s on a slower shared runner.
+      - name: Gate a one-function edit rebuild
+        run: sh bench/run.sh --incremental 1.5
+
+  # Instruction counts for the 19 runtime benchmarks, through both backends.
+  # `/usr/bin/time -l` is BSD, so this job is macOS only. Quote these
+  # numbers in a performance change. The job fails when a benchmark stops
+  # building through either backend or its output stops matching Rust and C.
+  count:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install LLVM 23.1
+        run: |
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
+      - name: Build both compilers
+        run: |
+          cargo build --release --locked -p shibac
+          cargo build --release --locked -p shibac --no-default-features --target-dir target/clif
+      - name: Count retired instructions
+        run: sh bench/runtime/count.sh

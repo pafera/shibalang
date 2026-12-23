@@ -1,0 +1,32 @@
+// An impl's return type for a trait method's `-> impl Iterator<Item =
+// u32>` must be an iterator of `u32`s, as rustc.
+trait Items {
+    fn items(&self) -> impl Iterator<Item = u32>
+}
+
+struct Wide
+
+struct NotIter
+
+struct Hidden
+
+impl Items for Wide {
+    fn items(&self) -> std::ops::Range<i64> { //~ E0744 14:5
+        0..3
+    }
+}
+
+impl Items for NotIter {
+    fn items(&self) -> Vec<u32> { //~ E0744 20:5
+        Vec::new()
+    }
+}
+
+impl Items for Hidden {
+    fn items(&self) -> impl Iterator<Item = u8> { //~ E0744 26:5
+        0u8..3
+    }
+}
+
+fn main() {
+}

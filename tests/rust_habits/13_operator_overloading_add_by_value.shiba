@@ -1,0 +1,18 @@
+//! stdout:
+//! P { x: 3 }
+//! exit: 0
+
+use std::ops::Add;
+#[derive(Clone, Copy, Debug)]
+struct P {
+    x: i32,
+}
+impl Add for P {
+    type Output = P;
+    fn add(self, o: P) -> P {
+        P { x: self.x + o.x }
+    }
+}
+fn main() {
+    println!("{:?}", P { x: 1 } + P { x: 2 });
+}

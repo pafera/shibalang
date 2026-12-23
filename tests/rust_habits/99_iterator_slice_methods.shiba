@@ -1,0 +1,93 @@
+//! stdout:
+//! Some(3)
+//! Some(6)
+//! 1293
+//! Some(31)
+//! Some(4)
+//! Some(9)
+//! Some(9)
+//! [4, 2, 6] [3, 1, 1, 5, 9]
+//! [3, 1, 4, 1, 5, 9, 2, 6] [30, 10, 40, 10, 50, 90, 20, 60]
+//! [3, 1, 2]
+//! [3, 4, 8, 9, 14, 23, 25, 31]
+//! [3, 1, 4, 1]
+//! [5, 9, 2, 6]
+//! [6, 2, 8, 2]
+//! [3, 3, 1, 1, 4]
+//! [1, 2, 3]
+//! Some(3) Some(3)
+//! [8, 6, 10, 15, 16, 17]
+//! [[3, 1, 4], [1, 5, 9], [2, 6]]
+//! [[3, 1, 4], [1, 5, 9]]
+//! [[9, 2, 6], [4, 1, 5], [3, 1]]
+//! Some((3, [1, 4, 1, 5, 9, 2, 6])) Some((6, [3, 1, 4, 1, 5, 9, 2]))
+//! Ok(4) Ok(5)
+//! 4
+//! [(1, 'a'), (2, 'c')]
+//! [4, 2, 2, 6, 10]
+//! [1, 4] [3, 1, 5, 9, 2, 6]
+//! [2, 3] [1, 7, 8, 9, 4]
+//! [(1, 'y'), (2, 'z'), (3, 'x')]
+//! 3
+//! [1, 2, 3] a-b
+//! [7, 7, 7, 7] [1, 2, 3, 1, 2]
+//! exit: 0
+
+fn main() {
+    let v = vec![3, 1, 4, 1, 5, 9, 2, 6];
+    println!("{:?}", v.iter().rposition(|&x| x == 1));
+    println!("{:?}", v.iter().rfind(|&&x| x > 4));
+    println!("{}", v.iter().rfold(0, |a, &x| a * 2 + x));
+    println!("{:?}", v.iter().try_fold(0i32, |a, &x| a.checked_add(x)));
+    println!("{:?}", v.iter().position(|&x| x == 5));
+    println!("{:?}", v.iter().max_by_key(|&&x| x % 5));
+    println!("{:?}", v.iter().min_by(|a, b| b.cmp(a)));
+    let (even, odd): (Vec<i32>, Vec<i32>) = v.iter().partition(|&&x| x % 2 == 0);
+    println!("{:?} {:?}", even, odd);
+    let (a, b): (Vec<i32>, Vec<i32>) = v.iter().map(|&x| (x, x * 10)).unzip();
+    println!("{:?} {:?}", a, b);
+    println!("{:?}", v.iter().step_by(3).collect::<Vec<_>>());
+    println!("{:?}", v.iter().scan(0, |s, &x| { *s += x; Some(*s) }).collect::<Vec<_>>());
+    println!("{:?}", v.iter().take_while(|&&x| x != 5).collect::<Vec<_>>());
+    println!("{:?}", v.iter().skip_while(|&&x| x != 5).collect::<Vec<_>>());
+    println!("{:?}", v.iter().map_while(|&x| if x < 5 { Some(x * 2) } else { None }).collect::<Vec<_>>());
+    println!("{:?}", v.iter().flat_map(|&x| vec![x; 2]).take(5).collect::<Vec<_>>());
+    println!("{:?}", vec![vec![1], vec![2, 3]].into_iter().flatten().collect::<Vec<_>>());
+    let mut p = v.iter().peekable();
+    let first = p.peek().copied();
+    println!("{:?} {:?}", first, p.next());
+    println!("{:?}", v.windows(3).map(|w| w.iter().sum::<i32>()).collect::<Vec<_>>());
+    println!("{:?}", v.chunks(3).collect::<Vec<_>>());
+    println!("{:?}", v.chunks_exact(3).collect::<Vec<_>>());
+    println!("{:?}", v.rchunks(3).collect::<Vec<_>>());
+    println!("{:?} {:?}", v.split_first(), v.split_last());
+    let mut s = v.clone();
+    s.sort();
+    println!("{:?} {:?}", s.binary_search_by(|x| x.cmp(&4)), s.binary_search_by_key(&10, |&x| x * 2));
+    println!("{}", s.partition_point(|&x| x < 4));
+    let mut d = vec![(1, 'a'), (1, 'b'), (2, 'c')];
+    d.dedup_by_key(|p| p.0);
+    println!("{:?}", d);
+    let mut r = v.clone();
+    r.retain_mut(|x| { *x += 1; *x % 2 == 0 });
+    println!("{:?}", r);
+    let mut dr = v.clone();
+    let taken: Vec<i32> = dr.drain(1..3).collect();
+    println!("{:?} {:?}", taken, dr);
+    let mut sp = vec![1, 2, 3, 4];
+    let removed: Vec<i32> = sp.splice(1..3, vec![7, 8, 9]).collect();
+    println!("{:?} {:?}", removed, sp);
+    let mut su = vec![(3, 'x'), (1, 'y'), (2, 'z')];
+    su.sort_unstable_by_key(|p| p.0);
+    println!("{:?}", su);
+    let mut nth = vec![5, 1, 4, 2, 3];
+    let (_, m, _) = nth.select_nth_unstable(2);
+    println!("{}", m);
+    println!("{:?} {}", vec![vec![1, 2], vec![3]].concat(), vec!["a", "b"].join("-"));
+    let mut f = vec![0; 4];
+    f.fill(7);
+    f.swap(0, 3);
+    let mut cw = vec![1, 2, 3, 4, 5];
+    cw.copy_within(0..2, 3);
+    println!("{:?} {:?}", f, cw);
+}

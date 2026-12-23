@@ -1,0 +1,70 @@
+//! stdout:
+//! AlreadyExists
+//! 100
+//! 255
+//! 10
+//! hello world
+//! 3
+//! 10
+//! exit: 0
+// The byte-level file operations: `create_new` refusing an existing
+// path, positional reads, seeking from the end, truncation, append mode,
+// `fs::write` taking bytes and `io::copy` between two files.
+
+use std::fs
+use std::io
+use std::io::Read
+use std::io::Write
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_file_io_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    let path = format!("{root}/bytes.bin")
+    let mut options = fs::File::options()
+    options.read(true).write(true).create(true).truncate(true)
+    let mut file = options.open(path.as_str()).unwrap()
+    let mut bytes: Vec<u8> = Vec::new()
+    let mut value = 0
+    while value < 256 {
+        bytes.push(value as u8)
+        value += 1
+    }
+    file.write_all(bytes.as_slice()).unwrap()
+    match fs::File::create_new(path.as_str()) {
+        Ok(_) => {
+            println("created again")
+        }
+        Err(error) => {
+            println("{:?}", error.kind())
+        }
+    }
+    let mut one = [0u8; 1]
+    let _read = file.read_at(&mut one, 100).unwrap()
+    println("{}", one[0])
+    let _at = file.seek(io::SeekFrom::End(-1)).unwrap()
+    let mut last = [0u8; 1]
+    file.read_exact(&mut last).unwrap()
+    println("{}", last[0])
+    file.set_len(10).unwrap()
+    println("{}", file.metadata().unwrap().len())
+    let appended = format!("{root}/append.txt")
+    fs::write(appended.as_str(), "hello").unwrap()
+    let mut appender = fs::File::options().append(true).open(appended.as_str()).unwrap()
+    appender.write_all(" world".as_bytes()).unwrap()
+    println("{}", fs::read_to_string(appended.as_str()).unwrap())
+    let second = format!("{root}/bytes2.bin")
+    let mut three: Vec<u8> = Vec::new()
+    three.push(1)
+    three.push(2)
+    three.push(3)
+    fs::write(second.as_str(), three.as_slice()).unwrap()
+    println("{}", fs::read(second.as_str()).unwrap().len())
+    let mut reader = fs::File::open(path.as_str()).unwrap()
+    let copied = format!("{root}/copied.bin")
+    let mut writer = fs::File::create(copied.as_str()).unwrap()
+    println("{}", io::copy(&mut reader, &mut writer).unwrap())
+    writer.sync_all().unwrap()
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

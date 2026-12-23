@@ -1,0 +1,45 @@
+// A closure that destructures a captured place takes it whole, where
+// Rust 2021 takes only the bound parts; a left-out part with a `Drop` is E0753.
+
+struct Noisy(i32)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+fn main() {
+    let pair = (Noisy(1), Noisy(2))
+    let f = move fn() {
+        let (a, _) = pair //~ E0753 20:22
+        println("{}", a.0)
+    }
+    f()
+    let p = Pair { a: Noisy(3), b: Noisy(4) }
+    let g = fn() -> i32 {
+        match p { //~ E0753 26:15
+            Pair { a: a, .. } => a.0
+        }
+    }
+    println("{}", g())
+    // Everything bound: Rust takes every part too.
+    let both = (Noisy(5), Noisy(6))
+    let h = move fn() {
+        let (x, y) = both
+        println("{} {}", x.0, y.0)
+    }
+    h()
+    // The parts left out have no `Drop`.
+    let plain = (Noisy(7), 8)
+    let k = move fn() {
+        let (x, _) = plain
+        println("{}", x.0)
+    }
+    k()
+}

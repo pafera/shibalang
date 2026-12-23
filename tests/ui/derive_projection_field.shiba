@@ -1,0 +1,22 @@
+// A derive bounds a field's `I::Item` by the derived trait, as rustc.
+// rustc's derive bounds `I::Item`, not `<I as Iterator>::Item` (E0277 x2).
+#[derive(Clone, Debug)]
+//~ E0715 3:10
+//~ E0744 3:17
+struct Long<I> where I: Iterator {
+    it: I
+    next: Option<<I as Iterator>::Item>
+}
+
+// Its nearest sound program: the short form, which the derive bounds.
+#[derive(Clone, Debug)]
+struct Short<I> where I: Iterator {
+    it: I
+    next: Option<I::Item>
+}
+
+fn main() {
+    let v = vec![1, 2]
+    let s = Short { it: v.iter(), next: Some(&0) }
+    println("{:?}", s.clone().next)
+}

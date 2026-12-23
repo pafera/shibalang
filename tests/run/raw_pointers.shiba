@@ -1,0 +1,40 @@
+//! stdout:
+//! 5
+//! 9
+//! 30
+//! 7
+//! true
+//! exit: 0
+use std::intrinsics
+use std::ptr
+
+struct Pair {
+    left: i32
+    right: i32
+}
+
+fn main() {
+    let mut value = 5
+    let p = (&mut value) as *mut i32
+    let read = unsafe { *p }
+    println("{read}")
+    unsafe {
+        *p = 9
+    }
+    println("{value}")
+    let mut numbers: Vec<i32> = Vec::new()
+    numbers.push(10)
+    numbers.push(20)
+    numbers.push(30)
+    let base = numbers.as_ptr()
+    let third = unsafe { intrinsics::ptr_offset(base, 2) }
+    println("{}", unsafe { *third })
+    let mut pair = Pair { left: 1, right: 2 }
+    let q = (&mut pair) as *mut Pair
+    unsafe {
+        (*q).right = 7
+    }
+    println("{}", pair.right)
+    let nothing: *const i32 = ptr::null()
+    println("{}", nothing as usize == 0)
+}

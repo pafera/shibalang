@@ -1,0 +1,74 @@
+/// The C library calls the standard library is allowed to make.
+pub(package) extern "c" {
+    /// Write `count` bytes of `buffer` to `fd`.
+    fn write(fd: i32, buffer: *const u8, count: usize) -> isize
+    /// Read up to `count` bytes from `fd`.
+    fn read(fd: i32, buffer: *mut u8, count: usize) -> isize
+    /// Open `path` with `flags`, creating it with `mode`.
+    fn open(path: *const u8, flags: i32, mode: i32) -> i32
+    /// Close `fd`.
+    fn close(fd: i32) -> i32
+    /// Stop the process with `code`.
+    fn exit(code: i32) -> !
+    /// Copy `count` bytes from `source` to `destination`, which may overlap.
+    fn memmove(destination: *mut u8, source: *const u8, count: usize) -> *mut u8
+    /// Copy `count` bytes from `source` to `destination`, which may overlap.
+    fn memcpy(destination: *mut u8, source: *const u8, count: usize) -> *mut u8
+    /// Fill `count` bytes at `destination` with `value`.
+    fn memset(destination: *mut u8, value: i32, count: usize) -> *mut u8
+    /// Compare `count` bytes of `left` and `right`.
+    fn memcmp(left: *const u8, right: *const u8, count: usize) -> i32
+    /// The address of the first `byte` in the `count` bytes at `haystack`.
+    fn memchr(haystack: *const u8, byte: i32, count: usize) -> *const u8
+    /// The number of bytes before the NUL that ends `text`.
+    fn strlen(text: *const u8) -> usize
+    /// `value` rounded to the nearest integer, halves away from zero.
+    fn round(value: f64) -> f64
+    /// `base` raised to `exponent`.
+    fn pow(base: f64, exponent: f64) -> f64
+    // Libm, which every target links.
+    fn log(value: f64) -> f64
+    fn log2(value: f64) -> f64
+    fn log10(value: f64) -> f64
+    fn exp(value: f64) -> f64
+    fn exp2(value: f64) -> f64
+    fn expm1(value: f64) -> f64
+    fn log1p(value: f64) -> f64
+    fn cbrt(value: f64) -> f64
+    fn sin(value: f64) -> f64
+    fn cos(value: f64) -> f64
+    fn tan(value: f64) -> f64
+    fn asin(value: f64) -> f64
+    fn acos(value: f64) -> f64
+    fn atan(value: f64) -> f64
+    fn sinh(value: f64) -> f64
+    fn cosh(value: f64) -> f64
+    fn tanh(value: f64) -> f64
+    fn asinh(value: f64) -> f64
+    fn acosh(value: f64) -> f64
+    fn atan2(left: f64, right: f64) -> f64
+    fn hypot(left: f64, right: f64) -> f64
+    fn fma(a: f64, b: f64, c: f64) -> f64
+    fn logf(value: f32) -> f32
+    fn log2f(value: f32) -> f32
+    fn log10f(value: f32) -> f32
+    fn expf(value: f32) -> f32
+    fn exp2f(value: f32) -> f32
+    fn expm1f(value: f32) -> f32
+    fn log1pf(value: f32) -> f32
+    fn cbrtf(value: f32) -> f32
+    fn sinf(value: f32) -> f32
+    fn cosf(value: f32) -> f32
+    fn tanf(value: f32) -> f32
+    fn asinf(value: f32) -> f32
+    fn acosf(value: f32) -> f32
+    fn atanf(value: f32) -> f32
+    fn sinhf(value: f32) -> f32
+    fn coshf(value: f32) -> f32
+    fn tanhf(value: f32) -> f32
+    fn asinhf(value: f32) -> f32
+    fn acoshf(value: f32) -> f32
+    fn atan2f(left: f32, right: f32) -> f32
+    fn hypotf(left: f32, right: f32) -> f32
+    fn fmaf(a: f32, b: f32, c: f32) -> f32
+}

@@ -1,0 +1,8 @@
+//! stdout:
+//! -1
+//! exit: 134
+fn main() {
+    let x: i64 = -1
+    println("{}", x.shr(63))
+    println("{}", x.shr(64))
+}

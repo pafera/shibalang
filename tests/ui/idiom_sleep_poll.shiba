@@ -1,0 +1,136 @@
+// `W0008` `sleep_poll`: `thread::sleep` directly in a `loop`/`while` that
+// leaves on shared state waits on a std primitive instead (no fix).
+use std::process::Child
+use std::signal::Signals
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::thread
+use std::time::Duration
+
+static FLAG: AtomicBool = AtomicBool::new(false)
+static READY: Mutex<Option<i32>> = Mutex::new(None)
+
+fn flag() {
+    while !FLAG.load() {
+        thread::sleep(Duration::from_millis(10)) //~ W0008 15:9
+//~ note: Notify
+    }
+}
+
+fn child(mut child: Child) -> Result<(), std::io::Error> {
+    loop {
+        if child.try_wait()?.is_some() {
+            break
+        }
+        thread::sleep(Duration::from_millis(10)) //~ W0008 25:9
+//~ note: Child::wait_timeout
+    }
+    Ok(())
+}
+
+fn signals(signals: &Signals) {
+    loop {
+        if signals.try_next().is_some() {
+            return
+        }
+        thread::sleep(Duration::from_millis(10)) //~ W0008 36:9
+//~ note: Signals::wait_timeout
+    }
+}
+
+fn guarded() {
+    loop {
+        if READY.lock().is_some() {
+            break
+        }
+        thread::sleep(Duration::from_millis(10)) //~ W0008 46:9
+//~ note: Condvar::wait_timeout
+    }
+}
+
+fn lookup() -> Option<i32> {
+    None
+}
+
+fn found() -> i32 {
+    loop {
+        thread::sleep(Duration::from_millis(10)) //~ W0008 57:9
+//~ note: Condvar
+        if let Some(x) = lookup() {
+            return x
+        }
+    }
+}
+
+// Not flagged: the exit tests a retry counter.
+fn retry() {
+    let mut tries = 0
+    loop {
+        tries += 1
+        if tries > 3 {
+            break
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+// Not flagged: a tick with no exit, and one leaving on elapsed time.
+fn tick() {
+    loop {
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+fn timed() {
+    let started = std::time::Instant::now()
+    loop {
+        if started.elapsed() >= Duration::from_secs(1) {
+            break
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+// Not flagged: a bounded wait — the loop polls shared state, but a clock
+// condition ends it.
+fn bounded_wait() {
+    let started = std::time::Instant::now()
+    while !FLAG.load() {
+        if started.elapsed() >= Duration::from_secs(1) {
+            return
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+// Not flagged: a `for` loop, and a sleep inside a closure.
+fn bounded() {
+    for _ in 0..3 {
+        if FLAG.load() {
+            return
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+fn spawned() {
+    while !FLAG.load() {
+        let pause = fn() { thread::sleep(Duration::from_millis(10)) }
+        pause()
+    }
+}
+
+#[test]
+fn waits() {
+    while !FLAG.load() {
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+fn main() {
+    flag()
+    guarded()
+    retry()
+    bounded()
+    spawned()
+}

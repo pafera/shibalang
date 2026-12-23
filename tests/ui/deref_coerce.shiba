@@ -1,0 +1,15 @@
+use std::rc::Rc
+
+fn double(xs: &mut [i32]) {
+    for x in xs {
+        *x *= 2
+    }
+}
+
+fn main() {
+    let mut items = Vec::new()
+    items.push(1)
+    let mut shared = Rc::new(items)
+    // `Rc` has no `DerefMut`, so a `&mut` cannot reach its target.
+    double(&mut shared) //~ E0710 14:12
+}

@@ -1,0 +1,293 @@
+// `std::sync::watch`: a latest-value channel; receivers see the newest value.
+use std::clone::Clone
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::marker::Send
+use std::marker::Static
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::option::Option
+use std::result::Result
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+use std::sync::SelectHandle
+use std::sync::SelectSource
+use std::sync::Selectable
+use std::sync::Waiter
+use std::sync::atomic::AtomicU64
+use std::sync::unlist
+use std::sync::wake_all
+use std::time::Duration
+use std::time::Instant
+
+struct Hub<T> {
+    state: Mutex<Latest<T>>
+    changed: Condvar
+}
+
+struct Latest<T> {
+    value: T
+    /// Counts the stores; a receiver has seen the value of its own count.
+    version: u64
+    senders: usize
+    receivers: usize
+    waiters: Vec<Arc<Waiter>>
+}
+
+/// The sending end; clone it for more senders.
+pub struct Sender<T> { shared: Arc<Hub<T>> }
+
+/// A receiving end; clone it for more receivers.
+pub struct Receiver<T> {
+    shared: Arc<Hub<T>>
+    seen: Arc<AtomicU64>
+}
+
+/// `send` found no receiver; the value comes back.
+pub struct SendError<T> { value: T }
+
+impl<T> SendError<T> {
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl<T> Debug for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SendError").finish_non_exhaustive()
+    }
+}
+
+impl<T> Display for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("channel closed")
+    }
+}
+
+/// Every sender is gone and the last value was seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecvError {}
+
+impl Display for RecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("watch channel closed")
+    }
+}
+
+/// A channel holding `init`; the receiver counts it as seen.
+pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
+    let shared = Arc::new(
+        Hub {
+            state: Mutex::new(
+                Latest {
+                    value: init,
+                    version: 0,
+                    senders: 1,
+                    receivers: 1,
+                    waiters: Vec::new(),
+                },
+            ),
+            changed: Condvar::new(),
+        },
+    )
+    (
+        Sender { shared: shared.clone() },
+        Receiver {
+            shared,
+            seen: Arc::new(AtomicU64::new(0)),
+        },
+    )
+}
+
+impl<T> Sender<T> {
+    /// Store `value` for every receiver; gives it back when there is none.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        let slot = state.deref_mut()
+        if slot.receivers == 0 {
+            return Err(SendError { value })
+        }
+        store(shared, slot, value)
+        Ok(())
+    }
+    /// Store `value` even with no receiver; returns the old value.
+    pub fn send_replace(&self, value: T) -> T {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        let slot = state.deref_mut()
+        store(shared, slot, value)
+    }
+    /// A new receiver, which counts the current value as seen.
+    pub fn subscribe(&self) -> Receiver<T> {
+        let mut state = self.shared.deref().state.lock()
+        let slot = state.deref_mut()
+        slot.receivers += 1
+        Receiver {
+            shared: self.shared.clone(),
+            seen: Arc::new(AtomicU64::new(slot.version)),
+        }
+    }
+    /// The number of receivers.
+    pub fn receiver_count(&self) -> usize {
+        self.shared.deref().state.lock().receivers
+    }
+}
+
+/// Swap `value` in, wake the waiters; the old value.
+fn store<T>(shared: &Hub<T>, slot: &mut Latest<T>, value: T) -> T {
+    let old = std::mem::replace(&mut slot.value, value)
+    slot.version += 1
+    shared.changed.notify_all()
+    if !slot.waiters.is_empty() {
+        wake_all(&slot.waiters)
+    }
+    old
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Sender<T> {
+        self.shared.deref().state.lock().deref_mut().senders += 1
+        Sender { shared: self.shared.clone() }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock_ignore_poison()
+        let slot = state.deref_mut()
+        slot.senders -= 1
+        if slot.senders == 0 {
+            shared.changed.notify_all()
+            wake_all(&slot.waiters)
+        }
+    }
+}
+
+impl<T> Receiver<T> where T: Clone {
+    /// A copy of the latest value; does not mark it seen.
+    pub fn borrow(&self) -> T {
+        self.shared.deref().state.lock().value.clone()
+    }
+    /// The latest value, marked seen.
+    pub fn borrow_and_update(&mut self) -> T {
+        let state = self.shared.deref().state.lock()
+        self.seen.store(state.version)
+        state.value.clone()
+    }
+}
+
+impl<T> Receiver<T> {
+    /// Whether a value arrived that this receiver has not seen.
+    pub fn has_changed(&self) -> bool {
+        self.seen.load() != self.shared.deref().state.lock().version
+    }
+    /// Wait for a value this receiver has not seen; `Err` once every sender
+    /// is gone and nothing new is left. The value is read with
+    /// `borrow_and_update`.
+    pub fn changed(&mut self) -> Result<(), RecvError> {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        loop {
+            if self.seen.load() != state.version {
+                return Ok(())
+            }
+            if state.senders == 0 {
+                return Err(RecvError {})
+            }
+            shared.changed.wait(&mut state)
+        }
+    }
+    /// `changed`, giving up with `Ok(false)` after `timeout`.
+    pub fn changed_timeout(&mut self, timeout: Duration) -> Result<bool, RecvError> {
+        let start = Instant::now()
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        loop {
+            if self.seen.load() != state.version {
+                return Ok(true)
+            }
+            if state.senders == 0 {
+                return Err(RecvError {})
+            }
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return Ok(false)
+            }
+            shared.changed.wait_timeout(&mut state, timeout - waited)
+        }
+    }
+}
+
+impl<T> Clone for Receiver<T> {
+    fn clone(&self) -> Receiver<T> {
+        let mut state = self.shared.deref().state.lock()
+        state.deref_mut().receivers += 1
+        Receiver {
+            shared: self.shared.clone(),
+            seen: Arc::new(AtomicU64::new(self.seen.load())),
+        }
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.shared.deref().state.lock_ignore_poison().deref_mut().receivers -= 1
+    }
+}
+
+/// Poison a hub's lock, as a panicking holder does, so a test can show
+/// that a drop takes it anyway.
+#[cfg(test)]
+pub(package) fn poison_hub<T>(sender: &Sender<T>) {
+    sender.shared.deref().state.poison()
+}
+
+/// A receiver's hub and position, as a `Select` source.
+struct WatchSource<T> {
+    shared: Arc<Hub<T>>
+    seen: Arc<AtomicU64>
+}
+
+impl<T> WatchSource<T> {
+    /// An unseen value, or every sender gone.
+    fn ready_in(&self, slot: &Latest<T>) -> bool {
+        self.seen.load() != slot.version || slot.senders == 0
+    }
+}
+
+impl<T> SelectSource for WatchSource<T> {
+    fn arm(&self, waiter: &Arc<Waiter>) -> bool {
+        let mut state = self.shared.deref().state.lock()
+        if self.ready_in(state.deref()) {
+            return true
+        }
+        state.deref_mut().waiters.push(waiter.clone())
+        false
+    }
+    fn disarm(&self, waiter: &Arc<Waiter>) {
+        let mut state = self.shared.deref().state.lock()
+        unlist(&mut state.deref_mut().waiters, waiter)
+    }
+    fn ready(&self) -> bool {
+        let state = self.shared.deref().state.lock()
+        self.ready_in(state.deref())
+    }
+}
+
+impl<T> Selectable for Receiver<T> where T: Send + Static {
+    fn select_handle(&self) -> SelectHandle {
+        SelectHandle::of(
+            Box::new(
+                WatchSource {
+                    shared: self.shared.clone(),
+                    seen: self.seen.clone(),
+                },
+            ),
+        )
+    }
+}

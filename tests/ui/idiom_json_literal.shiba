@@ -1,0 +1,166 @@
+// `W0008` `json_literal`: a `Value::Object` built from literal keys and
+// `to_json()` values, `Value::Null` or such nested objects and arrays is
+// `json!({..})`, in the same member order.
+use std::json::Object
+use std::json::Value
+
+fn pairs(n: i64, name: &str) -> Value {
+    Value::Object(Object::from([("n", n.to_json()), ("name", name.to_json()), ("none", Value::Null)]))
+//~ W0008 8:5
+//~ fix: json!({"n": n, "name": name, "none": null})
+}
+
+fn nested(n: i64) -> Value {
+    Value::object(
+//~ W0008 14:5
+//~ fix: json!({"list": [1, (n + 1)], "empty": {}, "in": {"x": "a\"b"}})
+        Object::from([
+            ("list", Value::Array(vec![1.to_json(), (n + 1).to_json()])),
+            ("empty", Value::Object(Object::new())),
+            ("in", Value::Object(Object::from([("x", "a\"b".to_json())]))),
+        ]),
+    )
+}
+
+fn run(n: i64) -> Value {
+    let mut o = Object::new()
+    o.insert("a", n.to_json())
+    o.insert("b".to_string(), Value::Null)
+    Value::Object(o)
+//~ W0008 29:5
+//~ fix: json!({"a": n, "b": null})
+}
+
+// Reported, but `shibac fix` leaves a rewrite over a comment.
+fn commented(n: i64) -> Value {
+    let mut o = Object::new()
+    o.insert("a", n.to_json())
+    // why
+    o.insert("b", n.to_json())
+    Value::Object(o)
+//~ W0008 40:5
+//~ fix: json!({"a": n, "b": n})
+}
+
+// Not flagged: a duplicate key.
+fn dup(n: i64) -> Value {
+    let mut o = Object::new()
+    o.insert("a", n.to_json())
+    o.insert("a", (n + 1).to_json())
+    Value::Object(o)
+}
+
+// Not flagged: a computed key, a value not built by `to_json()`.
+fn computed(n: i64, k: &str) -> Value {
+    let v = Value::Object(Object::from([(k, n.to_json())]))
+    let w = Value::Object(Object::from([("k", Value::from(n))]))
+    Value::Array(vec![v, w])
+}
+
+// Not flagged: already `json!`.
+fn written(n: i64) -> Value {
+    json!({"k": n, "o": {"p": [1, null]}})
+}
+
+// Not flagged: a value reads the object, or a local the wrapping call may
+// write first.
+fn reads_self(n: i64) -> Value {
+    let mut o = Object::new()
+    o.insert("a", n.to_json())
+    o.insert("b", o.len().to_json())
+    Value::Object(o)
+}
+
+fn bump(x: &mut i64) -> i64 {
+    *x += 1
+    *x
+}
+
+fn pair(a: i64, v: Value) -> String {
+    format("{a} {v}")
+}
+
+fn written_first() -> String {
+    let mut x = 1
+    let mut o = Object::new()
+    o.insert("a", x.to_json())
+    pair(bump(&mut x), Value::Object(o))
+}
+
+// Not flagged: the wrapping statement runs a call first, or wraps lazily.
+fn said(s: &str) -> i64 {
+    println(s)
+    1
+}
+
+fn called_first() -> String {
+    let mut o = Object::new()
+    o.insert("a", said("first").to_json())
+    pair(said("second"), Value::Object(o))
+}
+
+fn wrapped_if(c: bool) -> Value {
+    let mut o = Object::new()
+    o.insert("a", said("always").to_json())
+    if c { Value::Object(o) } else { Value::Null }
+}
+
+// Not flagged: a user `Deref` runs first, for a field or a receiver.
+struct Rows {
+    rows: Vec<Value>
+    n: i64
+}
+
+impl Rows {
+    fn add(&mut self, v: Value) {
+        self.rows.push(v)
+    }
+}
+
+struct Loud {
+    inner: Rows
+}
+
+impl std::ops::Deref for Loud {
+    type Target = Rows
+    fn deref(&self) -> &Rows {
+        println("deref")
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Loud {
+    fn deref_mut(&mut self) -> &mut Rows {
+        println("deref_mut")
+        &mut self.inner
+    }
+}
+
+fn deref_field(w: &Loud) -> String {
+    let mut o = Object::new()
+    o.insert("a", said("value").to_json())
+    pair(w.n, Value::Object(o))
+}
+
+fn deref_receiver(w: &mut Loud) {
+    let mut o = Object::new()
+    o.insert("a", said("value").to_json())
+    w.add(Value::Object(o))
+}
+
+fn main() {
+    println("{}", std::json::to_string(&pairs(3, "x")))
+    println("{}", std::json::to_string(&nested(3)))
+    println("{}", std::json::to_string(&run(3)))
+    println("{}", std::json::to_string(&commented(3)))
+    println("{}", std::json::to_string(&dup(3)))
+    println("{}", std::json::to_string(&computed(3, "z")))
+    println("{}", std::json::to_string(&written(3)))
+    println("{}", std::json::to_string(&reads_self(3)))
+    println("{}", written_first())
+    println("{}", called_first())
+    println("{}", wrapped_if(false))
+    let mut w = Loud { inner: Rows { rows: Vec::new(), n: 1 } }
+    println("{}", deref_field(&w))
+    deref_receiver(&mut w)
+}

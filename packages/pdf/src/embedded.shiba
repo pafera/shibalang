@@ -1,0 +1,89 @@
+// ! What pdf-extract reads from an embedded font: the Type 1 `/Encoding` map
+// ! (type1-encoding-parser 0.1.1 `get_encoding_map`) and the CFF code to unicode map
+// ! (cff-parser 0.2.0 `Table::parse` plus pdf-extract's loop). Every place the crates panic or
+// ! return `Err` is an `Err(site)`: the caller turns it into `Unsupported`.
+use std::collections::Map
+
+use pkg::cff
+use pkg::cmap::Tok
+use pkg::cmap::lex_type1
+use pkg::font
+
+/// `get_encoding_map`: (code, glyph name) pairs, the last `put` per code winning.
+pub fn type1_encoding_map(data: &[u8]) -> Result<Option<Vec<(u32, Vec<u8>)>>, String> {
+    let lexed = lex_type1(data)?
+    let mut map: Map<u32, Vec<u8>> = Map::new()
+    let mut i: usize = 0
+    while i < lexed.len() {
+        let Tok::Op(o) = &lexed[i] else {
+            i += 1
+            continue
+        }
+        let op = o.as_str()
+        if op != "array" {
+            i += 1
+            continue
+        }
+        if i < 2 {
+            return Err("type1 index".to_string())
+        }
+        if !match &lexed[i - 1] {
+            Tok::Int(_) => true
+            _ => false
+        } {
+            return Err("array expected int".to_string())
+        }
+        let is_encoding = match &lexed[i - 2] {
+            Tok::Name(n) => n.as_slice() == b"Encoding"
+            _ => {
+                return Err("expected name".to_string())
+            }
+        }
+        i += 1
+        if !is_encoding {
+            continue
+        }
+        while i < lexed.len() {
+            if let Tok::Op(o) = &lexed[i] {
+                if o == "put" {
+                    let Tok::Name(name) = &lexed[i - 1] else {
+                        return Err("expected name".to_string())
+                    }
+                    let id = match &lexed[i - 2] {
+                        Tok::Int(c) => *c
+                        _ => {
+                            return Err("array expected int".to_string())
+                        }
+                    }
+                    let _old = map.insert(id as u32, name.clone())
+                } else if o == "def" {
+                    break
+                }
+            }
+            i += 1
+        }
+    }
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new()
+    for (code, name) in map.iter() {
+        out.push((*code, name.clone()))
+    }
+    Ok(Some(out))
+}
+
+/// `Table::parse` and the `mapping` built from it: code to the glyph's unicode.
+pub fn cff_unicode_map(data: &[u8]) -> Result<Option<Map<u32, String>>, String> {
+    let mut out: Map<u32, String> = Map::new()
+    for (code, name) in cff::code_names(data)? {
+        if name == ".notdef" {
+            continue
+        }
+        let unicode = match font::name_to_unicode(&name) {
+            Some(u) => Some(u)
+            None => font::zapf_to_unicode(&name)
+        }
+        if let Some(u) = unicode {
+            let _old = out.insert(code as u32, font::from_utf16(&[u])?)
+        }
+    }
+    Ok(Some(out))
+}

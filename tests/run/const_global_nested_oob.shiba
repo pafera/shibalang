@@ -1,0 +1,11 @@
+//! stdout:
+//! 16
+//! exit: 134
+const GRID: [[u8; 4]; 4] = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]
+
+fn main() {
+    let mut at: usize = 3
+    println("{}", GRID[at][at])
+    at += 1
+    println("{}", GRID[1][at]) //~ P0001
+}

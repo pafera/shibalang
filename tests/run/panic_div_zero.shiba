@@ -1,0 +1,8 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let top: i32 = 7
+    let mut bottom: i32 = 1
+    bottom = bottom - 1
+    println("{}", top / bottom) //~ P0004
+}

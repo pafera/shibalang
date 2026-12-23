@@ -1,0 +1,127 @@
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! code Some(3) out err
+//! cat true 1048576
+//! env true true
+//! quiet true
+//! waited None
+//! killed Some(9)
+//! group Some(15)
+//! missing NotFound
+//! exit: 0
+//! wasm: skip processes (std::process is a P0007 stub on wasm32-wasip1)
+// Every shape `std::process` takes: `output`, pipes on both ends at once,
+// the environment and working directory, a timeout, `kill`, a signal to a
+// whole process group, and a program that is not there.
+
+use std::io::Read
+use std::io::Write
+use std::process::Command
+use std::process::Stdio
+use std::thread
+use std::thread::Scope
+use std::time::Duration
+
+fn main() {
+    let mut both = Command::new("sh")
+    both.arg("-c")
+    both.arg("echo out; echo err >&2; exit 3")
+    let output = both.output().unwrap()
+    println(
+        "code {:?} {} {}",
+        output.status.code(),
+        String::from_utf8_lossy(output.stdout.as_slice()).trim(),
+        String::from_utf8_lossy(output.stderr.as_slice()).trim(),
+    )
+    // A megabyte through `cat`: writing it all before reading would fill the
+    // pipe and deadlock, so the two run at once.
+    let mut cat = Command::new("cat")
+    cat.stdin(Stdio::piped())
+    cat.stdout(Stdio::piped())
+    let mut child = cat.spawn().unwrap()
+    let mut sink = Some(child.stdin.take().unwrap())
+    let mut source = child.stdout.take().unwrap()
+    let mut total = 0
+    thread::scope(fn(scope: &Scope) {
+        scope.spawn(fn() {
+            let block = [7u8; 65536]
+            let mut taken = sink.take()
+            match taken {
+                Some(mut pipe) => {
+                    let mut written = 0
+                    while written < 16 {
+                        let _count = pipe.write_all(&block)
+                        written += 1
+                    }
+                }
+                None => {}
+            }
+        })
+        let mut buffer = [0u8; 65536]
+        loop {
+            match source.read(&mut buffer) {
+                Ok(0) => {
+                    break
+                }
+                Ok(count) => {
+                    total += count
+                }
+                Err(_) => {
+                    break
+                }
+            }
+        }
+    })
+    let finished = child.wait().unwrap()
+    println("cat {} {total}", finished.success())
+    let mut show = Command::new("sh")
+    show.arg("-c")
+    show.arg("echo $SHIBA_X; pwd")
+    show.env("SHIBA_X", "yes")
+    show.current_dir("/tmp")
+    let seen = show.output().unwrap()
+    let text = String::from_utf8_lossy(seen.stdout.as_slice())
+    println(
+        "env {} {}",
+        text.contains("yes"),
+        text.contains("/tmp"),
+    )
+    // `env_clear` leaves nothing behind but what `env` sets.
+    let mut quiet = Command::new("sh")
+    quiet.arg("-c")
+    quiet.arg("test -z \"$SHIBA_X\" && echo quiet")
+    quiet.env_clear()
+    let cleared = quiet.output().unwrap()
+    println("quiet {}", String::from_utf8_lossy(cleared.stdout.as_slice()).trim() == "quiet")
+    let mut slow = Command::new("sleep")
+    slow.arg("5")
+    let mut sleeper = slow.spawn().unwrap()
+    let waited = sleeper.wait_timeout(Duration::from_millis(100)).unwrap()
+    println("waited {waited:?}")
+    sleeper.kill().unwrap()
+    println("killed {:?}", sleeper.wait().unwrap().signal())
+    // The shell starts `sleep` in the group it was given, so one signal ends
+    // both of them. The foreground one is `exec`ed, so the group's leader is a
+    // `sleep` with the default SIGTERM action: a shell that stays the leader
+    // handles the signal and exits 143 instead of dying by it, which made this
+    // line report `None` about one run in six (load-dependent).
+    let mut group = Command::new("sh")
+    group.arg("-c")
+    // The background `sleep` lets go of the harness's pipes: if it outlives
+    // the signal under load it must not hold stdout open past the fixture.
+    group.arg("sleep 5 >/dev/null 2>&1 & exec sleep 5")
+    group.process_group(0)
+    let mut spawned = group.spawn().unwrap()
+    thread::sleep(Duration::from_millis(150))
+    spawned.signal_group(15).unwrap()
+    println("group {:?}", spawned.wait().unwrap().signal())
+    let mut missing = Command::new("/nonexistent-shiba-program")
+    match missing.status() {
+        Ok(_) => {
+            println("ran")
+        }
+        Err(error) => {
+            println("missing {:?}", error.kind())
+        }
+    }
+}

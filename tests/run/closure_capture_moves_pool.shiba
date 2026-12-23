@@ -1,0 +1,65 @@
+//! stdout:
+//! consume pooled
+//! drop pooled
+//! drop never
+//! total 18
+//! count 1
+//! drop arc
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `Pool` job that moves its captures into a nested closure (called
+// through `F: FnOnce`, called directly, or never called) drops each once.
+use std::sync::Arc
+use std::sync::mpsc
+use std::thread::Pool
+
+struct D(&'static str)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn consume(d: D) {
+    println("consume {}", d.0)
+}
+
+fn run<F>(f: F) where F: FnOnce() {
+    f()
+}
+
+fn main() {
+    let a = Arc::new(D("arc"))
+    let (tx, rx) = mpsc::channel::<usize>()
+    {
+        let pool = Pool::new(1)
+        for i in 0..4 {
+            let c = a.clone()
+            let tx = tx.clone()
+            pool.execute(move fn() {
+                let inner = move fn() {
+                    tx.send(i + c.0.len()).unwrap()
+                }
+                run(inner)
+            })
+        }
+        let d = D("pooled")
+        pool.execute(move fn() {
+            let cb = move fn() { consume(d) }
+            cb()
+        })
+        let d = D("never")
+        pool.execute(move fn() {
+            let _cb = move fn() { consume(d) }
+        })
+        let _ = pool.join()
+    }
+    drop(tx)
+    let mut total = 0
+    for v in rx {
+        total += v
+    }
+    println("total {}", total)
+    println("count {}", Arc::strong_count(&a))
+}

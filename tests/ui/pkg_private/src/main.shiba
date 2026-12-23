@@ -1,0 +1,4 @@
+use pkg::inner::hidden //~ E0407
+
+fn main() {
+}

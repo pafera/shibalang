@@ -1,0 +1,217 @@
+//! The escape sequences a TUI sends to configure a terminal.
+use std::string::String
+
+use pkg::ClearType
+use pkg::CursorStyle
+use pkg::DISABLE_BRACKETED_PASTE
+use pkg::DISABLE_FOCUS_CHANGE
+use pkg::DISABLE_MOUSE_CAPTURE
+use pkg::DISAMBIGUATE_ESCAPE_CODES
+use pkg::ENABLE_BRACKETED_PASTE
+use pkg::ENABLE_FOCUS_CHANGE
+use pkg::ENABLE_MOUSE_CAPTURE
+use pkg::HIDE_CURSOR
+use pkg::OSC9_MAX_CHARS
+use pkg::POP_KEYBOARD_ENHANCEMENT_FLAGS
+use pkg::REPORT_EVENT_TYPES
+use pkg::SHOW_CURSOR
+use pkg::clear
+use pkg::osc52_copy
+use pkg::osc9_notify
+use pkg::push_keyboard_enhancement_flags
+use pkg::set_cursor_style
+
+fn esc() -> String {
+    "\u{1b}"
+}
+
+/// The payload of an OSC string, with the `ESC ] <lead> ;` prefix and the
+/// terminator removed.
+fn osc_payload(sequence: &str, lead: &str) -> String {
+    let head = format("{}]{lead};", esc())
+    let body = sequence.replace(head.as_str(), "")
+    let no_bel = body.replace("\u{07}", "")
+    let no_st = no_bel.replace("\u{1b}\\", "")
+    no_st
+}
+
+// ---- the mode toggles -----------------------------------------------------------------------
+#[test]
+fn bracketed_paste_toggles() {
+    assert_eq(ENABLE_BRACKETED_PASTE, format("{}[?2004h", esc()))
+    assert_eq(DISABLE_BRACKETED_PASTE, format("{}[?2004l", esc()))
+}
+
+#[test]
+fn focus_change_toggles() {
+    assert_eq(ENABLE_FOCUS_CHANGE, format("{}[?1004h", esc()))
+    assert_eq(DISABLE_FOCUS_CHANGE, format("{}[?1004l", esc()))
+}
+
+#[test]
+fn cursor_visibility_toggles() {
+    assert_eq(SHOW_CURSOR, format("{}[?25h", esc()))
+    assert_eq(HIDE_CURSOR, format("{}[?25l", esc()))
+}
+
+/// Mouse capture is five modes at once, and the disable must be the exact
+/// reverse: a terminal applies them in sequence, so unwinding out of order can
+/// leave one on.
+#[test]
+fn mouse_capture_enables_and_disables_in_mirror_order() {
+    let want_on = format(
+        "{}[?1000h{}[?1002h{}[?1003h{}[?1015h{}[?1006h",
+        esc(),
+        esc(),
+        esc(),
+        esc(),
+        esc(),
+    )
+    assert_eq(ENABLE_MOUSE_CAPTURE, want_on)
+    let want_off = format(
+        "{}[?1006l{}[?1015l{}[?1003l{}[?1002l{}[?1000l",
+        esc(),
+        esc(),
+        esc(),
+        esc(),
+        esc(),
+    )
+    assert_eq(DISABLE_MOUSE_CAPTURE, want_off)
+}
+
+/// The kitty keyboard protocol is a stack, so a push names its flags and a pop
+/// names how many entries to drop.
+#[test]
+fn the_kitty_keyboard_protocol_pushes_and_pops() {
+    assert_eq(push_keyboard_enhancement_flags(1), format("{}[>1u", esc()))
+    assert_eq(push_keyboard_enhancement_flags(DISAMBIGUATE_ESCAPE_CODES), format("{}[>1u", esc()))
+    assert_eq(push_keyboard_enhancement_flags(3), format("{}[>3u", esc()))
+    assert_eq(POP_KEYBOARD_ENHANCEMENT_FLAGS, format("{}[<1u", esc()))
+}
+
+/// The flags are bits, so a caller can combine them without guessing a number.
+#[test]
+fn the_kitty_flags_are_distinct_bits() {
+    assert_eq(DISAMBIGUATE_ESCAPE_CODES, 1)
+    assert_eq(REPORT_EVENT_TYPES, 2)
+    // A combined push names the sum.
+    let both = DISAMBIGUATE_ESCAPE_CODES | REPORT_EVENT_TYPES
+    assert_eq(both, 3)
+    assert_eq(push_keyboard_enhancement_flags(both), format("{}[>3u", esc()))
+}
+
+// ---- cursor style ---------------------------------------------------------------------------
+/// DECSCUSR is `CSI Ps SP q` — the space is the intermediate byte that makes it
+/// a DEC private sequence, and dropping it produces a different command.
+#[test]
+fn every_cursor_style_has_its_decscusr_parameter() {
+    let table = [
+        (CursorStyle::Default, 0),
+        (CursorStyle::BlinkingBlock, 1),
+        (CursorStyle::SteadyBlock, 2),
+        (CursorStyle::BlinkingUnderline, 3),
+        (CursorStyle::SteadyUnderline, 4),
+        (CursorStyle::BlinkingBar, 5),
+        (CursorStyle::SteadyBar, 6),
+    ]
+    for (style, param) in table {
+        assert_eq(style.param(), param, format("{style:?} parameter"))
+        assert_eq(
+            set_cursor_style(style),
+            format("{}[{param} q", esc()),
+            format("{style:?} sequence"),
+        )
+    }
+}
+
+// ---- clear ----------------------------------------------------------------------------------
+#[test]
+fn every_clear_type_has_its_sequence() {
+    let table = [
+        (ClearType::All, "2J"),
+        (ClearType::Purge, "3J"),
+        (ClearType::FromCursorDown, "J"),
+        (ClearType::FromCursorUp, "1J"),
+        (ClearType::CurrentLine, "2K"),
+        (ClearType::UntilNewLine, "K"),
+    ]
+    for (kind, tail) in table {
+        assert_eq(clear(kind), format("{}[{tail}", esc()), format("{kind:?}"))
+    }
+}
+
+/// `Purge` is the only one that reaches the scrollback; conflating it with
+/// `All` would silently leave a previous session's output copyable.
+#[test]
+fn purge_differs_from_all() {
+    assert(clear(ClearType::Purge) != clear(ClearType::All), "distinct sequences")
+    assert(clear(ClearType::Purge).contains('3'), "purge is 3J")
+}
+
+// ---- OSC 9 ----------------------------------------------------------------------------------
+#[test]
+fn a_notification_is_osc9_then_two_bels() {
+    assert_eq(osc9_notify("hi"), format("{}]9;hi\u{07}\u{07}", esc()))
+}
+
+/// The summary is model output, so it must not be able to inject a sequence
+/// into the user's terminal.
+#[test]
+fn control_characters_are_stripped_from_a_notification() {
+    let hostile = "done\u{1b}]0;pwned\u{07}\nand more"
+    let out = osc9_notify(hostile)
+    let payload = osc_payload(&out, "9")
+    assert(!payload.contains('\u{1b}'), "no ESC")
+    assert(!payload.contains('\u{07}'), "no BEL inside the payload")
+    assert(!payload.contains('\n'), "no newline")
+    assert(payload.contains("done"), "the text survives")
+}
+
+/// C1 controls are `is_control` in Rust too.
+#[test]
+fn c1_control_characters_are_stripped_from_a_notification() {
+    let payload = osc_payload(&osc9_notify("a\u{9b}b"), "9")
+    assert_eq(payload, String::from("ab"))
+}
+
+#[test]
+fn a_notification_summary_is_capped() {
+    let mut long = String::new()
+    for i in 0..OSC9_MAX_CHARS + 50 {
+        long.push('a')
+    }
+    let payload = osc_payload(&osc9_notify(&long), "9")
+    assert_eq(payload.chars().count(), OSC9_MAX_CHARS)
+}
+
+// ---- OSC 52 ---------------------------------------------------------------------------------
+/// The exact bytes Rust's `/copy` produces (`TUI:slash_commands/mod.rs:884-886`).
+#[test]
+fn osc52_copy_matches_rust() {
+    assert_eq(osc52_copy("hi"), format("{}]52;c;aGk=\u{07}", esc()))
+}
+
+#[test]
+fn osc52_copy_base64_encodes_the_text() {
+    assert_eq(osc52_copy("hello"), format("{}]52;c;aGVsbG8=\u{07}", esc()))
+    assert_eq(osc52_copy(""), format("{}]52;c;\u{07}", esc()))
+}
+
+/// Base64 output contains only `A-Z a-z 0-9 + / =`, so a multi-line reply
+/// cannot break the OSC string: there is no BEL or ESC to encode.
+#[test]
+fn osc52_copy_cannot_emit_a_terminator_from_its_payload() {
+    let out = osc52_copy("a\u{07}b\u{1b}c\nd")
+    // Exactly one BEL, the terminator.
+    let mut bels = 0
+    for c in out.chars() {
+        if c == '\u{07}' {
+            bels += 1
+        }
+    }
+    assert_eq(bels, 1, "only the terminator")
+    // The prefix is itself an ESC, so the check is on the payload, not the sequence.
+    let payload = osc_payload(&out, "52")
+    assert(!payload.contains('\u{1b}'), "no ESC in the payload")
+    assert(!payload.contains('\n'), "no newline in the payload")
+}

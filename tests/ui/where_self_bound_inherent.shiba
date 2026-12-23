@@ -1,0 +1,16 @@
+// An inherent method's `where Self: Trait` is enforced too.
+trait Back {
+    fn back(&mut self) -> i32
+}
+
+struct A {}
+
+impl A {
+    fn m(self) -> i32 where Self: Back {
+        1
+    }
+}
+
+fn main() {
+    A {}.m() //~ E0744 15:10
+}

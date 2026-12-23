@@ -1,0 +1,12 @@
+#[derive(Clone, Copy)]
+struct W<T> {
+    v: T
+}
+fn main() {
+    let a = W { v: 1i32 }
+    let b = a
+    println("{}", a.v + b.v)
+    let s = W { v: "x".to_string() }
+    let t = s
+    println("{}", s.v) //~ E0801 11:5
+}

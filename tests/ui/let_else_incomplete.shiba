@@ -1,0 +1,11 @@
+// The `else` of `let ... else` must not complete: the arm it becomes has to
+// give the bindings their value, so a block that falls through is a type error.
+use std::option::Option
+
+fn main() {
+    let Some(x) = Some(1) else {
+        println("the else completes")
+    }
+    //~ E0710 7:9
+    println("{x}")
+}

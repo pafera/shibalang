@@ -1,0 +1,16 @@
+//! stdout:
+//! 10
+//! 6
+//! exit: 0
+fn main() {
+    let mut total = 0
+    for i in 0..5 {
+        total = total + i
+    }
+    println("{total}")
+    let mut count = 0
+    for i in 1..4 {
+        count = count + i
+    }
+    println("{count}")
+}

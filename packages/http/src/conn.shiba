@@ -1,0 +1,513 @@
+//! One connection of the v2 client: the wire (TCP or TLS), its read buffer,
+//! the per-request limits and the cancel hook that shuts the socket down.
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net::Shutdown
+use std::net::TcpStream
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Mutex
+use std::sync::Registration
+use std::time::Duration
+use std::time::Instant
+
+use tls::TlsOverStream
+use tls::TlsStream
+
+use pkg::error::ErrorKind
+use pkg::error::HttpError
+use pkg::error::Phase
+use pkg::error::TimeoutKind
+
+/// `errno` 22.
+const EINVAL: i32 = 22
+
+/// The read buffer a connection starts with; a head line may grow it to the
+/// head limit.
+const BUFFER: usize = 16384
+
+/// A plain socket, TLS over one, TLS over TLS, or TLS to a proxy carrying
+/// plain HTTP.
+pub(package) enum Wire {
+    Plain(TcpStream)
+    Secure(TlsStream)
+    /// TLS to the origin inside TLS to an `https://` proxy.
+    Tunneled(TlsOverStream<TlsStream>)
+    /// TLS to an `https://` proxy carrying plain HTTP (absolute-form).
+    Proxied(TlsStream)
+}
+
+impl Wire {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Wire::Plain(socket) => socket
+            Wire::Secure(stream) => stream.socket()
+            Wire::Tunneled(stream) => stream.inner().socket()
+            Wire::Proxied(stream) => stream.socket()
+        }
+    }
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        match self {
+            Wire::Plain(socket) => socket.read(out)
+            Wire::Secure(stream) => stream.read(out)
+            Wire::Tunneled(stream) => stream.read(out)
+            Wire::Proxied(stream) => stream.read(out)
+        }
+    }
+    fn write(&mut self, data: &[u8]) -> Result<usize, io::Error> {
+        match self {
+            Wire::Plain(socket) => socket.write(data)
+            Wire::Secure(stream) => stream.write(data)
+            Wire::Tunneled(stream) => stream.write(data)
+            Wire::Proxied(stream) => stream.write(data)
+        }
+    }
+    pub(package) fn allow_unclean_eof(&mut self, on: bool) {
+        match self {
+            Wire::Plain(_) => {}
+            Wire::Secure(stream) => stream.allow_unclean_eof(on)
+            Wire::Tunneled(stream) => stream.allow_unclean_eof(on)
+            Wire::Proxied(stream) => stream.allow_unclean_eof(on)
+        }
+    }
+    /// SHA-256 of the origin's leaf certificate, when the wire ends there.
+    pub(package) fn fingerprint(&self) -> Option<&[u8]> {
+        match self {
+            Wire::Plain(_) => None
+            Wire::Secure(stream) => Some(stream.fingerprint())
+            Wire::Tunneled(stream) => Some(stream.fingerprint())
+            Wire::Proxied(_) => None
+        }
+    }
+}
+
+/// What one exchange may spend, and who may cancel it.
+pub(package) struct Control {
+    pub token: CancelToken
+    /// The response's own abort (`Response::abort_handle`), once asked for.
+    pub abort: Option<CancelToken>
+    pub total_at: Option<Instant>
+    pub connect: Option<Duration>
+    pub first_byte: Option<Duration>
+    pub idle: Option<Duration>
+}
+
+impl Control {
+    pub(package) fn cancelled(&self) -> bool {
+        if self.token.is_cancelled() {
+            return true
+        }
+        match &self.abort {
+            Some(abort) => abort.is_cancelled()
+            None => false
+        }
+    }
+    /// The limit for one blocking call in `phase`, and whether the total
+    /// deadline is what binds; `Timeout(Total)` once it has passed.
+    pub(package) fn limit(&self, phase: TimeoutKind, connect_at: Option<Instant>) -> Result<
+        (Option<Duration>, bool),
+        HttpError,
+    > {
+        let own = match phase {
+            TimeoutKind::Connect => match connect_at {
+                Some(at) => Some(left(at, TimeoutKind::Connect)?)
+                None => None
+            }
+            TimeoutKind::FirstByte => self.first_byte
+            TimeoutKind::Idle => self.idle
+            TimeoutKind::Total => None
+        }
+        let Some(at) = self.total_at else {
+            return Ok((own, false))
+        }
+        let rest = left(at, TimeoutKind::Total)?
+        match own {
+            Some(limit) => {
+                if rest < limit {
+                    Ok((Some(rest), true))
+                } else {
+                    Ok((Some(limit), false))
+                }
+            }
+            None => Ok((Some(rest), true))
+        }
+    }
+    /// The error for a failed or ended read or write in `phase`.
+    pub(package) fn failure(
+        &self,
+        phase: TimeoutKind,
+        total: bool,
+        error: Option<&io::Error>,
+        what: &str,
+        at: Phase,
+    ) -> HttpError {
+        if self.cancelled() {
+            return HttpError::new(ErrorKind::Cancelled, "the request was cancelled").during(at)
+        }
+        let Some(error) = error else {
+            return HttpError::new(ErrorKind::Reset, &format("the connection closed {what}")).during(
+                at,
+            )
+        }
+        let kind = error.kind()
+        if kind == io::ErrorKind::WouldBlock || kind == io::ErrorKind::TimedOut {
+            let which = if total {
+                TimeoutKind::Total
+            } else {
+                phase
+            }
+            let mut made = HttpError::new(ErrorKind::Timeout(which), &format("timed out {what}"))
+            made.io = Some(kind)
+            made.os_error = error.raw_os_error()
+            return made.during(at)
+        }
+        let mut made = HttpError::from_io(
+            ErrorKind::Reset,
+            &format("the connection failed {what}"),
+            error,
+        )
+        // Arming a timeout on a socket the peer reset fails with EINVAL on macOS.
+        if made.os_error == Some(EINVAL) {
+            made.io = Some(io::ErrorKind::ConnectionReset)
+        }
+        made.during(at)
+    }
+}
+
+/// The time left until `at`, or the timeout of `kind` when none is.
+fn left(at: Instant, kind: TimeoutKind) -> Result<Duration, HttpError> {
+    let now = Instant::now()
+    if now >= at {
+        return Err(HttpError::new(ErrorKind::Timeout(kind), "timed out"))
+    }
+    let rest = at.duration_since(now)
+    if rest < Duration::from_millis(1) {
+        return Ok(Duration::from_millis(1))
+    }
+    Ok(rest)
+}
+
+/// A shutdown of `killer` when `token` is cancelled.
+pub(package) fn watch(token: &CancelToken, killer: &Arc<TcpStream>) -> Registration {
+    let socket = killer.clone()
+    token.on_cancel(
+        move fn() {
+            let _ = socket.shutdown(Shutdown::Both)
+        },
+    )
+}
+
+/// Moves `buf[from..end]` to the front (std's `rotate_left` is O(n·k)).
+pub(package) fn shift(buf: &mut [u8], from: usize, end: usize) {
+    for at in from..end {
+        buf[at - from] = buf[at]
+    }
+}
+
+/// An open connection.
+pub(package) struct Conn {
+    pub wire: Wire
+    /// A second handle on the socket, for a shutdown from another thread.
+    pub killer: Arc<TcpStream>
+    /// What the pool files it under: `scheme://host:port`.
+    pub key: String
+    pub buf: Vec<u8>
+    pub pos: usize
+    pub cap: usize
+    /// The head being written, kept between requests.
+    pub out: Vec<u8>
+    /// The read and write timeouts the socket has now, once known.
+    read_limit: Option<Duration>
+    write_limit: Option<Duration>
+    read_known: bool
+    write_known: bool
+    /// Response bytes read so far.
+    pub received: u64
+    /// Request bytes the wire accepted so far.
+    pub wrote: u64
+    pub fingerprint: Option<Vec<u8>>
+    /// The connection was set up as a forward proxy's: absolute-form targets.
+    pub absolute_form: bool
+    pub proxy_headers: Vec<(String, String)>
+    /// Requests sent on it.
+    pub served: u32
+    pub idle_since: Instant
+    /// Every byte written, when the client has a tap.
+    pub tap: Option<Arc<Mutex<Vec<u8>>>>
+}
+
+impl Conn {
+    pub(package) fn new(wire: Wire, killer: Arc<TcpStream>, key: String) -> Conn {
+        Conn {
+            wire,
+            killer,
+            key,
+            buf: vec![0u8; BUFFER],
+            pos: 0,
+            cap: 0,
+            out: Vec::with_capacity(512),
+            read_limit: None,
+            write_limit: None,
+            read_known: false,
+            write_known: false,
+            received: 0,
+            wrote: 0,
+            fingerprint: None,
+            absolute_form: false,
+            proxy_headers: Vec::new(),
+            served: 0,
+            idle_since: Instant::now(),
+            tap: None,
+        }
+    }
+    /// Sets the socket's read timeout unless it already is `limit`.
+    fn arm_read(&mut self, limit: Option<Duration>) -> Result<(), io::Error> {
+        if !self.read_known || limit != self.read_limit {
+            self.wire.socket().set_read_timeout(limit)?
+            self.read_limit = limit
+            self.read_known = true
+        }
+        Ok(())
+    }
+    fn arm_write(&mut self, limit: Option<Duration>) -> Result<(), io::Error> {
+        if !self.write_known || limit != self.write_limit {
+            self.wire.socket().set_write_timeout(limit)?
+            self.write_limit = limit
+            self.write_known = true
+        }
+        Ok(())
+    }
+    /// Writes all of `data` within the idle limit.
+    pub(package) fn write_all(&mut self, data: &[u8], ctl: &Control) -> Result<(), HttpError> {
+        let mut at = 0
+        if let Some(tap) = &self.tap {
+            tap.lock().extend_from_slice(data)
+        }
+        while at < data.len() {
+            let (limit, total) = ctl.limit(TimeoutKind::Idle, None).map_err(
+                fn(error) { error.during(Phase::WriteRequest) },
+            )?
+            if let Err(error) = self.arm_write(limit) {
+                return Err(
+                    ctl.failure(
+                        TimeoutKind::Idle,
+                        total,
+                        Some(&error),
+                        "writing the request",
+                        Phase::WriteRequest,
+                    ),
+                )
+            }
+            match self.wire.write(&data[at..]) {
+                Ok(0) => return Err(
+                    ctl.failure(
+                        TimeoutKind::Idle,
+                        total,
+                        None,
+                        "writing the request",
+                        Phase::WriteRequest,
+                    ),
+                )
+                Ok(count) => {
+                    at += count
+                    self.wrote += count as u64
+                }
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue
+                    }
+                    return Err(
+                        ctl.failure(
+                            TimeoutKind::Idle,
+                            total,
+                            Some(&error),
+                            "writing the request",
+                            Phase::WriteRequest,
+                        ),
+                    )
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Reads more into the buffer after what it holds: how many bytes came, 0
+    /// at end of stream.
+    pub(package) fn fill(
+        &mut self,
+        ctl: &Control,
+        phase: TimeoutKind,
+        what: &str,
+        at: Phase,
+    ) -> Result<usize, HttpError> {
+        if self.pos == self.cap {
+            self.pos = 0
+            self.cap = 0
+        } else if self.cap == self.buf.len() && self.pos > 0 {
+            // Keep the unread part, moved to the front.
+            let unread = self.cap - self.pos
+            shift(&mut self.buf, self.pos, self.cap)
+            self.pos = 0
+            self.cap = unread
+        }
+        let (limit, total) = match ctl.limit(phase, None) {
+            Ok(pair) => pair
+            Err(error) => return Err(error.during(at))
+        }
+        if let Err(error) = self.arm_read(limit) {
+            return Err(ctl.failure(phase, total, Some(&error), what, at))
+        }
+        loop {
+            let cap = self.cap
+            match self.wire.read(&mut self.buf[cap..]) {
+                Ok(count) => {
+                    if count == 0 && ctl.cancelled() {
+                        return Err(ctl.failure(phase, total, None, what, at))
+                    }
+                    self.cap += count
+                    self.received += count as u64
+                    return Ok(count)
+                }
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted && !ctl.cancelled() {
+                        continue
+                    }
+                    return Err(ctl.failure(phase, total, Some(&error), what, at))
+                }
+            }
+        }
+    }
+    /// Reads into `out` directly, past the buffer, once it is drained.
+    pub(package) fn read_into(
+        &mut self,
+        out: &mut [u8],
+        ctl: &Control,
+        what: &str,
+        at: Phase,
+    ) -> Result<usize, HttpError> {
+        if self.pos < self.cap {
+            let mut take = self.cap - self.pos
+            if take > out.len() {
+                take = out.len()
+            }
+            out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take])
+            self.pos += take
+            return Ok(take)
+        }
+        let (limit, total) = match ctl.limit(TimeoutKind::Idle, None) {
+            Ok(pair) => pair
+            Err(error) => return Err(error.during(at))
+        }
+        if let Err(error) = self.arm_read(limit) {
+            return Err(ctl.failure(TimeoutKind::Idle, total, Some(&error), what, at))
+        }
+        loop {
+            match self.wire.read(out) {
+                Ok(count) => {
+                    if count == 0 && ctl.cancelled() {
+                        return Err(ctl.failure(TimeoutKind::Idle, total, None, what, at))
+                    }
+                    self.received += count as u64
+                    return Ok(count)
+                }
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted && !ctl.cancelled() {
+                        continue
+                    }
+                    return Err(ctl.failure(TimeoutKind::Idle, total, Some(&error), what, at))
+                }
+            }
+        }
+    }
+    /// The next line (through LF) as `(start, end)` in `buf`, `end` before
+    /// the CR LF; `None` at end of stream before any byte. More than `max`
+    /// bytes without an LF is `TooLarge`. `phase` is the limit for the
+    /// first read; later reads are `Idle`.
+    pub(package) fn line(
+        &mut self,
+        ctl: &Control,
+        phase: TimeoutKind,
+        max: usize,
+        what: &str,
+        at: Phase,
+    ) -> Result<Option<(usize, usize)>, HttpError> {
+        let mut scanned = self.pos
+        let mut phase = phase
+        loop {
+            let found = std::mem::find_byte(&self.buf[..self.cap], 10, scanned)
+            if found < self.cap {
+                let start = self.pos
+                if found - start > max {
+                    return Err(
+                        HttpError::new(
+                            ErrorKind::TooLarge,
+                            &format("a line is longer than {max} bytes {what}"),
+                        ).during(at),
+                    )
+                }
+                let mut end = found
+                if end > start && self.buf[end - 1] == 13 {
+                    end -= 1
+                }
+                self.pos = found + 1
+                return Ok(Some((start, end)))
+            }
+            if self.cap - self.pos > max {
+                return Err(
+                    HttpError::new(
+                        ErrorKind::TooLarge,
+                        &format("a line is longer than {max} bytes {what}"),
+                    ).during(at),
+                )
+            }
+            // Room to read: grow up to the limit, else compact.
+            if self.cap == self.buf.len() {
+                if self.pos > 0 {
+                    let unread = self.cap - self.pos
+                    shift(&mut self.buf, self.pos, self.cap)
+                    self.pos = 0
+                    self.cap = unread
+                } else {
+                    let grown = self.buf.len() * 2
+                    self.buf.resize(grown, 0)
+                }
+            }
+            scanned = self.cap
+            let before = self.pos
+            let got = self.fill(ctl, phase, what, at)?
+            // `fill` may have moved the unread bytes to the front.
+            if self.pos != before {
+                scanned = self.cap - got
+            }
+            if got == 0 {
+                if self.cap == self.pos {
+                    return Ok(None)
+                }
+                return Err(
+                    HttpError::new(
+                        ErrorKind::Reset,
+                        &format("the connection closed {what}"),
+                    ).during(at),
+                )
+            }
+            phase = TimeoutKind::Idle
+        }
+    }
+    /// Whether an idle connection still looks open: no byte and no end of
+    /// stream waiting on it.
+    pub(package) fn looks_alive(&self) -> bool {
+        if self.pos < self.cap {
+            return false
+        }
+        let socket = self.wire.socket()
+        if socket.set_nonblocking(true).is_err() {
+            return false
+        }
+        let mut probe = [0u8; 1]
+        let alive = match socket.peek(&mut probe) {
+            Ok(_) => false
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock
+        }
+        socket.set_nonblocking(false).is_ok() && alive
+    }
+}

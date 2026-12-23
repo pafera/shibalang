@@ -1,0 +1,149 @@
+// `H::S` from two traits (rustc E0034) through its less common forms:
+// a pattern, a trait imported as `_` or under another name, a fn-local `use`
+// and a type parameter bounded by both traits. Naming the trait picks one.
+trait A {
+    const S: i32
+}
+
+mod m {
+    pub trait B {
+        const S: i32
+    }
+}
+
+struct H {}
+
+impl A for H {
+    const S: i32 = 1
+}
+
+impl m::B for H {
+    const S: i32 = 2
+}
+
+mod anon {
+    use pkg::A
+    use pkg::H
+    use pkg::m::B as _
+
+    pub fn ambiguous() -> i32 {
+        H::S
+//~ E0724 30:9
+    }
+
+    pub fn named() -> i32 {
+        <H as pkg::m::B>::S
+    }
+}
+
+mod renamed {
+    use pkg::A
+    use pkg::H
+    use pkg::m::B as Z
+
+    pub fn ambiguous() -> i32 {
+        H::S
+//~ E0724 45:9
+    }
+
+    pub fn named() -> i32 {
+        <H as Z>::S
+    }
+}
+
+fn local_use() -> i32 {
+    use m::B
+    H::S
+//~ E0724 56:5
+}
+
+fn local_named() -> i32 {
+    use m::B
+    <H as A>::S
+}
+
+fn bounded<T>() -> i32 where T: A + m::B {
+    T::S
+//~ E0724 66:5
+}
+
+fn bounded_named<T>() -> i32 where T: A + m::B {
+    <T as m::B>::S
+}
+
+mod pattern {
+    use pkg::A
+    use pkg::H
+    use pkg::m::B
+
+    pub fn ambiguous(x: i32) -> bool {
+        match x {
+            H::S => true
+//~ E0724 81:13
+            _ => false
+        }
+    }
+}
+
+// `B` is not in scope here, so only `A`'s `S` is a candidate.
+fn pattern_one(x: i32) -> bool {
+    match x {
+        H::S => true
+        _ => false
+    }
+}
+
+// A block's `use` ends with the block.
+fn block_ended() -> i32 {
+    {
+        use m::B as _
+    }
+    H::S
+}
+
+// `Self::S` as a pattern.
+mod self_pattern {
+    use pkg::A
+    use pkg::H
+    use pkg::m::B
+
+    impl H {
+        pub fn is(x: i32) -> bool {
+            match x {
+                Self::S => true
+//~ E0724 113:17
+                _ => false
+            }
+        }
+    }
+}
+
+// Through a supertrait bound.
+trait C: A + m::B {
+    fn get() -> i32 {
+        Self::S
+//~ E0724 124:9
+    }
+}
+
+fn super_bounded<T>() -> i32 where T: C {
+    T::S
+//~ E0724 130:5
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {} {} {} {} {} {}",
+        anon::ambiguous(),
+        anon::named(),
+        renamed::ambiguous(),
+        renamed::named(),
+        local_use(),
+        local_named(),
+        bounded::<H>(),
+        bounded_named::<H>(),
+        pattern::ambiguous(1),
+        pattern_one(1),
+        block_ended(),
+    )
+}

@@ -1,0 +1,8 @@
+//! `mod parse` and the function it re-exports share a name, as Rust's
+//! `mod parse; pub use parse::parse;` does.
+pub use pkg::parse::parse
+
+/// Twice the length, through the re-exported function and the module.
+pub fn twice(s: &str) -> i32 {
+    pkg::parse(s) * 2 + pkg::parse::Extra::ONE.0
+}

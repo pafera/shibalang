@@ -1,0 +1,52 @@
+// A closure that captures nothing is a `fn` pointer wherever one is expected
+// (BUGS #26): a struct field, a typed `let`, an argument, a return value, an
+// array and a `Vec` element. `t.f(6)` on such a field is `(t.f)(6)` (BUGS
+// #27), which Rust spells only that way.
+struct Rule {
+    accept: fn(String) -> bool
+}
+
+struct Table {
+    f: fn(i64) -> i64
+}
+
+fn twice(g: fn(i64) -> i64) -> i64 {
+    g(1) + g(1)
+}
+
+fn make() -> fn(i64) -> i64 {
+    fn(x: i64) -> i64 { x * 10 }
+//~ W0008 18:5
+//~ fix: fn(x)
+}
+
+fn main() {
+    let rule = Rule { accept: fn(p: String) -> bool { p.len() > 0 } }
+//~ W0008 24:31
+//~ fix: fn(p)
+    let typed: fn(i64) -> i64 = fn(x: i64) -> i64 { x - 1 }
+//~ W0008 27:33
+//~ fix: fn(x)
+    let passed = twice(fn(x: i64) -> i64 { x + 6 })
+//~ W0008 30:24
+//~ fix: fn(x)
+    let made = make()
+    let row: [fn(i64) -> i64; 2] = [fn(x: i64) -> i64 { x }, fn(x: i64) -> i64 { -x }]
+//~ W0008 34:37
+//~ fix: fn(x)
+//~ W0008 34:62
+//~ fix: fn(x)
+    let list: Vec<fn(i64) -> i64> = vec![fn(x: i64) -> i64 { x + 2 }, typed]
+//~ W0008 39:42
+//~ fix: fn(x)
+    let t = Table { f: fn(x: i64) -> i64 { x + 1 } }
+//~ W0008 42:24
+//~ fix: fn(x)
+    let direct = t.f(6) //~ W0006 45:20
+    //~ fix: (
+    //~ fix-ok
+    let r = &t
+    let through = (r.f)(1)
+    println("{} {} {passed} {}", (rule.accept)(String::new()), typed(1), made(2))
+    println("{} {} {} {direct} {through}", row[1](3), list[0](1), list[1](1))
+}

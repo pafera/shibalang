@@ -1,0 +1,13 @@
+[package]
+name = "pdf"
+version = "0.1.0"
+description = "PDF reading and text extraction matching the Rust lopdf and pdf-extract crates"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }
+flate = { path = "../flate" }
+
+[profile.dev]
+# release-style Cranelift inlining for the tests (debug checks kept).
+opt = 2

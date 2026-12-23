@@ -1,0 +1,78 @@
+// `as _` that turns out to be a `fn` pointer is checked as one.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn integer() -> i64 {
+    let f: fn(i64) -> i64 = 5usize as _
+//~ E0718 11:29
+    f(1)
+}
+
+fn literal() -> i64 {
+    let f: fn(i64) -> i64 = 5 as _
+//~ E0718 17:29
+    f(1)
+}
+
+fn captures(n: i64) -> i64 {
+    let f: fn(i64) -> i64 = (fn(x: i64) -> i64 { x + n }) as _
+//~ E0718 23:29
+    f(1)
+}
+
+fn captures_later(n: i64) -> i64 {
+    let f = (fn(x: i64) -> i64 { x + n }) as _
+//~ E0718 29:13
+    let g: fn(i64) -> i64 = f
+    g(1)
+}
+
+fn signature() -> String {
+    let f: fn(&str) -> String = inc as _
+//~ E0718 36:33
+    f("a")
+}
+
+fn pointer(g: fn(i64) -> i64) -> String {
+    let f = g as _
+//~ E0718 42:13
+    let h: fn(&str) -> String = f
+    h("a")
+}
+
+fn arms(b: bool) -> i64 {
+    let f: fn(i64) -> i64 = if b { 5usize as _ } else { inc }
+//~ E0718 49:36
+    let g = if b { inc as fn(i64) -> i64 } else { id as _ }
+//~ E0718 51:51
+    f(1) + g(2)
+}
+
+fn later() -> i64 {
+    let f = 5usize as _
+//~ E0718 57:13
+    let g: fn(i64) -> i64 = f
+    g(1)
+}
+
+fn other() -> String {
+    let s: String = 5usize as _
+//~ E0718 64:21
+    s
+}
+
+fn argument() -> i64 {
+    call(5usize as _)
+//~ E0718 70:10
+}
+
+fn call(f: fn(i64) -> i64) -> i64 {
+    f(1)
+}
+
+fn main() {}

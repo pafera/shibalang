@@ -1,0 +1,33 @@
+//! stdout:
+//! {"a":1,"b":"x","c":null,"d":2.5,"e":true,"f":"z"}
+//! {"x":1,"y":2,"z":3}
+//! 3 18446744073709551615 -7
+//! [1,"s"] {} null 7
+//! {"a":1,"b":[1,2]}
+//! exit: 0
+// `Value::from`/`into` for every scalar, and `Object` from pairs.
+use std::iter_ext::Extend
+use std::json
+use std::json::Object
+use std::json::Value
+
+fn main() {
+    let none: Option<u8> = None
+    let object = Object::from([
+        ("a", 1u8.into()),
+        ("b", "x".into()),
+        ("c", none.into()),
+        ("d", 2.5f64.into()),
+        ("e", true.into()),
+        ("f", 'z'.into()),
+    ])
+    println("{}", json::to_string(&Value::from(object)))
+    let mut gathered: Object = vec![("x", Value::from(1i32)), ("y", Value::from(2u16))].into_iter().collect()
+    gathered.extend_one(("z", Value::from(3i64)))
+    println("{}", json::to_string(&Value::Object(gathered)))
+    let v = vec![1, 2, 3]
+    println("{} {} {}", json::to_string(&Value::uint(v.len().into())), json::to_string(&Value::from(u64::MAX)), json::to_string(&Value::from(-7isize)))
+    println("{} {} {} {}", json::to_string(&Value::from(vec![Value::from(1u8), Value::from("s")])), json::to_string(&Value::from(Object::new())), json::to_string(&Value::from(None::<String>)), json::to_string(&Value::from(Some(7u32))))
+    let back: Value = json::from_str("{\"a\":1,\"b\":[1,2]}").unwrap()
+    println("{}", json::to_string(&back))
+}

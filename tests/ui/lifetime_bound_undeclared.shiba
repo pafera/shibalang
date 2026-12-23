@@ -1,0 +1,16 @@
+// A lifetime bound names lifetimes the item or one above it declares.
+
+fn undeclared<'a>(x: &'a str) -> &'a str where 'q: 'a { //~ E0701 3:48
+    x
+}
+
+struct P<'a> { x: &'a str }
+
+impl<'a> P<'a> {
+    fn get<'b: 'c>(&self, y: &'b str) -> &'a str { //~ E0701 10:16
+        self.x
+    }
+}
+
+fn main() {
+}

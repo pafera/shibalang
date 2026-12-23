@@ -1,0 +1,60 @@
+//! stdout:
+//! 1
+//! 2 0
+//! 1 2 3 0
+//! 5
+//! exit: 0
+// A `&str` constant is a match pattern, as an integer or `char` one is.
+// `ALLOW` is typed `&str`, so it matches a `&str` scrutinee without peeling,
+// and compares with the same `str_equal` a string literal pattern uses.
+const ALLOW: &str = "allow"
+const DENY: &str = "deny"
+// An associated constant, and one whose text is not ASCII.
+struct Policy {}
+
+impl Policy {
+    pub const NARROW: &str = "narrow"
+}
+
+const WIDE: &str = "βήτα"
+
+fn classify(s: &str) -> i32 {
+    match s {
+        ALLOW => 1
+        DENY => 2
+        Policy::NARROW => 3
+        WIDE => 4
+        _ => 0
+    }
+}
+
+// The port's use case: a constant inside `Some(..)`.
+fn option(v: Option<&str>) -> i32 {
+    match v {
+        Some(ALLOW) => 1
+        Some(DENY) => 2
+        Some(_) => 3
+        None => 0
+    }
+}
+
+fn main() {
+    println("{}", classify("allow"))
+    println!("{} {}", classify("deny"), classify("other"))
+    println!(
+        "{} {} {} {}",
+        option(Some("allow")),
+        option(Some("deny")),
+        option(Some("x")),
+        option(None),
+    )
+    // An or-pattern of two constants, and a `String` scrutinee compared
+    // against a `&str` constant.
+    let text = String::from("narrow")
+    let n = match text.as_str() {
+        ALLOW | DENY => 1
+        Policy::NARROW => 5
+        _ => 9
+    }
+    println("{n}")
+}

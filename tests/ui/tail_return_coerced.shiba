@@ -1,0 +1,28 @@
+// A tail the return type accepts through a coercion is the function's value,
+// like any other tail.
+struct Parser<'a> {
+    src: &'a str
+    pos: usize
+}
+
+impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+}
+
+fn name() -> String {
+    "shiba"
+}
+
+fn boxed() -> Box<dyn Fn(i32) -> i32> {
+    Box::new(fn(x: i32) -> i32 { x + 1 })
+}
+
+fn main() {
+    let p = Parser { src: "ab", pos: 1 }
+    println("{} {} {}", p.rest(), name(), boxed()(1))
+    for x in (Parser { src: "c", pos: 0 }).rest().chars() {
+        println("{x}")
+    }
+}

@@ -1,0 +1,2 @@
+kept: a b c a
+dropped: 5

@@ -1,0 +1,96 @@
+# Packages
+
+Libraries that are useful to many programs but too large for `std`. Each one is
+a normal shiba package with its own README and tests.
+
+To use one, add it to your `shiba.toml`:
+
+```toml
+[dependencies]
+encoding = "0.1"
+```
+
+A release of shiba includes all of them, so this works without a network. If you
+built shiba from source, use a path: `encoding = { path = "<shibalang>/packages/encoding" }`.
+
+## Text and data
+
+| package | what it does |
+|---|---|
+| [`cli`](cli/README.md) | command-line arguments, help and shell completions |
+| [`csv`](csv/README.md) | reads and writes CSV |
+| [`diff`](diff/README.md) | line and character diffs |
+| [`encoding`](encoding/README.md) | hex, base64, base32 and percent encoding |
+| [`html`](html/README.md) | HTML5 parser |
+| [`html2text`](html2text/README.md) | HTML to plain text |
+| [`log`](log/README.md) | logging with levels |
+| [`mime`](mime/README.md) | MIME types by file extension |
+| [`natsort`](natsort/README.md) | sorts `z9` before `z10` |
+| [`pdf`](pdf/README.md) | reads PDF files and their text |
+| [`regex`](regex/README.md) | regular expressions |
+| [`toml`](toml/README.md) | reads, writes and edits TOML |
+| [`unicode_width`](unicode_width/README.md) | width of text in terminal columns |
+| [`url`](url/README.md) | parses and joins URLs |
+| [`uuid`](uuid/README.md) | makes and parses UUIDs |
+| [`yaml`](yaml/README.md) | reads and writes a common part of YAML |
+
+## Compression and security
+
+| package | what it does |
+|---|---|
+| [`aead`](aead/README.md) | AES-256-GCM and encrypted cookies |
+| [`argon2`](argon2/README.md) | password hashing |
+| [`brotli`](brotli/README.md) | brotli compression |
+| [`digest`](digest/README.md) | SHA-1, SHA-2, HMAC and SipHash |
+| [`flate`](flate/README.md) | DEFLATE, zlib, gzip, zip and tar |
+| [`keyring`](keyring/README.md) | the system keychain; Linux needs libsecret |
+| [`tls`](tls/README.md) | TLS connections; needs OpenSSL 3 |
+
+## Network and storage
+
+| package | what it does |
+|---|---|
+| [`http`](http/README.md) | HTTP client and server, server-sent events and WebSockets; needs OpenSSL 3 |
+| [`sqlite`](sqlite/README.md) | SQLite databases; needs libsqlite3 |
+
+## Images and sound
+
+| package | what it does |
+|---|---|
+| [`audio`](audio/README.md) | MP3 decoding, playback and microphone capture |
+| [`exif`](exif/README.md) | EXIF data from photos |
+| [`image`](image/README.md) | decodes PNG, JPEG, GIF, BMP and WebP; resizes |
+| [`sherpa`](sherpa/README.md) | speech recognition; needs sherpa-onnx 2.0.4 |
+| [`webp`](webp/README.md) | encodes WebP |
+
+## Terminal and desktop
+
+| package | what it does |
+|---|---|
+| [`fonts`](fonts/README.md) | lists installed fonts; macOS only |
+| [`term`](term/README.md) | text user interfaces |
+| [`usernotify`](usernotify/README.md) | notifications; macOS only |
+| [`vt`](vt/README.md) | turns terminal output into a screen |
+| [`webview`](webview/README.md) | a window with a web page; macOS and Windows |
+
+## Working on a package
+
+Run these in the package's folder:
+
+```sh
+shibac fmt --check
+shibac test
+```
+
+`cargo test --workspace` does this for every package.
+
+`scripts/package.sh` puts the packages in `dist/registry/` and in the release.
+To use another registry, set `SHIBA_REGISTRY`, or `[registries.default]` in
+`~/.shiba/config.toml`.
+
+## Licences
+
+The packages are under GPL-3.0-or-later with the
+[runtime exception](../RUNTIME-EXCEPTION.md): a program that uses one may have any
+licence. Some contain code or data from other projects. Those have a `NOTICE` file that names the project, its licence and
+the files it applies to. If you add such code, add or update the `NOTICE`.

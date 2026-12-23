@@ -1,0 +1,227 @@
+//! URL parsing, name resolution and the `Host` header.
+use std::mem
+use std::net::SocketAddr
+
+/// Where a URL points.
+pub struct Target {
+    pub scheme: String
+    pub host: String
+    pub port: u16
+    /// The path and query, as they go on the request line.
+    pub path: String
+}
+
+/// Parses `raw` into a `Target`; any scheme and an empty host parse, the
+/// client refuses what it cannot speak. Credentials in the URL are refused.
+pub fn parse_url(raw: &str) -> Result<Target, String> {
+    // Byte searches throughout: a `char` pattern allocates per call.
+    let text = raw.trim()
+    let split = mem::find_bytes(text.as_bytes(), b"://", 0)
+    if split >= text.len() {
+        return Err("the URL has no scheme")
+    }
+    let scheme = text[..split].to_ascii_lowercase()
+    let rest = &text[split + 3..]
+    if scheme.is_empty() {
+        return Err("the URL has no scheme")
+    }
+    // The fragment is never sent.
+    let rest = &rest[..mem::find_byte(rest.as_bytes(), b'#', 0)]
+    let bytes = rest.as_bytes()
+    // The authority ends at the first `/` or `?`.
+    let slash = mem::find_byte(bytes, b'/', 0)
+    let query = mem::find_byte(bytes, b'?', 0)
+    let at = if slash < query {
+        slash
+    } else {
+        query
+    }
+    let authority = &rest[..at]
+    let path = if at == rest.len() {
+        "/".to_string()
+    } else if bytes[at] == b'/' {
+        String::from(&rest[at..])
+    } else {
+        let mut own = String::with_capacity(rest.len() - at + 1)
+        own.push_str("/")
+        own.push_str(&rest[at..])
+        own
+    }
+    let auth = authority.as_bytes()
+    if mem::find_byte(auth, b'@', 0) < auth.len() {
+        return Err("a URL carrying a user name or password is refused")
+    }
+    let mut host = authority
+    let mut port = default_port(&scheme)
+    if !auth.is_empty() && auth[0] == b'[' {
+        let close = mem::find_byte(auth, b']', 0)
+        if close == auth.len() {
+            return Err("the URL's host is malformed")
+        }
+        host = &authority[1..close]
+        let after = &authority[close + 1..]
+        if !after.is_empty() && after.as_bytes()[0] == b':' {
+            let Some(found) = parse_port(&after[1..]) else {
+                return Err("the URL's port is not a number")
+            }
+            port = found
+        }
+    } else if let Some(colon) = last_byte(auth, b':') {
+        host = &authority[..colon]
+        let Some(found) = parse_port(&authority[colon + 1..]) else {
+            return Err("the URL's port is not a number")
+        }
+        port = found
+    }
+    Ok(
+        Target {
+            scheme,
+            host: host.to_string(),
+            port,
+            path,
+        },
+    )
+}
+
+fn last_byte(bytes: &[u8], byte: u8) -> Option<usize> {
+    let mut at = bytes.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] == byte {
+            return Some(at)
+        }
+    }
+    None
+}
+
+fn default_port(scheme: &str) -> u16 {
+    if scheme == "https" {
+        443
+    } else {
+        80
+    }
+}
+
+fn parse_port(text: &str) -> Option<u16> {
+    if text.is_empty() {
+        return None
+    }
+    match text.parse::<u16>() {
+        Ok(found) => Some(found)
+        Err(_) => None
+    }
+}
+
+/// Resolves `host` to every address it has, in the resolver's order.
+pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    if let Ok(found) = SocketAddr::parse(&format("{host}:{port}")) {
+        let mut single: Vec<SocketAddr> = Vec::new()
+        single.push(found)
+        return Ok(single)
+    }
+    match std::net::lookup_host(host, port) {
+        Ok(found) => Ok(found)
+        Err(_) => Err(format("{host} could not be resolved"))
+    }
+}
+
+/// Appends the `Host` header value for `target` to `out`.
+pub(package) fn push_host(out: &mut Vec<u8>, target: &Target) {
+    let host = target.host.as_bytes()
+    let bracket = mem::find_byte(host, b':', 0) < host.len()
+    if bracket {
+        out.push(b'[')
+    }
+    out.extend_from_slice(host)
+    if bracket {
+        out.push(b']')
+    }
+    if target.port != default_port(&target.scheme) {
+        out.push(b':')
+        push_decimal(out, target.port as u64)
+    }
+}
+
+/// Appends `value` in decimal.
+pub(package) fn push_decimal(out: &mut Vec<u8>, value: u64) {
+    let mut digits = [0u8; 20]
+    let mut at = 20
+    let mut rest = value
+    loop {
+        at -= 1
+        digits[at] = b'0' + (rest % 10) as u8
+        rest /= 10
+        if rest == 0 {
+            break
+        }
+    }
+    out.extend_from_slice(&digits[at..])
+}
+
+/// The `Host` header value for a target; a default port is omitted.
+pub fn host_header(target: &Target) -> String {
+    let bracketed = if target.host.contains(':') {
+        format("[{}]", target.host)
+    } else {
+        target.host.clone()
+    }
+    if target.port == default_port(&target.scheme) {
+        return bracketed
+    }
+    format("{bracketed}:{}", target.port)
+}
+
+/// Whether `text` starts with `scheme://` (not a `://` in a query).
+fn has_scheme(text: &str) -> bool {
+    let Some(at) = text.find("://") else {
+        return false
+    }
+    let bytes = text.as_bytes()
+    if at == 0 || !bytes[0].is_ascii_alphabetic() {
+        return false
+    }
+    for index in 0..at {
+        let byte = bytes[index]
+        if !byte.is_ascii_alphanumeric() && byte != b'+' && byte != b'-' && byte != b'.' {
+            return false
+        }
+    }
+    true
+}
+
+/// `location` (a redirect's target) resolved against `base`.
+pub fn join(base: &Target, location: &str) -> Result<Target, String> {
+    let location = location.trim()
+    if has_scheme(location) {
+        return parse_url(location)
+    }
+    let origin = if location.starts_with("//") {
+        format("{}:{location}", base.scheme)
+    } else {
+        let authority = if base.host.contains(':') {
+            format("[{}]:{}", base.host, base.port)
+        } else {
+            format("{}:{}", base.host, base.port)
+        }
+        let path = if location.starts_with('/') {
+            location.to_string()
+        } else if location.starts_with('?') {
+            let cut = match base.path.find('?') {
+                Some(at) => &base.path[..at]
+                None => &base.path
+            }
+            format("{cut}{location}")
+        } else {
+            let dir = match base.path.split('?').next() {
+                Some(whole) => match whole.rfind('/') {
+                    Some(at) => &whole[..at + 1]
+                    None => "/"
+                }
+                None => "/"
+            }
+            format("{dir}{location}")
+        }
+        return parse_url(&format("{}://{authority}{path}", base.scheme))
+    }
+    parse_url(&origin)
+}

@@ -1,0 +1,172 @@
+// ! gzip, RFC 1952: a header, a DEFLATE stream and a CRC-32 with a length.
+// ! Several members may follow one another; [`decompress`] reads them all.
+use std::intrinsics
+use std::io
+
+use pkg::FlateError
+use pkg::Status
+use pkg::crc32::crc32
+use pkg::deflate::deflate
+use pkg::inflate::Inflater
+use pkg::source::ReadAt
+use pkg::source::fetch
+use pkg::source::inflate_to
+
+/// Compress `input` as one gzip member at `level` 0-9.
+pub fn compress(input: &[u8], level: u8) -> Vec<u8> {
+    let mut out = Vec::new()
+    out.push(31)
+    out.push(139)
+    out.push(8)
+    out.push(0)
+    // The modification time (four bytes, unset) and the extra-flags byte.
+    for i in 0..5 {
+        out.push(0)
+    }
+    // The OS byte: 255, which is what every gzip on a Unix host writes.
+    out.push(255)
+    let body = deflate(input, level)
+    out.extend_from_slice(body.as_slice())
+    let sum = crc32(input)
+    out.push(sum as u8)
+    out.push((sum >> 8) as u8)
+    out.push((sum >> 16) as u8)
+    out.push((sum >> 24) as u8)
+    let length = input.len() as u32
+    out.push(length as u8)
+    out.push((length >> 8) as u8)
+    out.push((length >> 16) as u8)
+    out.push((length >> 24) as u8)
+    out
+}
+
+/// Decompress every gzip member in `input`, refusing more than `limit` bytes.
+pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, FlateError> {
+    let mut out = Vec::new()
+    let mut at = 0
+    while at < input.len() {
+        let start = header_length(input, at)?
+        let mut inflater = Inflater::new(limit)
+        let mut member = Vec::new()
+        match inflater.push(&input[start..], &mut member) {
+            Ok(status) => {
+                if let Status::NeedInput = status {
+                    if let Err(why) = inflater.finish(&mut member) {
+                        return Err(why)
+                    }
+                }
+            }
+            Err(why) => {
+                return Err(why)
+            }
+        }
+        let end = start + inflater.consumed()
+        if end + 8 > input.len() {
+            return Err(FlateError::new("a gzip member has no trailer"))
+        }
+        let expected = input[end] as u32 | ((input[end + 1] as u32) << 8) |
+            (((input[end + 2] as u32) << 16) | ((input[end + 3] as u32) << 24))
+        let found = crc32(member.as_slice())
+        if found != expected {
+            return Err(FlateError::new("the CRC-32 does not match"))
+        }
+        // ISIZE: the length modulo 2^32.
+        let size = input[end + 4] as u32 | ((input[end + 5] as u32) << 8) |
+            (((input[end + 6] as u32) << 16) | ((input[end + 7] as u32) << 24))
+        if size != member.len() as u32 {
+            return Err(FlateError::new("the gzip length does not match"))
+        }
+        out.extend_from_slice(member.as_slice())
+        if out.len() > limit {
+            return Err(FlateError::new("the output limit was reached"))
+        }
+        at = end + 8
+    }
+    Ok(out)
+}
+
+/// The most of a member that is read to find where its header ends.
+const HEADER_ROOM: u64 = 131072
+
+/// Decompress every gzip member `reader` holds into `out`, refusing more
+/// than `limit` bytes; how many were written. Only a window and a chunk are
+/// in memory at a time. A failure may come after part of the output.
+pub fn decompress_from<R, W>(reader: &R, limit: u64, out: &mut W) -> Result<
+    u64,
+    FlateError,
+> where R: ReadAt, W: io::Write {
+    let length = reader.size()
+    let mut total: u64 = 0
+    let mut at: u64 = 0
+    while at < length {
+        let mut room = HEADER_ROOM
+        if room > length - at {
+            room = length - at
+        }
+        let head = fetch(reader, at, room as usize).ok_or_else(
+            fn() { FlateError::new("the input could not be read") },
+        )?
+        let start = match header_length(head.as_slice(), 0) {
+            Ok(start) => start as u64
+            Err(why) => return Err(why)
+        }
+        let body = at + start
+        let member = inflate_to(reader, body, length - body, limit - total, out)?
+        total += member.written
+        let end = body + member.consumed
+        let trailer = fetch(reader, end, 8).ok_or_else(
+            fn() { FlateError::new("a gzip member has no trailer") },
+        )?
+        let expected = trailer[0] as u32 | ((trailer[1] as u32) << 8) |
+            (((trailer[2] as u32) << 16) | ((trailer[3] as u32) << 24))
+        if member.crc != expected {
+            return Err(FlateError::new("the CRC-32 does not match"))
+        }
+        // ISIZE: the length modulo 2^32.
+        let size = trailer[4] as u32 | ((trailer[5] as u32) << 8) |
+            (((trailer[6] as u32) << 16) | ((trailer[7] as u32) << 24))
+        if size != (member.written & 4294967295) as u32 {
+            return Err(FlateError::new("the gzip length does not match"))
+        }
+        at = end + 8
+    }
+    Ok(total)
+}
+
+/// Where the body starts, given the member header at `at`.
+fn header_length(input: &[u8], at: usize) -> Result<usize, FlateError> {
+    if input.len() - at < 10 {
+        return Err(FlateError::new("a gzip header is at least ten bytes"))
+    }
+    if input[at] != 31 || input[at + 1] != 139 || input[at + 2] != 8 {
+        return Err(FlateError::new("not a gzip member"))
+    }
+    let flags = input[at + 3]
+    let mut pos = at + 10
+    if (flags as u32 & 4) != 0 {
+        if pos + 2 > input.len() {
+            return Err(FlateError::new("the gzip extra field is cut short"))
+        }
+        let extra = input[pos] as usize | ((input[pos + 1] as usize) << 8)
+        pos = pos + 2 + extra
+    }
+    if (flags as u32 & 8) != 0 {
+        while pos < input.len() && input[pos] != 0 {
+            pos += 1
+        }
+        pos += 1
+    }
+    if (flags as u32 & 16) != 0 {
+        while pos < input.len() && input[pos] != 0 {
+            pos += 1
+        }
+        pos += 1
+    }
+    if (flags as u32 & 2) != 0 {
+        pos += 2
+    }
+    if pos > input.len() {
+        return Err(FlateError::new("the gzip header runs past the input"))
+    }
+    Ok(pos)
+}

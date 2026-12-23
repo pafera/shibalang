@@ -1,0 +1,359 @@
+// ! Embedding Python: `Interpreter`, `Gil` and `PyObject` (SPEC §8.4).
+// !
+// ! The CPython C API is loaded from the shared library `python3-config` names,
+// ! so a program that never calls into this module links nothing extra. Every
+// ! call takes the `&Gil` token an [`Interpreter`] hands out; the interpreter
+// ! holds it for the program's lifetime.
+use std::convert::From
+use std::error
+use std::ffi::CStr
+use std::ffi::CString
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::string::String
+use std::vec::Vec
+
+pub(package) extern "c" {
+    /// Start the interpreter; `0` keeps signal handlers Python's own.
+    #[export(name = "Py_InitializeEx")]
+    fn py_initialize_ex(flags: i32)
+    /// Run one line of Python.
+    #[export(name = "PyRun_SimpleString")]
+    fn py_run_simple_string(code: *const u8) -> i32
+    /// Take the GIL, returning the state to release it with.
+    #[export(name = "PyGILState_Ensure")]
+    fn py_gil_state_ensure() -> i32
+    /// Release the GIL with the state `PyGILState_Ensure` returned.
+    #[export(name = "PyGILState_Release")]
+    fn py_gil_state_release(state: i32)
+    /// Import the module `name`.
+    #[export(name = "PyImport_ImportModule")]
+    fn py_import_import_module(name: *const u8) -> *mut u8
+    /// The attribute `name` of `object`.
+    #[export(name = "PyObject_GetAttrString")]
+    fn py_object_get_attr_string(object: *mut u8, name: *const u8) -> *mut u8
+    /// Call `callable` with the tuple `args`.
+    #[export(name = "PyObject_CallObject")]
+    fn py_object_call_object(callable: *mut u8, args: *mut u8) -> *mut u8
+    /// A new tuple of `length` empty slots.
+    #[export(name = "PyTuple_New")]
+    fn py_tuple_new(length: i64) -> *mut u8
+    /// Store `item` in `tuple` at `index`, taking the reference.
+    #[export(name = "PyTuple_SetItem")]
+    fn py_tuple_set_item(tuple: *mut u8, index: i64, item: *mut u8) -> i32
+    /// Add a reference to `object`.
+    #[export(name = "Py_IncRef")]
+    fn py_inc_ref(object: *mut u8)
+    /// Drop a reference to `object`.
+    #[export(name = "Py_DecRef")]
+    fn py_dec_ref(object: *mut u8)
+    /// The Python integer `value`.
+    #[export(name = "PyLong_FromLong")]
+    fn py_long_from_long(value: i64) -> *mut u8
+    /// The Python float `value`.
+    #[export(name = "PyFloat_FromDouble")]
+    fn py_float_from_double(value: f64) -> *mut u8
+    /// The Python bool `value`.
+    #[export(name = "PyBool_FromLong")]
+    fn py_bool_from_long(value: i64) -> *mut u8
+    /// The Python string of the `length` UTF-8 bytes at `value`.
+    #[export(name = "PyUnicode_FromStringAndSize")]
+    fn py_unicode_from_string_and_size(value: *const u8, length: i64) -> *mut u8
+    /// `object` as an `i64`.
+    #[export(name = "PyLong_AsLong")]
+    fn py_long_as_long(object: *mut u8) -> i64
+    /// `object` as an `f64`.
+    #[export(name = "PyFloat_AsDouble")]
+    fn py_float_as_double(object: *mut u8) -> f64
+    /// `object` as a truth value, or `-1` when it raises.
+    #[export(name = "PyObject_IsTrue")]
+    fn py_object_is_true(object: *mut u8) -> i32
+    /// The UTF-8 text of `object`, which lives as long as `object` does.
+    #[export(name = "PyUnicode_AsUTF8")]
+    fn py_unicode_as_utf8(object: *mut u8) -> *const u8
+    /// The UTF-8 text of `object` and its length in bytes.
+    #[export(name = "PyUnicode_AsUTF8AndSize")]
+    fn py_unicode_as_utf8_and_size(object: *mut u8, size: *mut i64) -> *const u8
+    /// `object` rendered with `str`.
+    #[export(name = "PyObject_Str")]
+    fn py_object_str(object: *mut u8) -> *mut u8
+    /// The exception that is set, taking it.
+    #[export(name = "PyErr_GetRaisedException")]
+    fn py_err_get_raised_exception() -> *mut u8
+    /// Whether an exception is set.
+    #[export(name = "PyErr_Occurred")]
+    fn py_err_occurred() -> *mut u8
+}
+
+/// Whether `object` is the null pointer.
+fn is_null<T>(object: *const T) -> bool {
+    object as usize == 0
+}
+
+/// The error a Python call reports.
+pub struct PyError { message: String }
+
+impl Display for PyError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Debug for PyError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl error::Error for PyError {}
+
+/// What `?` produces from a failed Python call.
+pub type Error = std::Error
+
+/// A Python call's result.
+pub type PyResult<T> = Result<T, Error>
+
+/// The interpreter, started and holding the GIL.
+pub struct Interpreter { gil: Gil }
+
+/// Proof that the calling thread holds the GIL.
+pub struct Gil {
+    state: i32
+    /// A raw pointer is neither `Send` nor `Sync`: the token stays on its thread.
+    thread: *const u8
+}
+
+impl Interpreter {
+    /// Start CPython and take the GIL for this thread.
+    ///
+    /// The program's working directory joins `sys.path`, so a module beside
+    /// the program is importable without being installed.
+    pub fn init() -> Interpreter {
+        unsafe {
+            py_initialize_ex(0)
+        }
+        let path = CString::new("import sys\nsys.path.insert(0, '')").unwrap()
+        unsafe {
+            py_run_simple_string(path.as_ptr())
+        }
+        let state = unsafe {
+            py_gil_state_ensure()
+        }
+        Interpreter { gil: Gil { state, thread: 0 as *const u8 } }
+    }
+    /// The token every call takes.
+    pub fn gil(&self) -> &Gil {
+        &self.gil
+    }
+}
+
+impl Drop for Gil {
+    fn drop(&mut self) {
+        unsafe {
+            py_gil_state_release(self.state)
+        }
+    }
+}
+
+/// A Python value, which drops one reference.
+pub struct PyObject { object: *mut u8 }
+
+impl Drop for PyObject {
+    fn drop(&mut self) {
+        if !is_null(self.object) {
+            unsafe {
+                py_dec_ref(self.object)
+            }
+        }
+    }
+}
+
+impl PyObject {
+    /// The attribute `name` of this object.
+    pub fn getattr(&self, gil: &Gil, name: &str) -> PyResult<PyObject> {
+        let text = CString::new(name)?
+        let object = unsafe {
+            py_object_get_attr_string(self.object, text.as_ptr())
+        }
+        if is_null(object) {
+            return Err(take_error(gil))
+        }
+        Ok(PyObject { object })
+    }
+    /// Call this value with `args`.
+    pub fn call(&self, gil: &Gil, args: &[PyObject]) -> PyResult<PyObject> {
+        let tuple = unsafe {
+            py_tuple_new(args.len() as i64)
+        }
+        if is_null(tuple) {
+            return Err(take_error(gil))
+        }
+        let mut index = 0
+        for arg in args {
+            unsafe {
+                py_inc_ref(arg.object)
+                py_tuple_set_item(tuple, index, arg.object)
+            }
+            index += 1
+        }
+        let result = unsafe {
+            py_object_call_object(self.object, tuple)
+        }
+        unsafe {
+            py_dec_ref(tuple)
+        }
+        if is_null(result) {
+            return Err(take_error(gil))
+        }
+        Ok(PyObject { object: result })
+    }
+    /// Call the method `name` of this object with `args`.
+    pub fn call_method(&self, gil: &Gil, name: &str, args: &[PyObject]) -> PyResult<PyObject> {
+        let function = self.getattr(gil, name)?
+        function.call(gil, args)
+    }
+    /// This value as an `i64`.
+    pub fn as_i64(&self, gil: &Gil) -> PyResult<i64> {
+        let value = unsafe {
+            py_long_as_long(self.object)
+        }
+        if !is_null(
+            unsafe {
+                py_err_occurred()
+            },
+        ) {
+            return Err(take_error(gil))
+        }
+        Ok(value)
+    }
+    /// This value as an `f64`.
+    pub fn as_f64(&self, gil: &Gil) -> PyResult<f64> {
+        let value = unsafe {
+            py_float_as_double(self.object)
+        }
+        if !is_null(
+            unsafe {
+                py_err_occurred()
+            },
+        ) {
+            return Err(take_error(gil))
+        }
+        Ok(value)
+    }
+    /// This value as a `bool`.
+    pub fn as_bool(&self, gil: &Gil) -> PyResult<bool> {
+        let value = unsafe {
+            py_object_is_true(self.object)
+        }
+        if value < 0 {
+            return Err(take_error(gil))
+        }
+        Ok(value != 0)
+    }
+    /// This value as a `String`.
+    pub fn as_string(&self, gil: &Gil) -> PyResult<String> {
+        let mut size: i64 = 0
+        let bytes = unsafe {
+            py_unicode_as_utf8_and_size(self.object, &mut size as *mut i64)
+        }
+        if is_null(bytes) {
+            return Err(take_error(gil))
+        }
+        let whole = unsafe {
+            std::slice::from_raw_parts(bytes, size as usize)
+        }
+        Ok(String::from(std::str::from_utf8(whole)?))
+    }
+}
+
+/// The module `name`, imported.
+pub fn import_module(gil: &Gil, name: &str) -> PyResult<PyObject> {
+    let text = CString::new(name)?
+    let object = unsafe {
+        py_import_import_module(text.as_ptr())
+    }
+    if is_null(object) {
+        return Err(take_error(gil))
+    }
+    Ok(PyObject { object })
+}
+
+/// The attribute `name` of the module `module`.
+pub fn attribute(gil: &Gil, module: &str, name: &str) -> PyResult<PyObject> {
+    let imported = import_module(gil, module)?
+    imported.getattr(gil, name)
+}
+
+/// A second reference to `object`, so a value may be passed and kept.
+pub fn share(gil: &Gil, object: &PyObject) -> PyObject {
+    unsafe {
+        py_inc_ref(object.object)
+    }
+    PyObject { object: object.object }
+}
+
+/// The Python integer `value`.
+pub fn new_int(gil: &Gil, value: i64) -> PyObject {
+    PyObject { object: unsafe {
+        py_long_from_long(value)
+    } }
+}
+
+/// The Python float `value`.
+pub fn new_float(gil: &Gil, value: f64) -> PyObject {
+    PyObject { object: unsafe {
+        py_float_from_double(value)
+    } }
+}
+
+/// The Python bool `value`.
+pub fn new_bool(gil: &Gil, value: bool) -> PyObject {
+    let flag = if value {
+        1
+    } else {
+        0
+    }
+    PyObject { object: unsafe {
+        py_bool_from_long(flag)
+    } }
+}
+
+/// The Python string `value`.
+pub fn new_string(gil: &Gil, value: &str) -> PyObject {
+    PyObject { object: unsafe {
+        py_unicode_from_string_and_size(value.as_ptr(), value.len() as i64)
+    } }
+}
+
+/// The exception that is set, as the error `?` carries.
+fn take_error(gil: &Gil) -> Error {
+    let raised = unsafe {
+        py_err_get_raised_exception()
+    }
+    if is_null(raised) {
+        return Box::new(PyError { message: "a Python call failed" })
+    }
+    let text = unsafe {
+        py_object_str(raised)
+    }
+    let mut message = String::from("a Python call failed")
+    if !is_null(text) {
+        let bytes = unsafe {
+            py_unicode_as_utf8(text)
+        }
+        if !is_null(bytes) {
+            let c_text = unsafe {
+                CStr::from_ptr(bytes)
+            }
+            message = String::from(c_text.to_str())
+        }
+        unsafe {
+            py_dec_ref(text)
+        }
+    }
+    unsafe {
+        py_dec_ref(raised)
+    }
+    Box::new(PyError { message })
+}

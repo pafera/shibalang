@@ -1,0 +1,410 @@
+//! A Cassowary simplex solver: the part of kasuari 0.4 that
+//! ratatui's `Layout` uses — add a weighted constraint, read a variable.
+//!
+//! Rows keep insertion order and symbols are scanned in id order, so a tie
+//! between equal pivots resolves one fixed way (kasuari's hash maps scan in a
+//! per-process random order).
+use std::vec::Vec
+
+/// The weight of a constraint that must hold.
+pub const REQUIRED: f64 = 1001001000.0
+
+const INVALID: u8 = 0
+
+const EXTERNAL: u8 = 1
+
+const SLACK: u8 = 2
+
+const ERROR: u8 = 3
+
+const DUMMY: u8 = 4
+
+fn near_zero(value: f64) -> bool {
+    if value < 0.0 {
+        -value < 0.00000001
+    } else {
+        value < 0.00000001
+    }
+}
+
+/// `terms` (variable, coefficient) plus a constant.
+pub struct Expr {
+    pub terms: Vec<(usize, f64)>
+    pub constant: f64
+}
+
+impl Expr {
+    /// The expression `1 * variable`.
+    pub fn var(variable: usize) -> Expr {
+        Expr {
+            terms: vec![(variable, 1.0)],
+            constant: 0.0,
+        }
+    }
+    /// A constant.
+    pub fn constant(value: f64) -> Expr {
+        Expr {
+            terms: Vec::new(),
+            constant: value,
+        }
+    }
+    /// `self - other`, terms appended in order.
+    pub fn minus(mut self, other: &Expr) -> Expr {
+        for term in other.terms.iter() {
+            self.terms.push((term.0, -term.1))
+        }
+        self.constant += -other.constant
+        self
+    }
+    /// `self + other`, terms appended in order.
+    pub fn plus(mut self, other: &Expr) -> Expr {
+        for term in other.terms.iter() {
+            self.terms.push((term.0, term.1))
+        }
+        self.constant += other.constant
+        self
+    }
+    /// Every coefficient and the constant times `factor`.
+    pub fn times(mut self, factor: f64) -> Expr {
+        for index in 0..self.terms.len() {
+            self.terms[index].1 *= factor
+        }
+        self.constant *= factor
+        self
+    }
+    /// Every coefficient and the constant divided by `divisor`.
+    pub fn over(mut self, divisor: f64) -> Expr {
+        for index in 0..self.terms.len() {
+            self.terms[index].1 /= divisor
+        }
+        self.constant /= divisor
+        self
+    }
+}
+
+/// How an expression relates to zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Eq
+    Le
+    Ge
+}
+
+#[derive(Clone)]
+struct Row {
+    cells: Vec<(usize, f64)>
+    constant: f64
+}
+
+impl Row {
+    fn new(constant: f64) -> Row {
+        Row {
+            cells: Vec::new(),
+            constant,
+        }
+    }
+    fn find(&self, symbol: usize) -> Option<usize> {
+        for (index, &cell) in self.cells.iter().enumerate() {
+            if cell.0 == symbol {
+                return Some(index)
+            }
+        }
+        None
+    }
+    fn coefficient_for(&self, symbol: usize) -> f64 {
+        match self.find(symbol) {
+            Some(at) => self.cells[at].1
+            None => 0.0
+        }
+    }
+    fn insert_symbol(&mut self, symbol: usize, coefficient: f64) {
+        match self.find(symbol) {
+            Some(at) => {
+                self.cells[at].1 += coefficient
+                if near_zero(self.cells[at].1) {
+                    self.cells.remove(at)
+                }
+            }
+            None => {
+                if !near_zero(coefficient) {
+                    self.cells.push((symbol, coefficient))
+                }
+            }
+        }
+    }
+    fn insert_row(&mut self, other: &Row, coefficient: f64) {
+        self.constant += other.constant * coefficient
+        for cell in other.cells.iter() {
+            self.insert_symbol(cell.0, cell.1 * coefficient)
+        }
+    }
+    fn remove(&mut self, symbol: usize) {
+        if let Some(at) = self.find(symbol) {
+            self.cells.remove(at)
+        }
+    }
+    fn reverse_sign(&mut self) {
+        self.constant = -self.constant
+        for index in 0..self.cells.len() {
+            self.cells[index].1 = -self.cells[index].1
+        }
+    }
+    fn solve_for_symbol(&mut self, symbol: usize) {
+        let at = self.find(symbol).unwrap()
+        let removed = self.cells.remove(at)
+        let coefficient = -1.0 / removed.1
+        self.constant *= coefficient
+        for index in 0..self.cells.len() {
+            self.cells[index].1 *= coefficient
+        }
+    }
+    fn solve_for_symbols(&mut self, lhs: usize, rhs: usize) {
+        self.insert_symbol(lhs, -1.0)
+        self.solve_for_symbol(rhs)
+    }
+    fn substitute(&mut self, symbol: usize, row: &Row) {
+        if let Some(at) = self.find(symbol) {
+            let removed = self.cells.remove(at)
+            self.insert_row(row, removed.1)
+        }
+    }
+}
+
+/// A set of weighted linear constraints over `variables` variables, solved as
+/// each is added.
+pub struct Solver {
+    kinds: Vec<u8>
+    var_symbol: Vec<usize>
+    rows: Vec<Option<Row>>
+    objective: Row
+    artificial: Option<Row>
+}
+
+impl Solver {
+    /// A solver over variables `0..variables`.
+    pub fn new(variables: usize) -> Solver {
+        let mut var_symbol: Vec<usize> = Vec::with_capacity(variables)
+        for index in 0..variables {
+            var_symbol.push(0)
+        }
+        Solver {
+            kinds: vec![INVALID],
+            var_symbol,
+            rows: vec![None],
+            objective: Row::new(0.0),
+            artificial: None,
+        }
+    }
+    fn new_symbol(&mut self, kind: u8) -> usize {
+        let id = self.kinds.len()
+        self.kinds.push(kind)
+        self.rows.push(None)
+        id
+    }
+    fn symbol_of(&mut self, variable: usize) -> usize {
+        if self.var_symbol[variable] == 0 {
+            let symbol = self.new_symbol(EXTERNAL)
+            self.var_symbol[variable] = symbol
+        }
+        self.var_symbol[variable]
+    }
+    /// The value of `variable`: its row's constant, or 0 when it is not basic.
+    pub fn value(&self, variable: usize) -> f64 {
+        let symbol = self.var_symbol[variable]
+        if symbol == 0 {
+            return 0.0
+        }
+        match &self.rows[symbol] {
+            Some(row) => row.constant
+            None => 0.0
+        }
+    }
+    /// Adds `expr op 0` at `strength`; false when it cannot be satisfied.
+    pub fn add(&mut self, expr: &Expr, op: Op, strength: f64) -> bool {
+        let mut row = Row::new(expr.constant)
+        for term in expr.terms.iter() {
+            if !near_zero(term.1) {
+                let symbol = self.symbol_of(term.0)
+                if self.rows[symbol].is_some() {
+                    row.insert_row(self.rows[symbol].as_ref().unwrap(), term.1)
+                } else {
+                    row.insert_symbol(symbol, term.1)
+                }
+            }
+        }
+        let mut marker = 0
+        let mut other = 0
+        match op {
+            Op::Eq => {
+                if strength < REQUIRED {
+                    let plus = self.new_symbol(ERROR)
+                    let minus = self.new_symbol(ERROR)
+                    row.insert_symbol(plus, -1.0)
+                    row.insert_symbol(minus, 1.0)
+                    self.objective.insert_symbol(plus, strength)
+                    self.objective.insert_symbol(minus, strength)
+                    marker = plus
+                    other = minus
+                } else {
+                    let dummy = self.new_symbol(DUMMY)
+                    row.insert_symbol(dummy, 1.0)
+                    marker = dummy
+                }
+            }
+            _ => {
+                let sign = if op == Op::Le {
+                    1.0
+                } else {
+                    -1.0
+                }
+                let slack = self.new_symbol(SLACK)
+                row.insert_symbol(slack, sign)
+                marker = slack
+                if strength < REQUIRED {
+                    let error = self.new_symbol(ERROR)
+                    row.insert_symbol(error, -sign)
+                    self.objective.insert_symbol(error, strength)
+                    other = error
+                }
+            }
+        }
+        if row.constant < 0.0 {
+            row.reverse_sign()
+        }
+        let mut subject = self.choose_subject(&row, marker, other)
+        if subject == 0 && self.all_dummies(&row) {
+            if !near_zero(row.constant) {
+                return false
+            }
+            subject = marker
+        }
+        if subject == 0 {
+            if !self.add_with_artificial(&row) {
+                return false
+            }
+        } else {
+            row.solve_for_symbol(subject)
+            self.substitute(subject, &row)
+            self.rows[subject] = Some(row)
+        }
+        self.optimize(false)
+    }
+    fn choose_subject(&self, row: &Row, marker: usize, other: usize) -> usize {
+        for cell in row.cells.iter() {
+            if self.kinds[cell.0] == EXTERNAL {
+                return cell.0
+            }
+        }
+        if (self.kinds[marker] == SLACK || self.kinds[marker] == ERROR) &&
+            row.coefficient_for(marker) < 0.0 {
+            return marker
+        }
+        if other != 0 && (self.kinds[other] == SLACK || self.kinds[other] == ERROR) &&
+            row.coefficient_for(other) < 0.0 {
+            return other
+        }
+        0
+    }
+    fn all_dummies(&self, row: &Row) -> bool {
+        for cell in row.cells.iter() {
+            if self.kinds[cell.0] != DUMMY {
+                return false
+            }
+        }
+        true
+    }
+    fn add_with_artificial(&mut self, row: &Row) -> bool {
+        let art = self.new_symbol(SLACK)
+        self.rows[art] = Some(row.clone())
+        self.artificial = Some(row.clone())
+        if !self.optimize(true) {
+            return false
+        }
+        let success = near_zero(self.artificial.as_ref().unwrap().constant)
+        self.artificial = None
+        let taken = self.rows[art].take()
+        if let Some(mut art_row) = taken {
+            if art_row.cells.is_empty() {
+                return success
+            }
+            let mut entering = 0
+            for cell in art_row.cells.iter() {
+                if entering == 0 && (self.kinds[cell.0] == SLACK || self.kinds[cell.0] == ERROR) {
+                    entering = cell.0
+                }
+            }
+            if entering == 0 {
+                return false
+            }
+            art_row.solve_for_symbols(art, entering)
+            self.substitute(entering, &art_row)
+            self.rows[entering] = Some(art_row)
+        }
+        for index in 1..self.rows.len() {
+            if let Some(other) = self.rows[index].as_mut() {
+                other.remove(art)
+            }
+        }
+        self.objective.remove(art)
+        success
+    }
+    fn substitute(&mut self, symbol: usize, row: &Row) {
+        for index in 1..self.rows.len() {
+            if let Some(other) = self.rows[index].as_mut() {
+                other.substitute(symbol, row)
+            }
+        }
+        self.objective.substitute(symbol, row)
+        if let Some(artificial) = self.artificial.as_mut() {
+            artificial.substitute(symbol, row)
+        }
+    }
+    fn entering_symbol(&self, artificial: bool) -> usize {
+        let objective = if artificial {
+            self.artificial.as_ref().unwrap()
+        } else {
+            &self.objective
+        }
+        for cell in objective.cells.iter() {
+            if self.kinds[cell.0] != DUMMY && cell.1 < 0.0 {
+                return cell.0
+            }
+        }
+        0
+    }
+    fn leaving_row(&self, entering: usize) -> usize {
+        let mut ratio = f64::INFINITY
+        let mut found = 0
+        for index in 1..self.rows.len() {
+            if self.kinds[index] != EXTERNAL {
+                if let Some(row) = &self.rows[index] {
+                    let temp = row.coefficient_for(entering)
+                    if temp < 0.0 {
+                        let temp_ratio = -row.constant / temp
+                        if temp_ratio < ratio {
+                            ratio = temp_ratio
+                            found = index
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+    fn optimize(&mut self, artificial: bool) -> bool {
+        loop {
+            let entering = self.entering_symbol(artificial)
+            if entering == 0 {
+                return true
+            }
+            let leaving = self.leaving_row(entering)
+            if leaving == 0 {
+                return false
+            }
+            let mut row = self.rows[leaving].take().unwrap()
+            row.solve_for_symbols(leaving, entering)
+            self.substitute(entering, &row)
+            self.rows[entering] = Some(row)
+        }
+    }
+}

@@ -1,0 +1,77 @@
+// Calling through a pointer needs what the callable's trait needs.
+use std::rc::Rc
+use std::sync::Arc
+
+fn arc_mut<F>(f: Arc<F>) -> i64 where F: FnMut(i64) -> i64 {
+    f(1)
+//~ E0710 6:5
+}
+
+fn arc_once<F>(f: Arc<F>) -> i64 where F: FnOnce(i64) -> i64 {
+    f(1)
+//~ E0710 11:5
+}
+
+fn arc_dyn(f: Arc<dyn FnMut(i64) -> i64>) -> i64 {
+    f(1)
+//~ E0710 16:5
+}
+
+fn shared_box<F>(f: &Box<F>) -> i64 where F: FnMut(i64) -> i64 {
+    f(1)
+//~ E0710 21:5
+}
+
+fn once_behind<F>(f: &mut Box<F>) -> i64 where F: FnOnce(i64) -> i64 {
+    f(1)
+//~ E0710 26:5
+}
+
+fn boxed_mut<F>(f: Box<F>) -> i64 where F: FnMut(i64) -> i64 {
+    f(1)
+//~ E0710 31:5
+}
+
+fn arc_in_box<F>(f: &mut Box<Rc<F>>) -> i64 where F: FnMut(i64) -> i64 {
+    f(1)
+//~ E0710 36:5
+}
+
+fn twice<F>(f: Box<F>) -> i64 where F: FnOnce(i64) -> i64 {
+    f(1) + f(2)
+//~ E0801 41:12
+}
+
+fn dropped<F>(f: Box<F>) -> i64 where F: Fn(i64) -> i64 {
+    f({
+        drop(f)
+//~ E0804 47:9
+        1
+    })
+}
+
+fn held<F>(v: &Vec<Box<F>>) where F: FnOnce() {
+    v[0]()
+//~ E0806 54:5
+}
+
+fn dangling<'a>() -> &'a str {
+    let s = "a".to_string()
+    let f = Box::new(fn() { s.as_str() })
+//~ E0805 60:22
+    f()
+}
+
+fn main() {
+    let mut t = 0
+    let f = Arc::new(fn(x: i64) { t += x })
+    f(1)
+//~ E0710 68:5
+    let b = Box::new(fn(x: i64) { t += x })
+    b(1)
+//~ E0710 71:5
+    let s = "a".to_string()
+    let o = Rc::new(move fn() -> String { s })
+    let p = o()
+//~ E0710 75:13
+}

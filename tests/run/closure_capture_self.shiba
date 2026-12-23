@@ -1,0 +1,39 @@
+//! stdout:
+//! 42
+//! 3
+//! 7
+//! 11
+//! exit: 0
+struct C {
+    n: i32
+}
+
+impl C {
+    fn run(&self) -> i32 {
+        let f = fn(x: i32) -> i32 { x + self.n }
+        f(1)
+    }
+
+    fn bump(&mut self) {
+        let mut add = fn(by: i32) { self.n += by }
+        add(1)
+        add(2)
+    }
+
+    fn into_adder(self) -> i32 {
+        let f = move fn(x: i32) -> i32 { x + self.n }
+        f(4)
+    }
+}
+
+fn main() {
+    let c = C { n: 41 }
+    println("{}", c.run())
+    let mut d = C { n: 0 }
+    d.bump()
+    println("{}", d.n)
+    let e = C { n: 3 }
+    println("{}", e.into_adder())
+    let g = C { n: 7 }
+    println("{}", g.into_adder())
+}

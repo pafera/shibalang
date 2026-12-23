@@ -1,0 +1,97 @@
+//! stdout:
+//! 9 100
+//! 9 10
+//! 2 3
+//! 6 2 2
+//! 1
+//! 12
+//! 6 6
+//! exit: 0
+trait Shape {
+    fn area(&self) -> i32
+}
+
+struct Square {
+    side: i32
+}
+
+impl Shape for Square {
+    fn area(&self) -> i32 {
+        self.side * self.side
+    }
+}
+
+fn unit() -> impl Shape {
+    Square { side: 3 }
+}
+
+fn pick(big: bool) -> impl Shape {
+    if big {
+        return Square { side: 10 }
+    }
+    Square { side: 1 }
+}
+
+fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    move fn(x) { x + n }
+}
+
+fn counter() -> impl FnMut() -> i32 {
+    let mut n = 0
+    move fn() {
+        n += 1
+        n
+    }
+}
+
+fn evens(v: &Vec<i32>) -> impl Iterator<Item = &i32> {
+    v.iter().filter(fn(x: &&i32) { **x % 2 == 0 })
+}
+
+fn wrap<T>(x: T) -> impl Iterator<Item = T> {
+    let mut v: Vec<T> = Vec::new()
+    v.push(x)
+    v.into_iter()
+}
+
+struct Counter {
+    n: i32
+}
+
+impl Counter {
+    fn upto(&self) -> impl Iterator<Item = i32> {
+        0..self.n
+    }
+}
+
+// A `for` over a bounded parameter calls the trait's `next` (it was a trap).
+fn total<I>(it: I) -> i32 where I: Iterator<Item = i32> {
+    let mut sum = 0
+    for x in it {
+        sum += x
+    }
+    sum
+}
+
+fn main() {
+    let s = unit()
+    println("{} {}", s.area(), pick(true).area())
+    let add = adder(4)
+    println("{} {}", add(5), add(6))
+    let mut next = counter()
+    next()
+    println("{} {}", next(), next())
+    let v: Vec<i32> = vec![1, 2, 3, 4]
+    let mut sum = 0
+    for x in evens(&v) {
+        sum += *x
+    }
+    let mut it = evens(&v)
+    println("{sum} {} {}", evens(&v).count(), *it.next().unwrap())
+    let names: Vec<String> = wrap("a".to_string()).collect()
+    println("{}", names.len())
+    let c = Counter { n: 4 }
+    let doubled: i32 = c.upto().map(fn(x) { x * 2 }).sum()
+    println("{doubled}")
+    println("{} {}", total(0..4i32), total(c.upto()))
+}

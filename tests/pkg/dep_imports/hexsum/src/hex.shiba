@@ -1,0 +1,6 @@
+use pkg::sum
+
+/// The hex SHA-256 of `text`, shouting.
+pub fn loud(text: &str) -> String {
+    return sum(text.as_bytes()).to_uppercase()
+}

@@ -1,0 +1,258 @@
+// ! Error text and spans against the `toml` 1.1.4 crate (tests/data/toml-errors.jsonl, made by
+// ! tools/gen-toml-errors.sh): syntax errors for the toml-test corpus plus hand-made documents.
+use std::json
+
+use pkg::TomlError
+use pkg::parse
+
+const ERRORS: &'static str = include_str("../tests/data/toml-errors.jsonl")
+
+fn cases() -> Vec<json::Value> {
+    let mut out: Vec<json::Value> = Vec::new()
+    for line in ERRORS.lines() {
+        if !line.is_empty() {
+            out.push(json::parse(line).unwrap())
+        }
+    }
+    out
+}
+
+fn span_of(case: &json::Value) -> Option<(usize, usize)> {
+    let list = case.get("span")?.as_array()?
+    Some((list[0].as_i64().unwrap() as usize, list[1].as_i64().unwrap() as usize))
+}
+
+#[test]
+fn syntax_errors_render_like_the_toml_crate() {
+    let mut failures: Vec<String> = Vec::new()
+    let mut count = 0
+    for case in cases() {
+        if case.get_str("kind").unwrap() != "syntax" {
+            continue
+        }
+        count += 1
+        let name = case.get_str("name").unwrap()
+        match parse(case.get_str("toml").unwrap()) {
+            Ok(_) => failures.push(format("{name}: accepted"))
+            Err(e) => {
+                let want = case.get_str("display").unwrap()
+                if e.to_string() != want || e.span != span_of(&case) {
+                    failures.push(
+                        format(
+                            "{name}\t{:?}\t{:?}\t{:?}\t{:?}",
+                            e.message,
+                            e.span,
+                            span_of(&case),
+                            case.get_str("message").unwrap(),
+                        ),
+                    )
+                }
+                if e.message != case.get_str("message").unwrap() {
+                    failures.push(format("{name}: message {:?}", e.message))
+                }
+            }
+        }
+    }
+    assert(count >= 60, "at least 60 syntax messages")
+    assert(failures.is_empty(), &format("{} of {count}\n{}", failures.len(), failures.join("\n")))
+}
+
+/// 20 documents, one or more for each error kind, checked against the text,
+/// span and `Display` of the Rust `toml` 1.1.4 crate: each with the crate's message, expected list
+/// and unexpected span.
+const PINNED: &'static [(&'static str, &'static str, usize, usize, &'static str)] = &[
+    (
+        "not = [valid\n",
+        "unclosed array, expected `]`",
+        12,
+        12,
+        "TOML parse error at line 1, column 13\n  |\n1 | not = [valid\n  |             ^\nunclosed array, expected `]`\n",
+    ),
+    (
+        "not=[valid",
+        "unclosed array, expected `]`",
+        10,
+        10,
+        "TOML parse error at line 1, column 11\n  |\n1 | not=[valid\n  |           ^\nunclosed array, expected `]`\n",
+    ),
+    (
+        "a = [1, 2\n",
+        "unclosed array, expected `]`",
+        9,
+        9,
+        "TOML parse error at line 1, column 10\n  |\n1 | a = [1, 2\n  |          ^\nunclosed array, expected `]`\n",
+    ),
+    (
+        "[a\n",
+        "unclosed table, expected `]`",
+        2,
+        2,
+        "TOML parse error at line 1, column 3\n  |\n1 | [a\n  |   ^\nunclosed table, expected `]`\n",
+    ),
+    (
+        "[invalid key]\n",
+        "unclosed table, expected `]`",
+        8,
+        8,
+        "TOML parse error at line 1, column 9\n  |\n1 | [invalid key]\n  |         ^\nunclosed table, expected `]`\n",
+    ),
+    (
+        "[[a]\n",
+        "unclosed array table, expected `]`",
+        4,
+        4,
+        "TOML parse error at line 1, column 5\n  |\n1 | [[a]\n  |     ^\nunclosed array table, expected `]`\n",
+    ),
+    (
+        "a = \"x\n",
+        "invalid basic string, expected `\"`",
+        6,
+        6,
+        "TOML parse error at line 1, column 7\n  |\n1 | a = \"x\n  |       ^\ninvalid basic string, expected `\"`\n",
+    ),
+    (
+        "a = 'x\n",
+        "invalid literal string, expected `'`",
+        6,
+        6,
+        "TOML parse error at line 1, column 7\n  |\n1 | a = 'x\n  |       ^\ninvalid literal string, expected `'`\n",
+    ),
+    (
+        "a = \"\"\"x\n",
+        "invalid multi-line basic string, expected `\"`",
+        9,
+        9,
+        "TOML parse error at line 1, column 10\n  |\n1 | a = \"\"\"x\n  |          ^\ninvalid multi-line basic string, expected `\"`\n",
+    ),
+    (
+        "a = '''x\n",
+        "invalid multi-line literal string, expected `'`",
+        9,
+        9,
+        "TOML parse error at line 1, column 10\n  |\n1 | a = '''x\n  |          ^\ninvalid multi-line literal string, expected `'`\n",
+    ),
+    (
+        "a = tru\n",
+        "invalid boolean, expected `true`",
+        4,
+        7,
+        "TOML parse error at line 1, column 5\n  |\n1 | a = tru\n  |     ^^^\ninvalid boolean, expected `true`\n",
+    ),
+    (
+        "key = value\n",
+        "string values must be quoted, expected literal string",
+        6,
+        11,
+        "TOML parse error at line 1, column 7\n  |\n1 | key = value\n  |       ^^^^^\nstring values must be quoted, expected literal string\n",
+    ),
+    (
+        "a = 1.\n",
+        "invalid fraction, expected digits",
+        6,
+        6,
+        "TOML parse error at line 1, column 7\n  |\n1 | a = 1.\n  |       ^\ninvalid fraction, expected digits\n",
+    ),
+    (
+        "a = 01\n",
+        "unexpected leading zero, expected nothing",
+        4,
+        5,
+        "TOML parse error at line 1, column 5\n  |\n1 | a = 01\n  |     ^\nunexpected leading zero, expected nothing\n",
+    ),
+    (
+        "a b = 1\n",
+        "key with no value, expected `=`",
+        2,
+        2,
+        "TOML parse error at line 1, column 3\n  |\n1 | a b = 1\n  |   ^\nkey with no value, expected `=`\n",
+    ),
+    (
+        "a = \n",
+        "string values must be quoted, expected literal string",
+        4,
+        4,
+        "TOML parse error at line 1, column 5\n  |\n1 | a = \n  |     ^\nstring values must be quoted, expected literal string\n",
+    ),
+    (
+        "a = [1,,2]\n",
+        "extra comma in array, expected value",
+        7,
+        8,
+        "TOML parse error at line 1, column 8\n  |\n1 | a = [1,,2]\n  |        ^\nextra comma in array, expected value\n",
+    ),
+    (
+        "a = {b=1,,c=2}\n",
+        "extra comma in inline table, expected key",
+        9,
+        9,
+        "TOML parse error at line 1, column 10\n  |\n1 | a = {b=1,,c=2}\n  |          ^\nextra comma in inline table, expected key\n",
+    ),
+    (
+        "a = 1\na = 2\n",
+        "duplicate key",
+        6,
+        7,
+        "TOML parse error at line 2, column 1\n  |\n2 | a = 2\n  | ^\nduplicate key\n",
+    ),
+    (
+        "[a]\nb = 1\n[a]\nc = 2\n",
+        "duplicate key",
+        11,
+        12,
+        "TOML parse error at line 3, column 2\n  |\n3 | [a]\n  |  ^\nduplicate key\n",
+    ),
+]
+
+#[test]
+fn probed_syntax_errors_match_the_crate_text() {
+    let mut failures: Vec<String> = Vec::new()
+    assert(PINNED.len() == 20, "every probed shape is pinned")
+    for case in PINNED {
+        let (toml, message, start, end, display) = *case
+        match parse(toml) {
+            Ok(_) => failures.push(format("{toml:?}: accepted"))
+            Err(e) => {
+                if e.message != message {
+                    failures.push(format("{toml:?}: message {:?}", e.message))
+                }
+                if e.span != Some((start, end)) {
+                    failures.push(format("{toml:?}: span {:?}", e.span))
+                }
+                if e.to_string() != display {
+                    failures.push(format("{toml:?}: display {:?}", e.to_string()))
+                }
+            }
+        }
+    }
+    assert(
+        failures.is_empty(),
+        &format("{} of {}\n{}", failures.len(), PINNED.len(), failures.join("\n")),
+    )
+}
+
+#[test]
+fn typed_and_value_errors_render_like_the_toml_crate() {
+    let mut count = 0
+    for case in cases() {
+        let kind = case.get_str("kind").unwrap()
+        if kind != "typed" && kind != "value" {
+            continue
+        }
+        count += 1
+        let name = case.get_str("name").unwrap()
+        let text = case.get_str("toml").unwrap()
+        let message = case.get_str("message").unwrap()
+        let want = case.get_str("display").unwrap()
+        let mut error = TomlError::new(message)
+        error.de = true
+        if kind == "typed" {
+            let (a, z) = span_of(&case).unwrap()
+            error = error.placed(text, a, z)
+        } else if let Some((_, path)) = want.split_once("\nin `") {
+            let path = path.strip_suffix("`\n").unwrap()
+            error.keys = path.split('.').map(fn(s: &str) -> String { String::from(s) }).collect()
+        }
+        assert(error.to_string() == want, &format("{name}: {:?} vs {want:?}", error.to_string()))
+    }
+    assert(count >= 60, "at least 60 typed messages")
+}

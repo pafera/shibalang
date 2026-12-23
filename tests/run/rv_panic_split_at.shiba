@@ -1,0 +1,8 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn main() {
+    let s = "abc"
+    println("{}", 1)
+    let p = s.split_at(9) //~ P0001 here
+}

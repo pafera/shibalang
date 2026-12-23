@@ -1,0 +1,22 @@
+// A closure passed for two higher-ranked bounds is checked against
+// each: `second` elides the first argument's lifetime, `first` does not.
+fn first<'a, T, F>(slot: &mut Option<T>, k: &'a str, mk: F) where F: Fn(&'a str, &str) -> T {
+    let s = format("secret-{}", 1)
+    *slot = Some(mk(k, s.as_str()))
+}
+
+fn second<'a, T, F>(slot: &mut Option<T>, k: &'a str, mk: F) where F: Fn(&str, &'a str) -> T {
+    let s = format("secret-{}", 42)
+    *slot = Some(mk(s.as_str(), k))
+}
+
+fn main() {
+    let k = String::from("k")
+    let mut o: Option<&str> = None
+    let mut p: Option<&str> = None
+    let c = fn(a: &str, _b: &str) -> &str { a } //~ E0805 17:43
+    first(&mut o, k.as_str(), &c)
+    second(&mut p, k.as_str(), &c)
+//~ E0805 19:5
+    println("{} {}", o.unwrap(), p.unwrap())
+}

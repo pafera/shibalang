@@ -1,0 +1,98 @@
+//! release
+//! stdout:
+//! 1000 1024 499500
+//! 3 drop 2
+//! drop 1
+//! drop 0
+//! zst 100000 100000
+//! unit 70 Some(())
+//! 69
+//! big 20 190 19
+//! exit: 0
+use std::ops::Drop
+
+struct Noisy {
+    id: i64
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct Empty {}
+
+struct Big {
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+}
+
+fn main() {
+    // Crosses every growth step; the values must survive each realloc.
+    let mut v: Vec<i64> = Vec::new()
+    let mut i: i64 = 0
+    while i < 1000 {
+        v.push(i)
+        i += 1
+    }
+    let mut sum: i64 = 0
+    for x in v.iter() {
+        sum += *x
+    }
+    println("{} {} {sum}", v.len(), v.capacity())
+
+    // Pushed values with drop glue are dropped once each.
+    {
+        let mut n: Vec<Noisy> = Vec::new()
+        let mut k: i64 = 0
+        while k < 3 {
+            n.push(Noisy { id: k })
+            k += 1
+        }
+        {
+            let last = n.pop()
+            print("{} ", n.len() + 1)
+        }
+        {
+            let mid = n.pop()
+        }
+    }
+
+    // Zero-sized elements.
+    let mut z: Vec<Empty> = Vec::new()
+    let mut j = 0
+    while j < 100000 {
+        z.push(Empty {})
+        j += 1
+    }
+    let mut count = 0
+    for _ in z.iter() {
+        count += 1
+    }
+    println("zst {} {count}", z.len())
+    let mut u: Vec<()> = Vec::new()
+    while u.len() < 70 {
+        u.push(())
+    }
+    println("unit {} {:?}", u.len(), u.pop())
+    println("{}", u.len())
+
+    // Elements wider than a register.
+    let mut b: Vec<Big> = Vec::new()
+    let mut m: u64 = 0
+    while m < 20 {
+        b.push(Big { a: m, b: m + 1, c: m + 2, d: m + 3 })
+        m += 1
+    }
+    let mut total: u64 = 0
+    for x in b.iter() {
+        total += x.a
+        if x.d != x.a + 3 || x.b + 1 != x.c {
+            println("corrupt")
+        }
+    }
+    println("big {} {total} {}", b.len(), b[19].a)
+}

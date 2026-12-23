@@ -1,0 +1,37 @@
+---
+source: crates/shiba_eval/src/report.rs
+assertion_line: 587
+expression: sample().to_markdown()
+---
+# shiba-eval run test
+
+Model command: `sh fake-model.sh`; max fixes: 3; context: lean; seeds: 1.
+
+**Headline:** first-try pass shiba 25% / rust 25%; output tokens per task shiba/rust = 1.67.
+
+| metric | shiba | rust |
+|---|---:|---:|
+| tasks | 4 | 4 |
+| first-try compile | 2/4 (50.0%) | 2/4 (50.0%) |
+| first-try pass | 1/4 (25.0%) | 1/4 (25.0%) |
+| final pass | 3/4 (75.0%) | 3/4 (75.0%) |
+| mean fixes (passing) | 1.00 | 1.00 |
+| mean fixes (all) | 1.50 | 0.75 |
+| model errors | 0 | 1 |
+| tokens in (sum / per task) | 10100 / 2525 | 6060 / 1515 |
+| of which cache read / write (sum) | 10000 / — | 6000 / — |
+| tokens out (sum / per task) | 1000 / 250 | 600 / 150 |
+| cost | $0.1000 | $0.0600 |
+| model time | 15.0 s | 10.5 s |
+| compile time | 2.5 s | 1.5 s |
+
+## Per task
+
+One letter per attempt: C compile error, R runtime error, W wrong output, P pass, M model error.
+
+| task | shiba | rust |
+|---|---|---|
+| 01-a | P | P |
+| 02-b | CP | CCP |
+| 03-c | WWP | RP |
+| 04-d | CRWC | M |

@@ -1,0 +1,24 @@
+//! windows: skip Unix umask and permission bits
+//! stdout:
+//! restored 63
+//! mode 384
+//! exit: 0
+//! wasm: skip umask (fs::set_umask is a P0007 stub on wasm32-wasip1)
+use std::env
+use std::fs
+use std::process
+
+// `set_umask` returns the old mask; a file created under 0o077 has mode 0o600.
+fn main() {
+    let old = fs::set_umask(0o077)
+    println("restored {}", fs::set_umask(old))
+    fs::set_umask(0o077)
+    let path = format("{}/shiba_umask_{}", env::temp_dir().as_str(), process::id())
+    let mut options = fs::OpenOptions::new()
+    options.write(true).create_new(true).mode(0o666)
+    options.open(path.as_str()).unwrap()
+    let mode = fs::metadata(path.as_str()).unwrap().permissions().mode()
+    println("mode {}", mode % 512)
+    fs::remove_file(path.as_str()).unwrap()
+    fs::set_umask(old)
+}

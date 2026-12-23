@@ -1,0 +1,67 @@
+//! stdout:
+//! ab ab ab ab 1 x
+//! ab ab
+
+// A fn item coerced to `fn(&'a str) -> &'a str` is that instance (the
+// coercion's target, as Rust's), so `vec![id]` fits a `Vec` of it, as does an
+// array, and either may be called.
+type LookupFn = fn(&str) -> Option<&'static str>
+
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn twice<'a>(s: &'a str) -> &'a str {
+    let fs: Vec<fn(&'a str) -> &'a str> = vec![id]
+    (fs[0])(s)
+}
+
+fn plain<'a>(s: &'a str) -> &'a str {
+    let f: fn(&'a str) -> &'a str = id
+    f(s)
+}
+
+fn arr<'a>(s: &'a str) -> &'a str {
+    let fs: [fn(&'a str) -> &'a str; 1] = [id]
+    (fs[0])(s)
+}
+
+fn first<'a>(s: &'a str) -> &'a str {
+    let fs: Vec<fn(&'a str) -> &'a str> = vec![id]
+    let f = fs[0]
+    f(s)
+}
+
+fn lookup(name: &str) -> Option<&'static str> {
+    if name.len() > 0 { Some("x") } else { None }
+}
+
+fn run(l: LookupFn, names: &[String]) -> usize {
+    let lookup = l
+    let specs: Vec<Option<&'static str>> = names.iter().map(fn(n) { lookup(n.as_str()) }).collect()
+    specs.len()
+}
+
+fn st(_s: &str) -> &'static str {
+    "x"
+}
+
+fn held(v: Vec<fn(&str) -> &'static str>, s: &str) -> &'static str {
+    v[0](s)
+}
+
+// The higher-ranked pointer kept beside the instance one.
+fn both<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let fs: Vec<fn(&str) -> &str> = vec![id]
+    let t = String::from("ab")
+    let r = (fs[0])(t.as_str())
+    println("{r} {}", g(s))
+    (fs[0])(s)
+}
+
+fn main() {
+    let names = vec![String::from("ls")]
+    println("{} {} {} {} {} {}", twice("ab"), plain("ab"), arr("ab"), first("ab"), run(lookup, &names), held(vec![st], "a"))
+    let _ = both("ab")
+}

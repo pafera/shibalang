@@ -1,0 +1,34 @@
+use std::env
+
+fn chain(start: u64) -> (u64, u64) {
+    let mut n = start
+    let mut length: u64 = 1
+    let mut peak = n
+    while n != 1 {
+        if n % 2 == 0 {
+            n /= 2
+        } else {
+            n = 3 * n + 1
+        }
+        length += 1
+        if n > peak {
+            peak = n
+        }
+    }
+    (length, peak)
+}
+
+fn main() {
+    let args = env::args()
+    let limit = args[1].parse::<u64>().unwrap()
+    let mut best: (u64, u64, u64) = (1, 1, 1)
+    for s in 1..limit + 1 {
+        let (length, peak) = chain(s)
+        if length > best.1 {
+            best = (s, length, peak)
+        }
+    }
+    println("start {}", best.0)
+    println("length {}", best.1)
+    println("peak {}", best.2)
+}

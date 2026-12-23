@@ -1,0 +1,42 @@
+//! stdout:
+//! 7 3
+//! none
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `?` on a value whose type comes from a closure's return type.
+use std::thread
+
+fn apply<T, F>(f: F) -> Option<T> where F: FnOnce() -> T {
+    Some(f())
+}
+
+fn joined() -> Result<i32, Error> {
+    let handle = thread::spawn(move fn() -> Result<i32, Error> {
+        Ok(7)
+    })
+    match handle.join() {
+        Ok(result) => {
+            Ok(result?)
+        }
+        Err(failure) => {
+            panic(failure.message())
+        }
+    }
+}
+
+fn first(items: Vec<i32>) -> Option<i32> {
+    let found = apply(move fn() -> Option<i32> {
+        if items.is_empty() {
+            return None
+        }
+        Some(items[0])
+    }).unwrap()
+    Some(found? + 2)
+}
+
+fn main() {
+    println("{} {}", joined().unwrap(), first(vec![1]).unwrap())
+    if first(Vec::new()).is_none() {
+        println("none")
+    }
+}

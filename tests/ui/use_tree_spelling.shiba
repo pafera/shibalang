@@ -1,0 +1,20 @@
+// Rust's `use` trees are accepted: each is one `use` per path, a W0006
+// spelling whose fix writes them out. `as _` binds nothing.
+use std::collections::{HashMap as Map, HashSet}
+//~ W0006 3:1
+//~ fix: use std::collections::HashMap as Map use std::collections::HashSet
+use std::{collections::{BTreeMap, VecDeque}, fmt}
+//~ W0006 6:1
+//~ fix: use std::collections::{BTreeMap, VecDeque} use std::fmt
+pub use std::io::{self, Write as _}
+//~ W0006 9:5
+//~ fix: use std::io pub use std::io::Write as _
+
+fn main() {
+    let m: Map<i32, i32> = Map::new()
+    let s: HashSet<i32> = HashSet::new()
+    let b: BTreeMap<i32, i32> = BTreeMap::new()
+    let q: VecDeque<i32> = VecDeque::new()
+    io::stdout().flush().unwrap()
+    println("{} {} {} {} {}", m.len(), s.len(), b.len(), q.len(), fmt::Error)
+}

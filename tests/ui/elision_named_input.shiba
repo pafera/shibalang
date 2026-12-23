@@ -1,0 +1,121 @@
+// A lifetime parameter is an elision input, as in rustc (E0106).
+//
+// Rust counts every lifetime position among a function's inputs: an elided
+// `&`, a written `'_`, a named `'a`, `'static`, and a path whose lifetime
+// parameter is elided (`H` for `H<'a>`). Exactly one such position (or a
+// `&self`) lets the result's lifetime elide from it.
+struct H<'a> {
+    s: &'a str
+}
+
+// Rejected: two input lifetimes, the elided `&` and `'a`.
+fn u<'a>(x: &H<'a>) -> &str { //~ E0706 12:1
+//~ fix: 'a
+    x.s
+}
+
+// Rejected: the path's elided lifetime counts.
+fn v(x: &H) -> &str { //~ E0706 18:1
+//~ fix: <'a>
+    x.s
+}
+
+// Rejected: a `'static` argument counts too.
+fn w(x: &str, _n: H<'static>) -> &str { //~ E0706 24:1
+//~ fix: <'a>
+    x
+}
+
+// Rejected: a declared lifetime does not make the elided result nameable.
+fn one(x: &H<'static>) -> &str { //~ E0706 30:1
+//~ fix: <'a>
+    x.s
+}
+
+// Accepted: the result names its input's lifetime.
+fn u_ok<'a>(x: &H<'a>) -> &'a str {
+    x.s
+}
+
+struct M {
+    n: String
+}
+
+impl M {
+    // Accepted: `&self` is the single input, by Rust's method rule, so the
+    // result elides from `self` and not from `x`.
+    fn m<'a>(&self, x: &H<'a>) -> &str {
+        let _ = x
+        &self.n
+    }
+}
+
+// Accepted: one input lifetime, the elided `&`.
+fn ok(x: &str) -> &str {
+    x
+}
+
+struct N {}
+
+impl N {
+    // Rejected: the method rule is about `self`; a first input
+    // that merely happens to be a reference is not a receiver.
+    fn g(x: &str, y: &str) -> &str { //~ E0706 63:5
+//~ fix: <'a>
+        let _ = y
+        x
+    }
+}
+
+// Rejected: one declared lifetime, but naming only the result
+// does not repair it — the elided inputs take it too (`E0621` otherwise).
+fn f<'a>(x: &str, y: H<'a>) -> &str { //~ E0706 72:1
+//~ fix: 'a
+    let _ = y
+    x
+}
+
+struct S {}
+
+impl S {
+    // Rejected: a by-value `self` carries no lifetime, so
+    // it is not an input the result can elide from.
+    fn m(self, x: &str, y: &str) -> &str { //~ E0706 83:5
+//~ fix: <'a>
+        let _ = (self, y)
+        x
+    }
+}
+
+// Rejected: the written `'_` is replaced, not preceded.
+fn f1<'a>(x: &'_ str, y: H<'a>) -> &str { //~ E0706 91:1
+//~ fix: 'a
+    let _ = y
+    x
+}
+
+// Rejected: the same for a `'_` written as a path argument.
+fn f2<'a>(x: &str, y: H<'_>) -> &str { //~ E0706 98:1
+//~ fix: 'a
+    let _ = y
+    x
+}
+
+// Rejected: the `mut` between `&` and the pointee survives
+// the fix, which rewrites only the `'_`.
+fn f3<'a>(x: &'_ mut String, y: &'a str) -> &str { //~ E0706 106:1
+//~ fix: 'a
+    let _ = y
+    x.as_str()
+}
+
+// Rejected: the same with no declared lifetime.
+fn f4(x: &'_ mut String, y: &str) -> &str { //~ E0706 113:1
+//~ fix: <'a>
+    let _ = y
+    x.as_str()
+}
+
+// No calls: a call to a rejected `fn` adds a borrow error of its own, and the
+// fixture's certain fixes must settle (as in `signature_errors.shiba`).
+fn main() {}

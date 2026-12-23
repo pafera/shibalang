@@ -1,0 +1,158 @@
+// ! Typed reading and writing through the derive.
+use std::json
+
+use pkg::from_str
+use pkg::parse
+use pkg::to_string
+use pkg::to_string_pretty
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Provider {
+    name: String
+    #[json(rename = "server_url")]
+    url: String
+    #[json(default)]
+    models: Vec<String>
+    max_tokens: Option<i64>
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Extra {
+    note: String
+    level: i64
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[json(default)]
+    sandbox: bool
+    when: String
+    providers: Vec<Provider>
+    #[json(flatten)]
+    extra: Extra
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(tag = "kind")]
+pub enum Source {
+    #[json(rename = "file")]
+    File { path: String }
+    Url { href: String }
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(untagged)]
+pub enum Id {
+    Pair(i64, i64)
+    Named { name: String }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Holder {
+    source: Source
+    ids: Vec<Id>
+}
+
+#[test]
+fn reads_with_derive_attributes() {
+    let text = "when = 1979-05-27T07:32:00Z\nnote = \"n\"\nlevel = 3\n\n[[providers]]\nname = \"a\"\nserver_url = \"https://x\"\nmodels = [\"m1\", \"m2\"]\nmax_tokens = 5\n\n[[providers]]\nname = \"b\"\nserver_url = \"https://y\"\n"
+    let cfg: Config = from_str(text).unwrap()
+    assert(!cfg.sandbox, "default")
+    assert_eq(cfg.when.as_str(), "1979-05-27T07:32:00Z")
+    assert_eq(cfg.providers.len(), 2)
+    assert_eq(cfg.providers[0].url.as_str(), "https://x")
+    assert_eq(cfg.providers[0].models.len(), 2)
+    assert_eq(cfg.providers[0].max_tokens, Some(5))
+    assert_eq(cfg.providers[1].models.len(), 0)
+    assert_eq(cfg.providers[1].max_tokens, None)
+    assert_eq(cfg.extra.level, 3)
+}
+
+#[test]
+fn reads_tagged_and_untagged() {
+    let r: Result<Holder, _> = from_str(
+        "ids = [[1, 2], { name = \"two\" }, [3, 4]]\n[source]\nkind = \"file\"\npath = \"/x\"\n",
+    )
+    let h = match r {
+        Ok(h) => h
+        Err(e) => panic(&format("{e}"))
+    }
+    match h.source {
+        Source::File { path } => assert_eq(path, "/x")
+        _ => panic("wrong variant")
+    }
+    assert_eq(h.ids.len(), 3)
+    let u: Holder = from_str("ids = []\n[source]\nkind = \"Url\"\nhref = \"h\"\n").unwrap()
+    match u.source {
+        Source::Url { href } => assert_eq(href, "h")
+        _ => panic("wrong variant")
+    }
+}
+
+#[test]
+fn errors_carry_the_key_path_and_position() {
+    let bad: Result<Config, _> = from_str(
+        "when = \"w\"\nnote = \"n\"\nlevel = \"x\"\nproviders = []\n",
+    )
+    let e = bad.unwrap_err()
+    assert_eq(
+        e.message.as_str(),
+        "field `extra.level`: invalid type: string \"x\", expected an integer",
+    )
+    // The span is the offending value's, as `toml` reports it: `level`'s
+    // key sits at line 3 col 1, its string value at col 9.
+    assert_eq((e.line, e.col), (3, 9))
+    assert_eq(e.span, Some((30, 33)))
+    let nested: Result<Config, _> = from_str(
+        "when = \"w\"\nnote = \"n\"\nlevel = 1\n[[providers]]\nname = 5\nserver_url = \"u\"\n",
+    )
+    let e2 = nested.unwrap_err()
+    assert(e2.message.contains("providers"), "path")
+    // The offending value `5` sits in the `[[providers]]` body at line 5.
+    assert_eq(e2.line, 5)
+    // The faulting element need not be the last: the first element's bad
+    // `5` (line 5) is reported, not the second element's `9` (line 7).
+    let first_bad: Result<Config, _> = from_str(
+        "when = \"w\"\nnote = \"n\"\nlevel = 1\n[[providers]]\nname = 5\nserver_url = \"u\"\n[[providers]]\nname = 9\nserver_url = \"v\"\n",
+    )
+    let e2b = first_bad.unwrap_err()
+    assert(e2b.message.contains("providers"), "path")
+    assert_eq(e2b.line, 5)
+    assert_eq(e2b.col, 8)
+    let missing: Result<Config, _> = from_str("when = \"w\"\n")
+    let miss = missing.unwrap_err()
+    assert(miss.message.contains("missing field"), "missing")
+    // A root missing field is placed at the document start, like `toml`.
+    assert_eq(miss.span, Some((0, 0)))
+    assert_eq((miss.line, miss.col), (1, 1))
+    let syntax: Result<Config, _> = from_str("when = \n")
+    assert_eq(syntax.unwrap_err().line, 1)
+}
+
+#[test]
+fn unclosed_array_at_eof_points_at_the_eof() {
+    // `not=[valid` (no newline): `toml` 1.1.4 and `toml_edit` 0.25 report
+    // the unclosed array at the byte past `valid`, column 11.
+    let e = parse("not=[valid").unwrap_err()
+    assert_eq(e.message.as_str(), "unclosed array, expected `]`")
+    assert_eq(e.span, Some((10, 10)))
+    assert_eq((e.line, e.col), (1, 11))
+    let e2 = parse("not=[valid\n").unwrap_err()
+    assert_eq(e2.span, Some((10, 10)))
+}
+
+#[test]
+fn writes_what_it_reads() {
+    let cfg: Config = from_str(
+        "when = \"w\"\nnote = \"n\"\nlevel = 3\nsandbox = true\n[[providers]]\nname = \"a\"\nserver_url = \"u\"\nmodels = [\"x\", \"y\"]\n",
+    ).unwrap()
+    let text = to_string_pretty(&cfg).unwrap()
+    assert_eq(
+        text.as_str(),
+        "sandbox = true\nwhen = \"w\"\nnote = \"n\"\nlevel = 3\n\n[[providers]]\nname = \"a\"\nserver_url = \"u\"\nmodels = [\n    \"x\",\n    \"y\",\n]\n",
+    )
+    let compact = to_string(&cfg).unwrap()
+    assert(compact.contains("models = [\"x\", \"y\"]"), "compact")
+    let back: Config = from_str(text.as_str()).unwrap()
+    assert_eq(back.extra.note.as_str(), "n")
+}

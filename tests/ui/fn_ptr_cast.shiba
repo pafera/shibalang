@@ -1,0 +1,25 @@
+// `as fn(..)` is the coercion to the pointer, not a reinterpretation.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn signature() {
+    let f = inc as fn(&str) -> String
+//~ E0718 11:13
+    let g = inc as fn(i64, i64) -> i64
+//~ E0718 13:13
+}
+
+fn values() {
+    let n = 3
+    let a = (fn(x: i64) -> i64 { x + n }) as fn(i64) -> i64
+//~ E0718 19:13
+    let b = 7_usize as fn(i64) -> i64
+//~ E0718 21:13
+}
+
+fn main() {}

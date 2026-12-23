@@ -1,0 +1,137 @@
+//! A terminal cell grid, the escapes that paint it, the decoder that reads a
+//! keyboard, and the layout that splits the screen.
+//!
+//! It covers part of what ratatui and crossterm do: a `Grid` of
+//! `Cell`s, a `GridFrame` that turns the difference between two grids into the
+//! fewest escapes that repaint it, the colour downgrade a theme needs when the
+//! terminal is not truecolor, an `Input` decoder that turns the bytes a
+//! terminal sends into `Event`s, and a `Layout` that splits an area with
+//! `Length`/`Min`/`Fill`/`Percentage` constraints.
+//!
+//! `Terminal<B>` is ratatui's: two `Buffer`s, a diff per frame, and a
+//! `Viewport` deciding where the buffer sits. It is separate from `Grid`,
+//! the simpler cell grid `GridFrame` diffs. Widgets draw through `Terminal`.
+//!
+//! Nothing here writes: `GridFrame::diff` returns the bytes and `Input::feed`
+//! takes them, so a caller decides when each happens and a test can drive
+//! both without a terminal.
+pub use pkg::buffer::Buffer
+pub use pkg::buffer::Cell as BufferCell
+pub use pkg::color::Color
+pub use pkg::color::Depth
+pub use pkg::color::bg_params
+pub use pkg::color::detect_depth
+pub use pkg::color::downgrade
+pub use pkg::color::fg_params
+pub use pkg::color::modifier_params
+pub use pkg::color::no_color_from
+pub use pkg::color::palette256
+pub use pkg::color::to_ansi16
+pub use pkg::color::to_ansi256
+pub use pkg::editor::EditorLauncher
+pub use pkg::editor::RealEditorLauncher
+pub use pkg::editor::edit_in_external_editor
+pub use pkg::editor::resolve_editor
+pub use pkg::editor::resolve_editor_from
+pub use pkg::escapes::ClearType
+pub use pkg::escapes::CursorStyle
+pub use pkg::escapes::DISABLE_BRACKETED_PASTE
+pub use pkg::escapes::DISABLE_FOCUS_CHANGE
+pub use pkg::escapes::DISABLE_MOUSE_CAPTURE
+pub use pkg::escapes::DISAMBIGUATE_ESCAPE_CODES
+pub use pkg::escapes::ENABLE_BRACKETED_PASTE
+pub use pkg::escapes::ENABLE_FOCUS_CHANGE
+pub use pkg::escapes::ENABLE_MOUSE_CAPTURE
+pub use pkg::escapes::HIDE_CURSOR
+pub use pkg::escapes::OSC9_MAX_CHARS
+pub use pkg::escapes::POP_KEYBOARD_ENHANCEMENT_FLAGS
+pub use pkg::escapes::REPORT_ALTERNATE_KEYS
+pub use pkg::escapes::REPORT_EVENT_TYPES
+pub use pkg::escapes::SHOW_CURSOR
+pub use pkg::escapes::clear
+pub use pkg::escapes::osc52_copy
+pub use pkg::escapes::osc9_notify
+pub use pkg::escapes::push_keyboard_enhancement_flags
+pub use pkg::escapes::set_cursor_style
+pub use pkg::filtered_list::FilteredList
+pub use pkg::filtered_list::fuzzy_match
+pub use pkg::filtered_list::fuzzy_score
+pub use pkg::frame::GridFrame
+pub use pkg::frame::SYNC_BEGIN
+pub use pkg::frame::SYNC_END
+pub use pkg::frame::diff_with
+pub use pkg::frame::move_to
+pub use pkg::frame::sync_wrap
+pub use pkg::grid::BOLD
+pub use pkg::grid::Cell
+pub use pkg::grid::DIM
+pub use pkg::grid::Grid
+pub use pkg::grid::ITALIC
+pub use pkg::grid::REVERSED
+pub use pkg::grid::UNDERLINE
+pub use pkg::input::ALT
+pub use pkg::input::CONTROL
+pub use pkg::input::Event
+pub use pkg::input::Input
+pub use pkg::input::KeyCode
+pub use pkg::input::KeyEvent
+pub use pkg::input::MouseEvent
+pub use pkg::input::MouseKind
+pub use pkg::input::SHIFT
+pub use pkg::input::SUPER
+pub use pkg::input::is_paste_open
+pub use pkg::keychord::KeyChord
+pub use pkg::keychord::RELEVANT
+pub use pkg::keychord::normalize_key_event
+pub use pkg::layout::Constraint
+pub use pkg::layout::Direction
+pub use pkg::layout::Layout
+pub use pkg::layout::Margin
+pub use pkg::layout::Position
+pub use pkg::layout::Rect
+pub use pkg::layout::Size
+pub use pkg::layout::describe
+pub use pkg::layout::solve
+pub use pkg::style::Alignment
+pub use pkg::style::Modifier
+pub use pkg::style::Style
+pub use pkg::terminal::Backend
+pub use pkg::terminal::CompletedFrame
+pub use pkg::terminal::Frame
+pub use pkg::terminal::StdoutBackend
+pub use pkg::terminal::Terminal
+pub use pkg::terminal::TerminalOptions
+pub use pkg::terminal::TestBackend
+pub use pkg::terminal::WindowSize
+pub use pkg::terminal::colorterm_or_platform
+pub use pkg::text::clip
+pub use pkg::text::measure
+pub use pkg::text::pad
+pub use pkg::text::truncate
+pub use pkg::text::word_wrap
+pub use pkg::text_span::Line
+pub use pkg::text_span::Span
+pub use pkg::text_span::Text
+pub use pkg::viewport::ALT_SCREEN_ENTER
+pub use pkg::viewport::ALT_SCREEN_LEAVE
+pub use pkg::viewport::Inline
+pub use pkg::viewport::Viewport
+pub use pkg::viewport::paint
+pub use pkg::widget::StatefulWidget
+pub use pkg::widget::Widget
+pub use pkg::widgets::Block
+pub use pkg::widgets::Borders
+pub use pkg::widgets::Clear
+pub use pkg::widgets::List
+pub use pkg::widgets::ListItem
+pub use pkg::widgets::ListState
+pub use pkg::widgets::Paragraph
+pub use pkg::widgets::Row
+pub use pkg::widgets::Table
+pub use pkg::widgets::TableState
+pub use pkg::wrap::truncate_line_to_width
+pub use pkg::wrap::truncate_lines_to_width
+pub use pkg::wrap::word_wrap_text
+pub use pkg::wrap::wrap_log_lines
+pub use pkg::wrap::wrap_plain_lines
+pub use pkg::wrap::wrap_styled_lines

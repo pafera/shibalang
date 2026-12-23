@@ -1,0 +1,216 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! stdout:
+//! dyn:
+//!   drop dyn
+//!   panicked
+//! dyn quiet:
+//!   drop dyn quiet
+//!   returned 1
+//! pointer:
+//!   drop pointer
+//!   panicked
+//! generic:
+//!   drop generic
+//!   panicked
+//! cycle:
+//!   drop cycle
+//!   panicked
+//! drop:
+//!   drop drop
+//!   panicked
+//! overflow:
+//!   drop overflow
+//!   returned 0
+//! closure:
+//!   drop closure
+//!   panicked
+//! exit: 0
+//! release
+//! overflow-checks: false
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A panicking thread unwinds through every way the unwind analysis
+// must see a panic: a `dyn` method, a function pointer, one generic
+// instance of two, a recursive cycle, a `Drop` that panics, an overflow
+// check (profile-dependent) and a closure. Each drop must still run.
+use std::thread
+
+struct Noisy {
+    name: String
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("  drop {}", self.name)
+    }
+}
+
+trait Step {
+    fn step(&self, x: u8) -> u8
+}
+
+struct Quiet {}
+
+struct Loud {}
+
+impl Step for Quiet {
+    fn step(&self, x: u8) -> u8 {
+        x
+    }
+}
+
+impl Step for Loud {
+    fn step(&self, x: u8) -> u8 {
+        let v: Vec<u8> = Vec::new()
+        v[x as usize]
+    }
+}
+
+struct Bomb {}
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic("bomb")
+    }
+}
+
+fn quiet(x: u8) -> u8 {
+    x
+}
+
+fn loud(x: u8) -> u8 {
+    let v: Vec<u8> = Vec::new()
+    v[x as usize]
+}
+
+#[inline(never)]
+fn add(x: u8) -> u8 {
+    x + 1
+}
+
+#[inline(never)]
+fn generic<S: Step>(s: S, x: u8) -> u8 {
+    s.step(x)
+}
+
+#[inline(never)]
+fn even(n: u32) -> u32 {
+    if n == 0 {
+        let v: Vec<u32> = Vec::new()
+        return v[0]
+    }
+    odd(n - 1)
+}
+
+fn odd(n: u32) -> u32 {
+    if n == 0 {
+        return 1
+    }
+    even(n - 1)
+}
+
+/// A value the optimizer cannot see through: 1 unless arguments are given.
+fn opaque() -> u8 {
+    u8::saturating_from(std::env::args().count())
+}
+
+fn held(name: &str) -> Noisy {
+    Noisy { name: name.to_string() }
+}
+
+// Each `only_*` can panic one way only, and holds nothing: its caller,
+// which holds a value, must still `invoke` it.
+#[inline(never)]
+fn only_dyn(step: &dyn Step, x: u8) -> u8 {
+    step.step(x)
+}
+
+#[inline(never)]
+fn only_pointer(f: fn(u8) -> u8, x: u8) -> u8 {
+    f(x)
+}
+
+#[inline(never)]
+fn only_drop(x: u8) -> u8 {
+    let _b = Bomb {}
+    x
+}
+
+#[inline(never)]
+fn only_closure<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 {
+    f(x)
+}
+
+fn by_dyn() -> u8 {
+    let x = opaque()
+    let step: Box<dyn Step> = if x == 1 { Box::new(Loud {}) } else { Box::new(Quiet {}) }
+    let _n = held("dyn")
+    only_dyn(&*step, x)
+}
+
+fn by_dyn_quiet() -> u8 {
+    let x = opaque()
+    let step: Box<dyn Step> = Box::new(Quiet {})
+    let _n = held("dyn quiet")
+    only_dyn(&*step, x)
+}
+
+fn by_pointer() -> u8 {
+    let x = opaque()
+    let f: fn(u8) -> u8 = if x == 1 { loud } else { quiet }
+    let _n = held("pointer")
+    only_pointer(f, x)
+}
+
+fn by_generic() -> u8 {
+    let x = opaque()
+    let _n = held("generic")
+    let a = generic(Quiet {}, x)
+    a + generic(Loud {}, x)
+}
+
+fn by_cycle() -> u8 {
+    let x = u32::from(opaque()) + 3
+    let _n = held("cycle")
+    u8::saturating_from(even(x))
+}
+
+fn by_drop() -> u8 {
+    let x = opaque()
+    let _n = held("drop")
+    only_drop(x)
+}
+
+fn by_overflow() -> u8 {
+    let x = opaque() + 254
+    let _n = held("overflow")
+    add(x)
+}
+
+fn by_closure() -> u8 {
+    let x = opaque()
+    let v: Vec<u8> = Vec::new()
+    let _n = held("closure")
+    only_closure(|i: u8| v[i as usize], x)
+}
+
+fn case(name: &str, f: fn() -> u8) {
+    println("{}:", name)
+    let handle = thread::spawn(move fn() -> u8 {
+        f()
+    })
+    match handle.join() {
+        Ok(value) => println("  returned {}", value),
+        Err(_) => println("  panicked"),
+    }
+}
+
+fn main() {
+    case("dyn", by_dyn)
+    case("dyn quiet", by_dyn_quiet)
+    case("pointer", by_pointer)
+    case("generic", by_generic)
+    case("cycle", by_cycle)
+    case("drop", by_drop)
+    case("overflow", by_overflow)
+    case("closure", by_closure)
+}

@@ -1,0 +1,53 @@
+//! stdout:
+//! 3 none
+//! 1+2 3+4
+//! 3 7
+//! big 5
+//! small
+//! 3 2 1
+//! true false true
+//! exit: 0
+struct Point {
+    x: i32
+    y: i32
+}
+
+fn first(v: &Vec<i32>) -> Result<i32, String> {
+    let head = v.first().ok_or(String::from("none"))?
+    Ok(*head)
+}
+
+fn size(o: Option<i32>) -> String {
+    if let Some(n) = o && n > 3 {
+        return format("big {n}")
+    }
+    String::from("small")
+}
+
+fn main() {
+    let v: Vec<i32> = vec![3, 1]
+    let empty: Vec<i32> = Vec::new()
+    println("{} {}", first(&v).unwrap(), first(&empty).unwrap_err())
+    let pairs: Vec<(i32, i32)> = Vec::from(&[(1, 2), (3, 4)])
+    let mut shown: Vec<String> = Vec::new()
+    for (a, b) in pairs.iter() {
+        shown.push(format("{a}+{b}"))
+    }
+    println("{}", shown.join(" "))
+    let (a, b) = &pairs[0]
+    let p = Point { x: 3, y: 4 }
+    let Point { x, y } = &p
+    println("{} {}", *a + *b, *x + *y)
+    println("{}", size(Some(5)))
+    println("{}", size(Some(2)))
+    let mut stack: Vec<i32> = vec![0, 1, 2, 3]
+    let mut popped: Vec<String> = Vec::new()
+    while let Some(top) = stack.pop() && top > 0 {
+        popped.push(format("{top}"))
+    }
+    println("{}", popped.join(" "))
+    let some = Some(4)
+    let yes = matches!(some, Some(4))
+    let no = matches!(some, Some(n) if n > 9)
+    println("{yes} {no} {}", !matches!(some, None) && yes)
+}

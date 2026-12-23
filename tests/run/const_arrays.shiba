@@ -1,0 +1,61 @@
+//! stdout:
+//! 2 6 23
+//! 7 4
+//! -4 2
+//! cdab
+//! true false -2.25
+//! 30 2.5
+//! 100 1
+//! 5 7
+//! 1 2 3
+//! 8 3
+
+// `const`/`static` array initializers and constant indexing (SPEC §5.1).
+
+const XS: [i64; 3] = [1, 2, 3]
+const ZS: [u8; 4] = [7; 4]
+const GRID: [[i32; 2]; 2] = [[1, 2], [3, -4]]
+const NAMES: [&str; 2] = ["ab", "cd"]
+const SECOND: i64 = XS[1] * 10 + XS[2]
+const FLAGS: [bool; 2] = [true, !true]
+const FS: [f64; 2] = [1.5, -2.25]
+static TABLE: [u16; 3] = [10, 20, 30]
+static MAT: [[f32; 2]; 2] = [[0.5, 1.5], [2.5, 3.5]]
+static mut COUNTS: [i64; 2] = [5, 6]
+
+struct Primes {}
+
+impl Primes {
+    const SMALL: [u32; 3] = [2, 3, 5]
+}
+
+fn sum(xs: &[i64]) -> i64 {
+    let mut total = 0
+    for x in xs {
+        total += *x
+    }
+    total
+}
+
+fn main() {
+    println(format("{} {} {SECOND}", XS[1], sum(&XS)))
+    println(format("{} {}", ZS[3], ZS.len()))
+    println(format("{} {}", GRID[1][1], GRID[0][1]))
+    println(format("{}{}", NAMES[1], NAMES[0]))
+    println(format("{} {} {}", FLAGS[0], FLAGS[1], FS[1]))
+    println(format("{} {}", TABLE[2], MAT[1][0]))
+    let mut local = XS
+    local[0] = 100
+    println(format("{} {}", local[0], XS[0]))
+    unsafe {
+        COUNTS[1] += 1
+        println(format("{} {}", COUNTS[0], COUNTS[1]))
+    }
+    let mut line = String::new()
+    for x in XS {
+        line.push_str(format("{x} ").as_str())
+    }
+    println(line.trim())
+    let i = 2
+    println(format("{} {}", ZS[0] + 1, Primes::SMALL[i] - 2))
+}

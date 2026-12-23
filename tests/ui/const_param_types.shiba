@@ -1,0 +1,19 @@
+// A const parameter or constant of another type, as an argument or a length.
+struct Small<const N: u8> {
+    x: i32
+}
+
+struct Buf<const N: usize> {
+    d: [u8; N]
+}
+
+const S: u32 = 3
+
+fn a<const N: usize>(_a: Small<N>, _b: Buf<N>) {}
+//~ E0202 12:32
+fn b<const K: u8>(_a: [u8; K]) {}
+//~ E0703 14:28
+fn c(_a: [u8; S], _b: [u8; S as usize]) {}
+//~ E0703 16:15
+
+fn main() {}

@@ -1,0 +1,82 @@
+//! stdout:
+//! 2
+//! 3
+//! 4
+//! 2
+//! 11
+//! 3
+//! 7
+//! 2
+//! 8
+//! 9
+//! 1 2
+//! 10
+//! exit: 0
+
+use std::boxed::Box;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A callback held behind one smart pointer, and behind two.
+struct Holder {
+    cb: Arc<dyn Fn(i32) -> i32>,
+    boxed: Box<dyn Fn(i32) -> i32>,
+}
+
+/// A callback held behind two smart pointers, called through `&self`.
+struct DeepHolder {
+    cb: Arc<Box<dyn Fn(i32) -> i32>>,
+}
+
+impl DeepHolder {
+    fn call(&self, x: i32) -> i32 {
+        (self.cb)(x)
+    }
+}
+
+impl Holder {
+    fn call_parens(&self, x: i32) -> i32 {
+        // A field holding a callable is called through parentheses in Rust;
+        // `self.cb(x)` would be a method call, and there is no such method.
+        (self.cb)(x) + (self.boxed)(x)
+    }
+}
+
+fn main() {
+    let arc: Arc<dyn Fn(i32) -> i32> = Arc::new(|x| x + 1);
+    let nested: Arc<Box<dyn Fn(i32) -> i32>> = Arc::new(Box::new(|x| x + 2));
+    let rc: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x + 3);
+    let by_ref: &Arc<dyn Fn(i32) -> i32> = &arc;
+    let nested_rc: Rc<Box<dyn Fn(i32) -> i32>> = Rc::new(Box::new(|x| x + 6));
+    let nested_rc_ref: &Rc<Box<dyn Fn(i32) -> i32>> = &nested_rc;
+    let nested_ref: &Arc<Box<dyn Fn(i32) -> i32>> = &nested;
+    let twice: &&Arc<dyn Fn(i32) -> i32> = &by_ref;
+    let box_box: Box<Box<dyn Fn(i32) -> i32>> = Box::new(Box::new(|x| x + 7));
+    let arc_arc: Arc<Arc<dyn Fn(i32) -> i32>> = Arc::new(Arc::new(|x| x + 8));
+    let holder = Holder {
+        cb: Arc::new(|x| x + 4),
+        boxed: Box::new(|x| x + 5),
+    };
+    println!("{}", arc(1));
+    println!("{}", nested(1));
+    println!("{}", rc(1));
+    println!("{}", by_ref(1));
+    println!("{}", holder.call_parens(1));
+    // A reference in front of a smart-pointer chain is peeled first.
+    println!("{}", nested_ref(1));
+    println!("{}", nested_rc_ref(1));
+    println!("{}", twice(1));
+    println!("{}", (&box_box)(1));
+    println!("{}", (&arc_arc)(1));
+    // A `FnMut` behind `&mut` and two `Box`es keeps its captured counter.
+    let mut count = 0;
+    let mut nested_mut: Box<Box<dyn FnMut() -> i32>> =
+        Box::new(Box::new(move || {
+            count += 1;
+            count
+        }));
+    let nested_mut_ref = &mut nested_mut;
+    println!("{} {}", nested_mut_ref(), nested_mut_ref());
+    let deep = DeepHolder { cb: Arc::new(Box::new(|x| x + 9)) };
+    println!("{}", deep.call(1));
+}

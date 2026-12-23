@@ -1,0 +1,11 @@
+fn main() {}
+trait Len { fn sl(&self) -> &'static str }
+struct W<'a> { x: &'a str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn r24(s: &str) -> impl Fn() -> &'static str { move fn() { s } }
+fn r26(s: &str) -> impl Len + '_ { W { x: s } }
+fn r28(s: &str) -> impl Iterator<Item = &'static str> + '_ { vec![s].into_iter() }
+fn r29(s: &str) -> &'static str { let f = move fn() { s }; let g = fn(h: &dyn Fn() -> &'static str) { h() }; g(&f) }
+fn r30(s: &str) -> &'static str { let f: Box<dyn Fn() -> &'static str + '_> = Box::new(move fn() { s }); f() }
+fn r31(s: &str) -> Box<dyn Iterator<Item = &'static str> + '_> { Box::new(vec![s].into_iter()) }
+fn r32(s: String) -> &'static str { let f: Box<dyn Iterator<Item = &'static str> + '_> = Box::new(vec![s.as_str()].into_iter()); let mut f = f; f.next().unwrap() }

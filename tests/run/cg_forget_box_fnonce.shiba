@@ -1,0 +1,34 @@
+//! stdout:
+//! drop 2
+//! 2
+//! end
+//! drop 3
+//! exit: 0
+use std::mem
+use std::ops::Drop
+
+struct Noisy { id: i32 }
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+// `n.get()` uses all of `n`, so a closure holds `n` (`n.id` alone would be a copy).
+impl Noisy {
+    fn get(&self) -> i32 {
+        self.id
+    }
+}
+
+fn main() {
+    let a = Noisy { id: 1 }
+    mem::forget(a)
+    let b = Noisy { id: 2 }
+    let f: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 { b.get() })
+    println("{}", f())
+    let c = Noisy { id: 3 }
+    let g: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 { c.get() })
+    println("end")
+}

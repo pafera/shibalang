@@ -1,0 +1,76 @@
+// A trait with a lifetime parameter never has it elided. rustc writes
+// every one: `impl G for X` is E0726 and `fn go<T: G>()` is E0106, and a path
+// that names such a trait must write the lifetime too.
+trait G<'a> {
+    fn g(&self) -> &'a str
+}
+
+struct X {}
+
+// Accepted: the lifetime is written.
+impl<'a> G<'a> for X {
+    fn g(&self) -> &'static str {
+        "x"
+    }
+}
+
+// Accepted: `'_` is a written lifetime, as in rustc.
+struct Z {}
+
+impl G<'_> for Z {
+    fn g(&self) -> &'static str {
+        "z"
+    }
+}
+
+// Accepted: a bound that writes the lifetime.
+fn ok<'a, T>(t: &T) -> usize where T: G<'a> {
+    t.g().len()
+}
+
+// Accepted: `'static` is a written lifetime.
+fn ok2<T>(t: &T) -> usize where T: G<'static> {
+    t.g().len()
+}
+
+// Rejected: `impl G for X` leaves the trait's lifetime out (rustc E0726).
+struct Y {}
+
+impl G for Y {
+//~ E0726 39:6
+//~ fix: <'_>
+    fn g(&self) -> &'static str {
+        "y"
+    }
+}
+
+// Rejected: a bound `T: G` leaves it out too (rustc E0106).
+fn go<T>(t: &T) -> usize where T: G {
+//~ E0726 48:35
+    t.g().len()
+}
+
+trait Two<'a, 'b> {
+    fn two(&self) -> usize
+}
+
+// Rejected: two parameters, both left out.
+struct W {}
+
+impl Two for W {
+//~ E0726 60:6
+//~ fix: <'_, '_>
+    fn two(&self) -> usize {
+        2
+    }
+}
+
+// Rejected: a supertrait leaves the lifetime out too (rustc E0106).
+trait Sup: G {
+//~ E0726 69:12
+    fn sup(&self) -> usize
+}
+
+fn main() {
+    println("{}", X {}.g())
+}

@@ -1,0 +1,486 @@
+use std::intrinsics
+
+/// The runtime's hash primitives: a wyhash-style 128-bit multiply mixer keyed
+/// by a per-process random seed (`SHIBA_HASH_SEED` pins it). `write_u64` is
+/// the mixer of `shiba_rt_hash_u64`, inline.
+extern "c" {
+    /// The seed folded with the mixer's first constant, ready once `main`
+    /// starts; a library with no entry point gets it on first use.
+    fn shiba_rt_hash_key() -> u64
+    /// Fold `length` bytes at `bytes` into `state`.
+    fn shiba_rt_hash_bytes(state: u64, bytes: *const u8, length: usize) -> u64
+}
+
+/// The key every word is mixed with: the per-process seed and a constant.
+pub(package) fn key() -> u64 {
+    unsafe {
+        shiba_rt_hash_key()
+    }
+}
+
+/// A 64x64 -> 128 multiply folded to 64 bits (the wyhash mixer).
+fn mix(a: u64, b: u64) -> u64 {
+    let product = intrinsics::int_wrapping_mul(a as u128, b as u128)
+    product as u64 ^ (product >> 64) as u64
+}
+
+/// A hasher fed one value at a time, Rust's `std::hash::Hasher`. An
+/// integer's bytes are little-endian and a string ends with `0xff`, so
+/// `finish()` of `DefaultHasher` is Rust's for the same input.
+pub trait Hasher {
+    /// The hash of everything fed so far.
+    fn finish(&self) -> u64
+    /// Feed `bytes` to the hasher.
+    fn write(&mut self, bytes: &[u8])
+    /// Feed one byte.
+    fn write_u8(&mut self, byte: u8) {
+        self.write(&[byte])
+    }
+    /// Feed a `u16`, little-endian.
+    fn write_u16(&mut self, word: u16) {
+        self.write(&word.to_le_bytes())
+    }
+    /// Feed a `u32`, little-endian.
+    fn write_u32(&mut self, word: u32) {
+        self.write(&word.to_le_bytes())
+    }
+    /// Feed a `u64`, little-endian.
+    fn write_u64(&mut self, word: u64) {
+        self.write(&word.to_le_bytes())
+    }
+    /// Feed a `u128`, little-endian.
+    fn write_u128(&mut self, word: u128) {
+        self.write(&(word as u64).to_le_bytes())
+        self.write(&((word >> 64) as u64).to_le_bytes())
+    }
+    /// Feed a `usize`, little-endian.
+    fn write_usize(&mut self, word: usize) {
+        self.write(&(word as u64).to_le_bytes())
+    }
+    /// Feed an `i8`.
+    fn write_i8(&mut self, word: i8) {
+        self.write_u8(word as u8)
+    }
+    /// Feed an `i16`, little-endian.
+    fn write_i16(&mut self, word: i16) {
+        self.write_u16(word as u16)
+    }
+    /// Feed an `i32`, little-endian.
+    fn write_i32(&mut self, word: i32) {
+        self.write_u32(word as u32)
+    }
+    /// Feed an `i64`, little-endian.
+    fn write_i64(&mut self, word: i64) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `i128`, little-endian.
+    fn write_i128(&mut self, word: i128) {
+        self.write_u128(word as u128)
+    }
+    /// Feed an `isize`, little-endian.
+    fn write_isize(&mut self, word: isize) {
+        self.write_usize(word as usize)
+    }
+    /// Feed `text` and then `0xff`, as Rust's `Hasher::write_str` does.
+    fn write_str(&mut self, text: &str) {
+        self.write(text.as_bytes())
+        self.write_u8(255)
+    }
+}
+
+/// The hasher `Map` and `Set` hash with: a keyed wyhash mixer, one mix per
+/// word, not SipHash (it is faster; `DefaultHasher` is the
+/// SipHash one). The key is the per-process seed unless `SHIBA_HASH_SEED`
+/// pins it, so a key set cannot be built to collide.
+pub struct KeyedHasher {
+    state: u64
+    key: u64
+}
+
+impl KeyedHasher {
+    /// A hasher with the starting state.
+    pub fn new() -> KeyedHasher {
+        KeyedHasher::keyed(key())
+    }
+    /// A hasher keyed by `key`, which `key()` returned.
+    pub(package) fn keyed(key: u64) -> KeyedHasher {
+        KeyedHasher {
+            state: 0,
+            key,
+        }
+    }
+}
+
+impl Hasher for KeyedHasher {
+    /// Feed `bytes` to the hasher.
+    fn write(&mut self, bytes: &[u8]) {
+        let length = bytes.len()
+        if length <= 8 {
+            // Short: the length and the bytes (overlapping reads) in one
+            // keyed mix, inline.
+            let base = bytes.as_ptr()
+            let mut word: u64 = 0
+            if length >= 4 {
+                let low = unsafe {
+                    intrinsics::ptr_read(base as *const u32)
+                } as u64
+                let high = unsafe {
+                    intrinsics::ptr_read(
+                        intrinsics::ptr_offset(
+                            base,
+                            intrinsics::int_wrapping_sub(length, 4) as isize,
+                        ) as *const u32,
+                    )
+                } as u64
+                word = low | (high << 32)
+            } else if length > 0 {
+                let first = unsafe {
+                    intrinsics::ptr_read(base)
+                } as u64
+                let middle = unsafe {
+                    intrinsics::ptr_read(intrinsics::ptr_offset(base, (length / 2) as isize))
+                } as u64
+                let last = unsafe {
+                    intrinsics::ptr_read(intrinsics::ptr_offset(base, (length - 1) as isize))
+                } as u64
+                word = first | ((middle << 8) | (last << 16))
+            }
+            self.state = self.state ^
+                intrinsics::int_wrapping_mul(length as u64, 10196813651540485859)
+            self.write_u64(word)
+            return
+        }
+        if self.key == key() {
+            self.state = unsafe {
+                shiba_rt_hash_bytes(self.state, bytes.as_ptr(), bytes.len())
+            }
+            return
+        }
+        // A hasher with another key: the runtime's fold, keyed by `self.key`.
+        self.state = self.state ^ intrinsics::int_wrapping_mul(length as u64, 10196813651540485859)
+        let mut at = 0
+        while at < length {
+            let count = if length - at < 8 {
+                length - at
+            } else {
+                8
+            }
+            let mut word: u64 = 0
+            let mut i = 0
+            while i < count {
+                word |= (bytes[at + i] as u64) << (8 * i) as u64
+                i += 1
+            }
+            self.write_u64(word)
+            at += 8
+        }
+    }
+    /// Feed one byte to the hasher.
+    fn write_u8(&mut self, byte: u8) {
+        self.write_u64(byte as u64)
+    }
+    /// Feed one 64-bit word to the hasher.
+    fn write_u64(&mut self, word: u64) {
+        // The word's mask is seed-keyed too, so no chosen word zeroes the product.
+        let key = self.key
+        let mask = ((key << 32) | (key >> 32)) ^ 16646288086500911323
+        self.state = mix(self.state ^ key, word ^ mask)
+    }
+    /// Feed a `u16`.
+    fn write_u16(&mut self, word: u16) {
+        self.write_u64(word as u64)
+    }
+    /// Feed a `u32`.
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(word as u64)
+    }
+    /// Feed a `usize`.
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `i8`.
+    fn write_i8(&mut self, word: i8) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `i16`.
+    fn write_i16(&mut self, word: i16) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `i32`.
+    fn write_i32(&mut self, word: i32) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `i64`.
+    fn write_i64(&mut self, word: i64) {
+        self.write_u64(word as u64)
+    }
+    /// Feed an `isize`.
+    fn write_isize(&mut self, word: isize) {
+        self.write_u64(word as u64)
+    }
+    /// The hash of everything fed so far.
+    fn finish(&self) -> u64 {
+        self.state
+    }
+}
+
+/// Rust's `DefaultHasher`: SipHash-1-3 with keys 0 and 0, fed the bytes
+/// Rust's `Hasher` feeds (integers little-endian, `0xff` after a string), so
+/// `finish()` equals Rust's for the same input.
+pub struct DefaultHasher {
+    v0: u64
+    v1: u64
+    v2: u64
+    v3: u64
+    tail: u64
+    ntail: usize
+    length: usize
+}
+
+fn add(left: u64, right: u64) -> u64 {
+    intrinsics::int_wrapping_add(left, right)
+}
+
+/// The little-endian `u64` of `count` (at most 8) bytes of `data` from `at`.
+fn load(data: &[u8], at: usize, count: usize) -> u64 {
+    let mut out: u64 = 0
+    let mut i = 0
+    while i < count {
+        out |= (data[at + i] as u64) << 8 * i as u32
+        i += 1
+    }
+    out
+}
+
+/// One SipHash round over four words.
+fn sip_round(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
+    *v0 = add(*v0, *v1)
+    *v1 = v1.rotate_left(13)
+    *v1 ^= *v0
+    *v0 = v0.rotate_left(32)
+    *v2 = add(*v2, *v3)
+    *v3 = v3.rotate_left(16)
+    *v3 ^= *v2
+    *v0 = add(*v0, *v3)
+    *v3 = v3.rotate_left(21)
+    *v3 ^= *v0
+    *v2 = add(*v2, *v1)
+    *v1 = v1.rotate_left(17)
+    *v1 ^= *v2
+    *v2 = v2.rotate_left(32)
+}
+
+impl DefaultHasher {
+    /// The hasher Rust's `DefaultHasher::new` is: SipHash-1-3, keys 0 and 0.
+    pub fn new() -> DefaultHasher {
+        DefaultHasher {
+            v0: 0x736f6d6570736575,
+            v1: 0x646f72616e646f6d,
+            v2: 0x6c7967656e657261,
+            v3: 0x7465646279746573,
+            tail: 0,
+            ntail: 0,
+            length: 0,
+        }
+    }
+    fn block(&mut self, word: u64) {
+        self.v3 ^= word
+        sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3)
+        self.v0 ^= word
+    }
+}
+
+impl Hasher for DefaultHasher {
+    /// Feed `data`, as Rust's `Hasher::write` does.
+    fn write(&mut self, data: &[u8]) {
+        let length = data.len()
+        self.length = intrinsics::int_wrapping_add(self.length, length)
+        let mut needed = 0
+        if self.ntail != 0 {
+            needed = 8 - self.ntail
+            let take = if length < needed {
+                length
+            } else {
+                needed
+            }
+            self.tail |= load(data, 0, take) << 8 * self.ntail as u32
+            if length < needed {
+                self.ntail += length
+                return
+            }
+            let word = self.tail
+            self.block(word)
+            self.ntail = 0
+        }
+        let rest = length - needed
+        let left = rest & 7
+        let mut i = needed
+        while i < length - left {
+            let word = load(data, i, 8)
+            self.block(word)
+            i += 8
+        }
+        self.tail = load(data, i, left)
+        self.ntail = left
+    }
+    /// Feed one byte, as Rust's `Hasher::write_u8` does.
+    fn write_u8(&mut self, value: u8) {
+        self.write(&[value])
+    }
+    /// Feed `value`, little-endian, as Rust's `Hasher::write_u16` does.
+    fn write_u16(&mut self, value: u16) {
+        self.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian, as Rust's `Hasher::write_u32` does.
+    fn write_u32(&mut self, value: u32) {
+        self.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian, as Rust's `Hasher::write_u64` does.
+    fn write_u64(&mut self, value: u64) {
+        self.write(&value.to_le_bytes())
+    }
+    /// Feed `value` as eight little-endian bytes, as Rust's
+    /// `Hasher::write_usize` does.
+    fn write_usize(&mut self, value: usize) {
+        self.write(&(value as u64).to_le_bytes())
+    }
+    /// Feed `text` and then `0xff`, as Rust's `Hasher::write_str` does.
+    fn write_str(&mut self, text: &str) {
+        self.write(text.as_bytes())
+        self.write_u8(255)
+    }
+    /// The hash of what was fed; the hasher stays usable.
+    fn finish(&self) -> u64 {
+        let mut v0 = self.v0
+        let mut v1 = self.v1
+        let mut v2 = self.v2
+        let mut v3 = self.v3
+        let b = ((self.length as u64 & 255) << 56) | self.tail
+        v3 ^= b
+        sip_round(&mut v0, &mut v1, &mut v2, &mut v3)
+        v0 ^= b
+        v2 ^= 255
+        let mut i = 0
+        while i < 3 {
+            sip_round(&mut v0, &mut v1, &mut v2, &mut v3)
+            i += 1
+        }
+        v0 ^ v1 ^ v2 ^ v3
+    }
+}
+
+/// A type that can be hashed, Rust's `std::hash::Hash`: the hasher is
+/// a type parameter, so a `Map`'s keyed hasher and `DefaultHasher` both take
+/// the same `hash`.
+pub trait Hash {
+    /// Feed `self` to `state`.
+    fn hash<H>(&self, state: &mut H) where H: Hasher
+}
+
+impl Hash for u8 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u8(*self)
+    }
+}
+
+impl Hash for u16 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u16(*self)
+    }
+}
+
+impl Hash for u32 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u32(*self)
+    }
+}
+
+impl Hash for u64 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u64(*self)
+    }
+}
+
+impl Hash for usize {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(*self)
+    }
+}
+
+impl Hash for u128 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u128(*self)
+    }
+}
+
+impl Hash for i8 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i8(*self)
+    }
+}
+
+impl Hash for i16 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i16(*self)
+    }
+}
+
+impl Hash for i32 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i32(*self)
+    }
+}
+
+impl Hash for i64 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i64(*self)
+    }
+}
+
+impl Hash for isize {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_isize(*self)
+    }
+}
+
+impl Hash for i128 {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i128(*self)
+    }
+}
+
+impl Hash for bool {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u8(
+            if *self {
+                1
+            } else {
+                0
+            },
+        )
+    }
+}
+
+impl<T> Hash for &T where T: ?Sized + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        (**self).hash(state)
+    }
+}
+
+impl<T> Hash for &mut T where T: ?Sized + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        (**self).hash(state)
+    }
+}
+
+impl Hash for str {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_str(self)
+    }
+}
+
+impl Hash for String {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.as_str().hash(state)
+    }
+}

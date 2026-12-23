@@ -1,0 +1,48 @@
+//! stdout:
+//! NotFound Some(2) true false true
+//! x1
+//! DirectoryNotEmpty true
+//! Other None true
+//! No such file or directory (os error 2)
+//! Error { kind: NotFound, message: "outer: inner: No such file or directory", os: 2 }
+//! No such file or directory
+//! exit: 0
+//! wasm: skip the errno numbering differs on wasi-libc
+// A failure carries the OS text, the errno and whatever context the caller
+// added. `Error::new` takes an owned message, so it can name a value.
+
+use std::fs
+use std::io
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_io_error_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    let missing = format("{root}/nope")
+    let error = fs::read_to_string(missing.as_str()).unwrap_err()
+    let shown = format("{error}")
+    println(
+        "{:?} {:?} {} {} {}",
+        error.kind(),
+        error.raw_os_error(),
+        shown.ends_with("(os error 2)"),
+        shown.contains(missing.as_str()),
+        error.context() == Some(missing.as_str()),
+    )
+    let made = io::Error::new(io::ErrorKind::Other, format("x{}", 1).as_str())
+    println("{}", made.message())
+    let busy = format("{root}/busy")
+    fs::create_dir(busy.as_str()).unwrap()
+    fs::write(format("{root}/busy/file").as_str(), "x").unwrap()
+    let refused = fs::remove_dir(busy.as_str()).unwrap_err()
+    println("{:?} {}", refused.kind(), refused.message().contains("Directory not empty"))
+    let plain = io::Error::new(io::ErrorKind::Other, "plain")
+    println("{:?} {:?} {}", plain.kind(), plain.raw_os_error(), format("{plain}") == "plain")
+    // The OS text is built when shown, after every context.
+    let nested = io::Error::from_raw_os_error(2).with_context("inner").with_context("outer")
+    println("{nested}")
+    println("{nested:?}")
+    println("{}", nested.message())
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

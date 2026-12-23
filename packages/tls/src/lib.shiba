@@ -1,0 +1,774 @@
+//! TLS client and server streams over OpenSSL 3, through the shim in
+//! `csrc/shiba_tls.c`.
+//!
+//! The shim hands out opaque `i64` handles so no pointer type reaches shiba.
+//! A context outlives its sessions, a session owns the socket it wraps, and
+//! errors are text. A client connect verifies the chain and the name unless
+//! the caller pins the peer's certificate instead.
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net::Shutdown
+use std::net::TcpStream
+use std::time::Duration
+
+import c "shiba_tls.h" as tls_c
+
+/// How big a PEM buffer the generator fills.
+const PEM_CAP: usize = 16384
+
+/// How big an error message the shim writes.
+const ERR_CAP: usize = 512
+
+/// The most one read or write asks OpenSSL for, so the `int32_t` length cannot
+/// overflow.
+const MAX_IO: usize = 16384
+
+/// The OpenSSL version this binary is linked against.
+pub fn version() -> String {
+    let mut buffer = vec![0u8; 256]
+    let len = unsafe {
+        tls_c::shiba_tls_version(buffer.as_mut_ptr(), 256)
+    }
+    if len <= 0 {
+        return "unknown"
+    }
+    String::from_utf8_lossy(&buffer[..len as usize]).to_string()
+}
+
+/// Loads the system trust store into the shared client contexts now, so the
+/// first connect does not pay for it after its deadline is armed.
+pub fn warm() -> Result<(), String> {
+    let mut err = vec![0u8; ERR_CAP]
+    let done = unsafe {
+        tls_c::shiba_tls_warm(err.as_mut_ptr(), ERR_CAP as i32)
+    }
+    if done != 0 {
+        return Err(err_text(&err))
+    }
+    Ok(())
+}
+
+/// How many certificates the platform's own store gives (macOS
+/// roots its trust settings admit for SSL, the first Linux bundle); a verified connect
+/// adds them beside OpenSSL's default paths unless `SSL_CERT_FILE` or
+/// `SSL_CERT_DIR` is set.
+pub fn system_roots() -> usize {
+    let count = unsafe {
+        tls_c::shiba_tls_system_roots()
+    }
+    usize::try_from(count).unwrap_or(0)
+}
+
+/// The index of the first of `candidates` that is a regular file: the Linux
+/// bundle probe's selection.
+pub fn first_bundle(candidates: &[String]) -> Option<usize> {
+    let joined = candidates.join("\n")
+    let Ok(len) = i32::try_from(joined.len()) else {
+        return None
+    }
+    let at = unsafe {
+        tls_c::shiba_tls_first_file(joined.as_ptr(), len)
+    }
+    usize::try_from(at).ok()
+}
+
+/// Whether macOS trust settings admit a root: `spec` holds, per domain, an
+/// entry count (-1 when the cert has none there) and that many (policy: 0
+/// none, 1 SSL, 2 other; result: -1 absent, else `kSecTrustSettingsResult`;
+/// constrained: 1 when the entry names an application, policy string, key
+/// usage or allowed error) triples. A Deny in any domain excludes the cert.
+#[cfg(test)]
+pub fn trust_verdict(spec: &[i32]) -> bool {
+    let Ok(len) = i32::try_from(spec.len()) else {
+        return false
+    }
+    unsafe {
+        tls_c::shiba_tls_trust_verdict(spec.as_ptr(), len) == 1
+    }
+}
+
+/// The message the shim left in `buffer`.
+fn err_text(buffer: &[u8]) -> String {
+    let mut end = 0
+    while end < buffer.len() && buffer[end] != 0 {
+        end += 1
+    }
+    if end == 0 {
+        return "TLS failed"
+    }
+    String::from_utf8_lossy(&buffer[..end]).to_string()
+}
+
+/// A server context: built once, shared by every connection thread.
+pub struct TlsContext { handle: i64 }
+
+impl TlsContext {
+    /// Builds the context from a PEM certificate and its PEM key.
+    pub fn new(cert_pem: &[u8], key_pem: &[u8]) -> Result<TlsContext, String> {
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            tls_c::shiba_tls_context(
+                cert_pem.as_ptr(),
+                cert_pem.len() as i32,
+                key_pem.as_ptr(),
+                key_pem.len() as i32,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(err_text(&err))
+        }
+        Ok(TlsContext { handle })
+    }
+    /// Runs the server handshake over an accepted socket.
+    pub fn accept(&self, socket: TcpStream) -> Result<TlsStream, String> {
+        let fd = socket.fd()
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            tls_c::shiba_tls_accept(self.handle, fd, err.as_mut_ptr(), ERR_CAP as i32)
+        }
+        if handle == 0 {
+            return Err(err_text(&err))
+        }
+        Ok(
+            TlsStream {
+                handle,
+                socket,
+                fingerprint: Vec::new(),
+                unclean_eof: false,
+            },
+        )
+    }
+    /// Runs the server handshake over `inner`, a transport the caller drives:
+    /// TLS inside TLS for an `https://` proxy, say.
+    pub fn accept_over<S>(&self, inner: S) -> Result<TlsOverStream<S>, String> where S: io::Read +
+        io::Write {
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            tls_c::shiba_tls_accept_mem(self.handle, err.as_mut_ptr(), ERR_CAP as i32)
+        }
+        if handle == 0 {
+            return Err(err_text(&err))
+        }
+        let mut stream = TlsOverStream {
+            handle,
+            inner,
+            fingerprint: Vec::new(),
+            unclean_eof: false,
+        }
+        stream.handshake()?
+        Ok(stream)
+    }
+}
+
+impl Drop for TlsContext {
+    fn drop(&mut self) {
+        unsafe {
+            tls_c::shiba_tls_context_free(self.handle)
+        }
+    }
+}
+
+/// A TLS session over an owned socket.
+pub struct TlsStream {
+    handle: i64
+    socket: TcpStream
+    /// SHA-256 of the peer's leaf DER for a client session; empty for a
+    /// server one.
+    fingerprint: Vec<u8>
+    /// Whether EOF without close_notify reads as end of stream.
+    unclean_eof: bool
+}
+
+impl TlsStream {
+    /// Runs the client handshake over a connected socket, sending `host` as
+    /// SNI, with the chain checked against the system trust store and `host`
+    /// matched against the certificate.
+    pub fn connect(socket: TcpStream, host: &str) -> Result<TlsStream, String> {
+        TlsStream::open(socket, host, true)
+    }
+    /// [`TlsStream::connect`], named for a caller that also pins.
+    pub fn connect_verified(socket: TcpStream, host: &str) -> Result<TlsStream, String> {
+        TlsStream::open(socket, host, true)
+    }
+    /// Connects to a peer whose certificate is known in advance (a
+    /// self-signed one, say): the chain is not verified, and the handshake
+    /// fails unless the leaf's SHA-256 equals `pin`.
+    pub fn connect_pinned(socket: TcpStream, host: &str, pin: &[u8]) -> Result<TlsStream, String> {
+        if pin.len() != 32 {
+            return Err("a pin is the 32-byte SHA-256 of the peer's certificate")
+        }
+        let stream = TlsStream::open(socket, host, false)?
+        if stream.fingerprint.as_slice() != pin {
+            return Err(
+                format(
+                    "the peer's certificate {} does not match the pin {}",
+                    fingerprint_text(stream.fingerprint.as_slice()),
+                    fingerprint_text(pin),
+                ),
+            )
+        }
+        Ok(stream)
+    }
+    /// The SHA-256 of the leaf certificate `host` presents, for first
+    /// contact with a peer not yet pinned. The chain is not verified and the
+    /// session is closed before any data: pin the result, then connect again.
+    pub fn peer_fingerprint(socket: TcpStream, host: &str) -> Result<Vec<u8>, String> {
+        let stream = TlsStream::open(socket, host, false)?
+        Ok(stream.fingerprint.clone())
+    }
+    fn open(socket: TcpStream, host: &str, verify: bool) -> Result<TlsStream, String> {
+        // A verified connect with no name would check the chain but no host.
+        if host.as_bytes().contains(&0) || (verify && host.is_empty()) {
+            return Err("a verified connect needs a host name without NUL")
+        }
+        let fd = socket.fd()
+        let mut err = vec![0u8; ERR_CAP]
+        let mut fingerprint = vec![0u8; 32]
+        let handle = unsafe {
+            tls_c::shiba_tls_connect(
+                fd,
+                host.as_ptr(),
+                host.len() as i32,
+                fingerprint.as_mut_ptr(),
+                if verify {
+                    1
+                } else {
+                    0
+                },
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(err_text(&err))
+        }
+        Ok(
+            TlsStream {
+                handle,
+                socket,
+                fingerprint,
+                unclean_eof: false,
+            },
+        )
+    }
+    /// SHA-256 of the peer's leaf certificate; empty on the server side.
+    pub fn fingerprint(&self) -> &[u8] {
+        self.fingerprint.as_slice()
+    }
+    /// The socket underneath, for the options this type does not carry.
+    pub fn socket(&self) -> &TcpStream {
+        &self.socket
+    }
+    /// A read that waits longer than `timeout` fails with `TimedOut`.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        self.socket.set_read_timeout(timeout)
+    }
+    /// A write that waits longer than `timeout` fails with `TimedOut`.
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        self.socket.set_write_timeout(timeout)
+    }
+    /// A peer closing without close_notify is `UnexpectedEof` (it may have
+    /// truncated the data); `on` makes it `Ok(0)`, for a protocol that frames
+    /// its own messages (HTTP with a length, say).
+    pub fn allow_unclean_eof(&mut self, on: bool) {
+        self.unclean_eof = on
+    }
+    /// Shuts both halves of the socket, waking a thread blocked on it.
+    pub fn shutdown(&self) {
+        let _ = self.socket.shutdown(Shutdown::Both)
+    }
+}
+
+impl io::Read for TlsStream {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        let want = if buffer.len() < MAX_IO {
+            buffer.len()
+        } else {
+            MAX_IO
+        }
+        let mut err = vec![0u8; ERR_CAP]
+        let got = unsafe {
+            tls_c::shiba_tls_read(
+                self.handle,
+                buffer.as_mut_ptr(),
+                want as i32,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if got >= 0 {
+            return Ok(got as usize)
+        }
+        if got == -2 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the TLS read timed out"))
+        }
+        if got == -3 {
+            if self.unclean_eof {
+                return Ok(0)
+            }
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, &err_text(&err)))
+        }
+        Err(io::Error::new(io::ErrorKind::Other, &err_text(&err)))
+    }
+}
+
+impl io::Write for TlsStream {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        let want = if buffer.len() < MAX_IO {
+            buffer.len()
+        } else {
+            MAX_IO
+        }
+        let mut err = vec![0u8; ERR_CAP]
+        let put = unsafe {
+            tls_c::shiba_tls_write(
+                self.handle,
+                buffer.as_ptr(),
+                want as i32,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if put >= 0 {
+            return Ok(put as usize)
+        }
+        if put == -2 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the TLS write timed out"))
+        }
+        Err(io::Error::new(io::ErrorKind::Other, &err_text(&err)))
+    }
+    /// Nothing is buffered above the record layer.
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+impl Drop for TlsStream {
+    fn drop(&mut self) {
+        // Sends the close_notify and frees the session; the socket closes
+        // when its own field drops.
+        unsafe {
+            tls_c::shiba_tls_close(self.handle)
+        }
+    }
+}
+
+/// A TLS client session over any `Read + Write` transport: TLS over TLS for an
+/// `https://` proxy, a socket behind a wrapper, a test's in-memory pipe. The
+/// record layer runs over a memory BIO pair, so this type moves the ciphertext
+/// itself.
+pub struct TlsOverStream<S> {
+    handle: i64
+    inner: S
+    /// SHA-256 of the peer's leaf certificate.
+    fingerprint: Vec<u8>
+    /// Whether EOF without close_notify reads as end of stream.
+    unclean_eof: bool
+}
+
+impl<S> TlsOverStream<S> where S: io::Read + io::Write {
+    /// Runs the client handshake over `inner`, sending `host` as SNI, with the
+    /// chain checked against the system trust store and `host` matched against
+    /// the certificate.
+    pub fn connect(inner: S, host: &str) -> Result<TlsOverStream<S>, String> {
+        TlsOverStream::open(inner, host, true, &[])
+    }
+    /// [`TlsOverStream::connect`], named for a caller that also pins.
+    pub fn connect_verified(inner: S, host: &str) -> Result<TlsOverStream<S>, String> {
+        TlsOverStream::open(inner, host, true, &[])
+    }
+    /// Connects to a peer whose certificate is known in advance: the chain is
+    /// not verified, and the handshake fails unless the leaf's SHA-256 equals
+    /// `pin`.
+    pub fn connect_pinned(inner: S, host: &str, pin: &[u8]) -> Result<TlsOverStream<S>, String> {
+        if pin.len() != 32 {
+            return Err("a pin is the 32-byte SHA-256 of the peer's certificate")
+        }
+        TlsOverStream::open(inner, host, false, pin)
+    }
+    fn open(inner: S, host: &str, verify: bool, pin: &[u8]) -> Result<TlsOverStream<S>, String> {
+        if host.as_bytes().contains(&0) || (verify && host.is_empty()) {
+            return Err("a verified connect needs a host name without NUL")
+        }
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            tls_c::shiba_tls_client_mem(
+                host.as_ptr(),
+                host.len() as i32,
+                if verify {
+                    1
+                } else {
+                    0
+                },
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(err_text(&err))
+        }
+        let mut stream = TlsOverStream {
+            handle,
+            inner,
+            fingerprint: Vec::new(),
+            unclean_eof: false,
+        }
+        stream.handshake()?
+        let mut fingerprint = vec![0u8; 32]
+        let hashed = unsafe {
+            tls_c::shiba_tls_mem_fingerprint(
+                handle,
+                fingerprint.as_mut_ptr(),
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if hashed != 0 {
+            return Err(err_text(&err))
+        }
+        if pin.len() == 32 && fingerprint.as_slice() != pin {
+            return Err(
+                format(
+                    "the peer's certificate {} does not match the pin {}",
+                    fingerprint_text(fingerprint.as_slice()),
+                    fingerprint_text(pin),
+                ),
+            )
+        }
+        stream.fingerprint = fingerprint
+        Ok(stream)
+    }
+    /// Drives the handshake, moving ciphertext between OpenSSL and `inner`.
+    fn handshake(&mut self) -> Result<(), String> {
+        let mut err = vec![0u8; ERR_CAP]
+        loop {
+            let state = unsafe {
+                tls_c::shiba_tls_mem_handshake(self.handle, err.as_mut_ptr(), ERR_CAP as i32)
+            }
+            if state == 0 {
+                self.drain()?
+                return Ok(())
+            }
+            if state != -2 && state != -3 {
+                return Err(err_text(&err))
+            }
+            // A memory BIO never blocks, so OpenSSL asks to read while its
+            // flight is still buffered: send it before waiting.
+            self.drain()?
+            if state == -3 {
+                continue
+            }
+            let mut buffer = vec![0u8; MAX_IO]
+            let got = match self.inner.read(&mut buffer) {
+                Ok(got) => got
+                Err(_) => return Err("the transport failed reading the TLS bytes".to_string())
+            }
+            if got == 0 {
+                return Err("the transport closed during the TLS handshake".to_string())
+            }
+            if self.feed(&buffer[..got]) <= 0 {
+                return Err("the TLS session refused the bytes the transport gave".to_string())
+            }
+        }
+    }
+    /// Hands the session `bytes` the transport read: how many it took.
+    fn feed(&mut self, bytes: &[u8]) -> i32 {
+        unsafe {
+            tls_c::shiba_tls_mem_in(self.handle, bytes.as_ptr(), bytes.len() as i32)
+        }
+    }
+    /// Sends the bytes OpenSSL wants the transport to carry.
+    fn drain(&mut self) -> Result<(), String> {
+        let mut buffer = vec![0u8; MAX_IO]
+        loop {
+            let got = unsafe {
+                tls_c::shiba_tls_mem_out(self.handle, buffer.as_mut_ptr(), MAX_IO as i32)
+            }
+            if got <= 0 {
+                return Ok(())
+            }
+            if self.inner.write_all(&buffer[..got as usize]).is_err() ||
+                self.inner.flush().is_err() {
+                return Err("the transport refused the TLS bytes".to_string())
+            }
+        }
+    }
+    /// SHA-256 of the peer's leaf certificate.
+    pub fn fingerprint(&self) -> &[u8] {
+        self.fingerprint.as_slice()
+    }
+    /// The transport underneath.
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+    /// The transport underneath, to read and write directly.
+    pub fn inner_mut(&mut self) -> &mut S {
+        &mut self.inner
+    }
+    /// A peer closing without close_notify is `UnexpectedEof` (it may have
+    /// truncated the data); `on` makes it `Ok(0)`.
+    pub fn allow_unclean_eof(&mut self, on: bool) {
+        self.unclean_eof = on
+    }
+    /// The failure `io::Error` for a handshake-level failure, as `read` sees it.
+    fn failed(&self, err: &[u8]) -> io::Error {
+        io::Error::new(io::ErrorKind::Other, &err_text(err))
+    }
+}
+
+impl<S> io::Read for TlsOverStream<S> where S: io::Read + io::Write {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        let want = if buffer.len() < MAX_IO {
+            buffer.len()
+        } else {
+            MAX_IO
+        }
+        let mut err = vec![0u8; ERR_CAP]
+        let mut incoming = vec![0u8; MAX_IO]
+        loop {
+            let got = unsafe {
+                tls_c::shiba_tls_mem_read(
+                    self.handle,
+                    buffer.as_mut_ptr(),
+                    want as i32,
+                    err.as_mut_ptr(),
+                    ERR_CAP as i32,
+                )
+            }
+            if got >= 0 {
+                match self.drain() {
+                    Ok(()) => {}
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+                return Ok(got as usize)
+            }
+            if got == -3 {
+                match self.drain() {
+                    Ok(()) => continue
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+            }
+            if got == -2 {
+                match self.drain() {
+                    Ok(()) => {}
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+                let read = match self.inner.read(&mut incoming) {
+                    Ok(0) => {
+                        if self.unclean_eof {
+                            return Ok(0)
+                        }
+                        return Err(
+                            io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "the peer closed without close_notify",
+                            ),
+                        )
+                    }
+                    Ok(read) => read
+                    Err(error) => return Err(error)
+                }
+                if self.feed(&incoming[..read]) <= 0 {
+                    return Err(
+                        io::Error::new(
+                            io::ErrorKind::Other,
+                            "the TLS session refused the bytes the transport gave",
+                        ),
+                    )
+                }
+                continue
+            }
+            if got == -4 {
+                if self.unclean_eof {
+                    return Ok(0)
+                }
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, &err_text(&err)))
+            }
+            return Err(self.failed(&err))
+        }
+    }
+}
+
+impl<S> io::Write for TlsOverStream<S> where S: io::Read + io::Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        if buffer.is_empty() {
+            return Ok(0)
+        }
+        let want = if buffer.len() < MAX_IO {
+            buffer.len()
+        } else {
+            MAX_IO
+        }
+        let mut err = vec![0u8; ERR_CAP]
+        let mut incoming = vec![0u8; MAX_IO]
+        loop {
+            let put = unsafe {
+                tls_c::shiba_tls_mem_write(
+                    self.handle,
+                    buffer.as_ptr(),
+                    want as i32,
+                    err.as_mut_ptr(),
+                    ERR_CAP as i32,
+                )
+            }
+            if put >= 0 {
+                match self.drain() {
+                    Ok(()) => {}
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+                return Ok(put as usize)
+            }
+            if put == -3 {
+                match self.drain() {
+                    Ok(()) => continue
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+            }
+            if put == -2 {
+                match self.drain() {
+                    Ok(()) => {}
+                    Err(why) => return Err(io::Error::new(io::ErrorKind::Other, &why))
+                }
+                let read = match self.inner.read(&mut incoming) {
+                    Ok(0) => {
+                        return Err(
+                            io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "the peer closed without close_notify",
+                            ),
+                        )
+                    }
+                    Ok(read) => read
+                    Err(error) => return Err(error)
+                }
+                if self.feed(&incoming[..read]) <= 0 {
+                    return Err(
+                        io::Error::new(
+                            io::ErrorKind::Other,
+                            "the TLS session refused the bytes the transport gave",
+                        ),
+                    )
+                }
+                continue
+            }
+            return Err(self.failed(&err))
+        }
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+}
+
+impl<S> Drop for TlsOverStream<S> where S: io::Read + io::Write {
+    fn drop(&mut self) {
+        // The close_notify is best effort: the transport may already be gone.
+        if unsafe {
+            tls_c::shiba_tls_mem_shutdown(self.handle)
+        } == -3 {
+            let _ = self.drain()
+        }
+        unsafe {
+            tls_c::shiba_tls_mem_close(self.handle)
+        }
+    }
+}
+
+/// SHA-256 of the first certificate in a PEM document.
+pub fn pem_fingerprint(pem: &[u8]) -> Option<Vec<u8>> {
+    let mut out = vec![0u8; 32]
+    let mut err = vec![0u8; ERR_CAP]
+    let code = unsafe {
+        tls_c::shiba_tls_pem_fingerprint(
+            pem.as_ptr(),
+            pem.len() as i32,
+            out.as_mut_ptr(),
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    if code != 0 {
+        return None
+    }
+    Some(out)
+}
+
+/// A fingerprint as uppercase colon-separated hex, the form certificate
+/// viewers show.
+pub fn fingerprint_text(der: &[u8]) -> String {
+    let digits = b"0123456789ABCDEF"
+    let mut out: Vec<u8> = Vec::with_capacity(der.len() * 3)
+    for (index, &byte) in der.iter().enumerate() {
+        if index > 0 {
+            out.push(58)
+        }
+        out.push(digits[(byte / 16) as usize])
+        out.push(digits[(byte % 16) as usize])
+    }
+    String::from_utf8_lossy(out.as_slice()).to_string()
+}
+
+/// Whether `key_pem` belongs to `cert_pem`; an unparsable pair answers false.
+pub fn pair_matches(cert_pem: &[u8], key_pem: &[u8]) -> bool {
+    let mut err = vec![0u8; ERR_CAP]
+    let code = unsafe {
+        tls_c::shiba_tls_pair_matches(
+            cert_pem.as_ptr(),
+            cert_pem.len() as i32,
+            key_pem.as_ptr(),
+            key_pem.len() as i32,
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    code == 0
+}
+
+/// A fresh self-signed ECDSA P-256 pair for `names` (addresses become IP
+/// SANs, the rest DNS SANs; the first is the CN), as `(cert_pem, key_pem)`.
+pub fn generate(names: &[String]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut joined = String::new()
+    for name in names {
+        if name.is_empty() {
+            continue
+        }
+        joined.push_str(name)
+        joined.push('\n')
+    }
+    let mut out = vec![0u8; PEM_CAP]
+    let mut err = vec![0u8; ERR_CAP]
+    let len = unsafe {
+        tls_c::shiba_tls_generate(
+            joined.as_ptr(),
+            joined.len() as i32,
+            out.as_mut_ptr(),
+            PEM_CAP as i32,
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    if len <= 0 {
+        return Err(err_text(&err))
+    }
+    // The shim writes the certificate, a NUL, then the key.
+    let total = len as usize
+    let mut split = 0
+    while split < total && out[split] != 0 {
+        split += 1
+    }
+    if split >= total {
+        return Err("the generated PEM pair has no separator")
+    }
+    Ok((out[..split].to_vec(), out[split + 1..total].to_vec()))
+}

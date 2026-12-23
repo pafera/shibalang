@@ -1,0 +1,44 @@
+// A field is declared once (rustc's E0124).
+struct S {
+    a: i64
+    b: i64
+    a: i64
+//~ E0404 5:5
+}
+
+struct Types {
+    a: i64
+    a: String
+//~ E0404 11:5
+}
+
+struct Three<T> {
+    pub a: T
+    a: i64
+//~ E0404 17:5
+    a: bool
+//~ E0404 19:5
+}
+
+enum E {
+    A { x: i64, x: i64 }
+//~ W0006 24:15
+//~ fix: 
+//~ E0404 24:17
+    // Another variant's `x` is another field.
+    B { x: i64, y: i64 }
+//~ W0006 29:15
+//~ fix: 
+    C(i64, i64)
+}
+
+struct Tuple(i64, i64)
+
+struct Config {
+    #[cfg(debug_assertions)]
+    a: i64
+    #[cfg(not(debug_assertions))]
+    a: i64
+}
+
+fn main() {}

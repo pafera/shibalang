@@ -1,0 +1,920 @@
+// ! BMP decoding as `image` 0.25.10 `codecs/bmp/decoder.rs`: all header versions,
+// ! palettes, RLE4/RLE8, bitfields, top-down; always `Rgb8` or `Rgba8`.
+use pkg::DynamicImage
+use pkg::ImageError
+use pkg::ImageFormat
+use pkg::Limits
+use pkg::dynimage::Img8
+use pkg::error::LimitKind
+use pkg::png::grow_zeroed
+
+const T_PALETTE: u8 = 0
+
+const T_RGB16: u8 = 1
+
+const T_RGB24: u8 = 2
+
+const T_RGB32: u8 = 3
+
+const T_RGBA32: u8 = 4
+
+const T_RLE8: u8 = 5
+
+const T_RLE4: u8 = 6
+
+const T_BF16: u8 = 7
+
+const T_BF32: u8 = 8
+
+const H_CORE: u8 = 0
+
+const H_INFO: u8 = 1
+
+const H_V2: u8 = 2
+
+const H_V3: u8 = 3
+
+const H_V4: u8 = 4
+
+const H_V5: u8 = 5
+
+const MAX_WH: i32 = 65535
+
+fn bmp_err(text: &str) -> ImageError {
+    ImageError::decoding(ImageFormat::Bmp, text)
+}
+
+/// `io::Error` of `read_exact` past the end.
+fn short() -> ImageError {
+    ImageError::Io("failed to fill whole buffer".to_string())
+}
+
+fn unsupported(message: &str) -> ImageError {
+    ImageError::UnsupportedFeature { format: "Bmp".to_string(), message: message.to_string() }
+}
+
+/// One color channel's bits (`Bitfield`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Bitfield {
+    shift: u32
+    len: u32
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Bitfields {
+    r: Bitfield
+    g: Bitfield
+    b: Bitfield
+    a: Bitfield
+}
+
+fn trailing_zeros(x: u32) -> u32 {
+    if x == 0 {
+        return 32
+    }
+    let mut n = 0
+    let mut v = x
+    while (v & 1) == 0 {
+        v = v >> 1
+        n += 1
+    }
+    n
+}
+
+fn count_ones(x: u32) -> u32 {
+    let mut n = 0
+    let mut v = x
+    while v != 0 {
+        n += v & 1
+        v = v >> 1
+    }
+    n
+}
+
+fn field_from_mask(mask: u32, max_len: u32) -> Result<Bitfield, ImageError> {
+    if mask == 0 {
+        return Ok(Bitfield { shift: 0, len: 0 })
+    }
+    let mut shift = trailing_zeros(mask)
+    let mut len = trailing_zeros(!(mask >> shift))
+    if len != count_ones(mask) {
+        return Err(bmp_err("Non-contiguous bitfield mask"))
+    }
+    if len + shift > max_len {
+        return Err(bmp_err("Invalid bitfield mask"))
+    }
+    if len > 8 {
+        shift += len - 8
+        len = 8
+    }
+    Ok(Bitfield { shift, len })
+}
+
+fn table3(i: u32) -> u8 {
+    let t: [u8; 8] = [0, 36, 73, 109, 146, 182, 219, 255]
+    t[i as usize]
+}
+
+fn table4(i: u32) -> u8 {
+    (i * 17) as u8
+}
+
+fn table5(i: u32) -> u8 {
+    let t: [u8; 32] = [
+        0, 8, 16, 25, 33, 41, 49, 58, 66, 74, 82, 90, 99, 107, 115, 123, 132, 140, 148, 156, 165,
+        173, 181, 189, 197, 206, 214, 222, 230, 239, 247, 255,
+    ]
+    t[i as usize]
+}
+
+fn table6(i: u32) -> u8 {
+    let t: [u8; 64] = [
+        0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93,
+        97, 101, 105, 109, 113, 117, 121, 125, 130, 134, 138, 142, 146, 150, 154, 158, 162, 166,
+        170, 174, 178, 182, 186, 190, 194, 198, 202, 206, 210, 215, 219, 223, 227, 231, 235, 239,
+        243, 247, 251, 255,
+    ]
+    t[i as usize]
+}
+
+impl Bitfield {
+    /// `Bitfield::read`.
+    fn read(&self, data: u32) -> u8 {
+        let d = data >> self.shift
+        match self.len {
+            1 => ((d & 1) * 255) as u8
+            2 => ((d & 3) * 85) as u8
+            3 => table3(d & 7)
+            4 => table4(d & 15)
+            5 => table5(d & 31)
+            6 => table6(d & 63)
+            7 => ((((d & 127) << 1) | ((d & 127) >> 6)) & 255) as u8
+            _ => (d & 255) as u8
+        }
+    }
+}
+
+fn bitfields_from_mask(r: u32, g: u32, b: u32, a: u32, max_len: u32) -> Result<
+    Bitfields,
+    ImageError,
+> {
+    let rf = field_from_mask(r, max_len)?
+    let gf = field_from_mask(g, max_len)?
+    let bf = field_from_mask(b, max_len)?
+    let af = field_from_mask(a, max_len)?
+    if rf.len == 0 || gf.len == 0 || bf.len == 0 {
+        return Err(bmp_err(&format("Missing {max_len}-bit bitfield mask")))
+    }
+    Ok(Bitfields { r: rf, g: gf, b: bf, a: af })
+}
+
+/// A cursor over the file; `pos` may pass the end like `Cursor::seek`.
+struct Bmp {
+    data: Vec<u8>
+    pos: u64
+    header: u8
+    width: i32
+    height: i32
+    data_offset: u64
+    top_down: bool
+    add_alpha: bool
+    image_type: u8
+    bit_count: u32
+    colors_used: u32
+    palette: Vec<u8>
+    bitfields: Option<Bitfields>
+}
+
+impl Bmp {
+    fn left(&self) -> u64 {
+        let n = self.data.len() as u64
+        if self.pos >= n {
+            0
+        } else {
+            n - self.pos
+        }
+    }
+    fn u8(&mut self) -> Result<u32, ImageError> {
+        if self.left() < 1 {
+            return Err(short())
+        }
+        let v = self.data[self.pos as usize] as u32
+        self.pos += 1
+        Ok(v)
+    }
+    fn u16(&mut self) -> Result<u32, ImageError> {
+        if self.left() < 2 {
+            return Err(short())
+        }
+        let p = self.pos as usize
+        let v = self.data[p] as u32 | ((self.data[p + 1] as u32) << 8)
+        self.pos += 2
+        Ok(v)
+    }
+    fn u32(&mut self) -> Result<u32, ImageError> {
+        if self.left() < 4 {
+            return Err(short())
+        }
+        let p = self.pos as usize
+        let v = self.data[p] as u32 | ((self.data[p + 1] as u32) << 8) |
+            ((self.data[p + 2] as u32) << 16) |
+            ((self.data[p + 3] as u32) << 24)
+        self.pos += 4
+        Ok(v)
+    }
+    fn i32(&mut self) -> Result<i32, ImageError> {
+        let v = self.u32()?
+        Ok(v as i32)
+    }
+    fn channels(&self) -> usize {
+        if self.add_alpha {
+            4
+        } else {
+            3
+        }
+    }
+    /// `check_for_overflow`.
+    fn check_overflow(&self, w: i32, h: i32) -> Result<(), ImageError> {
+        if w <= 0 || h <= 0 {
+            return Err(
+                unsupported(
+                    &format(
+                        "Image dimensions ({w}x{h} w/{} channels) are too large",
+                        self.channels(),
+                    ),
+                ),
+            )
+        }
+        Ok(())
+    }
+    fn read_core_header(&mut self) -> Result<(), ImageError> {
+        self.width = self.u16()? as i32
+        self.height = self.u16()? as i32
+        self.check_overflow(self.width, self.height)?
+        if self.u16()? != 1 {
+            return Err(bmp_err("More than one plane"))
+        }
+        self.bit_count = self.u16()?
+        self.image_type = if self.bit_count == 1 || self.bit_count == 4 || self.bit_count == 8 {
+            T_PALETTE
+        } else if self.bit_count == 24 {
+            T_RGB24
+        } else {
+            return Err(bmp_err(&format("Invalid channel bit count for RGB: {}", self.bit_count)))
+        }
+        Ok(())
+    }
+    fn read_info_header(&mut self) -> Result<(), ImageError> {
+        self.width = self.i32()?
+        self.height = self.i32()?
+        if self.width < 0 {
+            return Err(bmp_err(&format("Negative width ({})", self.width)))
+        } else if self.width > MAX_WH || self.height > MAX_WH {
+            return Err(
+                bmp_err(
+                    &format(
+                        "Image too large (one of ({}, {}) > soft limit of {MAX_WH})",
+                        self.width,
+                        self.height,
+                    ),
+                ),
+            )
+        }
+        if self.height == -2147483648 {
+            return Err(bmp_err("Invalid height"))
+        }
+        if self.height < 0 {
+            self.height = -self.height
+            self.top_down = true
+        }
+        self.check_overflow(self.width, self.height)?
+        if self.u16()? != 1 {
+            return Err(bmp_err("More than one plane"))
+        }
+        self.bit_count = self.u16()?
+        let ty = self.u32()?
+        if self.top_down && ty != 0 && ty != 3 {
+            return Err(bmp_err(&format("Invalid image type {ty} for top-down image.")))
+        }
+        let bc = self.bit_count
+        self.image_type = if ty == 0 {
+            if bc == 1 || bc == 2 || bc == 4 || bc == 8 {
+                T_PALETTE
+            } else if bc == 16 {
+                T_RGB16
+            } else if bc == 24 {
+                T_RGB24
+            } else if bc == 32 && self.add_alpha {
+                T_RGBA32
+            } else if bc == 32 {
+                T_RGB32
+            } else {
+                return Err(bmp_err(&format("Invalid channel bit count for RGB: {bc}")))
+            }
+        } else if ty == 1 {
+            if bc == 8 {
+                T_RLE8
+            } else {
+                return Err(bmp_err(&format("Invalid channel bit count for RLE8: {bc}")))
+            }
+        } else if ty == 2 {
+            if bc == 4 {
+                T_RLE4
+            } else {
+                return Err(bmp_err(&format("Invalid channel bit count for RLE4: {bc}")))
+            }
+        } else if ty == 3 {
+            if bc == 16 {
+                T_BF16
+            } else if bc == 32 {
+                T_BF32
+            } else {
+                return Err(bmp_err(&format("Invalid channel bit count for bitfields: {bc}")))
+            }
+        } else if ty == 4 {
+            return Err(unsupported("JPEG compression"))
+        } else if ty == 5 {
+            return Err(unsupported("PNG compression"))
+        } else if ty >= 11 && ty <= 13 {
+            return Err(unsupported("CMYK format"))
+        } else {
+            return Err(bmp_err(&format("Unknown image compression type {ty}")))
+        }
+        self.u32()?
+        self.u32()?
+        self.u32()?
+        self.colors_used = self.u32()?
+        self.u32()?
+        Ok(())
+    }
+    fn read_bitmasks(&mut self) -> Result<(), ImageError> {
+        let r = self.u32()?
+        let g = self.u32()?
+        let b = self.u32()?
+        let a = if self.header == H_V3 || self.header == H_V4 || self.header == H_V5 {
+            self.u32()?
+        } else {
+            0
+        }
+        if self.image_type == T_BF16 {
+            self.bitfields = Some(bitfields_from_mask(r, g, b, a, 16)?)
+        } else if self.image_type == T_BF32 {
+            self.bitfields = Some(bitfields_from_mask(r, g, b, a, 32)?)
+        }
+        if self.bitfields.is_some() && a != 0 {
+            self.add_alpha = true
+        }
+        Ok(())
+    }
+    fn read_palette(&mut self) -> Result<(), ImageError> {
+        let bpc: usize = if self.header == H_CORE {
+            3
+        } else {
+            4
+        }
+        let size: usize = if self.colors_used == 0 {
+            1usize << self.bit_count
+        } else {
+            if self.colors_used > (1u32 << self.bit_count) {
+                return Err(
+                    bmp_err(
+                        &format(
+                            "Palette size {} exceeds maximum size for BMP with bit count of {}",
+                            self.colors_used,
+                            self.bit_count,
+                        ),
+                    ),
+                )
+            }
+            self.colors_used as usize
+        }
+        let max_len = 256 * bpc
+        let length = size * bpc
+        let take = if length < max_len {
+            length
+        } else {
+            max_len
+        }
+        if self.left() < take as u64 {
+            return Err(short())
+        }
+        let p = self.pos as usize
+        let mut raw: Vec<u8> = self.data[p..p + take].to_vec()
+        self.pos += take as u64
+        if length > max_len {
+            self.pos += (length - max_len) as u64
+        } else {
+            while raw.len() < max_len {
+                raw.push(0)
+            }
+        }
+        let mut pal: Vec<u8> = Vec::with_capacity(768)
+        for i in 0..256 {
+            pal.push(raw[bpc * i + 2])
+            pal.push(raw[bpc * i + 1])
+            pal.push(raw[bpc * i])
+        }
+        self.palette = pal
+        Ok(())
+    }
+    fn read_metadata(&mut self) -> Result<(), ImageError> {
+        // file header
+        if self.left() < 2 {
+            return Err(short())
+        }
+        if self.data[0] != b'B' || self.data[1] != b'M' {
+            return Err(bmp_err("BMP signature not found"))
+        }
+        self.pos = 2
+        self.u32()?
+        self.u32()?
+        self.data_offset = self.u32()? as u64
+        let hstart = self.pos
+        let hsize = self.u32()?
+        let hend = hstart + hsize as u64
+        self.header = if hsize == 12 {
+            H_CORE
+        } else if hsize == 40 {
+            H_INFO
+        } else if hsize == 52 {
+            H_V2
+        } else if hsize == 56 {
+            H_V3
+        } else if hsize == 108 {
+            H_V4
+        } else if hsize == 124 {
+            H_V5
+        } else if hsize < 12 {
+            return Err(bmp_err(&format("Bitmap header too small ({hsize} bytes)")))
+        } else {
+            return Err(unsupported(&format("Unknown bitmap header type (size={hsize})")))
+        }
+        if self.header == H_CORE {
+            self.read_core_header()?
+        } else {
+            self.read_info_header()?
+        }
+        let mut extra: u64 = 0
+        if self.image_type == T_BF16 || self.image_type == T_BF32 {
+            self.read_bitmasks()?
+            if self.header == H_INFO || self.header == H_V4 || self.header == H_V5 {
+                extra = 12
+            }
+        }
+        self.pos = hend + extra
+        if self.image_type == T_PALETTE || self.image_type == T_RLE4 || self.image_type == T_RLE8 {
+            self.read_palette()?
+        }
+        Ok(())
+    }
+    /// Row `k` (in decode order) of `h` rows: `with_rows`.
+    fn row_at(&self, k: usize) -> usize {
+        if self.top_down {
+            k
+        } else {
+            self.height as usize - 1 - k
+        }
+    }
+    fn read_palettized(&mut self, buf: &mut Vec<u8>) -> Result<(), ImageError> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let bits = self.bit_count as usize
+        let rbl = ((self.bit_count as i32 * self.width + 31) / 32 * 4) as usize
+        self.pos = self.data_offset
+        let stride = w * 3
+        for k in 0..h {
+            if self.left() < rbl as u64 {
+                return Err(short())
+            }
+            let p = self.pos as usize
+            let o = self.row_at(k) * stride
+            if bits == 8 {
+                for x in 0..w {
+                    let i = 3 * self.data[p + x] as usize
+                    buf[o + 3 * x] = self.palette[i]
+                    buf[o + 3 * x + 1] = self.palette[i + 1]
+                    buf[o + 3 * x + 2] = self.palette[i + 2]
+                }
+            } else if bits == 4 {
+                for x in 0..w {
+                    let byte = self.data[p + x / 2]
+                    let idx = if x % 2 == 0 {
+                        byte >> 4
+                    } else {
+                        byte & 15
+                    }
+                    let i = 3 * idx as usize
+                    buf[o + 3 * x] = self.palette[i]
+                    buf[o + 3 * x + 1] = self.palette[i + 1]
+                    buf[o + 3 * x + 2] = self.palette[i + 2]
+                }
+            } else if bits == 2 {
+                for x in 0..w {
+                    let byte = self.data[p + x / 4]
+                    let idx = (byte >> 6 - 2 * (x % 4) as u32) & 3
+                    let i = 3 * idx as usize
+                    buf[o + 3 * x] = self.palette[i]
+                    buf[o + 3 * x + 1] = self.palette[i + 1]
+                    buf[o + 3 * x + 2] = self.palette[i + 2]
+                }
+            } else {
+                for x in 0..w {
+                    let byte = self.data[p + x / 8]
+                    let idx = (byte >> 7 - (x % 8) as u32) & 1
+                    let i = 3 * idx as usize
+                    buf[o + 3 * x] = self.palette[i]
+                    buf[o + 3 * x + 1] = self.palette[i + 1]
+                    buf[o + 3 * x + 2] = self.palette[i + 2]
+                }
+            }
+            self.pos += rbl as u64
+        }
+        Ok(())
+    }
+    /// `read_16_bit_pixel_data` (555 when `bf` is `None`'s default is passed by the caller).
+    fn read_16(&mut self, buf: &mut Vec<u8>, bf: Bitfields) -> Result<(), ImageError> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let ch = self.channels()
+        let pad = w % 2 * 2
+        self.pos = self.data_offset
+        let stride = w * ch
+        for k in 0..h {
+            if self.left() < (w * 2 + pad) as u64 {
+                return Err(short())
+            }
+            let mut p = self.pos as usize
+            let o = self.row_at(k) * stride
+            for x in 0..w {
+                let d = self.data[p] as u32 | ((self.data[p + 1] as u32) << 8)
+                p += 2
+                buf[o + ch * x] = bf.r.read(d)
+                buf[o + ch * x + 1] = bf.g.read(d)
+                buf[o + ch * x + 2] = bf.b.read(d)
+                if ch == 4 {
+                    buf[o + ch * x + 3] = if bf.a.len != 0 {
+                        bf.a.read(d)
+                    } else {
+                        255
+                    }
+                }
+            }
+            self.pos += (w * 2 + pad) as u64
+        }
+        Ok(())
+    }
+    fn read_32(&mut self, buf: &mut Vec<u8>, bf: Bitfields) -> Result<(), ImageError> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let ch = self.channels()
+        self.pos = self.data_offset
+        let stride = w * ch
+        for k in 0..h {
+            if self.left() < (w * 4) as u64 {
+                return Err(short())
+            }
+            let mut p = self.pos as usize
+            let o = self.row_at(k) * stride
+            for x in 0..w {
+                let d = self.data[p] as u32 | ((self.data[p + 1] as u32) << 8) |
+                    ((self.data[p + 2] as u32) << 16) |
+                    ((self.data[p + 3] as u32) << 24)
+                p += 4
+                buf[o + ch * x] = bf.r.read(d)
+                buf[o + ch * x + 1] = bf.g.read(d)
+                buf[o + ch * x + 2] = bf.b.read(d)
+                if ch == 4 {
+                    buf[o + ch * x + 3] = if bf.a.len != 0 {
+                        bf.a.read(d)
+                    } else {
+                        255
+                    }
+                }
+            }
+            self.pos += (w * 4) as u64
+        }
+        Ok(())
+    }
+    /// `read_full_byte_pixel_data`; `fmt`: 0 RGB24, 1 RGB32, 2 RGBA32, 3 Format888.
+    fn read_full(&mut self, buf: &mut Vec<u8>, fmt: u8) -> Result<(), ImageError> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let ch = self.channels()
+        let pad = if fmt == 0 {
+            (4 - w * 3 % 4) % 4
+        } else {
+            0
+        }
+        let px = if fmt == 0 {
+            3
+        } else {
+            4
+        }
+        self.pos = self.data_offset
+        let stride = w * ch
+        for k in 0..h {
+            if self.left() < (w * px + pad) as u64 {
+                return Err(short())
+            }
+            let mut p = self.pos as usize
+            let o = self.row_at(k) * stride
+            if fmt == 0 {
+                for x in 0..w {
+                    buf[o + 3 * x] = self.data[p + 2]
+                    buf[o + 3 * x + 1] = self.data[p + 1]
+                    buf[o + 3 * x + 2] = self.data[p]
+                    p += 3
+                }
+            } else if fmt == 1 {
+                for x in 0..w {
+                    buf[o + ch * x] = self.data[p + 2]
+                    buf[o + ch * x + 1] = self.data[p + 1]
+                    buf[o + ch * x + 2] = self.data[p]
+                    if ch == 4 {
+                        buf[o + ch * x + 3] = 255
+                    }
+                    p += 4
+                }
+            } else if fmt == 2 {
+                for x in 0..w {
+                    buf[o + ch * x] = self.data[p + 2]
+                    buf[o + ch * x + 1] = self.data[p + 1]
+                    buf[o + ch * x + 2] = self.data[p]
+                    buf[o + ch * x + 3] = self.data[p + 3]
+                    p += 4
+                }
+            } else {
+                for x in 0..w {
+                    buf[o + ch * x] = self.data[p + 3]
+                    buf[o + ch * x + 1] = self.data[p + 2]
+                    buf[o + ch * x + 2] = self.data[p + 1]
+                    if ch == 4 {
+                        buf[o + ch * x + 3] = 255
+                    }
+                    p += 4
+                }
+            }
+            self.pos += (w * px + pad) as u64
+        }
+        Ok(())
+    }
+    fn pal_set(&self, buf: &mut Vec<u8>, at: usize, idx: usize) {
+        buf[at] = self.palette[3 * idx]
+        buf[at + 1] = self.palette[3 * idx + 1]
+        buf[at + 2] = self.palette[3 * idx + 2]
+    }
+    /// `read_rle_data`.
+    fn read_rle(&mut self, buf: &mut Vec<u8>) -> Result<(), ImageError> {
+        let w = self.width as usize
+        let h = self.height as usize
+        let ch = self.channels()
+        let rle4 = self.image_type == T_RLE4
+        self.pos = self.data_offset
+        let corrupt = bmp_err("Corrupt RLE data")
+        let mut next_k = 0usize
+        while next_k < h {
+            let mut row = self.row_at(next_k)
+            next_k += 1
+            let mut col = 0usize
+            let mut x = 0usize
+            loop {
+                let control = self.u8()?
+                // instruction: kind 0 EOF, 1 EOL, 2 delta, 3 absolute, 4 pixel run
+                let mut kind = 4
+                let mut a: u32 = 0
+                let mut bq: u32 = 0
+                let mut abs_at: usize = 0
+                if control == 0 {
+                    let op = self.u8()?
+                    if op == 0 {
+                        kind = 1
+                    } else if op == 1 {
+                        kind = 0
+                    } else if op == 2 {
+                        a = self.u8()?
+                        bq = self.u8()?
+                        kind = 2
+                    } else {
+                        let mut length = op as usize
+                        if rle4 {
+                            length = (length + 1) / 2
+                        }
+                        length += length & 1
+                        // read_exact_vec
+                        if self.left() < length as u64 {
+                            return Err(ImageError::Io("unexpected end of file".to_string()))
+                        }
+                        abs_at = self.pos as usize
+                        self.pos += length as u64
+                        a = op
+                        kind = 3
+                    }
+                } else {
+                    a = control
+                    bq = self.u8()?
+                }
+                if kind == 0 {
+                    return Ok(())
+                } else if kind == 1 {
+                    break
+                } else if kind == 2 {
+                    let xd = a as usize
+                    let yd = bq as usize
+                    if yd > 0 {
+                        for i in 1..yd {
+                            if next_k >= h {
+                                return Err(corrupt)
+                            }
+                            next_k += 1
+                        }
+                        if next_k >= h {
+                            return Err(corrupt)
+                        }
+                        row = self.row_at(next_k)
+                        next_k += 1
+                        col = 0
+                        for _ in 0..x {
+                            if col >= w {
+                                return Err(corrupt)
+                            }
+                            col += 1
+                        }
+                    }
+                    for _ in 0..xd {
+                        if col >= w {
+                            return Err(corrupt)
+                        }
+                        col += 1
+                    }
+                    x += xd
+                } else if kind == 3 {
+                    let n = a as usize
+                    let base = row * w * ch
+                    if !rle4 {
+                        for i in 0..n {
+                            if col >= w {
+                                return Err(corrupt)
+                            }
+                            let idx = self.data[abs_at + i] as usize
+                            self.pal_set(buf, base + col * ch, idx)
+                            col += 1
+                        }
+                    } else {
+                        let mut left = n
+                        let mut bi = 0usize
+                        let nbytes = (n + 1) / 2
+                        while bi < nbytes {
+                            let byte = self.data[abs_at + bi]
+                            bi += 1
+                            for half in 0..2 {
+                                if left == 0 {
+                                    break
+                                }
+                                if col >= w {
+                                    return Err(corrupt)
+                                }
+                                let idx = if half == 0 {
+                                    byte >> 4
+                                } else {
+                                    byte & 15
+                                }
+                                self.pal_set(buf, base + col * ch, idx as usize)
+                                col += 1
+                                left -= 1
+                            }
+                            if left == 0 {
+                                break
+                            }
+                        }
+                    }
+                    x += n
+                } else {
+                    let n = a as usize
+                    let base = row * w * ch
+                    if !rle4 {
+                        let mut i = 0
+                        while i < n && col < w {
+                            self.pal_set(buf, base + col * ch, bq as usize)
+                            col += 1
+                            i += 1
+                        }
+                    } else {
+                        let mut left = n
+                        while left > 0 {
+                            if col >= w {
+                                return Err(corrupt)
+                            }
+                            self.pal_set(buf, base + col * ch, (bq >> 4) as usize)
+                            col += 1
+                            left -= 1
+                            if left == 0 {
+                                break
+                            }
+                            if col >= w {
+                                return Err(corrupt)
+                            }
+                            self.pal_set(buf, base + col * ch, (bq & 15) as usize)
+                            col += 1
+                            left -= 1
+                        }
+                    }
+                    x += n
+                }
+            }
+        }
+        Ok(())
+    }
+    fn read_image_data(&mut self, buf: &mut Vec<u8>) -> Result<(), ImageError> {
+        let t = self.image_type
+        if t == T_PALETTE {
+            self.read_palettized(buf)
+        } else if t == T_RGB16 {
+            let bf = Bitfields {
+                r: Bitfield { len: 5, shift: 10 },
+                g: Bitfield { len: 5, shift: 5 },
+                b: Bitfield { len: 5, shift: 0 },
+                a: Bitfield { len: 0, shift: 0 },
+            }
+            self.read_16(buf, bf)
+        } else if t == T_RGB24 {
+            self.read_full(buf, 0)
+        } else if t == T_RGB32 {
+            self.read_full(buf, 1)
+        } else if t == T_RGBA32 {
+            self.read_full(buf, 2)
+        } else if t == T_RLE8 || t == T_RLE4 {
+            self.read_rle(buf)
+        } else if t == T_BF16 {
+            match self.bitfields {
+                Some(bf) => self.read_16(buf, bf)
+                None => Err(bmp_err("Missing 16-bit bitfield masks"))
+            }
+        } else {
+            let rgb888 = Bitfields {
+                r: Bitfield { len: 8, shift: 24 },
+                g: Bitfield { len: 8, shift: 16 },
+                b: Bitfield { len: 8, shift: 8 },
+                a: Bitfield { len: 0, shift: 0 },
+            }
+            let rgba8888 = Bitfields {
+                r: Bitfield { len: 8, shift: 16 },
+                g: Bitfield { len: 8, shift: 8 },
+                b: Bitfield { len: 8, shift: 0 },
+                a: Bitfield { len: 8, shift: 24 },
+            }
+            match self.bitfields {
+                Some(bf) => {
+                    if bf == rgb888 {
+                        self.read_full(buf, 3)
+                    } else if bf == rgba8888 {
+                        self.read_full(buf, 2)
+                    } else {
+                        self.read_32(buf, bf)
+                    }
+                }
+                None => Err(bmp_err("Missing 32-bit bitfield masks"))
+            }
+        }
+    }
+}
+
+/// Decode a BMP as `image::load_from_memory` does, under `limits`.
+pub fn decode(data: &[u8], limits: &Limits) -> Result<DynamicImage, ImageError> {
+    let mut d = Bmp {
+        data: data.to_vec(),
+        pos: 0,
+        header: H_INFO,
+        width: 0,
+        height: 0,
+        data_offset: 0,
+        top_down: false,
+        add_alpha: false,
+        image_type: T_PALETTE,
+        bit_count: 0,
+        colors_used: 0,
+        palette: Vec::new(),
+        bitfields: None,
+    }
+    d.read_metadata()?
+    let ch = d.channels()
+    let w = d.width as u32
+    let h = d.height as u32
+    let total = w as u64 * h as u64 * ch as u64
+    limits.reserve_total(w, h, total)?
+    if total > 4294967296 {
+        return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+    }
+    let mut buf: Vec<u8> = Vec::with_capacity(total as usize)
+    grow_zeroed(&mut buf, total as usize)
+    d.read_image_data(&mut buf)?
+    if ch == 4 {
+        Ok(DynamicImage::Rgba8(Img8 { width: w, height: h, data: buf }))
+    } else {
+        Ok(DynamicImage::Rgb8(Img8 { width: w, height: h, data: buf }))
+    }
+}
+
+/// `Bitfield { shift: 0, len }.read(data)`, for the crate's `test_bitfield_len`.
+pub fn bitfield_read(len: u32, data: u32) -> u8 {
+    Bitfield { shift: 0, len }.read(data)
+}

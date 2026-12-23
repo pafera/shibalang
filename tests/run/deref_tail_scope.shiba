@@ -1,0 +1,49 @@
+//! stdout:
+//! 1 hi 7 42
+//! 0
+//! 2 5 4 8
+//! 9 10
+//! exit: 0
+use std::rc::Rc
+use std::sync::Mutex
+
+struct Pair(i32, i32)
+
+// A block's tail temporaries (the guard) drop before its locals (the mutex).
+fn value() -> i32 {
+    let m = Mutex::new(41)
+    *m.lock() + 1
+}
+
+fn main() {
+    let v = {
+        let m = Mutex::new(1)
+        *m.lock()
+    }
+    let s = {
+        let m = Mutex::new(String::from("hi"))
+        m.lock().clone()
+    }
+    let outer = Mutex::new(7)
+    let w = {
+        *outer.lock()
+    }
+    println("{v} {s} {w} {}", value())
+    let m = Mutex::new(0)
+    println("{}", *m.lock())
+    // `.0` reaches through `Deref` and `Box` to a tuple or tuple struct.
+    let pair = Arc::new((Mutex::new(1), 5))
+    *pair.0.lock() += 1
+    let a = *pair.0.lock()
+    let shared = Rc::new(Pair(3, 4))
+    let boxed = Box::new((7, 8))
+    println("{a} {} {} {}", pair.1, shared.1, boxed.1)
+    let cell = Mutex::new((1, 2))
+    {
+        let mut guard = cell.lock()
+        guard.0 = 9
+    }
+    cell.lock().1 = 10
+    let (x, y) = *cell.lock()
+    println("{x} {y}")
+}

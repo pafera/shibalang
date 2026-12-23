@@ -1,0 +1,7 @@
+// `#[tokio::main]` goes: `main` is already the entry point (E0755), and the
+// fix deletes it.
+#[tokio::main] //~ E0755 3:1
+//~ fix:
+fn main() {
+    println("hi")
+}

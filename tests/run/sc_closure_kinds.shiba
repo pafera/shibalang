@@ -1,0 +1,43 @@
+//! stdout:
+//! 1
+//! 1
+//! 2
+//! take 2
+//! drop 2
+//! 3
+//! 3
+//! drop 3
+//! drop 1
+//! exit: 0
+struct N {
+    n: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn take(n: N) {
+    println("take {}", n.n)
+}
+
+fn twice(f: &dyn Fn() -> i32) -> i32 {
+    f() + f()
+}
+
+fn main() {
+    let a = N { n: 1 }
+    let read = move fn() -> i32 { a.n }
+    println("{}", read())
+    println("{}", read())
+    println("{}", twice(&read))
+    let b = N { n: 2 }
+    let eat = fn() { take(b) }
+    eat()
+    let c = N { n: 3 }
+    let peek = fn() -> i32 { c.n }
+    println("{}", peek())
+    println("{}", c.n)
+}

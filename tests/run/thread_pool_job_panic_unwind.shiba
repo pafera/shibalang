@@ -1,0 +1,67 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! ran 5 panicked true
+//! payload true drops 1
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A pool job that panics ends only itself. The worker holds
+// the job as the payload of an `Option` it has moved out of: the unwind must
+// not drop that payload a second time.
+use std::sync::Arc
+use std::sync::Mutex
+use std::thread
+
+static mut DROPS: i32 = 0
+
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+fn boom(n: i32) {
+    if n > 0 {
+        panic("boom")
+    }
+}
+
+fn consume(value: Tracked) -> i32 {
+    boom(value.id)
+    value.id
+}
+
+/// The payload is moved out of `held`, then the call it went to panics.
+fn payload(held: Option<Tracked>) -> i32 {
+    match held {
+        Some(value) => consume(value)
+        None => 0
+    }
+}
+
+fn main() {
+    let pool = thread::Pool::new(2)
+    let seen = Arc::new(Mutex::new(Vec::new()))
+    for i in 0..6 {
+        let seen = seen.clone()
+        let label = format("job {i}")
+        pool.execute(
+            move fn() {
+                if i == 2 {
+                    panic("job failed")
+                }
+                seen.lock().push(label)
+            },
+        )
+    }
+    let result = pool.join()
+    println("ran {} panicked {}", seen.lock().len(), result.is_err())
+    let result = thread::spawn(fn() -> i32 { payload(Some(Tracked { id: 1 })) }).join()
+    println("payload {} drops {}", result.is_err(), unsafe { DROPS })
+}

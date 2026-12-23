@@ -1,0 +1,137 @@
+// A `&self` method taking `T` on a type with interior mutability stores
+// the argument's borrow in the receiver, and in every value sharing its type's
+// regions (`channel()`'s halves, a `clone`).
+
+use std::cell::Cell
+use std::sync::mpsc::{channel, sync_channel}
+use std::sync::{Arc, Mutex}
+use std::thread
+use std::time::Duration
+
+fn sent() {
+    let (tx, rx) = channel()
+    {
+        let s: String = "x"
+        tx.send(&s).unwrap() //~ E0805 15:17
+    }
+    println("{}", rx.recv().unwrap())
+}
+
+fn sent_then_moved() {
+    let (tx, rx) = channel()
+    let s: String = "x"
+    tx.send(&s).unwrap() //~ E0805 23:13
+    drop(s) //~ E0804 24:5
+    println("{}", rx.recv().unwrap())
+}
+
+fn sync_sent() {
+    let (tx, rx) = sync_channel(1)
+    {
+        let s: String = "x"
+        tx.send_timeout(&s, Duration::from_millis(1)).unwrap() //~ E0805 32:25
+    }
+    println("{}", rx.recv().unwrap())
+}
+
+fn cloned_sender() {
+    let (tx, rx) = channel()
+    let tx2 = tx.clone()
+    {
+        let s: String = "x"
+        tx2.send(&s).unwrap() //~ E0805 42:18
+    }
+    println("{}", rx.recv().unwrap())
+}
+
+fn cell_set() {
+    let c: Cell<Option<&String>> = Cell::new(None)
+    {
+        let s: String = "x"
+        c.set(Some(&s)) //~ E0805 51:20
+    }
+    println("{:?}", c.get())
+}
+
+fn arc_clone() {
+    let m: Arc<Mutex<Vec<&String>>> = Arc::new(Mutex::new(Vec::new()))
+    let m2 = m.clone()
+    {
+        let s: String = "x"
+        m2.lock().push(&s) //~ E0805 61:24
+    }
+    println("{}", m.lock().len())
+}
+
+fn mutex_of_ref() {
+    let m: Mutex<Option<&String>> = Mutex::new(None)
+    {
+        let s: String = "x"
+        *m.lock() = Some(&s) //~ E0805 70:26
+    }
+    println("{:?}", m.lock())
+}
+
+fn replaced() {
+    let a: String = "a"
+    let mut r: &String = &a
+    {
+        let b: String = "b"
+        std::mem::replace(&mut r, &b) //~ E0805 80:35
+    }
+    println("{r}")
+}
+
+fn swapped() {
+    let a: String = "a"
+    let mut r1: &String = &a
+    {
+        let b: String = "b"
+        let mut r2: &String = &b //~ E0805 90:31
+        std::mem::swap(&mut r1, &mut r2)
+    }
+    println("{r1}")
+}
+
+fn option_replace() {
+    let mut o: Option<&String> = None
+    {
+        let s: String = "x"
+        o.replace(&s) //~ E0805 100:19
+    }
+    println("{o:?}")
+}
+
+fn scope_result() {
+    let v = vec![1, 2]
+    let mut r: &i32 = &0
+    thread::scope(fn(s) {
+        let h = s.spawn(fn() { &v[0] })
+        r = h.join().unwrap()
+    })
+    drop(v) //~ E0804 112:5
+    println("{r}")
+}
+
+fn scope_handle_kept() {
+    let mut keep = Vec::new()
+    thread::scope(fn(s) {
+        let t: String = "x"
+        let h = s.spawn(fn() { t.len() }) //~ E0805 120:25
+        keep.push(h)
+    })
+    println("{}", keep.len())
+}
+
+fn scope_borrow_outlives() {
+    let x: String = "x"
+    let mut hs = Vec::new()
+    thread::scope(fn(s) {
+        hs.push(s.spawn(fn() { x.len() }))
+    })
+    drop(x) //~ E0804 132:5
+    println("{}", hs.len())
+}
+
+fn main() {
+}

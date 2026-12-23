@@ -1,0 +1,112 @@
+//! stdout:
+//! [1, 2, 3] 40 [7, 7]
+//! [Name { text: "a" }, Name { text: "b" }] true
+//! [Name { text: "" }, Name { text: "" }, Name { text: "" }] 40 true
+//! [] 0
+//! true true true
+//! true
+//! 3
+//! 21 [2, 3, 4] ab
+//! [1, 2, 3] 2 [4, 5] [1, 2]
+//! 3 2 {1: "one", 2: "two"} 3 {1, 2, 3}
+//! [1, 2, 3] None
+//! 3 [2, 3] Some(1)
+//! [2, 4, 6] ["1", "2"] 12 3
+//! [0, 1, 4, 9, 16] true
+//! exit: 0
+use std::array
+use std::collections::BTreeMap
+use std::collections::BTreeSet
+use std::collections::Map
+use std::collections::Set
+use std::collections::VecDeque
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Name { text: String }
+
+fn name(text: &str) -> Name {
+    Name { text: text.to_string() }
+}
+
+fn hash_of<T>(value: &T) -> u64 where T: Hash {
+    let mut state = KeyedHasher::new()
+    value.hash(&mut state)
+    state.finish()
+}
+
+fn four(items: &[i32]) -> Option<[i32; 4]> {
+    items.try_into().ok()
+}
+
+fn main() {
+    // Debug, Clone, PartialEq, Default: any length, past 32 too.
+    let big = [7u8; 40]
+    println("{:?} {} {:?}", [1, 2, 3], big.len(), &big[38..])
+    let names = [name("a"), name("b")]
+    let copy = names.clone()
+    println("{copy:?} {}", copy == names)
+    let fresh: [Name; 3] = Default::default()
+    let zeros: [i32; 40] = Default::default()
+    println("{fresh:?} {} {}", zeros.len(), zeros == [0; 40])
+    let empty: [String; 0] = Default::default()
+    println("{empty:?} {}", empty.clone().len())
+    // Ord and Hash.
+    println(
+        "{} {} {}",
+        [1, 2] < [1, 3],
+        [2, 0] > [1, 9],
+        [1, 2].cmp(&[1, 2]) == std::cmp::Ordering::Equal,
+    )
+    println("{}", hash_of(&[1u8, 2u8]) == hash_of(&[1u8, 2u8]))
+    // Copy: an array of `Copy` elements is read twice.
+    let pair = [1, 2]
+    let other = pair
+    println("{}", pair[0] + other[1])
+    // IntoIterator, by value and by reference.
+    let mut total = 0
+    for x in [1, 2, 3] {
+        total += x
+    }
+    for x in &[4, 5] {
+        total += *x
+    }
+    for x in [1, 2, 3].into_iter() {
+        total += x
+    }
+    let mut marks = [1, 2, 3]
+    for x in &mut marks {
+        *x += 1
+    }
+    let mut joined = String::new()
+    for item in names.clone() {
+        joined.push_str(&item.text)
+    }
+    println("{total} {marks:?} {joined}")
+    // Conversions.
+    let moved = Vec::from(names)
+    let v = vec![1, 2, 3]
+    let cloned = vec![4, 5]
+    let into: Vec<u8> = [1, 2].into()
+    println("{v:?} {} {cloned:?} {into:?}", moved.len())
+    let queue = VecDeque::from([1, 2, 3])
+    let map = Map::from([("a", 1), ("b", 2)])
+    let tree = BTreeMap::from([(2, "two"), (1, "one")])
+    let set = Set::from([1, 2, 2, 3])
+    let ordered = BTreeSet::from([3, 1, 2])
+    println("{} {} {tree:?} {} {ordered:?}", queue.len(), map.len(), set.len())
+    let slice: &[i32] = &v
+    let back: [i32; 3] = slice.try_into().unwrap()
+    let short = four(slice)
+    println("{back:?} {short:?}")
+    let view: &[i32] = back.as_ref()
+    println("{} {:?} {:?}", view.len(), &back[1..], back.as_slice().first())
+    // iter, map, len.
+    let doubled = [1, 2, 3].map(fn(x: i32) -> i32 { x * 2 })
+    let texts = [1, 2].map(fn(x: i32) -> String { x.to_string() })
+    println("{doubled:?} {texts:?} {} {}", doubled.iter().sum::<i32>(), doubled.len())
+    let squares: [usize; 5] = array::from_fn(fn(i: usize) -> usize { i * i })
+    println("{squares:?} {}", squares.iter().any(fn(x: &usize) -> bool { *x == 9 }))
+}

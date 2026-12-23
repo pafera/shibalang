@@ -1,0 +1,123 @@
+fn h() -> i32 {
+    7
+}
+
+fn semi(b: i32) -> i32 {
+    h();
+    -b
+}
+
+fn one_line(b: i32) -> i32 {
+    h(); -b
+}
+
+fn paren(b: i32) -> i32 {
+    h()
+    (-b)
+}
+
+fn returned(b: i32) -> i32 {
+    h();
+    return -b;
+}
+
+fn deref(b: &i32) -> i32 {
+    h();
+    *b
+}
+
+fn main() {
+    println("{} {} {} {} {}", semi(3), one_line(4), paren(5), returned(6), deref(&2))
+}
+
+fn grouped(a: i32) -> i32 {
+    (if a > 0 { a } else { 1 });
+    -a
+}
+
+fn blank(b: i32) -> i32 {
+    h()
+
+    -b
+}
+
+fn error(b: i32) -> i32 {
+    h()
+        - b
+}
+
+fn plain(b: i32) -> i32 {
+    let _c = h();
+    (-b)
+}
+
+fn checked(b: i32) -> i32 {
+    debug_assert!(b > 0);
+    -b
+}
+
+fn twice() -> &'static &'static i32 {
+    h();
+    &&7
+}
+
+fn after_let() -> &'static &'static i32 {
+    let _r = h();
+    &&7
+}
+
+fn after_assign() -> &'static &'static i32 {
+    let mut x = 0
+    x = h();
+    & &7
+}
+
+fn not_last() {
+    h();
+    &&7;
+    h()
+}
+
+fn rejected() -> &'static &'static i32 {
+    h()
+    & &7
+}
+
+fn first() -> &'static &'static i32 {
+    &&7
+}
+
+fn unused_let(a: i32) -> i32 {
+    let r = a;
+    -a
+}
+
+fn returned_line(a: i32) -> i32 {
+    if a > 0 {
+        return a;
+        -a
+    } else {
+        a
+    }
+}
+
+fn one() -> [i32; 1] {
+    h();
+    [1]
+}
+
+fn lone(v: [i32; 1]) -> [i32; 1] {
+    let r = v;
+    [0];
+    r
+}
+
+fn used_let(a: i32) -> [i32; 1] {
+    let r = a;
+    [r]
+}
+
+fn after_block(a: &'static &'static i32) -> &'static &'static i32 {
+    if **a > 0 { }
+    &&7
+}

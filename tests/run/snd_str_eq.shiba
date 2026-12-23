@@ -1,0 +1,31 @@
+//! stdout:
+//! 2 2 5
+//! true false true
+//! true false
+//! true true
+//! true
+//! exit: 0
+
+struct P {
+    x: i32
+}
+
+fn same<T>(a: T, b: T) -> bool where T: PartialEq<T> {
+    a == b
+}
+
+fn main() {
+    let t = (1, 2)
+    let r = &&t
+    let p = P { x: 5 }
+    let q = &&&p
+    println("{} {} {}", r.1, (&&(1, 2)).1, q.x)
+    let s = "b"
+    println("{} {} {}", "a" == "a", s == "a", s != "a")
+    let u = String::from("hi")
+    let v = String::from("hi")
+    println("{} {}", u == v, u != v)
+    println("{} {}", same("x", "x"), same(String::from("y"), String::from("y")))
+    let i: i32 = 3
+    println("{}", i.eq(&3))
+}

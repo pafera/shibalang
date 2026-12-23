@@ -1,0 +1,86 @@
+3378a3379,3463
+> 
+> /// Test hook (scratch copy only): size estimates of the plain config's tree, pre-order.
+> #[doc(hidden)]
+> pub fn size_dump(input: &[u8]) -> Result<String> {
+>     let cfg = config::plain();
+>     let mut context = cfg.make_context();
+>     let tree = cfg.do_parse(&mut context, input)?;
+>     let decorator = render::text_renderer::PlainDecorator::new();
+>     tree_map_reduce(&mut context, &tree.0, |context, node| {
+>         Ok(precalc_size_estimate(node, context, &decorator))
+>     })?;
+>     let mut out = String::new();
+>     size_dump_node(&tree.0, 1, &mut out);
+>     Ok(out)
+> }
+> 
+> fn est_str(e: Option<SizeEstimate>) -> String {
+>     match e {
+>         Some(e) => format!("{} {} {}", e.size, e.min_width, e.prefix_size),
+>         None => "-".to_string(),
+>     }
+> }
+> 
+> fn kind_name(i: &RenderNodeInfo) -> &'static str {
+>     use RenderNodeInfo::*;
+>     match i {
+>         Text(_) => "Text",
+>         Container(_) => "Container",
+>         Link(..) => "Link",
+>         Em(_) => "Em",
+>         Strong(_) => "Strong",
+>         Strikeout(_) => "Strikeout",
+>         Code(_) => "Code",
+>         Img(..) => "Img",
+>         Svg(_) => "Svg",
+>         Block(_) => "Block",
+>         Header(..) => "Header",
+>         Div(_) => "Div",
+>         BlockQuote(_) => "BlockQuote",
+>         Ul(_) => "Ul",
+>         Ol(..) => "Ol",
+>         Dl(_) => "Dl",
+>         Dt(_) => "Dt",
+>         Dd(_) => "Dd",
+>         Break => "Break",
+>         Table(_) => "Table",
+>         TableBody(_) => "TableBody",
+>         TableRow(..) => "TableRow",
+>         TableCell(_) => "TableCell",
+>         FragStart(_) => "FragStart",
+>         ListItem(_) => "ListItem",
+>         Sup(_) => "Sup",
+>     }
+> }
+> 
+> fn size_dump_node(n: &RenderNode, depth: usize, out: &mut String) {
+>     use RenderNodeInfo::*;
+>     out.push_str(&format!("{:depth$}{} {}\n", "", kind_name(&n.info), est_str(n.size_estimate.get())));
+>     match &n.info {
+>         Container(v) | Link(_, v) | Em(v) | Strong(v) | Strikeout(v) | Code(v) | Block(v)
+>         | Header(_, v) | Div(v) | BlockQuote(v) | Ul(v) | Ol(_, v) | Dl(v) | Dt(v) | Dd(v)
+>         | ListItem(v) | Sup(v) => {
+>             for c in v {
+>                 size_dump_node(c, depth + 1, out);
+>             }
+>         }
+>         Table(t) => {
+>             for row in &t.rows {
+>                 for cell in &row.cells {
+>                     out.push_str(&format!(
+>                         "{:w$}cell {} {}\n",
+>                         "",
+>                         cell.colspan,
+>                         est_str(cell.size_estimate.get()),
+>                         w = depth + 1
+>                     ));
+>                     for c in &cell.content {
+>                         size_dump_node(c, depth + 2, out);
+>                     }
+>                 }
+>             }
+>         }
+>         _ => {}
+>     }
+> }

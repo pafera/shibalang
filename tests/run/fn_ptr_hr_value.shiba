@@ -1,0 +1,30 @@
+//! stdout:
+//! ab ab ab
+// A `for<'x>` pointer value is a subtype of each instance, so it may be
+// passed where `Vec::from` takes `[fn(&'a str) -> &'a str; 1]`, as in Rust.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn h1<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let fs: Vec<fn(&'a str) -> &'a str> = vec![g]
+    (fs[0])(s)
+}
+
+fn h2<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let fs: Vec<fn(&'a str) -> &'a str> = Vec::from([g])
+    (fs[0])(s)
+}
+
+fn h3<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let arr = [g]
+    let fs: Vec<fn(&'a str) -> &'a str> = Vec::from(arr)
+    (fs[0])(s)
+}
+
+fn main() {
+    println("{} {} {}", h1("ab"), h2("ab"), h3("ab"))
+}

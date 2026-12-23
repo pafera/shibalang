@@ -1,0 +1,181 @@
+//! stdout:
+//! outer 1
+//! drop 2
+//! inner 3
+//! drop 4
+//! drop 99
+//! drop 5
+//! drop 6
+//! end outer
+//! ev empty
+//! ev two
+//! drop 10
+//! drop 11
+//! wrap
+//! drop 21
+//! drop 22
+//! wrap
+//! drop 20
+//! boxed 30
+//! drop 31
+//! mutex 1
+//! channel 2
+//! into_iter 2
+//! total 16
+//! exit: 0
+use std::ops::Drop
+use std::sync::{channel, Mutex}
+
+static mut DROPS: i32 = 0
+
+/// A value whose drops are counted and printed.
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+        println("drop {}", self.id)
+    }
+}
+
+/// A silent counted value, for the std containers.
+struct Q {
+    id: i32
+}
+
+impl Drop for Q {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+struct Inner {
+    id: i32
+    n: N
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        println("inner {}", self.id)
+    }
+}
+
+/// `Drop::drop` runs first, then the fields in declaration order.
+struct Outer {
+    id: i32
+    a: N
+    inner: Inner
+    b: Box<N>
+    v: Vec<N>
+    s: String
+}
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        println("outer {}", self.id)
+    }
+}
+
+enum Ev {
+    One(N)
+    Two(N, N)
+    Empty
+}
+
+impl Drop for Ev {
+    fn drop(&mut self) {
+        match self {
+            Ev::One(_) => { println("ev one") }
+            Ev::Two(_, _) => { println("ev two") }
+            Ev::Empty => { println("ev empty") }
+        }
+    }
+}
+
+struct Wrap<T> {
+    value: T
+}
+
+impl<T> Drop for Wrap<T> {
+    fn drop(&mut self) {
+        println("wrap")
+    }
+}
+
+struct Boxed {
+    id: i32
+    n: N
+}
+
+impl Drop for Boxed {
+    fn drop(&mut self) {
+        println("boxed {}", self.id)
+    }
+}
+
+fn count() -> i32 {
+    unsafe { DROPS }
+}
+
+fn main() {
+    {
+        let mut v = Vec::new()
+        v.push(N { id: 5 })
+        v.push(N { id: 6 })
+        let o = Outer {
+            id: 1,
+            a: N { id: 2 },
+            inner: Inner { id: 3, n: N { id: 4 } },
+            b: Box::new(N { id: 99 }),
+            v: v,
+            s: String::from("text"),
+        }
+    }
+    println("end outer")
+    {
+        let e = Ev::Two(N { id: 10 }, N { id: 11 })
+        let f = Ev::Empty
+    }
+    {
+        let w = Wrap { value: N { id: 20 } }
+        let ww = Wrap { value: (N { id: 21 }, N { id: 22 }) }
+    }
+    {
+        let b: Box<Boxed> = Box::new(Boxed { id: 30, n: N { id: 31 } })
+    }
+    let m0 = count()
+    {
+        let m = Mutex::new(Q { id: 1 })
+    }
+    println("mutex {}", count() - m0)
+    let c0 = count()
+    {
+        let (tx, rx) = channel::<Q>()
+        let sent = tx.send(Q { id: 1 })
+        let again = tx.send(Q { id: 2 })
+    }
+    println("channel {}", count() - c0)
+    let i0 = count()
+    {
+        let mut it = vec_of(2).into_iter()
+        let taken = it.next()
+    }
+    println("into_iter {}", count() - i0)
+    println("total {}", count())
+}
+
+fn vec_of(n: i32) -> Vec<Q> {
+    let mut v = Vec::new()
+    let mut i = 0
+    while i < n {
+        v.push(Q { id: i })
+        i += 1
+    }
+    v
+}

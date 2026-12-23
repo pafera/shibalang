@@ -1,0 +1,44 @@
+// A closure that stores its argument in what it captures keeps the
+// caller's source borrowed while the capture lives.
+
+use std::cell::RefCell
+
+fn filter_push() {
+    let mut v = vec![1, 2]
+    let mut out: Vec<&i32> = Vec::new()
+    let n = v.iter().filter(fn(x) {
+        out.push(x)
+        true
+    }).count()
+    v.clear() //~ E0802 13:5
+    println("{n} {}", out[0])
+}
+
+fn stored_closure() {
+    let mut v = vec![1]
+    let mut out: Vec<&i32> = Vec::new()
+    let f = fn(x: &i32) { out.push(x) }
+    v.iter().for_each(f)
+    v.clear() //~ E0802 22:5
+    println("{}", out.len())
+}
+
+fn called_directly() {
+    let mut out: Vec<&i32> = Vec::new()
+    let mut f = fn(x: &i32) { out.push(x) }
+    let mut s = 5
+    f(&s)
+    s = 6 //~ E0804 31:5
+    println("{}", out.len())
+}
+
+fn through_refcell() {
+    let mut v = vec![1]
+    let out: RefCell<Vec<&i32>> = RefCell::new(Vec::new())
+    v.iter().for_each(fn(x) { out.borrow_mut().push(x) })
+    v.clear() //~ E0802 39:5
+    println("{}", out.borrow().len())
+}
+
+fn main() {
+}

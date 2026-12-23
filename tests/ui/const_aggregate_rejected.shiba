@@ -1,0 +1,29 @@
+// A constant tuple, struct or enum is built from constants only: no calls,
+// no generic functions, and one holding a slice is not a pattern.
+
+struct P {
+    x: i64
+    tags: &'static [u8]
+}
+
+const CALLS: (i64, i64) = (1, two()) //~ E0729 9:31
+const LIT: P = P { x: two(), tags: &[0] } //~ E0729 10:23
+const PICK: fn(i64) -> i64 = same //~ E0729 11:30
+const TAGGED: P = P { x: 1, tags: &[1, 2] }
+
+fn two() -> i64 {
+    2
+}
+
+fn same<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let p = P { x: 1, tags: &[1, 2] }
+    match p {
+        TAGGED => { println("tagged") } //~ E0710 25:9
+        _ => { println("other") }
+    }
+    println("{} {} {}", CALLS.0, LIT.x, PICK(1))
+}

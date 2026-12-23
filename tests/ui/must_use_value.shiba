@@ -1,0 +1,17 @@
+//! A `#[must_use]` value discarded as a statement.
+
+#[must_use]
+fn total() -> i32 {
+    1
+}
+
+#[must_use]
+struct Handle {
+    id: i32
+}
+
+fn main() {
+    total() //~ W0004 14:5
+    Handle { id: 1 } //~ W0004 15:5
+    return
+}

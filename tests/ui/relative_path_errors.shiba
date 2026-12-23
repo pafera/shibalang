@@ -1,0 +1,17 @@
+// What relative paths still reject: a private item, and `super::` above
+// the package root.
+mod geo {
+    fn hidden() -> i32 {
+        0
+    }
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let h = geo::hidden() //~ E0407 14:18
+    let up = super::add(1, 2) //~ E0408 15:14
+    println("{h} {up}")
+}

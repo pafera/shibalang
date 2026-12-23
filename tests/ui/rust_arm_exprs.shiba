@@ -1,0 +1,20 @@
+//! An unbraced match arm body is canonical; a comma between arms is `W0006`.
+
+fn sign(n: i64) -> i64 {
+    match n < 0 {
+        true => return -1, //~ W0006 5:26
+        //~ fix:
+        false => {}
+    }
+    1
+}
+
+fn main() {
+    let x = sign(2)
+    let y = match x { 1 => 10, _ => { 20 } } //~ W0006 14:30
+    //~ fix:
+    println("{y}")
+}
+// `bool_match` takes `sign`'s `match`.
+//~ W0008 4:11
+//~ fix: if

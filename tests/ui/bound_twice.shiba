@@ -1,0 +1,157 @@
+// A name bound twice in one pattern, or by two parameters of one fn or
+// closure, is E0404 at the second. Each invalid program is followed by its
+// nearest valid neighbour.
+
+fn two_params(a: i64, a: i64) -> i64 {
+//~ E0404 5:23
+    a
+}
+
+fn two_params_ok(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+struct P {
+    x: i64
+    y: i64
+}
+
+impl P {
+    fn method(&self, v: i64, v: i64) -> i64 {
+//~ E0404 20:30
+        v
+    }
+}
+
+fn let_tuple() -> i64 {
+    let (b, b) = (1, 2)
+//~ E0404 27:13
+    b
+}
+
+fn let_tuple_ok() -> i64 {
+    let a = 1
+    let a = a + 1
+    a
+}
+
+fn closure_params() -> i64 {
+    let f = |x: i64, x: i64| x
+//~ W0006 39:13
+//~ fix: fn(x: i64, x: i64) { x }
+//~ E0404 39:22
+    f(1, 2)
+}
+
+fn closure_ok(a: i64) -> i64 {
+    let f = |a: i64| a
+//~ W0006 47:13
+//~ fix: fn(a: i64) { a }
+    f(1) + a
+}
+
+fn option_pattern(v: Option<(i64, i64)>) -> i64 {
+    match v {
+        Some((e, e)) => e
+//~ E0404 55:18
+        _ => 0
+    }
+}
+
+enum A {
+    X(i64)
+    Y(i64)
+}
+
+fn or_pattern(v: A) -> i64 {
+    match v {
+        A::X(n) | A::Y(n) => n
+    }
+}
+
+fn nested_or_pattern(v: (A, i64)) -> i64 {
+    match v {
+        (A::X(n) | A::Y(n), m) => n + m
+    }
+}
+
+fn struct_pattern(p: P) -> i64 {
+    match p {
+        P { x: n, y: n } => n
+//~ E0404 80:22
+    }
+}
+
+fn slice_pattern(xs: [i64; 2]) -> i64 {
+    match xs {
+        [q, q] => q
+//~ E0404 87:13
+    }
+}
+
+fn at_pattern(v: Option<i64>) -> i64 {
+    match v {
+        x @ Some(x) => 0
+//~ E0404 94:18
+        None => 1
+    }
+}
+
+fn wild_params(_: i64, _: i64) -> i64 {
+    0
+}
+
+fn main() {}
+
+// A later `|` alternative, a closure's pattern parameters and a fn with
+// no body.
+fn later_alternative(t: (i64, i64)) -> i64 {
+    match t {
+        (a, 1) | (a, 2) | (a, a) => a
+//~ E0404 110:31
+        _ => 0
+//~ W0001 112:9
+    }
+}
+
+fn later_alternative_ok(t: (i64, i64)) -> i64 {
+    match t {
+        (a, 1) | (a, 2) | (2, a) => a
+        _ => 0
+    }
+}
+
+fn outer_and_alternative(t: (A, i64)) -> i64 {
+    match t {
+        (A::X(x) | A::Y(x), y) => x + y
+    }
+}
+
+fn pattern_params() -> i64 {
+    let f = fn(a: i64, (a, c): (i64, i64)) -> i64 { a + c }
+//~ W0006 131:24
+//~ fix: item
+//~ E0404 131:25
+    let g = fn((b, d): (i64, i64), (b, e): (i64, i64)) -> i64 { b + d + e }
+//~ W0006 135:16
+//~ fix: item
+//~ E0404 135:37
+    f(1, (2, 3)) + g((1, 2), (3, 4))
+}
+
+fn pattern_params_ok(a: i64) -> i64 {
+    let f = fn(a: i64, (b, c): (i64, i64)) -> i64 { a + b + c }
+//~ W0006 143:24
+//~ fix: item
+    let g = fn((item, b): (i64, i64)) -> i64 { item + b }
+//~ W0006 146:16
+//~ fix: pair
+    f(a, (2, 3)) + g((4, 5))
+}
+
+trait Sig {
+    fn m(&self, a: i64, a: i64) -> i64
+//~ E0404 153:25
+    fn ok(&self, a: i64, b: i64) -> i64
+    fn wild(&self, _: i64, _: i64) -> i64
+}

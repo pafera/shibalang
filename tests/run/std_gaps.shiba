@@ -1,0 +1,57 @@
+//! stdout:
+//! hi
+//! hi
+//! bad invalid utf-8 sequence of 1 bytes from index 0
+//! nonce
+//! found cd
+//! 1
+//! true true false
+//! false false
+//! true true true
+//! false false
+//! exit: 0
+// Three gaps a Rust habit falls into: `str::from_utf8`, a `const`
+// `String::new` in a `static`, and `&&str` as a `Pattern`.
+//
+// `from_utf8` answers to both the associated spelling and the module path a
+// Rust habit writes (`std::str::from_utf8`), and to invalid input.
+use std::sync::Mutex
+
+static NONCE: Mutex<String> = Mutex::new(String::new())
+
+struct Ctx {}
+
+fn hi(c: &Ctx) -> i32 {
+    1
+}
+
+fn main() {
+    let text = str::from_utf8(&[104, 105])
+    println("{}", text.unwrap())
+    match std::str::from_utf8(&[104, 105]) {
+        Ok(text) => println("{text}")
+        Err(error) => println("bad {error}")
+    }
+    match std::str::from_utf8(&[255]) {
+        Ok(text) => println("{text}")
+        Err(error) => println("bad {error}")
+    }
+    NONCE.lock().push_str("nonce")
+    println("{}", NONCE.lock().as_str())
+    let hints: [&str; 2] = ["ab", "cd"]
+    let name = "xxcdyy"
+    for hint in &hints {
+        if name.contains(hint) {
+            println("found {hint}")
+        }
+    }
+    // `&Box<dyn Fn(..)>` is called as the `dyn` inside the box.
+    let handler: Box<dyn Fn(&Ctx) -> i32> = Box::new(hi)
+    let borrowed = &handler
+    println("{}", borrowed(&Ctx {}))
+    // A control character, ASCII or not (`char::is_ascii_control`).
+    println("{} {} {}", '\u{7}'.is_ascii_control(), '\u{7f}'.is_ascii_control(), '\u{85}'.is_ascii_control())
+    println("{} {}", 'a'.is_ascii_control(), ' '.is_ascii_control())
+    println("{} {} {}", '\u{7}'.is_control(), '\u{7f}'.is_control(), '\u{85}'.is_control())
+    println("{} {}", 'a'.is_control(), ' '.is_control())
+}

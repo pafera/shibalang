@@ -1,0 +1,27 @@
+//! stdout:
+//! 1
+//! 3
+//! exit: 0
+fn f() -> usize {
+    let v: Vec<i32>
+    v = vec![1]
+    v.len()
+}
+
+fn g() -> usize {
+    let w: Vec<Vec<i32>>
+    w = vec![vec![1], vec![2], vec![3]]
+    let a = 1
+    let b = 2
+    let c = a
+    let d = b
+    if a < b {
+        return w.len()
+    }
+    c + d
+}
+
+fn main() {
+    println("{}", f())
+    println("{}", g())
+}

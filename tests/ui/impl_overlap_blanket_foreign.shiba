@@ -1,0 +1,118 @@
+// A bound that fails today separates two impls only when the package
+// being checked decides the bound, so no later impl can make it hold. `String`
+// and `Copy` both come from std, which may add `impl Copy for String` without a
+// breaking change, so the blanket impl still overlaps.
+trait Tr {
+    fn t(&self) -> i32
+}
+
+// Rejected: `String: Copy` does not hold, but std may make it hold.
+impl<T> Tr for T where T: Copy {
+    fn t(&self) -> i32 {
+        1
+    }
+}
+
+impl Tr for String {
+//~ E0119 16:1
+    fn t(&self) -> i32 {
+        2
+    }
+}
+
+// Accepted: the blanket's self type is `Vec<T>`, so `String` never meets it.
+trait Wrapped {
+    fn w(&self) -> i32
+}
+
+impl<T> Wrapped for Vec<T> where T: Copy {
+    fn w(&self) -> i32 {
+        1
+    }
+}
+
+impl Wrapped for String {
+    fn w(&self) -> i32 {
+        2
+    }
+}
+
+// Accepted: `L` is this package's own type, so `L: Copy` is decided here and
+// no impl can appear later.
+struct L {}
+
+trait Local {
+    fn l(&self) -> i32
+}
+
+impl<T> Local for T where T: Copy {
+    fn l(&self) -> i32 {
+        1
+    }
+}
+
+impl Local for L {
+    fn l(&self) -> i32 {
+        2
+    }
+}
+
+fn main() {
+    println("{}", String::from("a").w())
+}
+
+// `&L`, `&mut L` and `Box<L>` are rustc's
+// `#[fundamental]` wrappers, so they belong to `L`'s package and the bound on
+// them is decided here, as `L: Copy` is. Each must stay accepted.
+struct F {}
+
+trait Peel {
+    fn p(&self) -> i32
+}
+
+impl<T> Peel for T where T: Copy {
+    fn p(&self) -> i32 {
+        1
+    }
+}
+
+impl<'a> Peel for &'a mut F {
+    fn p(&self) -> i32 {
+        2
+    }
+}
+
+trait Boxed {
+    fn b(&self) -> i32
+}
+
+impl<T> Boxed for T where T: Copy {
+    fn b(&self) -> i32 {
+        1
+    }
+}
+
+impl Boxed for Box<F> {
+    fn b(&self) -> i32 {
+        2
+    }
+}
+
+// `Fn`, `FnMut` and `FnOnce` are rustc's
+// `#[fundamental]` traits, so whether a type implements one is settled
+// everywhere and "`String` is no `Fn()`" does keep the impls apart.
+trait Called {
+    fn c(&self) -> i32
+}
+
+impl<T> Called for T where T: Fn() {
+    fn c(&self) -> i32 {
+        1
+    }
+}
+
+impl Called for String {
+    fn c(&self) -> i32 {
+        2
+    }
+}

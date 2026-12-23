@@ -1,0 +1,12 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn div(a: i128, b: i128) -> i128 {
+    a / b
+}
+
+fn main() {
+    let min: i128 = -170141183460469231731687303715884105728
+    println("{}", div(min, min))
+    println("{}", div(min, -1)) //~ P0002
+}

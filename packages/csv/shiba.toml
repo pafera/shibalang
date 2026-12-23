@@ -1,0 +1,6 @@
+[package]
+name = "csv"
+version = "0.1.0"
+edition = "2026"
+description = "RFC 4180 CSV parsing and writing: quoted fields, doubled quotes, embedded newlines, header lookup"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

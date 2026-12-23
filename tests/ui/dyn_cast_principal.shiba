@@ -1,0 +1,61 @@
+// A dyn cast keeps its principal trait and its associated-type
+// bindings. rustc's E0605 for both: `&dyn Send` has no principal trait to cast
+// to `&dyn Speak`, and `dyn Iterator<Item = u8>` is not `Item = u64`.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Other {
+    fn o(&self) -> i32
+}
+trait Both: Other + Speak {
+    fn both(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Other for Dog {
+    fn o(&self) -> i32 {
+        7
+    }
+}
+impl Both for Dog {
+    fn both(&self) -> i32 {
+        9
+    }
+}
+
+fn no_principal() -> i32 {
+    let d = Dog {}
+    let b: &dyn Send = &d
+    let s = b as &dyn Speak //~ E0718 33:13
+    s.say()
+}
+
+fn wrong_binding() {
+    let v = vec![1u8, 2]
+    let mut it = v.into_iter()
+    let a: &mut dyn Iterator<Item = u8> = &mut it
+    let _b = a as &mut dyn Iterator<Item = u64> //~ E0718 41:14
+}
+
+// The same trait, the same bindings, and auto traits dropped: all accepted.
+fn kept() -> i32 {
+    let d = Dog {}
+    let x: &(dyn Both + Send) = &d
+    let a = x as &dyn Send
+    let b = x as &dyn Both
+    let c: &dyn Both = &d
+    let mut v = vec![1u8, 2]
+    let mut it = v.into_iter()
+    let m: &mut dyn Iterator<Item = u8> = &mut it
+    let n = m as &mut dyn Iterator<Item = u8>
+    let _ = (a, b, c, n.next())
+    b.say() + c.both()
+}
+
+fn main() {
+    println("{} {}", kept(), no_principal())
+}

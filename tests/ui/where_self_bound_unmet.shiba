@@ -1,0 +1,28 @@
+// `where Self: Trait` on a trait method is enforced at the call.
+trait Back {
+    fn back(&mut self) -> i32
+}
+
+trait It {
+    fn get(&mut self) -> i32
+    fn rv(self) -> W<Self> where Self: Back {
+        W { i: self }
+    }
+}
+
+struct W<I> {
+    i: I
+}
+
+struct A {}
+
+impl It for A {
+    fn get(&mut self) -> i32 {
+        1
+    }
+}
+
+fn main() {
+    let w = A {}.rv() //~ E0744 26:18
+    println("{}", w.i.get())
+}

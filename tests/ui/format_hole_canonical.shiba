@@ -1,0 +1,32 @@
+// A plain name goes in its format hole.
+const LIMIT: i32 = 9
+
+struct S { f: i32 }
+
+impl S {
+    fn show(&self) -> String {
+        format("{} {}", self.f, self.f + 1)
+    }
+}
+
+fn main() {
+    let a = 1
+    let b = "x"
+    let v = vec![1, 2]
+    let w = 4
+    println("{} {:?}", a, b) //~ W0006 17:5
+    //~ fix: "{a} {b:?}"
+    let s = format("{} {}", a, v.len()) //~ W0006 19:13
+    //~ fix: "{a} {}", v.len()
+    eprintln("{:>8.2} {}", 1.5f64, a) //~ W0006 21:5
+    //~ fix: "{:>8.2} {a}", 1.5f64
+    print("{} {}\n", a, a) //~ W0006 23:5
+    //~ fix: "{a} {a}\n"
+    panic(&format("{}", LIMIT)) //~ W0006 25:12
+    //~ fix: "{LIMIT}"
+    println("{0} {}", a)
+    println("{:1$}", a, w)
+    println("{b} {}", v.len())
+    println("{} {}", S { f: 1 }.show(), s.len())
+}
+//~ fix-ok

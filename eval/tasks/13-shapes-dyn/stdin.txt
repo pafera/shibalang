@@ -1,0 +1,8 @@
+circle 1.5
+rect 2 3.5
+triangle 3 4 5
+hexagon 2
+circle 0.25
+rect 10 0.1
+triangle 2.5 2.5 2.5
+rect 1.2 5

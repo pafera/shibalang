@@ -1,0 +1,381 @@
+use std::clone::Clone
+use std::convert::From
+use std::default::Default
+use std::marker::Copy
+use std::mem
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::FnOnce
+use std::panic
+use std::result::Result
+
+/// A value that may be absent.
+pub enum Option<T> {
+    None
+    Some(T)
+}
+
+impl<T> Option<T> {
+    /// Whether there is a value.
+    #[inline]
+    pub fn is_some(&self) -> bool {
+        match *self {
+            Some(_) => {
+                true
+            }
+            None => {
+                false
+            }
+        }
+    }
+    /// Whether there is no value.
+    #[inline]
+    pub fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+    /// The value, which must be there.
+    #[inline]
+    #[track_caller]
+    pub fn unwrap(self) -> T {
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic::panic("called `unwrap` on a `None` value")
+            }
+        }
+    }
+    /// The value, or `fallback` when there is none.
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                fallback
+            }
+        }
+    }
+    /// The value, or what `fallback` returns when there is none.
+    pub fn unwrap_or_else<F>(self, fallback: F) -> T where F: FnOnce() -> T {
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                fallback()
+            }
+        }
+    }
+    /// `f` applied to the value, when there is one.
+    pub fn map<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> U {
+        match self {
+            Some(value) => {
+                Some(f(value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// `f` applied to the value, when there is one, flattening its result.
+    pub fn and_then<U, F>(self, f: F) -> Option<U> where F: FnOnce(T) -> Option<U> {
+        match self {
+            Some(value) => {
+                f(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value, when it satisfies `predicate`.
+    pub fn filter<P>(self, predicate: P) -> Option<T> where P: FnOnce(&T) -> bool {
+        match self {
+            Some(value) => {
+                if predicate(&value) {
+                    return Some(value)
+                }
+                None
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value, or `other`'s value when there is none.
+    pub fn or(self, other: Option<T>) -> Option<T> {
+        match self {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                other
+            }
+        }
+    }
+    /// Take the value out, leaving `None` behind.
+    pub fn take(&mut self) -> Option<T> {
+        mem::replace(self, None)
+    }
+    /// The value dereferenced: `Option<String>` gives `Option<&str>`.
+    pub fn as_deref(&self) -> Option<&T::Target> where T: Deref {
+        match self {
+            Some(value) => Some(value.deref())
+            None => None
+        }
+    }
+    /// The value dereferenced mutably: `Option<Vec<T>>` gives
+    /// `Option<&mut [T]>`.
+    pub fn as_deref_mut(&mut self) -> Option<&mut T::Target> where T: DerefMut {
+        match self {
+            Some(value) => Some(value.deref_mut())
+            None => None
+        }
+    }
+    /// The value as a reference, so the `Option` is left where it is.
+    pub fn as_ref(&self) -> Option<&T> {
+        match self {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value as `Ok`, or `error` when there is none.
+    pub fn ok_or<E>(self, error: E) -> Result<T, E> {
+        match self {
+            Some(value) => {
+                Ok(value)
+            }
+            None => {
+                Err(error)
+            }
+        }
+    }
+    /// The value as `Ok`, or what `error` returns when there is none.
+    pub fn ok_or_else<E, F>(self, error: F) -> Result<T, E> where F: FnOnce() -> E {
+        match self {
+            Some(value) => {
+                Ok(value)
+            }
+            None => {
+                Err(error())
+            }
+        }
+    }
+    /// `f` applied to the value, or `fallback` when there is none.
+    pub fn map_or<U, F>(self, fallback: U, f: F) -> U where F: FnOnce(T) -> U {
+        match self {
+            Some(value) => {
+                f(value)
+            }
+            None => {
+                fallback
+            }
+        }
+    }
+    /// `f` applied to the value, or what `fallback` returns when there is none.
+    pub fn map_or_else<U, D, F>(
+        self,
+        fallback: D,
+        f: F,
+    ) -> U where D: FnOnce() -> U, F: FnOnce(T) -> U {
+        match self {
+            Some(value) => {
+                f(value)
+            }
+            None => {
+                fallback()
+            }
+        }
+    }
+    /// Whether there is a value and `f` holds for it.
+    pub fn is_some_and<F>(self, f: F) -> bool where F: FnOnce(T) -> bool {
+        match self {
+            Some(value) => {
+                f(value)
+            }
+            None => {
+                false
+            }
+        }
+    }
+    /// Whether there is no value, or `f` holds for the one there is.
+    pub fn is_none_or<F>(self, f: F) -> bool where F: FnOnce(T) -> bool {
+        match self {
+            Some(value) => {
+                f(value)
+            }
+            None => {
+                true
+            }
+        }
+    }
+    /// The value, or `T`'s default when there is none.
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                T::default()
+            }
+        }
+    }
+    /// The value, which must be there; panics with `message` otherwise.
+    #[track_caller]
+    pub fn expect(self, message: &str) -> T {
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic::panic(message)
+            }
+        }
+    }
+    /// The value as a mutable reference, so the `Option` is left where it is.
+    pub fn as_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value, or what `other` returns when there is none.
+    pub fn or_else<F>(self, other: F) -> Option<T> where F: FnOnce() -> Option<T> {
+        match self {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                other()
+            }
+        }
+    }
+    /// The one value, when exactly one of the two has one.
+    pub fn xor(self, other: Option<T>) -> Option<T> {
+        match (self, other) {
+            (Some(value), None) => {
+                Some(value)
+            }
+            (None, Some(value)) => {
+                Some(value)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// Both values as a pair, when both are there.
+    pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+        match (self, other) {
+            (Some(left), Some(right)) => {
+                Some((left, right))
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// Put `value` in, returning what was there.
+    pub fn replace(&mut self, value: T) -> Option<T> {
+        mem::replace(self, Some(value))
+    }
+    /// The value, first set to what `f` returns when there is none.
+    pub fn get_or_insert_with<F>(&mut self, f: F) -> &mut T where F: FnOnce() -> T {
+        if self.is_none() {
+            *self = Some(f())
+        }
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic::unreachable()
+            }
+        }
+    }
+}
+
+impl<T> Option<&T> {
+    /// A clone of the referenced value.
+    pub fn cloned(self) -> Option<T> where T: Clone {
+        match self {
+            Some(value) => {
+                Some(value.clone())
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// A copy of the referenced value.
+    pub fn copied(self) -> Option<T> where T: Copy {
+        match self {
+            Some(value) => {
+                Some(*value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T> From<T> for Option<T> {
+    fn from(value: T) -> Option<T> {
+        Some(value)
+    }
+}
+
+impl<T> Option<Option<T>> {
+    /// `Some(Some(x))` is `Some(x)`; `Some(None)` and `None` are `None`.
+    pub fn flatten(self) -> Option<T> {
+        match self {
+            Some(inner) => inner
+            None => None
+        }
+    }
+}
+
+impl<T> Option<T> {
+    /// The value, first set to `value` when there is none.
+    pub fn get_or_insert(&mut self, value: T) -> &mut T {
+        self.get_or_insert_with(fn() { value })
+    }
+    /// Put `value` in (dropping what was there) and return a reference to it.
+    pub fn insert(&mut self, value: T) -> &mut T {
+        *self = Some(value)
+        match self {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic::unreachable()
+            }
+        }
+    }
+    /// Take the value out when `predicate` says so.
+    pub fn take_if<P>(&mut self, predicate: P) -> Option<T> where P: FnOnce(&mut T) -> bool {
+        let hit = match self {
+            Some(value) => {
+                predicate(value)
+            }
+            None => {
+                false
+            }
+        }
+        if hit {
+            return self.take()
+        }
+        None
+    }
+}

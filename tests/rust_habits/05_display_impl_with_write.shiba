@@ -1,0 +1,16 @@
+//! stdout:
+//! (1)
+//! exit: 0
+
+use std::fmt;
+struct P {
+    x: i32,
+}
+impl fmt::Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "({})", self.x)
+    }
+}
+fn main() {
+    println!("{}", P { x: 1 });
+}

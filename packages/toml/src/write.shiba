@@ -1,0 +1,469 @@
+// ! TOML text from a `std::json` value, laid out as toml 1.x's serializer does:
+// ! scalars first, then `[a.b]` tables and `[[a]]` arrays of tables, in order.
+use std::json
+
+use pkg::value::TomlError
+
+/// One `[header]` and its `key = value` lines, in creation order.
+struct Tbl {
+    key: Option<Vec<String>>
+    body: String
+    has_children: bool
+    array: bool
+}
+
+struct Out {
+    tables: Vec<Tbl>
+    pretty: bool
+    strict: bool
+}
+
+/// How a value in a table is written.
+enum How {
+    Value
+    Table
+    Aot
+    Skip
+}
+
+fn unsupported(kind: &str) -> TomlError {
+    TomlError::new(&format("unsupported {kind} type"))
+}
+
+/// `value` as a document. `pretty` puts each element of an array of two or
+/// more on its own line. A null member of a table is dropped (as a `None`
+/// field is); `strict` makes it an error, as a null in a `serde_json::Value`
+/// is. A null in an array is always an error.
+pub fn to_string_json(value: &json::Value, pretty: bool, strict: bool) -> Result<
+    String,
+    TomlError,
+> {
+    let Some(root) = value.as_object() else {
+        return Err(
+            unsupported(
+                match value {
+                    json::Value::Null => "unit"
+                    json::Value::Bool(_) => "bool"
+                    json::Value::Number(n) => if n.is_f64() {
+                        "f64"
+                    } else if n.as_i64().unwrap_or(0) < 0 {
+                        "i64"
+                    } else {
+                        "u64"
+                    }
+                    json::Value::String(_) => "str"
+                    _ => "array"
+                },
+            ),
+        )
+    }
+    let mut out = Out {
+        tables: Vec::new(),
+        pretty,
+        strict,
+    }
+    out.table(None, false, root)?
+    let mut text = String::new()
+    let mut first = true
+    for table in &out.tables {
+        let required = match &table.key {
+            None => !table.body.is_empty()
+            Some(_) => table.array || !table.body.is_empty() || !table.has_children
+        }
+        if !required {
+            continue
+        }
+        if !first {
+            text.push('\n')
+        }
+        first = false
+        if let Some(path) = &table.key {
+            text.push_str(
+                if table.array {
+                    "[["
+                } else {
+                    "["
+                },
+            )
+            text.push_str(&path.join("."))
+            text.push_str(
+                if table.array {
+                    "]]"
+                } else {
+                    "]"
+                },
+            )
+            text.push('\n')
+        }
+        text.push_str(&table.body)
+    }
+    Ok(text)
+}
+
+impl Out {
+    fn how(&self, value: &json::Value) -> Result<How, TomlError> {
+        match value {
+            json::Value::Null => if self.strict {
+                Err(unsupported("unit"))
+            } else {
+                Ok(How::Skip)
+            }
+            json::Value::Object(_) => Ok(How::Table)
+            json::Value::Array(items) => {
+                if items.is_empty() {
+                    return Ok(How::Value)
+                }
+                for item in items {
+                    if !item.is_object() {
+                        return Ok(How::Value)
+                    }
+                }
+                Ok(How::Aot)
+            }
+            _ => Ok(How::Value)
+        }
+    }
+    fn table(&mut self, key: Option<Vec<String>>, array: bool, members: &json::Object) -> Result<
+        (),
+        TomlError,
+    > {
+        let pos = self.tables.len()
+        self.tables.push(
+            Tbl {
+                key: key.clone(),
+                body: String::new(),
+                has_children: false,
+                array,
+            },
+        )
+        let mut body = String::new()
+        let mut has_children = false
+        for (name, value) in members.iter() {
+            match self.how(value)? {
+                How::Skip => {}
+                How::Value => {
+                    body.push_str(&key_text(name))
+                    body.push_str(" = ")
+                    self.value(&mut body, value)?
+                    body.push('\n')
+                }
+                How::Aot => {
+                    has_children = true
+                    let mut path = match &key {
+                        Some(parent) => parent.clone()
+                        None => Vec::new()
+                    }
+                    path.push(key_text(name))
+                    if let Some(items) = value.as_array() {
+                        for item in items {
+                            if let Some(inner) = item.as_object() {
+                                self.table(Some(path.clone()), true, inner)?
+                            }
+                        }
+                    }
+                }
+                How::Table => {
+                    has_children = true
+                    let mut path = match &key {
+                        Some(parent) => parent.clone()
+                        None => Vec::new()
+                    }
+                    path.push(key_text(name))
+                    if let Some(inner) = value.as_object() {
+                        self.table(Some(path), false, inner)?
+                    }
+                }
+            }
+        }
+        self.tables[pos].body = body
+        self.tables[pos].has_children = has_children
+        Ok(())
+    }
+    fn value(&self, out: &mut String, value: &json::Value) -> Result<(), TomlError> {
+        match value {
+            json::Value::Null => {
+                return Err(
+                    if self.strict {
+                        unsupported("unit")
+                    } else {
+                        TomlError::new("unsupported None value")
+                    },
+                )
+            }
+            json::Value::Bool(b) => out.push_str(
+                if *b {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+            json::Value::Number(n) => out.push_str(&number_text(n))
+            json::Value::String(text) => out.push_str(&string_text(text))
+            json::Value::Array(items) => {
+                out.push('[')
+                let multi = self.pretty && items.len() >= 2
+                let mut first = true
+                for item in items {
+                    if multi {
+                        out.push_str("\n    ")
+                    } else if !first {
+                        out.push_str(", ")
+                    }
+                    first = false
+                    self.value(out, item)?
+                    if multi {
+                        out.push(',')
+                    }
+                }
+                if multi {
+                    out.push('\n')
+                }
+                out.push(']')
+            }
+            json::Value::Object(members) => {
+                out.push('{')
+                let mut seen = false
+                for (name, member) in members.iter() {
+                    if member.is_null() {
+                        if self.strict {
+                            return Err(unsupported("unit"))
+                        }
+                        continue
+                    }
+                    out.push_str(
+                        if seen {
+                            ", "
+                        } else {
+                            " "
+                        },
+                    )
+                    seen = true
+                    out.push_str(&key_text(name))
+                    out.push_str(" = ")
+                    self.value(out, member)?
+                }
+                if seen {
+                    out.push(' ')
+                }
+                out.push('}')
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An integer in decimal, a float with a `.0` when it has no fraction.
+pub fn number_text(n: &json::Number) -> String {
+    if n.is_i64() {
+        return n.as_i64().unwrap_or(0).to_string()
+    }
+    if n.is_u64() {
+        return n.as_u64().unwrap_or(0).to_string()
+    }
+    float_text(n.as_f64())
+}
+
+/// A float as toml writes it.
+pub fn float_text(f: f64) -> String {
+    if f.is_nan() {
+        return String::from("nan")
+    }
+    let text = format("{f}")
+    if text.contains('.') || f.is_infinite() {
+        return text
+    }
+    format("{text}.0")
+}
+
+/// A key as toml writes it: bare if it can be, else a basic string, a
+/// literal string, or a basic string with escapes.
+pub fn key_text(key: &str) -> String {
+    let b = key.as_bytes()
+    let mut bare = !b.is_empty()
+    let mut single = false
+    let mut double = false
+    let mut codes = false
+    let mut escape = false
+    for &c in b {
+        if !((c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') ||
+            c == b'-' ||
+            c == b'_') {
+            bare = false
+        }
+        if c == b'\'' {
+            single = true
+        } else if c == b'"' {
+            double = true
+        } else if c == b'\\' {
+            escape = true
+        } else if c != b'\t' && (c <= 0x1f || c == 0x7f) {
+            codes = true
+        }
+    }
+    if bare {
+        return String::from(key)
+    }
+    if !(codes || escape || double) {
+        return quote(key, false, false)
+    }
+    if !(codes || single) {
+        let mut out = String::from("'")
+        out.push_str(key)
+        out.push('\'')
+        return out
+    }
+    quote(key, false, false)
+}
+
+/// A string value as toml writes it.
+pub fn string_text(text: &str) -> String {
+    let mut single = 0
+    let mut double = 0
+    let mut run_single = 0
+    let mut run_double = 0
+    let mut codes = false
+    let mut escape = false
+    let mut newline = false
+    for &c in text.as_bytes() {
+        if c == b'\'' {
+            run_single += 1
+            if run_single > single {
+                single = run_single
+            }
+        } else {
+            run_single = 0
+        }
+        if c == b'"' {
+            run_double += 1
+            if run_double > double {
+                double = run_double
+            }
+        } else {
+            run_double = 0
+        }
+        if c == b'\\' {
+            escape = true
+        } else if c == b'\n' {
+            newline = true
+        } else if c != b'\t' && (c <= 0x1f || c == 0x7f) {
+            codes = true
+        }
+    }
+    if !(codes || escape || double > 0 || newline) {
+        return quote(text, false, false)
+    }
+    if !(codes || single > 0 || newline) {
+        let mut out = String::from("'")
+        out.push_str(text)
+        out.push('\'')
+        return out
+    }
+    if !(codes || escape || double > 2) {
+        return quote(text, true, newline)
+    }
+    if !(codes || single > 2) {
+        let mut out = String::from("'''")
+        if newline {
+            out.push('\n')
+        }
+        out.push_str(text)
+        out.push_str("'''")
+        return out
+    }
+    quote(text, newline, newline)
+}
+
+fn hex4(out: &mut String, c: u8) {
+    out.push_str("\\u00")
+    let digits = "0123456789ABCDEF"
+    out.push(digits.as_bytes()[(c >> 4) as usize] as char)
+    out.push(digits.as_bytes()[(c & 15) as usize] as char)
+}
+
+/// `text` in a (multi-line) basic string, escaping what must be.
+fn quote(text: &str, ml: bool, newline_prefix: bool) -> String {
+    let b = text.as_bytes()
+    let n = b.len()
+    let max_quotes = if ml {
+        2
+    } else {
+        0
+    }
+    let mut out = String::with_capacity(n + 6)
+    out.push_str(
+        if ml {
+            "\"\"\""
+        } else {
+            "\""
+        },
+    )
+    if ml && newline_prefix {
+        out.push('\n')
+    }
+    let mut i = 0
+    while i < n {
+        let mut end = i
+        let mut esc: Option<&str> = None
+        let mut run = 0
+        let mut j = i
+        while j < n {
+            let c = b[j]
+            if c == b'"' {
+                run += 1
+                if max_quotes < run {
+                    esc = Some("\\\"")
+                    break
+                }
+            } else {
+                run = 0
+            }
+            if c == 8 {
+                esc = Some("\\b")
+                break
+            } else if c == 9 {
+                esc = Some("\\t")
+                break
+            } else if c == 10 {
+                if !ml {
+                    esc = Some("\\n")
+                    break
+                }
+            } else if c == 12 {
+                esc = Some("\\f")
+                break
+            } else if c == 13 {
+                esc = Some("\\r")
+                break
+            } else if c == 92 {
+                esc = Some("\\\\")
+                break
+            } else if c != 34 && (c <= 0x1f || c == 0x7f) {
+                break
+            }
+            end = j + 1
+            j += 1
+        }
+        out.push_str(&text[i..end])
+        match esc {
+            Some(e) => {
+                out.push_str(e)
+                i = end + 1
+            }
+            None => {
+                i = end
+                if i < n {
+                    hex4(&mut out, b[i])
+                    i += 1
+                }
+            }
+        }
+    }
+    out.push_str(
+        if ml {
+            "\"\"\""
+        } else {
+            "\""
+        },
+    )
+    out
+}

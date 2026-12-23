@@ -1,0 +1,198 @@
+//! `term::editor` — resolve the editor, round trip a temp file.
+use std::path::Path
+use std::process::ExitStatus
+use std::string::String
+use std::vec::Vec
+
+use pkg::EditorLauncher
+use pkg::RealEditorLauncher
+use pkg::edit_in_external_editor
+use pkg::resolve_editor_from
+
+/// The POSIX shell: `/bin/sh`, or `sh` from `PATH` on Windows (Git's), which
+/// has no `/bin`.
+fn shell() -> &'static str {
+    if cfg(target_os = "windows") {
+        "sh"
+    } else {
+        "/bin/sh"
+    }
+}
+
+/// Writes `write_back` over the file, then reports `exit_code` shifted into a
+/// wait status as the kernel would.
+struct FakeLauncher {
+    write_back: Option<String>
+    exit_code: i32
+}
+
+impl EditorLauncher for FakeLauncher {
+    fn spawn(&self, path: &Path<'_>) -> Result<ExitStatus, String> {
+        if let Some(body) = &self.write_back {
+            std::fs::write(path.as_str(), body.as_str()).map_err(
+                fn(error) { format("fake write: {error}") },
+            )?
+        }
+        // `ExitStatus` has no public constructor; run `/bin/sh -c exit N` to
+        // get the real thing rather than inventing one.
+        let mut command = std::process::Command::new(shell())
+        command.arg("-c")
+        command.arg(&format("exit {}", self.exit_code))
+        match command.status() {
+            Ok(status) => Ok(status)
+            Err(error) => Err(format("fake exit: {error}"))
+        }
+    }
+}
+
+/// A launcher that reports a signal-killed child (no exit code).
+struct SignalledLauncher {}
+
+impl EditorLauncher for SignalledLauncher {
+    fn spawn(&self, _path: &Path<'_>) -> Result<ExitStatus, String> {
+        let mut command = std::process::Command::new(shell())
+        command.arg("-c")
+        command.arg("kill -9 $$")
+        match command.status() {
+            Ok(status) => Ok(status)
+            Err(error) => Err(format("fake signal: {error}"))
+        }
+    }
+}
+
+fn env_of(pairs: &[(&'static str, &'static str)]) -> Box<dyn Fn(&str) -> Option<String>> {
+    let mut visual: Option<String> = None
+    let mut editor: Option<String> = None
+    for pair in pairs {
+        if pair.0 == "VISUAL" {
+            visual = Some(String::from(pair.1))
+        }
+        if pair.0 == "EDITOR" {
+            editor = Some(String::from(pair.1))
+        }
+    }
+    Box::new(
+        move fn(name: &str) {
+            if name == "VISUAL" {
+                return visual.clone()
+            }
+            if name == "EDITOR" {
+                return editor.clone()
+            }
+            None
+        },
+    )
+}
+
+#[test]
+fn round_trip_returns_body_written_by_editor() {
+    let launcher = FakeLauncher { write_back: Some("hello\nworld"), exit_code: 0 }
+    match edit_in_external_editor("initial", &launcher) {
+        Ok(out) => assert_eq(out, String::from("hello\nworld"))
+        Err(error) => panic(&format("round trip failed: {error}"))
+    }
+}
+
+#[test]
+fn empty_body_round_trips_as_empty_string() {
+    let launcher = FakeLauncher { write_back: Some(String::new()), exit_code: 0 }
+    match edit_in_external_editor("seed", &launcher) {
+        Ok(out) => assert_eq(out, String::new())
+        Err(error) => panic(&format("empty round trip failed: {error}"))
+    }
+}
+
+#[test]
+fn nonzero_exit_is_an_error() {
+    let launcher = FakeLauncher { write_back: Some("ignored"), exit_code: 1 }
+    let Err(error) = edit_in_external_editor("seed", &launcher) else {
+        panic("a failing editor was treated as a save")
+    }
+    assert(error.contains("status 1"), &format("unexpected: {error}"))
+}
+
+#[test]
+fn unchanged_file_round_trips_to_initial() {
+    // The launcher writes nothing — the user opened the editor and quit
+    // without saving, so the temp file still holds `initial`.
+    let launcher = FakeLauncher { write_back: None, exit_code: 0 }
+    match edit_in_external_editor("seed", &launcher) {
+        Ok(out) => assert_eq(out, String::from("seed"))
+        Err(error) => panic(&format("unchanged round trip failed: {error}"))
+    }
+}
+
+#[test]
+fn a_signal_killed_editor_is_an_error() {
+    // Windows has no signals: a killed process there just has an exit code.
+    if cfg(target_os = "windows") {
+        return
+    }
+    let Err(error) = edit_in_external_editor("seed", &SignalledLauncher {}) else {
+        panic("a killed editor was treated as a save")
+    }
+    assert(error.contains("signal"), &format("unexpected: {error}"))
+}
+
+#[test]
+fn resolver_prefers_visual_over_editor() {
+    let get = env_of(&[("VISUAL", "code --wait"), ("EDITOR", "vim")])
+    match resolve_editor_from(get.as_ref()) {
+        Ok((cmd, args)) => {
+            assert_eq(cmd, String::from("code"))
+            assert_eq(args.len(), 1)
+            assert_eq(args[0], String::from("--wait"))
+        }
+        Err(error) => panic(&format("resolve failed: {error}"))
+    }
+}
+
+#[test]
+fn resolver_falls_back_to_editor_when_visual_is_blank() {
+    let get = env_of(&[("VISUAL", "   "), ("EDITOR", "nano -w")])
+    match resolve_editor_from(get.as_ref()) {
+        Ok((cmd, args)) => {
+            assert_eq(cmd, String::from("nano"))
+            assert_eq(args.len(), 1)
+            assert_eq(args[0], String::from("-w"))
+        }
+        Err(error) => panic(&format("resolve failed: {error}"))
+    }
+}
+
+#[test]
+fn resolver_falls_back_to_vi_when_no_env() {
+    let get = env_of(&[])
+    match resolve_editor_from(get.as_ref()) {
+        Ok((cmd, args)) => {
+            assert_eq(cmd, String::from("vi"))
+            assert_eq(args.len(), 0)
+        }
+        Err(error) => panic(&format("resolve failed: {error}"))
+    }
+}
+
+// The production launcher resolves through the real environment; this pins
+// that the type is constructible and its trait impl exists, without running
+// an editor.
+#[test]
+fn the_real_launcher_is_a_launcher() {
+    let launcher = RealEditorLauncher {}
+    let _view: &dyn EditorLauncher = &launcher
+}
+
+/// A launcher that cannot start its command reports the context alone.
+///
+/// The OS error is the *source*, so `{e}` prints one line without `No such file
+/// or directory (os error 2)`.
+#[test]
+fn launch_failure_names_only_the_command() {
+    let missing = String::from("/nonexistent/shibalang-editor-does-not-exist")
+    let _visual = std::env::scoped_var("VISUAL", missing.as_str())
+    let _editor = std::env::scoped_unset("EDITOR")
+    let launcher = RealEditorLauncher {}
+    let Err(error) = launcher.spawn(&Path::new("/tmp/ignored")) else {
+        panic("a missing editor was reported as launched")
+    }
+    assert_eq(error, format("failed to launch editor: {missing}"))
+}

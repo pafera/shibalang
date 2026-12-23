@@ -1,0 +1,79 @@
+//! stdout:
+//! Ok([1, 2])
+//! Err(ParseIntError { kind: InvalidDigit })
+//! Err(ParseBoolError)
+//! Err(ParseIntError { kind: PosOverflow })
+//! Err(ParseCharError { kind: EmptyString })
+//! Ok(42) Err("invalid digit found in string")
+//! 3.0
+//! invalid float literal
+//! Ok(2.0)
+//! Ok(256) Err(ParseIntError { kind: Empty })
+//! true
+//! true
+//! 12 abc
+//! Ok(7)
+//! exit: 0
+
+use std::fmt::Debug;
+use std::num::{IntErrorKind, ParseFloatError, ParseIntError};
+use std::str::FromStr;
+
+fn parse_all<T: FromStr>(items: &[&str]) -> Result<Vec<T>, T::Err> {
+    let mut out = Vec::new();
+    for item in items {
+        out.push(item.parse::<T>()?);
+    }
+    Ok(out)
+}
+
+fn show<T>(text: &str) -> String
+where
+    T: FromStr + Debug,
+    T::Err: Debug,
+{
+    format!("{:?}", text.parse::<T>())
+}
+
+fn first(text: &str) -> Result<u16, String> {
+    let n = text.parse::<u16>().map_err(|e| e.to_string())?;
+    Ok(n + 1)
+}
+
+fn boxed(text: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    let f: f32 = text.parse()?;
+    let g = String::from(text).parse::<f64>()?;
+    Ok(f + g as f32)
+}
+
+fn float(text: &str) -> Result<f64, ParseFloatError> {
+    text.parse()
+}
+
+fn int(text: &str) -> Result<i64, ParseIntError> {
+    let v = i64::from_str(text)?;
+    let w = i64::from_str_radix("ff", 16)?;
+    Ok(v + w)
+}
+
+fn main() {
+    println!("{:?}", parse_all::<i32>(&["1", "2"]));
+    println!("{:?}", parse_all::<i32>(&["1", "x"]));
+    println!("{:?}", parse_all::<bool>(&["true", "no"]));
+    println!("{}", show::<u8>("300"));
+    println!("{}", show::<char>(""));
+    println!("{:?} {:?}", first("41"), first("-1"));
+    println!("{:?}", boxed("1.5").unwrap());
+    println!("{}", boxed("x").unwrap_err());
+    println!("{:?}", float("2"));
+    println!("{:?} {:?}", int("1"), int(""));
+    let e = "".parse::<i32>().unwrap_err();
+    println!("{}", *e.kind() == IntErrorKind::Empty);
+    let e2 = e.clone();
+    println!("{}", e == e2);
+    let n: usize = "12".parse().unwrap();
+    let s: String = "abc".parse().unwrap();
+    println!("{} {}", n, s);
+    let r: Result<i32, _> = "7".parse();
+    println!("{:?}", r);
+}

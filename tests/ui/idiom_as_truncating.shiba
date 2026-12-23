@@ -1,0 +1,80 @@
+// `W0008` `as_truncating`: an integer cast that can lose value is a
+// `try_from`, a certain fix where `?` converts its error; else a likely `T::saturating_from`.
+use std::num::TryFromIntError
+
+fn narrow(x: i64) -> u8 {
+    x as u8
+//~ W0008 6:5
+}
+
+fn checked(x: u64) -> Result<u32, TryFromIntError> {
+    Ok(x as u32)
+//~ W0008 11:8
+//~ fix: u32::try_from(x)?
+}
+
+fn boxed(x: i32) -> Result<usize, Error> {
+    Ok(x as usize)
+//~ W0008 17:8
+//~ fix: usize::try_from(x)?
+}
+
+fn kept(x: u8, y: i64, n: u32) -> i64 {
+    // Not flagged: widening, in-range literals, masks and remainders.
+    let a = x as u32 as i64
+    let b = 200 as u8
+    let c = (y & 0xff) as u8
+    let d = (y % 100) as i8
+    let e = (n % 256) as u8
+    let f = -5 as i8
+    a + b as i64 + c as i64 + d as i64 + e as i64 + f as i64 + n as i64
+}
+
+fn signs(x: u32, y: i8) {
+    let a = x as i32
+//~ W0008 34:13
+    let b = y as u64
+//~ W0008 36:13
+    let c = (y % 3) as u8
+//~ W0008 38:13
+    let all = vec![1u64, 2]
+    let d = all.iter().map(fn(v) { *v as u16 }).count()
+//~ W0008 41:36
+    println("{a} {b} {c} {d}")
+}
+
+const STEP_MS: u64 = 250
+
+fn lossless(segments: &[u16], s: &str, v: &Vec<i32>) {
+    // Not flagged: a constant product, `>> 8` to `u8`, a sized `len()`.
+    let a = (STEP_MS * 1_000_000) as u32
+    let b = (segments[2] >> 8) as u8
+    let c = s.len() as i64
+    let d = v.len() as u64
+    println("{a} {b} {c} {d}")
+}
+
+fn lossy(v: &Vec<i32>, units: &Vec<()>, d: std::time::Duration, w: u128, n: usize) -> i64 {
+    let a = v.len() as i32
+//~ W0008 58:13
+    let b = units.len() as i64
+//~ W0008 60:13
+    let c = d.as_secs() as i64
+//~ W0008 62:13
+    let e = (STEP_MS * 1_000_000_000_000) as u32
+//~ W0008 64:13
+    let f = (w >> 64) as i64
+//~ W0008 66:13
+    let g = (w >> 65) as i64
+    let h = (n >> 56) as u8
+//~ W0008 69:13
+    a as i64 + b + c + e as i64 + f + g + h as i64
+}
+
+fn main() {
+    println("{} {:?} {:?}", narrow(300), checked(5), boxed(-1).is_err())
+    println("{}", kept(1, 2, 3))
+    signs(4, 5)
+    lossless(&[1, 2, 0x1234], "ab", &vec![1])
+    println("{}", lossy(&vec![1], &vec![()], std::time::Duration::from_secs(1), 7, 9))
+}

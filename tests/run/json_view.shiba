@@ -1,0 +1,76 @@
+//! stdout:
+//! {"entries":["a","b"],"truncated":false,"totalbytes":"42"}
+//! {"truncated":false,"sorted":["a","b"],"totalbytes":"42","n":"x","cache":7}
+//! {"truncated":true,"sorted":[],"totalbytes":"0","cache":0}
+//! {"rows":["a","b"],"truncated":false,"totalbytes":"42","n":"x"}
+//! true true true
+//! exit: 0
+// One struct, two wire shapes: `view(name(field, field = "member"))` writes
+// the listed fields in order as `to_json_<name>`.
+use std::json
+
+mod decimal {
+    use std::json
+
+    pub fn to_json(value: &u64) -> json::Value {
+        json::Value::String(format("{value}"))
+    }
+
+    pub fn from_json(value: &json::Value) -> Result<u64, json::JsonError> {
+        Ok(0)
+    }
+}
+
+#[derive(Serialize)]
+#[json(
+    view(listing(rows = "entries", truncated, totalbytes)),
+    view(summary(truncated, rows = "sorted", totalbytes, note, cache))
+)]
+pub struct TrashList {
+    rows: Vec<String>
+    truncated: bool
+    #[json(with = "decimal")]
+    totalbytes: u64
+    #[json(rename = "n", skip_if_none)]
+    note: Option<String>
+    #[json(skip)]
+    cache: i64
+}
+
+fn main() {
+    let list = TrashList {
+        rows: vec!["a".to_string(), "b".to_string()],
+        truncated: false,
+        totalbytes: 42,
+        note: Some("x".to_string()),
+        cache: 7,
+    }
+    let listing = json::to_string(&list.to_json_listing())
+    println("{listing}")
+    let summary = json::to_string(&list.to_json_summary())
+    println("{summary}")
+    let empty = TrashList {
+        rows: Vec::new(),
+        truncated: true,
+        totalbytes: 0,
+        note: None,
+        cache: 0,
+    }
+    println("{}", json::to_string(&empty.to_json_summary()))
+    println("{}", json::to_string(&list))
+    let hand = json!({"entries": ["a", "b"], "truncated": false, "totalbytes": "42"})
+    let hand_summary = json!({
+        "truncated": false,
+        "sorted": ["a", "b"],
+        "totalbytes": "42",
+        "n": "x",
+        "cache": 7,
+    })
+    let hand_empty = json!({"truncated": true, "sorted": [], "totalbytes": "0", "cache": 0})
+    println(
+        "{} {} {}",
+        json::to_string(&hand) == listing,
+        json::to_string(&hand_summary) == summary,
+        json::to_string(&hand_empty) == json::to_string(&empty.to_json_summary()),
+    )
+}

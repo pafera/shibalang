@@ -1,0 +1,260 @@
+//! `html2text::config` without css (`lib.rs:2853-2962`, `3265-3331`): the builder,
+//! the render tree type and `parse`.
+use html::Dom
+
+use pkg::build::dom_to_render_tree
+use pkg::decorator::PlainDecorator
+use pkg::decorator::TextDecorator
+use pkg::decorator::TrivialDecorator
+use pkg::error::Error
+use pkg::lines::Line
+use pkg::render::render_tree_to_string
+use pkg::style::PseudoRule
+use pkg::style::StyleData
+use pkg::subrender::RenderOptions
+use pkg::subrender::SubRenderer
+use pkg::tree::HtmlContext
+use pkg::tree::ImageRenderMode
+use pkg::tree::MIN_WIDTH
+use pkg::tree::RenderNode
+use pkg::tree::write_tree
+
+/// A parsed document as a render tree; `Display` is html2text's dump.
+pub struct RenderTree { pub root: RenderNode }
+
+impl std::fmt::Display for RenderTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let mut out = "Render tree:\n".to_string()
+        write_tree(&self.root, 1, &mut out)
+        f.write_str(&out)
+    }
+}
+
+/// The HTML processing configuration.
+pub struct Config<D> {
+    pub decorator: D
+    pub max_wrap_width: Option<usize>
+    pub style: StyleData
+    pub pad_block_width: bool
+    pub allow_width_overflow: bool
+    pub min_wrap_width: usize
+    pub raw: bool
+    pub draw_borders: bool
+    pub wrap_links: bool
+    pub include_link_footnotes: bool
+    pub use_unicode_strikeout: bool
+    pub image_mode: ImageRenderMode
+}
+
+impl<D> Config<D> where D: TextDecorator {
+    /// Make the `HtmlContext`.
+    pub fn make_context(&self) -> HtmlContext {
+        HtmlContext {
+            style_data: self.style.clone(),
+            max_wrap_width: self.max_wrap_width,
+            pad_block_width: self.pad_block_width,
+            allow_width_overflow: self.allow_width_overflow,
+            min_wrap_width: self.min_wrap_width,
+            raw: self.raw,
+            draw_borders: self.draw_borders,
+            wrap_links: self.wrap_links,
+            include_link_footnotes: self.include_link_footnotes,
+            use_unicode_strikeout: self.use_unicode_strikeout,
+            image_mode: self.image_mode,
+        }
+    }
+    /// Parse the HTML (UTF-8, ill-formed sequences become U+FFFD) into a DOM; scripting is off.
+    pub fn parse_html(&self, input: &[u8]) -> Dom {
+        html::parse_document_bytes(input)
+    }
+    /// Convert an HTML DOM into a `RenderTree`.
+    pub fn dom_to_render_tree(&self, dom: &Dom) -> Result<RenderTree, Error> {
+        match dom_to_render_tree(dom, &self.make_context())? {
+            Some(root) => Ok(RenderTree { root })
+            None => Err(Error::Fail)
+        }
+    }
+    /// Parse with a context.
+    pub fn do_parse(&self, context: &HtmlContext, input: &[u8]) -> Result<RenderTree, Error> {
+        let dom = self.parse_html(input)
+        match dom_to_render_tree(&dom, context)? {
+            Some(root) => Ok(RenderTree { root })
+            None => Err(Error::Fail)
+        }
+    }
+    /// Reads HTML from `input` and returns text wrapped to `width` columns.
+    pub fn string_from_read(self, input: &[u8], width: usize) -> Result<String, Error> {
+        let context = self.make_context()
+        let tree = self.do_parse(&context, input)?
+        render_with_context(tree, &context, width, self.decorator)?.into_string()
+    }
+    /// Like `string_from_read`, as lines.
+    pub fn lines_from_read(self, input: &[u8], width: usize) -> Result<Vec<Line>, Error> {
+        let context = self.make_context()
+        let tree = self.do_parse(&context, input)?
+        lines_of(render_with_context(tree, &context, width, self.decorator)?)
+    }
+    /// Renders an existing `RenderTree` into a string.
+    pub fn render_to_string(&self, render_tree: RenderTree, width: usize) -> Result<String, Error> {
+        let sub = render_with_context(
+            render_tree,
+            &self.make_context(),
+            width,
+            self.decorator.make_subblock_decorator(),
+        )?
+        sub.into_string()
+    }
+    /// Renders an existing `RenderTree` into lines.
+    pub fn render_to_lines(&self, render_tree: RenderTree, width: usize) -> Result<
+        Vec<Line>,
+        Error,
+    > {
+        let sub = render_with_context(
+            render_tree,
+            &self.make_context(),
+            width,
+            self.decorator.make_subblock_decorator(),
+        )?
+        lines_of(sub)
+    }
+    pub fn pad_block_width(mut self) -> Config<D> {
+        self.pad_block_width = true
+        self
+    }
+    pub fn max_wrap_width(mut self, wrap_width: usize) -> Config<D> {
+        self.max_wrap_width = Some(wrap_width)
+        self
+    }
+    pub fn allow_width_overflow(mut self) -> Config<D> {
+        self.allow_width_overflow = true
+        self
+    }
+    pub fn min_wrap_width(mut self, min_wrap_width: usize) -> Config<D> {
+        self.min_wrap_width = min_wrap_width
+        self
+    }
+    pub fn raw_mode(mut self, raw: bool) -> Config<D> {
+        self.raw = raw
+        self.draw_borders = false
+        self
+    }
+    pub fn no_table_borders(mut self) -> Config<D> {
+        self.draw_borders = false
+        self
+    }
+    pub fn no_link_wrapping(mut self) -> Config<D> {
+        self.wrap_links = false
+        self
+    }
+    pub fn unicode_strikeout(mut self, use_unicode: bool) -> Config<D> {
+        self.use_unicode_strikeout = use_unicode
+        self
+    }
+    /// `*` around `em`/`dt`, `**` around `strong`/`b`, `` ` `` around `code`.
+    pub fn do_decorate(mut self) -> Config<D> {
+        let rules = [("em", "*"), ("dt", "*"), ("strong", "**"), ("b", "**"), ("code", "`")]
+        for (element, content) in rules {
+            for after in [false, true] {
+                self.style.agent_rules.push(
+                    PseudoRule {
+                        element: element.to_string(),
+                        after,
+                        content: content.to_string(),
+                    },
+                )
+            }
+        }
+        self
+    }
+    pub fn link_footnotes(mut self, include_footnotes: bool) -> Config<D> {
+        self.include_link_footnotes = include_footnotes
+        self
+    }
+    pub fn empty_img_mode(mut self, img_mode: ImageRenderMode) -> Config<D> {
+        self.image_mode = img_mode
+        self
+    }
+}
+
+/// A config with the given decorator and the defaults.
+pub fn with_decorator<D>(decorator: D) -> Config<D> where D: TextDecorator {
+    Config {
+        decorator,
+        max_wrap_width: None,
+        style: StyleData::default(),
+        pad_block_width: false,
+        allow_width_overflow: false,
+        min_wrap_width: MIN_WIDTH,
+        raw: false,
+        draw_borders: true,
+        wrap_links: true,
+        include_link_footnotes: false,
+        use_unicode_strikeout: true,
+        image_mode: ImageRenderMode::IgnoreEmpty,
+    }
+}
+
+/// `config::plain()`: `PlainDecorator`, decorated, link footnotes on.
+pub fn plain() -> Config<PlainDecorator> {
+    with_decorator(PlainDecorator::new()).do_decorate().link_footnotes(true)
+}
+
+/// `config::plain_no_decorate()`.
+pub fn plain_no_decorate() -> Config<PlainDecorator> {
+    with_decorator(PlainDecorator::new())
+}
+
+/// `html2text::parse`: the render tree under the trivial decorator.
+pub fn parse(input: &[u8]) -> Result<RenderTree, Error> {
+    let cfg = with_decorator(TrivialDecorator::new())
+    cfg.do_parse(&cfg.make_context(), input)
+}
+
+fn lines_of<D>(sub: SubRenderer<D>) -> Result<Vec<Line>, Error> where D: TextDecorator {
+    let mut out = Vec::new()
+    for l in sub.into_lines()? {
+        out.push(l.into_line())
+    }
+    Ok(out)
+}
+
+/// `RenderTree::render_with_context`: a width of 0 is `TooNarrow`.
+pub fn render_with_context<D>(
+    tree: RenderTree,
+    context: &HtmlContext,
+    width: usize,
+    decorator: D,
+) -> Result<SubRenderer<D>, Error> where D: TextDecorator {
+    if width == 0 {
+        return Err(Error::TooNarrow)
+    }
+    let options = RenderOptions {
+        wrap_width: context.max_wrap_width,
+        allow_width_overflow: context.allow_width_overflow,
+        pad_block_width: context.pad_block_width,
+        raw: context.raw,
+        draw_borders: context.draw_borders,
+        wrap_links: context.wrap_links,
+        include_link_footnotes: context.include_link_footnotes,
+        use_unicode_strikeout: context.use_unicode_strikeout,
+        img_mode: context.image_mode,
+    }
+    let test_decorator = decorator.make_subblock_decorator()
+    let builder = SubRenderer::new(width, options, decorator)
+    render_tree_to_string(context, builder, &test_decorator, tree.root)
+}
+
+/// `html2text::from_read_with_decorator`.
+pub fn from_read_with_decorator<D>(input: &[u8], width: usize, decorator: D) -> Result<
+    String,
+    Error,
+> where D: TextDecorator {
+    with_decorator(decorator).string_from_read(input, width)
+}
+
+/// `html2text::from_read`: plain text wrapped to `width` columns.
+///
+/// `rowspan="0"` makes the crate panic (division by zero); here it is `Error::Panic`.
+pub fn from_read(input: &[u8], width: usize) -> Result<String, Error> {
+    plain().string_from_read(input, width)
+}

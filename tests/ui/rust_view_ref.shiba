@@ -1,0 +1,19 @@
+// Rust's `&Path` is the view struct `Path`, which holds the borrow.
+use std::path::Path
+use std::path::PathBuf
+
+struct Holder<'a> { p: &'a Path }
+//~ W0006 5:24
+//~ fix:
+
+fn name(p: &Path) -> String {
+//~ W0006 9:12
+//~ fix:
+    p.display().to_string()
+}
+
+fn main() {
+    let p = PathBuf::from("/tmp")
+    let hold = Holder { p: &p }
+    println("{} {}", name(&p), name(hold.p))
+}

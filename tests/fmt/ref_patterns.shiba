@@ -1,0 +1,13 @@
+fn main() {
+    let t = (String::new(), 1)
+    let (ref   a, ref  mut b) = t
+    match Some(1) {
+        Some(ref x@1) => println("{}", x)
+        ref   y => println("{:?}", y)
+    }
+    match (&1, &mut 2) {
+        (&(mut  a), &mut  b) => println("{} {}", a, b)
+        (&( 0..=2 ), &mut  ref mut c) => println("{}", c)
+        (&(d), _) => println("{}", d)
+    }
+}

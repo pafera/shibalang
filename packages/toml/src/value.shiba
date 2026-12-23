@@ -1,0 +1,747 @@
+// ! The parsed value, datetimes and the error type.
+use std::collections::Map
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::json
+
+/// A table: string keys in the order the document gave them.
+pub type Table = Map<String, Value>
+
+/// A parsed TOML value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    String(String)
+    Integer(i64)
+    Float(f64)
+    Boolean(bool)
+    Datetime(Datetime)
+    Array(Vec<Value>)
+    Table(Table)
+}
+
+/// The date part of a datetime.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Date {
+    pub year: u16
+    pub month: u8
+    pub day: u8
+}
+
+/// The time part of a datetime; `second` is `None` for `07:32`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Time {
+    pub hour: u8
+    pub minute: u8
+    pub second: Option<u8>
+    pub nanosecond: Option<u32>
+}
+
+/// A UTC offset: `Z`, or a signed number of minutes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Offset {
+    Z
+    Minutes(i16)
+}
+
+/// A datetime, date or time exactly as the document wrote it (`text`) with the
+/// fields it parsed to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Datetime {
+    pub text: String
+    pub date: Option<Date>
+    pub time: Option<Time>
+    pub offset: Option<Offset>
+}
+
+/// Why a document did not parse (or write, or read as a type). `line` and
+/// `col` are 1-based, `col` in characters; both are 0 when the error has no
+/// position in a text. `message` is the bare text (the `toml` crate's
+/// `message()`); `Display` is the crate's full rendering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TomlError {
+    pub line: usize
+    pub col: usize
+    pub message: String
+    /// The byte range of the offending text in the source, when known.
+    pub span: Option<(usize, usize)>
+    /// The key path of a typed-read failure, outermost first.
+    pub keys: Vec<String>
+    pub(package) input: Option<String>
+    /// Whether this is a read error (`Display` ends in a newline, like `toml::de::Error`).
+    pub(package) de: bool
+}
+
+impl TomlError {
+    /// An error without a position.
+    pub fn new(message: &str) -> TomlError {
+        TomlError {
+            line: 0,
+            col: 0,
+            message: String::from(message),
+            span: None,
+            keys: Vec::new(),
+            input: None,
+            de: false,
+        }
+    }
+    /// An error at bytes `start..end` of `text`.
+    pub fn spanned(text: &str, start: usize, end: usize, message: &str) -> TomlError {
+        let (line, col) = line_col(text, start)
+        TomlError {
+            line,
+            col,
+            message: String::from(message),
+            span: Some((start, end)),
+            keys: Vec::new(),
+            input: Some(String::from(text)),
+            de: true,
+        }
+    }
+    /// The same error placed at `start..end` of `text`.
+    pub fn placed(mut self, text: &str, start: usize, end: usize) -> TomlError {
+        let (line, col) = line_col(text, start)
+        self.line = line
+        self.col = col
+        self.span = Some((start, end))
+        self.input = Some(String::from(text))
+        self.de = true
+        self
+    }
+    /// The `toml` crate's `Display` text: with a span, `TOML parse error at
+    /// line L, column C`, the line, a caret line and the message; without,
+    /// the message and an `in `a.b`` line for a key path.
+    pub fn render(&self) -> String {
+        let mut out = String::new()
+        let mut context = false
+        if let (Some(text), Some((start, end))) = (&self.input, self.span) {
+            context = true
+            let (line, col) = translate_position(text.as_bytes(), start)
+            let number = (line + 1).to_string()
+            let content = text.split('\n').nth(line).unwrap_or("")
+            let mut width = end.saturating_sub(start)
+            let room = content.len().saturating_sub(col)
+            if width > room {
+                width = room
+            }
+            out.push_str(&format("TOML parse error at line {}, column {}\n", line + 1, col + 1))
+            let pad = " ".repeat(number.len() + 1)
+            out.push_str(&format("{pad}|\n{number} | {content}\n{pad}|"))
+            out.push_str(&" ".repeat(col + 1))
+            out.push('^')
+            out.push_str(&"^".repeat(width.saturating_sub(1)))
+            out.push('\n')
+        }
+        out.push_str(&self.message)
+        out.push('\n')
+        if !context && !self.keys.is_empty() {
+            out.push_str(&format("in `{}`\n", self.keys.join(".")))
+        }
+        out
+    }
+}
+
+/// The 1-based line and character column of byte offset `at`.
+pub fn line_col(text: &str, at: usize) -> (usize, usize) {
+    let b = text.as_bytes()
+    let end = if at > b.len() {
+        b.len()
+    } else {
+        at
+    }
+    let mut line = 1
+    let mut start = 0
+    let mut i = 0
+    while i < end {
+        if b[i] == b'\n' {
+            line += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    let mut col = 1
+    i = start
+    while i < end {
+        if (b[i] & 0xC0) != 0x80 {
+            col += 1
+        }
+        i += 1
+    }
+    (line, col)
+}
+
+/// The `toml` crate's `translate_position`: 0-based line and character column
+/// of byte `index` (one past the end allowed).
+pub fn translate_position(input: &[u8], index: usize) -> (usize, usize) {
+    if input.is_empty() {
+        return (0, index)
+    }
+    let safe = if index > input.len() - 1 {
+        input.len() - 1
+    } else {
+        index
+    }
+    let offset = index - safe
+    let mut line_start = 0
+    let mut k = safe
+    while k > 0 {
+        if input[k - 1] == b'\n' {
+            line_start = k
+            break
+        }
+        k -= 1
+    }
+    let mut line = 0
+    let mut j = 0
+    while j < line_start {
+        if input[j] == b'\n' {
+            line += 1
+        }
+        j += 1
+    }
+    let slice = input[line_start..safe + 1].to_vec()
+    let column = match String::from_utf8(slice) {
+        Ok(text) => text.chars().count() - 1
+        Err(_) => safe - line_start
+    }
+    (line, column + offset)
+}
+
+impl Display for TomlError {
+    fn fmt(&self, f: &mut Formatter) {
+        if self.de || !self.keys.is_empty() {
+            f.write_str(&self.render())
+        } else {
+            f.write_str(&self.message)
+        }
+    }
+}
+
+impl Error for TomlError {}
+
+impl Value {
+    /// `string`, `integer`, `float`, `boolean`, `datetime`, `array` or `table`.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::String(_) => "string"
+            Value::Integer(_) => "integer"
+            Value::Float(_) => "float"
+            Value::Boolean(_) => "boolean"
+            Value::Datetime(_) => "datetime"
+            Value::Array(_) => "array"
+            Value::Table(_) => "table"
+        }
+    }
+    /// The text of a string.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(text) => Some(text.as_str())
+            _ => None
+        }
+    }
+    /// An integer.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Integer(n) => Some(*n)
+            _ => None
+        }
+    }
+    /// A float (an integer is not converted).
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(n) => Some(*n)
+            _ => None
+        }
+    }
+    /// A boolean.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Boolean(b) => Some(*b)
+            _ => None
+        }
+    }
+    /// A datetime.
+    pub fn as_datetime(&self) -> Option<&Datetime> {
+        match self {
+            Value::Datetime(d) => Some(d)
+            _ => None
+        }
+    }
+    /// An array.
+    pub fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::Array(items) => Some(items)
+            _ => None
+        }
+    }
+    /// A table.
+    pub fn as_table(&self) -> Option<&Table> {
+        match self {
+            Value::Table(table) => Some(table)
+            _ => None
+        }
+    }
+    /// The member `key` of a table.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Table(table) => table.get(key)
+            _ => None
+        }
+    }
+    /// The element `index` of an array.
+    pub fn at(&self, index: usize) -> Option<&Value> {
+        match self {
+            Value::Array(items) => items.get(index)
+            _ => None
+        }
+    }
+    /// The value at a dotted-free path of keys and array indexes (`["a", "0"]`).
+    pub fn path(&self, path: &[&str]) -> Option<&Value> {
+        let mut at = self
+        for step in path {
+            at = match at {
+                Value::Table(table) => table.get(*step)?
+                Value::Array(items) => items.get(step.parse::<usize>().ok()?)?
+                _ => return None
+            }
+        }
+        Some(at)
+    }
+    /// This value as `std::json`, the bridge typed reading goes through:
+    /// datetimes are their canonical text.
+    pub fn to_json(&self) -> json::Value {
+        match self {
+            Value::String(text) => json::Value::String(text.clone())
+            Value::Integer(n) => json::Value::Number(json::Number::from_i64(*n))
+            Value::Float(n) => json::Value::Number(json::Number::from_f64(*n))
+            Value::Boolean(b) => json::Value::Bool(*b)
+            Value::Datetime(d) => json::Value::String(d.canonical())
+            Value::Array(items) => {
+                let mut out = Vec::with_capacity(items.len())
+                for item in items {
+                    out.push(item.to_json())
+                }
+                json::Value::Array(out)
+            }
+            Value::Table(table) => {
+                let mut out = json::Object::new()
+                for (key, value) in table.iter() {
+                    out.insert(key.clone(), value.to_json())
+                }
+                json::Value::Object(out)
+            }
+        }
+    }
+}
+
+fn two(out: &mut String, n: u32) {
+    if n < 10 {
+        out.push('0')
+    }
+    out.push_str(&n.to_string())
+}
+
+impl Datetime {
+    /// The text `toml` writes for it: `T` between date and time, `Z` upper
+    /// case, a trimmed fraction.
+    pub fn canonical(&self) -> String {
+        let mut out = String::new()
+        if let Some(date) = &self.date {
+            let year = date.year as u32
+            if year < 1000 {
+                out.push('0')
+            }
+            if year < 100 {
+                out.push('0')
+            }
+            if year < 10 {
+                out.push('0')
+            }
+            out.push_str(&year.to_string())
+            out.push('-')
+            two(&mut out, date.month as u32)
+            out.push('-')
+            two(&mut out, date.day as u32)
+        }
+        if let Some(time) = &self.time {
+            if self.date.is_some() {
+                out.push('T')
+            }
+            two(&mut out, time.hour as u32)
+            out.push(':')
+            two(&mut out, time.minute as u32)
+            let second = match time.second {
+                Some(s) => Some(s)
+                None => if time.nanosecond.is_some() {
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            if let Some(s) = second {
+                out.push(':')
+                two(&mut out, s as u32)
+            }
+            if let Some(nanos) = time.nanosecond {
+                let mut digits = nanos.to_string()
+                while digits.len() < 9 {
+                    digits.insert(0, '0')
+                }
+                let trimmed = digits.trim_end_matches('0')
+                out.push('.')
+                if trimmed.is_empty() {
+                    out.push('0')
+                } else {
+                    out.push_str(trimmed)
+                }
+            }
+        }
+        match &self.offset {
+            Some(Offset::Z) => out.push('Z')
+            Some(Offset::Minutes(total)) => {
+                let mut minutes = *total as i32
+                if minutes < 0 {
+                    minutes = -minutes
+                    out.push('-')
+                } else {
+                    out.push('+')
+                }
+                two(&mut out, (minutes / 60) as u32)
+                out.push(':')
+                two(&mut out, (minutes % 60) as u32)
+            }
+            None => {}
+        }
+        out
+    }
+    /// Parse `text` as a TOML date, time or datetime (`T`, `t` or a space between date and
+    /// time).
+    pub fn parse(text: &str) -> Result<Datetime, String> {
+        // A port of `toml_datetime`'s `FromStr`: its token lexer and its messages.
+        let fail = fn(what: &str, expected: &str) -> Result<Datetime, String> {
+            Err(dt_error(what, expected))
+        }
+        let mut lex = DtLex {
+            b: text.as_bytes(),
+            at: 0,
+        }
+        let mut date: Option<Date> = None
+        let mut time: Option<Time> = None
+        let mut offset: Option<Offset> = None
+        let Some(digits) = lex.next() else {
+            return fail("datetime", "year or hour")
+        }
+        if digits.kind != Dt::Digits {
+            return fail("datetime", "year or hour")
+        }
+        let Some(sep) = lex.next() else {
+            return fail("datetime", "`-` (YYYY-MM) or `:` (HH:MM)")
+        }
+        if sep.kind == Dt::Dash {
+            let year = digits
+            let Some(month) = lex.next() else {
+                return fail("date", "month")
+            }
+            if month.kind != Dt::Digits {
+                return fail("date", "month")
+            }
+            let Some(dash) = lex.next() else {
+                return fail("date", "`-` (MM-DD)")
+            }
+            if dash.kind != Dt::Dash {
+                return fail("date", "`-` (MM-DD)")
+            }
+            let Some(day) = lex.next() else {
+                return fail("date", "day")
+            }
+            if day.kind != Dt::Digits {
+                return fail("date", "day")
+            }
+            if year.len != 4 {
+                return fail("date", "a four-digit year (YYYY)")
+            }
+            if month.len != 2 {
+                return fail("date", "a two-digit month (MM)")
+            }
+            if day.len != 2 {
+                return fail("date", "a two-digit day (DD)")
+            }
+            let (y, m, d) = (year.value, month.value, day.value)
+            if m < 1 || m > 12 {
+                return fail("date", "month between 01 and 12")
+            }
+            let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+            let (most, expected) = match m {
+                2 => if leap {
+                    (29, "day between 01 and 29")
+                } else {
+                    (28, "day between 01 and 28")
+                }
+                4 | 6 | 9 | 11 => (30, "day between 01 and 30")
+                _ => (31, "day between 01 and 31")
+            }
+            if d < 1 || d > most {
+                return fail("date", expected)
+            }
+            date = Some(
+                Date {
+                    year: y as u16,
+                    month: m as u8,
+                    day: d as u8,
+                },
+            )
+        } else if sep.kind == Dt::Colon {
+            lex.at = 0
+        } else {
+            return fail("datetime", "`-` (YYYY-MM) or `:` (HH:MM)")
+        }
+        let partial_time = if date.is_some() {
+            let mark = lex.at
+            match lex.next() {
+                Some(token) => {
+                    if token.kind == Dt::T || token.kind == Dt::Space {
+                        true
+                    } else {
+                        return fail("date-time", "`T` between date and time")
+                    }
+                }
+                None => {
+                    lex.at = mark
+                    false
+                }
+            }
+        } else {
+            true
+        }
+        if partial_time {
+            let Some(hour) = lex.next() else {
+                return fail("time", "hour")
+            }
+            if hour.kind != Dt::Digits {
+                return fail("time", "hour")
+            }
+            let Some(colon) = lex.next() else {
+                return fail("time", "`:` (HH:MM)")
+            }
+            if colon.kind != Dt::Colon {
+                return fail("time", "`:` (HH:MM)")
+            }
+            let Some(minute) = lex.next() else {
+                return fail("time", "minute")
+            }
+            if minute.kind != Dt::Digits {
+                return fail("time", "minute")
+            }
+            let mut second: Option<DtTok> = None
+            if lex.peek_kind() == Some(Dt::Colon) {
+                lex.next()
+                let Some(s) = lex.next() else {
+                    return fail("time", "second")
+                }
+                if s.kind != Dt::Digits {
+                    return fail("time", "second")
+                }
+                second = Some(s)
+            }
+            let mut nanos: Option<u32> = None
+            if second.is_some() && lex.peek_kind() == Some(Dt::Dot) {
+                lex.next()
+                let Some(f) = lex.next() else {
+                    return fail("time", "nanosecond")
+                }
+                if f.kind != Dt::Digits {
+                    return fail("time", "nanosecond")
+                }
+                let mut n: u32 = 0
+                let mut place: u32 = 100000000
+                let mut i = f.start
+                while i < f.start + f.len && place > 0 {
+                    n += (lex.b[i] - b'0') as u32 * place
+                    place /= 10
+                    i += 1
+                }
+                nanos = Some(n)
+            }
+            if hour.len != 2 {
+                return fail("time", "a two-digit hour (HH)")
+            }
+            if minute.len != 2 {
+                return fail("time", "a two-digit minute (MM)")
+            }
+            if let Some(s) = &second {
+                if s.len != 2 {
+                    return fail("time", "a two-digit second (SS)")
+                }
+            }
+            if hour.value > 23 {
+                return fail("time", "hour between 00 and 23")
+            }
+            if minute.value > 59 {
+                return fail("time", "minute between 00 and 59")
+            }
+            let sec = match &second {
+                Some(s) => s.value
+                None => 0
+            }
+            if sec > 60 {
+                return fail("time", "second between 00 and 60")
+            }
+            time = Some(
+                Time {
+                    hour: hour.value as u8,
+                    minute: minute.value as u8,
+                    second: second.map(fn(s: DtTok) -> u8 { s.value as u8 }),
+                    nanosecond: nanos,
+                },
+            )
+        }
+        if date.is_some() && time.is_some() {
+            if let Some(token) = lex.next() {
+                if token.kind == Dt::Z {
+                    offset = Some(Offset::Z)
+                } else if token.kind == Dt::Plus || token.kind == Dt::Dash {
+                    let negative = token.kind == Dt::Dash
+                    let Some(hours) = lex.next() else {
+                        return fail("offset", "hour")
+                    }
+                    if hours.kind != Dt::Digits {
+                        return fail("offset", "hour")
+                    }
+                    let Some(colon) = lex.next() else {
+                        return fail("offset", "`:` (HH:MM)")
+                    }
+                    if colon.kind != Dt::Colon {
+                        return fail("offset", "`:` (HH:MM)")
+                    }
+                    let Some(minutes) = lex.next() else {
+                        return fail("offset", "minute")
+                    }
+                    if minutes.kind != Dt::Digits {
+                        return fail("offset", "minute")
+                    }
+                    if hours.len != 2 {
+                        return fail("offset", "a two-digit hour (HH)")
+                    }
+                    if minutes.len != 2 {
+                        return fail("offset", "a two-digit minute (MM)")
+                    }
+                    if hours.value > 23 {
+                        return fail("offset", "hours between 00 and 23")
+                    }
+                    if minutes.value > 59 {
+                        return fail("offset", "minutes between 00 and 59")
+                    }
+                    let total = (hours.value * 60 + minutes.value) as i16
+                    offset = Some(
+                        Offset::Minutes(
+                            if negative {
+                                -total
+                            } else {
+                                total
+                            },
+                        ),
+                    )
+                } else {
+                    return fail("offset", "`Z`, +OFFSET, -OFFSET")
+                }
+            }
+        }
+        if lex.at < lex.b.len() {
+            return Err(String::from("invalid datetime"))
+        }
+        Ok(
+            Datetime {
+                text: String::from(text),
+                date,
+                time,
+                offset,
+            },
+        )
+    }
+}
+
+fn dt_error(what: &str, expected: &str) -> String {
+    format("invalid {what}, expected {expected}")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dt {
+    Digits
+    Dash
+    Colon
+    Dot
+    T
+    Space
+    Z
+    Plus
+    Unknown
+}
+
+#[derive(Clone, Copy)]
+struct DtTok {
+    kind: Dt
+    start: usize
+    len: usize
+    /// The leading digits' value (the first nine), for `Digits`.
+    value: u32
+}
+
+/// `toml_datetime`'s token lexer.
+struct DtLex<'a> {
+    b: &'a [u8]
+    at: usize
+}
+
+impl<'a> DtLex<'a> {
+    fn next(&mut self) -> Option<DtTok> {
+        if self.at >= self.b.len() {
+            return None
+        }
+        let start = self.at
+        let c = self.b[start]
+        let mut value: u32 = 0
+        let (kind, len) = if c >= b'0' && c <= b'9' {
+            let mut i = start
+            while i < self.b.len() && self.b[i] >= b'0' && self.b[i] <= b'9' {
+                if i - start < 9 {
+                    value = value * 10 + (self.b[i] - b'0') as u32
+                }
+                i += 1
+            }
+            (Dt::Digits, i - start)
+        } else if c == b'-' {
+            (Dt::Dash, 1)
+        } else if c == b':' {
+            (Dt::Colon, 1)
+        } else if c == b'T' || c == b't' {
+            (Dt::T, 1)
+        } else if c == b' ' {
+            (Dt::Space, 1)
+        } else if c == b'Z' || c == b'z' {
+            (Dt::Z, 1)
+        } else if c == b'+' {
+            (Dt::Plus, 1)
+        } else if c == b'.' {
+            (Dt::Dot, 1)
+        } else {
+            (Dt::Unknown, self.b.len() - start)
+        }
+        self.at = start + len
+        Some(
+            DtTok {
+                kind,
+                start,
+                len,
+                value,
+            },
+        )
+    }
+    fn peek_kind(&self) -> Option<Dt> {
+        let mut copy = DtLex {
+            b: self.b,
+            at: self.at,
+        }
+        copy.next().map(fn(t: DtTok) -> Dt { t.kind })
+    }
+}

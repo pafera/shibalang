@@ -1,0 +1,40 @@
+use std::fmt::Display
+use std::fmt::Formatter
+// `std::sync::mpsc`: Rust's path for the channel of `std::sync`.
+pub use std::sync::IntoIter
+pub use std::sync::Iter
+pub use std::sync::Receiver
+pub use std::sync::RecvError
+pub use std::sync::SendError
+pub use std::sync::SendTimeoutError
+pub use std::sync::SendUntilError
+pub use std::sync::Sender
+pub use std::sync::TryIter
+pub use std::sync::TryRecvError
+pub use std::sync::TrySendError
+pub use std::sync::channel
+pub use std::sync::sync_channel
+
+/// Rust's `SyncSender`: `sync_channel`'s sender, bounded, whose `send` blocks
+/// while the channel is full and whose `try_send` errs `Full`.
+pub type SyncSender<T> = std::sync::Sender<T>
+
+/// Why `recv_timeout` returned no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecvTimeoutError {
+    /// Nothing came in time, but a sender remains.
+    Timeout
+    /// Nothing is queued and every sender is gone.
+    Disconnected
+}
+
+impl Display for RecvTimeoutError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            RecvTimeoutError::Timeout => formatter.pad("timed out waiting on channel")
+            RecvTimeoutError::Disconnected => {
+                formatter.pad("channel is empty and sending half is closed")
+            }
+        }
+    }
+}

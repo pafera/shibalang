@@ -1,0 +1,522 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "# header comment\n\nserver_url   =   \"http://x\"  # trailing\n\n# about model\nmodel = 'm'\n\n[t]\n  k = 1 # c\n\n# end\n"
+      },
+      "input": "# header comment\n\nserver_url   =   \"http://x\"  # trailing\n\n# about model\nmodel = 'm'\n\n[t]\n  k = 1 # c\n\n# end\n",
+      "kind": "roundtrip",
+      "label": "comments_and_spacing"
+    },
+    {
+      "expected": {
+        "identical": false,
+        "to_string": "a = 1\n# c\nb = 2\n[t]\nc = 3\n"
+      },
+      "input": "a = 1\r\n# c\r\nb = 2\r\n[t]\r\nc = 3\r\n",
+      "kind": "roundtrip",
+      "label": "crlf"
+    },
+    {
+      "expected": {
+        "identical": false,
+        "to_string": "a = 1\n[t]\nb = 2\n"
+      },
+      "input": "a = 1\n[t]\nb = 2",
+      "kind": "roundtrip",
+      "label": "no_trailing_newline"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "sandbox_deny_netwrok = true\nfuture_key = { a = 1, b = [1, 2] }\n[future.table]\nx = 1\n"
+      },
+      "input": "sandbox_deny_netwrok = true\nfuture_key = { a = 1, b = [1, 2] }\n[future.table]\nx = 1\n",
+      "kind": "roundtrip",
+      "label": "unknown_keys"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "[[providers]]\nname = \"a\"\n\n[[providers]]\nname = \"b\"\n# last\n"
+      },
+      "input": "[[providers]]\nname = \"a\"\n\n[[providers]]\nname = \"b\"\n# last\n",
+      "kind": "roundtrip",
+      "label": "array_of_tables"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "p = [\n  1,\n  2, # two\n]\nq = { a = 1,   b = 2 }\n"
+      },
+      "input": "p = [\n  1,\n  2, # two\n]\nq = { a = 1,   b = 2 }\n",
+      "kind": "roundtrip",
+      "label": "inline_multiline"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "a.b.c = 1\n\"q k\" = 2\n[ x . y ]\nz = 3\n"
+      },
+      "input": "a.b.c = 1\n\"q k\" = 2\n[ x . y ]\nz = 3\n",
+      "kind": "roundtrip",
+      "label": "dotted_and_quoted"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "a = '''\nraw\n'''\nb = \"\"\"\nx\\\n  y\n\"\"\"\nc = 'lit'\n"
+      },
+      "input": "a = '''\nraw\n'''\nb = \"\"\"\nx\\\n  y\n\"\"\"\nc = 'lit'\n",
+      "kind": "roundtrip",
+      "label": "literal_and_multiline_strings"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "d = 1979-05-27T07:32:00Z\nf = 1e3\ng = 0xFF\nh = 1_000\ni = +5\n"
+      },
+      "input": "d = 1979-05-27T07:32:00Z\nf = 1e3\ng = 0xFF\nh = 1_000\ni = +5\n",
+      "kind": "roundtrip",
+      "label": "datetimes_floats"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": ""
+      },
+      "input": "",
+      "kind": "roundtrip",
+      "label": "empty"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "\n\n  \n"
+      },
+      "input": "\n\n  \n",
+      "kind": "roundtrip",
+      "label": "blank_lines_only"
+    },
+    {
+      "expected": {
+        "identical": true,
+        "to_string": "   [t]\n   a=1\n[   u   ]\nb  =  2\n"
+      },
+      "input": "   [t]\n   a=1\n[   u   ]\nb  =  2\n",
+      "kind": "roundtrip",
+      "label": "odd_indent_table_header"
+    },
+    {
+      "expected": {
+        "col": 5,
+        "line": 1,
+        "message": "string values must be quoted, expected literal string"
+      },
+      "input": "a = ",
+      "kind": "parse_error"
+    },
+    {
+      "expected": {
+        "col": 3,
+        "line": 1,
+        "message": "unclosed table, expected `]`"
+      },
+      "input": "[a\n",
+      "kind": "parse_error"
+    },
+    {
+      "expected": {
+        "col": 1,
+        "line": 2,
+        "message": "duplicate key"
+      },
+      "input": "a = 1\na = 2\n",
+      "kind": "parse_error"
+    },
+    {
+      "expected": {
+        "col": 7,
+        "line": 1,
+        "message": "invalid literal string, expected `'`"
+      },
+      "input": "a = 'x",
+      "kind": "parse_error"
+    },
+    {
+      "expected": "# keep\nserver_url = \"http://new\"\n# about model\nmodel = \"m\"\nunknown = 1\n",
+      "input": {
+        "existing": "# keep\nserver_url = \"http://old\"  # why\n# about model\nmodel = \"m\"\nunknown = 1\n",
+        "fresh": "server_url = \"http://new\"\nmodel = \"m\"\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "replace_value_keep_comments"
+    },
+    {
+      "expected": "a = 1\nb = \"new\"\n",
+      "input": {
+        "existing": "a = 1\n",
+        "fresh": "a = 1\nb = \"new\"\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "append_new_key"
+    },
+    {
+      "expected": "a = 1\n\n[t]\nx = 1\n",
+      "input": {
+        "existing": "a = 1\n",
+        "fresh": "a = 1\n\n[t]\nx = 1\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "append_new_table"
+    },
+    {
+      "expected": "server_url = \"x\"\n# tail\n",
+      "input": {
+        "existing": "server_url = \"x\"\nmodel = \"m\"\n# tail\n",
+        "fresh": "server_url = \"x\"\n",
+        "remove": [
+          "model",
+          "absent"
+        ]
+      },
+      "kind": "merge",
+      "label": "remove_known_key"
+    },
+    {
+      "expected": "[t]\nx = 5\n\n[u]\nz = 1\n",
+      "input": {
+        "existing": "[t]\n# c\nx = 1\ny = 2\n\n[u]\nz = 1\n",
+        "fresh": "[t]\nx = 5\n\n[u]\nz = 1\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "replace_table_with_table"
+    },
+    {
+      "expected": "[[p]]\nn = \"a\"\n\n[[p]]\nn = \"c\"\n\n[[p]]\nn = \"d\"\n",
+      "input": {
+        "existing": "[[p]]\nn = \"a\"  # c\n\n[[p]]\nn = \"b\"\n",
+        "fresh": "[[p]]\nn = \"a\"\n\n[[p]]\nn = \"c\"\n\n[[p]]\nn = \"d\"\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "replace_aot"
+    },
+    {
+      "expected": "a = 1\n\n[b ]\nk = 1\n",
+      "input": {
+        "existing": "a = 1\nb = 2\n",
+        "fresh": "a = 1\n\n[b]\nk = 1\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "scalar_to_table"
+    },
+    {
+      "expected": "a = 1\nb= 2\n",
+      "input": {
+        "existing": "a = 1\n\n[b]\nk = 1\n",
+        "fresh": "a = 1\nb = 2\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "table_to_scalar"
+    },
+    {
+      "expected": "a = 9\nb = 2\n",
+      "input": {
+        "existing": "a = 1\r\nb = 2\r\n",
+        "fresh": "a = 9\nb = 2\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "crlf_existing"
+    },
+    {
+      "expected": "a = 1\n[t]\nx = 2\n",
+      "input": {
+        "existing": "",
+        "fresh": "a = 1\n[t]\nx = 2\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "empty_existing"
+    },
+    {
+      "expected": "q = { a = 2, b = 3 }\n",
+      "input": {
+        "existing": "q = { a = 1 }\n",
+        "fresh": "q = { a = 2, b = 3 }\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "inline_table_value"
+    },
+    {
+      "expected": "l = [3]\n",
+      "input": {
+        "existing": "l = [1, 2]  # c\n",
+        "fresh": "l = [3]\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "array_value"
+    },
+    {
+      "expected": "s = \"basic\"\n",
+      "input": {
+        "existing": "s = 'literal'\n",
+        "fresh": "s = \"basic\"\n",
+        "remove": []
+      },
+      "kind": "merge",
+      "label": "string_style_changes"
+    },
+    {
+      "expected": "a = 5\nb = 2\n",
+      "input": {
+        "doc": "a = 1 # c\nb = 2\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "a"
+            ],
+            "value": 5
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "set_existing_int"
+    },
+    {
+      "expected": "name = 'new \"quoted\"'\n",
+      "input": {
+        "doc": "name = \"x\"  # c\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "name"
+            ],
+            "value": "new \"quoted\""
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "set_existing_string"
+    },
+    {
+      "expected": "a = 1\nz = true\n",
+      "input": {
+        "doc": "a = 1\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "z"
+            ],
+            "value": true
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "insert_top"
+    },
+    {
+      "expected": "[t]\na = 1\nn = \"v\"\n\n[u]\nb = 2\n",
+      "input": {
+        "doc": "[t]\na = 1\n\n[u]\nb = 2\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "t",
+              "n"
+            ],
+            "value": "v"
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "insert_in_table"
+    },
+    {
+      "expected": "[t]\na = 2.5\n",
+      "input": {
+        "doc": "[t]\na = 1 # c\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "t",
+              "a"
+            ],
+            "value": 2.5
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "set_in_table"
+    },
+    {
+      "expected": "a = 1\nl = [1, \"two\", 3.5]\n",
+      "input": {
+        "doc": "a = 1\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "l"
+            ],
+            "value": [
+              1,
+              "two",
+              3.5
+            ]
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "set_array"
+    },
+    {
+      "expected": "a = 1\nm = { j = \"x\", k = 1 }\n",
+      "input": {
+        "doc": "a = 1\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "m"
+            ],
+            "value": {
+              "j": "x",
+              "k": 1
+            }
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "set_inline_table"
+    },
+    {
+      "expected": "# h\na = 1\nc = 3\n",
+      "input": {
+        "doc": "# h\na = 1\nb = 2 # c\nc = 3\n",
+        "ops": [
+          {
+            "op": "remove",
+            "path": [
+              "b"
+            ],
+            "value": null
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "remove_top"
+    },
+    {
+      "expected": "[t]\nb = 2\n",
+      "input": {
+        "doc": "[t]\na = 1\nb = 2\n",
+        "ops": [
+          {
+            "op": "remove",
+            "path": [
+              "t",
+              "a"
+            ],
+            "value": null
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "remove_table_key"
+    },
+    {
+      "expected": "a = 1\n[u]\nc = 3\n",
+      "input": {
+        "doc": "a = 1\n[t]\nb = 2\n[u]\nc = 3\n",
+        "ops": [
+          {
+            "op": "remove",
+            "path": [
+              "t"
+            ],
+            "value": null
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "remove_table"
+    },
+    {
+      "expected": "",
+      "input": {
+        "doc": "a = 1\n",
+        "ops": [
+          {
+            "op": "remove",
+            "path": [
+              "a"
+            ],
+            "value": null
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "remove_last_key"
+    },
+    {
+      "expected": "a = 10\ne = \"x\"\n[t]\nc = 3\nd = 4\n",
+      "input": {
+        "doc": "a = 1\nb = 2\n[t]\nc = 3\n",
+        "ops": [
+          {
+            "op": "set",
+            "path": [
+              "a"
+            ],
+            "value": 10
+          },
+          {
+            "op": "remove",
+            "path": [
+              "b"
+            ],
+            "value": null
+          },
+          {
+            "op": "set",
+            "path": [
+              "t",
+              "d"
+            ],
+            "value": 4
+          },
+          {
+            "op": "set",
+            "path": [
+              "e"
+            ],
+            "value": "x"
+          }
+        ]
+      },
+      "kind": "edit",
+      "label": "many"
+    }
+  ],
+  "count": 41,
+  "family": "toml_edit",
+  "host_os": "macos",
+  "notes": "toml_edit 0.25 DocumentMut. roundtrip: parse then to_string. merge: exactly the C1 write path (doc[key] = fresh_item.clone() per top-level item of fresh, then doc.remove(k) for each remove). edit: set = table[last] = Item::Value(from JSON: string/int/float/bool/array/inline-table), remove = table.remove(last); parent tables auto-created with toml_edit::table().",
+  "reference": "shibacode 0.1.375"
+}

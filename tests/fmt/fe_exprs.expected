@@ -1,0 +1,37 @@
+fn exprs(t: ((i32, i32), i32), a: i32, b: i32) {
+    let c = (1 == 1) != (2 == 2)
+    let d = (a < b) == (b < a)
+    let e = t.0.1
+    let f = t.0.1
+    let g = 0xFF + 1_000 + 0b1010 + 0o17
+    let h = 1e300
+    let i = 1.5e-3f64
+    let j = 255u8
+    let k = &&a
+    let l = &&mut a
+    let m: &&i32 = &&a
+    let n = (a as usize) < b
+    let o = a as Vec<i32> < b
+    let p = a = b
+    let q = '\u{41}'
+    let r = "\x41\u{1F600}"
+    let s = a - (b - 1)
+    let u = (a + b) * (a - b)
+    // x
+    ////y
+    // 	tab
+}
+
+fn very_long_signature<TypeNumberOne, TypeNumberTwo>(
+    first_argument: TypeNumberOne,
+    second_argument: TypeNumberTwo,
+) -> i32 {
+    let total = first_argument_value +
+        second_argument_value +
+        third_argument_value +
+        fourth_argument_value +
+        fifth_argument_value
+    let wide = first_argument_value * second_argument_value -
+        third_argument_value / fourth_argument_value % fifth_argument_value
+    total
+}

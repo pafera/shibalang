@@ -1,0 +1,631 @@
+//! wasm: skip networking and threads (loopback servers run on threads)
+//! The HTTP/1.1 server — loopback round trips through the package's own
+//! client, the malformed-input answers, and a fuzz of the head parser.
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::string::String
+use std::sync::Arc
+use std::sync::CancelToken
+use std::thread
+use std::time::Duration
+use std::vec::Vec
+
+use pkg::Client
+use pkg::server::Admit
+use pkg::server::Framing
+use pkg::server::Handler
+use pkg::server::Head
+use pkg::server::Head0
+use pkg::server::Limits
+use pkg::server::Request
+use pkg::server::Response
+use pkg::server::Server
+use pkg::server::decode_chunked
+use pkg::server::parse_head
+use pkg::server::reason
+
+/// A server on a free loopback port, plus the token that stops it.
+fn start(handler: Handler) -> (String, CancelToken, thread::JoinHandle<()>) {
+    let server = Server::bind("127.0.0.1:0").unwrap()
+    let port = server.local_addr().unwrap().port()
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(handler, &mine)
+        },
+    )
+    (format("127.0.0.1:{port}"), token, handle)
+}
+
+/// A handler that echoes the method, route and body length.
+fn echo() -> Handler {
+    Arc::new(
+        fn(request: &Request) -> Response {
+            let text = format("{} {} {}", request.method, request.route(), request.body.len())
+            text_response(&text)
+        },
+    )
+}
+
+/// `Response::text`, spelled here so a test can build one in a closure.
+fn text_response(text: &str) -> Response {
+    let mut response = Response::new(200)
+    response.body = text.as_bytes().to_vec()
+    response
+}
+
+/// Send raw bytes and read whatever comes back, to the end.
+fn talk(addr: &str, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap()
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)))
+    stream.write_all(request).unwrap()
+    let mut data: Vec<u8> = Vec::new()
+    let mut buffer = [0u8; 4096]
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break
+            Ok(count) => data.extend_from_slice(&buffer[..count])
+            Err(_) => break
+        }
+    }
+    String::from_utf8_lossy(&data)
+}
+
+#[test]
+fn a_get_round_trips_through_the_client() {
+    let (addr, token, handle) = start(echo())
+    let mut response = Client::new().get(&format("http://{addr}/hello?q=1")).unwrap()
+    assert_eq(response.status, 200)
+    assert_eq(response.body.read_text(1024).unwrap().as_str(), "GET /hello 0")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_content_length_body_arrives_whole() {
+    let (addr, token, handle) = start(echo())
+    let body = b"abcde"
+    let request = format(
+        "POST /p HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len(),
+    )
+    let mut raw = request.as_bytes().to_vec()
+    raw.extend_from_slice(body)
+    let text = talk(&addr, &raw)
+    assert(text.contains("POST /p 5"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_chunked_body_arrives_decoded() {
+    let (addr, token, handle) = start(echo())
+    let request = format(
+        "POST /c HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6;x=1\r\n world\r\n0\r\n\r\n",
+    )
+    let text = talk(&addr, request.as_bytes())
+    assert(text.contains("POST /c 11"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn keep_alive_serves_two_requests_on_one_connection() {
+    let (addr, token, handle) = start(echo())
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)))
+    stream.write_all(format("GET /one HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes()).unwrap()
+    let first = read_one(&mut stream)
+    assert(first.contains("GET /one 0"), &first)
+    assert(first.contains("Connection: keep-alive"), &first)
+    stream.write_all(
+        format("GET /two HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    ).unwrap()
+    let second = read_one(&mut stream)
+    assert(second.contains("GET /two 0"), &second)
+    assert(second.contains("Connection: close"), &second)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_panicking_handler_gives_its_slot_back() {
+    let mut limits = Limits::default()
+    limits.max_connections = 2
+    let server = Server::bind("127.0.0.1:0").unwrap().limits(limits)
+    let port = server.local_addr().unwrap().port()
+    let handler: Handler = Arc::new(
+        fn(request: &Request) -> Response {
+            if request.route() == "/boom" {
+                panic("boom")
+            }
+            Response::text("ok")
+        },
+    )
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(handler, &mine)
+        },
+    )
+    let addr = format("127.0.0.1:{port}")
+    // Three panics against two slots: a slot a panicking worker kept would
+    // leave the accept loop asleep for good after the second.
+    for round in 0..3 {
+        let _ = talk(
+            &addr,
+            format("GET /boom HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+    }
+    let text = talk(
+        &addr,
+        format("GET /ok HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 200 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// One response: its head and the whole `Content-Length` body.
+fn read_one(stream: &mut TcpStream) -> String {
+    let mut data: Vec<u8> = Vec::new()
+    let mut buffer = [0u8; 4096]
+    loop {
+        let text = String::from_utf8_lossy(&data)
+        if let Some(at) = text.find("\r\n\r\n") {
+            let mut want = 0
+            for line in text[..at].split("\r\n") {
+                let lower = line.to_lowercase()
+                if lower.starts_with("content-length:") {
+                    want = lower[15..].trim().parse::<usize>().unwrap()
+                }
+            }
+            if data.len() >= at + 4 + want {
+                return text
+            }
+        }
+        let got = stream.read(&mut buffer).unwrap()
+        if got == 0 {
+            return String::from_utf8_lossy(&data)
+        }
+        data.extend_from_slice(&buffer[..got])
+    }
+}
+
+#[test]
+fn a_head_request_gets_headers_and_no_body() {
+    let (addr, token, handle) = start(
+        Arc::new(fn(_r: &Request) -> Response { Response::text("body that must not be sent") }),
+    )
+    let text = talk(
+        &addr,
+        format("HEAD /h HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    assert(text.contains("Content-Length: 26"), &text)
+    assert(!text.contains("must not be sent"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_bad_request_line_is_400_and_no_panic() {
+    let (addr, token, handle) = start(echo())
+    let text = talk(&addr, b"not-a-request\r\n\r\n")
+    assert(text.starts_with("HTTP/1.1 400 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn an_oversized_head_is_431() {
+    let (addr, token, handle) = start(echo())
+    let mut request = String::from("GET /x HTTP/1.1\r\n")
+    for index in 0..2000 {
+        request.push_str(&format("X-Pad-{index}: {}\r\n", "v".repeat(40)))
+    }
+    request.push_str("\r\n")
+    let text = talk(&addr, request.as_bytes())
+    assert(text.starts_with("HTTP/1.1 431 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_body_limit_above_the_default_is_honoured() {
+    let mut limits = Limits::default()
+    limits.body_bytes = 10 * 1024 * 1024
+    let server = Server::bind("127.0.0.1:0").unwrap().limits(limits)
+    let addr = format("127.0.0.1:{}", server.local_addr().unwrap().port())
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(echo(), &mine)
+        },
+    )
+    let size = 9 * 1024 * 1024
+    let mut request = format(
+        "POST /b HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n",
+    ).as_bytes().to_vec()
+    request.resize(request.len() + size, b'a')
+    let text = talk(&addr, &request)
+    assert(text.contains(&format("POST /b {size}")), &text)
+    let text = talk(
+        &addr,
+        format("POST /b HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 10485761\r\n\r\n").as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 413 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn an_oversized_body_is_413() {
+    let (addr, token, handle) = start(echo())
+    let text = talk(
+        &addr,
+        format("POST /b HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 999999999\r\n\r\n").as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 413 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// Serve `echo` with `limits` and, when given, `admit`.
+fn start_with(limits: Limits, admit: Option<Admit>) -> (
+    String,
+    CancelToken,
+    thread::JoinHandle<()>,
+) {
+    let mut server = Server::bind("127.0.0.1:0").unwrap().limits(limits)
+    if let Some(check) = admit {
+        server = server.admit(check)
+    }
+    let port = server.local_addr().unwrap().port()
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(echo(), &mine)
+        },
+    )
+    (format("127.0.0.1:{port}"), token, handle)
+}
+
+/// The refusal arrives though the declared body never does.
+#[test]
+fn a_refused_head_is_answered_before_its_body() {
+    let admit: Admit = Arc::new(
+        fn(request: &Request) -> Option<Response> {
+            if request.header("x-key").is_some() {
+                None
+            } else {
+                Some(Response::new(403))
+            }
+        },
+    )
+    let (addr, token, handle) = start_with(Limits::default(), Some(admit))
+    let text = talk(
+        &addr,
+        format("POST /b HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 5\r\n\r\n").as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 403 "), &text)
+    let text = talk(
+        &addr,
+        format(
+            "POST /b HTTP/1.1\r\nHost: {addr}\r\nX-Key: 1\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello",
+        ).as_bytes(),
+    )
+    assert(text.contains("POST /b 5"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// Every byte restarts the read timeout, so a trickled head needs a limit of its own.
+#[test]
+fn a_trickled_head_is_cut_off() {
+    let mut limits = Limits::default()
+    limits.idle = Duration::from_millis(400)
+    let (addr, token, handle) = start_with(limits, None)
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let mut open = true
+    for _ in 0..12 {
+        if stream.write_all(b"G").is_err() {
+            open = false
+            break
+        }
+        thread::sleep(Duration::from_millis(100))
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)))
+    let mut buffer = [0u8; 64]
+    if open {
+        let count = stream.read(&mut buffer).unwrap_or(0)
+        let text = String::from_utf8_lossy(&buffer[..count])
+        assert(text.starts_with("HTTP/1.1 408 "), &format("still open after 1.2 s: {text}"))
+    }
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_header_with_crlf_is_500_not_a_split_response() {
+    let handler: Handler = Arc::new(
+        fn(_request: &Request) -> Response {
+            Response::text("hi").header("X-A", "v\r\nSet-Cookie: evil=1")
+        },
+    )
+    let (addr, token, handle) = start(handler)
+    let text = talk(
+        &addr,
+        format("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 500 "), &text)
+    assert(!text.contains("Set-Cookie"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// Send each piece in its own packet, then read the answer.
+fn talk_split(addr: &str, pieces: &[&str]) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap()
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)))
+    for piece in pieces {
+        stream.write_all(piece.as_bytes()).unwrap()
+        let _ = stream.flush()
+        thread::sleep(Duration::from_millis(50))
+    }
+    let mut data: Vec<u8> = Vec::new()
+    let mut buffer = [0u8; 4096]
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break
+            Ok(count) => data.extend_from_slice(&buffer[..count])
+            Err(_) => break
+        }
+    }
+    String::from_utf8_lossy(&data)
+}
+
+#[test]
+fn a_chunked_body_split_across_reads_is_decoded() {
+    let (addr, token, handle) = start(echo())
+    let head = format(
+        "POST /c HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+    )
+    // Head alone; a split size line; a split data CRLF; a split last chunk.
+    let text = talk_split(
+        &addr,
+        &[head.as_str(), "5\r\nhel", "lo\r", "\n6", "\r\n world\r\n0\r", "\n\r\n"],
+    )
+    assert(text.contains("POST /c 11"), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_vertical_tab_around_a_header_value_is_not_trimmed() {
+    // Unicode `trim` made `\x0bchunked` look like `chunked` (smuggling).
+    let text = "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:\x0bchunked\r\n\r\n"
+    assert(matches(parse_head(text.as_bytes()), 400))
+    let text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length:\x0b5\r\n\r\n"
+    assert(matches(parse_head(text.as_bytes()), 400))
+    // SP and HTAB are still trimmed.
+    let text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: \t5 \r\n\r\n"
+    assert_eq(Framing::of(&head_of(text)).unwrap(), Framing::Length(5))
+}
+
+#[test]
+fn a_chunk_size_that_overflows_the_body_length_is_413_not_a_panic() {
+    assert(matches_chunks(decode_chunked(b"5\r\nhello\r\nffffffffffffffff\r\nxx"), 413))
+}
+
+#[test]
+fn a_bad_chunk_size_is_400() {
+    let (addr, token, handle) = start(echo())
+    let text = talk(
+        &addr,
+        format(
+            "POST /c HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nabc\r\n0\r\n\r\n",
+        ).as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 400 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn both_framings_is_400() {
+    let (addr, token, handle) = start(echo())
+    let text = talk(
+        &addr,
+        format(
+            "POST /s HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        ).as_bytes(),
+    )
+    assert(text.starts_with("HTTP/1.1 400 "), &text)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn expect_continue_is_answered_before_the_body() {
+    let (addr, token, handle) = start(echo())
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)))
+    stream.write_all(
+        format(
+            "POST /e HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        ).as_bytes(),
+    ).unwrap()
+    let mut buffer = [0u8; 1024]
+    let got = stream.read(&mut buffer).unwrap()
+    let interim = String::from_utf8_lossy(&buffer[..got])
+    assert(interim.starts_with("HTTP/1.1 100 Continue\r\n\r\n"), &interim)
+    stream.write_all(b"hi").unwrap()
+    // The head and the body are separate writes, so a single read may see only
+    // the head: read the whole `Content-Length` reply.
+    let final_reply = read_one(&mut stream)
+    assert(final_reply.contains("POST /e 2"), &final_reply)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn cancelling_stops_the_server() {
+    let (addr, token, handle) = start(echo())
+    let _ = Client::new().get(&format("http://{addr}/")).unwrap()
+    token.cancel()
+    // The accept loop notices within a tick and the worker pool ends.
+    let _ = handle.join()
+    assert(TcpStream::connect(&addr).is_err(), "the listener is closed")
+}
+
+// ---- the parser, without a socket ----------------------------------------
+/// A head as the wire spells it, parsed.
+fn head_of(text: &str) -> Head0 {
+    match parse_head(text.as_bytes()) {
+        Head::Done(head, _) => head
+        Head::Bad(status, why) => panic(&format("unexpected {status}: {why}"))
+        Head::Closed => panic("unexpected close")
+    }
+}
+
+#[test]
+fn the_head_parser_reads_a_normal_request() {
+    let head = head_of("GET /a?b=1 HTTP/1.1\r\nHost: h\r\nX-Y: z\r\n\r\n")
+    assert_eq(head.method, "GET")
+    assert_eq(head.path, "/a?b=1")
+    assert_eq(head.version, (1, 1))
+    assert_eq(head.headers.get("x-y"), Some("z"))
+    assert_eq(Framing::of(&head).unwrap(), Framing::Empty)
+}
+
+#[test]
+fn the_head_parser_refuses_what_it_cannot_frame() {
+    // No request line.
+    assert(matches(parse_head(b"\r\n\r\n"), 400))
+    // Four parts in the request line.
+    assert(matches(parse_head(b"GET / HTTP/1.1 x\r\n\r\n"), 400))
+    // An unknown version.
+    assert(matches(parse_head(b"GET / HTTP/2.0\r\n\r\n"), 505))
+    // Obs-fold.
+    assert(matches(parse_head(b"GET / HTTP/1.1\r\nX: a\r\n  b\r\n\r\n"), 400))
+    // A header name that is not a token.
+    assert(matches(parse_head(b"GET / HTTP/1.1\r\nX Y: a\r\n\r\n"), 400))
+    // A control byte in a value.
+    assert(matches(parse_head(b"GET / HTTP/1.1\r\nX: a\x01b\r\n\r\n"), 400))
+    // No colon.
+    assert(matches(parse_head(b"GET / HTTP/1.1\r\nXY\r\n\r\n"), 400))
+}
+
+#[test]
+fn framing_refuses_a_non_decimal_length_and_a_missing_one() {
+    let head = head_of("POST / HTTP/1.1\r\nContent-Length: 12abc\r\n\r\n")
+    assert(matches_result(Framing::of(&head), 400))
+    let head = head_of("POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n")
+    assert(matches_result(Framing::of(&head), 400))
+    let head = head_of("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n")
+    assert(matches_result(Framing::of(&head), 400))
+    let head = head_of("POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\n")
+    assert_eq(Framing::of(&head).unwrap(), Framing::Length(3))
+}
+
+#[test]
+fn the_chunk_decoder_handles_extensions_and_trailers() {
+    let decoded = decode_chunked(b"5\r\nhello\r\n6;e=1\r\n world\r\n0\r\nT: v\r\n\r\n").unwrap()
+    assert_eq(String::from_utf8_lossy(&decoded).as_str(), "hello world")
+    // An unterminated body is a 400, not a panic.
+    assert(matches_chunks(decode_chunked(b"5\r\nhel"), 400))
+    // A chunk shorter than its size.
+    assert(matches_chunks(decode_chunked(b"9\r\nabc\r\n0\r\n\r\n"), 400))
+    // A chunk that does not end in CRLF.
+    assert(matches_chunks(decode_chunked(b"3\r\nabcXX0\r\n\r\n"), 400))
+    // Cut anywhere, a valid body is incomplete (400), never ok.
+    let whole = b"5\r\nhello\r\n0\r\nT: v\r\n\r\n"
+    for cut in 0..whole.len() {
+        assert(matches_chunks(decode_chunked(&whole[..cut]), 400))
+    }
+}
+
+#[test]
+fn every_named_status_has_a_reason_phrase() {
+    for status in [200u16, 201, 204, 301, 302, 304, 400, 401, 403, 404, 405, 413, 431, 500, 503] {
+        assert(reason(status).is_some(), &format("{status} has no reason"))
+    }
+    assert_eq(reason(200).unwrap(), "OK")
+    assert(reason(599).is_none(), "599 is unnamed")
+}
+
+#[test]
+fn fuzzed_heads_never_panic() {
+    // xorshift64, seed 0x9E3779B97F4A7C15.
+    let mut state: u64 = 0x9E3779B97F4A7C15
+    let seeds: &[&[u8]] = &[
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+        b"POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        b"GET / HTTP/1.0\r\nContent-Length: 4\r\n\r\nabcd",
+        b"PUT /x?y HTTP/1.1\r\nA: b\r\nC: d\r\n\r\n",
+    ]
+    let alphabet = b"\r\n: /?;=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\x00\x01\x7f\xc3\xa9"
+    for round in 0..2000 {
+        // One xorshift step, then a mutation of one seed.
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        let pick = (state % seeds.len() as u64) as usize
+        let mut text = seeds[pick].to_vec()
+        let edits = 1 + (state % 6) as usize
+        for edit in 0..edits {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            if text.is_empty() {
+                break
+            }
+            let at = (state % text.len() as u64) as usize
+            let byte = alphabet[(state % alphabet.len() as u64) as usize]
+            match state % 3 {
+                0 => {
+                    text[at] = byte
+                }
+                1 => {
+                    text.insert(at, byte)
+                }
+                _ => {
+                    let _ = text.remove(at)
+                }
+            }
+        }
+        // Neither call may panic or hang, whatever the bytes are.
+        let _ = parse_head(&text)
+        let _ = decode_chunked(&text)
+    }
+}
+
+/// Whether `parse_head` refused `bytes` with `status`.
+fn matches(head: Head, status: u16) -> bool {
+    match head {
+        Head::Bad(found, _) => found == status
+        _ => false
+    }
+}
+
+/// Whether a framing refusal carries `status`.
+fn matches_result(result: Result<Framing, (u16, &'static str)>, status: u16) -> bool {
+    match result {
+        Err((found, _)) => found == status
+        Ok(_) => false
+    }
+}
+
+/// Whether a chunk-decoding refusal carries `status`.
+fn matches_chunks(result: Result<Vec<u8>, (u16, &'static str)>, status: u16) -> bool {
+    match result {
+        Err((found, _)) => found == status
+        Ok(_) => false
+    }
+}

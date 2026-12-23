@@ -1,0 +1,221 @@
+//! A key chord: modifiers plus a key, parsed from a config string.
+//!
+//! A `[keybindings]` table in a config file may hold strings like `ctrl+d`, `alt+enter` or
+//! `f9`, and the help section renders the resolved chord back as `Ctrl-D`.
+//! `matches` is the half that decides whether a live `KeyEvent` is that chord,
+//! with the three slacks a real terminal needs: Shift on a letter, the
+//! BackTab/Tab swap, and macOS's Option dead keys.
+use std::string::String
+use std::vec::Vec
+
+use pkg::input::ALT
+use pkg::input::CONTROL
+use pkg::input::KeyCode
+use pkg::input::KeyEvent
+use pkg::input::SHIFT
+use pkg::input::SUPER
+
+/// The modifier bits a chord compares against. `SUPER` is deliberately not one:
+/// a command-key press belongs to the terminal, not to the TUI.
+pub const RELEVANT: u8 = CONTROL | ALT | SHIFT
+
+/// Fold the shapes a terminal reports into the canonical ones a chord is
+/// written in.
+///
+/// Two cases. macOS sends Option+letter as a composed character with no
+/// modifiers (`µ`, `å`, `ß` for Option+M/A/S), so a user who bound `Alt-M`
+/// would never match; the dead key is folded back. And a terminal sends
+/// Shift+Tab as `BackTab` with no modifier, so it becomes `Tab`+`SHIFT`.
+/// Everything else is identity, including a bare `Super` press.
+pub fn normalize_key_event(key: KeyEvent) -> KeyEvent {
+    let alt_deadkey = match key.code {
+        KeyCode::Char('µ') => Some('m')
+        KeyCode::Char('å') => Some('a')
+        KeyCode::Char('ß') => Some('s')
+        _ => None
+    }
+    if let Some(letter) = alt_deadkey {
+        if key.modifiers == 0 {
+            return KeyEvent {
+                code: KeyCode::Char(letter),
+                modifiers: ALT,
+            }
+        }
+    }
+    if key.code == KeyCode::BackTab && key.modifiers == 0 {
+        return KeyEvent {
+            code: KeyCode::Tab,
+            modifiers: SHIFT,
+        }
+    }
+    key
+}
+
+/// One chord: a modifier set plus a key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyChord {
+    pub mods: u8
+    pub code: KeyCode
+}
+
+impl KeyChord {
+    /// Parse `ctrl+d`, `alt+enter`, `ctrl+shift+f5`, `f9`.
+    ///
+    /// Every part is trimmed, so `ctrl + d` reads the same as `ctrl+d`.
+    pub fn parse(s: &str) -> Result<KeyChord, String> {
+        let mut mods: u8 = 0
+        let mut parts: Vec<&str> = Vec::new()
+        for p in s.split('+') {
+            parts.push(p.trim())
+        }
+        // `split_last`: the key is the last part, everything before is a modifier.
+        let Some(last) = parts.get(parts.len().saturating_sub(1)) else {
+            return Err(format("empty chord: {s:?}"))
+        }
+        if last.is_empty() {
+            return Err(format("empty chord: {s:?}"))
+        }
+        let key_part = *last
+        let mut i = 0
+        while i + 1 < parts.len() {
+            let m = parts[i]
+            match m.to_ascii_lowercase().as_str() {
+                "ctrl" => mods |= CONTROL
+                "control" => mods |= CONTROL
+                "alt" => mods |= ALT
+                "option" => mods |= ALT
+                "meta" => mods |= ALT
+                "shift" => mods |= SHIFT
+                other => return Err(format("unknown modifier {other:?} in {s:?}"))
+            }
+            i += 1
+        }
+        let lower = key_part.to_ascii_lowercase()
+        let code = match lower {
+            "enter" => KeyCode::Enter
+            "tab" => KeyCode::Tab
+            "backtab" => KeyCode::BackTab
+            "esc" => KeyCode::Esc
+            "escape" => KeyCode::Esc
+            "space" => KeyCode::Char(' ')
+            "up" => KeyCode::Up
+            "down" => KeyCode::Down
+            "left" => KeyCode::Left
+            "right" => KeyCode::Right
+            "home" => KeyCode::Home
+            "end" => KeyCode::End
+            "backspace" => KeyCode::Backspace
+            "delete" => KeyCode::Delete
+            "del" => KeyCode::Delete
+            "pageup" => KeyCode::PageUp
+            "pagedown" => KeyCode::PageDown
+            _ => {
+                let chars: Vec<char> = lower.chars().collect()
+                if chars.len() > 1 && chars[0] == 'f' {
+                    // `f9`: the digits after the `f` name the function key.
+                    let digits: String = lower.chars().skip(1).collect()
+                    let Ok(n) = digits.parse::<u8>() else {
+                        return Err(format("bad function key {key_part:?} in {s:?}"))
+                    }
+                    if n >= 1 && n <= 12 {
+                        KeyCode::F(n)
+                    } else {
+                        return Err(format("bad function key {key_part:?} in {s:?}"))
+                    }
+                } else if chars.len() == 1 {
+                    KeyCode::Char(chars[0])
+                } else {
+                    return Err(format("unknown key {lower:?} in {s:?}"))
+                }
+            }
+        }
+        Ok(KeyChord { mods, code })
+    }
+    /// Whether `key` is this chord.
+    ///
+    /// Exact modifiers, with three slacks a real terminal needs:
+    ///
+    /// - **Shift on a letter.** A chord `ctrl+d` matches `Ctrl+Shift+D`, because
+    ///   a user who holds Shift while typing a letter is still pressing that
+    ///   letter. Non-character keys get no such slack: `f5` must not match
+    ///   `Shift+F5`, which is a different key on many terminals.
+    /// - **The BackTab/Tab swap.** Terminals send Shift+Tab as `BackTab` with no
+    ///   modifier; a chord stores `Tab`+`SHIFT`. Accept the flip either way.
+    /// - **macOS Option dead keys.** Without the kitty protocol, Option+M arrives
+    ///   as `µ` with no modifiers, so an `Alt-M` chord has to accept it.
+    pub fn matches(&self, key: &KeyEvent) -> bool {
+        if (key.modifiers & RELEVANT) != self.mods {
+            let is_char = match self.code {
+                KeyCode::Char(_) => true
+                _ => false
+            }
+            let has_shift = (self.mods & SHIFT) != 0
+            let shift_slack = is_char && !has_shift &&
+                (key.modifiers & RELEVANT) == (self.mods | SHIFT)
+            let either_tab = fn(c: KeyCode) -> bool {
+                match c {
+                    KeyCode::Tab => true
+                    KeyCode::BackTab => true
+                    _ => false
+                }
+            }
+            let backtab_slack = self.code != key.code && either_tab(self.code) &&
+                either_tab(key.code) &&
+                (key.modifiers & RELEVANT) == (self.mods ^ SHIFT)
+            let mu_slack = self.mods == ALT && self.code == KeyCode::Char('m') &&
+                key.code == KeyCode::Char('µ') &&
+                (key.modifiers & RELEVANT) == 0
+            if !shift_slack && !backtab_slack && !mu_slack {
+                return false
+            }
+        }
+        match (self.code, key.code) {
+            (KeyCode::Char(a), KeyCode::Char(b)) => a.to_ascii_lowercase() == b.to_ascii_lowercase()
+            (KeyCode::Tab, KeyCode::BackTab) => true
+            (KeyCode::BackTab, KeyCode::Tab) => true
+            (a, b) => a == b
+        }
+    }
+    /// The chord as `/help` shows it: `Ctrl-D`, `Alt-Enter`, `F9`.
+    pub fn label(&self) -> String {
+        let mut out = String::new()
+        if (self.mods & CONTROL) != 0 {
+            out.push_str("Ctrl-")
+        }
+        if (self.mods & ALT) != 0 {
+            out.push_str("Alt-")
+        }
+        if (self.mods & SHIFT) != 0 {
+            out.push_str("Shift-")
+        }
+        match self.code {
+            KeyCode::Char(' ') => out.push_str("Space")
+            KeyCode::Char(c) => out.push(c.to_ascii_uppercase())
+            KeyCode::Enter => out.push_str("Enter")
+            KeyCode::Tab => out.push_str("Tab")
+            KeyCode::BackTab => out.push_str("Shift-Tab")
+            KeyCode::Esc => out.push_str("Esc")
+            KeyCode::Up => out.push_str("Up")
+            KeyCode::Down => out.push_str("Down")
+            KeyCode::Left => out.push_str("Left")
+            KeyCode::Right => out.push_str("Right")
+            KeyCode::Home => out.push_str("Home")
+            KeyCode::End => out.push_str("End")
+            KeyCode::Backspace => out.push_str("Backspace")
+            KeyCode::Delete => out.push_str("Delete")
+            KeyCode::PageUp => out.push_str("PageUp")
+            KeyCode::PageDown => out.push_str("PageDown")
+            KeyCode::F(n) => out.push_str(&format("F{n}"))
+            // The remaining codes (`Null`, `Insert`, …) are not bindable today;
+            // the debug spelling keeps `label` total rather than panicking.
+            other => out.push_str(&format("{other:?}"))
+        }
+        out
+    }
+}
+
+/// `SUPER` is exported so a caller can name it when filtering, but it is not
+/// part of `RELEVANT` — a command-key press is the terminal's.
+pub fn super_bit() -> u8 {
+    SUPER
+}

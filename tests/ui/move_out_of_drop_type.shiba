@@ -1,0 +1,39 @@
+// Moving a field out of a value whose type implements `Drop` is E0811, as
+// rustc's E0509: by a field read, a struct pattern and an enum pattern.
+// Reading a `Copy` field is fine.
+struct Guard {
+    name: String
+    n: i32
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+enum Slot {
+    Full(String)
+    Empty
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+    }
+}
+
+fn main() {
+    let g = Guard { name: "a".to_string(), n: 1 }
+    let name = g.name //~ E0811 27:16
+    println("{name}")
+    let h = Guard { name: "b".to_string(), n: 2 }
+    let Guard { name: other, .. } = h //~ E0811 30:23
+    println("{other}")
+    let s = Slot::Full("c".to_string())
+    if let Slot::Full(text) = s { //~ E0811 33:23
+        println("{text}")
+    }
+    let k = Guard { name: "d".to_string(), n: 3 }
+    let n = k.n
+    println("{n}")
+}

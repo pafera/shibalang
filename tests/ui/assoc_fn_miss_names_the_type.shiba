@@ -1,0 +1,9 @@
+// A miss on `Type::name` names the type, and the only candidates are
+// that type's own associated items — never the free scope's (`drop`, which is
+// one edit from `dro`).
+use std::ffi::OsString
+
+fn main() {
+    let o = OsString::dro("x") //~ E0409 7:23
+    drop(o)
+}

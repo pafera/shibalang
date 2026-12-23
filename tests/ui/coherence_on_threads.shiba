@@ -1,0 +1,135 @@
+// The overlap check runs on threads past 64 impls; every pair is
+// still found, each where the later impl is.
+
+struct S0 {}
+struct S1 {}
+struct S2 {}
+struct S3 {}
+struct S4 {}
+struct S5 {}
+struct S6 {}
+struct S7 {}
+struct S8 {}
+struct S9 {}
+struct S10 {}
+struct S11 {}
+struct S12 {}
+struct S13 {}
+struct S14 {}
+struct S15 {}
+struct S16 {}
+struct S17 {}
+struct S18 {}
+struct S19 {}
+struct S20 {}
+struct S21 {}
+struct S22 {}
+struct S23 {}
+struct S24 {}
+struct S25 {}
+struct S26 {}
+struct S27 {}
+struct S28 {}
+struct S29 {}
+struct S30 {}
+struct S31 {}
+struct S32 {}
+struct S33 {}
+struct S34 {}
+struct S35 {}
+struct S36 {}
+struct S37 {}
+struct S38 {}
+struct S39 {}
+
+trait A {}
+
+trait B {}
+
+impl A for S0 {}
+impl A for S1 {}
+impl A for S2 {}
+impl A for S3 {}
+impl A for S4 {}
+impl A for S5 {}
+impl A for S6 {}
+impl A for S7 {}
+impl A for S8 {}
+impl A for S9 {}
+impl A for S10 {}
+impl A for S11 {}
+impl A for S12 {}
+impl A for S13 {}
+impl A for S14 {}
+impl A for S15 {}
+impl A for S16 {}
+impl A for S17 {}
+impl A for S18 {}
+impl A for S19 {}
+impl A for S20 {}
+impl A for S21 {}
+impl A for S22 {}
+impl A for S23 {}
+impl A for S24 {}
+impl A for S25 {}
+impl A for S26 {}
+impl A for S27 {}
+impl A for S28 {}
+impl A for S29 {}
+impl A for S30 {}
+impl A for S31 {}
+impl A for S32 {}
+impl A for S33 {}
+impl A for S34 {}
+impl A for S35 {}
+impl A for S36 {}
+impl A for S37 {}
+impl A for S38 {}
+impl A for S39 {}
+impl B for S0 {}
+impl B for S1 {}
+impl B for S2 {}
+impl B for S3 {}
+impl B for S4 {}
+impl B for S5 {}
+impl B for S6 {}
+impl B for S7 {}
+impl B for S8 {}
+impl B for S9 {}
+impl B for S10 {}
+impl B for S11 {}
+impl B for S12 {}
+impl B for S13 {}
+impl B for S14 {}
+impl B for S15 {}
+impl B for S16 {}
+impl B for S17 {}
+impl B for S18 {}
+impl B for S19 {}
+impl B for S20 {}
+impl B for S21 {}
+impl B for S22 {}
+impl B for S23 {}
+impl B for S24 {}
+impl B for S25 {}
+impl B for S26 {}
+impl B for S27 {}
+impl B for S28 {}
+impl B for S29 {}
+impl B for S30 {}
+impl B for S31 {}
+impl B for S32 {}
+impl B for S33 {}
+impl B for S34 {}
+impl B for S35 {}
+impl B for S36 {}
+impl B for S37 {}
+impl B for S38 {}
+impl B for S39 {}
+
+impl A for S3 {} //~ E0119 130:1
+impl B for S17 {} //~ E0119 131:1
+impl A for S39 {} //~ E0119 132:1
+
+fn main() {
+}

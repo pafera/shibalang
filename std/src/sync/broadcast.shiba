@@ -1,0 +1,326 @@
+// `std::sync::broadcast`: a bounded channel every receiver reads all of.
+use std::clone::Clone
+use std::collections::VecDeque
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::marker::Send
+use std::marker::Static
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::option::Option
+use std::result::Result
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+use std::sync::SelectHandle
+use std::sync::SelectSource
+use std::sync::Selectable
+use std::sync::Waiter
+use std::sync::atomic::AtomicU64
+use std::sync::unlist
+use std::sync::wake_all
+use std::time::Duration
+use std::time::Instant
+
+/// What the ends share.
+struct Hub<T> {
+    state: Mutex<Ring<T>>
+    /// Signalled when a value arrives or the last sender leaves.
+    ready: Condvar
+    /// The most values kept; a receiver further behind lags.
+    cap: usize
+}
+
+struct Ring<T> {
+    items: VecDeque<T>
+    /// The position of `items[0]` in the stream of sent values.
+    head: u64
+    senders: usize
+    receivers: usize
+    /// The `Select`s waiting on this channel.
+    waiters: Vec<Arc<Waiter>>
+}
+
+/// The sending end; clone it for more senders, `subscribe` for receivers.
+pub struct Sender<T> { shared: Arc<Hub<T>> }
+
+/// A receiving end: it sees every value sent after it subscribed, unless it
+/// falls more than the capacity behind.
+pub struct Receiver<T> {
+    shared: Arc<Hub<T>>
+    /// The position of the next value this receiver reads; shared with a
+    /// `Select` waiting on it, and written only with the hub locked.
+    next: Arc<AtomicU64>
+}
+
+/// A value that could not be sent because no receiver is left.
+pub struct SendError<T> { value: T }
+
+impl<T> SendError<T> {
+    /// The value that was not sent.
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl<T> Debug for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SendError").finish_non_exhaustive()
+    }
+}
+
+impl<T> Display for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("channel closed")
+    }
+}
+
+/// Why `recv` returned no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecvError {
+    /// Every sender is gone and this receiver has read all that is kept.
+    Closed
+    /// The receiver fell behind: this many values were dropped unread. The
+    /// next read returns the oldest value kept.
+    Lagged(u64)
+}
+
+impl Display for RecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            RecvError::Closed => formatter.write_str("broadcast channel closed")
+            RecvError::Lagged(n) => {
+                formatter.write_str("broadcast receiver lagged by ")
+                formatter.write_str(&n.to_string())
+            }
+        }
+    }
+}
+
+/// Why `try_recv` or `recv_timeout` returned no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryRecvError {
+    /// Nothing new (or nothing in time), but a sender remains.
+    Empty
+    Closed
+    Lagged(u64)
+}
+
+impl Display for TryRecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryRecvError::Empty => formatter.pad("channel empty")
+            TryRecvError::Closed => formatter.pad("channel closed")
+            TryRecvError::Lagged(n) => {
+                formatter.write_str("channel lagged by ")
+                formatter.write_str(&n.to_string())
+            }
+        }
+    }
+}
+
+impl std::error::Error for TryRecvError {}
+
+/// A channel keeping the last `cap` values (at least 1) for its receivers.
+pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
+    let shared = Arc::new(
+        Hub {
+            state: Mutex::new(
+                Ring {
+                    items: VecDeque::new(),
+                    head: 0,
+                    senders: 1,
+                    receivers: 1,
+                    waiters: Vec::new(),
+                },
+            ),
+            ready: Condvar::new(),
+            cap: if cap == 0 {
+                1
+            } else {
+                cap
+            },
+        },
+    )
+    (
+        Sender { shared: shared.clone() },
+        Receiver {
+            shared,
+            next: Arc::new(AtomicU64::new(0)),
+        },
+    )
+}
+
+impl<T> Sender<T> {
+    /// Send `value` to every receiver; never waits. The oldest value is
+    /// dropped when the channel is full. Returns the receiver count, or
+    /// gives the value back when there is none.
+    pub fn send(&self, value: T) -> Result<usize, SendError<T>> {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        let ring = state.deref_mut()
+        if ring.receivers == 0 {
+            return Err(SendError { value })
+        }
+        ring.items.push_back(value)
+        if ring.items.len() > shared.cap {
+            ring.items.pop_front()
+            ring.head += 1
+        }
+        let receivers = ring.receivers
+        shared.ready.notify_all()
+        if !ring.waiters.is_empty() {
+            wake_all(&ring.waiters)
+        }
+        Ok(receivers)
+    }
+    /// A new receiver, which sees the values sent from now on.
+    pub fn subscribe(&self) -> Receiver<T> {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        let ring = state.deref_mut()
+        ring.receivers += 1
+        Receiver {
+            shared: self.shared.clone(),
+            next: Arc::new(AtomicU64::new(ring.head + ring.items.len() as u64)),
+        }
+    }
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Sender<T> {
+        self.shared.deref().state.lock().deref_mut().senders += 1
+        Sender { shared: self.shared.clone() }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock_ignore_poison()
+        let ring = state.deref_mut()
+        ring.senders -= 1
+        if ring.senders == 0 {
+            shared.ready.notify_all()
+            wake_all(&ring.waiters)
+        }
+    }
+}
+
+impl<T> Receiver<T> where T: Clone {
+    /// The next value, waiting for one: `Lagged(n)` if `n` values were lost,
+    /// `Closed` once every sender is gone and nothing is left to read.
+    pub fn recv(&mut self) -> Result<T, RecvError> {
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        loop {
+            match take(self.next.deref(), state.deref()) {
+                Ok(value) => return Ok(value)
+                Err(TryRecvError::Lagged(n)) => return Err(RecvError::Lagged(n))
+                Err(TryRecvError::Closed) => return Err(RecvError::Closed)
+                Err(TryRecvError::Empty) => shared.ready.wait(&mut state)
+            }
+        }
+    }
+    /// The next value if one is there, without waiting.
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        let shared = self.shared.deref()
+        let state = shared.state.lock()
+        take(self.next.deref(), state.deref())
+    }
+    /// `recv`, giving up with `Empty` after `timeout`.
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Result<T, TryRecvError> {
+        let start = Instant::now()
+        let shared = self.shared.deref()
+        let mut state = shared.state.lock()
+        loop {
+            match take(self.next.deref(), state.deref()) {
+                Err(TryRecvError::Empty) => {}
+                done => return done
+            }
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return Err(TryRecvError::Empty)
+            }
+            shared.ready.wait_timeout(&mut state, timeout - waited)
+        }
+    }
+}
+
+/// The value at `next` in `ring`, moving `next` past it.
+fn take<T>(cursor: &AtomicU64, ring: &Ring<T>) -> Result<T, TryRecvError> where T: Clone {
+    let next = cursor.load()
+    if next < ring.head {
+        cursor.store(ring.head)
+        return Err(TryRecvError::Lagged(ring.head - next))
+    }
+    let index = (next - ring.head) as usize
+    if let Some(value) = ring.items.get(index) {
+        cursor.store(next + 1)
+        return Ok(value.clone())
+    }
+    if ring.senders == 0 {
+        return Err(TryRecvError::Closed)
+    }
+    Err(TryRecvError::Empty)
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.shared.deref().state.lock_ignore_poison().deref_mut().receivers -= 1
+    }
+}
+
+/// Poison a hub's lock, as a panicking holder does, so a test can show
+/// that a drop takes it anyway.
+#[cfg(test)]
+pub(package) fn poison_hub<T>(sender: &Sender<T>) {
+    sender.shared.deref().state.poison()
+}
+
+/// A receiver's hub and position, as a `Select` source.
+struct HubSource<T> {
+    shared: Arc<Hub<T>>
+    next: Arc<AtomicU64>
+}
+
+impl<T> HubSource<T> {
+    /// Lagged, a value to read, or every sender gone.
+    fn ready_in(&self, ring: &Ring<T>) -> bool {
+        self.next.load() < ring.head + ring.items.len() as u64 || ring.senders == 0
+    }
+}
+
+impl<T> SelectSource for HubSource<T> {
+    fn arm(&self, waiter: &Arc<Waiter>) -> bool {
+        let mut state = self.shared.deref().state.lock()
+        if self.ready_in(state.deref()) {
+            return true
+        }
+        state.deref_mut().waiters.push(waiter.clone())
+        false
+    }
+    fn disarm(&self, waiter: &Arc<Waiter>) {
+        let mut state = self.shared.deref().state.lock()
+        unlist(&mut state.deref_mut().waiters, waiter)
+    }
+    fn ready(&self) -> bool {
+        let state = self.shared.deref().state.lock()
+        self.ready_in(state.deref())
+    }
+}
+
+impl<T> Selectable for Receiver<T> where T: Send + Static {
+    fn select_handle(&self) -> SelectHandle {
+        SelectHandle::of(
+            Box::new(
+                HubSource {
+                    shared: self.shared.clone(),
+                    next: self.next.clone(),
+                },
+            ),
+        )
+    }
+}

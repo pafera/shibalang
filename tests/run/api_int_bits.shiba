@@ -1,0 +1,87 @@
+//! stdout:
+//! 8 14 6 -13
+//! 96 3
+//! -4 -32
+//! 128 1 0
+//! 9223372036854775808 1
+//! 8 31 8
+//! 3 16 64
+//! 44 255 144
+//! None Some(255)
+//! None None
+//! 255 0 255
+//! -2147483648 2147483647
+//! None None None
+//! None Some(-12)
+//! 2147483647 -2147483648 -2147483648
+//! -2147483648 2147483647
+//! None -9223372036854775808 9223372036854775807
+//! -128 0 -2147483647 -2147483648
+//! -3 1 15 15
+//! 7 -1 0
+//! 1024 1 4611686018427387904
+//! 243 -8
+//! 10 12
+//! Greater Less Equal
+//! -128 127
+//! -32768 65535
+//! -2147483648 4294967295
+//! -9223372036854775808 18446744073709551615
+//! 9223372036854775807 18446744073709551615
+//! -7 255
+//! -9223372036854775808
+//! 12
+//! exit: 0
+//! wasm: skip prints values that depend on pointer width
+fn main() {
+    let a: i32 = 12
+    let b: i32 = 10
+    println("{} {} {} {}", a.bit_and(b), a.bit_or(b), a.bit_xor(b), a.bit_not())
+    println("{} {}", a.shl(3), a.shr(2))
+    let neg: i32 = -16
+    println("{} {}", neg.shr(2), neg.shl(1))
+    let top: u8 = 255
+    println("{} {} {}", top.shl(7), top.shr(7), top.bit_not())
+    let wide: u64 = 1
+    println("{} {}", wide.shl(63), wide.shl(63).shr(63))
+    println("{} {} {}", top.count_ones(), 1u32.leading_zeros(), 0u8.leading_zeros())
+    println("{} {} {}", 8u64.trailing_zeros(), 0u16.trailing_zeros(), (-1i64).count_ones())
+    // wrapping, checked, saturating
+    let big: u8 = 200
+    println("{} {} {}", big.wrapping_add(100), big.wrapping_sub(201), big.wrapping_mul(2))
+    println("{:?} {:?}", big.checked_add(100), big.checked_add(55))
+    println("{:?} {:?}", big.checked_sub(201), big.checked_mul(2))
+    println("{} {} {}", big.saturating_add(100), big.saturating_sub(250), big.saturating_mul(2))
+    let hi: i32 = i32::MAX
+    let lo: i32 = i32::MIN
+    println("{} {}", hi.wrapping_add(1), lo.wrapping_sub(1))
+    println("{:?} {:?} {:?}", hi.checked_add(1), lo.checked_sub(1), hi.checked_mul(2))
+    println("{:?} {:?}", lo.checked_mul(-1), (-3i32).checked_mul(4))
+    println("{} {} {}", hi.saturating_add(5), lo.saturating_sub(5), lo.saturating_mul(2))
+    println("{} {}", hi.saturating_mul(-2), lo.saturating_mul(-1))
+    let m: i64 = i64::MAX
+    println("{:?} {} {}", m.checked_add(1), m.wrapping_add(1), m.saturating_add(1))
+    // wrapping_div and wrapping_rem: MIN / -1 wraps instead of panicking
+    let low8: i8 = i8::MIN
+    println("{} {} {} {}", low8.wrapping_div(-1), low8.wrapping_rem(-1), hi.wrapping_div(-1), lo.wrapping_div(-1))
+    println("{} {} {} {}", 7i64.wrapping_div(-2), 7i64.wrapping_rem(-2), 255u8.wrapping_div(16), 255u8.wrapping_rem(16))
+    // abs, pow, min, max, cmp
+    let n: i32 = -7
+    println("{} {} {}", n.abs(), n.signum(), 0i32.signum())
+    let two: i64 = 2
+    println("{} {} {}", two.pow(10), two.pow(0), two.pow(62))
+    println("{} {}", 3u8.pow(5), (-2i32).pow(3))
+    println("{} {}", a.min(b), a.max(b))
+    println("{:?} {:?} {:?}", a.cmp(&b), b.cmp(&a), a.cmp(&a))
+    // constants
+    println("{} {}", i8::MIN, i8::MAX)
+    println("{} {}", i16::MIN, u16::MAX)
+    println("{} {}", i32::MIN, u32::MAX)
+    println("{} {}", i64::MIN, u64::MAX)
+    println("{} {}", isize::MAX, usize::MAX)
+    // to_string and Clone
+    println("{} {}", n.to_string(), top.to_string())
+    println("{}", (i64::MIN).to_string())
+    let c = a.clone()
+    println("{c}")
+}

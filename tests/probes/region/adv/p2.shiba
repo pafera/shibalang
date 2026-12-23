@@ -1,0 +1,19 @@
+fn id(x: &str) -> &str { x }
+fn keep(x: &'static str) -> usize { x.len() }
+trait Len { fn sl(&self) -> &'static str }
+struct W<'a> { x: &'a str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn r1(s: &str) -> Option<&'static str> { Some(s).map(id) }
+fn r2(s: &str) -> Option<&'static str> { let o: Option<&str> = Some(s); o.map(id) }
+fn r3(s: &str) -> Option<&'static str> { let o = Some(s); o.map(id) }
+fn r4(s: &str) -> &'static str { id(s) }
+fn r5(s: &str) -> Option<&'static str> { Some(s) }
+fn r6(s: &str) -> &'static str { s.into() }
+fn r7(s: &str) -> &'static str { let t: &'static str = From::from(s); t }
+fn r8(s: &str) -> &'static str { let w = W { x: s }; Len::sl(&w) }
+fn r9(s: &str) -> &'static str { let w = W { x: s }; <W as Len>::sl(&w) }
+fn r10(s: String) -> &'static str { let w = W { x: s.as_str() }; Len::sl(&w) }
+fn r11(s: &str) -> impl Fn() -> &'static str { move fn() { s } }
+fn r12(s: String) -> impl Fn() -> &'static str { let t = s.as_str(); move fn() { t } }
+fn r13(s: &str) -> Box<dyn Fn() -> &'static str> { Box::new(move fn() { s }) }
+fn main() {}

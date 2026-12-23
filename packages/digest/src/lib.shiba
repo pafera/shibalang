@@ -1,0 +1,101 @@
+// ! SHA-1, SHA-256, SHA-512, HMAC and a constant-time compare.
+// !
+// ! Every hash is a streaming struct with `new`, `update(&[u8])` and a
+// ! `finish()` that returns the digest as an array of bytes, plus a one-shot
+// ! function for the common case. The code is pure shiba and uses
+// ! `wrapping_add`/`rotate` throughout, so it is correct with the language's
+// ! checked overflow on.
+use std::intrinsics
+
+pub use pkg::hmac::HmacSha1
+pub use pkg::hmac::HmacSha256
+pub use pkg::hmac::HmacSha512
+pub use pkg::sha1::Sha1
+pub use pkg::sha256::Sha256
+pub use pkg::sha512::Sha512
+pub use pkg::sip::SipHasher13
+pub use pkg::sip::SipHasher24
+pub use pkg::sip::hash_path_like_rust
+
+/// Write `bytes` as lowercase hexadecimal.
+pub fn to_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2)
+    for &byte in bytes {
+        text.push(nibble((byte as u32) >> 4))
+        text.push(nibble(byte as u32 & 15))
+    }
+    text
+}
+
+fn nibble(value: u32) -> char {
+    let code = if value < 10 {
+        intrinsics::int_wrapping_add(48, value)
+    } else {
+        intrinsics::int_wrapping_add(87, value)
+    }
+    char::from_u32(code).unwrap()
+}
+
+/// Whether `a` and `b` are equal, in time that depends only on their lengths.
+///
+/// Comparing a MAC with `==` leaks where the first difference is; a server
+/// checking a signature or a session token wants this instead.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut difference: u8 = 0
+    for (i, &item) in a.iter().enumerate() {
+        difference |= item ^ b[i]
+    }
+    difference == 0
+}
+
+#[test]
+fn hex_writes_two_digits_a_byte() {
+    assert(to_hex(&[0, 15, 16, 255]) == "000f10ff", "hex")
+}
+
+#[test]
+fn ct_eq_compares_bytes_and_lengths() {
+    assert(ct_eq(&[1, 2, 3], &[1, 2, 3]), "equal")
+    assert(!ct_eq(&[1, 2, 3], &[1, 2, 4]), "different")
+    assert(!ct_eq(&[1, 2, 3], &[1, 2]), "lengths")
+    let empty: Vec<u8> = Vec::new()
+    assert(ct_eq(empty.as_slice(), empty.as_slice()), "empty")
+}
+
+#[test]
+fn odd_sized_chunks_match_one_shot() {
+    let mut bytes = Vec::new()
+    for n in 0..3000 {
+        bytes.push(intrinsics::int_wrapping_mul(n, 31) as u8)
+    }
+    let sizes = [1, 63, 64, 65, 127, 128, 129, 1000]
+    let lengths = [0, 1, 63, 64, 65, 127, 128, 129, 255, 257, 1000, 2999]
+    for &size in &sizes {
+        let step = size as usize
+        for &item in &lengths {
+            let length = item as usize
+            let data = bytes.slice(0, length)
+            let mut h1 = sha1::Sha1::new()
+            let mut h256 = sha256::Sha256::new()
+            let mut h512 = sha512::Sha512::new()
+            let mut at = 0
+            while at < length {
+                let end = if at + step < length {
+                    at + step
+                } else {
+                    length
+                }
+                h1.update(bytes.slice(at, end))
+                h256.update(bytes.slice(at, end))
+                h512.update(bytes.slice(at, end))
+                at = end
+            }
+            assert(to_hex(&h1.finish()) == to_hex(&sha1::sha1(data)), "sha1")
+            assert(to_hex(&h256.finish()) == to_hex(&sha256::sha256(data)), "sha256")
+            assert(to_hex(&h512.finish()) == to_hex(&sha512::sha512(data)), "sha512")
+        }
+    }
+}

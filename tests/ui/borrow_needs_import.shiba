@@ -1,0 +1,11 @@
+// `Borrow` is not in the prelude: without a `use`, its method is not
+// found (rustc: E0599 with a "trait is not in scope" note).
+struct Point {
+    x: i32
+}
+
+fn main() {
+    let p = Point { x: 3 }
+    let _r: &Point = p.borrow() //~ E0715 9:24
+    //~ note: `Borrow` has this method but is not in scope; add `use std::borrow::Borrow`
+}

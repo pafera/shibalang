@@ -1,0 +1,9 @@
+//~ strict
+//~ E0901 1:1
+fn main() {
+    let y = match 1 {
+        1 => 10
+        _ => { 20 }
+    }
+    println("{y}")
+}

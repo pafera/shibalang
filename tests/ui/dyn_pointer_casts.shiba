@@ -1,0 +1,100 @@
+//! A `dyn A` pointer casts only to `dyn A` (no supertrait vtable yet),
+//! a cast target must be dyn-compatible, an unsized source
+//! cannot unsize again, and a missing impl is the obligation.
+
+trait Tr {
+    fn m(&self)
+}
+trait Ot {
+    fn n(&self)
+}
+trait Sub: Tr {
+    fn o(&self)
+}
+
+// No vtable for a trait the value does not have.
+fn unrelated(p: *const dyn Tr) {
+    let _q = p as *const dyn Ot //~ E0718 17:14
+}
+fn unrelated_ref(r: &dyn Tr) {
+    let _q = r as *const dyn Ot //~ E0718 20:14
+}
+
+// Kept: the same trait, and a non-`dyn` target.
+fn same(p: *const dyn Tr) {
+    let _q = p as *const dyn Tr
+}
+// An upcast goes through the supertrait's vtable.
+fn upcast(p: *const dyn Sub) {
+    let _q = p as *const dyn Tr
+}
+fn to_u8(p: *const dyn Tr) {
+    let _q = p as *const u8
+}
+
+// `G` has a generic method, so it cannot be a trait object at all.
+trait G {
+    fn g<T>(&self, t: T)
+}
+impl G for u8 {
+    fn g<T>(&self, t: T) {}
+}
+fn not_object_safe(r: &u8) {
+    let _p = r as *const dyn G //~ E0743 43:14
+}
+
+// `[u8]` is already unsized, so it cannot unsize again.
+trait Len {
+    fn len2(&self) -> usize
+}
+impl Len for [u8] {
+    fn len2(&self) -> usize {
+        self.len()
+    }
+}
+fn boxed_slice(b: Box<[u8]>) {
+    let _d = b as Box<dyn Len> //~ E0718 56:14
+}
+fn slice_ref(r: &[u8]) {
+    let _d = r as &dyn Len //~ E0718 59:14
+}
+
+// `u8` does not implement `Len`, so the unsizing's obligation fails.
+fn boxed_u8(b: Box<u8>) {
+    let _d = b as Box<dyn Len>
+//~ E0744 64:14
+}
+
+// Kept: an unsizing whose impl exists.
+impl Len for u16 {
+    fn len2(&self) -> usize {
+        1
+    }
+}
+fn boxed_u16_ok(b: Box<u16>) {
+    let _d = b as Box<dyn Len>
+}
+
+// An auto trait may be dropped, never added, and a `Fn` signature may
+// not change under the same principal trait.
+fn adds_send(p: *const dyn Tr) {
+    let _q = p as *const (dyn Tr + Send) //~ E0718 81:14
+}
+fn changes_signature(p: *const dyn Fn(i32) -> i32) {
+    let _q = p as *const dyn Fn(i64) -> i64 //~ E0718 84:14
+}
+fn drops_send(p: *const (dyn Tr + Send)) {
+    let _q = p as *const dyn Tr
+}
+
+// A raw pointer never casts to a reference (rustc E0605).
+fn raw_to_ref(p: *const dyn Sub) {
+    let _q = p as &dyn Tr //~ E0718 92:14
+}
+fn raw_to_mut(p: *mut dyn Sub) {
+    let _q = p as &mut dyn Tr //~ E0718 95:14
+}
+fn raw_same(p: *const dyn Tr) {
+    let _q = p as &dyn Tr //~ E0718 98:14
+}
+fn main() {}

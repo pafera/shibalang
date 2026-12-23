@@ -1,0 +1,19 @@
+// `std::os::unix::fs`, as Rust spells it. The methods these traits name
+// are inherent on `Permissions`, `Metadata` and `OpenOptions`, so the traits
+// are empty and importing them is harmless.
+pub use std::fs::symlink
+
+/// `Permissions::mode`, `set_mode`, `from_mode`.
+pub trait PermissionsExt {}
+
+/// `Metadata::mode`, `uid`, `gid`, `ino`, `dev`, `nlink`, `size`, `mtime`, ...
+pub trait MetadataExt {}
+
+/// `OpenOptions::mode` and `custom_flags`.
+pub trait OpenOptionsExt {}
+
+/// `DirBuilder::mode`.
+pub trait DirBuilderExt {}
+
+/// `FileType::is_fifo`, `is_socket`, `is_block_device`, `is_char_device`.
+pub trait FileTypeExt {}

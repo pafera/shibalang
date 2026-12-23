@@ -1,0 +1,34 @@
+struct Node {
+    value: i64
+    next: Option<Box<Node>>
+}
+
+// Overwriting the box frees `node.next` while it is still borrowed.
+fn overwrite_live(node: &mut Box<Node>) {
+    let next = &mut node.next
+    *node = Box::new(Node { value: 0, next: None }) //~ E0804 9:5
+    *next = None
+}
+
+// A local box: same conflict.
+fn overwrite_local() {
+    let mut b = Box::new(Node { value: 0, next: None })
+    let v = &b.value
+    *b = Node { value: 1, next: None } //~ E0804 17:5
+    println("{}", *v)
+}
+
+// No live loan: accepted.
+fn overwrite_free(node: &mut Box<Node>) {
+    *node = Box::new(Node { value: 0, next: None })
+}
+
+// After the borrow's last use: accepted.
+fn overwrite_after(node: &mut Box<Node>) {
+    let next = &mut node.next
+    *next = None
+    *node = Box::new(Node { value: 1, next: None })
+}
+
+fn main() {
+}

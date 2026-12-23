@@ -1,0 +1,93 @@
+//! stdout:
+//! removed 7
+//! drop 7
+//! live 2
+//! after churn 0
+//! keys 4 3 9 7 6
+//! reuse 10000
+//! gone 10000 hits 0
+//! drop 100
+//! drop 101
+//! drop 8
+//! drop 9
+//! exit: 0
+use std::collections::Map
+use std::ops::Drop
+
+struct Noisy { id: i32 }
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn main() {
+    // A removed value drops once, when its new owner lets go of it.
+    let mut m: Map<i32, Noisy> = Map::new()
+    m.insert(1, Noisy { id: 7 })
+    m.insert(2, Noisy { id: 8 })
+    m.insert(3, Noisy { id: 9 })
+    match m.remove(&1) {
+        Some(n) => {
+            println("removed {}", n.id)
+        }
+        None => {
+            println("none")
+        }
+    }
+    println("live {}", m.len())
+    // Replacing returns the old value; dropping the map drops what is left.
+    let mut keep: Map<i32, Noisy> = Map::new()
+    keep.insert(1, Noisy { id: 100 })
+    keep.insert(2, Noisy { id: 101 })
+
+    // Insert/remove churn leaves nothing behind and keeps insertion order.
+    let mut order: Map<i64, i64> = Map::new()
+    let mut i: i64 = 0
+    while i < 20000 {
+        order.insert(i, i)
+        order.remove(&i)
+        i += 1
+    }
+    println("after churn {}", order.len())
+    order.insert(5, 5)
+    order.insert(3, 3)
+    order.insert(9, 9)
+    order.insert(7, 7)
+    order.insert(6, 6)
+    order.remove(&5)
+    order.insert(5, 50)
+    order.remove(&5)
+    order.insert(3, 33)
+    let keys: Vec<&i64> = order.keys().collect()
+    println("keys {} {} {} {} {}", keys.len(), *keys.as_slice()[0], *keys.as_slice()[1], *keys.as_slice()[2], *keys.as_slice()[3])
+
+    // Removing most of a large map, then refilling it, reuses slots.
+    let mut big: Map<usize, usize> = Map::new()
+    let mut k: usize = 0
+    while k < 10000 {
+        big.insert(k * 256, k)
+        k += 1
+    }
+    k = 0
+    while k < 10000 {
+        big.remove(&(k * 256))
+        k += 1
+    }
+    k = 0
+    while k < 10000 {
+        big.insert(k * 256 + 1, k)
+        k += 1
+    }
+    println("reuse {}", big.len())
+    let mut hits: usize = 0
+    k = 0
+    while k < 10000 {
+        if big.contains_key(&(k * 256)) {
+            hits += 1
+        }
+        k += 1
+    }
+    println("gone {} hits {hits}", big.len())
+}

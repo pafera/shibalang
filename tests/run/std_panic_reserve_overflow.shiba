@@ -1,0 +1,9 @@
+//! stdout:
+//! exit: 134
+//! wasm: skip a usize literal wider than 32 bits is E0101 on wasm32
+fn main() {
+    let mut v: Vec<u64> = Vec::new()
+    let huge: usize = 18446744073709551615
+    v.reserve(huge) //~ P0002
+    println("unreachable")
+}

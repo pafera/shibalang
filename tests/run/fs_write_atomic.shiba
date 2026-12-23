@@ -1,0 +1,84 @@
+//! windows: skip asserts Unix permission bits (mode 384) and an unreadable directory
+//! stdout:
+//! first hello
+//! second replaced
+//! mode 384
+//! tmp left false
+//! missing parent true
+//! long name 3 true
+//! forced failure true
+//! unreadable dir true v
+//! exit: 0
+//! wasm: skip modes (wasip1 reports mode 0)
+// `write_atomic` stages a sibling and renames it over the target.
+
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_write_atomic_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    let file = format!("{root}/a.txt")
+    fs::write_atomic(file.as_str(), "hello").unwrap()
+    println("first {}", fs::read_to_string(file.as_str()).unwrap())
+    fs::write_atomic(file.as_str(), "replaced").unwrap()
+    println("second {}", fs::read_to_string(file.as_str()).unwrap())
+    let secret = format!("{root}/secret.txt")
+    fs::write_atomic_mode(secret.as_str(), "x", 384).unwrap()
+    let mode = fs::metadata(secret.as_str()).unwrap().mode().bit_and(511)
+    println("mode {mode}")
+    let mut left = false
+    let mut entries = fs::read_dir(root.as_str()).unwrap()
+    loop {
+        match entries.next() {
+            Some(entry) => {
+                if entry.unwrap().file_name().to_string_lossy().contains(".tmp.") {
+                    left = true
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("tmp left {left}")
+    let orphan = format!("{root}/no/such/dir/f")
+    let failed = fs::write_atomic(orphan.as_str(), "x").is_err()
+    println("missing parent {}", failed && !fs::exists(format!("{root}/no").as_str()))
+    let long = format!("{root}/{}", "n".repeat(250))
+    fs::write_atomic(long.as_str(), "abc").unwrap()
+    fs::write_atomic(long.as_str(), "abc").unwrap()
+    let size = fs::read(long.as_str()).unwrap().len()
+    println("long name {size} {}", count_tmp(root.as_str()) == 0)
+    let dir = format!("{root}/target_dir")
+    fs::create_dir(dir.as_str()).unwrap()
+    let blocked = fs::write_atomic(dir.as_str(), "x").is_err()
+    println("forced failure {}", blocked && count_tmp(root.as_str()) == 0)
+    // A directory it may write but not read: the rename is the write.
+    let wx = format!("{root}/wx")
+    fs::create_dir(wx.as_str()).unwrap()
+    fs::set_permissions(wx.as_str(), fs::Permissions::from_mode(192)).unwrap()
+    let wrote = fs::write_atomic(format!("{wx}/f").as_str(), "v").is_ok()
+    fs::set_permissions(wx.as_str(), fs::Permissions::from_mode(448)).unwrap()
+    println("unreadable dir {wrote} {}", fs::read_to_string(format!("{wx}/f").as_str()).unwrap())
+    fs::remove_dir_all(root.as_str()).unwrap()
+}
+
+fn count_tmp(root: &str) -> usize {
+    let mut count = 0
+    let mut entries = fs::read_dir(root).unwrap()
+    loop {
+        match entries.next() {
+            Some(entry) => {
+                if entry.unwrap().file_name().to_string_lossy().contains(".tmp.") {
+                    count += 1
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    count
+}

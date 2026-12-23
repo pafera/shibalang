@@ -1,0 +1,90 @@
+/// Functions the compiler lowers directly, with no shibalang body.
+pub extern "shiba-intrinsic" {
+    /// The size of `T` in bytes.
+    fn size_of<T>() -> usize
+    /// The address of the `std::panic::Location` a `#[track_caller]` body
+    /// was called from, 0 when it has none; elsewhere, of this call site.
+    fn caller_location() -> usize
+    /// The alignment of `T` in bytes.
+    fn align_of<T>() -> usize
+    /// Reinterpret the bits of `value` as a `U`.
+    fn transmute<T, U>(value: T) -> U
+    /// Move `pointer` by `offset` elements.
+    fn ptr_offset<T>(pointer: *const T, offset: isize) -> *const T
+    /// The discriminant of `value`, extended by its sign.
+    fn discriminant_value<T>(value: &T) -> i128
+    /// Stop the program at once.
+    fn abort() -> !
+    /// Whether dropping a `T` runs any code.
+    fn needs_drop<T>() -> bool
+    /// Whether `T` is `Copy`; mono folds it and drops the untaken branch.
+    fn is_copy<T>() -> bool
+    /// The source name of `T`.
+    fn type_name<T>() -> &'static str
+    /// The number of elements in `slice`.
+    fn slice_len<T>(slice: &[T]) -> usize
+    /// The address of the first element of `slice`.
+    fn slice_ptr<T>(slice: &[T]) -> *const T
+    /// The address of the first element of `slice`, mutably.
+    fn slice_ptr_mut<T>(slice: &mut [T]) -> *mut T
+    /// The elements of `slice` between `start` and `end`.
+    fn slice_range<T>(slice: &[T], start: usize, end: usize) -> &[T]
+    /// The elements of `slice` between `start` and `end`, mutably.
+    fn slice_range_mut<T>(slice: &mut [T], start: usize, end: usize) -> &mut [T]
+    /// A shared slice over `length` values at `pointer`.
+    fn slice_from_raw_parts<'a, T>(pointer: *const T, length: usize) -> &'a [T]
+    /// An exclusive slice over `length` values at `pointer`.
+    fn slice_from_raw_parts_mut<'a, T>(pointer: *mut T, length: usize) -> &'a mut [T]
+    /// The bytes of `text`.
+    fn str_bytes(text: &str) -> &[u8]
+    /// The part of `text` between `start` and `end`.
+    fn str_slice(text: &str, start: usize, end: usize) -> &str
+    /// The text that `bytes` encodes, which must be valid UTF-8.
+    fn str_from_utf8_unchecked(bytes: &[u8]) -> &str
+    /// Run the `Drop` impl of the value `pointer` points at.
+    fn drop_in_place<T>(pointer: *mut T) where T: ?Sized
+    /// The value `pointer` points at, moved out of it.
+    fn ptr_read<T>(pointer: *const T) -> T
+    /// Write `value` where `pointer` points.
+    fn ptr_write<T>(pointer: *mut T, value: T)
+    /// The bitwise and.
+    fn int_bitand<T>(a: T, b: T) -> T
+    /// The bitwise or.
+    fn int_bitor<T>(a: T, b: T) -> T
+    /// The bitwise exclusive or.
+    fn int_bitxor<T>(a: T, b: T) -> T
+    /// The bitwise complement.
+    fn int_bitnot<T>(a: T) -> T
+    /// `a` shifted left by `count` bits, which must be below the width.
+    fn int_shl<T>(a: T, count: u32) -> T
+    /// `a` shifted right by `count` bits (arithmetic when signed), which must be below the width.
+    fn int_shr<T>(a: T, count: u32) -> T
+    /// `a + b`, wrapping.
+    fn int_wrapping_add<T>(a: T, b: T) -> T
+    /// `a - b`, wrapping.
+    fn int_wrapping_sub<T>(a: T, b: T) -> T
+    /// `a * b`, wrapping.
+    fn int_wrapping_mul<T>(a: T, b: T) -> T
+    /// Whether `a + b` overflows.
+    fn int_add_overflows<T>(a: T, b: T) -> bool
+    /// Whether `a - b` overflows.
+    fn int_sub_overflows<T>(a: T, b: T) -> bool
+    /// Whether `a * b` overflows.
+    fn int_mul_overflows<T>(a: T, b: T) -> bool
+    /// The number of one bits.
+    fn int_count_ones<T>(a: T) -> u32
+    /// The number of leading zero bits.
+    fn int_leading_zeros<T>(a: T) -> u32
+    /// The number of trailing zero bits.
+    fn int_trailing_zeros<T>(a: T) -> u32
+    /// The square root.
+    fn float_sqrt<T>(a: T) -> T
+    /// `a` rounded down.
+    fn float_floor<T>(a: T) -> T
+    /// `a` rounded up.
+    fn float_ceil<T>(a: T) -> T
+    /// `a` rounded toward zero.
+    fn float_trunc<T>(a: T) -> T
+    /// The absolute value.
+    fn float_abs<T>(a: T) -> T
+}

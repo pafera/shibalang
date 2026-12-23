@@ -1,0 +1,127 @@
+//! stdout:
+//! 6765 12 20100 2432902008176640000
+//! 20 30 3 4 12 75 0 128
+//! 9 64
+//! exit: 0
+// User `const fn`s: recursion within the step limit, methods with
+// `&self` and `&mut self`, `&mut` of a local, a generic `const fn` at the
+// call's type, `match`, and `loop` with a `break` value.
+
+const fn fib(n: u64) -> u64 {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+const fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 {
+        return a
+    }
+    gcd(b, a % b)
+}
+
+const fn sum_to(n: u32) -> u32 {
+    if n == 0 {
+        return 0
+    }
+    n + sum_to(n - 1)
+}
+
+const fn fact(n: u64) -> u64 {
+    let mut total = 1u64
+    let mut i = 2u64
+    while i <= n {
+        total *= i
+        i += 1
+    }
+    total
+}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+impl Point {
+    const fn new(x: i64, y: i64) -> Point {
+        Point { x: x, y: y }
+    }
+    const fn scaled(&self, k: i64) -> Point {
+        Point { x: self.x * k, y: self.y * k }
+    }
+    const fn bump(&mut self) {
+        self.x += 1
+    }
+}
+
+const fn bump_y(p: &mut Point) {
+    p.y = p.y + 1
+}
+
+const fn moved() -> Point {
+    let mut p = Point::new(1, 2)
+    p.bump()
+    bump_y(&mut p)
+    p.scaled(10)
+}
+
+const fn pick<T>(a: T, b: T, first: bool) -> T {
+    if first {
+        return a
+    }
+    b
+}
+
+enum Shape {
+    Circle(i64)
+    Rect {
+        w: i64
+        h: i64
+    }
+    Empty
+}
+
+const fn area(shape: Shape) -> i64 {
+    match shape {
+        Shape::Circle(r) => {
+            3 * r * r
+        }
+        Shape::Rect { w: w, h: h } => {
+            w * h
+        }
+        Shape::Empty => {
+            0
+        }
+    }
+}
+
+const fn first_power_over(limit: u64) -> u64 {
+    let mut x = 1u64
+    let found = loop {
+        if x > limit {
+            break x
+        }
+        x = x * 2
+    }
+    found
+}
+
+const FIB: u64 = fib(20)
+const GCD: u64 = gcd(84, 36)
+const SUM: u32 = sum_to(200)
+const FACT: u64 = fact(20)
+const P: Point = moved()
+const PICKED: i64 = pick(3, 4, false)
+const SMALL: u8 = pick(3u8, 4u8, true)
+const CIRCLE: i64 = area(Shape::Circle(2))
+const RECT: i64 = area(Shape::Rect { w: 5, h: 15 })
+const NONE: i64 = area(Shape::Empty)
+const OVER: u64 = first_power_over(100)
+
+fn main() {
+    println("{FIB} {GCD} {SUM} {FACT}")
+    println("{} {} {SMALL} {PICKED} {CIRCLE} {RECT} {NONE} {OVER}", P.x, P.y)
+    let q = Point::new(4, 5).scaled(2)
+    println("{} {}", q.x + 1, first_power_over(40))
+}

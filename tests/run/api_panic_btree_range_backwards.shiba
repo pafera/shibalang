@@ -1,0 +1,12 @@
+//! stdout:
+//! 2
+//! exit: 134
+use std::collections::BTreeMap
+
+fn main() {
+    let mut m: BTreeMap<i32, i32> = BTreeMap::new()
+    m.insert(1, 10)
+    m.insert(5, 50)
+    println("{}", m.range(1..=5).count())
+    println("{}", m.range(5..1).count())
+}

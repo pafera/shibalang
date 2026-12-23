@@ -1,0 +1,86 @@
+// An elided `&` in a bound is higher-ranked, as in Rust: `T: From<&str>`
+// is `for<'x> T: From<&'x str>` and `F: Fn(&str) -> T` is `for<'x> F: Fn(&'x
+// str) -> T`. The callee's `T` holds nothing of `'x`, so a caller cannot pick
+// one tied to it.
+fn make<T>() -> T where T: From<&str> {
+    let s = format("secret-{}", 42)
+    T::from(s.as_str())
+}
+
+fn fill<T>(slot: &mut Option<T>) where T: From<&str> {
+    let s = format("secret-{}", 42)
+    let mut f = fn() { *slot = Some(T::from(s.as_str())) }
+    f()
+}
+
+fn store<T, F>(slot: &mut Option<T>, mk: F) where F: Fn(&str) -> T {
+    let s = format("secret-{}", 42)
+    *slot = Some(mk(s.as_str()))
+}
+
+fn store_in_closure<T, F>(slot: &mut Option<T>, mk: F) where F: Fn(&str) -> T {
+    let s = format("secret-{}", 42)
+    let mut f = fn() { *slot = Some(mk(s.as_str())) }
+    f()
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn from_ref() -> usize {
+    let r: &str = make() //~ E0805 32:19
+    r.len()
+}
+
+fn fill_ref() -> usize {
+    let mut o: Option<&str> = None
+    fill(&mut o) //~ E0805 38:5
+    o.unwrap().len()
+}
+
+fn returns_arg() -> usize {
+    let mut o: Option<&str> = None
+    store(&mut o, fn(x) { x }) //~ E0805 44:25
+    o.unwrap().len()
+}
+
+fn returns_arg_inferred() -> usize {
+    let mut o: Option<&str> = None
+    store_in_closure(&mut o, fn(x) { x.trim() }) //~ E0805 50:36
+    o.unwrap().len()
+}
+
+fn fn_item() -> usize {
+    let mut o: Option<&str> = None
+    store(&mut o, id) //~ E0805 56:5
+    o.unwrap().len()
+}
+
+// rustc accepts these: an owned `T`, a closure returning a capture or a
+// literal, and a key borrowed from the item rather than the argument.
+fn accepted() -> usize {
+    let r: String = make()
+    let mut o: Option<String> = None
+    store(&mut o, fn(x) { x.to_string() })
+    let k = String::from("kept")
+    let mut p: Option<&str> = None
+    store(&mut p, fn(_x) { k.as_str() })
+    let mut q: Option<&str> = None
+    store(&mut q, fn(_x) { "lit" })
+    let names = vec!["bb".to_string(), "a".to_string()]
+    let refs: Vec<&String> = names.iter().collect()
+    let m = refs.iter().max_by_key(fn(s) { s.as_str() })
+    r.len() +
+        o.unwrap().len() +
+        p.unwrap().len() +
+        q.unwrap().len() +
+        m.map_or(0, fn(s) { s.len() })
+}
+
+fn main() {
+    println(
+        "{}",
+        from_ref() + fill_ref() + returns_arg() + returns_arg_inferred() + fn_item() + accepted(),
+    )
+}

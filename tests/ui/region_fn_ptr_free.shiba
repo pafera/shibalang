@@ -1,0 +1,64 @@
+// The nearest unsound neighbours. Each must stay rejected: a `fn`
+// pointer's result may not be widened to `'static` by going through a `Vec`.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn leak<'a>(s: &'a str) -> &'static str {
+    let fs: Vec<fn(&'a str) -> &'a str> = vec![id]
+    (fs[0])(s)
+//~ E0805 9:5
+}
+
+fn leak2<'a>(f: fn() -> &'a str) -> &'static str {
+    let fs = vec![f]
+    (fs[0])()
+//~ E0805 15:5
+}
+
+fn leak3<'a>(s: &'a str) -> &'static str {
+    let fs: [fn(&'a str) -> &'a str; 1] = [id]
+    (fs[0])(s)
+//~ E0805 21:5
+}
+
+// k13 through an array: `id` is not `for<'x> fn(&'x str) -> &'static str`.
+fn k13b(s: &str) -> &'static str {
+    let v: [fn(&str) -> &'static str; 1] = [id]
+//~ E0805 27:45
+    v[0](s)
+}
+
+// An early-bound lifetime is not `for<'x>`: the item is no higher-ranked pointer.
+fn e<'a: 'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn w<'a>(s: &'a str) -> &'a str where 'a: 'a {
+    s
+}
+
+fn r02(s: &str) -> usize {
+    let fs: Vec<fn(&str) -> &str> = vec![e]
+//~ E0805 42:42
+    (fs[0])(s).len()
+}
+
+fn r03(s: &str) -> usize {
+    let g: fn(&str) -> &str = w
+//~ E0805 48:31
+    g(s).len()
+}
+
+fn r26(v: &mut Vec<fn(&str) -> &str>) {
+    v.push(e)
+//~ E0805 54:12
+}
+
+// The nearest sound one: an early-bound item as an instance pointer.
+fn a01<'a>(s: &'a str) -> &'a str {
+    let fs: Vec<fn(&'a str) -> &'a str> = vec![e]
+    (fs[0])(s)
+}
+
+fn main() {}

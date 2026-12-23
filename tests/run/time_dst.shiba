@@ -1,0 +1,33 @@
+//! stdout:
+//! 2024-11-03T01:30:00-05:00 1730615400
+//! 2024-03-10T03:30:00-04:00 1710055800
+//! 2024-07-01T12:00:00-04:00 1719849600
+//! 1969-12-31T19:00:00-05:00 0
+//! 2024-11-03T01:30:00Z 1730597400
+//! exit: 0
+//! env: TZ=EST5EDT,M3.2.0,M11.1.0
+//! wasm: skip wasi has no zoneinfo, so every local offset there is 0
+// A local reading names two instants in a DST fold and none in a gap; the
+// later one wins, as `to_ambiguous_zoned(..).later()` decides it for `fd`.
+// $TZ is a POSIX string, so the fixture needs no tzdata file to be installed.
+
+use std::time::DateTime
+
+fn show(text: &str) {
+    match DateTime::parse(text) {
+        Some(found) => {
+            println("{found} {}", found.unix_seconds())
+        }
+        None => {
+            println("{}", "none")
+        }
+    }
+}
+
+fn main() {
+    show("2024-11-03 01:30")
+    show("2024-03-10 02:30")
+    show("2024-07-01 12:00")
+    show("1969-12-31 19:00")
+    show("2024-11-03T01:30:00Z")
+}

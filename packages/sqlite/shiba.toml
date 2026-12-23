@@ -1,0 +1,11 @@
+[package]
+name = "sqlite"
+version = "0.1.0"
+description = "A safe binding to the system libsqlite3"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c]
+sqlite3 = { header = "csrc/sqlite3_min.h", include = ["csrc"] }  # the system library to link comes from build.shiba
+
+[profile.debug]
+panic = "unwind"

@@ -1,0 +1,17 @@
+//! stdout:
+//! 0 255 7
+//! 9223372036854775807
+//! 0 65535
+//! 2147483647 12
+//! -128
+//! 0
+//! exit: 0
+// `T::saturating_from` clamps where `T::try_from` fails.
+fn main() {
+    println("{} {} {}", u8::saturating_from(-1i64), u8::saturating_from(300i64), u8::saturating_from(7i64))
+    println("{}", i64::saturating_from(u64::MAX))
+    println("{} {}", u16::saturating_from(-5i128), u16::saturating_from(70000i128))
+    println("{} {}", i32::saturating_from(usize::MAX), i32::saturating_from(12usize))
+    println("{}", i8::saturating_from(i64::MIN))
+    println("{}", u64::saturating_from(i8::MIN))
+}

@@ -1,0 +1,104 @@
+//! release
+//! stdout:
+//! 1000 1000
+//! 500 250 0
+//! 300 none
+//! 500 124750
+//! 2000 1999000
+//! 4 4
+//! exit: 0
+// Map entries mark death by a zero hash; live hashes are odd. Inserting
+// reuses the probe's free slot unless making room rebuilt the table.
+fn main() {
+    let mut m: Map<i64, i64> = Map::new()
+    let mut i: i64 = 0
+    while i < 1000 {
+        m.insert(i * 7919, i)
+        i += 1
+    }
+    let mut hits = 0
+    i = 0
+    while i < 1000 {
+        if m.get(&(i * 7919)) == Some(&i) {
+            hits += 1
+        }
+        i += 1
+    }
+    println("{} {hits}", m.len())
+
+    // Remove the odd ones; replace a quarter of the rest.
+    i = 1
+    while i < 1000 {
+        let _ = m.remove(&(i * 7919))
+        i += 2
+    }
+    let mut replaced = 0
+    i = 0
+    while i < 1000 {
+        if m.insert(i * 7919, i + 1) == Some(i) {
+            replaced += 1
+        }
+        i += 4
+    }
+    let mut stale = 0
+    i = 1
+    while i < 1000 {
+        if m.contains_key(&(i * 7919)) {
+            stale += 1
+        }
+        i += 2
+    }
+    println("{} {replaced} {stale}", m.len())
+
+    m.retain(fn(k: &i64, v: &mut i64) -> bool { *k % 3 == 0 })
+    let mut missing = "some"
+    if m.get(&7919).is_none() {
+        missing = "none"
+    }
+    println("{} {missing}", m.len() + 133)
+
+    let mut n: Map<u64, u64> = Map::new()
+    let mut j: u64 = 0
+    while j < 1000 {
+        n.insert(j, j)
+        j += 1
+    }
+    j = 0
+    while j < 1000 {
+        if j % 2 == 1 {
+            let _ = n.remove(&j)
+        }
+        j += 1
+    }
+    let mut sum: u64 = 0
+    for (k, _) in n.iter() {
+        sum += *k / 2
+    }
+    println("{} {sum}", n.len())
+    // Half the entries dead at full capacity: compaction.
+    j = 0
+    while j < 2000 {
+        n.insert(j, j)
+        j += 1
+    }
+    let mut total: u64 = 0
+    for (_, v) in n.iter() {
+        total += *v
+    }
+    println("{} {total}", n.len())
+
+    // Equal keys hash equally across maps.
+    let mut a: Map<String, i64> = Map::new()
+    let mut b: Map<String, i64> = Map::new()
+    a.insert("x".to_string(), 1)
+    a.insert("yy".to_string(), 2)
+    b.insert("yy".to_string(), 3)
+    b.insert("x".to_string(), 4)
+    let mut same = 0
+    for (k, _) in a.iter() {
+        if b.contains_key(k) {
+            same += 2
+        }
+    }
+    println("{same} {}", a.len() + b.len())
+}

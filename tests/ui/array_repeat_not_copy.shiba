@@ -1,0 +1,64 @@
+// `[x; N]` with a non-`Copy` `x` needs `x: Copy` unless the count is
+// 0 or 1 or `x` is a `const` path (rustc's E0277).
+
+fn moved_string() -> usize {
+    let a = [String::from("hi"); 2]
+//~ E0744 5:14
+    a[1].len()
+}
+
+fn mut_ref(x: &mut i32) {
+    let a = [x; 2]
+//~ E0744 11:14
+    *a[0] = 1
+}
+
+fn generic<T>(x: T) -> usize {
+    let a = [x; 2]
+//~ E0744 17:14
+    a.len()
+}
+
+// Count 1 still moves the operand: reading it afterwards is a use.
+fn count_one_moves() -> usize {
+    let v = Vec::<i32>::new()
+    let a = [v; 1]
+    v.len()
+//~ E0801 26:5
+}
+
+fn nested() {
+    let s = String::from("x")
+    let a = [s; 1]
+    let b = [a; 2]
+//~ E0744 33:14
+    let _ = b
+}
+
+fn option_box() {
+    let a = [None::<Box<i32>>; 3]
+//~ E0744 39:14
+    let _ = a
+}
+
+fn empty_vec() {
+    let a = [Vec::<i32>::new(); 2]
+//~ E0744 45:14
+    let _ = a
+}
+
+const C: usize = 2
+
+fn named_count() {
+    let a = [String::new(); C]
+//~ E0744 53:14
+    let _ = a
+}
+
+// A `const` path is copied, so a non-`Copy` type is fine.
+const E: Vec<i32> = Vec::new()
+
+fn const_path() -> usize {
+    let a = [E; 3]
+    a.len()
+}

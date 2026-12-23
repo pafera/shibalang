@@ -1,0 +1,28 @@
+//! stdout:
+//! 5 hello
+// A `BufReader` is a `Read`: the bytes it holds come first, then it refills.
+// So `reader.read(..)` works, with no need to call `fill_buf` and
+// `consume` by hand.
+use std::env
+use std::fs
+use std::io::BufReader
+use std::io::Read
+use std::process
+
+fn main() {
+    let name = format("shiba-bufreader-{}.txt", process::id())
+    let path = env::temp_dir().join(&name)
+    match fs::write(&path, b"hello") {
+        Ok(_) => {}
+        Err(why) => {
+            println("write failed: {why}")
+            return
+        }
+    }
+    let file = fs::File::open(&path).unwrap()
+    let mut reader = BufReader::new(file)
+    let mut buffer = [0u8; 8]
+    let n = reader.read(&mut buffer).unwrap()
+    println("{n} {}", String::from_utf8_lossy(&buffer[..n]))
+    let _ = fs::remove_file(&path)
+}

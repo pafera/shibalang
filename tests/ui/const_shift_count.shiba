@@ -1,0 +1,45 @@
+//! A shift count is not masked: one at or past the width, or below
+//! zero, leaves a constant without a value.
+const PAST: i8 = 1 << 8
+//~ E0729 3:18
+
+const FAR: i64 = 1 << 64
+//~ E0729 6:18
+
+const BELOW: i8 = 1 << -1
+//~ E0729 9:19
+
+const RIGHT: i8 = -128 >> 8
+//~ E0729 12:19
+
+const WIDE: u128 = 1 << 128
+//~ E0729 15:20
+
+const WIDE_RIGHT: i128 = 1 >> 128
+//~ E0729 18:26
+
+const COUNT: u32 = 256
+
+const NAMED: i8 = 1 << COUNT
+//~ E0729 23:19
+
+const fn shl(a: i8, count: u32) -> i8 {
+    a << count
+}
+
+const CALLED: i8 = shl(1, 256)
+//~ E0729 30:20
+
+const fn assign(count: i8) -> i8 {
+    let mut a: i8 = 1
+    a <<= count
+    a
+}
+
+const ASSIGNED: i8 = assign(8)
+//~ E0729 39:22
+
+const ASSIGNED_BELOW: i8 = assign(-1)
+//~ E0729 42:28
+
+fn main() {}

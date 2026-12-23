@@ -1,0 +1,312 @@
+// ! Base64, RFC 4648 §4 (standard) and §5 (URL-safe).
+use std::intrinsics
+
+use pkg::DecodeError
+
+/// One base64 alphabet and whether it pads.
+///
+/// An engine is a value, so `Engine::Standard.encode(bytes)` reads the way the
+/// Rust crate's API does. There are no `STANDARD`/`URL_SAFE` constants: a shiba
+/// constant cannot hold a struct literal or an enum variant, so the
+/// variants themselves are the four engines.
+pub enum Engine {
+    /// `A-Z a-z 0-9 + /`, padded: what MIME and most APIs use.
+    Standard
+    /// `A-Z a-z 0-9 - _`, padded: safe in a URL or a file name.
+    UrlSafe
+    /// `Engine::Standard` without the `=` padding.
+    StandardNoPad
+    /// `Engine::UrlSafe` without the `=` padding.
+    UrlSafeNoPad
+}
+
+impl Engine {
+    /// Whether the first 26 characters are `A-Z`.
+    fn upper(&self) -> bool {
+        match self {
+            Engine::Standard => {
+                true
+            }
+            Engine::UrlSafe => {
+                true
+            }
+            Engine::StandardNoPad => {
+                true
+            }
+            Engine::UrlSafeNoPad => {
+                true
+            }
+        }
+    }
+    /// Whether sextet 62/63 are `-_` instead of `+/`.
+    fn url_safe(&self) -> bool {
+        match self {
+            Engine::Standard => {
+                false
+            }
+            Engine::UrlSafe => {
+                true
+            }
+            Engine::StandardNoPad => {
+                false
+            }
+            Engine::UrlSafeNoPad => {
+                true
+            }
+        }
+    }
+    /// Whether the output is padded with `=`.
+    fn padded(&self) -> bool {
+        match self {
+            Engine::Standard => {
+                true
+            }
+            Engine::UrlSafe => {
+                true
+            }
+            Engine::StandardNoPad => {
+                false
+            }
+            Engine::UrlSafeNoPad => {
+                false
+            }
+        }
+    }
+    /// Encode `bytes` with this engine.
+    pub fn encode(&self, bytes: &[u8]) -> String {
+        let mut text = String::with_capacity((bytes.len() + 2) / 3 * 4)
+        let mut i = 0
+        while i + 3 <= bytes.len() {
+            let chunk = triple(bytes[i], bytes[i + 1], bytes[i + 2])
+            text.push(self.character(sextet(chunk, 18)))
+            text.push(self.character(sextet(chunk, 12)))
+            text.push(self.character(sextet(chunk, 6)))
+            text.push(self.character(sextet(chunk, 0)))
+            i += 3
+        }
+        let rest = bytes.len() - i
+        if rest == 1 {
+            let chunk = triple(bytes[i], 0, 0)
+            text.push(self.character(sextet(chunk, 18)))
+            text.push(self.character(sextet(chunk, 12)))
+            if self.padded() {
+                text.push('=')
+                text.push('=')
+            }
+        } else if rest == 2 {
+            let chunk = triple(bytes[i], bytes[i + 1], 0)
+            text.push(self.character(sextet(chunk, 18)))
+            text.push(self.character(sextet(chunk, 12)))
+            text.push(self.character(sextet(chunk, 6)))
+            if self.padded() {
+                text.push('=')
+            }
+        }
+        text
+    }
+    /// Decode `text` with this engine. Padding is accepted and optional; any
+    /// other byte, and nonzero bits after the last byte, are refused.
+    pub fn decode(&self, text: &str) -> Result<Vec<u8>, DecodeError> {
+        let bytes = text.as_bytes()
+        let mut length = bytes.len()
+        let mut padded = 0
+        while length > 0 && bytes[length - 1] == b'=' && padded < 2 {
+            length -= 1
+            padded += 1
+        }
+        if padded > 0 && ((length + padded) as u64 & 3) != 0 {
+            return Err(
+                DecodeError::new(bytes.len(), "padding does not complete a four-character group"),
+            )
+        }
+        let rest = length % 4
+        if rest == 1 {
+            return Err(DecodeError::new(length - 1, "a single character cannot hold a byte"))
+        }
+        let mut out = Vec::with_capacity(length / 4 * 3 + 2)
+        let mut i = 0
+        while i + 4 <= length {
+            let a = self.value(bytes[i], i)?
+            let b = self.value(bytes[i + 1], i + 1)?
+            let c = self.value(bytes[i + 2], i + 2)?
+            let d = self.value(bytes[i + 3], i + 3)?
+            out.push(((a << 2) | (b >> 4)) as u8)
+            out.push((((b & 15) << 4) | (c >> 2)) as u8)
+            out.push((((c & 3) << 6) | d) as u8)
+            i += 4
+        }
+        if rest == 2 {
+            let a = self.value(bytes[i], i)?
+            let b = self.value(bytes[i + 1], i + 1)?
+            if (b & 15) != 0 {
+                return Err(DecodeError::new(i + 1, "nonzero bits after the last byte"))
+            }
+            out.push(((a << 2) | (b >> 4)) as u8)
+        } else if rest == 3 {
+            let a = self.value(bytes[i], i)?
+            let b = self.value(bytes[i + 1], i + 1)?
+            let c = self.value(bytes[i + 2], i + 2)?
+            out.push(((a << 2) | (b >> 4)) as u8)
+            out.push((((b & 15) << 4) | (c >> 2)) as u8)
+            if (c & 3) != 0 {
+                return Err(DecodeError::new(i + 2, "nonzero bits after the last byte"))
+            }
+        }
+        Ok(out)
+    }
+    /// The character sextet `value` is written as.
+    fn character(&self, value: u32) -> char {
+        let code = if value < 26 {
+            let base = if self.upper() {
+                65
+            } else {
+                97
+            }
+            intrinsics::int_wrapping_add(base, value)
+        } else if value < 52 {
+            let base = if self.upper() {
+                97
+            } else {
+                65
+            }
+            intrinsics::int_wrapping_add(base, intrinsics::int_wrapping_sub(value, 26))
+        } else if value < 62 {
+            intrinsics::int_wrapping_add(48, intrinsics::int_wrapping_sub(value, 52))
+        } else if value == 62 {
+            if self.url_safe() {
+                45
+            } else {
+                43
+            }
+        } else if self.url_safe() {
+            95
+        } else {
+            47
+        }
+        char::from_u32(code).unwrap()
+    }
+    /// The sextet `byte` at `at` stands for, or why it does not.
+    fn value(&self, byte: u8, at: usize) -> Result<u32, DecodeError> {
+        if byte >= b'A' && byte <= b'Z' {
+            return Ok(intrinsics::int_wrapping_sub(byte as u32, 65))
+        }
+        if byte >= b'a' && byte <= b'z' {
+            return Ok(
+                intrinsics::int_wrapping_add(intrinsics::int_wrapping_sub(byte as u32, 97), 26),
+            )
+        }
+        if byte >= b'0' && byte <= b'9' {
+            return Ok(
+                intrinsics::int_wrapping_add(intrinsics::int_wrapping_sub(byte as u32, 48), 52),
+            )
+        }
+        if byte == b'+' || (self.url_safe() && byte == b'-') {
+            return Ok(62)
+        }
+        if byte == b'/' || (self.url_safe() && byte == b'_') {
+            return Ok(63)
+        }
+        Err(DecodeError::new(at, "not a base64 character"))
+    }
+}
+
+/// Three bytes as one 24-bit number.
+fn triple(a: u8, b: u8, c: u8) -> u32 {
+    let high = (a as u32) << 16
+    let middle = (b as u32) << 8
+    high | middle | c as u32
+}
+
+/// Six bits of `chunk`, starting at `shift`.
+fn sextet(chunk: u32, shift: u32) -> u32 {
+    (chunk >> shift) & 63
+}
+
+#[test]
+fn rfc4648_vectors() {
+    assert(Engine::Standard.encode("".as_bytes()) == "", "empty")
+    assert(Engine::Standard.encode("f".as_bytes()) == "Zg==", "f")
+    assert(Engine::Standard.encode("fo".as_bytes()) == "Zm8=", "fo")
+    assert(Engine::Standard.encode("foo".as_bytes()) == "Zm9v", "foo")
+    assert(Engine::Standard.encode("foob".as_bytes()) == "Zm9vYg==", "foob")
+    assert(Engine::Standard.encode("fooba".as_bytes()) == "Zm9vYmE=", "fooba")
+    assert(Engine::Standard.encode("foobar".as_bytes()) == "Zm9vYmFy", "foobar")
+    assert(Engine::UrlSafeNoPad.encode(&[0xfb, 0xff]) == "-_8", "url safe")
+    assert(Engine::StandardNoPad.encode(&[0xfb, 0xff]) == "+/8", "standard")
+}
+
+#[test]
+fn every_length_round_trips() {
+    let mut bytes = Vec::new()
+    for i in 0..100 {
+        bytes.push(intrinsics::int_wrapping_mul(i, 37) as u8)
+    }
+    let mut length = 0
+    while length <= 100 {
+        let slice = bytes.slice(0, length)
+        let text = Engine::Standard.encode(slice)
+        let back = Engine::Standard.decode(&text).unwrap()
+        assert(back.len() == length, "length")
+        let unpadded = Engine::UrlSafeNoPad.encode(slice)
+        let again = Engine::UrlSafeNoPad.decode(&unpadded).unwrap()
+        assert(again.len() == length, "unpadded length")
+        length += 1
+    }
+}
+
+#[test]
+fn bad_input_is_refused() {
+    let space = Engine::Standard.decode("Zm v").unwrap_err()
+    assert(space.index() == 2, "the space")
+    let single = Engine::Standard.decode("Zm9vY").unwrap_err()
+    assert(single.index() == 4, "one character over")
+    let padding = Engine::Standard.decode("Zg=").unwrap_err()
+    assert(padding.index() == 3, "short padding")
+}
+
+#[test]
+fn non_canonical_input_is_refused() {
+    // `Zh==` and `Zm9=` leave nonzero bits after the last byte.
+    assert(Engine::Standard.decode("Zh==").is_err(), "Zh==")
+    assert(Engine::Standard.decode("Zm9=").is_err(), "Zm9=")
+    assert(Engine::StandardNoPad.decode("Zh").is_err(), "Zh")
+    assert(Engine::Standard.decode("Z=g=").is_err(), "a stray =")
+    assert(Engine::Standard.decode("=").is_err(), "only =")
+    assert(Engine::Standard.decode("==").is_err(), "only ==")
+    assert(Engine::Standard.decode("Zm9v=").is_err(), "= after a whole group")
+    assert(Engine::Standard.decode("Zg==").is_ok(), "Zg==")
+}
+
+#[test]
+fn hostile_input_never_panics() {
+    let alphabet = "AZaz09+/-_=Zg= \n".as_bytes()
+    let mut state: u64 = 88172645463325252
+    for round in 0..10000 {
+        let length = (state & 15) as usize
+        let mut text = String::new()
+        for i in 0..length {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            let byte = alphabet[(state % alphabet.len() as u64) as usize]
+            text.push(char::from_u32(byte as u32).unwrap())
+        }
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        if let Ok(bytes) = Engine::Standard.decode(&text) {
+            // Whatever decodes is canonical: it encodes back the same.
+            let again = Engine::Standard.encode(bytes.as_slice())
+            let mut unpadded = text.clone()
+            while unpadded.ends_with("=") {
+                unpadded.pop()
+            }
+            let mut trimmed = again.clone()
+            while trimmed.ends_with("=") {
+                trimmed.pop()
+            }
+            assert(trimmed == unpadded, &text)
+        }
+        let _ = Engine::UrlSafeNoPad.decode(&text)
+    }
+}

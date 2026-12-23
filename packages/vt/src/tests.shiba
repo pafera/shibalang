@@ -1,0 +1,384 @@
+//! `vt` tests: the 11 cases recorded from `vt100` in `fixtures/vt.json`
+//! (two of them read the fixture byte streams), and unit tests for the API the
+//! vectors do not record (`state_formatted` round-trip,
+//! `contents_between` branches, `rows`, chunked feeds).
+use std::fs
+use std::json
+
+use pkg::Color
+use pkg::Parser
+
+fn expect_str(got: &str, want: &str, label: &str) -> Option<String> {
+    if got != want {
+        Some(format("{label}: got {got:?}, want {want:?}"))
+    } else {
+        None
+    }
+}
+
+fn expect_pair(got: (u16, u16), want: (u16, u16), label: &str) -> Option<String> {
+    if got != want {
+        Some(format("{label}: got {got:?}, want {want:?}"))
+    } else {
+        None
+    }
+}
+
+fn expect_bool(got: bool, want: bool, label: &str) -> Option<String> {
+    if got != want {
+        Some(format("{label}: got {got}, want {want}"))
+    } else {
+        None
+    }
+}
+
+fn note(failures: &mut Vec<String>, name: &str, problem: Option<String>) {
+    if let Some(why) = problem {
+        failures.push(format("{name}: {why}"))
+    }
+}
+
+fn pair2(value: &json::Value) -> (u16, u16) {
+    (
+        u16::saturating_from(value.at(0).unwrap().as_u64().unwrap()),
+        u16::saturating_from(value.at(1).unwrap().as_u64().unwrap()),
+    )
+}
+
+fn check_stream(case: &json::Value, failures: &mut Vec<String>) {
+    let name = case.get_str("name").unwrap()
+    let rows = u16::saturating_from(case.get_u64("rows").unwrap())
+    let cols = u16::saturating_from(case.get_u64("cols").unwrap())
+    let bytes = case.get_str("bytes").unwrap().as_bytes().to_vec()
+    let mut parser = Parser::new(rows, cols, 0)
+    parser.process(bytes.as_slice())
+    let screen = parser.screen()
+    note(
+        failures,
+        name,
+        expect_str(&screen.contents(), case.get_str("contents").unwrap(), "contents"),
+    )
+    note(
+        failures,
+        name,
+        expect_pair(screen.cursor_position(), pair2(case.get("cursor").unwrap()), "cursor"),
+    )
+    note(failures, name, expect_pair(screen.size(), pair2(case.get("size").unwrap()), "size"))
+    note(
+        failures,
+        name,
+        expect_bool(screen.alternate_screen(), case.get_bool("alternate").unwrap(), "alternate"),
+    )
+    let want_rows = case.get_array("cells").unwrap()
+    let mut r: u16 = 0
+    for want_row_value in want_rows {
+        let want_row = want_row_value.as_array().unwrap()
+        let mut got_row: Vec<String> = Vec::new()
+        let mut c: u16 = 0
+        while c < cols {
+            got_row.push(
+                match screen.cell(r, c) {
+                    Some(cell) => cell.contents()
+                    None => String::new()
+                },
+            )
+            c = c.saturating_add(1)
+        }
+        loop {
+            let last_empty = match got_row.last() {
+                Some(text) => text.is_empty()
+                None => false
+            }
+            if !last_empty {
+                break
+            }
+            got_row.pop()
+        }
+        let mut want_cells: Vec<String> = Vec::new()
+        for cell_value in want_row {
+            want_cells.push(cell_value.as_str().unwrap().to_string())
+        }
+        if got_row != want_cells {
+            failures.push(format("{name}: cells row {r}: got {got_row:?}, want {want_cells:?}"))
+        }
+        r = r.saturating_add(1)
+    }
+}
+
+fn check_resize(case: &json::Value, failures: &mut Vec<String>) {
+    let name = case.get_str("name").unwrap()
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(b"resize me please\n")
+    parser.set_size(5, 20)
+    let screen = parser.screen()
+    note(
+        failures,
+        name,
+        expect_str(&screen.contents(), case.get_str("contents").unwrap(), "contents"),
+    )
+    note(
+        failures,
+        name,
+        expect_pair(screen.cursor_position(), pair2(case.get("cursor").unwrap()), "cursor"),
+    )
+    note(failures, name, expect_pair(screen.size(), pair2(case.get("size").unwrap()), "size"))
+}
+
+fn check_fixture(case: &json::Value, failures: &mut Vec<String>) {
+    let name = case.get_str("name").unwrap()
+    let file = if name == "fixture:streaming_session.bin" {
+        "streaming_session.bin"
+    } else {
+        "startup_session.bin"
+    }
+    let bytes = fs::read(&format("fixtures/{file}")).unwrap()
+    let want_len = usize::saturating_from(case.get_u64("byte_len").unwrap())
+    if bytes.len() != want_len {
+        failures.push(format("{name}: byte_len: got {}, want {want_len}", bytes.len()))
+    }
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(bytes.as_slice())
+    let screen = parser.screen()
+    note(
+        failures,
+        name,
+        expect_str(&screen.contents(), case.get_str("contents").unwrap(), "contents"),
+    )
+    note(
+        failures,
+        name,
+        expect_pair(screen.cursor_position(), pair2(case.get("cursor").unwrap()), "cursor"),
+    )
+    note(
+        failures,
+        name,
+        expect_bool(screen.alternate_screen(), case.get_bool("alternate").unwrap(), "alternate"),
+    )
+}
+
+#[test]
+fn vt_vectors_match_oracle() {
+    let doc = json::parse(&fs::read_to_string("fixtures/vt.json").unwrap()).unwrap()
+    let cases = doc.get_array("cases").unwrap()
+    assert_eq(cases.len(), 11, "11 vt cases")
+    let mut failures: Vec<String> = Vec::new()
+    for case in cases {
+        let name = case.get_str("name").unwrap()
+        if name == "resize" {
+            check_resize(case, &mut failures)
+        } else if name == "fixture:streaming_session.bin" || name == "fixture:startup_session.bin" {
+            check_fixture(case, &mut failures)
+        } else {
+            check_stream(case, &mut failures)
+        }
+    }
+    println("vt cases {} failures {}", cases.len(), failures.len())
+    for failure in failures.iter().take(5) {
+        println("FAIL {failure}")
+    }
+    assert_eq(failures.len(), 0, "vt vectors differ from the oracle")
+}
+
+#[test]
+fn defaults_are_24_by_80() {
+    let parser = Parser::default()
+    assert_eq(parser.screen().size(), (24, 80), "default size")
+    assert_eq(parser.screen().contents(), String::new(), "default contents")
+    assert_eq(parser.screen().cursor_position(), (0, 0), "default cursor")
+    assert_eq(parser.screen().alternate_screen(), false, "default alternate")
+    assert_eq(Color::default(), Color::Default, "default colour")
+    assert_eq(Color::Idx(1), Color::Idx(1), "indexed colour")
+}
+
+#[test]
+fn wide_char_cells_match_vt100() {
+    let mut parser = Parser::new(2, 4, 0)
+    parser.process("中文".as_bytes())
+    let screen = parser.screen()
+    assert_eq(screen.contents(), "中文".to_string(), "wide contents")
+    assert_eq(screen.cursor_position(), (0, 4), "wide cursor is pending wrap")
+    let first = screen.cell(0, 0).unwrap()
+    assert_eq(first.contents(), "中".to_string(), "first wide cell text")
+    assert(first.is_wide(), "first cell is wide")
+    assert(first.has_contents(), "first cell has contents")
+    let continuation = screen.cell(0, 1).unwrap()
+    assert_eq(continuation.contents(), String::new(), "continuation text")
+    assert(continuation.is_wide_continuation(), "second cell is the continuation")
+    assert(!continuation.has_contents(), "continuation has no contents")
+    let second = screen.cell(0, 2).unwrap()
+    assert_eq(second.contents(), "文".to_string(), "second wide cell text")
+    assert(second.is_wide(), "second cell is wide")
+}
+
+#[test]
+fn chunked_feed_matches_whole_feed() {
+    // Splits land inside the two-byte UTF-8 for `é` and inside a CSI.
+    let mut chunked = Parser::new(24, 80, 0)
+    let mut first: Vec<u8> = b"h".to_vec()
+    first.push(0xc3)
+    chunked.process(first.as_slice())
+    let mut second: Vec<u8> = vec![0xa9]
+    second.extend_from_slice(b"llo \x1b[3")
+    chunked.process(second.as_slice())
+    chunked.process(b"1mred\x1b[0m")
+    let mut whole = Parser::new(24, 80, 0)
+    whole.process("héllo ".as_bytes())
+    whole.process(b"\x1b[31mred\x1b[0m")
+    assert_eq(chunked.screen().contents(), whole.screen().contents(), "chunked contents")
+    assert_eq(chunked.screen().contents(), "héllo red".to_string(), "chunked text")
+    assert_eq(chunked.screen().cursor_position(), (0, 9), "chunked cursor")
+}
+
+#[test]
+fn state_formatted_replays_the_screen() {
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(
+        b"\x1b]2;Replay Title\x07\x1b[?2004h\x1b[1;31mred\x1b[0m plain\x1b[2;5Hpos\x1b[1Aup\n",
+    )
+    let want_contents = parser.screen().contents()
+    let want_cursor = parser.screen().cursor_position()
+    let replay = parser.screen().state_formatted()
+    let mut fresh = Parser::new(24, 80, 0)
+    fresh.process(replay.as_slice())
+    assert_eq(fresh.screen().contents(), want_contents, "replayed contents")
+    assert_eq(fresh.screen().cursor_position(), want_cursor, "replayed cursor")
+    assert_eq(fresh.screen().title().to_string(), "Replay Title".to_string(), "replayed title")
+    assert(fresh.screen().bracketed_paste(), "replayed bracketed paste")
+    let first = fresh.screen().cell(0, 0).unwrap()
+    assert_eq(first.fgcolor(), Color::Idx(1), "replayed fgcolour")
+    assert(first.bold(), "replayed bold")
+}
+
+#[test]
+fn contents_formatted_replays_the_screen() {
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(b"\x1b[32mgreen\x1b[0m plain\x1b[2;5Hpos")
+    let want_contents = parser.screen().contents()
+    let want_cursor = parser.screen().cursor_position()
+    let replay = parser.screen().contents_formatted()
+    let mut fresh = Parser::new(24, 80, 0)
+    fresh.process(replay.as_slice())
+    assert_eq(fresh.screen().contents(), want_contents, "replayed contents")
+    assert_eq(fresh.screen().cursor_position(), want_cursor, "replayed cursor")
+}
+
+fn grid_parser() -> Parser {
+    let mut parser = Parser::new(3, 10, 0)
+    parser.process(b"abcd\x1b[2;1Hefgh\x1b[3;1Hij")
+    parser
+}
+
+#[test]
+fn contents_between_branches() {
+    let parser = grid_parser()
+    let screen = parser.screen()
+    assert_eq(screen.contents(), "abcd\nefgh\nij".to_string(), "grid contents")
+    assert_eq(screen.contents_between(0, 1, 2, 3), "bcd\nefgh\nij".to_string(), "start < end rows")
+    assert_eq(screen.contents_between(1, 1, 1, 3), "fg".to_string(), "same row slice")
+    assert_eq(screen.contents_between(1, 2, 1, 2), String::new(), "empty same-row range")
+    assert_eq(screen.contents_between(2, 0, 1, 5), String::new(), "start after end")
+    // The capture shape: (start, 0, last + 1, 0); the caller trims the
+    // trailing newline after the last content row.
+    assert_eq(screen.contents_between(0, 0, 3, 0), "abcd\nefgh\nij\n".to_string(), "capture shape")
+}
+
+#[test]
+fn rows_api_renders_each_visible_row() {
+    let parser = grid_parser()
+    let screen = parser.screen()
+    assert_eq(
+        screen.rows(0, 10),
+        vec!["abcd".to_string(), "efgh".to_string(), "ij".to_string()],
+        "full rows",
+    )
+    assert_eq(
+        screen.rows(1, 2),
+        vec!["bc".to_string(), "fg".to_string(), "j".to_string()],
+        "column slice",
+    )
+    assert_eq(screen.rows(0, 0), vec![String::new(), String::new(), String::new()], "zero width")
+}
+
+#[test]
+fn resize_then_feed_keeps_parsing() {
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(b"resize me please\n")
+    parser.set_size(5, 20)
+    parser.process(b"X")
+    assert_eq(parser.screen().size(), (5, 20), "resized size")
+    assert_eq(
+        parser.screen().contents(),
+        "resize me please\n                X".to_string(),
+        "feed after resize",
+    )
+    assert_eq(parser.screen().cursor_position(), (1, 17), "cursor after resize feed")
+}
+
+#[test]
+fn sgr_attributes_are_stored_per_cell() {
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(b"\x1b[1;31mX\x1b[0mY")
+    let screen = parser.screen()
+    let first = screen.cell(0, 0).unwrap()
+    assert_eq(first.fgcolor(), Color::Idx(1), "red fgcolour")
+    assert(first.bold(), "bold cell")
+    let second = screen.cell(0, 1).unwrap()
+    assert_eq(second.fgcolor(), Color::Default, "reset fgcolour")
+    assert(!second.bold(), "reset bold")
+    assert_eq(screen.fgcolor(), Color::Default, "current fgcolour after reset")
+}
+
+#[test]
+fn osc_sets_title_and_icon() {
+    let mut parser = Parser::new(24, 80, 0)
+    parser.process(b"\x1b]2;Hello\x07\x1b]1;Icon\x07abc")
+    assert_eq(parser.screen().title().to_string(), "Hello".to_string(), "OSC 2 title")
+    assert_eq(parser.screen().icon_name().to_string(), "Icon".to_string(), "OSC 1 icon")
+    assert_eq(parser.screen().contents(), "abc".to_string(), "text after OSC")
+}
+
+#[test]
+fn can_and_sub_cancel_a_sequence_and_return_to_ground() {
+    // `vte` table.rs's Anywhere row: `0x18 => (Ground, Execute)` and
+    // `0x1a => (Ground, Execute)` are real state changes. Encoding `Anywhere`
+    // as a Ground target makes CAN/SUB look like the stay-put sentinel, so a
+    // cancelled CSI kept consuming bytes and the text after it was swallowed
+    // as a dispatch.
+    let mut parser = Parser::new(2, 10, 0)
+    parser.process(b"\x1b[12;3\x18X")
+    assert_eq(parser.screen().contents(), "X".to_string(), "CAN cancels the CSI")
+    let mut parser = Parser::new(2, 10, 0)
+    parser.process(b"\x1b[12;3\x1aY")
+    assert_eq(parser.screen().contents(), "Y".to_string(), "SUB cancels the CSI")
+}
+
+#[test]
+fn esc_intermediate_final_byte_returns_to_ground() {
+    // `ESC ( B` designates a character set. The final byte dispatches and
+    // leaves the parser in Ground (`vte` table.rs: EscapeIntermediate
+    // `0x30..=0x7e => (Ground, EscDispatch)`). Reading that row as an
+    // `Anywhere` action keeps the state in EscapeIntermediate, so every
+    // following printable byte is swallowed as a dispatch instead of drawn.
+    let mut parser = Parser::new(2, 10, 0)
+    parser.process(b"\x1b(Bhello")
+    assert_eq(parser.screen().contents(), "hello".to_string(), "text after ESC ( B")
+    assert_eq(parser.screen().cursor_position(), (0, 5), "cursor after ESC ( B")
+}
+
+#[test]
+fn osc_raw_is_capped_like_vte_no_std() {
+    // vte's default `no_std` feature makes `osc_raw` an
+    // `ArrayVec<u8, 1024>`, and `OscPut` returns early once it is full — the
+    // `;` separator included — so a runaway title cannot grow without bound.
+    let mut parser = Parser::new(2, 10, 0)
+    let mut stream: Vec<u8> = b"\x1b]2;".to_vec()
+    for i in 0..4096 {
+        stream.push(b'a')
+    }
+    stream.push(0x07)
+    parser.process(stream.as_slice())
+    // The `2` plus 1023 `a`s fill the buffer; the remaining 3073 are dropped.
+    assert_eq(parser.screen().title().len(), 1023usize, "OSC raw cap")
+    parser.process(b"xyz")
+    assert_eq(parser.screen().contents(), "xyz".to_string(), "text after a capped OSC")
+}

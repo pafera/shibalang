@@ -1,0 +1,51 @@
+//! stdout:
+//! a b 3 5 1 a 41 7 16
+//! 0 0
+//! exit: 0
+// A `&` of a constant temporary is promoted to `'static`, so a function
+// may return it and the data outlives the frame. Rustc accepts every form
+// here, so none may report E0805 "a temporary value does not live
+// long enough".
+static NAME: i32 = 41
+const C: i32 = 7
+
+fn names() -> &'static [&'static str] {
+    &["a", "b"]
+}
+
+fn numbers() -> &'static [i32] {
+    &[1, 2, 3]
+}
+
+fn scalar() -> &'static i32 {
+    &5
+}
+
+fn pair() -> &'static (i32, &'static str) {
+    &(1, "a")
+}
+
+// The promoted object is not in the frame: a callee that scribbles on the
+// stack the caller used does not reach it.
+fn clobber() -> i32 {
+    let mut a = [7i32; 64]
+    a[0] = 9
+    a[0] + a[63]
+}
+
+fn main() {
+    let n = names()
+    let v = numbers()
+    let s = scalar()
+    let t = pair()
+    // A static and a const keep their own storage: `&NAME` is not a copy.
+    let st: &'static i32 = &NAME
+    let c: &'static i32 = &C
+    let junk = clobber()
+    println(
+        "{} {} {} {} {} {} {} {} {}", n[0], n[1], v[2], *s, t.0, t.1, *st, *c, junk
+    )
+    // An empty array has no bytes, so any address holds it.
+    let e: &'static [i32] = &[]
+    println("{} {}", e.len(), names().len() - 2)
+}

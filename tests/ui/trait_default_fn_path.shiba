@@ -1,0 +1,28 @@
+// Two traits' defaults of one name stay an error (Rust's E0034), as does
+// an unmet where-clause.
+trait A {
+    fn s() -> i64 {
+        3
+    }
+}
+
+trait B {
+    fn s() -> i64 {
+        4
+    }
+}
+
+struct S {}
+
+impl A for S {}
+
+impl B for S {}
+
+struct V<T> { t: T }
+
+impl<T> A for V<T> where T: Copy {}
+
+fn main() {
+    println("{}", S::s()) //~ E0409 26:22
+    println("{}", V::<String>::s()) //~ E0744 27:19
+}

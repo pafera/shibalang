@@ -1,0 +1,24 @@
+//! stdout:
+//! 2 0 5
+//! 2
+//! 2
+// Function items of one array join as a `fn` pointer.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn dec(x: i64) -> i64 {
+    x - 1
+}
+
+fn gen<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    let a = [inc, dec, gen]
+    println("{} {} {}", a[0](1), a[1](1), a[2](5))
+    for f in [inc, inc] {
+        println("{}", f(1))
+    }
+}

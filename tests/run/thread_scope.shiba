@@ -1,0 +1,61 @@
+//! stdout:
+//! piece 3
+//! piece 7
+//! piece 11
+//! piece 15
+//! sum 36
+//! mutated 1
+//! counter 1
+//! first 7
+//! exit: 134
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::sync::atomic::AtomicI32
+use std::thread
+use std::thread::Scope
+
+fn main() {
+    // Four scoped threads over disjoint slices of a local `Vec`, adding into a
+    // shared total so nothing is written through a captured local.
+    let data: Vec<i32> = vec![1, 2, 3, 4, 5, 6, 7, 8]
+    let total = Arc::new(AtomicI32::new(0))
+    thread::scope(fn(scope: &Scope) {
+        for piece in data.chunks(2) {
+            let total = total.clone()
+            let handle = scope.spawn(move fn() -> i32 {
+                let mut part = 0
+                for value in piece {
+                    part += *value
+                }
+                let before = total.get().fetch_add(part)
+                part
+            })
+            println("piece {}", handle.join().unwrap())
+        }
+    })
+    println("sum {}", total.get().load())
+
+    // A scoped thread mutating a local through `&mut`.
+    let mut counter = 0
+    thread::scope(fn(scope: &Scope) {
+        let handle = scope.spawn(fn() -> i32 {
+            counter += 1
+            counter
+        })
+        println("mutated {}", handle.join().unwrap())
+    })
+    println("counter {counter}")
+
+    // A thread nobody joined panics: the scope joins the rest, then panics
+    // with that thread's record.
+    thread::scope(fn(scope: &Scope) {
+        let first = scope.spawn(move fn() -> i32 {
+            7
+        })
+        scope.spawn(move fn() -> i32 {
+            panic("scoped boom")
+            0
+        })
+        println("first {}", first.join().unwrap())
+    })
+    println("unreachable")
+}

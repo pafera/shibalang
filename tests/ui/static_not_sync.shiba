@@ -1,0 +1,10 @@
+// A `static` holds only a `Sync` type; a `Cell` could be changed by two
+// threads at once (E0747).
+use std::cell::Cell
+
+static HITS: Cell<i32> = Cell::new(0) //~ E0747 5:1
+
+fn main() {
+    HITS.set(1)
+    println("{}", HITS.get())
+}

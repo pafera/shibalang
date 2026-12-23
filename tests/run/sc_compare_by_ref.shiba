@@ -1,0 +1,56 @@
+//! stdout:
+//! true false
+//! true true
+//! 8 4
+//! W { v: 2 } true
+//! 9
+//! exit: 0
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct W {
+    v: i32
+}
+
+struct M {
+    v: i32
+}
+
+trait Scale<R> {
+    fn scale(&self, r: R) -> i32
+}
+
+impl Scale<i32> for M {
+    fn scale(&self, r: i32) -> i32 {
+        self.v * r
+    }
+}
+
+impl Scale<bool> for M {
+    fn scale(&self, r: bool) -> i32 {
+        if r {
+            return self.v
+        }
+        0
+    }
+}
+
+fn max<T>(a: T, b: T) -> T where T: Ord {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn main() {
+    let x: i32 = 3
+    let y: i32 = 3
+    println("{} {}", x.eq(&y), x.ne(&y))
+    let c = 'a'
+    let f: f64 = 2.5
+    println("{} {}", c.lt(&'b'), f.ge(&2.5))
+    let m = M { v: 4 }
+    println("{} {}", m.scale(2), m.scale(true))
+    let w = max(W { v: 1 }, W { v: 2 })
+    println("{w:?} {}", W { v: 1 } <= W { v: 1 })
+    println("{}", max(1, 9))
+}

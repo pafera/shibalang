@@ -1,0 +1,251 @@
+//! Wrapping and truncating styled text.
+//!
+//! A TUI may wrap text itself when a continuation row must repeat the gutter
+//! and label of its line (`▌ INFO  …`). `Paragraph` has no wrapping.
+//!
+//! The rules are Rust's, not `term::text`'s: `word_wrap_text` breaks at
+//! whitespace and measures display cells, while `wrap_styled_lines` decides
+//! whether a line overflows by counting characters, because its callers pad
+//! with a gutter whose cell width is already accounted for.
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::char_width
+
+use pkg::style::Style
+use pkg::text_span::Line
+use pkg::text_span::Span
+
+/// Split `text` into chunks no wider than `max_width` display cells, breaking
+/// at whitespace when there is any.
+///
+/// Leading whitespace is stripped from continuation chunks, and a single word
+/// too wide to fit is broken at the width rather than overflowing. A wide
+/// character counts two cells, so CJK and emoji are measured, not counted.
+pub fn word_wrap_text(text: &str, max_width: usize) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new()
+    if max_width == 0 {
+        result.push(String::from(text))
+        return result
+    }
+    let chars: Vec<char> = text.chars().collect()
+    let mut widths: Vec<usize> = Vec::with_capacity(chars.len())
+    for character in &chars {
+        widths.push(char_width(*character).unwrap_or(0))
+    }
+    let mut total_width: usize = 0
+    for width in &widths {
+        total_width += *width
+    }
+    if total_width <= max_width {
+        result.push(String::from(text))
+        return result
+    }
+    let len = chars.len()
+    let mut pos = 0
+    // Carried rather than re-summed per chunk: a long line would otherwise be
+    // quadratic.
+    let mut remaining_width = total_width
+    while pos < len {
+        if !result.is_empty() {
+            while pos < len && chars[pos].is_whitespace() {
+                remaining_width -= widths[pos]
+                pos += 1
+            }
+            if pos >= len {
+                break
+            }
+        }
+        if remaining_width <= max_width {
+            result.push(chars_text(&chars, pos, len))
+            break
+        }
+        let mut window_end = pos
+        let mut accumulated: usize = 0
+        while window_end < len && accumulated + widths[window_end] <= max_width {
+            accumulated += widths[window_end]
+            window_end += 1
+        }
+        if window_end == pos {
+            window_end = pos + 1
+        }
+        let mut break_at = window_end
+        let mut scan = window_end
+        while scan > pos {
+            scan -= 1
+            if chars[scan].is_whitespace() {
+                break_at = scan
+                break
+            }
+        }
+        if break_at == pos {
+            break_at = window_end
+        }
+        result.push(chars_text(&chars, pos, break_at))
+        let mut consumed: usize = 0
+        for index in pos..break_at {
+            consumed += widths[index]
+        }
+        remaining_width -= consumed
+        pos = break_at
+    }
+    result
+}
+
+/// `chars[start..end]` as a string.
+fn chars_text(chars: &Vec<char>, start: usize, end: usize) -> String {
+    let mut out = String::with_capacity(end - start)
+    for index in start..end {
+        out.push(chars[index])
+    }
+    out
+}
+
+/// Pre-wrap styled lines at `max_width` so every visual row keeps the leading
+/// style (gutter, label) on its continuations.
+///
+/// - A line of 0 or 1 spans that overflows is character-wrapped, each row
+///   carrying the original span's style.
+/// - A line of 2 or more spans treats span 0 as a gutter and span 1 as a label.
+///   Continuation rows repeat the gutter, pad to the label's width, then
+///   continue the body in the last span's style. This is the shape
+///   `render_log_entry` and the modal renderers produce.
+///
+/// A width below 4 returns the input untouched: too narrow to wrap usefully,
+/// and the caller clamps the display some other way.
+pub fn wrap_styled_lines(lines: Vec<Line>, max_width: usize) -> Vec<Line> {
+    if max_width < 4 {
+        return lines
+    }
+    let mut result: Vec<Line> = Vec::with_capacity(lines.len())
+    for line in lines {
+        let mut total_len: usize = 0
+        for span in &line.spans {
+            total_len += span.content.chars().count()
+        }
+        if total_len <= max_width {
+            result.push(line)
+            continue
+        }
+        if line.spans.len() < 2 {
+            if line.spans.is_empty() {
+                result.push(Line::from(""))
+                continue
+            }
+            let style = line.spans[0].style
+            if line.spans[0].content.is_empty() {
+                result.push(Line::from(Span::styled("", style)))
+                continue
+            }
+            for chunk in word_wrap_text(&line.spans[0].content, max_width) {
+                result.push(Line::from(Span::styled(&chunk, style)))
+            }
+            continue
+        }
+        // span 0 (gutter) plus span 1 (label) is the prefix every row carries.
+        let prefix_width = line.spans[0].content.chars().count() +
+            line.spans[1].content.chars().count()
+        let body_width = max_width.saturating_sub(prefix_width)
+        if body_width == 0 {
+            result.push(line)
+            continue
+        }
+        let gutter_style = line.spans[0].style
+        let body_style = line.spans[line.spans.len() - 1].style
+        let mut full_text = String::new()
+        for span in &line.spans {
+            full_text.push_str(&span.content)
+        }
+        if prefix_width >= full_text.chars().count() {
+            result.push(line)
+            continue
+        }
+        let mut body_text = String::new()
+        let mut seen: usize = 0
+        for character in full_text.chars() {
+            if seen >= prefix_width {
+                body_text.push(character)
+            }
+            seen += 1
+        }
+        let body_chunks = word_wrap_text(&body_text, body_width)
+        if body_chunks.is_empty() {
+            result.push(line)
+            continue
+        }
+        let mut first_spans: Vec<Span> = Vec::with_capacity(3)
+        first_spans.push(Span::styled(&line.spans[0].content, gutter_style))
+        first_spans.push(Span::styled(&line.spans[1].content, line.spans[1].style))
+        first_spans.push(Span::styled(&body_chunks[0], body_style))
+        result.push(Line::from(first_spans))
+        if body_chunks.len() < 2 {
+            continue
+        }
+        let mut cont_prefix = String::with_capacity(line.spans[0].content.len() + prefix_width)
+        cont_prefix.push_str(&line.spans[0].content)
+        for pad in 0..prefix_width {
+            cont_prefix.push(' ')
+        }
+        for chunk_index in 1..body_chunks.len() {
+            let mut spans: Vec<Span> = Vec::with_capacity(2)
+            spans.push(Span::styled(&cont_prefix, gutter_style))
+            spans.push(Span::styled(&body_chunks[chunk_index], body_style))
+            result.push(Line::from(spans))
+        }
+    }
+    result
+}
+
+/// `wrap_styled_lines` under the name the log renderer calls it by.
+pub fn wrap_log_lines(lines: Vec<Line>, max_width: usize) -> Vec<Line> {
+    wrap_styled_lines(lines, max_width)
+}
+
+/// Turn plain strings into styled lines and wrap them.
+pub fn wrap_plain_lines(lines: &[String], max_width: usize) -> Vec<Line> {
+    let mut styled: Vec<Line> = Vec::with_capacity(lines.len())
+    for line in lines {
+        styled.push(Line::from(Span::raw(line)))
+    }
+    wrap_styled_lines(styled, max_width)
+}
+
+/// `text` clipped to `width` cells with a trailing `…`, or `""` when there is
+/// no room for the ellipsis either.
+///
+/// The same as `term::text::truncate`.
+pub fn truncate(text: &str, width: usize) -> String {
+    pkg::text::truncate(text, width)
+}
+
+/// `line` clipped to `width` cells, flattened to one span in the first span's
+/// style — a clipped line has lost the boundaries that made the styles
+/// meaningful.
+pub fn truncate_line_to_width(line: Line, width: usize) -> Line {
+    let mut total: usize = 0
+    for span in &line.spans {
+        total += span.content.chars().count()
+    }
+    if total <= width {
+        return line
+    }
+    let mut text = String::new()
+    for span in &line.spans {
+        text.push_str(&span.content)
+    }
+    let style = if line.spans.is_empty() {
+        Style::new()
+    } else {
+        line.spans[0].style
+    }
+    Line::from(Span::styled(&truncate(&text, width), style))
+}
+
+/// `truncate_line_to_width` over every line.
+pub fn truncate_lines_to_width(lines: Vec<Line>, width: usize) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len())
+    for line in lines {
+        out.push(truncate_line_to_width(line, width))
+    }
+    out
+}

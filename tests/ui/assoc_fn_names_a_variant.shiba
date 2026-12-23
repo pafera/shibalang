@@ -1,0 +1,12 @@
+//! An associated-function miss whose name is a unit variant of the enum
+//! gets a likely fix naming the variant — `null()` is `Null`, with the call's
+//! own parentheses gone; `string(x)` is `String(x)`, which keeps them.
+//! The fix text is checked by `rv_likely_fixes::a_lowercase_constructor_names_the_variant`,
+//! because a likely fix is not what a `fix:` marker records.
+use std::json::Value
+
+fn main() {
+    let a = Value::null() //~ E0409 9:20
+    let b = Value::string("x") //~ E0409 10:20
+    println("{a} {b}")
+}

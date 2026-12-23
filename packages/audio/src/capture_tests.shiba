@@ -1,0 +1,219 @@
+//! `Capture` on miniaudio's null backend (silence at the requested
+//! rate), so no gate test opens a microphone. The one real-device test is
+//! `#[ignore]`d; run it by hand from the package:
+//!
+//! ```sh
+//! cd packages/audio && SHIBA_TEST_FORK=0 shibac test --ignored the_default_microphone
+//! ```
+//!
+//! macOS asks for microphone permission on the first real open (the terminal's).
+use std::option::Option
+use std::process
+use std::thread
+use std::thread::Scope
+use std::time::Duration
+use std::time::Instant
+use std::vec::Vec
+
+use pkg::AudioError
+use pkg::Capture
+
+import c "shiba_audio.h" as ffi
+
+/// Ceiling for every wait: tests wait on conditions, never on short sleeps.
+const CEILING: Duration = Duration::from_secs(30)
+
+#[test]
+fn a_null_device_delivers_frames_at_the_requested_rate() {
+    let cap = Capture::open_null(16000).unwrap()
+    cap.start().unwrap()
+    let mut frames: Vec<f32> = Vec::new()
+    let began = Instant::now()
+    while frames.len() < 8000 && began.elapsed() < CEILING {
+        cap.read(&mut frames, 4096, Duration::from_millis(500)).unwrap()
+    }
+    assert(frames.len() >= 8000, &format("only {} frames", frames.len()))
+    assert(frames.iter().all(fn(x) { *x == 0.0 }), "null device is silent")
+    assert_eq(cap.dropped(), 0)
+}
+
+#[test]
+fn a_read_with_nothing_buffered_times_out_with_zero() {
+    let cap = Capture::open_null(16000).unwrap()
+    let mut frames: Vec<f32> = vec![1.0]
+    let got = cap.read(&mut frames, 512, Duration::from_millis(50)).unwrap()
+    assert_eq(got, 0)
+    assert_eq(frames.len(), 1)
+}
+
+#[test]
+fn an_unread_ring_counts_dropped_frames() {
+    let cap = Capture::open_null(16000).unwrap()
+    cap.start().unwrap()
+    let began = Instant::now()
+    while cap.dropped() == 0 && began.elapsed() < CEILING {
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    assert(cap.dropped() > 0, "a full ring never dropped")
+    // What was buffered is still readable.
+    let mut frames: Vec<f32> = Vec::new()
+    assert(cap.read(&mut frames, 1024, Duration::from_millis(500)).unwrap() > 0)
+}
+
+#[test]
+fn a_huge_max_is_clamped() {
+    let cap = Capture::open_null(16000).unwrap()
+    cap.start().unwrap()
+    let mut frames: Vec<f32> = Vec::new()
+    let got = cap.read(&mut frames, usize::MAX, Duration::from_secs(10)).unwrap()
+    assert(got > 0 && got <= 65536, &format("got {got}"))
+    assert(frames.capacity() <= 65536, &format("capacity {}", frames.capacity()))
+}
+
+/// Only handle 0 is checked: a freed handle is unreachable from safe shiba
+/// (`Drop` owns it), so there is no handle table.
+#[test]
+fn a_null_handle_is_an_error_not_a_crash() {
+    let mut buf = vec![0.0f32; 16]
+    let code = unsafe {
+        ffi::shiba_audio_capture_read(0, buf.as_mut_ptr(), 16, 10)
+    }
+    assert(code < 0, &format("read on 0 returned {code}"))
+    let mut err = vec![0u8; 64]
+    assert(
+        unsafe {
+            ffi::shiba_audio_capture_start(0, err.as_mut_ptr(), 64)
+        } < 0,
+    )
+    assert_eq(
+        unsafe {
+            ffi::shiba_audio_capture_dropped(0)
+        },
+        0,
+    )
+    assert_eq(
+        unsafe {
+            ffi::shiba_audio_capture_device_rate(0)
+        },
+        0,
+    )
+    unsafe {
+        ffi::shiba_audio_capture_close(0)
+    }
+}
+
+#[test]
+fn the_device_reports_a_rate_and_a_name() {
+    let cap = Capture::open_null(16000).unwrap()
+    assert_eq(cap.device_rate(), 16000)
+    assert(!cap.device_name().is_empty(), "no device name")
+}
+
+#[test]
+fn a_bad_rate_is_a_device_error() {
+    match Capture::open_null(0) {
+        Err(AudioError::Device(_)) => {}
+        Ok(_) => panic("rate 0 opened")
+        Err(other) => panic(&format("expected Device, got {other:?}"))
+    }
+}
+
+/// The ring is single-consumer and `Capture` is `Sync`, so `read`
+/// serializes readers. Without that, two readers read the same frames many times.
+#[test]
+fn two_readers_never_read_more_than_was_captured() {
+    let cap = Capture::open_null(1000000).unwrap()
+    let shared = &cap
+    let began = Instant::now()
+    cap.start().unwrap()
+    let mut a = 0usize
+    let mut b = 0usize
+    let into_a = &mut a
+    let into_b = &mut b
+    thread::scope(
+        fn(scope) {
+            scope.spawn(
+                fn() {
+                    let mut buf: Vec<f32> = Vec::new()
+                    while began.elapsed() < Duration::from_millis(1500) {
+                        buf.clear()
+                        *into_b += shared.read(&mut buf, 3, Duration::from_millis(0)).unwrap()
+                    }
+                },
+            )
+            let mut buf: Vec<f32> = Vec::new()
+            while began.elapsed() < Duration::from_millis(1500) {
+                buf.clear()
+                *into_a += shared.read(&mut buf, 3, Duration::from_millis(0)).unwrap()
+            }
+        },
+    )
+    let ceiling = usize::saturating_from(began.elapsed().as_millis()) * 1000 + 20000
+    assert(a + b <= ceiling, &format("read {} frames, only {ceiling} could exist", a + b))
+}
+
+/// This process's resident set in bytes, from `ps`.
+fn rss_bytes() -> Option<u64> {
+    let Ok(output) = process::Command::new("ps").arg("-o").arg("rss=").arg("-p").arg(
+        &format("{}", process::id()),
+    ).output() else {
+        return None
+    }
+    let Ok(found) = std::str::from_utf8(&output.stdout) else {
+        return None
+    }
+    let text = found.trim()
+    match text.parse::<u64>() {
+        Ok(kib) => Some(kib * 1024)
+        Err(_) => None
+    }
+}
+
+#[test]
+fn a_hundred_opens_do_not_leak() {
+    let once = fn() {
+        let cap = Capture::open_null(16000).unwrap()
+        cap.start().unwrap()
+    }
+    for _ in 0..5 {
+        once()
+    }
+    if cfg(target_os = "windows") {
+        // No `ps -o rss=` here and no std call for the process's memory: the
+        // opens still run, but the bound is not measured.
+        for _ in 0..100 {
+            once()
+        }
+        println("windows: ps -o rss= is unavailable, so the memory bound is not measured")
+        return
+    }
+    let before = rss_bytes().unwrap()
+    for _ in 0..100 {
+        once()
+    }
+    let after = rss_bytes().unwrap()
+    let grew = after.saturating_sub(before)
+    assert(grew < 20 * 1024 * 1024, &format("grew {grew} bytes over 100 opens"))
+}
+
+/// By hand, real microphone: speak during the 2 s.
+#[test]
+#[ignore]
+fn the_default_microphone_delivers_non_silent_frames() {
+    let cap = Capture::open(16000).unwrap()
+    println("device: {} at {} Hz", cap.device_name(), cap.device_rate())
+    cap.start().unwrap()
+    let mut frames: Vec<f32> = Vec::new()
+    let began = Instant::now()
+    while frames.len() < 32000 && began.elapsed() < CEILING {
+        cap.read(&mut frames, 4096, Duration::from_millis(500)).unwrap()
+    }
+    let mut sum = 0.0f64
+    for x in &frames {
+        sum += *x as f64 * *x as f64
+    }
+    let rms = (sum / frames.len() as f64).sqrt()
+    println("{} frames, rms {rms}, dropped {}", frames.len(), cap.dropped())
+    assert(frames.len() >= 32000, "too few frames")
+    assert(rms > 0.0, "all-zero audio: microphone permission denied or muted?")
+}

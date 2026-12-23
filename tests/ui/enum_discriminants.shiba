@@ -1,0 +1,131 @@
+// rustc rejects each marked line, with the code beside it, and accepts
+// the rest. E0081, E0370 and E0732 are E0738 here; E0605 and E0606 are E0718.
+enum Dup {
+    A = 1
+    B = 1  // E0081
+//~ E0738 5:5
+}
+
+enum DupImplicit {
+    A = 1
+    B = 0
+    C  // E0081
+//~ E0738 12:5
+}
+
+#[repr(i8)]
+enum DupNeg {
+    A = -1
+    B
+    C = -1  // E0081
+//~ E0738 20:5
+}
+
+#[repr(u8)]
+enum Past {
+    A = 255
+    B  // E0370
+//~ E0738 27:5
+}
+
+enum PastWord {
+    A = isize::MAX
+    B  // E0370
+//~ E0738 33:5
+}
+
+// E0732
+enum NoRepr {
+//~ E0738 38:1
+    A(i32) = 1
+    B
+}
+
+// E0732
+enum NoReprEmpty {
+//~ E0738 45:1
+    A() = 3
+    B
+}
+
+#[repr(u8)]
+enum TooBig {
+    A = 256  // literal out of range
+//~ E0101 53:9
+}
+
+#[repr(u8)]
+enum Negative {
+    A = -1  // E0600
+//~ E0101 59:10
+}
+
+enum Suffix {
+    A = 1u8  // E0308
+//~ E0710 64:9
+}
+
+const SMALL: i32 = 3
+
+enum OtherType {
+    A = SMALL  // E0308
+//~ E0710 71:9
+}
+
+enum Text {
+    A = "x"  // E0308
+//~ E0710 76:9
+}
+
+enum ByZero {
+    A = 1 / 0  // E0080
+//~ E0729 81:9
+}
+
+fn run() -> isize {
+    1
+}
+
+enum Runs {
+    A = run()  // E0015
+//~ E0729 90:9
+}
+
+enum Unknown {
+    A = NOPE  // E0425
+//~ E0409 95:9
+//~ E0729 95:9
+}
+
+enum Cycle {
+    A = Cycle::B as isize  // E0391
+//~ E0729 101:9
+    B
+}
+
+enum Param<const N: usize> {
+    A = N as isize  // generic parameters may not be used
+//~ E0409 107:9
+//~ E0729 107:9
+}
+
+enum SelfParam<const N: usize> {
+    A = 1
+    B = Self::A as isize  // generic `Self`
+//~ E0409 114:9
+}
+
+// The nearest sound enums.
+enum Fine {
+    A = 1
+    B = 0
+    C = 2
+}
+
+#[repr(u8)]
+enum FineData {
+    A(i32) = 1
+    B() = 0
+}
+
+fn main() {}

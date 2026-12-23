@@ -1,0 +1,15 @@
+// `|x| e` is Rust's closure: a W0006 spelling of `fn(x) { e }` (SPEC §5.6).
+// A pattern parameter becomes a name and a `let` in the body.
+fn main() {
+    let r: Result<i32, i32> = Ok(1)
+    let x = r.clone().map_err(|e| e + 1) //~ W0006 5:31
+    //~ fix: fn(e) { e + 1 }
+    // A `let` gives no expected signature: the annotation stays.
+    let f = |e: i32| e + 1 //~ W0006 8:13
+    //~ fix: fn(e: i32) { e + 1 }
+    let y = r.map_err(f)
+    let pairs: Vec<(i32, i32)> = Vec::new()
+    let n = pairs.iter().map(|(a, b)| *a + *b).count() //~ W0006 12:30
+    //~ fix: fn(item) { let (a, b) = item *a + *b }
+    println("{x:?} {y:?} {n}")
+}

@@ -1,0 +1,25 @@
+//! stdout:
+//! 49 None 0 6 29 56 2 1
+//! 64 255 3
+//! exit: 0
+
+fn main() {
+    let a: u32 = 7;
+    println!(
+        "{} {:?} {} {} {} {} {} {}",
+        a.pow(2),
+        a.checked_sub(9),
+        a.saturating_sub(9),
+        a.wrapping_add(u32::MAX),
+        a.leading_zeros(),
+        a.rotate_left(3),
+        (a as f64).sqrt().floor() as i64,
+        i64::from(a).abs().rem_euclid(3)
+    );
+    println!(
+        "{} {} {}",
+        u64::MAX.count_ones(),
+        i32::from_str_radix("ff", 16).unwrap(),
+        10_i32.div_euclid(3)
+    );
+}

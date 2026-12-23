@@ -1,0 +1,602 @@
+// ! tar archives: ustar headers, pax extended headers and GNU long names.
+use std::intrinsics
+use std::io
+
+use pkg::ZipError
+use pkg::source::ReadAt
+use pkg::source::Source
+use pkg::source::copy_to
+use pkg::source::fetch
+
+/// What an entry holds.
+pub enum Kind {
+    /// A regular file.
+    File
+    /// A directory.
+    Dir
+    /// A symbolic link, whose target is in `link`.
+    Symlink
+    /// A device, a fifo or something this reader does not model.
+    Other
+}
+
+/// One entry of an archive.
+pub struct Entry {
+    /// The path, with `/` separators.
+    pub name: String
+    /// The length of the data.
+    pub size: u64
+    /// What the entry is.
+    pub kind: Kind
+    /// The permission bits.
+    pub mode: u32
+    /// The modification time, in unix seconds.
+    pub mtime: u64
+    /// Where the data starts in the archive.
+    pub data: usize
+    /// A symbolic link's target.
+    pub link: String
+}
+
+/// An archive, in memory or behind a `ReadAt`.
+pub struct Archive {
+    source: Source
+    entries: Vec<Entry>
+}
+
+/// The largest pax header or GNU long name read.
+const MAX_META: u64 = 1048576
+
+/// What `from_reader` answers when the archive is longer than its budget.
+pub const BUDGET_REACHED: &str = "the scan budget was reached"
+
+/// No budget: an archive already in memory is bounded by being there.
+const UNBOUNDED: u64 = 9223372036854775807
+
+impl Archive {
+    /// Read every header of `bytes`.
+    pub fn new(bytes: &[u8]) -> Result<Archive, ZipError> {
+        Archive::parse(Source::memory(bytes), UNBOUNDED)
+    }
+    /// Read every header through `reader`, skipping the data between them,
+    /// and refusing an archive whose entries run past `budget` bytes with
+    /// `BUDGET_REACHED`. Entries are read as they are asked for.
+    pub fn from_reader(reader: Box<dyn ReadAt>, budget: u64) -> Result<Archive, ZipError> {
+        Archive::parse(Source::reader(reader), budget)
+    }
+    fn parse(source: Source, budget: u64) -> Result<Archive, ZipError> {
+        let total = source.size()
+        let mut entries = Vec::new()
+        let mut at: u64 = 0
+        let mut long_name = String::new()
+        let mut long_link = String::new()
+        let mut pax_name = String::new()
+        let mut pax_link = String::new()
+        let mut pax_size: i64 = -1
+        while at + 512 <= total {
+            let block = fetch(&source, at, 512).ok_or_else(
+                fn() { ZipError::new("the archive could not be read") },
+            )?
+            // The helpers below take the header as `bytes` and its start.
+            let bytes = block.as_slice()
+            if is_zero(bytes) {
+                break
+            }
+            if !checksum_matches(bytes, 0) {
+                return Err(ZipError::new("a tar header's checksum does not match"))
+            }
+            if !same_bytes(bytes.slice(257, 262), "ustar".as_bytes()) {
+                return Err(ZipError::new("a tar header has no `ustar` magic"))
+            }
+            let data_at = at + 512
+            // Every size is checked against what is left, so no sum overflows.
+            let left = total - data_at
+            let size = number(bytes, 124, 12).ok_or_else(
+                fn() { ZipError::new("a tar size is not a number") },
+            )?
+            let typeflag = bytes[156]
+            if typeflag == b'x' || typeflag == b'g' {
+                // A pax extended header: `length key=value\n` records.
+                if size > left || size > MAX_META {
+                    return Err(ZipError::new("a pax header is cut short"))
+                }
+                let held = fetch(&source, data_at, size as usize).ok_or_else(
+                    fn() { ZipError::new("the archive could not be read") },
+                )?
+                let body = held.as_slice()
+                let mut read = 0
+                while read < body.len() {
+                    let length = decimal_until_space(body, read).ok_or_else(
+                        fn() { ZipError::new("a pax record has no length") },
+                    )?
+                    if length == 0 || length > body.len() - read {
+                        return Err(ZipError::new("a pax record's length is wrong"))
+                    }
+                    let record = body.slice(read, read + length)
+                    // The record is "<length> <key>=<value>\n": the key starts
+                    // after the length and its space.
+                    let mut space = 0
+                    while space < record.len() && record[space] != b' ' {
+                        space += 1
+                    }
+                    let mut equals = space + 1
+                    while equals < record.len() && record[equals] != b'=' {
+                        equals += 1
+                    }
+                    if equals + 1 < record.len() {
+                        let key = record.slice(space + 1, equals)
+                        let value = record.slice(equals + 1, record.len() - 1)
+                        if same_bytes(key, "path".as_bytes()) {
+                            pax_name = String::from_utf8(value.to_vec()).unwrap_or_default()
+                        } else if same_bytes(key, "linkpath".as_bytes()) {
+                            pax_link = String::from_utf8(value.to_vec()).unwrap_or_default()
+                        } else if same_bytes(key, "size".as_bytes()) {
+                            pax_size = parse_decimal(value)
+                            if pax_size < 0 {
+                                return Err(ZipError::new("a pax size is not a number"))
+                            }
+                        }
+                    }
+                    read += length
+                }
+                at = data_at + (size + 511) / 512 * 512
+                continue
+            }
+            if typeflag == b'L' || typeflag == b'K' {
+                // A GNU long name or long link: the data is the string.
+                if size > left || size > MAX_META {
+                    return Err(ZipError::new("a GNU long name is cut short"))
+                }
+                let held = fetch(&source, data_at, size as usize).ok_or_else(
+                    fn() { ZipError::new("the archive could not be read") },
+                )?
+                let text = held.as_slice()
+                let mut end = 0
+                while end < text.len() && text[end] != 0 {
+                    end += 1
+                }
+                let value = String::from_utf8(text.slice(0, end).to_vec()).unwrap_or_default()
+                if typeflag == b'L' {
+                    long_name = value
+                } else {
+                    long_link = value
+                }
+                at = data_at + (size + 511) / 512 * 512
+                continue
+            }
+            let mut name = header_name(bytes, 0)
+            if !pax_name.is_empty() {
+                name = pax_name
+            } else if !long_name.is_empty() {
+                name = long_name
+            }
+            let mut link = header_string(bytes, 157, 100)
+            if !pax_link.is_empty() {
+                link = pax_link
+            } else if !long_link.is_empty() {
+                link = long_link
+            }
+            let mut length = size
+            if pax_size >= 0 {
+                length = pax_size as u64
+            }
+            let kind = if typeflag == b'5' {
+                Kind::Dir
+            } else if typeflag == b'2' {
+                Kind::Symlink
+            } else if typeflag == b'0' || typeflag == 0 {
+                Kind::File
+            } else {
+                Kind::Other
+            }
+            if length > left {
+                return Err(ZipError::new("an entry's data runs past the archive"))
+            }
+            entries.push(
+                Entry {
+                    name,
+                    size: length,
+                    kind,
+                    mode: octal(bytes, 100, 8) as u32,
+                    mtime: octal(bytes, 136, 12),
+                    data: data_at as usize,
+                    link,
+                },
+            )
+            long_name = String::new()
+            long_link = String::new()
+            pax_name = String::new()
+            pax_link = String::new()
+            pax_size = -1
+            if length > budget || data_at > budget - length {
+                return Err(ZipError::new(BUDGET_REACHED))
+            }
+            at = data_at + (length + 511) / 512 * 512
+        }
+        Ok(
+            Archive {
+                source,
+                entries,
+            },
+        )
+    }
+    /// How many entries the archive holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Whether the archive is empty.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    /// The entry at `index`.
+    pub fn entry(&self, index: usize) -> &Entry {
+        &self.entries[index]
+    }
+    /// The bytes of the entry at `index`.
+    pub fn read(&self, index: usize) -> Vec<u8> {
+        let entry = &self.entries[index]
+        fetch(&self.source, entry.data as u64, entry.size as usize).unwrap_or_default()
+    }
+    /// Write the entry at `index` to `out`, a chunk at a time; how many
+    /// bytes were written.
+    pub fn extract<W>(&self, index: usize, out: &mut W) -> Result<
+        u64,
+        ZipError,
+    > where W: io::Write {
+        let entry = &self.entries[index]
+        match copy_to(&self.source, entry.data as u64, entry.size, out) {
+            Ok(_) => Ok(entry.size)
+            Err(why) => Err(ZipError::new(why.message()))
+        }
+    }
+}
+
+/// A tar builder, writing ustar headers and a pax header for a long name.
+pub struct Builder { out: Vec<u8> }
+
+impl Builder {
+    /// An empty archive.
+    pub fn new() -> Builder {
+        Builder { out: Vec::new() }
+    }
+    /// Append a file.
+    pub fn append_file(&mut self, name: &str, data: &[u8], mode: u32, mtime: u64) {
+        self.append(name, data.len() as u64, 48, mode, mtime, "")
+        self.out.extend_from_slice(data)
+        self.pad(data.len())
+    }
+    /// Append a directory.
+    pub fn append_dir(&mut self, name: &str, mode: u32, mtime: u64) {
+        let mut path = name.to_string()
+        if !path.ends_with("/") {
+            path.push('/')
+        }
+        self.append(&path, 0, 53, mode, mtime, "")
+    }
+    /// Append a symbolic link.
+    pub fn append_symlink(&mut self, name: &str, target: &str, mtime: u64) {
+        self.append(name, 0, 50, 511, mtime, target)
+    }
+    /// End the archive with the two zero blocks.
+    pub fn finish(&mut self) -> Vec<u8> {
+        for i in 0..1024 {
+            self.out.push(0)
+        }
+        self.out.clone()
+    }
+    fn append(&mut self, name: &str, size: u64, kind: u8, mode: u32, mtime: u64, link: &str) {
+        let mut records = String::new()
+        if name.len() > 100 {
+            records.push_str(&pax_record("path", name))
+        }
+        if link.len() > 100 {
+            records.push_str(&pax_record("linkpath", link))
+        }
+        if !records.is_empty() {
+            // A pax extended header carries the whole text for the next entry.
+            self.append_header("PaxHeader", records.len() as u64, 120, 420, mtime, "")
+            self.out.extend_from_slice(records.as_bytes())
+            self.pad(records.len())
+        }
+        let written = cut_at_boundary(name)
+        let link = cut_at_boundary(link)
+        self.append_header(&written, size, kind, mode, mtime, link)
+    }
+    fn append_header(
+        &mut self,
+        name: &str,
+        size: u64,
+        kind: u8,
+        mode: u32,
+        mtime: u64,
+        link: &str,
+    ) {
+        let mut header: [u8; 512] = [0; 512]
+        put_string(&mut header, 0, 100, name)
+        put_octal(&mut header, 100, 8, mode as u64)
+        put_octal(&mut header, 108, 8, 0)
+        put_octal(&mut header, 116, 8, 0)
+        put_octal(&mut header, 124, 12, size)
+        put_octal(&mut header, 136, 12, mtime)
+        header[156] = kind
+        put_string(&mut header, 157, 100, link)
+        put_string(&mut header, 257, 6, "ustar")
+        header[263] = 48
+        header[264] = 48
+        put_string(&mut header, 265, 32, "shiba")
+        put_string(&mut header, 297, 32, "shiba")
+        for i in 148..156 {
+            header[i] = 32
+        }
+        let mut sum: u64 = 0
+        for at in 0..512 {
+            sum += header[at] as u64
+        }
+        let mut field: [u8; 8] = [48, 48, 48, 48, 48, 48, 0, 32]
+        let mut value = sum
+        let mut digit = 5
+        loop {
+            field[digit] = intrinsics::int_wrapping_add(48, (value % 8) as u8)
+            value /= 8
+            if digit == 0 {
+                break
+            }
+            digit -= 1
+        }
+        for j in 0..8 {
+            header[148 + j] = field[j]
+        }
+        self.out.extend_from_slice(&header)
+    }
+    fn pad(&mut self, length: usize) {
+        let rest = (512 - length % 512) % 512
+        for i in 0..rest {
+            self.out.push(0)
+        }
+    }
+}
+
+/// The pax record `length key=value\n`.
+fn pax_record(key: &str, value: &str) -> String {
+    let mut body = " ".to_string()
+    body.push_str(key)
+    body.push('=')
+    body.push_str(value)
+    body.push('\n')
+    let mut length = body.len() + 1
+    loop {
+        let total = decimal_length(length) + body.len()
+        if total == length {
+            break
+        }
+        length = total
+    }
+    let mut record = decimal_text(length)
+    record.push_str(&body)
+    record
+}
+
+/// `text` cut to at most 100 bytes, on a character boundary.
+fn cut_at_boundary(text: &str) -> &str {
+    let mut end = text.len()
+    if end > 100 {
+        end = 100
+        while !text.is_char_boundary(end) {
+            end -= 1
+        }
+    }
+    &text[..end]
+}
+
+/// A relative path that is safe to extract, or `None`.
+pub fn safe_relative_name(name: &str) -> Option<String> {
+    pkg::zip::safe_relative_name(name)
+}
+
+/// Where the symbolic link `name` may point; see `zip::safe_link_target`.
+pub fn safe_link_target(name: &str, target: &str) -> Option<String> {
+    pkg::zip::safe_link_target(name, target)
+}
+
+fn put_string(header: &mut [u8; 512], at: usize, length: usize, text: &str) {
+    let bytes = text.as_bytes()
+    let mut i = 0
+    while i < length && i < bytes.len() {
+        header[at + i] = bytes[i]
+        i += 1
+    }
+}
+
+fn put_octal(header: &mut [u8; 512], at: usize, length: usize, value: u64) {
+    let digits = length - 1
+    for i in 0..digits {
+        let shift = (digits - 1 - i) * 3
+        let digit = (value >> shift as u32) & 7
+        header[at + i] = intrinsics::int_wrapping_add(48, digit as u8)
+    }
+    header[at + digits] = 0
+}
+
+/// `value` written in decimal.
+fn decimal_text(value: usize) -> String {
+    let mut text = String::new()
+    let mut value = value
+    if value == 0 {
+        return "0"
+    }
+    let mut digits = Vec::new()
+    while value > 0 {
+        digits.push(intrinsics::int_wrapping_add(48, (value % 10) as u8))
+        value /= 10
+    }
+    let mut at = digits.len()
+    while at > 0 {
+        at -= 1
+        text.push(char::from_u32(digits[at] as u32).unwrap())
+    }
+    text
+}
+
+/// How many digits `value` has in decimal.
+fn decimal_length(value: usize) -> usize {
+    let mut digits = 1
+    let mut left = value
+    while left >= 10 {
+        left /= 10
+        digits += 1
+    }
+    digits
+}
+
+fn octal_text(value: usize) -> String {
+    let mut text = String::new()
+    let mut value = value
+    if value == 0 {
+        return "0"
+    }
+    let mut digits = Vec::new()
+    while value > 0 {
+        digits.push(intrinsics::int_wrapping_add(48, (value % 8) as u8))
+        value /= 8
+    }
+    let mut at = digits.len()
+    while at > 0 {
+        at -= 1
+        text.push(char::from_u32(digits[at] as u32).unwrap())
+    }
+    text
+}
+
+/// An octal field of a header.
+fn octal(bytes: &[u8], at: usize, length: usize) -> u64 {
+    let mut value: u64 = 0
+    for i in 0..length {
+        let byte = bytes[at + i]
+        if byte == 0 || byte == b' ' {
+            continue
+        }
+        if byte < b'0' || byte > b'7' {
+            break
+        }
+        value = value * 8 + (byte - 48) as u64
+    }
+    value
+}
+
+/// A size field: octal, or GNU base-256 when the high bit of the first byte is
+/// set. `None` for a negative or 64-bit-overflowing value.
+fn number(bytes: &[u8], at: usize, length: usize) -> Option<u64> {
+    let first = bytes[at]
+    if (first & 128) == 0 {
+        return Some(octal(bytes, at, length))
+    }
+    if (first & 64) != 0 {
+        return None
+    }
+    let mut value = (first & 63) as u64
+    for i in 1..length {
+        if value > 72057594037927935 {
+            return None
+        }
+        value = (value << 8) | bytes[at + i] as u64
+    }
+    Some(value)
+}
+
+/// Whether the header at `at` sums to its checksum field, counting its bytes
+/// unsigned or signed as GNU tar accepts.
+fn checksum_matches(bytes: &[u8], at: usize) -> bool {
+    let stored = octal(bytes, at + 148, 8) as i64
+    let mut unsigned: i64 = 0
+    let mut signed: i64 = 0
+    for i in 0..512 {
+        let byte = if i >= 148 && i < 156 {
+            32
+        } else {
+            bytes[at + i]
+        }
+        unsigned += byte as i64
+        signed += byte as i8 as i64
+    }
+    stored == unsigned || stored == signed
+}
+
+/// The name of the header at `at`: the prefix and the name joined.
+fn header_name(bytes: &[u8], at: usize) -> String {
+    let name = header_string(bytes, at, 100)
+    let prefix = header_string(bytes, at + 345, 155)
+    if prefix.is_empty() {
+        return name
+    }
+    let mut joined = prefix
+    joined.push('/')
+    joined.push_str(&name)
+    joined
+}
+
+/// A NUL-terminated string field.
+fn header_string(bytes: &[u8], at: usize, length: usize) -> String {
+    let mut end = at
+    while end < at + length && end < bytes.len() && bytes[end] != 0 {
+        end += 1
+    }
+    String::from_utf8(bytes.slice(at, end).to_vec()).unwrap_or_default()
+}
+
+fn is_zero(bytes: &[u8]) -> bool {
+    for &byte in bytes {
+        if byte != 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for (i, &item) in a.iter().enumerate() {
+        if item != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// The length that starts a pax record at `at`.
+fn decimal_until_space(body: &[u8], at: usize) -> Option<usize> {
+    let mut value: usize = 0
+    let mut i = at
+    let mut any = false
+    while i < body.len() {
+        if body[i] == b' ' {
+            if any {
+                return Some(value)
+            }
+            return None
+        }
+        if body[i] < b'0' || body[i] > b'9' || value > body.len() {
+            return None
+        }
+        value = value * 10 + (body[i] - 48) as usize
+        any = true
+        i += 1
+    }
+    None
+}
+
+/// A decimal value, or -1 for an empty, non-decimal or overflowing one.
+fn parse_decimal(body: &[u8]) -> i64 {
+    if body.is_empty() {
+        return -1
+    }
+    let mut value: i64 = 0
+    for &item in body {
+        if item < b'0' || item > b'9' || value > 922337203685477579 {
+            return -1
+        }
+        value = value * 10 + (item - 48) as i64
+    }
+    value
+}

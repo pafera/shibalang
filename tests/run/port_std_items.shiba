@@ -1,0 +1,179 @@
+//! Addresses, escapes, `ErrorKind` text, `&Stdout`/`&File` io, 1-tuples, channel errors; output is rustc's.
+//! stdout:
+//! 127.0.0.1 ::1
+//! ::2 1::3
+//! 10.0.0.1 1:2:3:4:5:6:7:8
+//! 127.0.0.1 ::
+//! 0.0.0.0 255.255.255.255
+//! a\n\u{e9}\t\r\\\"\'\u{1f600}\u{7f}\u{0} z a\n\u{e9}
+//! a\n\u{e9}\t\r\\\"\'\u{1f600}\u{7f}\u{0} z
+//! 41
+//! \u{e9}
+//! entity not found
+//! permission denied
+//! unexpected end of file
+//! entity already exists
+//! invalid data
+//! other error
+//! connection refused
+//! connection reset
+//! connection aborted
+//! not connected
+//! address in use
+//! address not available
+//! broken pipe
+//! operation would block
+//! invalid input parameter
+//! timed out
+//! operation interrupted
+//! not a directory
+//! is a directory
+//! directory not empty
+//! read-only filesystem or storage medium
+//! no storage space
+//! file too large
+//! cross-device link or rename
+//! invalid filename
+//! unsupported
+//! too many links
+//! resource busy
+//! host unreachable
+//! network unreachable
+//! network down
+//! deadlock
+//! quota exceeded
+//! [entity not found]
+//! entity not found
+//! a
+//! [bc]
+//! x
+//! y 1
+//! c
+//! invalid utf-8 sequence of 1 bytes from index 0 | Utf8Error { valid_up_to: 0, error_len: Some(1) }
+//! invalid utf-8 sequence of 1 bytes from index 0
+//! incomplete utf-8 byte sequence from index 1 | Utf8Error { valid_up_to: 1, error_len: None }
+//! incomplete utf-8 byte sequence from index 1
+//! incomplete utf-8 byte sequence from index 2 | Utf8Error { valid_up_to: 2, error_len: None }
+//! incomplete utf-8 byte sequence from index 2
+//! invalid utf-8 sequence of 1 bytes from index 0 | Utf8Error { valid_up_to: 0, error_len: Some(1) }
+//! invalid utf-8 sequence of 1 bytes from index 0
+//! invalid utf-8 sequence of 1 bytes from index 0 | Utf8Error { valid_up_to: 0, error_len: Some(1) }
+//! invalid utf-8 sequence of 1 bytes from index 0
+//! (1,)
+//! ((1,), "a") (("x",),)
+//! (
+//!     1,
+//! )
+//! true true 3
+//! (0,)
+//! 2
+//! receiving on an empty channel
+//! timed out waiting on channel
+//! receiving on a closed channel
+//! channel is empty and sending half is closed
+//! receiving on a closed channel
+
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write}
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr}
+
+fn kinds() {
+    use ErrorKind::*
+    for k in [
+        NotFound,
+        PermissionDenied,
+        UnexpectedEof,
+        AlreadyExists,
+        InvalidData,
+        Other,
+        ConnectionRefused,
+        ConnectionReset,
+        ConnectionAborted,
+        NotConnected,
+        AddrInUse,
+        AddrNotAvailable,
+        BrokenPipe,
+        WouldBlock,
+        InvalidInput,
+        TimedOut,
+        Interrupted,
+        NotADirectory,
+        IsADirectory,
+        DirectoryNotEmpty,
+        ReadOnlyFilesystem,
+        StorageFull,
+        FileTooLarge,
+        CrossesDevices,
+        InvalidFilename,
+        Unsupported,
+        TooManyLinks,
+        ResourceBusy,
+        HostUnreachable,
+        NetworkUnreachable,
+        NetworkDown,
+        Deadlock,
+        QuotaExceeded,
+    ] {
+        println("{k}")
+    }
+    println("[{:>12}]", NotFound.to_string())
+    println("{}", std::io::Error::from(NotFound))
+}
+
+fn main() {
+    println("{} {}", IpAddr::from([127u8, 0, 0, 1]), Ipv6Addr::LOCALHOST)
+    let six: IpAddr = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2].into()
+    println("{six} {}", IpAddr::from([1u16, 0, 0, 0, 0, 0, 0, 3]))
+    println("{} {}", Ipv4Addr::from([10u8, 0, 0, 1]), Ipv6Addr::from([1u16, 2, 3, 4, 5, 6, 7, 8]))
+    println("{} {}", IpAddr::from(Ipv4Addr::LOCALHOST), IpAddr::from(Ipv6Addr::UNSPECIFIED))
+    println("{} {}", Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST)
+    let s = "a\n\u{e9}\t\r\\\"'\u{1f600}\u{7f}\0 z"
+    println("{} {}", s.escape_default(), "a\n\u{e9}".escape_default())
+    println("{}", s.escape_default().collect::<String>())
+    println("{}", s.escape_default().count())
+    println("{}", 'é'.escape_default())
+    kinds()
+    println("{}", std::ffi::OsStr::new("a").display())
+    println("[{}]", std::ffi::OsString::from("bc").display())
+    let o = std::io::stdout()
+    (&o).write_all(b"x\n").unwrap()
+    (&o).write_fmt(&format("y {}\n", 1)).unwrap()
+    (&o).flush().unwrap()
+    let e = std::io::stderr()
+    (&e).write_all(b"").unwrap()
+    let p = std::env::temp_dir().join(format("std-items-seek-{}", std::process::id()))
+    std::fs::write(&p, "abcdef").unwrap()
+    let f = std::fs::File::open(&p).unwrap()
+    (&f).seek(SeekFrom::Start(2)).unwrap()
+    let mut b = [0u8; 1]
+    (&f).read_exact(&mut b).unwrap()
+    println("{}", b[0] as char)
+    std::fs::remove_file(&p).unwrap()
+    for bytes in [
+        &[255u8][..],
+        &[b'a', 0xc3],
+        &[b'a', b'b', 0xe2, 0x82],
+        &[0xed, 0xa0, 0x80],
+        &[0xf0, 0x80, 0x80],
+    ] {
+        let err = std::str::from_utf8(bytes).unwrap_err()
+        println("{err} | {err:?}")
+        println("{}", String::from_utf8(bytes.to_vec()).unwrap_err())
+    }
+    println("{:?}", (1,))
+    println("{:?} {:?}", ((1,), "a"), (("x",),))
+    println("{:#?}", (1,))
+    let t = (3,)
+    println("{} {} {}", t == (3,), t < (4,), t.clone().0)
+    let d: (i32,) = Default::default()
+    println("{d:?}")
+    let mut h = std::collections::HashMap::new()
+    h.insert((1i32,), 2i32)
+    println("{}", h[&(1i32,)])
+    let (tx, rx) = std::sync::mpsc::channel::<i32>()
+    println("{}", rx.try_recv().unwrap_err())
+    println("{}", rx.recv_timeout(std::time::Duration::from_millis(1)).unwrap_err())
+    drop(tx)
+    println("{}", rx.try_recv().unwrap_err())
+    println("{}", rx.recv_timeout(std::time::Duration::from_millis(1)).unwrap_err())
+    println("{}", rx.recv().unwrap_err())
+}

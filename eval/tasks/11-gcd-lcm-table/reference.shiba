@@ -1,0 +1,33 @@
+use std::env
+
+fn gcd(x: u64, y: u64) -> u64 {
+    let mut a = x
+    let mut b = y
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    a
+}
+
+fn table(name: &str, values: &Vec<u64>, cell: impl Fn(u64, u64) -> u64) {
+    println("{name}")
+    for x in values.iter() {
+        let mut line = String::new()
+        for y in values.iter() {
+            line.push_str(&format("{:>9}", cell(*x, *y)))
+        }
+        println("{line}")
+    }
+}
+
+fn main() {
+    let args = env::args()
+    let mut values: Vec<u64> = Vec::new()
+    for i in 1..args.len() {
+        values.push(args[i].parse::<u64>().unwrap())
+    }
+    table("gcd", &values, gcd)
+    table("lcm", &values, fn(x: u64, y: u64) -> u64 { x / gcd(x, y) * y })
+}

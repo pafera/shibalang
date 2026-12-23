@@ -1,0 +1,10 @@
+// fz_differential seed 1259 (minimised): E0803 false positive. Two-phase borrow fails
+// when the vector is declared inside a loop body; the same code outside a loop checks.
+use std::vec::Vec
+
+fn main() {
+    for i in 0..3i32 {
+        let mut v: Vec<i32> = Vec::new()
+        v.push(v.len() as i32)
+    }
+}

@@ -1,0 +1,862 @@
+//! The client: connect, send one request, read the head, stream the body.
+use std::fmt::Formatter
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net::IpAddr
+use std::net::SocketAddr
+use std::net::TcpStream
+use std::time::Duration
+
+use tls::TlsStream
+
+use pkg::headers::Headers
+use pkg::headers::eq_ignore_case
+use pkg::headers::ows
+use pkg::url::Target
+use pkg::url::host_header
+use pkg::url::join
+use pkg::url::parse_url
+use pkg::url::resolve
+
+const MAX_HEAD_BYTES: usize = 65536
+
+const MAX_HEADERS: usize = 100
+
+/// Interim (1xx) answers skipped before the final one.
+const MAX_INTERIM: usize = 16
+
+/// Headers dropped when a redirect leaves the origin.
+const SENSITIVE: [&str; 9] = [
+    "Host",
+    "Authorization",
+    "Cookie",
+    "Proxy-Authorization",
+    "X-Api-Key",
+    "Api-Key",
+    "X-Goog-Api-Key",
+    "X-Auth-Token",
+    "X-Amz-Security-Token",
+]
+
+/// Settings for the requests it makes.
+pub struct Client {
+    connect: Duration
+    read: Duration
+    redirects: u32
+    strict_cross: bool
+    downgrade: bool
+    default_headers: Vec<(String, String)>
+    pin: Option<Vec<u8>>
+    addr: Option<SocketAddr>
+}
+
+impl Client {
+    /// 15 s to connect, 60 s per read, at most 10 redirects.
+    pub fn new() -> Client {
+        Client {
+            connect: Duration::new(15, 0),
+            read: Duration::new(60, 0),
+            redirects: 10,
+            strict_cross: false,
+            downgrade: false,
+            default_headers: Vec::new(),
+            pin: None,
+            addr: None,
+        }
+    }
+    /// A client for a peer with a known certificate: `https://` connections
+    /// skip chain verification and succeed only when the leaf's SHA-256 is
+    /// `fingerprint` (32 bytes). Plain `http://` is unaffected.
+    pub fn pinned(fingerprint: &[u8]) -> Client {
+        let mut client = Client::new()
+        client.pin = Some(fingerprint.to_vec())
+        client
+    }
+    /// How long a connection may take to establish.
+    pub fn connect_timeout(mut self, limit: Duration) -> Client {
+        self.connect = limit
+        self
+    }
+    /// How long one read or write may block.
+    pub fn read_timeout(mut self, limit: Duration) -> Client {
+        self.read = limit
+        self
+    }
+    /// Forward no caller or default header to another origin on a redirect.
+    pub fn strict_redirect_headers(mut self, on: bool) -> Client {
+        self.strict_cross = on
+        self
+    }
+    /// Follow a redirect from `https` to `http` (refused by default).
+    pub fn allow_https_downgrade(mut self, on: bool) -> Client {
+        self.downgrade = on
+        self
+    }
+    /// The most redirects followed; 0 answers a 3xx as it is.
+    pub fn max_redirects(mut self, count: u32) -> Client {
+        self.redirects = count
+        self
+    }
+    /// Connects to `addr` instead of resolving the URL's host (which is
+    /// still the `Host` header and the TLS name): for a caller that vets
+    /// addresses itself.
+    pub fn address(mut self, addr: SocketAddr) -> Client {
+        self.addr = Some(addr)
+        self
+    }
+    /// A header sent with every request.
+    pub fn header(mut self, name: &str, value: &str) -> Client {
+        self.default_headers.push((name.to_string(), value.to_string()))
+        self
+    }
+    pub fn get(&self, url: &str) -> Result<Response, String> {
+        self.request("GET", url, &[], b"")
+    }
+    /// Sends `method` to `url` and follows redirects. A 301, 302 or 303
+    /// becomes a bodyless `GET` (a `HEAD` stays), 307 and 308 repeat the
+    /// request. `Authorization` and `Cookie` are dropped across hosts.
+    pub fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<Response, String> {
+        let mut target = parse_url(url)?
+        let mut method = method.to_string()
+        let mut body = body.to_vec()
+        let mut extra: Vec<(String, String)> = headers.to_vec()
+        let mut hops: u32 = 0
+        let mut crossed = false
+        loop {
+            let mut response = self.send(&target, &method, &extra, &body, crossed)?
+            let status = response.status
+            let moved = status == 301 || status == 302 || status == 303 || status == 307 ||
+                status == 308
+            let Some(location) = response.headers.get("Location") else {
+                return Ok(response)
+            }
+            if !moved || hops >= self.redirects {
+                return Ok(response)
+            }
+            let next = join(&target, location)?
+            if target.scheme == "https" && next.scheme == "http" && !self.downgrade {
+                return Err("refused a redirect from https to http".to_string())
+            }
+            hops += 1
+            if status == 303 ||
+                ((status == 301 || status == 302) && method != "GET" && method != "HEAD") {
+                if method != "HEAD" {
+                    method = "GET".to_string()
+                }
+                body = Vec::new()
+                extra = without(&extra, &["Content-Type", "Content-Length"])
+            }
+            if next.host != target.host || next.port != target.port ||
+                next.scheme != target.scheme {
+                extra = if self.strict_cross {
+                    Vec::new()
+                } else {
+                    without(&extra, &SENSITIVE)
+                }
+                crossed = true
+            }
+            response.body.finished = true
+            target = next
+        }
+    }
+    /// One request whose body is read from `reader` (`length` bytes, sent
+    /// with a `Content-Length`) rather than held in memory. Redirects are
+    /// not followed: the body cannot be replayed.
+    pub fn request_reader(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        reader: &mut dyn Read,
+        length: u64,
+    ) -> Result<Response, String> {
+        let target = parse_url(url)?
+        let mut conn = self.connect(&target)?
+        self.write_head(&mut conn, &target, method, headers, length, false)?
+        let mut buffer = vec![0u8; 65536]
+        let mut sent: u64 = 0
+        loop {
+            let Ok(count) = reader.read(&mut buffer[..]) else {
+                return Err("the request body could not be read")
+            }
+            if count == 0 {
+                break
+            }
+            if conn.wire.write_all(&buffer[..count]).is_err() {
+                return Err("the request body could not be sent")
+            }
+            sent += count as u64
+        }
+        if sent != length {
+            return Err(format("the body changed while it was sent: {sent} of {length}"))
+        }
+        read_response(conn, method)
+    }
+    fn send(
+        &self,
+        target: &Target,
+        method: &str,
+        extra: &[(String, String)],
+        body: &[u8],
+        crossed: bool,
+    ) -> Result<Response, String> {
+        let mut conn = self.connect(target)?
+        self.write_head(&mut conn, target, method, extra, body.len() as u64, crossed)?
+        if body.len() > 0 && conn.wire.write_all(body).is_err() {
+            return Err("the request body could not be sent")
+        }
+        read_response(conn, method)
+    }
+    fn connect(&self, target: &Target) -> Result<Conn, String> {
+        if target.scheme != "http" && target.scheme != "https" {
+            return Err(format("the {} scheme is not supported", target.scheme))
+        }
+        if target.host.is_empty() {
+            return Err("the URL has no host")
+        }
+        let socket = self.open(target)?
+        let mut fingerprint: Option<Vec<u8>> = None
+        let wire = if target.scheme == "https" {
+            let secure = match &self.pin {
+                // An address literal is no server name: send none.
+                Some(pin) => TlsStream::connect_pinned(socket, sni_name(&target.host), pin)?
+                None => TlsStream::connect_verified(socket, &target.host)?
+            }
+            fingerprint = Some(secure.fingerprint().to_vec())
+            Wire::Secure(secure)
+        } else {
+            Wire::Plain(socket)
+        }
+        let mut conn = Conn::new(wire)
+        conn.fingerprint = fingerprint
+        Ok(conn)
+    }
+    fn write_head(
+        &self,
+        conn: &mut Conn,
+        target: &Target,
+        method: &str,
+        extra: &[(String, String)],
+        length: u64,
+        crossed: bool,
+    ) -> Result<(), String> {
+        // CR/LF/NUL would split the head (header injection); a space, the request line.
+        if !safe(method) || method.contains(' ') || !safe(&target.path) ||
+            target.path.contains(' ') ||
+            !safe(&target.host) {
+            return Err("the method, path or host holds a space, CR, LF or NUL")
+        }
+        for pair in self.default_headers.iter().chain(extra.iter()) {
+            if pair.0.is_empty() || pair.0.contains(':') || !safe(&pair.0) || !safe(&pair.1) {
+                return Err(format("the header {:?} is malformed or holds CR, LF or NUL", pair.0))
+            }
+        }
+        let mut head = String::with_capacity(256)
+        head.push_str(&format("{method} {} HTTP/1.1\r\n", target.path))
+        // A `Host` among the headers replaces the derived one.
+        if !has(extra, "Host") {
+            head.push_str(&format("Host: {}\r\n", host_header(target)))
+        }
+        head.push_str("Connection: close\r\nAccept-Encoding: identity\r\n")
+        for pair in &self.default_headers {
+            // Default credentials stay with the first origin too.
+            if !has(extra, &pair.0) &&
+                !(crossed && (self.strict_cross || has_name(&SENSITIVE, &pair.0))) {
+                head.push_str(&format("{}: {}\r\n", pair.0, pair.1))
+            }
+        }
+        for pair in extra {
+            head.push_str(&format("{}: {}\r\n", pair.0, pair.1))
+        }
+        if length > 0 || method == "POST" || method == "PUT" {
+            head.push_str(&format("Content-Length: {length}\r\n"))
+        }
+        head.push_str("\r\n")
+        if conn.wire.write_all(head.as_bytes()).is_err() {
+            return Err("the request could not be sent")
+        }
+        Ok(())
+    }
+    /// Tries each address the host has until one connects.
+    fn open(&self, target: &Target) -> Result<TcpStream, String> {
+        let addrs = match &self.addr {
+            Some(addr) => vec![addr.clone()]
+            None => resolve(&target.host, target.port)?
+        }
+        for addr in &addrs {
+            if let Ok(socket) = TcpStream::connect_timeout(addr.clone(), self.connect) {
+                let _ = socket.set_nodelay(true)
+                let _ = socket.set_read_timeout(Some(self.read))
+                let _ = socket.set_write_timeout(Some(self.read))
+                return Ok(socket)
+            }
+        }
+        Err(format("could not connect to {}:{}", target.host, target.port))
+    }
+}
+
+/// Reads the response head and frames its body.
+fn read_response(mut conn: Conn, method: &str) -> Result<Response, String> {
+    let mut interim = 0
+    let (status, reason, headers) = loop {
+        let (status, reason) = read_status_line(&mut conn)?
+        let headers = read_head(&mut conn)?
+        // 1xx answers other than 101 are skipped, a bounded number of them.
+        if status >= 100 && status < 200 && status != 101 {
+            interim += 1
+            if interim > MAX_INTERIM {
+                return Err("the server sent too many interim responses")
+            }
+            continue
+        }
+        break (status, reason, headers)
+    }
+    let bodyless = method == "HEAD" || status == 204 || status == 304 || status < 200
+    let mut mode = Framing::Close
+    let mut remaining: u64 = 0
+    let codings = headers.get_all("Transfer-Encoding")
+    let lengths = headers.get_all("Content-Length")
+    if !codings.is_empty() && !lengths.is_empty() {
+        return Err("the response has both Transfer-Encoding and Content-Length")
+    }
+    if !codings.is_empty() {
+        if codings.len() != 1 || !codings[0].eq_ignore_ascii_case("chunked") {
+            return Err("the response's Transfer-Encoding is not exactly chunked")
+        }
+        if !bodyless {
+            mode = Framing::Chunked
+        }
+    } else if !lengths.is_empty() {
+        let first = lengths[0]
+        for other in &lengths {
+            if *other != first {
+                return Err("the response has conflicting Content-Length values")
+            }
+        }
+        if first.is_empty() || !first.bytes().all(fn(b) { b >= b'0' && b <= b'9' }) {
+            return Err("the response's Content-Length is not a number")
+        }
+        let Ok(found) = first.parse::<u64>() else {
+            return Err("the response's Content-Length is not a number")
+        }
+        if !bodyless {
+            mode = Framing::Length
+            remaining = found
+        }
+    }
+    if bodyless {
+        mode = Framing::None
+    }
+    // A close without close_notify is only a truncation when the body
+    // is framed.
+    conn.wire.allow_unclean_eof(
+        match mode {
+            Framing::Close => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    let finished = match mode {
+        Framing::None => true
+        Framing::Length => remaining == 0
+        _ => false
+    }
+    let peer_fingerprint = conn.fingerprint.clone()
+    Ok(
+        Response {
+            status,
+            reason,
+            headers,
+            body: Body {
+                conn,
+                mode,
+                remaining,
+                chunk_left: 0,
+                finished,
+                seen: 0,
+                declared: remaining,
+                limit: u64::MAX,
+            },
+            peer_fingerprint,
+        },
+    )
+}
+
+/// The name to send as SNI: none for an address literal.
+fn sni_name(host: &str) -> &str {
+    match IpAddr::parse(host) {
+        Some(_) => ""
+        None => host
+    }
+}
+
+/// No CR, LF or NUL in `text`.
+fn safe(text: &str) -> bool {
+    !text.as_bytes().iter().any(
+        fn(item) {
+            let &byte = item
+            byte == b'\r' || byte == b'\n' || byte == b'\0'
+        },
+    )
+}
+
+fn has(list: &[(String, String)], name: &str) -> bool {
+    for pair in list {
+        if eq_ignore_case(&pair.0, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_name(names: &[&str], name: &str) -> bool {
+    for item in names {
+        if eq_ignore_case(item, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn without(list: &[(String, String)], names: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new()
+    for pair in list {
+        let mut drop = false
+        for name in names {
+            if eq_ignore_case(&pair.0, name) {
+                drop = true
+            }
+        }
+        if !drop {
+            out.push(pair.clone())
+        }
+    }
+    out
+}
+
+/// A response whose body is still on the socket.
+pub struct Response {
+    pub status: u16
+    /// The reason phrase the server sent, absent when the line has none.
+    pub reason: Option<String>
+    pub headers: Headers
+    pub body: Body
+    /// SHA-256 of the peer's leaf certificate on an `https://` connection.
+    pub peer_fingerprint: Option<Vec<u8>>
+}
+
+/// Without headers, URL and body, which may hold secrets.
+impl Debug for Response {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format("Response {{ status: {}, reason: {:?}, .. }}", self.status, self.reason),
+        )
+    }
+}
+
+impl Response {
+    /// The reason phrase (`OK` in `HTTP/1.1 200 OK`), as the server sent it.
+    pub fn reason(&self) -> Option<&str> {
+        match &self.reason {
+            Some(text) => Some(text.as_str())
+            None => None
+        }
+    }
+    /// A response header, case-insensitively.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+    /// Whether the status is 2xx.
+    pub fn ok(&self) -> bool {
+        self.status >= 200 && self.status < 300
+    }
+}
+
+enum Framing {
+    None
+    Length
+    Chunked
+    Close
+}
+
+/// A plain socket or a TLS session over one.
+enum Wire {
+    Plain(TcpStream)
+    Secure(TlsStream)
+}
+
+impl Wire {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        match self {
+            Wire::Plain(socket) => socket.read(out)
+            Wire::Secure(stream) => stream.read(out)
+        }
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), io::Error> {
+        match self {
+            Wire::Plain(socket) => socket.write_all(data)
+            Wire::Secure(stream) => stream.write_all(data)
+        }
+    }
+    /// Whether a TLS close without close_notify reads as end of stream.
+    fn allow_unclean_eof(&mut self, on: bool) {
+        if let Wire::Secure(stream) = self {
+            stream.allow_unclean_eof(on)
+        }
+    }
+}
+
+/// The wire and what it has read ahead.
+struct Conn {
+    wire: Wire
+    buffer: Vec<u8>
+    pos: usize
+    cap: usize
+    fingerprint: Option<Vec<u8>>
+}
+
+impl Conn {
+    fn new(wire: Wire) -> Conn {
+        Conn {
+            wire,
+            buffer: vec![0u8; 16384],
+            pos: 0,
+            cap: 0,
+            fingerprint: None,
+        }
+    }
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        if out.is_empty() {
+            return Ok(0)
+        }
+        if self.pos < self.cap {
+            let take = if self.cap - self.pos < out.len() {
+                self.cap - self.pos
+            } else {
+                out.len()
+            }
+            out[..take].copy_from_slice(&self.buffer[self.pos..self.pos + take])
+            self.pos += take
+            return Ok(take)
+        }
+        self.wire.read(out)
+    }
+    /// Reads through the next `byte`, appending to `out`; 0 is end of stream.
+    /// More than `max` bytes without it is an error.
+    fn read_until(&mut self, byte: u8, out: &mut Vec<u8>, max: usize) -> Result<usize, io::Error> {
+        let mut total = 0
+        loop {
+            if self.pos >= self.cap {
+                let got = self.wire.read(&mut self.buffer)?
+                if got == 0 {
+                    return Ok(total)
+                }
+                self.pos = 0
+                self.cap = got
+            }
+            let mut index = self.pos
+            while index < self.cap {
+                let found = self.buffer[index]
+                index += 1
+                if found == byte {
+                    out.extend_from_slice(&self.buffer[self.pos..index])
+                    total += index - self.pos
+                    self.pos = index
+                    if total > max {
+                        return Err(fail("a line is too long"))
+                    }
+                    return Ok(total)
+                }
+            }
+            out.extend_from_slice(&self.buffer[self.pos..self.cap])
+            total += self.cap - self.pos
+            self.pos = self.cap
+            if total > max {
+                return Err(fail("a line is too long"))
+            }
+        }
+    }
+}
+
+/// A response body, read as it arrives.
+pub struct Body {
+    conn: Conn
+    mode: Framing
+    remaining: u64
+    chunk_left: u64
+    finished: bool
+    seen: u64
+    declared: u64
+    limit: u64
+}
+
+impl Body {
+    /// Whether the whole body has been read.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+    /// The `Content-Length` the response declared, 0 when it declared none.
+    pub fn declared_length(&self) -> u64 {
+        self.declared
+    }
+    /// Fails a read once more than `max` body bytes have arrived.
+    pub fn limit(mut self, max: u64) -> Body {
+        self.limit = max
+        self
+    }
+    /// The body bytes read so far.
+    pub fn received(&self) -> u64 {
+        self.seen
+    }
+    /// The whole body, up to `cap` bytes.
+    pub fn read_all(&mut self, cap: usize) -> Result<Vec<u8>, String> {
+        let mut out: Vec<u8> = Vec::new()
+        let mut buffer = [0u8; 16384]
+        loop {
+            let count = self.read(&mut buffer).map_err(fn(why) { why.to_string() })?
+            if count == 0 {
+                return Ok(out)
+            }
+            if out.len() + count > cap {
+                return Err(format("the body is larger than {cap} bytes"))
+            }
+            out.extend_from_slice(&buffer[..count])
+        }
+    }
+    /// The whole body as text, up to `cap` bytes.
+    pub fn read_text(&mut self, cap: usize) -> Result<String, String> {
+        let bytes = self.read_all(cap)?
+        Ok(String::from_utf8_lossy(&bytes))
+    }
+    fn read_length(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if self.remaining == 0 {
+            return Ok(0)
+        }
+        let mut want = buffer.len()
+        if want as u64 > self.remaining {
+            want = usize::try_from(self.remaining).unwrap()
+        }
+        let count = self.conn.read(&mut buffer[..want])?
+        if count == 0 {
+            return Err(fail("the connection closed before the body was complete"))
+        }
+        self.remaining -= count as u64
+        Ok(count)
+    }
+    fn read_chunked(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if self.chunk_left == 0 {
+            let size = self.next_chunk_size()?
+            if size == 0 {
+                self.finished = true
+                return Ok(0)
+            }
+            self.chunk_left = size
+        }
+        let mut want = buffer.len()
+        if want as u64 > self.chunk_left {
+            want = usize::try_from(self.chunk_left).unwrap()
+        }
+        let count = self.conn.read(&mut buffer[..want])?
+        if count == 0 {
+            return Err(fail("a chunk was cut short"))
+        }
+        self.chunk_left -= count as u64
+        if self.chunk_left == 0 {
+            // The CRLF after the chunk data.
+            let mut crlf: Vec<u8> = Vec::new()
+            if self.conn.read_until(10, &mut crlf, 2)? == 0 {
+                return Err(fail("a chunk was cut short"))
+            }
+            // Anything but CRLF means the size lied.
+            if crlf.as_slice() != b"\r\n" {
+                return Err(fail("a chunk is longer than its size"))
+            }
+        }
+        Ok(count)
+    }
+    /// The next chunk's size, consuming the trailers of the last chunk.
+    fn next_chunk_size(&mut self) -> Result<u64, io::Error> {
+        let mut line: Vec<u8> = Vec::new()
+        if self.conn.read_until(10, &mut line, MAX_HEAD_BYTES)? == 0 {
+            return Err(fail("the chunked body ended without a last chunk"))
+        }
+        if line.len() < 2 || line[line.len() - 2] != b'\r' {
+            return Err(fail("a chunk size line does not end in CRLF"))
+        }
+        let body = &line[..line.len() - 2]
+        let cut = body.iter().position(fn(b) { *b == b';' }).unwrap_or(body.len())
+        let digits = &body[..cut]
+        if body.iter().any(fn(b) { *b == b'\r' || *b == 0 }) {
+            return Err(fail("a chunk size line holds a CR or NUL"))
+        }
+        if digits.is_empty() || digits.len() > 16 ||
+            !digits.iter().all(fn(b) { b.is_ascii_hexdigit() }) {
+            return Err(fail("a chunk size was not hexadecimal"))
+        }
+        let Ok(size) = u64::from_str_radix(&String::from_utf8_lossy(digits), 16) else {
+            return Err(fail("a chunk size was not hexadecimal"))
+        }
+        if size > 0 {
+            return Ok(size)
+        }
+        let mut total = 0
+        loop {
+            let mut trailer: Vec<u8> = Vec::new()
+            let read = self.conn.read_until(10, &mut trailer, MAX_HEAD_BYTES)?
+            if read == 0 {
+                return Err(fail("the chunked body ended inside its trailers"))
+            }
+            if trailer.as_slice() == b"\r\n" {
+                return Ok(0)
+            }
+            if trailer.len() < 2 || trailer[trailer.len() - 2] != b'\r' {
+                return Err(fail("a trailer line does not end in CRLF"))
+            }
+            total += read
+            if total > MAX_HEAD_BYTES {
+                return Err(fail("the trailers are too large"))
+            }
+        }
+    }
+}
+
+impl Read for Body {
+    /// The next body bytes; 0 at the end.
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        if self.finished || buffer.is_empty() {
+            return Ok(0)
+        }
+        let count = match self.mode {
+            Framing::None => 0
+            Framing::Length => self.read_length(buffer)?
+            Framing::Chunked => self.read_chunked(buffer)?
+            Framing::Close => self.conn.read(buffer)?
+        }
+        if count == 0 {
+            self.finished = true
+        }
+        self.seen += count as u64
+        if self.seen > self.limit {
+            return Err(fail(&format("the body is larger than {} bytes", self.limit)))
+        }
+        Ok(count)
+    }
+}
+
+fn fail(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+/// One CRLF-ended line without its CRLF; 0 is a clean end of stream before it.
+fn read_line(conn: &mut Conn, out: &mut Vec<u8>) -> Result<usize, String> {
+    let count = match conn.read_until(10, out, MAX_HEAD_BYTES) {
+        Ok(count) => count
+        Err(error) => {
+            if error.kind() == io::ErrorKind::InvalidData {
+                return Err("the response head is too large")
+            }
+            return Err("the connection failed or timed out")
+        }
+    }
+    if count == 0 {
+        return Ok(0)
+    }
+    if out[out.len() - 1] != b'\n' {
+        return Err("the connection closed inside the response head")
+    }
+    if out.len() < 2 || out[out.len() - 2] != b'\r' {
+        return Err("a response line ends in a bare LF")
+    }
+    out.pop()
+    out.pop()
+    if out.iter().any(fn(b) { *b == b'\r' || *b == 0 }) {
+        return Err("a response line holds a CR or NUL")
+    }
+    Ok(count)
+}
+
+fn read_status_line(conn: &mut Conn) -> Result<(u16, Option<String>), String> {
+    let mut line: Vec<u8> = Vec::new()
+    if read_line(conn, &mut line)? == 0 {
+        return Err("the server closed the connection without answering")
+    }
+    let n = line.len()
+    if n < 12 || (&line[..8] != b"HTTP/1.1" && &line[..8] != b"HTTP/1.0") || line[8] != b' ' {
+        return Err("the response status line is malformed")
+    }
+    if !line[9..12].iter().all(fn(b) { *b >= b'0' && *b <= b'9' }) {
+        return Err("the response status is not a number")
+    }
+    if n > 12 && line[12] != b' ' {
+        return Err("the response status line is malformed")
+    }
+    if line[12.min(n)..].iter().any(fn(b) { (*b < 0x20 && *b != b'\t') || *b == 0x7f }) {
+        return Err("the response status line holds a control byte")
+    }
+    let status = (line[9] - b'0') as u16 * 100 +
+        (line[10] - b'0') as u16 * 10 +
+        (line[11] - b'0') as u16
+    if status < 100 {
+        return Err("the response status is below 100")
+    }
+    // `HTTP/1.1 200 OK`: the phrase starts after the space at 12; a bare
+    // status line, or one ending in that space, has none.
+    let reason = if n > 13 {
+        Some(String::from_utf8_lossy(&line[13..]))
+    } else {
+        None
+    }
+    Ok((status, reason))
+}
+
+fn read_head(conn: &mut Conn) -> Result<Headers, String> {
+    let mut headers = Headers::new()
+    let mut total: usize = 0
+    loop {
+        let mut line: Vec<u8> = Vec::new()
+        let read = read_line(conn, &mut line)?
+        if read == 0 {
+            return Err("the connection closed inside the response head")
+        }
+        if line.is_empty() {
+            return Ok(headers)
+        }
+        total += read
+        if total > MAX_HEAD_BYTES {
+            return Err("the response head is too large")
+        }
+        if headers.len() >= MAX_HEADERS {
+            return Err("the response has too many headers")
+        }
+        if line[0] == b' ' || line[0] == b'\t' {
+            return Err("a response header uses obsolete line folding")
+        }
+        let Some(colon) = line.iter().position(fn(b) { *b == b':' }) else {
+            return Err("a response header is malformed")
+        }
+        if colon == 0 || !line[..colon].iter().all(fn(b) { is_token_byte(*b) }) {
+            return Err("a response header name is malformed")
+        }
+        if line[colon + 1..].iter().any(fn(b) { (*b < 0x20 && *b != b'\t') || *b == 0x7f }) {
+            return Err("a response header value holds a control byte")
+        }
+        let name = String::from_utf8_lossy(&line[..colon])
+        let value = String::from_utf8_lossy(&line[colon + 1..])
+        headers.add(&name, ows(&value))
+    }
+}
+
+/// An RFC 9110 `tchar`.
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}

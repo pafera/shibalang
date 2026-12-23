@@ -1,0 +1,12 @@
+//! stdout:
+//! 2
+//! exit: 0
+
+use std::cell::RefCell;
+use std::rc::Rc;
+fn main() {
+    let a = Rc::new(RefCell::new(vec![1]));
+    let b = Rc::clone(&a);
+    b.borrow_mut().push(2);
+    println!("{}", a.borrow().len());
+}

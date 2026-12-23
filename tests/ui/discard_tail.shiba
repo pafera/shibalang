@@ -1,0 +1,32 @@
+//! A call ending a block whose value is unused is allowed and its value
+//! is dropped. Only a function body reports `W0007` (not a std mutator's
+//! `Option`/`bool`); `#[must_use]` reports `W0004` instead.
+
+#[must_use]
+fn total() -> i32 {
+    1
+}
+
+fn ignore() {
+    total() //~ W0004 11:5
+}
+
+fn stray() {
+    vec![1, 2, 3].pop()
+}
+
+fn main() {
+    let mut items = vec![1, 2]
+    if items.len() > 1 {
+        items.pop()
+    }
+    let mut n = 0
+    while n < 1 {
+//~ W0008 24:11
+//~ fix: for n in 0..
+        n += 1
+        items.pop()
+    }
+    ignore()
+    stray()
+}

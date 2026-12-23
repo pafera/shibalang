@@ -1,0 +1,1407 @@
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::ffi::AsOsStr
+use std::ffi::OsStr
+use std::ffi::OsString
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::option::Option
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+/// The separator between path components (Rust's `MAIN_SEPARATOR`).
+#[cfg(not(target_os = "windows"))]
+pub const SEPARATOR: char = '/'
+
+/// The separator between path components (Rust's `MAIN_SEPARATOR`); `/`
+/// separates too.
+#[cfg(target_os = "windows")]
+pub const SEPARATOR: char = '\\'
+
+/// Windows path rules, as Rust's `std::path` there: `\` separates as `/`
+/// does, and a path may start with a prefix (`C:`, `\\server\share`,
+/// `\\?\C:`).
+#[cfg(not(target_os = "windows"))]
+const WINDOWS: bool = false
+
+#[cfg(target_os = "windows")]
+const WINDOWS: bool = true
+
+/// The root's text: the main separator.
+#[cfg(not(target_os = "windows"))]
+const ROOT_TEXT: &str = "/"
+
+#[cfg(target_os = "windows")]
+const ROOT_TEXT: &str = "\\"
+
+/// Whether `byte` separates components: `/`, and on Windows `\` too.
+fn is_sep(byte: u8) -> bool {
+    byte == 47 || (WINDOWS && byte == 92)
+}
+
+/// The first separator at or after `from`, or the end.
+fn next_sep(bytes: &[u8], from: usize) -> usize {
+    let mut at = from
+    while at < bytes.len() && !is_sep(bytes[at]) {
+        at += 1
+    }
+    at
+}
+
+/// [`next_sep`] for a verbatim path, which breaks at `\` only.
+fn next_bsep(bytes: &[u8], from: usize) -> usize {
+    let mut at = from
+    while at < bytes.len() && bytes[at] != 92 {
+        at += 1
+    }
+    at
+}
+
+/// `\\server\share` from `from` (just past the leading pair): its end, or 0
+/// when either name is empty or missing (`//a`, `//a/`: Rust reads those as a
+/// root and a name, not a prefix).
+fn unc_end(bytes: &[u8], from: usize) -> usize {
+    let server = next_sep(bytes, from)
+    if server == from || server >= bytes.len() {
+        return 0
+    }
+    let share = next_sep(bytes, server + 1)
+    if share == server + 1 {
+        return 0
+    }
+    share
+}
+
+/// `\\?\UNC\server\share` from `from` (past `UNC\`): its end. A verbatim
+/// prefix keeps empty or missing names (`\\?\UNC\srv`, `\\?\UNC\\x`).
+fn verbatim_unc_end(bytes: &[u8], from: usize) -> usize {
+    let server = next_bsep(bytes, from)
+    if server >= bytes.len() {
+        return server
+    }
+    let share = next_bsep(bytes, server + 1)
+    // `\\?\UNC\srv\` is the prefix `\\?\UNC\srv` and a root.
+    if share == server + 1 && server > from {
+        return server
+    }
+    share
+}
+
+fn is_letter(byte: u8) -> bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+/// Windows: the length of the prefix `text` starts with (Rust's
+/// `Component::Prefix`): a drive `C:`, `\\?\C:`, `\\server\share`,
+/// `\\?\UNC\server\share`, `\\?\name` or `\\.\name`. 0 elsewhere.
+fn prefix_len(text: &str) -> usize {
+    if !WINDOWS {
+        return 0
+    }
+    let bytes = text.as_bytes()
+    let count = bytes.len()
+    if count >= 2 && bytes[1] == 58 && is_letter(bytes[0]) {
+        return 2
+    }
+    if count < 2 || !is_sep(bytes[0]) || !is_sep(bytes[1]) {
+        return 0
+    }
+    // `\\?\` (verbatim) takes backslashes only; `\\.\` (a device) either kind.
+    let verbatim = count >= 4 && bytes[0] == 92 && bytes[1] == 92 && bytes[2] == 63 &&
+        bytes[3] == 92
+    if verbatim || (count >= 4 && bytes[2] == 46 && is_sep(bytes[3])) {
+        if bytes[2] == 63 && count >= 6 && bytes[5] == 58 && is_letter(bytes[4]) {
+            return 6
+        }
+        // `UNC` is matched as spelled: `\\?\unc\...` is a plain verbatim name.
+        if bytes[2] == 63 && count >= 8 && bytes[7] == 92 && text.slice_range(4, 7) == "UNC" {
+            return verbatim_unc_end(bytes, 8)
+        }
+        if verbatim {
+            return next_bsep(bytes, 4)
+        }
+        return next_sep(bytes, 4)
+    }
+    unc_end(bytes, 2)
+}
+
+/// Whether the prefix `prefix` roots its path by itself (Rust's
+/// `has_implicit_root`): every one but a drive `C:`.
+fn implicit_root(prefix: &str) -> bool {
+    prefix.len() > 0 && !(prefix.len() == 2 && prefix.as_bytes()[1] == 58)
+}
+
+/// Whether `text` ends with a separator.
+fn ends_with_sep(text: &str) -> bool {
+    let bytes = text.as_bytes()
+    bytes.len() > 0 && is_sep(bytes[bytes.len() - 1])
+}
+
+// ---- the operations, over text ---------------------------------------------
+//
+// Every method on `Path` and `PathBuf` is one of these, so neither type has to
+// build a temporary `Path` and hand back something borrowed from it.
+/// One component of a path as Rust reads it, with where its text sits.
+struct Piece {
+    /// 0 root, 1 `.` (only first in a relative path), 2 `..`, 3 a name,
+    /// 4 a Windows prefix (always first).
+    kind: u8
+    begin: usize
+    end: usize
+}
+
+/// The components of `text` as Rust's `Path::components` yields them: a
+/// Windows prefix, then a leading separator is the root, empty parts and `.`
+/// are dropped (except a `.` that starts a relative path).
+fn pieces_of(text: &str) -> Vec<Piece> {
+    let bytes = text.as_bytes()
+    let count = bytes.len()
+    let mut out: Vec<Piece> = Vec::new()
+    let mut at = prefix_len(text)
+    if at > 0 {
+        out.push(Piece { kind: 4, begin: 0, end: at })
+    }
+    if at < count && is_sep(bytes[at]) {
+        out.push(Piece { kind: 0, begin: at, end: at + 1 })
+        at += 1
+    } else if at > 0 && implicit_root(text.slice_range(0, at)) && !text.starts_with("\\\\?") {
+        // `\\server\share` is rooted with no separator after it; a verbatim
+        // prefix only by one (Rust's components).
+        out.push(Piece { kind: 0, begin: at, end: at })
+    }
+    loop {
+        while at < count && is_sep(bytes[at]) {
+            at += 1
+        }
+        if at >= count {
+            break
+        }
+        let begin = at
+        while at < count && !is_sep(bytes[at]) {
+            at += 1
+        }
+        let name = text.slice_range(begin, at)
+        if name == "." {
+            if out.is_empty() {
+                out.push(Piece { kind: 1, begin, end: at })
+            }
+            continue
+        }
+        let kind = if name == ".." {
+            2
+        } else {
+            3
+        }
+        out.push(Piece { kind, begin, end: at })
+    }
+    out
+}
+
+/// What Rust compares a Windows prefix by: its kind, in Rust's order
+/// (`\\?\name`, `\\?\UNC\server\share`, `\\?\C:`, `\\.\name`,
+/// `\\server\share`, `C:`), then its names, with separators of either kind
+/// the same and a drive letter in upper case.
+fn prefix_key(prefix: &str) -> (u8, String) {
+    let bytes = prefix.as_bytes()
+    let count = bytes.len()
+    if count == 2 && bytes[1] == 58 {
+        return (5, String::from(prefix.slice_range(0, 1)).to_ascii_uppercase())
+    }
+    let mut at = 2
+    let mut rank = 4
+    if count >= 4 && bytes[0] == 92 && bytes[1] == 92 && bytes[2] == 63 && bytes[3] == 92 {
+        if count == 6 && bytes[5] == 58 {
+            return (2, String::from(prefix.slice_range(4, 5)).to_ascii_uppercase())
+        }
+        if count >= 8 && prefix.slice_range(4, 7) == "UNC" && bytes[7] == 92 {
+            at = 8
+            rank = 1
+        } else {
+            return (0, String::from(prefix.slice_range(4, count)))
+        }
+    } else if count >= 4 && bytes[2] == 46 && is_sep(bytes[3]) {
+        return (3, String::from(prefix.slice_range(4, count)))
+    }
+    let server = if rank == 1 {
+        next_bsep(bytes, at)
+    } else {
+        next_sep(bytes, at)
+    }
+    let mut key = String::from(prefix.slice_range(at, server))
+    key.push('\0')
+    if server < count {
+        key.push_str(prefix.slice_range(server + 1, count))
+    }
+    (rank, key)
+}
+
+fn same_prefix(left: &str, right: &str) -> bool {
+    prefix_key(left) == prefix_key(right)
+}
+
+fn same_piece(left: &str, mine: &Piece, right: &str, theirs: &Piece) -> bool {
+    if mine.kind != theirs.kind {
+        return false
+    }
+    let a = left.slice_range(mine.begin, mine.end)
+    let b = right.slice_range(theirs.begin, theirs.end)
+    match mine.kind {
+        3 => a == b
+        // Rust reads `c:` as `C:`.
+        4 => same_prefix(a, b)
+        _ => true
+    }
+}
+
+/// The path without its last component (Rust's `Path::parent`): `None` at
+/// the root or for an empty path, `""` for one relative component.
+fn parent_of(text: &str) -> Option<&str> {
+    let pieces = pieces_of(text)
+    let count = pieces.len()
+    if count == 0 || pieces[count - 1].kind == 0 || pieces[count - 1].kind == 4 {
+        return None
+    }
+    if count == 1 {
+        return Some(text.slice_range(0, 0))
+    }
+    Some(text.slice_range(0, pieces[count - 2].end))
+}
+
+/// The last component, when it is a name (Rust's `file_name`).
+fn file_name_of(text: &str) -> Option<&str> {
+    let (begin, end) = file_name_range(text)?
+    Some(text.slice_range(begin, end))
+}
+
+fn file_name_range(text: &str) -> Option<(usize, usize)> {
+    let pieces = pieces_of(text)
+    let count = pieces.len()
+    if count == 0 || pieces[count - 1].kind != 3 {
+        return None
+    }
+    Some((pieces[count - 1].begin, pieces[count - 1].end))
+}
+
+/// The last component without its extension.
+fn file_stem_of(text: &str) -> Option<&str> {
+    let name = file_name_of(text)?
+    match name.rfind(".") {
+        // A leading dot names a hidden file, not an extension.
+        Some(0) => Some(name)
+        Some(at) => Some(name.slice_range(0, at))
+        None => Some(name)
+    }
+}
+
+/// The extension of the last component, without its dot.
+fn extension_of(text: &str) -> Option<&str> {
+    let name = file_name_of(text)?
+    match name.rfind(".") {
+        Some(0) => None
+        Some(at) => Some(name.slice_from(at + 1))
+        None => None
+    }
+}
+
+/// The path with the last component's extension replaced by `extension`
+/// (removed when it is empty), as Rust's `with_extension`: the old extension
+/// goes (its dot stays), then the stem is cut and the new one added; a path
+/// with no file name stays.
+fn with_extension_of(text: &str, extension: &str) -> String {
+    let base = match extension_of(text) {
+        Some(old) => text.slice_range(0, text.len() - old.len())
+        None => text
+    }
+    let (begin, _) = match file_name_range(base) {
+        Some(range) => range
+        None => return String::from(base)
+    }
+    let stem = match file_stem_of(base) {
+        Some(stem) => stem
+        None => return String::from(base)
+    }
+    let mut out = String::from(base.slice_range(0, begin + stem.len()))
+    if extension.len() > 0 {
+        out.push('.')
+        out.push_str(extension)
+    }
+    out
+}
+
+/// The path with its file name replaced by `name` (Rust's `with_file_name`).
+fn with_file_name_of(text: &str, name: &str) -> String {
+    match file_name_of(text) {
+        Some(_) => join_of(parent_of(text).unwrap_or(""), name)
+        None => join_of(text, name)
+    }
+}
+
+/// Whether `text` has a root: a leading separator, after any prefix, or a
+/// prefix that roots by itself (Rust's `has_root`).
+fn has_root_of(text: &str) -> bool {
+    let prefix = prefix_len(text)
+    if prefix > 0 && implicit_root(text.slice_range(0, prefix)) {
+        return true
+    }
+    prefix < text.len() && is_sep(text.as_bytes()[prefix])
+}
+
+/// Rust's `is_absolute`: a root, and on Windows a prefix too.
+fn is_absolute_of(text: &str) -> bool {
+    has_root_of(text) && (!WINDOWS || prefix_len(text) > 0)
+}
+
+/// The path with `other` appended, as Rust's `Path::join`: an absolute
+/// `other` (or, on Windows, one with a prefix) replaces it; on Windows one
+/// with only a root keeps this path's prefix; a bare drive `C:` takes no
+/// separator.
+fn join_of(text: &str, other: &str) -> String {
+    if prefix_len(other) > 0 {
+        return String::from(other)
+    }
+    if WINDOWS && other.len() > 0 && text.starts_with("\\\\?\\") {
+        return verbatim_join(text, other)
+    }
+    if other.len() > 0 && is_sep(other.as_bytes()[0]) {
+        let mut out = String::from(text.slice_range(0, prefix_len(text)))
+        out.push_str(other)
+        return out
+    }
+    if text.len() == 0 {
+        return String::from(other)
+    }
+    let mut out = String::from(text)
+    let prefix = prefix_len(text)
+    let bare_drive = prefix == text.len() && !implicit_root(text)
+    if !ends_with_sep(text) && !bare_drive {
+        out.push(SEPARATOR)
+    }
+    out.push_str(other)
+    out
+}
+
+/// Joining onto a verbatim path (`\\?\...`): Rust rebuilds it from components,
+/// so `/` becomes `\`, `.` goes, and `..` pops a name; a rooted `other` keeps
+/// the prefix only.
+fn verbatim_join(text: &str, other: &str) -> String {
+    let mut parts: Vec<(u8, String)> = Vec::new()
+    for piece in pieces_of(text) {
+        if piece.kind == 0 {
+            parts.push((0, String::from("\\")))
+        } else {
+            parts.push((piece.kind, String::from(text.slice_range(piece.begin, piece.end))))
+        }
+    }
+    for piece in pieces_of(other) {
+        match piece.kind {
+            0 => {
+                parts.truncate(1)
+                parts.push((0, String::from("\\")))
+            }
+            1 => {}
+            2 => {
+                if parts.len() > 0 && parts[parts.len() - 1].0 == 3 {
+                    parts.pop()
+                }
+            }
+            _ => parts.push((piece.kind, String::from(other.slice_range(piece.begin, piece.end))))
+        }
+    }
+    let mut out = String::new()
+    let mut need_sep = false
+    for part in &parts {
+        if need_sep && part.0 != 0 {
+            out.push(SEPARATOR)
+        }
+        out.push_str(part.1.as_str())
+        // A verbatim prefix is followed by a separator; a root is one.
+        need_sep = part.0 != 0
+    }
+    out
+}
+
+// ---- components -------------------------------------------------------------
+/// One piece of a path.
+pub enum Component<'a> {
+    /// A Windows prefix: `C:`, `\\server\share`, `\\?\C:` (never on
+    /// other systems).
+    Prefix(&'a str)
+    /// The root, `/` (`\` on Windows).
+    RootDir
+    /// `.`.
+    CurDir
+    /// `..`.
+    ParentDir
+    /// An ordinary name.
+    Normal(&'a str)
+}
+
+/// The component starting at `index`, and the index just past it.
+fn component_of<'a>(text: &'a str, piece: &Piece) -> Component<'a> {
+    match piece.kind {
+        0 => Component::RootDir
+        1 => Component::CurDir
+        2 => Component::ParentDir
+        4 => Component::Prefix(text.slice_range(piece.begin, piece.end))
+        _ => Component::Normal(text.slice_range(piece.begin, piece.end))
+    }
+}
+
+fn component_text<'a>(component: &Component<'a>) -> &'a str {
+    match component {
+        Component::Prefix(prefix) => prefix
+        Component::RootDir => ROOT_TEXT
+        Component::CurDir => "."
+        Component::ParentDir => ".."
+        Component::Normal(name) => name
+    }
+}
+
+impl<'a> Component<'a> {
+    /// The component's text: the prefix, the separator for the root, `.`,
+    /// `..` or the name.
+    pub fn as_str(&self) -> &'a str {
+        component_text(self)
+    }
+}
+
+impl<'a> PartialEq<Component<'a>> for Component<'a> {
+    fn eq(&self, other: &Component<'a>) -> bool {
+        if let (Component::Prefix(mine), Component::Prefix(theirs)) = (self, other) {
+            // Rust reads `c:` as `C:`.
+            return same_prefix(mine, theirs)
+        }
+        component_rank(self) == component_rank(other) &&
+            component_text(self) == component_text(other)
+    }
+}
+
+impl<'a, 'b> PartialEq<&'b str> for Component<'a> {
+    fn eq(&self, other: &&'b str) -> bool {
+        component_text(self) == *other
+    }
+}
+
+impl<'a> Eq for Component<'a> {}
+
+impl<'a> Debug for Component<'a> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Component::Prefix(prefix) => formatter.write_str(&format("Prefix({prefix:?})"))
+            Component::RootDir => formatter.write_str("RootDir")
+            Component::CurDir => formatter.write_str("CurDir")
+            Component::ParentDir => formatter.write_str("ParentDir")
+            Component::Normal(name) => formatter.write_str(&format("Normal({name:?})"))
+        }
+    }
+}
+
+fn components_of<'a>(text: &'a str) -> Vec<Component<'a>> {
+    let mut out: Vec<Component<'a>> = Vec::new()
+    for piece in pieces_of(text) {
+        out.push(component_of(text, &piece))
+    }
+    out
+}
+
+fn starts_with_of(text: &str, base: &str) -> bool {
+    let mine = pieces_of(text)
+    let theirs = pieces_of(base)
+    if theirs.len() > mine.len() {
+        return false
+    }
+    for index in 0..theirs.len() {
+        if !same_piece(text, &mine[index], base, &theirs[index]) {
+            return false
+        }
+    }
+    true
+}
+
+fn component_rank(component: &Component) -> u8 {
+    match component {
+        Component::RootDir => 0
+        Component::CurDir => 1
+        Component::ParentDir => 2
+        Component::Normal(_) => 3
+        Component::Prefix(_) => 4
+    }
+}
+
+/// Rust's component order: a prefix first, then the root, `.`, `..`, names.
+fn kind_rank(kind: u8) -> u8 {
+    if kind == 4 {
+        0
+    } else {
+        kind + 1
+    }
+}
+
+fn compare_paths(left: &str, right: &str) -> Ordering {
+    let mine = pieces_of(left)
+    let theirs = pieces_of(right)
+    let mut index = 0
+    while index < mine.len() && index < theirs.len() {
+        let order = kind_rank(mine[index].kind).cmp(&kind_rank(theirs[index].kind))
+        if order != Ordering::Equal {
+            return order
+        }
+        if mine[index].kind == 4 {
+            let order = prefix_key(left.slice_range(mine[index].begin, mine[index].end)).cmp(
+                &prefix_key(right.slice_range(theirs[index].begin, theirs[index].end)),
+            )
+            if order != Ordering::Equal {
+                return order
+            }
+        }
+        if mine[index].kind == 3 {
+            let order = left.slice_range(mine[index].begin, mine[index].end).cmp(
+                right.slice_range(theirs[index].begin, theirs[index].end),
+            )
+            if order != Ordering::Equal {
+                return order
+            }
+        }
+        index += 1
+    }
+    mine.len().cmp(&theirs.len())
+}
+
+fn ends_with_of(text: &str, child: &str) -> bool {
+    let mine = pieces_of(text)
+    let theirs = pieces_of(child)
+    if theirs.len() > mine.len() {
+        return false
+    }
+    let skip = mine.len() - theirs.len()
+    for index in 0..theirs.len() {
+        if !same_piece(text, &mine[skip + index], child, &theirs[index]) {
+            return false
+        }
+    }
+    true
+}
+
+/// What follows `base` in `text`, component-wise as Rust's `strip_prefix`
+/// (trailing separators and `.` parts do not count): `""` when they are
+/// equal, `None` when `base` is not a prefix.
+fn strip_prefix_of<'a>(text: &'a str, base: &str) -> Option<&'a str> {
+    let mine = pieces_of(text)
+    let theirs = pieces_of(base)
+    if theirs.len() > mine.len() {
+        return None
+    }
+    for index in 0..theirs.len() {
+        if !same_piece(text, &mine[index], base, &theirs[index]) {
+            return None
+        }
+    }
+    if theirs.len() == mine.len() {
+        return Some(text.slice_range(0, 0))
+    }
+    Some(text.slice_range(mine[theirs.len()].begin, mine[mine.len() - 1].end))
+}
+
+fn normalize_of(text: &str) -> String {
+    let prefix = text.slice_range(0, prefix_len(text))
+    let absolute = has_root_of(text)
+    let mut parts: Vec<&str> = Vec::new()
+    for component in Path::new(text).components() {
+        if component == Component::RootDir {
+            continue
+        }
+        if let Component::Prefix(_) = component {
+            continue
+        }
+        let part = component.as_str()
+        if part == "." {
+            continue
+        }
+        if part == ".." {
+            let mut climbed = false
+            if parts.len() > 0 {
+                let last = parts[parts.len() - 1]
+                if last != ".." {
+                    parts.pop()
+                    climbed = true
+                }
+            }
+            if !climbed {
+                parts.push("..")
+            }
+            continue
+        }
+        parts.push(part)
+    }
+    let mut out = String::from(prefix)
+    if absolute {
+        out.push(SEPARATOR)
+    }
+    let mut first = true
+    for part in parts {
+        if !first {
+            out.push(SEPARATOR)
+        }
+        out.push_str(part)
+        first = false
+    }
+    if out.len() == 0 {
+        return String::from(".")
+    }
+    out
+}
+
+// ---- the types --------------------------------------------------------------
+/// A borrowed path, a view over the text of a `&str`.
+///
+/// The language has no unsized user type, so this is a struct holding the
+/// `&str` rather than a `str`-like unsized view; every method reads that text
+/// and nothing is copied.
+#[derive(Copy)]
+pub struct Path<'a> { text: &'a str }
+
+impl<'a> Clone for Path<'a> {
+    fn clone(&self) -> Path<'a> {
+        Path { text: self.text }
+    }
+}
+
+impl<'a> Path<'a> {
+    /// The path `text` names.
+    pub fn new(text: &'a str) -> Path<'a> {
+        Path { text }
+    }
+    /// The path as text.
+    pub fn as_str(&self) -> &'a str {
+        self.text
+    }
+    /// The path as text, when it is valid UTF-8 — always, here.
+    pub fn to_str(&self) -> Option<&'a str> {
+        Some(self.text)
+    }
+    /// Whether the path is empty.
+    pub fn is_empty(&self) -> bool {
+        self.text.len() == 0
+    }
+    /// Whether the path starts at the root (on Windows, at a root under a
+    /// prefix: `C:`, not `` or `C:a`).
+    pub fn is_absolute(&self) -> bool {
+        is_absolute_of(self.text)
+    }
+    /// Whether the path starts at the root (as `is_absolute` on unix).
+    pub fn has_root(&self) -> bool {
+        has_root_of(self.text)
+    }
+    /// Whether the path is relative.
+    pub fn is_relative(&self) -> bool {
+        !self.is_absolute()
+    }
+    /// The path without its last component, or `None` at the root.
+    pub fn parent(&self) -> Option<Path<'a>> {
+        match parent_of(self.text) {
+            Some(parent) => {
+                Some(Path::new(parent))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The last component, or `None` when there is none.
+    pub fn file_name(&self) -> Option<&'a str> {
+        file_name_of(self.text)
+    }
+    /// The last component without its extension.
+    pub fn file_stem(&self) -> Option<&'a str> {
+        file_stem_of(self.text)
+    }
+    /// The extension of the last component, without its dot.
+    pub fn extension(&self) -> Option<&'a str> {
+        extension_of(self.text)
+    }
+    /// The path with the last component's extension replaced.
+    pub fn with_extension(&self, extension: &str) -> PathBuf {
+        PathBuf::from(&with_extension_of(self.text, extension))
+    }
+    /// The path with its file name replaced by `name`.
+    pub fn with_file_name(&self, name: &str) -> PathBuf {
+        PathBuf::from(&with_file_name_of(self.text, name))
+    }
+    /// The path with `other` appended; an absolute `other` replaces it.
+    pub fn join<P>(&self, other: P) -> PathBuf where P: AsPath {
+        PathBuf::from(&join_of(self.text, other.as_path().as_str()))
+    }
+    /// The components of the path, skipping repeated separators.
+    pub fn components(&self) -> Components<'a> {
+        Components {
+            text: self.text,
+            pieces: pieces_of(self.text),
+            index: 0,
+        }
+    }
+    /// The components of the path, as a `Vec` that names what each one is.
+    pub fn component_list(&self) -> Vec<Component<'a>> {
+        components_of(self.text)
+    }
+    /// Whether the path starts with `base`, component by component.
+    pub fn starts_with<P>(&self, base: P) -> bool where P: AsPath {
+        starts_with_of(self.text, base.as_path().as_str())
+    }
+    /// Whether the path ends with `child`, component by component.
+    pub fn ends_with<P>(&self, child: P) -> bool where P: AsPath {
+        ends_with_of(self.text, child.as_path().as_str())
+    }
+    /// The path without `base`, or `None` when it does not start with it.
+    pub fn strip_prefix<P>(&self, base: P) -> Option<&'a str> where P: ?Sized + AsPath {
+        strip_prefix_of(self.text, base.as_path().as_str())
+    }
+    /// The path as text; it already is text, so nothing is replaced.
+    pub fn to_string_lossy(&self) -> String {
+        String::from(self.text)
+    }
+    /// The path with `.` dropped and `..` resolved.
+    pub fn normalize(&self) -> PathBuf {
+        PathBuf::from(&normalize_of(self.text))
+    }
+    /// A value that prints the path.
+    pub fn display(&self) -> Displayed<'a> {
+        Displayed { text: self.text }
+    }
+}
+
+/// The `&self` methods of `Path` as functions of a `Path`, which is Rust's
+/// `&Path`: the compiler takes these for `Path::parent` in
+/// `path.parent().and_then(Path::parent)`.
+struct PathCallable {}
+
+impl PathCallable {
+    /// [`Path::as_str`].
+    pub fn as_str<'a>(path: Path<'a>) -> &'a str {
+        path.as_str()
+    }
+    /// [`Path::to_str`].
+    pub fn to_str<'a>(path: Path<'a>) -> Option<&'a str> {
+        path.to_str()
+    }
+    /// [`Path::is_empty`].
+    pub fn is_empty(path: Path) -> bool {
+        path.is_empty()
+    }
+    /// [`Path::is_absolute`].
+    pub fn is_absolute(path: Path) -> bool {
+        path.is_absolute()
+    }
+    /// [`Path::has_root`].
+    pub fn has_root(path: Path) -> bool {
+        path.has_root()
+    }
+    /// [`Path::is_relative`].
+    pub fn is_relative(path: Path) -> bool {
+        path.is_relative()
+    }
+    /// [`Path::parent`].
+    pub fn parent<'a>(path: Path<'a>) -> Option<Path<'a>> {
+        path.parent()
+    }
+    /// [`Path::file_name`].
+    pub fn file_name<'a>(path: Path<'a>) -> Option<&'a str> {
+        path.file_name()
+    }
+    /// [`Path::file_stem`].
+    pub fn file_stem<'a>(path: Path<'a>) -> Option<&'a str> {
+        path.file_stem()
+    }
+    /// [`Path::extension`].
+    pub fn extension<'a>(path: Path<'a>) -> Option<&'a str> {
+        path.extension()
+    }
+    /// [`Path::components`].
+    pub fn components<'a>(path: Path<'a>) -> Components<'a> {
+        path.components()
+    }
+    /// [`Path::to_string_lossy`].
+    pub fn to_string_lossy(path: Path) -> String {
+        path.to_string_lossy()
+    }
+    /// [`Path::display`].
+    pub fn display<'a>(path: Path<'a>) -> Displayed<'a> {
+        path.display()
+    }
+    /// [`Path::exists`].
+    pub fn exists(path: Path) -> bool {
+        path.exists()
+    }
+    /// [`Path::is_dir`].
+    pub fn is_dir(path: Path) -> bool {
+        path.is_dir()
+    }
+    /// [`Path::is_file`].
+    pub fn is_file(path: Path) -> bool {
+        path.is_file()
+    }
+    /// [`Path::to_path_buf`].
+    pub fn to_path_buf(path: Path) -> PathBuf {
+        path.to_path_buf()
+    }
+    /// [`Path::as_os_str`].
+    pub fn as_os_str<'a>(path: Path<'a>) -> OsStr<'a> {
+        OsStr::new(path.text)
+    }
+}
+
+/// A path that owns its text.
+pub struct PathBuf {
+    text: String
+    /// The exact bytes when `text` is a lossy spelling of them, else empty.
+    os: Vec<u8>
+}
+
+impl PathBuf {
+    /// An empty path.
+    pub fn new() -> PathBuf {
+        PathBuf {
+            text: String::new(),
+            os: Vec::new(),
+        }
+    }
+    /// A path holding a copy of `text`.
+    pub fn from(text: &str) -> PathBuf {
+        PathBuf {
+            text: String::from(text),
+            os: Vec::new(),
+        }
+    }
+    /// A path holding `name`'s bytes; `as_str` is a lossy spelling of them
+    /// when they are not UTF-8, and `path_bytes` stays exact.
+    pub fn from_os(name: OsString) -> PathBuf {
+        if name.to_str().is_some() {
+            return PathBuf {
+                text: name.into_string().unwrap(),
+                os: Vec::new(),
+            }
+        }
+        PathBuf {
+            text: name.to_string_lossy(),
+            os: name.into_vec(),
+        }
+    }
+    /// The path as a borrowed view.
+    pub fn as_path(&self) -> Path {
+        Path::new(&self.text)
+    }
+    /// The path as text.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    /// The number of bytes.
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+    /// Whether the path is empty.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+    /// Whether the path starts at the root (on Windows, under a prefix).
+    pub fn is_absolute(&self) -> bool {
+        is_absolute_of(self.text.as_str())
+    }
+    /// Whether the path starts at the root.
+    pub fn has_root(&self) -> bool {
+        has_root_of(self.text.as_str())
+    }
+    /// Append `other` as [`Path::join`] does: an absolute `other` replaces
+    /// what was there.
+    pub fn push<P>(&mut self, other: P) where P: AsPath {
+        let path = other.as_path()
+        let other = path.as_str()
+        let joined = join_of(self.text.as_str(), other)
+        if WINDOWS && other.len() > 0 && self.text.starts_with("\\\\?\\") {
+            self.os = Vec::new()
+            self.text = joined
+            return
+        }
+        let head = joined.slice_range(0, joined.len() - other.len())
+        if self.os.len() > 0 {
+            if head == self.text.as_str() {
+                self.os.extend_from_copy(other.as_bytes())
+            } else if head.len() == self.text.len() + 1 && head.starts_with(self.text.as_str()) {
+                self.os.push(head.as_bytes()[head.len() - 1])
+                self.os.extend_from_copy(other.as_bytes())
+            } else {
+                self.os = Vec::new()
+            }
+        }
+        self.text = joined
+    }
+    /// Drop the last component, saying whether there was one.
+    pub fn pop(&mut self) -> bool {
+        let parent = match parent_of(&self.text) {
+            Some(parent) => {
+                String::from(parent)
+            }
+            None => {
+                return false
+            }
+        }
+        self.text = parent
+        self.os = Vec::new()
+        true
+    }
+    /// The path without its last component.
+    pub fn parent(&self) -> Option<Path> {
+        match parent_of(&self.text) {
+            Some(parent) => {
+                Some(Path::new(parent))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The last component.
+    pub fn file_name(&self) -> Option<&str> {
+        file_name_of(&self.text)
+    }
+    /// The last component without its extension.
+    pub fn file_stem(&self) -> Option<&str> {
+        file_stem_of(&self.text)
+    }
+    /// The extension of the last component.
+    pub fn extension(&self) -> Option<&str> {
+        extension_of(&self.text)
+    }
+    /// The path with the last component's extension replaced.
+    pub fn with_extension(&self, extension: &str) -> PathBuf {
+        PathBuf {
+            text: with_extension_of(&self.text, extension),
+            os: Vec::new(),
+        }
+    }
+    /// The path with its file name replaced by `name`.
+    pub fn with_file_name(&self, name: &str) -> PathBuf {
+        PathBuf::from(&with_file_name_of(&self.text, name))
+    }
+    /// The path with `other` appended.
+    pub fn join<P>(&self, other: P) -> PathBuf where P: AsPath {
+        let path = other.as_path()
+        let other = path.as_str()
+        if self.os.len() > 0 {
+            let mut joined = self.clone()
+            joined.push(other)
+            return joined
+        }
+        PathBuf {
+            text: join_of(&self.text, other),
+            os: Vec::new(),
+        }
+    }
+    /// The components of the path.
+    pub fn components(&self) -> Components {
+        Components {
+            text: &self.text,
+            pieces: pieces_of(&self.text),
+            index: 0,
+        }
+    }
+    /// The components of the path, as a `Vec` that names what each one is.
+    pub fn component_list(&self) -> Vec<Component> {
+        components_of(&self.text)
+    }
+    /// Whether the path starts with `base`, component by component.
+    pub fn starts_with<P>(&self, base: P) -> bool where P: AsPath {
+        starts_with_of(&self.text, base.as_path().as_str())
+    }
+    /// Whether the path ends with `child`, component by component.
+    pub fn ends_with<P>(&self, child: P) -> bool where P: AsPath {
+        ends_with_of(&self.text, child.as_path().as_str())
+    }
+    /// The path without `base`, or `None` when it does not start with it.
+    pub fn strip_prefix<P>(&self, base: P) -> Option<&str> where P: ?Sized + AsPath {
+        strip_prefix_of(&self.text, base.as_path().as_str())
+    }
+    /// The path as text, with U+FFFD where its bytes are not UTF-8.
+    pub fn to_string_lossy(&self) -> String {
+        self.text.clone()
+    }
+    /// The path with `.` dropped and `..` resolved.
+    pub fn normalize(&self) -> PathBuf {
+        PathBuf::from(&normalize_of(&self.text))
+    }
+    /// A value that prints the path.
+    pub fn display(&self) -> Displayed {
+        Displayed { text: &self.text }
+    }
+    /// Whether the path names something on disk.
+    pub fn exists(&self) -> bool {
+        std::fs::exists(self.text.as_str())
+    }
+}
+
+// Equality, hashing and order are component-wise, as Rust's: `a//b/`
+// is `a/b`, and so is `a/./b`.
+impl<'a> PartialEq<Path<'a>> for Path<'a> {
+    fn eq(&self, other: &Path<'a>) -> bool {
+        compare_paths(self.text, other.text) == Ordering::Equal
+    }
+}
+
+impl<'a> Eq for Path<'a> {}
+
+impl PartialEq<PathBuf> for PathBuf {
+    fn eq(&self, other: &PathBuf) -> bool {
+        compare_paths(&self.text, &other.text) == Ordering::Equal
+    }
+}
+
+impl Eq for PathBuf {}
+
+impl<'a> PartialOrd<Path<'a>> for Path<'a> {
+    fn partial_cmp(&self, other: &Path<'a>) -> Option<Ordering> {
+        Some(compare_paths(self.text, other.text))
+    }
+}
+
+impl<'a> Ord for Path<'a> {
+    fn cmp(&self, other: &Path<'a>) -> Ordering {
+        compare_paths(self.text, other.text)
+    }
+}
+
+impl PartialOrd<PathBuf> for PathBuf {
+    fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> {
+        Some(compare_paths(&self.text, &other.text))
+    }
+}
+
+impl Ord for PathBuf {
+    fn cmp(&self, other: &PathBuf) -> Ordering {
+        compare_paths(&self.text, &other.text)
+    }
+}
+
+/// Rust's chunks for `Path::hash`: the bytes between separators (a `.` part
+/// skipped after a separator), each chunk ended. Equal paths hash equal, and
+/// so do some unequal ones, as Rust's (`/a` and `a`); chunk boundaries count
+/// (`../a` and `..a` differ), as in Rust's hasher.
+fn hash_path<H>(text: &str, state: &mut H) where H: Hasher {
+    let bytes = text.as_bytes()
+    let count = bytes.len()
+    let mut stream: Vec<u8> = Vec::new()
+    // A Windows prefix is hashed as itself (Rust's `Prefix::hash`), compared
+    // without case or separator kind, as `==` does; two paths that differ in
+    // it never hash equal for want of one.
+    let prefix = prefix_len(text)
+    if prefix > 0 {
+        let key = prefix_key(text.slice_range(0, prefix))
+        stream.push(key.0)
+        stream.extend_from_copy(key.1.as_bytes())
+        stream.push(254)
+    }
+    let mut start = prefix
+    for i in prefix..count {
+        if is_sep(bytes[i]) {
+            if i > start {
+                stream.extend_from_copy(&bytes[start..i])
+                stream.push(255)
+            }
+            start = skip_dot(bytes, i + 1)
+        }
+    }
+    if start < count {
+        stream.extend_from_copy(&bytes[start..])
+        stream.push(255)
+    }
+    state.write(&stream)
+}
+
+/// `from`, one further when a `.` part starts there.
+fn skip_dot(bytes: &[u8], from: usize) -> usize {
+    let tail = &bytes[from..]
+    if tail.len() == 1 && tail[0] == 46 {
+        return from + 1
+    }
+    if tail.len() >= 2 && tail[0] == 46 && is_sep(tail[1]) {
+        return from + 1
+    }
+    from
+}
+
+impl<'a> Hash for Path<'a> {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        hash_path(self.text, state)
+    }
+}
+
+impl Hash for PathBuf {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        hash_path(&self.text, state)
+    }
+}
+
+impl Default for PathBuf {
+    fn default() -> PathBuf {
+        PathBuf::new()
+    }
+}
+
+impl Clone for PathBuf {
+    fn clone(&self) -> PathBuf {
+        PathBuf {
+            text: self.text.clone(),
+            os: self.os.clone(),
+        }
+    }
+}
+
+/// The components of a path, as Rust's `Path::components`: the root first
+/// (`RootDir`), then each name, `..`, and a leading `.` only.
+pub struct Components<'a> {
+    text: &'a str
+    pieces: Vec<Piece>
+    index: usize
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = Component<'a>
+    fn next(&mut self) -> Option<Component<'a>> {
+        if self.index >= self.pieces.len() {
+            return None
+        }
+        let component = component_of(self.text, &self.pieces[self.index])
+        self.index += 1
+        Some(component)
+    }
+}
+
+/// A path, ready to print.
+pub struct Displayed<'a> { text: &'a str }
+
+impl Display for Displayed<'_> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.text)
+    }
+}
+
+impl Display for Path<'_> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self.text)
+    }
+}
+
+// Quoted, as Rust's.
+impl Debug for Path<'_> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&std::fmt::debug_text(self.text))
+    }
+}
+
+impl Display for PathBuf {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&self.text)
+    }
+}
+
+impl Debug for PathBuf {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&std::fmt::debug_text(&self.text))
+    }
+}
+
+/// Text a file-system call can read as a path: a `&str`, a `String`, a `Path`
+/// or a `PathBuf`, or a reference to one.
+pub trait AsPath {
+    /// The path, for display and for the operations that work on components.
+    fn as_path(&self) -> Path
+    /// The path as the bytes the system sees; exact even when they are not
+    /// UTF-8. Every file-system call passes these.
+    fn path_bytes(&self) -> &[u8] {
+        self.as_path().as_str().as_bytes()
+    }
+}
+
+impl AsPath for &str {
+    fn as_path(&self) -> Path {
+        Path::new(*self)
+    }
+}
+
+impl AsPath for String {
+    fn as_path(&self) -> Path {
+        Path::new(self)
+    }
+}
+
+impl AsPath for &String {
+    fn as_path(&self) -> Path {
+        Path::new(*self)
+    }
+}
+
+impl AsPath for &&str {
+    fn as_path(&self) -> Path {
+        Path::new(**self)
+    }
+}
+
+impl AsPath for &Path<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl AsPath for Path<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl AsPath for PathBuf {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+    fn path_bytes(&self) -> &[u8] {
+        if self.os.len() > 0 {
+            return self.os.as_slice()
+        }
+        self.text.as_bytes()
+    }
+}
+
+impl AsPath for &PathBuf {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+    fn path_bytes(&self) -> &[u8] {
+        (*self).path_bytes()
+    }
+}
+
+impl AsPath for OsStr<'_> {
+    fn as_path(&self) -> Path {
+        // A path is text, so a name that is not UTF-8 has none to lend.
+        Path::new(self.to_str().unwrap_or(""))
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsPath for OsString {
+    fn as_path(&self) -> Path {
+        Path::new(self.to_str().unwrap_or(""))
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsPath for &OsString {
+    fn as_path(&self) -> Path {
+        Path::new(self.to_str().unwrap_or(""))
+    }
+    fn path_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+/// The components of a path, as a `Vec`.
+pub fn parts(path: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new()
+    for part in Path::new(path).components() {
+        if part != Component::RootDir {
+            out.push(part.as_str())
+        }
+    }
+    out
+}
+
+impl<'a> Path<'a> {
+    /// Whether the path names something on disk.
+    pub fn exists(&self) -> bool {
+        std::fs::exists(self.text)
+    }
+    /// Whether the path names a directory, following a symbolic link.
+    pub fn is_dir(&self) -> bool {
+        match std::fs::metadata(self.text) {
+            Ok(found) => {
+                found.is_dir()
+            }
+            Err(_) => {
+                false
+            }
+        }
+    }
+    /// Whether the path names a regular file, following a symbolic link.
+    pub fn is_file(&self) -> bool {
+        match std::fs::metadata(self.text) {
+            Ok(found) => {
+                found.is_file()
+            }
+            Err(_) => {
+                false
+            }
+        }
+    }
+    /// An owned copy of the path.
+    pub fn to_path_buf(&self) -> PathBuf {
+        PathBuf::from(self.text)
+    }
+    /// The path as the name the operating system takes.
+    pub fn as_os_str(&self) -> OsStr {
+        OsStr::new(self.text)
+    }
+}
+
+impl PathBuf {
+    /// Whether the path names a directory, following a symbolic link.
+    pub fn is_dir(&self) -> bool {
+        self.as_path().is_dir()
+    }
+    /// Whether the path names a regular file, following a symbolic link.
+    pub fn is_file(&self) -> bool {
+        self.as_path().is_file()
+    }
+    /// The path as text, when it is UTF-8.
+    pub fn to_str(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+    /// The path as the name the operating system takes, bytes intact.
+    pub fn as_os_str(&self) -> OsStr {
+        OsStr::from_bytes(AsPath::path_bytes(self))
+    }
+    /// The path's bytes as an owned name.
+    pub fn into_os_string(self) -> OsString {
+        OsString::from_bytes(AsPath::path_bytes(&self))
+    }
+}
+
+impl<'a> AsOsStr for Path<'a> {
+    fn as_os_str(&self) -> OsStr {
+        Path::as_os_str(self)
+    }
+}
+
+impl<'a> AsOsStr for &Path<'a> {
+    fn as_os_str(&self) -> OsStr {
+        Path::as_os_str(self)
+    }
+}
+
+impl AsOsStr for PathBuf {
+    fn as_os_str(&self) -> OsStr {
+        PathBuf::as_os_str(self)
+    }
+}
+
+impl AsOsStr for &PathBuf {
+    fn as_os_str(&self) -> OsStr {
+        PathBuf::as_os_str(self)
+    }
+}

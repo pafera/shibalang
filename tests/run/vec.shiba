@@ -1,0 +1,37 @@
+//! stdout:
+//! exit: 42
+use std::process
+use std::vec::Vec
+
+fn main() {
+    let mut values: Vec<i32> = Vec::new()
+    values.push(1)
+    values.push(2)
+    values.push(3)
+    if values.len() != 3 {
+        process::exit(1)
+    }
+    let last = values.pop()
+    match last {
+        Some(value) => {
+            if value != 3 {
+                process::exit(2)
+            }
+        }
+        None => {
+            process::exit(3)
+        }
+    }
+    let first = values.get(0)
+    match first {
+        Some(value) => {
+            if *value != 1 {
+                process::exit(4)
+            }
+        }
+        None => {
+            process::exit(5)
+        }
+    }
+    process::exit(42)
+}

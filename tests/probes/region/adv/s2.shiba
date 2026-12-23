@@ -1,0 +1,38 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn id(x: &str) -> &str { x }
+fn kp(x: &'static str) -> usize { x.len() }
+trait Run { fn run(&self, s: &str) -> &'static str }
+struct R<F> { f: F }
+impl<F> Run for R<F> where F: Fn(&str) -> &'static str { fn run(&self, s: &str) -> &'static str { (self.f)(s) } }
+struct G<T> { t: T }
+impl<T> G<T> where T: Len { fn go(&self) -> &'static str { self.t.sl() } }
+trait Ex { fn ex(&self) -> &'static str }
+impl<T> Ex for T where T: Len { fn ex(&self) -> &'static str { self.sl() } }
+trait As { type O; fn o(&self) -> Self::O }
+impl<'a> As for W<'a> { type O = &'a str; fn o(&self) -> &'a str { self.x } }
+fn uo<A: As<O = &'static str>>(a: A) -> &'static str { a.o() }
+impl<'a> std::ops::Add<W<'a>> for W<'a> { type Output = &'a str; fn add(self, o: W<'a>) -> &'a str { o.x } }
+impl std::ops::Deref for W<'static> { type Target = str; fn deref(&self) -> &str { self.x } }
+impl std::ops::Neg for W<'static> { type Output = &'static str; fn neg(self) -> &'static str { self.x } }
+impl std::fmt::Display for W<'static> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(self.x) } }
+impl Iterator for W<'static> { type Item = &'static str; fn next(&mut self) -> Option<&'static str> { Some(self.x) } }
+fn r1(s: &str) -> &'static str { R { f: id }.run(s) }
+fn r2(s: &str) -> &'static str { R { f: fn(x: &str) -> &str { x } }.run(s) }
+fn r3(s: &str) -> &'static str { G { t: W { x: s } }.go() }
+fn r4(s: &str) -> &'static str { W { x: s }.ex() }
+fn r5(s: &str) -> &'static str { uo(W { x: s }) }
+fn r6(s: &str) -> &'static str { -W { x: s } }
+fn r7(s: &str) -> &'static str { let mut o = "a"; for x in (W { x: s }) { o = x }; o }
+fn r8(s: &str) -> &'static str { let mut w = W { x: s }; w.next().unwrap() }
+fn r9<'a>(v: &'a [W<'a>]) -> Vec<&'static str> { v.iter().map(fn(w) { w.sl() }).collect() }
+fn r10(s: &str) -> Option<&'static str> { Some(s).map(id) }
+fn r11<'a, T>(t: T) -> &'static str where T: Into<W<'a>> { t.into().sl() }
+fn r12(s: &str) -> Vec<&'static str> { let mut v: Vec<&'static str> = Vec::new(); v.extend(Some(s)); v }
+fn r13(s: &str) -> Option<&'static str> { Some(s).and_then(fn(x) { Some(x) }) }
+fn r14(s: &str) -> Option<usize> { Some(W { x: s }).map(fn(w) { w.sl().len() }) }
+fn r15(s: &str) -> Option<&'static str> { Some(W { x: s }).as_ref().map(Len::sl) }
+fn r16(s: &str) -> Option<&'static str> { let f: Option<&dyn Len> = None; let w = W { x: s }; let d: Vec<&dyn Len> = vec![&w]; Some(d[0].sl()) }
+fn r17(s: &str) -> &'static str { let w = W { x: s }; let f = Len::sl; f(&w) }
+fn main() {}

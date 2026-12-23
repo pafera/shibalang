@@ -1,0 +1,32 @@
+#![allow(dead_code, clippy::needless_return)]
+#![feature(test)] //~ E0501 2:1
+//! Rust's lint levels are read and ignored, inner (`#![…]`, at the top)
+//! or outer; anything else says what to write instead.
+
+#[derive(Debug, Hash, Display)] //~ E0501 6:23
+struct Point {
+    x: i32
+}
+
+#[doc(hidden)] //~ E0501 11:1
+#[allow(unused)]
+#[warn(missing_docs)]
+fn thing() {
+}
+
+#![deny(warnings)] //~ E0501 17:1
+
+#[cfg(unix)]
+fn os() -> &'static str {
+    "unix"
+}
+
+#[cfg(windows)]
+fn os() -> &'static str {
+    "windows"
+}
+
+fn main() {
+    thing()
+    println("{} {:?}", os(), Point { x: 1 })
+}

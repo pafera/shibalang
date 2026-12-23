@@ -1,0 +1,109 @@
+use std::sync::Mutex
+use std::sync::RwLock
+
+struct Point {
+    x: i32
+}
+
+impl Point {
+    fn bump(&mut self) {
+        self.x += 1
+    }
+}
+
+// `&mut *guard` holds `guard` mutably until `r` is last used.
+fn mut_then_read() {
+    let m = Mutex::new(1)
+    let mut guard = m.lock()
+    let r = &mut *guard
+    let n = *guard //~ E0803 19:13
+    *r += 1
+}
+
+fn shared_then_write() {
+    let m = Mutex::new(1)
+    let mut guard = m.lock()
+    let r = &*guard
+    *guard = 3 //~ E0802 27:5
+    let k = *r
+}
+
+fn method_through_held() {
+    let m = Mutex::new(Point { x: 1 })
+    let mut guard = m.lock()
+    let r = &guard.x
+    guard.bump() //~ E0802 35:5
+    let k = *r
+}
+
+// A read guard is `Deref` only.
+fn write_read_guard() {
+    let lock = RwLock::new(1)
+    let guard = lock.read()
+    *guard = 2 //~ E0809 43:5
+}
+
+fn mut_method_read_guard() {
+    let lock = RwLock::new(Point { x: 1 })
+    lock.read().bump() //~ E0809 48:5
+}
+
+fn field_read_guard() {
+    let lock = RwLock::new(Point { x: 1 })
+    lock.read().x = 2 //~ E0809 53:5
+}
+
+// `deref_mut` borrows the guard mutably, so it must be `mut`.
+fn guard_not_mut() {
+    let m = Mutex::new(1)
+    let guard = m.lock()
+    *guard = 2 //~ E0809 60:5
+    //~ fix: mut
+}
+
+fn move_out_of_guard() {
+    let m = Mutex::new(Point { x: 1 })
+    let p = *m.lock() //~ E0806 66:13
+}
+
+fn mut_borrow_read_guard() {
+    let lock = RwLock::new(1)
+    let r = &mut *lock.read() //~ E0809 71:18
+}
+
+// A tail's temporaries die before the block ends, so nothing may borrow them.
+fn tail_guard_escapes() {
+    let outer = Mutex::new(7)
+    let r = {
+        outer.lock().deref() //~ E0805 78:9
+    }
+    let k = *r
+}
+
+fn tail_temporary_escapes() {
+    let n = {
+        "abc".to_string().as_str() //~ E0805 85:9
+    }
+    let k = n.len()
+}
+
+// `&*outer.lock()` extends nothing: the guard dies with the statement.
+fn guard_not_extended() {
+    let outer = Mutex::new(7)
+    let r = &*outer.lock() //~ E0805 93:13
+    let k = *r
+}
+
+// A `Box` deref is builtin, and a guard bound to a local first is not a
+// temporary at all.
+fn boxed_and_bound() {
+    let boxed = Box::new(5)
+    let r = &*boxed
+    let n = *r
+    let outer = Mutex::new(7)
+    let guard = outer.lock()
+    let g = &*guard
+    let m = *g
+}
+
+fn main() {}

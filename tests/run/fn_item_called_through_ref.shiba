@@ -1,0 +1,34 @@
+//! stdout:
+//! 8 5 12 7
+//! exit: 0
+// A named function, or a function pointer, standing for `F` and called
+// through `&F`: the call goes to the function, not to the reference's bytes.
+struct Holder<F> {
+    f: F
+}
+
+impl<F> Holder<F> where F: Fn(i32) -> i32 {
+    fn call(&self, x: i32) -> i32 {
+        let f = &self.f
+        f(x)
+    }
+}
+
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn next(x: i32) -> i32 {
+    x + 1
+}
+
+fn through<F>(f: &F, x: i32) -> i32 where F: Fn(i32) -> i32 {
+    f(x)
+}
+
+fn main() {
+    let named = Holder { f: double }
+    let pointer: fn(i32) -> i32 = next
+    let held = Holder { f: pointer }
+    println("{} {} {} {}", named.call(4), held.call(4), through(&double, 6), through(&pointer, 6))
+}

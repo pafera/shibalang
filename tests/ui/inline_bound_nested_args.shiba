@@ -1,0 +1,11 @@
+// An inline bound that ends in `>>` moves whole into the `where` clause.
+use std::ops::Add
+
+fn sum<T: Add<Output = T>>(a: T, b: T) -> T { //~ W0006 4:9
+    //~ fix:
+    a + b
+}
+
+fn main() {
+    println("{}", sum(1, 2))
+}

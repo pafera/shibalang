@@ -1,0 +1,107 @@
+//! stdout:
+//! 1 2 3 4 2 1 11
+//! 12 17
+//! [1, 0, 0, 4] 21 22
+//! 9 2
+//! 30 31 7 8
+//! 40 41 42
+//! [3, 2, 1]
+//! 50 51
+//! 60 61
+//! drop 2
+//! drop 100
+//! after one
+//! swapped 101 1
+//! drop 101
+//! after partial
+//! end 71 70
+//! 80
+//! drop 70
+//! drop 71
+//! drop 6
+//! drop 1
+//! drop 5
+// Destructuring assignment, as rustc lowers it:
+// `(a, b) = e` is `{ let (t0, t1) = e; a = t0; b = t1 }`.
+struct S {
+    f: i32
+    g: i32
+}
+
+struct T(i32, i32)
+struct U
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct P {
+    x: D
+    y: D
+}
+
+fn pair() -> (i32, i32) {
+    (7, 8)
+}
+
+fn main() {
+    let mut a = vec![0u8]
+    let mut b = vec![0u8]
+    (a, b) = (vec![1], vec![2])
+    let (c, d): (Vec<u8>, Vec<u8>)
+    (c, d) = (vec![3], vec![4])
+    let (mut x, mut y) = (1, 2)
+    (x, y) = (y, x)
+    let s
+    let t: i32
+    [s, t] = [5, 6]
+    println("{} {} {} {} {x} {y} {}", a[0], b[0], c[0], d[0], s + t)
+    (x, _) = (10, 11)
+    (x, ..) = (12, 13, 14)
+    (.., y) = (15, 16, 17)
+    _ = 18
+    println("{x} {y}")
+    let mut arr = [0; 4]
+    [arr[0], .., arr[3]] = [1, 2, 3, 4]
+    [x, y, ..] = [21, 22, 23]
+    println("{arr:?} {x} {y}")
+    S { f: x, .. } = S { f: 9, g: 0 }
+    S { g: y, f: _ } = S { f: 1, g: 2 }
+    println("{x} {y}")
+    T(x, y) = T(30, 31)
+    let mut s2 = S { f: 0, g: 0 }
+    (s2.f, s2.g) = pair()
+    println("{x} {y} {} {}", s2.f, s2.g)
+    ((x, y), [s2.f, _]) = ((40, 41), [42, 43])
+    println("{x} {y} {}", s2.f)
+    let mut v = vec![1, 2, 3]
+    (v[0], v[2]) = (v[2], v[0])
+    println("{v:?}")
+    let r = &mut x
+    (*r, y) = (50, 51)
+    println("{x} {y}")
+    let mut f = 0
+    let mut g = 0
+    let mut set = fn() { (f, g) = (60, 61) }
+    set()
+    println("{f} {g}")
+    let mut da = D(100)
+    let mut db = D(101)
+    (da, _) = (D(1), D(2))
+    println("after one")
+    (da, db) = (db, da)
+    println("swapped {} {}", da.0, db.0)
+    let p = P { x: D(5), y: D(6) }
+    P { x: da, .. } = p
+    println("after partial")
+    let (e, h): (D, D)
+    (h, e) = (D(70), D(71))
+    println("end {} {}", e.0, h.0)
+    U = U
+    (x, U) = (80, U)
+    println("{x}")
+}

@@ -1,0 +1,43 @@
+//! An `if`/`match` whose value is used still joins its branches;
+//! only an unused one (statement, loop body tail) discards them.
+
+fn used_let(c: bool, v: &mut Vec<usize>) -> usize {
+    let n = if c { v.len() } else { v.push(1) }
+//~ E0710 5:37
+    n
+}
+
+fn valued_tail(c: bool, v: &mut Vec<usize>) -> usize {
+    if c { 1 } else { v.push(1) }
+//~ E0710 11:23
+}
+
+fn takes(n: usize) -> usize {
+    n
+}
+
+fn argument(k: i64, v: &mut Vec<usize>) -> usize {
+    takes(match k {
+        0 => v.len()
+        _ => v.push(1)
+//~ E0710 22:14
+    })
+}
+
+fn unused(c: bool, k: i64, v: &mut Vec<usize>) {
+    for _ in 0..2 {
+        if c { v.len() } else { v.push(1) }
+    }
+    while v.len() < 4 {
+        match k {
+            0 => v.len()
+            _ => v.push(1)
+        }
+    }
+}
+
+fn main() {
+    let mut v = vec![0]
+    println("{} {} {}", used_let(true, &mut v), valued_tail(true, &mut v), argument(0, &mut v))
+    unused(false, 1, &mut v)
+}

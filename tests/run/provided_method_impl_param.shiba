@@ -1,0 +1,25 @@
+//! stdout:
+//! 2
+trait Ext<A> {
+    fn one(&mut self, a: A)
+    fn many<I>(&mut self, it: I) where I: IntoIterator<Item = A> {
+        for x in it {
+            self.one(x)
+        }
+    }
+}
+
+struct S { n: usize }
+
+impl<K> Ext<(K, i32)> for S where K: Into<String> {
+    fn one(&mut self, a: (K, i32)) {
+        let s: String = a.0.into()
+        self.n += s.len()
+    }
+}
+
+fn main() {
+    let mut s = S { n: 0 }
+    s.many([(String::from("ab"), 1)])
+    println!("{}", s.n)
+}

@@ -1,0 +1,127 @@
+// ! `std::test`: what a `#[bench]` function times itself with (SPEC §13).
+use std::cmp::Ordering
+use std::ops::FnMut
+// Rust puts the assertion helpers in `std::panic`; the tests that use them
+// reach them through `std::test`, as SPEC §10 lists.
+pub use std::panic::assert
+pub use std::panic::assert_eq
+pub use std::panic::assert_err
+pub use std::panic::assert_ne
+use std::time::Instant
+use std::vec::Vec
+
+extern "c" {
+    /// A compiler barrier; see `black_box`.
+    fn shiba_rt_black_box(pointer: *mut u8)
+    /// Serve forks when run as `binary --shiba-fork-server`.
+    fn shiba_rt_fork_server()
+}
+
+/// How long one measurement runs for, in nanoseconds.
+const BUDGET_NS: u64 = 1_000_000_000
+
+/// The largest batch `iter` doubles to. A benchmark whose body the optimizer
+/// removed measures zero nanoseconds every round, and unbounded doubling
+/// overflowed `batch` instead of reporting it.
+const MAX_BATCH: u64 = 4294967296
+
+/// The timer a `#[bench]` function is handed.
+pub struct Bencher {
+    ns: f64
+    deviation: f64
+}
+
+impl Bencher {
+    /// A bencher that has measured nothing yet.
+    pub fn new() -> Bencher {
+        Bencher {
+            ns: 0.0,
+            deviation: 0.0,
+        }
+    }
+    /// The median nanoseconds one iteration took.
+    pub fn ns_per_iter(&self) -> f64 {
+        self.ns
+    }
+    /// The median absolute deviation of the batch timings, in nanoseconds.
+    pub fn deviation(&self) -> f64 {
+        self.deviation
+    }
+    /// Time `f`: one warm-up call, then batches of doubling size until a
+    /// second has been measured, keeping the median of the per-iteration
+    /// times. The return value of `f` is dropped, so a benchmark of an
+    /// allocating function measures the allocation too.
+    pub fn iter<F, T>(&mut self, mut f: F) where F: FnMut() -> T {
+        f()
+        let mut samples: Vec<f64> = Vec::new()
+        let mut batch: u64 = 1
+        let mut spent: u64 = 0
+        while spent < BUDGET_NS && batch <= MAX_BATCH {
+            let start = Instant::now()
+            let mut done: u64 = 0
+            while done < batch {
+                f()
+                done = done + 1
+            }
+            let elapsed = start.elapsed().as_nanos_u64()
+            spent = spent + elapsed
+            samples.push(elapsed as f64 / batch as f64)
+            batch = batch * 2
+        }
+        self.ns = median(&mut samples)
+        let mut gaps: Vec<f64> = Vec::new()
+        for sample in &samples {
+            let mut gap = *sample - self.ns
+            if gap < 0.0 {
+                gap = -gap
+            }
+            gaps.push(gap)
+        }
+        self.deviation = median(&mut gaps)
+    }
+}
+
+/// The median of `values`, which is sorted in place.
+fn median(values: &mut Vec<f64>) -> f64 {
+    let count = values.len()
+    if count == 0 {
+        return 0.0
+    }
+    values.sort_by(fn(a: &f64, b: &f64) -> Ordering { a.partial_cmp(b).unwrap() })
+    let middle = count / 2
+    if count % 2 == 1 {
+        return values[middle]
+    }
+    (values[middle - 1] + values[middle]) / 2.0
+}
+
+/// A value the optimizer must not assume it can see through, so a benchmark
+/// measures the work and not the constant it folds to.
+///
+/// The value goes to the runtime by address: a call the optimizer cannot see
+/// into is what stops it deleting the work around it. A plain
+/// `return value` is not enough: LLVM reads through it.
+pub fn black_box<T>(value: T) -> T {
+    let mut slot = value
+    unsafe {
+        shiba_rt_black_box(&mut slot as *mut T as *mut u8)
+    }
+    slot
+}
+
+/// The generated test `main` calls this first. Started by `shibac test`
+/// as `binary --shiba-fork-server`, the binary forks a child per test, which
+/// returns from here; any other run returns at once.
+pub fn fork_server() {
+    unsafe {
+        shiba_rt_fork_server()
+    }
+}
+
+/// Time `f`, as a `#[bench]` function's `Bencher::iter` does: the median
+/// nanoseconds one call took and the median absolute deviation.
+pub fn bench<F, T>(f: F) -> (f64, f64) where F: FnMut() -> T {
+    let mut bencher = Bencher::new()
+    bencher.iter(f)
+    (bencher.ns_per_iter(), bencher.deviation())
+}

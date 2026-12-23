@@ -1,0 +1,16 @@
+// `impl Trait` is a parameter's type or the whole return type;
+// inside another type it is still E0701.
+trait Shape {
+    fn area(&self) -> i32
+}
+
+fn twice(f: impl Fn(i32) -> i32) -> impl Fn(i32) -> i32 {
+    f
+}
+
+fn nested() -> Option<impl Shape> { //~ E0701 11:23
+    None
+}
+
+fn main() {
+}

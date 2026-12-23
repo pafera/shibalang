@@ -1,0 +1,326 @@
+// ! LZ77 for brotli: hash chains over four-byte prefixes find matches, and
+// ! each becomes an insert-and-copy command whose distance is coded against
+// ! the last-distance cache (RFC 7932 §4).
+use std::intrinsics
+
+/// The farthest a copy may reach: the 2^22 window less brotli's 16.
+pub const MAX_DISTANCE: usize = 4194288
+
+/// Bits of the four-byte prefix hash, at most.
+const HASH_BITS: u32 = 17
+
+/// Chain links kept, at most: a chain is followed back at most this far.
+const RING: usize = 262144
+
+/// One command: `insert` literals, then `copy` bytes from the distance its
+/// code names. The last command of a meta-block may be insert-only (`copy` 0).
+pub struct Command {
+    pub insert: usize
+    pub copy: usize
+    /// The distance symbol (0-15 name the cache), its extra bits and their
+    /// count.
+    pub distance_code: usize
+    pub distance_extra: u32
+    pub distance_bits: u32
+}
+
+/// The match finder, kept across meta-blocks as the decoder keeps its window
+/// and distance cache.
+pub struct Matcher {
+    max_chain: usize
+    nice: usize
+    lazy: bool
+    /// Whether positions inside a match are hashed.
+    hash_inside: bool
+    /// Bits of the hash, and the chain ring's size less one.
+    hash_bits: u32
+    ring_mask: usize
+    /// Per hash, the latest position + 1 (0 is none).
+    head: Vec<usize>
+    /// Per position modulo `RING`, the distance back to the previous position
+    /// with its hash (0 is none).
+    chain: Vec<u32>
+    /// The next position to hash.
+    next: usize
+    /// The last four distances, latest first.
+    pub cache: [usize; 4]
+}
+
+impl Matcher {
+    /// A matcher tuned for `quality` 1-6, with tables sized for `size`
+    /// input bytes (0 when unknown).
+    pub fn new(quality: u32, size: usize) -> Matcher {
+        let (max_chain, nice, lazy, hash_inside) = if quality <= 1 {
+            (2, 16, false, false)
+        } else if quality == 2 {
+            (4, 32, false, false)
+        } else if quality == 3 {
+            (8, 64, false, true)
+        } else if quality == 4 {
+            (16, 64, true, true)
+        } else if quality == 5 {
+            (32, 128, true, true)
+        } else {
+            (64, 256, true, true)
+        }
+        // A small input needs no more chain than itself, and a hash about
+        // twice its size.
+        let mut ring = RING
+        let mut hash_bits = HASH_BITS
+        if size > 0 {
+            while ring > 1024 && ring / 2 >= size {
+                ring /= 2
+            }
+            while hash_bits > 10 && (1 << hash_bits - 1) >= 2 * size {
+                hash_bits -= 1
+            }
+        }
+        Matcher {
+            max_chain,
+            nice,
+            lazy,
+            hash_inside,
+            hash_bits,
+            ring_mask: ring - 1,
+            head: vec![0; 1 << hash_bits],
+            chain: vec![0; ring],
+            next: 0,
+            cache: [4, 11, 15, 16],
+        }
+    }
+    /// The commands for positions `start..end` of `data`, which holds the
+    /// input from position `base`.
+    pub fn commands(&mut self, data: &[u8], base: usize, start: usize, end: usize) -> Vec<Command> {
+        let mut out: Vec<Command> = Vec::new()
+        if self.next < start {
+            self.next = start
+        }
+        let mut pos = start
+        let mut insert = 0
+        while pos < end {
+            let (length, distance, score) = self.find(data, base, pos, end)
+            if length == 0 {
+                insert += 1
+                pos += 1
+                continue
+            }
+            let mut best = (length, distance, score)
+            if self.lazy {
+                // Brotli's rule: a match one byte on wins when it scores 175
+                // more (four tries at most).
+                let mut tries = 0
+                while tries < 4 && pos + 1 < end {
+                    let later = self.find(data, base, pos + 1, end)
+                    if later.0 == 0 || later.2 < best.2 + 175 {
+                        break
+                    }
+                    best = later
+                    insert += 1
+                    pos += 1
+                    tries += 1
+                }
+            }
+            out.push(self.command(insert, best.0, best.1))
+            pos += best.0
+            insert = 0
+            if !self.hash_inside && self.next < pos {
+                self.next = pos
+            }
+        }
+        if insert > 0 {
+            out.push(
+                Command {
+                    insert,
+                    copy: 0,
+                    distance_code: 0,
+                    distance_extra: 0,
+                    distance_bits: 0,
+                },
+            )
+        }
+        out
+    }
+    /// Hash the positions up to `pos` that have four bytes in `data`.
+    fn hash_to(&mut self, data: &[u8], base: usize, pos: usize) {
+        while self.next <= pos && self.next + 4 <= base + data.len() {
+            let at = self.next
+            let hash = hash_at(data, at - base, self.hash_bits)
+            let previous = self.head[hash]
+            let link = if previous == 0 || at + 1 - previous > 4294967295 {
+                0
+            } else {
+                at + 1 - previous
+            }
+            self.chain[at & self.ring_mask] = link as u32
+            self.head[hash] = at + 1
+            self.next = at + 1
+        }
+    }
+    /// The best match at `pos` that ends by `end`: (length, distance, score),
+    /// length 0 when there is none.
+    fn find(&mut self, data: &[u8], base: usize, pos: usize, end: usize) -> (usize, usize, usize) {
+        let limit = end - pos
+        if limit < 4 {
+            return (0, 0, 0)
+        }
+        self.hash_to(data, base, pos)
+        let here = pos - base
+        let mut best_length = 0
+        let mut best_distance = 0
+        let mut best_score = 2020
+        // The cache first: a hit costs a short distance code.
+        for i in 0..4 {
+            let distance = self.cache[i]
+            if distance > pos || distance > MAX_DISTANCE {
+                continue
+            }
+            let length = common(data, here - distance, here, limit)
+            if length < 3 {
+                continue
+            }
+            let mut score = 1920 * length + 1935
+            if i == 1 {
+                score -= 39
+            } else if i > 1 {
+                score -= 43
+            }
+            if score > best_score {
+                best_length = length
+                best_distance = distance
+                best_score = score
+            }
+        }
+        let mut distance = self.chain[pos & self.ring_mask] as usize
+        let mut steps = self.max_chain
+        while distance != 0 && steps > 0 && distance <= MAX_DISTANCE && distance <= pos {
+            let there = here - distance
+            let probe = if best_length < limit {
+                best_length
+            } else {
+                limit - 1
+            }
+            if data[there + probe] == data[here + probe] {
+                let length = common(data, there, here, limit)
+                if length >= 4 {
+                    let score = 1920 * length - 30 * log2(distance)
+                    if score > best_score {
+                        best_length = length
+                        best_distance = distance
+                        best_score = score
+                        if length >= self.nice || length == limit {
+                            break
+                        }
+                    }
+                }
+            }
+            // A link older than the ring was overwritten.
+            if distance > self.ring_mask {
+                break
+            }
+            let link = self.chain[pos - distance & self.ring_mask] as usize
+            if link == 0 {
+                break
+            }
+            distance += link
+            steps -= 1
+        }
+        if best_length == 0 {
+            return (0, 0, 0)
+        }
+        (best_length, best_distance, best_score)
+    }
+    /// The command for `insert` literals and a copy of `copy` from
+    /// `distance`, its distance coded against the cache, which it updates.
+    fn command(&mut self, insert: usize, copy: usize, distance: usize) -> Command {
+        let mut code = short_code(&self.cache, distance)
+        let mut extra = 0
+        let mut bits = 0
+        if code == 16 {
+            let d = distance + 3
+            let bucket = log2(d) - 1
+            let prefix = (d >> bucket) & 1
+            code = 16 + 2 * (bucket - 1) + prefix
+            extra = (d - (2 + prefix << bucket)) as u32
+            bits = bucket as u32
+        }
+        if code != 0 {
+            self.cache = [distance, self.cache[0], self.cache[1], self.cache[2]]
+        }
+        Command {
+            insert,
+            copy,
+            distance_code: code,
+            distance_extra: extra,
+            distance_bits: bits,
+        }
+    }
+}
+
+/// The short distance code (0-15) naming `distance` through `cache`, or 16.
+fn short_code(cache: &[usize; 4], distance: usize) -> usize {
+    for i in 0..4 {
+        if cache[i] == distance {
+            return i
+        }
+    }
+    // Codes 4-15: the last or second-last distance -1, +1, -2, +2, -3, +3.
+    let d = distance as i64
+    for k in 0..12 {
+        let from = cache[k / 6] as i64
+        let step = (k % 6 / 2 + 1) as i64
+        let near = if k % 2 == 0 {
+            from - step
+        } else {
+            from + step
+        }
+        if near == d {
+            return 4 + k
+        }
+    }
+    16
+}
+
+/// The floor of log2 of `x` (not 0).
+#[inline]
+fn log2(x: usize) -> usize {
+    63 - intrinsics::int_leading_zeros(x as u64) as usize
+}
+
+/// The hash of the four bytes at `at`.
+#[inline]
+fn hash_at(data: &[u8], at: usize, bits: u32) -> usize {
+    let four = data.slice(at, at + 4)
+    let word = four[0] as u32 | ((four[1] as u32) << 8) | ((four[2] as u32) << 16) |
+        ((four[3] as u32) << 24)
+    (intrinsics::int_wrapping_mul(word, 506832829 as u32) >> 32 - bits) as usize
+}
+
+/// How many bytes from `a` and `b` agree, up to `limit`.
+#[inline]
+fn common(data: &[u8], a: usize, b: usize, limit: usize) -> usize {
+    let mut length = 0
+    while length + 8 <= limit {
+        let x = word(data, a + length) ^ word(data, b + length)
+        if x != 0 {
+            return length + (intrinsics::int_trailing_zeros(x) / 8) as usize
+        }
+        length += 8
+    }
+    while length < limit && data[a + length] == data[b + length] {
+        length += 1
+    }
+    length
+}
+
+/// The 8 bytes at `at`, little-endian.
+#[inline]
+fn word(data: &[u8], at: usize) -> u64 {
+    let eight = data.slice(at, at + 8)
+    let mut value: u64 = 0
+    let mut i = 8
+    while i > 0 {
+        i -= 1
+        value = (value << 8) | eight[i] as u64
+    }
+    value
+}

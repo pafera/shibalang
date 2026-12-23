@@ -1,0 +1,133 @@
+//! stdout:
+//! 230 230 230
+//! 167
+//! 1
+//! exit: 0
+// A chain of 20 is checked in the time of one of 2, and its lifetimes relate.
+struct S {
+    f0: Vec<i64>
+    f1: Vec<i64>
+    f2: Vec<i64>
+    f3: Vec<i64>
+    f4: Vec<i64>
+    f5: Vec<i64>
+    f6: Vec<i64>
+    f7: Vec<i64>
+    f8: Vec<i64>
+    f9: Vec<i64>
+    f10: Vec<i64>
+    f11: Vec<i64>
+    f12: Vec<i64>
+    f13: Vec<i64>
+    f14: Vec<i64>
+    f15: Vec<i64>
+    f16: Vec<i64>
+    f17: Vec<i64>
+    f18: Vec<i64>
+    f19: Vec<i64>
+}
+
+fn main() {
+    let mut s = S {
+        f0: vec![0, 0],
+        f1: vec![1, 0],
+        f2: vec![2, 0],
+        f3: vec![3, 0],
+        f4: vec![4, 0],
+        f5: vec![5, 0],
+        f6: vec![6, 0],
+        f7: vec![7, 0],
+        f8: vec![8, 0],
+        f9: vec![9, 0],
+        f10: vec![10, 0],
+        f11: vec![11, 0],
+        f12: vec![12, 0],
+        f13: vec![13, 0],
+        f14: vec![14, 0],
+        f15: vec![15, 0],
+        f16: vec![16, 0],
+        f17: vec![17, 0],
+        f18: vec![18, 0],
+        f19: vec![19, 0],
+    }
+    let all = s.f0.iter_mut().chain(s.f1.iter_mut()).chain(s.f2.iter_mut()).chain(
+        s.f3.iter_mut(),
+    ).chain(s.f4.iter_mut()).chain(s.f5.iter_mut()).chain(s.f6.iter_mut()).chain(
+        s.f7.iter_mut(),
+    ).chain(s.f8.iter_mut()).chain(s.f9.iter_mut()).chain(s.f10.iter_mut()).chain(
+        s.f11.iter_mut(),
+    ).chain(s.f12.iter_mut()).chain(s.f13.iter_mut()).chain(s.f14.iter_mut()).chain(
+        s.f15.iter_mut(),
+    ).chain(s.f16.iter_mut()).chain(s.f17.iter_mut()).chain(s.f18.iter_mut()).chain(
+        s.f19.iter_mut(),
+    )
+    let mut a = 0
+    for x in all {
+        *x += 1
+        a += *x
+    }
+    let all = s.f0.iter().chain(s.f1.iter()).chain(s.f2.iter()).chain(s.f3.iter()).chain(
+        s.f4.iter(),
+    ).chain(s.f5.iter()).chain(s.f6.iter()).chain(s.f7.iter()).chain(s.f8.iter()).chain(
+        s.f9.iter(),
+    ).chain(s.f10.iter()).chain(s.f11.iter()).chain(s.f12.iter()).chain(s.f13.iter()).chain(
+        s.f14.iter(),
+    ).chain(s.f15.iter()).chain(s.f16.iter()).chain(s.f17.iter()).chain(s.f18.iter()).chain(
+        s.f19.iter(),
+    )
+    let mut b = 0
+    for x in all {
+        b += *x
+    }
+    let all = s.f0.iter().chain(s.f1.iter().rev()).chain(s.f2.iter().skip(1)).chain(
+        s.f3.iter(),
+    ).chain(s.f4.iter().rev()).chain(s.f5.iter().skip(1)).chain(s.f6.iter()).chain(
+        s.f7.iter().rev(),
+    ).chain(s.f8.iter().skip(1)).chain(s.f9.iter()).chain(s.f10.iter().rev()).chain(
+        s.f11.iter().skip(1),
+    ).chain(s.f12.iter()).chain(s.f13.iter().rev()).chain(s.f14.iter().skip(1)).chain(
+        s.f15.iter(),
+    ).chain(s.f16.iter().rev()).chain(s.f17.iter().skip(1)).chain(s.f18.iter()).chain(
+        s.f19.iter().rev(),
+    )
+    let mut m = 0
+    for x in all {
+        m += *x
+    }
+    let mut r = &s.f0[0]
+    {
+        let all = s.f0.iter().chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(
+            s.f0.iter().take(1),
+        ).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(
+            s.f0.iter().take(1),
+        ).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(
+            s.f0.iter().take(1),
+        ).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(
+            s.f0.iter().take(1),
+        ).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(s.f0.iter().take(1)).chain(
+            s.f0.iter().take(1),
+        )
+        for x in all {
+            r = x
+        }
+    }
+    let last = *r
+    let all = s.f0.into_iter().chain(s.f1.into_iter()).chain(s.f2.into_iter()).chain(
+        s.f3.into_iter(),
+    ).chain(s.f4.into_iter()).chain(s.f5.into_iter()).chain(s.f6.into_iter()).chain(
+        s.f7.into_iter(),
+    ).chain(s.f8.into_iter()).chain(s.f9.into_iter()).chain(s.f10.into_iter()).chain(
+        s.f11.into_iter(),
+    ).chain(s.f12.into_iter()).chain(s.f13.into_iter()).chain(s.f14.into_iter()).chain(
+        s.f15.into_iter(),
+    ).chain(s.f16.into_iter()).chain(s.f17.into_iter()).chain(s.f18.into_iter()).chain(
+        s.f19.into_iter(),
+    )
+    let mut c = 0
+    for x in all {
+        c += x
+    }
+    println("{a} {b} {c}")
+    println("{m}")
+    println("{last}")
+}

@@ -1,0 +1,89 @@
+// A `'static` that inference gave a closure's result is not trusted: the
+// call's result holds what the closure captures.
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" { Some("A") } else { None }
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+struct Holder {
+    x: &'static str
+}
+
+fn direct() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").unwrap_or_else(fn() { s.as_str() })
+    drop(s) //~ E0804 18:5
+    x.len()
+}
+
+fn chained() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").or_else(fn() { Some(s.as_str()) }).unwrap()
+    drop(s) //~ E0804 25:5
+    x.len()
+}
+
+fn matched() -> usize {
+    let s = String::from("zz")
+    let x = match lookup("q").ok_or_else(fn() { s.as_str() }) {
+        Ok(v) => v
+        Err(e) => e
+    }
+    drop(s) //~ E0804 35:5
+    x.len()
+}
+
+fn argument() -> usize {
+    let s = String::from("zz")
+    let r = s.as_str()
+    keep(lookup("q").unwrap_or_else(move fn() { r })) //~ E0805 42:5
+}
+
+fn pushed() -> usize {
+    let s = String::from("zz")
+    let mut v: Vec<&'static str> = Vec::new()
+    v.push(lookup("q").unwrap_or_else(fn() { s.as_str() }))
+//~ E0805 48:39
+    drop(s) //~ E0804 50:5
+    v[0].len()
+}
+
+fn field() -> Holder {
+    let s = String::from("zz")
+    Holder { x: lookup("q").unwrap_or_else(fn() { s.as_str() }) } //~ E0810 56:5
+}
+
+fn called() -> usize {
+    let s = String::from("zz")
+    let f = fn() {
+        if s.len() > 9 { lookup("q").unwrap() } else { s.as_str() }
+    }
+    let x = f()
+    drop(s) //~ E0804 65:5
+    x.len()
+}
+
+fn through_vec() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").unwrap_or_else(
+        fn() {
+            let mut v: Vec<&str> = Vec::new()
+            v.push(s.as_str())
+            v[0]
+        },
+    )
+    drop(s) //~ E0804 78:5
+    x.len()
+}
+
+fn param(id: &str) -> &'static str {
+    lookup(id).unwrap_or_else(fn() { id }) //~ E0805 83:5
+}
+
+fn main() {
+    println("{}", direct() + chained() + matched() + argument() + pushed() + called() + through_vec())
+    println("{} {}", field().x, param("z"))
+}

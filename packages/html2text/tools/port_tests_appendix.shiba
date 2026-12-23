@@ -1,0 +1,208 @@
+#[test]
+fn test_deeply_nested() {
+    let html = "<foo>".repeat(1000)
+    test_html(&html, "", 10)
+}
+
+#[test]
+fn test_deeply_nested_table() {
+    let rpt: usize = 1000
+    let html = "<table><tr><td>hi</td><td>".repeat(rpt) + &"</td></tr></table>".repeat(rpt)
+    let result = "──────────\nhi\n//////////\n".repeat(rpt - 3) + "──┬──┬───\nhi│hi│hi \n──┴──┴───\n" + &"──────────\n".repeat(rpt - 3)
+    test_html(&html, &result, 10)
+}
+
+/// The crate clones the tree; here it is parsed again.
+#[test]
+fn test_multi_parse() {
+    let html = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen"
+    assert_eq_str(
+        &plain().render_to_string(parse(html.as_bytes()).unwrap(), 80).unwrap(),
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen\nfifteen sixteen seventeen\n",
+    )
+    assert_eq_str(
+        &plain().render_to_string(parse(html.as_bytes()).unwrap(), 70).unwrap(),
+        "one two three four five six seven eight nine ten eleven twelve\nthirteen fourteen fifteen sixteen seventeen\n",
+    )
+    assert_eq_str(
+        &plain().render_to_string(parse(html.as_bytes()).unwrap(), 50).unwrap(),
+        "one two three four five six seven eight nine ten\neleven twelve thirteen fourteen fifteen sixteen\nseventeen\n",
+    )
+}
+
+#[test]
+fn test_read_custom() {
+    let lines = with_decorator(TrivialDecorator::new())
+        .render_to_lines(parse("<strong>bold</strong>".as_bytes()).unwrap(), 80)
+        .unwrap()
+    assert_eq(lines, vec![Line::from_string("bold".to_string(), 1)])
+}
+
+#[derive(Clone, Debug)]
+struct TestDecorator {}
+
+impl TextDecorator for TestDecorator {
+    fn decorate_link_start(&mut self, _url: &str) -> String {
+        String::new()
+    }
+    fn decorate_link_end(&mut self) -> String {
+        String::new()
+    }
+    fn decorate_em_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_em_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_image(&mut self, _src: &str, _title: &str) -> String {
+        String::new()
+    }
+    fn header_prefix(&self, level: usize) -> String {
+        "#".repeat(level) + " "
+    }
+    fn quote_prefix(&self) -> String {
+        "> "
+    }
+    fn unordered_item_prefix(&self) -> String {
+        "* "
+    }
+    fn ordered_item_prefix(&self, i: i64) -> String {
+        format("{i}. ")
+    }
+    fn finalise(&mut self, _links: Vec<String>) -> Vec<String> {
+        vec![String::new()]
+    }
+    fn make_subblock_decorator(&self) -> TestDecorator {
+        TestDecorator {}
+    }
+}
+
+#[test]
+fn test_finalise() {
+    assert_eq(
+        with_decorator(TestDecorator {}).lines_from_read("test".as_bytes(), 80).unwrap(),
+        vec![Line::from_string("test".to_string(), 0), Line::new(), Line::new()],
+    )
+}
+
+#[test]
+fn test_max_width() {
+    let html = "<table><td><p>3,266</p>"
+    let text = from_read_with_decorator(html.as_bytes(), usize::MAX, PlainDecorator::new()).unwrap()
+    println("{text}")
+}
+
+#[test]
+fn test_preserving_empty_newlines_in_pre_blocks() {
+    let html = "<pre>\nTest.\n\n\nEnd.\n</pre>"
+    let text = from_read_with_decorator(html.as_bytes(), 20, TrivialDecorator::new()).unwrap()
+    assert_eq(text, "Test.\n\n\nEnd.\n")
+}
+
+#[test]
+fn test_links_outside_table() {
+    let html = r#"
+<table>
+<tbody>
+<tr><td><a href="https://example.com/verylonglinks"><img src="http://www.twitter.com/img/icon_twitter.png" alt="Twitter"></a></td>
+    <td><a href="http://www.facebook.com/pages"><img src="http://www.facebook.com/icon_facebook.png" alt="Facebook"></a></td>
+        </tr>
+        </tbody>
+        </table>
+"#
+    let text = from_read(html.as_bytes(), 80).unwrap()
+    assert_eq(
+        text,
+        "──────────────┬───────────────\n[[Twitter]][1]│[[Facebook]][2]\n──────────────┴───────────────\n\n[1]: https://example.com/verylonglinks\n[2]: http://www.facebook.com/pages\n",
+    )
+}
+
+#[test]
+fn test_narrow_width_nested() {
+    for html in [
+        r#"<h1>Hi</h1>"#,
+        r#"<blockquote>Hi</blockquote>"#,
+        r#"<ul><li>Hi</li></ul>"#,
+        r#"<ol><li>Hi</li></ul>"#,
+        r#"<dl><dt>Foo</dt><dd>Definition of foo</dd></dl>"#,
+    ] {
+        let result = plain().string_from_read(html.as_bytes(), 1)
+        match result {
+            Err(Error::TooNarrow) => {}
+            _ => panic(&format("Expected too narrow, got: {result:?}"))
+        }
+    }
+}
+
+#[test]
+fn test_issue_93_x() {
+    let data: Vec<u8> = vec![@@DATA93@@]
+    match with_decorator(TrivialDecorator::new()).string_from_read(&data, 1) {
+        Err(_) => {}
+        Ok(_) => panic("expected an error")
+    }
+}
+
+#[test]
+fn test_table_too_narrow() {
+    let tbl = "<table><tr>\n    <td><ol><li></li></ol></td>\n    <td>\n        <ol><li>Aliquam erat volutpat. Lorem ipsum dolor sit amet,</li></ol>\n    </td>\n    <td>\n        <ol><li>Lorem ipsum dolor sit</li></ol>\n    </td>\n</tr></table>"
+    let _ = from_read(tbl.as_bytes(), 80).unwrap()
+}
+
+#[test]
+fn test_issue_187() {
+    let html = r#"<div><table><tbody><tr><td><div><table><tbody><tr><td><div><pre>na na na na na na na na na na na na na na na</p></div></td></tr>/<tbody></table></div></td></tr>/<tbody></table></div>"#
+    let _ = plain().string_from_read(html.as_bytes(), 17)
+}
+
+fn frag_lines(html: &str, width: usize) -> Vec<Vec<Elem>> {
+    let mut out = Vec::new()
+    for line in plain().lines_from_read(html.as_bytes(), width).unwrap() {
+        out.push(line.v)
+    }
+    out
+}
+
+fn frag_str(s: &str) -> Elem {
+    Elem::Str(Piece::new(s.to_string(), 0, WhiteSpace::Normal))
+}
+
+#[test]
+fn frag_simple() {
+    assert_eq(
+        frag_lines(r#"<p id="my_id">Hi</p>"#, 10),
+        vec![vec![Elem::Frag("my_id".to_string()), frag_str("Hi")]],
+    )
+}
+
+#[test]
+fn frag_list() {
+    assert_eq(
+        frag_lines(
+            r#"<ul id="my_id">
+            <li>One</li>
+            <li>Two</li>
+        </ul>"#,
+            10,
+        ),
+        vec![vec![Elem::Frag("my_id".to_string()), frag_str("* One")], vec![frag_str("* Two")]],
+    )
+}

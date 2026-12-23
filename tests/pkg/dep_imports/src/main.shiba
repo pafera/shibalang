@@ -1,0 +1,23 @@
+use argon2::Params
+use digest::to_hex
+use digest::Sha256
+use encoding::base64
+use encoding::hex
+use flate::crc32::crc32
+use regex::Regex
+
+fn main() {
+    println(hex::encode(b"hi"))
+    println(base64::Engine::Standard.encode(b"hi"))
+    println(argon2::base64::encode(b"hi"))
+    println(to_hex(&[1, 254]))
+    println(crc32(b"hi").to_string())
+    let re = Regex::new("^a+b$").unwrap()
+    println(re.is_match("aaab").to_string())
+    let mut hasher = Sha256::new()
+    hasher.update(b"hi")
+    println(to_hex(&hasher.finish()))
+    println(Params::defaults().t_cost.to_string())
+    println(hexsum::sum(b"hi"))
+    println(hexsum::hex::loud("hi"))
+}

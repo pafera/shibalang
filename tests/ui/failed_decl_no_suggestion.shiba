@@ -1,0 +1,13 @@
+// A declaration that fails to parse reports only that; its uses get no
+// `E0409` and no "replace with" fix.
+
+struct v2 { x: i32 } //~ E0010 4:8
+
+fn make() -> v2 {
+    v2 { x: 1 }
+}
+
+fn main() {
+    let a: v2 = make()
+    println("{}", a.x)
+}

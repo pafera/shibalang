@@ -1,0 +1,21 @@
+of 10
+the 10
+it 8
+was 8
+age 2
+epoch 2
+season 2
+times 2
+belief 1
+best 1
+darkness 1
+despair 1
+foolishness 1
+hope 1
+incredulity 1
+light 1
+spring 1
+winter 1
+wisdom 1
+worst 1
+total 56 distinct 20

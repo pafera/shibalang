@@ -1,0 +1,43 @@
+//! stdout:
+//! 6
+//! exit: 0
+struct It<'a> {
+    data: &'a [i64]
+    at: usize
+}
+
+impl<'a> Iterator for It<'a> {
+    type Item = i64
+    fn next(&mut self) -> Option<i64> {
+        if self.at < self.data.len() {
+            let value = self.data[self.at]
+            self.at += 1
+            return Some(value)
+        }
+        None
+    }
+}
+
+impl<'a> It<'a> {
+    fn new(data: &'a [i64]) -> It<'a> {
+        It { data: data, at: 0 }
+    }
+}
+
+fn main() {
+    let values: [i64; 3] = [1, 2, 3]
+    let slice: &[i64] = &values
+    let mut it = It::new(slice)
+    let mut total = 0
+    loop {
+        match it.next() {
+            Some(v) => {
+                total += v
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("{total}")
+}

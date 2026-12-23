@@ -1,0 +1,252 @@
+//! `KeyChord` parse/match/label and `normalize_key_event`.
+use std::string::String
+
+use pkg::ALT
+use pkg::CONTROL
+use pkg::KeyChord
+use pkg::KeyCode
+use pkg::KeyEvent
+use pkg::SHIFT
+use pkg::SUPER
+use pkg::normalize_key_event
+
+fn ev(mods: u8, code: KeyCode) -> KeyEvent {
+    KeyEvent { code, modifiers: mods }
+}
+
+// ---- parse ----------------------------------------------------------------------------------
+#[test]
+fn parse_round_trips_common_chords() {
+    assert_eq(
+        KeyChord::parse("ctrl+d").unwrap(),
+        KeyChord { mods: CONTROL, code: KeyCode::Char('d') },
+    )
+    assert_eq(KeyChord::parse("Alt+Enter").unwrap(), KeyChord { mods: ALT, code: KeyCode::Enter })
+    assert_eq(
+        KeyChord::parse("ctrl+shift+f5").unwrap(),
+        KeyChord { mods: CONTROL | SHIFT, code: KeyCode::F(5) },
+    )
+    assert_eq(KeyChord::parse("f9").unwrap(), KeyChord { mods: 0, code: KeyCode::F(9) })
+    assert(KeyChord::parse("").is_err(), "empty")
+    assert(KeyChord::parse("hyper+x").is_err(), "unknown modifier")
+    assert(KeyChord::parse("ctrl+f13").is_err(), "no F13")
+    assert(KeyChord::parse("ctrl+").is_err(), "trailing plus")
+}
+
+/// The modifier names are aliases: `control` is `ctrl`, `option`/`meta` are `alt`.
+#[test]
+fn modifier_aliases_parse_to_the_same_bits() {
+    let want = KeyChord { mods: CONTROL, code: KeyCode::Char('d') }
+    assert_eq(KeyChord::parse("control+d").unwrap(), want)
+    let want_alt = KeyChord { mods: ALT, code: KeyCode::Char('x') }
+    assert_eq(KeyChord::parse("option+x").unwrap(), want_alt)
+    assert_eq(KeyChord::parse("meta+x").unwrap(), want_alt)
+}
+
+/// Whitespace around every part is trimmed, so a hand-edited config reads.
+#[test]
+fn parts_are_trimmed() {
+    assert_eq(
+        KeyChord::parse("ctrl + shift + d").unwrap(),
+        KeyChord { mods: CONTROL | SHIFT, code: KeyCode::Char('d') },
+    )
+}
+
+#[test]
+fn every_named_key_parses() {
+    let names = [
+        ("enter", KeyCode::Enter),
+        ("tab", KeyCode::Tab),
+        ("backtab", KeyCode::BackTab),
+        ("esc", KeyCode::Esc),
+        ("escape", KeyCode::Esc),
+        ("space", KeyCode::Char(' ')),
+        ("up", KeyCode::Up),
+        ("down", KeyCode::Down),
+        ("left", KeyCode::Left),
+        ("right", KeyCode::Right),
+        ("home", KeyCode::Home),
+        ("end", KeyCode::End),
+        ("backspace", KeyCode::Backspace),
+        ("delete", KeyCode::Delete),
+        ("del", KeyCode::Delete),
+        ("pageup", KeyCode::PageUp),
+        ("pagedown", KeyCode::PageDown),
+    ]
+    for (name, want) in names {
+        assert_eq(KeyChord::parse(name).unwrap(), KeyChord { mods: 0, code: want }, name)
+    }
+}
+
+#[test]
+fn every_function_key_one_to_twelve_parses() {
+    let mut n: u8 = 1
+    while n <= 12 {
+        let s = format("f{n}")
+        assert_eq(
+            KeyChord::parse(&s).unwrap(),
+            KeyChord { mods: 0, code: KeyCode::F(n) },
+            s.as_str(),
+        )
+        n += 1
+    }
+}
+
+// ---- matches --------------------------------------------------------------------------------
+#[test]
+fn matches_requires_exact_mods_with_shift_slack_for_chars() {
+    let chord = KeyChord::parse("ctrl+d").unwrap()
+    assert(chord.matches(&ev(CONTROL, KeyCode::Char('d'))), "exact")
+    assert(chord.matches(&ev(CONTROL | SHIFT, KeyCode::Char('D'))), "shift slack on a letter")
+    assert(!chord.matches(&ev(CONTROL | ALT, KeyCode::Char('d'))), "alt is not slack")
+    assert(!chord.matches(&ev(0, KeyCode::Char('d'))), "no control")
+    let f5 = KeyChord::parse("f5").unwrap()
+    assert(!f5.matches(&ev(SHIFT, KeyCode::F(5))), "no slack for non-chars")
+}
+
+/// The Shift slack is only for a chord that does not itself name Shift: a
+/// `ctrl+shift+d` chord must not match a bare `Ctrl+D`.
+#[test]
+fn a_chord_that_names_shift_does_not_get_the_slack() {
+    let chord = KeyChord::parse("ctrl+shift+d").unwrap()
+    assert(chord.matches(&ev(CONTROL | SHIFT, KeyCode::Char('D'))), "exact")
+    assert(!chord.matches(&ev(CONTROL, KeyCode::Char('d'))), "no reverse slack")
+}
+
+/// Terminals send Shift+Tab as `BackTab` with no modifier; a `shift+tab` chord
+/// has to accept it, and the flip has to work both ways.
+#[test]
+fn the_backtab_swap_matches_in_both_directions() {
+    let chord = KeyChord::parse("shift+tab").unwrap()
+    assert(chord.matches(&ev(0, KeyCode::BackTab)), "raw BackTab")
+    assert(chord.matches(&ev(SHIFT, KeyCode::Tab)), "Tab+SHIFT")
+    let backtab = KeyChord { mods: 0, code: KeyCode::BackTab }
+    assert(backtab.matches(&ev(0, KeyCode::BackTab)), "exact")
+    assert(backtab.matches(&ev(SHIFT, KeyCode::Tab)), "the flip")
+}
+
+/// Without the kitty protocol, macOS sends Option+M as `µ` with no modifiers.
+///
+/// The working path is `normalize_key_event`, which folds the dead key into
+/// `Alt+M` before any chord sees it. `matches` alone does not accept a raw `µ`:
+/// its modifier slack lets the event through the modifier check, but the final
+/// character comparison is `m` vs `µ`, which fails. Rust's `mu_slack` branch is
+/// dead for the same reason — kept here for fidelity, and pinned so a reader
+/// does not assume it works.
+#[test]
+fn the_mu_deadkey_reaches_alt_m_only_through_normalization() {
+    let chord = KeyChord::parse("alt+m").unwrap()
+    assert(chord.matches(&ev(ALT, KeyCode::Char('m'))), "real Alt+M")
+    assert(
+        !chord.matches(&ev(0, KeyCode::Char('µ'))),
+        "a raw dead key is not the chord — normalize first, as Rust does",
+    )
+    // The path that does work, end to end.
+    let normalized = normalize_key_event(ev(0, KeyCode::Char('µ')))
+    assert(chord.matches(&normalized), "the folded event matches")
+    assert(!chord.matches(&ev(0, KeyCode::Char('m'))), "a plain m is not Alt+M")
+}
+
+/// `SUPER` is outside `RELEVANT`, so a command-key press never satisfies a chord
+/// and never blocks one.
+#[test]
+fn super_is_not_part_of_the_comparison() {
+    let chord = KeyChord::parse("ctrl+d").unwrap()
+    assert(chord.matches(&ev(CONTROL | SUPER, KeyCode::Char('d'))), "Super is ignored")
+    let plain = KeyChord::parse("d").unwrap()
+    assert(plain.matches(&ev(SUPER, KeyCode::Char('d'))), "a Super press still matches d")
+}
+
+/// A char chord compares case-insensitively, so a shifted letter matches.
+#[test]
+fn char_comparison_ignores_case() {
+    let chord = KeyChord::parse("ctrl+d").unwrap()
+    assert(chord.matches(&ev(CONTROL, KeyCode::Char('D'))), "uppercase")
+}
+
+// ---- label ----------------------------------------------------------------------------------
+#[test]
+fn labels_render_for_help() {
+    assert_eq(KeyChord::parse("ctrl+d").unwrap().label(), String::from("Ctrl-D"))
+    assert_eq(KeyChord::parse("alt+enter").unwrap().label(), String::from("Alt-Enter"))
+    assert_eq(KeyChord::parse("f9").unwrap().label(), String::from("F9"))
+}
+
+#[test]
+fn labels_compose_modifiers_in_a_fixed_order() {
+    // Ctrl, then Alt, then Shift — the order `/help` lists them, so a remapped
+    // chord reads the same wherever it appears.
+    let chord = KeyChord::parse("shift+alt+ctrl+x").unwrap()
+    assert_eq(chord.label(), String::from("Ctrl-Alt-Shift-X"))
+}
+
+#[test]
+fn labels_cover_the_named_keys() {
+    let cases = [
+        ("space", "Space"),
+        ("enter", "Enter"),
+        ("tab", "Tab"),
+        ("backtab", "Shift-Tab"),
+        ("esc", "Esc"),
+        ("up", "Up"),
+        ("down", "Down"),
+        ("left", "Left"),
+        ("right", "Right"),
+        ("home", "Home"),
+        ("end", "End"),
+        ("backspace", "Backspace"),
+        ("delete", "Delete"),
+        ("pageup", "PageUp"),
+        ("pagedown", "PageDown"),
+        ("f1", "F1"),
+        ("f12", "F12"),
+    ]
+    for (s, want) in cases {
+        assert_eq(KeyChord::parse(s).unwrap().label(), String::from(want), s)
+    }
+}
+
+// ---- normalize_key_event --------------------------------------------------------------------
+#[test]
+fn normalization_folds_deadkeys_and_backtab() {
+    let n: u8 = 0
+    // raw_mods, raw_code, expected_mods, expected_code
+    let cases: Vec<(u8, KeyCode, u8, KeyCode)> = vec![
+        (n, KeyCode::Char('µ'), ALT, KeyCode::Char('m')),
+        (n, KeyCode::Char('å'), ALT, KeyCode::Char('a')),
+        (n, KeyCode::Char('ß'), ALT, KeyCode::Char('s')),
+        (n, KeyCode::BackTab, SHIFT, KeyCode::Tab),
+        // Identity: plain typing and Super are preserved.
+        (n, KeyCode::Char('D'), n, KeyCode::Char('D')),
+        (n, KeyCode::Enter, n, KeyCode::Enter),
+        (SUPER, KeyCode::Char('v'), SUPER, KeyCode::Char('v')),
+    ]
+    for (raw_mods, raw_code, exp_mods, exp_code) in cases {
+        let got = normalize_key_event(ev(raw_mods, raw_code))
+        assert_eq(got, ev(exp_mods, exp_code), format("raw {raw_code:?}"))
+    }
+}
+
+/// A dead key that already carries a modifier is not the dead-key case: the
+/// terminal told us what it meant, so it is left alone.
+#[test]
+fn a_modified_deadkey_is_not_folded() {
+    let got = normalize_key_event(ev(CONTROL, KeyCode::Char('µ')))
+    assert_eq(got, ev(CONTROL, KeyCode::Char('µ')))
+}
+
+/// A BackTab that already carries a modifier is likewise left alone.
+#[test]
+fn a_modified_backtab_is_not_folded() {
+    let got = normalize_key_event(ev(CONTROL, KeyCode::BackTab))
+    assert_eq(got, ev(CONTROL, KeyCode::BackTab))
+}
+
+/// Normalising is idempotent: a folded event is already canonical.
+#[test]
+fn normalization_is_idempotent() {
+    let once = normalize_key_event(ev(0, KeyCode::Char('µ')))
+    assert_eq(normalize_key_event(once), once, "dead key")
+    let tab = normalize_key_event(ev(0, KeyCode::BackTab))
+    assert_eq(normalize_key_event(tab), tab, "backtab")
+}

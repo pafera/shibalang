@@ -1,0 +1,43 @@
+//! stdout:
+//! hello world 11
+//! "wor" 9
+//! "hello worLD!!"
+//! true
+//! 0
+//! 0 0
+//! 6 "abcdef-7"
+//! text
+//! exit: 0
+
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+
+fn main() -> io::Result<()> {
+    let mut c = Cursor::new(b"hello world".to_vec());
+    let mut s = String::new();
+    c.read_to_string(&mut s)?;
+    println!("{} {}", s, c.position());
+    c.seek(SeekFrom::Start(6))?;
+    let mut buf = [0u8; 3];
+    c.read_exact(&mut buf)?;
+    println!("{:?} {}", std::str::from_utf8(&buf).unwrap(), c.stream_position()?);
+    c.seek(SeekFrom::End(-2))?;
+    c.write_all(b"LD!!")?;
+    println!("{:?}", String::from_utf8(c.get_ref().clone()).unwrap());
+    println!("{}", c.seek(SeekFrom::Current(-100)).is_err());
+    c.rewind()?;
+    println!("{}", c.position());
+    let mut w = io::sink();
+    w.write_all(b"x")?;
+    let mut out: Vec<u8> = Vec::new();
+    let n = io::copy(&mut io::empty(), &mut out)?;
+    println!("{} {}", n, out.len());
+    let mut src: &[u8] = b"abcdef";
+    let n = io::copy(&mut src, &mut out)?;
+    write!(out, "-{}", 7)?;
+    println!("{} {:?}", n, String::from_utf8(out).unwrap());
+    let r = Cursor::new("text");
+    let mut t = String::new();
+    { let mut r = r; r.read_to_string(&mut t)?; }
+    println!("{}", t);
+    Ok(())
+}

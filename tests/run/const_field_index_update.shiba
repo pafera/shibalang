@@ -1,0 +1,62 @@
+//! stdout:
+//! 3 4 7 2
+//! 20 b
+//! 1 4 9 4 5
+//! 3 9 1 9 x
+//! 1 5 5 true
+
+// A const/static initializer reads fields, tuple elements and constant
+// indexes of other consts, and takes `..BASE` struct update.
+
+struct P {
+    x: i64
+    y: i64
+}
+
+struct Line {
+    from: P
+    to: P
+    name: &'static str
+}
+
+struct Pair(i32, i32)
+
+const ORIGIN: P = P { x: 3, y: 4 }
+const PAIR: (i64, char) = (7, 'b')
+const OX: i64 = ORIGIN.x
+const OY: i64 = ORIGIN.y
+const P0: i64 = PAIR.0
+const TUP: Pair = Pair(2, 5)
+const T0: i32 = TUP.0
+
+const XS: [i64; 3] = [10, 20, 30]
+const X1: i64 = XS[1]
+const C: char = PAIR.1
+
+const BASE: P = P { x: 1, y: 2 }
+const MOVED: P = P { y: 9, ..BASE }
+const ALL: P = P { ..ORIGIN }
+const LINE: Line = Line { from: BASE, to: P { x: 4, ..ORIGIN }, name: "x" }
+const COPY: Line = Line { name: "x", ..LINE }
+const TO_X: i64 = COPY.to.x
+const TO_Y: i64 = LINE.to.y + 1
+
+const TABLE: [(&str, i64); 2] = [("a", 3), ("b", 9)]
+const FIRST: i64 = TABLE[0].1
+const SECOND: (&str, i64) = TABLE[1]
+const NAME: &str = LINE.name
+const FLAG: (bool, i64) = (false, 1)
+
+static SUM: i64 = ORIGIN.x + PAIR.0 - XS[0] + 1
+static GRID: [[i64; 2]; 2] = [[1, 5], [6, 8]]
+static G10: i64 = GRID[1][0]
+static G01: i64 = GRID[0][1]
+static OK: bool = !FLAG.0
+
+fn main() {
+    println("{OX} {OY} {P0} {T0}")
+    println("{X1} {C}")
+    println("{} {} {} {TO_X} {TO_Y}", MOVED.x, ALL.y, MOVED.y)
+    println("{FIRST} {} {} {} {NAME}", SECOND.1, COPY.from.x, MOVED.y)
+    println("{SUM} {} {G01} {OK}", G10 - 1)
+}

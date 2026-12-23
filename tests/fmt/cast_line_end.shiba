@@ -1,0 +1,16 @@
+fn f<T>(a: usize, b: usize) {
+    let p = (alloc(1) as *mut RcBox<T>)
+    unsafe {
+        g(p)
+    }
+    let q = (alloc(1) as *mut RcBox<T>)
+    (q).x = 1
+    let r = (a as Vec<T>) < b
+    let s = &a as *const T
+    let t = -a as i64 + 1
+    let u = (&a as *const T) as *mut T
+    let v = (a + 1) as usize
+    let w = -(a as i64)
+    h((a as Vec<T>))
+    (a as Vec<T>)
+}

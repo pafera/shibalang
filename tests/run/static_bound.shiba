@@ -1,0 +1,75 @@
+//! stdout:
+//! 4 a 5
+//! 4 5
+//! 7 8
+// `'static` in a bound list is `std::marker::Static`, not imported here.
+struct Static { n: i64 }
+
+mod q {
+    pub mod std {}
+
+    pub fn z<F>(f: F) -> F where F: 'static {
+        f
+    }
+}
+
+trait A: 'static {
+    fn a(&self) -> i64
+}
+
+trait B {
+    type O: 'static + Send
+}
+
+impl A for i64 {
+    fn a(&self) -> i64 {
+        *self + 1
+    }
+}
+
+impl B for i64 {
+    type O = &'static str
+}
+
+fn run<F>(f: F) -> F where F: Send + 'static {
+    f
+}
+
+fn only<F>(f: F) -> F where F: 'static {
+    f
+}
+
+fn middle<F, T>(f: F) -> T where F: FnOnce() -> T + 'static + Send, T: Send + 'static {
+    marked(f)
+}
+
+fn marked<F, T>(f: F) -> T where F: FnOnce() -> T + std::marker::Static, T: std::marker::Static {
+    f()
+}
+
+fn boxed<F>(f: F) -> Box<dyn Fn() -> i64> where F: Fn() -> i64 + 'static {
+    Box::new(f)
+}
+
+struct W<T> { t: T }
+
+impl<T> W<T> where T: 'static + Clone {
+    fn copy(&self) -> Box<dyn Any> {
+        Box::new(self.t.clone())
+    }
+}
+
+trait Any {
+    fn seven(&self) -> i64 {
+        7
+    }
+}
+
+impl<T> Any for T where T: 'static {}
+
+fn main() {
+    let n = 4
+    println("{} {} {}", run(3).a(), only("a"), q::z(5))
+    println("{} {}", middle(move fn() { n }), boxed(move fn() { n + 1 })())
+    println("{} {}", W { t: 1_i64 }.copy().seven(), Static { n: 8 }.n)
+}

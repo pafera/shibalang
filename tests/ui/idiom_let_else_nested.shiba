@@ -1,0 +1,58 @@
+// `W0008` `let_else` over nested leaving matches: one fix, a `let … else`
+// for each.
+fn first_len(groups: &Vec<Vec<String>>) -> usize {
+    let size = match groups.first() {
+//~ W0008 4:22
+//~ fix: Some(group) = 
+//~ fix-ok
+        Some(group) => match group.first() {
+            Some(name) => name.len()
+            None => return 0
+        }
+        None => return 0
+    }
+    size
+}
+
+fn last_total(groups: &Vec<Vec<i32>>) -> i32 {
+    let mut total = 0
+    for group in groups.iter() {
+        match groups.first() {
+//~ W0008 20:15
+//~ fix: let Some(first) = 
+            Some(first) => {
+                match group.last() {
+                    Some(last) => total += *last + first[0]
+                    None => break
+                }
+            }
+            None => continue
+        }
+    }
+    total
+}
+
+// The outer `match` completes: only the inner one leaves.
+fn chosen(flag: bool, items: &Vec<i32>) -> i32 {
+    let value = match flag {
+        true => 0
+        false => {
+            match items.first() {
+//~ W0008 40:19
+//~ fix: let Some(item) = 
+                Some(item) => *item
+                None => return 1
+            }
+        }
+    }
+    value
+}
+
+fn main() {
+    let groups = vec![vec!["ab".to_string()]]
+    let numbers = vec![vec![4]]
+    println("{} {} {}", first_len(&groups), last_total(&numbers), chosen(false, &vec![2]))
+}
+// `bool_match` takes `chosen`'s outer `match`.
+//~ W0008 37:23
+//~ fix: if

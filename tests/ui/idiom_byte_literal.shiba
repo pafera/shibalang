@@ -1,0 +1,80 @@
+// `W0008` `byte_literal`: a `u8` compared with a printable ASCII number is the
+// byte literal; control bytes stay numbers.
+fn is_dot(b: u8) -> bool {
+    b == 46
+//~ W0008 4:10
+//~ fix: b'.'
+}
+
+fn flipped(b: u8) -> bool {
+    58 != b
+//~ W0008 10:5
+//~ fix: b':'
+}
+
+fn ordered(b: u8) -> bool {
+    b >= 97 && b <= 122
+//~ W0008 16:10
+//~ fix: b'a'
+//~ W0008 16:21
+//~ fix: b'z'
+}
+
+fn escapes(b: u8) -> u32 {
+    if b == 34 {
+//~ W0008 24:13
+//~ fix: b'"'
+        1
+    } else if b == 39 {
+//~ W0008 28:20
+//~ fix: b'\''
+        2
+    } else if b == 92 {
+//~ W0008 32:20
+//~ fix: b'\\'
+        3
+    } else {
+        0
+    }
+}
+
+fn class(b: u8) -> u32 {
+    match b {
+        45 => 1
+//~ W0008 43:9
+//~ fix: b'-'
+        48..=57 => 2
+//~ W0008 46:9
+//~ fix: b'0'
+//~ W0008 46:14
+//~ fix: b'9'
+        _ => 0
+    }
+}
+
+fn by_ref(b: &u8) -> bool {
+    *b == 32
+//~ W0008 56:11
+//~ fix: b' '
+}
+
+// Not rewritten: another type, hex, out of range, arithmetic, a byte already.
+fn kept(b: u8, n: u32) -> bool {
+    n == 46 || b == 0x2e || b == 200 || b == 5 || b - 48 < 60 || b == b'.'
+}
+
+// Control bytes: `b'\0'` is no clearer than `0`.
+fn control(b: u8) -> bool {
+    b == 0 || b == 10 || b == 13 || b == 9 || b == 127
+}
+
+fn control_arm(b: u8) -> u32 {
+    match b {
+        0..=31 => 1
+        _ => 0
+    }
+}
+
+fn main() {
+    println("{}", is_dot(46))
+}

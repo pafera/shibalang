@@ -1,0 +1,63 @@
+// A trait impl that overlaps another is rustc's E0119
+// (conflicting implementations); an orphan impl is E0117.
+// (Ambiguity at a call is `ambiguity_method_call.shiba`.)
+// Rust twins checked with `rustc --edition 2024`.
+
+use std::borrow::Borrow
+
+struct S {}
+
+impl Borrow<S> for S {
+//~ E0119 10:1
+    fn borrow(&self) -> &S {
+        self
+    }
+}
+
+// Derived Clone gives std its `ToOwned` blanket impl's other half; there
+// is no `ToOwned` trait in shiba std, so this shapes as `Clone` itself:
+// a manual second `Clone` impl conflicts with the derived one.
+#[derive(Clone)]
+struct C {
+    x: i32
+}
+
+impl Clone for C {
+//~ E0119 20:1
+    fn clone(&self) -> C {
+        C { x: self.x }
+    }
+}
+
+struct B {}
+
+impl From<B> for Box<B> {
+//~ E0119 34:1
+    fn from(b: B) -> Box<B> {
+        Box::new(b)
+    }
+}
+
+// Orphan: neither `Default` nor `Option` is this package's, and no std
+// impl of `Default for Option<T>` exists to conflict with.
+struct D {}
+
+impl Default for Option<D> {
+//~ E0117 45:1
+    fn default() -> Option<D> {
+        None
+    }
+}
+
+// Orphan: `From` and `Vec` are both std's; the local type sits in a
+// foreign argument, which the orphan rule does not cover.
+struct V {}
+
+impl From<Vec<V>> for Vec<V> {
+//~ E0117 56:1
+    fn from(v: Vec<V>) -> Vec<V> {
+        v
+    }
+}
+
+fn main() {}

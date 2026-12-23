@@ -1,0 +1,26 @@
+// An argument fed to a closure behind a lifetime the bound shares
+// with the enclosing fn (`FnOnce(&'a T)`, `FnOnce(Option<&'a T>)`) may come
+// back as that borrow, so a `'static` destination holds against all of it.
+fn apply<'a, T, R, F>(x: &'a T, f: F) -> R where F: FnOnce(&'a T) -> R {
+    f(x)
+}
+
+fn apply_opt<'a, T, R, F>(x: Option<&'a T>, f: F) -> R where F: FnOnce(Option<&'a T>) -> R {
+    f(x)
+}
+
+fn by_ref() -> usize {
+    let s = format("secret-{}", 42)
+    let r: Option<&'static String> = apply(&s, fn(x) { Some(x) }) //~ E0805 14:38
+    r.map_or(0, fn(t) { t.len() })
+}
+
+fn by_option() -> usize {
+    let s = format("secret-{}", 42)
+    let r: Option<&'static String> = apply_opt(Some(&s), fn(x) { x }) //~ E0805 20:38
+    r.map_or(0, fn(t) { t.len() })
+}
+
+fn main() {
+    println("{} {}", by_ref(), by_option())
+}

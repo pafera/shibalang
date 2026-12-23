@@ -1,0 +1,29 @@
+use pkg::http::context::Context
+use pkg::http::ndjson::Emitter
+use pkg::http::ndjson::streaming_response
+use pkg::http::request::Request
+use pkg::http::response::Response
+
+/// A value that says when it is dropped, so the closure holding it has glue.
+struct Job { name: String }
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = self.name.len()
+    }
+}
+
+/// The port's `runshellcommand`: its own closure, boxed as `dyn FnOnce + Send`.
+pub fn run_command(context: &Context, request: &mut Request) -> Response {
+    let folder = request.param("folder")
+    let job = Job { name: format("job in {folder}") }
+    let work = move fn(emitter: Emitter) { run(&emitter, &job) }
+    streaming_response(context, Box::new(work))
+}
+
+fn run(emitter: &Emitter, job: &Job) {
+    emitter.line(&job.name)
+    for step in 0..3 {
+        emitter.line(&format("step {step}"))
+    }
+}

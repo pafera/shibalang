@@ -1,0 +1,6 @@
+[package]
+name = "uuid"
+version = "0.1.0"
+edition = "2026"
+description = "UUID parse and format, nil UUID, and random version-4 generation from the OS CSPRNG"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

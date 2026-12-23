@@ -1,0 +1,14 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+rk_workspace = { path = "rk_workspace" }
+rk_lib = { path = "rk_lib" }
+rk_test = { path = "rk_test" }
+rk_example = { path = "rk_example" }
+rk_bench = { path = "rk_bench" }
+rk_build_dependencies = { path = "rk_build_dependencies" }
+rk_build = { path = "rk_build" }
+rk_rust_version = { path = "rk_rust_version" }
+rk_authors = { path = "rk_authors" }

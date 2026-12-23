@@ -1,0 +1,42 @@
+// ! Hex, base64, base32 and percent encodings.
+// !
+// ! Every encoder is pure shiba and allocates one output; every decoder
+// ! refuses what it cannot read with a [`DecodeError`] naming the byte offset.
+// ! The base64 engines are values, so `base64::STANDARD.encode(bytes)` reads
+// ! like the Rust crate's API without a trait.
+pub use pkg::base64::Engine
+
+/// Why a decoder refused its input, and where.
+#[derive(Debug)]
+pub struct DecodeError {
+    /// The byte offset the decoder stopped at.
+    pub index: usize
+    /// What was wrong there.
+    pub message: String
+}
+
+impl DecodeError {
+    /// An error at `index`.
+    pub fn new(index: usize, message: &str) -> DecodeError {
+        DecodeError {
+            index,
+            message: message.to_string(),
+        }
+    }
+    /// The byte offset the decoder stopped at.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+    /// What was wrong there.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("{} at byte {}", self.message, self.index))
+    }
+}
+
+impl std::error::Error for DecodeError {}

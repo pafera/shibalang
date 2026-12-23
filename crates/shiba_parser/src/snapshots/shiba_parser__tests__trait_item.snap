@@ -1,0 +1,148 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"trait Area {\\n    fn area(&self) -> f64\\n    fn name(&self) -> Str {\\n        \\\"area\\\"\\n    }\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 6,
+      "span": "0:0..89",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Trait": {
+          "name": {
+            "name": "Area",
+            "span": "0:6..10"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:11..11"
+          },
+          "supertraits": [],
+          "members": [
+            {
+              "id": 1,
+              "span": "0:17..38",
+              "doc": null,
+              "attrs": [],
+              "vis": "Private",
+              "kind": {
+                "Fn": {
+                  "name": {
+                    "name": "area",
+                    "span": "0:20..24"
+                  },
+                  "generics": {
+                    "params": [],
+                    "span": "0:24..24"
+                  },
+                  "params": [
+                    {
+                      "Receiver": {
+                        "is_ref": true,
+                        "mutability": "Not",
+                        "span": "0:25..30"
+                      }
+                    }
+                  ],
+                  "ret": {
+                    "id": 0,
+                    "span": "0:35..38",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "f64",
+                              "span": "0:35..38"
+                            }
+                          ],
+                          "span": "0:35..38"
+                        },
+                        []
+                      ]
+                    }
+                  },
+                  "where_": [],
+                  "body": null,
+                  "is_unsafe": false,
+                  "abi": null,
+                  "span": "0:17..38"
+                }
+              }
+            },
+            {
+              "id": 5,
+              "span": "0:43..87",
+              "doc": null,
+              "attrs": [],
+              "vis": "Private",
+              "kind": {
+                "Fn": {
+                  "name": {
+                    "name": "name",
+                    "span": "0:46..50"
+                  },
+                  "generics": {
+                    "params": [],
+                    "span": "0:50..50"
+                  },
+                  "params": [
+                    {
+                      "Receiver": {
+                        "is_ref": true,
+                        "mutability": "Not",
+                        "span": "0:51..56"
+                      }
+                    }
+                  ],
+                  "ret": {
+                    "id": 2,
+                    "span": "0:61..64",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "Str",
+                              "span": "0:61..64"
+                            }
+                          ],
+                          "span": "0:61..64"
+                        },
+                        []
+                      ]
+                    }
+                  },
+                  "where_": [],
+                  "body": {
+                    "id": 4,
+                    "span": "0:65..87",
+                    "stmts": [],
+                    "tail": {
+                      "id": 3,
+                      "span": "0:75..81",
+                      "kind": {
+                        "Lit": {
+                          "Str": "area"
+                        }
+                      }
+                    }
+                  },
+                  "is_unsafe": false,
+                  "abi": null,
+                  "span": "0:43..87"
+                }
+              }
+            }
+          ],
+          "is_unsafe": false,
+          "span": "0:0..89"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

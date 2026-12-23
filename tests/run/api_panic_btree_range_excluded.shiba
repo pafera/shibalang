@@ -1,0 +1,12 @@
+//! stdout:
+//! 0
+//! exit: 134
+use std::collections::BTreeSet
+use std::ops::Bound
+
+fn main() {
+    let mut s: BTreeSet<i32> = BTreeSet::new()
+    s.insert(3)
+    println("{}", s.range((Bound::Included(3), Bound::Excluded(3))).count())
+    println("{}", s.range((Bound::Excluded(3), Bound::Excluded(3))).count())
+}

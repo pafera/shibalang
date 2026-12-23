@@ -1,0 +1,5 @@
+fn main() {
+    let text = include_str("data.bin") //~ E0751
+    let bytes = include_bytes("data.bin")
+    println("{} {}", text.len(), bytes.len())
+}

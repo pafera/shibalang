@@ -1,0 +1,69 @@
+use std::io
+
+#[derive(Clone)]
+struct Record {
+    name: String
+    dept: String
+    age: u32
+    score: u32
+}
+
+fn print_record(r: &Record) {
+    println("{} {} {} {}", r.name, r.dept, r.age, r.score)
+}
+
+fn main() {
+    let mut records: Vec<Record> = Vec::new()
+    for line in io::stdin().lines().skip(1) {
+        let text = line.unwrap()
+        let f: Vec<&str> = text.split(",").collect()
+        records.push(
+            Record {
+                name: f[0].to_string(),
+                dept: f[1].to_string(),
+                age: f[2].parse::<u32>().unwrap(),
+                score: f[3].parse::<u32>().unwrap(),
+            },
+        )
+    }
+    println("by score:")
+    records.sort_by(
+        fn(a: &Record, b: &Record) -> Ordering { b.score.cmp(&a.score).then(a.name.cmp(&b.name)) },
+    )
+    for r in records.iter() {
+        print_record(r)
+    }
+    println("by dept, age:")
+    records.sort_by(
+        fn(a: &Record, b: &Record) -> Ordering {
+            a.dept.cmp(&b.dept).then(a.age.cmp(&b.age)).then(a.name.cmp(&b.name))
+        },
+    )
+    for r in records.iter() {
+        print_record(r)
+    }
+    println("best per dept:")
+    let mut best: Vec<Record> = Vec::new()
+    for r in records.iter() {
+        let mut found = false
+        for b in best.iter_mut() {
+            if b.dept == r.dept {
+                found = true
+                if r.score > b.score || (r.score == b.score && r.name < b.name) {
+                    *b = r.clone()
+                }
+            }
+        }
+        if !found {
+            best.push(r.clone())
+        }
+    }
+    for b in best.iter() {
+        println("{} {} {}", b.dept, b.name, b.score)
+    }
+    let mut total: u32 = 0
+    for r in records.iter() {
+        total += r.score
+    }
+    println("mean score {:.2}", total as f64 / records.len() as f64)
+}

@@ -1,0 +1,17 @@
+fn main() {
+    let x = 3
+    let s = match x {
+        1
+        | 2 => "a",
+        | 3
+        | 4 => "b",
+        5 |
+        6 => "c",
+        _ => "d",
+    }
+    if let 1
+    | 7 = x {
+        println("one")
+    }
+    println("{s}")
+}

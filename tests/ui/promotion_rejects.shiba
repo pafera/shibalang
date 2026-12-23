@@ -1,0 +1,10 @@
+// A temporary is promoted to `'static` only when every element is a
+// constant of a `frozen`, `Drop`-less type. `String::new()` is a call, so the
+// array is a block temporary and returning it is still a use after free.
+fn owned() -> &'static [String] {
+    &[String::new()] //~ E0805 5:5
+}
+
+fn main() {
+    println("{}", owned().len())
+}

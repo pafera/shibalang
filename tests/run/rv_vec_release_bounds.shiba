@@ -1,0 +1,22 @@
+//! release
+//! stdout:
+//! 6
+//! exit: 134
+// An enclosing `j <= len` does not decide the bounds check of `s[j]`.
+fn main() {
+    let mut v: Vec<u64> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    let s = v.as_slice()
+    let mut total: u64 = 0
+    let mut j: usize = 0
+    while j <= s.len() {
+        if j == s.len() {
+            println("{total}")
+        }
+        total += s[j] //~ P0001
+        j += 1
+    }
+    println("unreachable {total}")
+}

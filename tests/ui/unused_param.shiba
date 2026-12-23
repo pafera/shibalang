@@ -1,0 +1,185 @@
+// rustc's E0392: a field uses each parameter, and not only to name the
+// type itself.
+use std::marker::PhantomData
+use std::ops::Deref
+
+enum G<T> {
+//~ E0760 6:8
+    A
+    B
+}
+
+struct S<T> {
+//~ E0760 12:10
+    a: i32
+}
+
+struct Unit<T>
+//~ E0760 17:13
+
+enum Life<'a> {
+//~ E0760 20:10
+    A
+}
+
+enum Second<T, U> {
+//~ E0760 25:16
+    A(T)
+}
+
+enum Bound<T> where T: Clone {
+//~ E0760 30:12
+    A
+}
+
+enum Recursive<T> {
+//~ E0760 35:16
+    A(Box<Recursive<T>>)
+    B
+}
+
+enum Left<T> {
+//~ E0760 41:11
+    X(Right<T>)
+}
+
+enum Right<T> {
+//~ E0760 46:12
+    Y(Option<Box<Left<T>>>)
+}
+
+type Dropped<T> = i32
+
+struct Through<T>(Dropped<T>)
+//~ E0760 53:16
+
+struct Hides<T>(PhantomData<S<T>>)
+
+struct Argument<F: Fn(A), A>(F)
+//~ W0006 58:18
+//~ fix: 
+//~ E0760 58:27
+
+struct Projected<T: Deref<Target = <U as Deref>::Target>, U: Deref>(T)
+//~ W0006 63:19
+//~ fix: 
+//~ E0760 63:59
+//~ W0006 63:60
+//~ fix: 
+//~ E0760 56:14
+
+trait Tr<X> {
+    type Out
+}
+
+struct Circle<T: Tr<A, Out = U>, U: Tr<i64, Out = A>, A>(T)
+//~ W0006 75:16
+//~ fix: 
+//~ E0760 75:34
+//~ W0006 75:35
+//~ fix: 
+//~ E0760 75:55
+
+trait Sub<X>: Tr<X> {}
+
+struct Inherits<T: Sub<A, Out = U>, U: Sub<i64, Out = A>, A>(T)
+//~ E0760 85:37
+//~ W0006 85:38
+//~ fix: 
+//~ E0760 85:59
+
+trait Lends<'a> {
+    type Out
+}
+
+struct Lent<'a, T: Lends<'a, Out = &'a i64>>(T)
+//~ E0760 95:12
+
+struct Sibling<T: Tr<A, Out = U>, U, A, B>(T, A) where T: Tr<B>
+//~ W0006 98:17
+//~ fix: 
+//~ E0760 98:41
+
+// Each of these uses its parameters.
+struct Steps<T: Tr<A, Out = B> + Tr<B, Out = U>, A, B, U>(T, A)
+//~ W0006 104:15
+//~ fix: 
+
+struct Crossed<T: Tr<A, Out = U> + Tr<B, Out = A>, U, A, B>(T, B)
+//~ W0006 108:17
+//~ fix: 
+
+struct Upper<T: Sub<A, Out = U>, U, A>(T, A)
+//~ W0006 112:15
+//~ fix: 
+
+struct Lending<'a, T: Lends<'a, Out = &'a U>, U: 'a>(T, &'a i64)
+//~ W0006 116:21
+//~ fix: 
+
+struct Under<I: Iterator, U, A>(I, A) where I::Item: Tr<A, Out = U>
+
+struct Given<T: Tr<A, Out = U>, U, A>(T, A)
+//~ W0006 85:18
+//~ fix: 
+
+struct Twice<T: Tr<bool> + Tr<i64, Out = U>, U>(T)
+
+enum Marked<T> {
+    A(PhantomData<T>)
+}
+
+struct Wraps<T>(Marked<T>)
+
+enum List<T> {
+    Cons(T, Box<List<T>>)
+    Nil
+}
+
+struct Count<const N: usize>
+
+struct Item<I: Iterator>(I::Item)
+//~ W0006 120:15
+//~ fix: 
+
+struct Pointee<T: Deref<Target = U>, U>(T)
+//~ W0006 95:18
+//~ fix: 
+
+struct Call<T>(fn(T))
+
+struct Returns<F, R> where F: Fn() -> R {
+    f: F
+}
+
+struct Both<F: FnMut(A) -> R, A, R>(F, A)
+//~ W0006 155:14
+//~ fix: 
+//~ W0006 122:15
+//~ fix: 
+
+struct Chain<T: Iterator<Item = F>, F: FnOnce() -> R, R>(T)
+//~ W0006 161:15
+//~ fix: 
+//~ W0006 161:38
+//~ fix: 
+//~ W0006 141:14
+//~ fix: 
+//~ W0006 126:15
+//~ fix: 
+
+struct Boxed<F: Fn() -> Option<Box<R>>, R>(F)
+//~ W0006 171:15
+//~ fix: 
+//~ W0006 145:17
+//~ fix: 
+//~ W0006 116:48
+//~ fix: 
+
+struct Dynamic<'a>(Box<dyn Fn() -> i64 + 'a>)
+
+struct Raw<T>(*const T)
+
+struct Empty<T>([T; 0])
+
+fn main() {}

@@ -1,0 +1,66 @@
+use std::sync::Mutex
+
+// A returned or stored reference must outlive the region its place
+// declares, by the bounds the signature implies.
+
+struct Wrap<'a> {
+    r: &'a str
+}
+
+impl<'a> Wrap<'a> {
+    fn bad<'b>(&self, other: &'b str) -> &'a str {
+        other //~ E0805 12:9
+    }
+}
+
+fn leak2<'a>(s: &'a String) -> &'static String {
+    s //~ E0805 17:5
+}
+
+fn get(w: &Wrap) -> &'static str {
+    w.r //~ E0805 21:5
+}
+
+fn bad2<'a, 'b>(f: &'a &'b String, s: &'a String) -> &'b String {
+    let g = &s
+    *g //~ E0805 26:5
+}
+
+fn leak<'a>(s: &'a String) -> &'static str {
+    let w = Wrap { r: s.trim() }
+    let p = &w
+    p.r //~ E0805 32:5
+}
+
+fn swapped<'a, 'b>(x: &'a str, y: &'b str) -> (&'a str, &'a str) {
+    (x, y) //~ E0805 36:5
+}
+
+fn out_static<'a>(out: &mut Vec<&'static str>, s: &'a str) {
+    out.push(s) //~ E0805 40:5
+}
+
+fn out_anon(out: &mut Vec<&'static str>, s: &str) {
+    out.push(s) //~ E0805 44:5
+}
+
+trait Pick {
+    fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str
+}
+
+struct P {}
+
+impl Pick for P {
+    fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'b str { //~ E0805 54:5
+        b
+    }
+}
+
+static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
+
+fn keep(s: &str) {
+    NAMES.lock().push(s) //~ E0805 62:5
+}
+
+fn main() {
+}

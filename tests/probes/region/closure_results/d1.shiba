@@ -1,0 +1,20 @@
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn d1() -> usize { let s = String::from("zz"); let x = Some(s.as_str()).map(fn(y) -> &'static str { y }).unwrap(); drop(s); x.len() }
+fn d2() -> usize { let s = String::from("zz"); let x = Some(s.as_str()).map(fn(y) { if y.len() > 9 { "l" } else { y } }).unwrap(); drop(s); x.len() }
+fn d3() -> usize { let s = String::from("zz"); let f = fn(y: &str) { if y.len() > 9 { "l" } else { y } }; let x = f(s.as_str()); drop(s); x.len() }
+fn d4() -> usize { let s = String::from("zz"); let mut out = vec!["lit"]; [1, 2].iter().for_each(fn(i) { out.push(s.as_str()) }); let x = out[1]; drop(s); x.len() }
+fn d5() -> usize { let s = vec![String::from("zz")]; let mut out = vec!["lit"]; s.iter().for_each(fn(i) { out.push(i.as_str()) }); let x = out[1]; drop(s); x.len() }
+fn d6() -> usize { let s = vec![String::from("zz")]; let mut out = "lit"; s.iter().for_each(fn(i) { out = i.as_str() }); drop(s); out.len() }
+fn d7() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let v = vec![x]; let y = v.iter().map(fn(a) { keep(a) }).sum(); drop(s); y }
+fn d8() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let v = vec![x]; let y = v.iter().copied().max().unwrap(); drop(s); y.len() }
+fn d9() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let y = (x, 1); let (z, _) = y; drop(s); z.len() }
+fn d10() -> usize { let s = String::from("zz"); let x = Some(lookup("q").unwrap_or(s.as_str())); let z = match x { Some(a) => a, None => "n" }; drop(s); z.len() }
+fn d11() -> usize { let s = String::from("zz"); let x = &lookup("q").unwrap_or(s.as_str()); let z: &'static str = *x; drop(s); z.len() }
+fn d12() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let z: &'static str = &x[0..1]; drop(s); z.len() }
+fn d13() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let z = x.trim(); drop(s); z.len() }
+fn d14() -> usize { let s = String::from("zz"); let x: Vec<&'static str> = lookup("q").into_iter().chain(Some(s.as_str())).collect(); drop(s); x[0].len() }
+fn d15() -> usize { let s = String::from("zz"); let x: Vec<&'static str> = vec!["l", s.as_str()]; drop(s); x[1].len() }
+fn d16() -> usize { let s = String::from("zz"); let x = vec!["l", s.as_str()]; let y = x[1]; drop(s); y.len() }
+fn d17() -> usize { let s = String::from("zz"); let x = vec![s.as_str()]; let v: Vec<&'static str> = x.into_iter().collect(); drop(s); v[0].len() }
+fn main() {}

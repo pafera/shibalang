@@ -1,0 +1,39 @@
+use std::io
+use std::json
+
+fn default_port() -> i64 {
+    8080
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Config {
+    #[json(rename = "server-name")]
+    name: String
+    #[json(default = "default_port")]
+    port: i64
+    #[json(default)]
+    debug: bool
+    #[json(skip_if_none)]
+    owner: Option<String>
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        if text.trim().is_empty() {
+            continue
+        }
+        let parsed: Result<Config, json::JsonError> = json::from_str(&text)
+        match parsed {
+            Ok(config) => {
+                let first = json::to_string(&config)
+                let again: Config = json::from_str(&first).unwrap()
+                let second = json::to_string(&again)
+                println("{first} roundtrip={}", first == second)
+            }
+            Err(_) => {
+                println("error")
+            }
+        }
+    }
+}

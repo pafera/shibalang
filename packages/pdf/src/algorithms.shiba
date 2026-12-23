@@ -1,0 +1,484 @@
+// ! lopdf's `encryption/algorithms.rs` (the checking half): the standard
+// ! security handler's password algorithms, revisions 2 to 6 (ISO 32000-2
+// ! Algorithms 2, 2.A, 2.B, 4, 5, 6, 7 and the `/Perms` check).
+use digest::sha256::sha256
+use digest::sha512::sha384
+use digest::sha512::sha512
+
+use pkg::Error
+use pkg::crypt::DecryptionError
+use pkg::crypto::aes::Aes128
+use pkg::crypto::aes::Aes256
+use pkg::crypto::aes::Cipher
+use pkg::crypto::aes::cbc_decrypt
+use pkg::crypto::aes::cbc_encrypt
+use pkg::crypto::aes::ecb_decrypt
+use pkg::crypto::md5::Md5
+use pkg::crypto::md5::md5
+use pkg::crypto::rc4::Rc4
+use pkg::document::Document
+use pkg::object::Object
+
+const PAD_BYTES: [u8; 32] = [
+    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
+]
+
+/// The `/Encrypt` parameters, read and length-checked.
+#[derive(Clone)]
+pub struct PasswordAlgorithm {
+    pub encrypt_metadata: bool
+    pub length: Option<usize>
+    pub version: i64
+    pub revision: i64
+    pub owner_value: Vec<u8>
+    pub owner_encrypted: Vec<u8>
+    pub user_value: Vec<u8>
+    pub user_encrypted: Vec<u8>
+    pub permissions: u64
+    pub permission_encrypted: Vec<u8>
+}
+
+/// A string entry, or `missing` when absent, `InvalidType` when not a string.
+fn string_entry(dict: &pkg::object::Dictionary, key: &[u8], missing: DecryptionError) -> Result<
+    Vec<u8>,
+    DecryptionError,
+> {
+    match dict.get(key) {
+        Ok(Object::String(text, _)) => Ok(text.clone())
+        Ok(_) => Err(DecryptionError::InvalidType)
+        Err(_) => Err(missing)
+    }
+}
+
+/// An optional string entry (`OE`, `UE`, `Perms`): empty when absent or not a string.
+fn optional_string(dict: &pkg::object::Dictionary, key: &[u8]) -> Vec<u8> {
+    match dict.get(key) {
+        Ok(Object::String(text, _)) => text.clone()
+        _ => Vec::new()
+    }
+}
+
+/// The first `/ID` string of the trailer.
+fn file_id_0(doc: &Document) -> Result<&[u8], DecryptionError> {
+    let id = doc.trailer.get(b"ID").map_err(fn(_) { DecryptionError::MissingFileID })?
+    match id {
+        Object::Array(items) => match items.first() {
+            Some(Object::String(text, _)) => Ok(text.as_slice())
+            _ => Err(DecryptionError::InvalidType)
+        }
+        _ => Err(DecryptionError::InvalidType)
+    }
+}
+
+fn aes256(key: &[u8]) -> Cipher {
+    let mut k: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        k[i] = key[i]
+    }
+    Cipher::A256(Aes256::new(&k))
+}
+
+impl PasswordAlgorithm {
+    /// `PasswordAlgorithm::try_from(&Document)`.
+    pub fn try_from(doc: &Document) -> Result<PasswordAlgorithm, Error> {
+        let Ok(encrypted) = doc.get_encrypted() else {
+            return Err(DecryptionError::MissingEncryptDictionary.into())
+        }
+        let encrypt_metadata = match encrypted.get(b"EncryptMetadata") {
+            Ok(Object::Boolean(value)) => *value
+            Ok(_) => {
+                return Err(DecryptionError::InvalidType.into())
+            }
+            Err(_) => true
+        }
+        let length: Option<usize> = if encrypted.get(b"Length").is_ok() {
+            let value = encrypted.get(b"Length")?.as_i64()?
+            if value < 0 {
+                return Err(
+                    Error::TryFromInt("out of range integral type conversion attempted".to_string()),
+                )
+            }
+            Some(value as usize)
+        } else {
+            None
+        }
+        let version = match encrypted.get(b"V") {
+            Ok(Object::Integer(v)) => *v
+            Ok(_) => {
+                return Err(DecryptionError::InvalidType.into())
+            }
+            Err(_) => {
+                return Err(DecryptionError::MissingVersion.into())
+            }
+        }
+        if version == 0 || version == 3 {
+            return Err(DecryptionError::InvalidVersion.into())
+        }
+        if version < 0 || version > 5 {
+            return Err(DecryptionError::UnsupportedVersion.into())
+        }
+        if let Some(length) = length {
+            let ok = match version {
+                1 => length == 40
+                2 => length % 8 == 0 && length >= 40 && length <= 128
+                4 => length == 128
+                _ => length == 256
+            }
+            if !ok {
+                return Err(DecryptionError::InvalidKeyLength.into())
+            }
+        }
+        let revision = match encrypted.get(b"R") {
+            Ok(Object::Integer(r)) => *r
+            Ok(_) => {
+                return Err(DecryptionError::InvalidType.into())
+            }
+            Err(_) => {
+                return Err(DecryptionError::MissingRevision.into())
+            }
+        }
+        let mut owner_value = string_entry(encrypted, b"O", DecryptionError::MissingOwnerPassword)?
+        if revision <= 4 && owner_value.len() != 32 {
+            return Err(DecryptionError::InvalidHashLength.into())
+        }
+        if revision >= 5 {
+            if owner_value.len() < 48 {
+                return Err(DecryptionError::InvalidHashLength.into())
+            }
+            owner_value.truncate(48)
+        }
+        let owner_encrypted = optional_string(encrypted, b"OE")
+        if revision >= 5 && owner_encrypted.len() != 32 {
+            return Err(DecryptionError::InvalidCipherTextLength.into())
+        }
+        let mut user_value = string_entry(encrypted, b"U", DecryptionError::MissingUserPassword)?
+        if revision <= 4 && user_value.len() != 32 {
+            return Err(DecryptionError::InvalidHashLength.into())
+        }
+        if revision >= 5 {
+            if user_value.len() < 48 {
+                return Err(DecryptionError::InvalidHashLength.into())
+            }
+            user_value.truncate(48)
+        }
+        let user_encrypted = optional_string(encrypted, b"UE")
+        if revision >= 5 && user_encrypted.len() != 32 {
+            return Err(DecryptionError::InvalidCipherTextLength.into())
+        }
+        let permissions = match encrypted.get(b"P") {
+            Ok(Object::Integer(p)) => *p as u64
+            Ok(_) => {
+                return Err(DecryptionError::InvalidType.into())
+            }
+            Err(_) => {
+                return Err(DecryptionError::MissingPermissions.into())
+            }
+        }
+        let permission_encrypted = optional_string(encrypted, b"Perms")
+        if revision >= 5 && permission_encrypted.len() != 16 {
+            return Err(DecryptionError::InvalidCipherTextLength.into())
+        }
+        Ok(
+            PasswordAlgorithm {
+                encrypt_metadata,
+                length,
+                version,
+                revision,
+                owner_value,
+                owner_encrypted,
+                user_value,
+                user_encrypted,
+                permissions,
+                permission_encrypted,
+            },
+        )
+    }
+    /// `sanitize_password("")`: the empty password is empty bytes for every
+    /// revision (PDFDocEncoding for R2-R4, SASLprep for R5/R6).
+    pub fn sanitize_empty_password(&self) -> Result<Vec<u8>, DecryptionError> {
+        if self.revision >= 2 && self.revision <= 6 {
+            Ok(Vec::new())
+        } else {
+            Err(DecryptionError::UnsupportedRevision)
+        }
+    }
+    /// The key length in bytes for R2 to R4.
+    fn key_bytes(&self) -> Result<usize, DecryptionError> {
+        let n = if self.revision >= 3 {
+            match self.length {
+                Some(bits) => bits / 8
+                None => 5
+            }
+        } else {
+            5
+        }
+        if n > 16 {
+            return Err(DecryptionError::InvalidKeyLength)
+        }
+        Ok(n)
+    }
+    /// Algorithm 2.
+    pub fn compute_file_encryption_key_r4(&self, doc: &Document, password: &[u8]) -> Result<
+        Vec<u8>,
+        DecryptionError,
+    > {
+        let len = password.len().min(32)
+        let mut hasher = Md5::new()
+        hasher.update(password.slice(0, len))
+        hasher.update(PAD_BYTES.slice(0, 32 - len))
+        hasher.update(self.owner_value.as_slice())
+        let p = self.permissions as u32
+        hasher.update(&[p as u8, (p >> 8) as u8, (p >> 16) as u8, (p >> 24) as u8])
+        hasher.update(file_id_0(doc)?)
+        if self.revision >= 4 && !self.encrypt_metadata {
+            hasher.update(b"\xff\xff\xff\xff")
+        }
+        let mut hash = hasher.finish()
+        let n = self.key_bytes()?
+        if self.revision >= 3 {
+            for _ in 0..50 {
+                hash = md5(hash.slice(0, n))
+            }
+        }
+        Ok(hash.slice(0, n).to_vec())
+    }
+    /// Algorithm 2.B: the R6 hash (R5 stops after the first SHA-256). At most
+    /// 288 rounds: the loop ends once `round >= 64` and the last byte of `e`
+    /// is at most `round - 32`.
+    fn compute_hash(&self, password: &[u8], salt: &[u8], user_key: Option<&[u8]>) -> Vec<u8> {
+        let mut first = Vec::with_capacity(password.len() + salt.len() + 48)
+        first.extend_from_slice(password)
+        first.extend_from_slice(salt)
+        if let Some(uk) = user_key {
+            first.extend_from_slice(uk)
+        }
+        let mut k = sha256(first.as_slice()).to_vec()
+        if self.revision == 5 {
+            return k
+        }
+        let uk_len = match user_key {
+            Some(uk) => uk.len()
+            None => 0
+        }
+        let mut k1: Vec<u8> = Vec::with_capacity(64 * (password.len() + 64 + uk_len))
+        let mut round: u32 = 1
+        loop {
+            k1.clear()
+            for _ in 0..64 {
+                k1.extend_from_slice(password)
+                k1.extend_from_slice(k.as_slice())
+                if let Some(uk) = user_key {
+                    k1.extend_from_slice(uk)
+                }
+            }
+            let mut key: [u8; 16] = [0; 16]
+            for i in 0..16 {
+                key[i] = k[i]
+            }
+            let cipher = Cipher::A128(Aes128::new(&key))
+            cbc_encrypt(&cipher, k.slice(16, 32), k1.as_mut_slice())
+            let mut sum: u32 = 0
+            for i in 0..16 {
+                sum += k1[i] as u32
+            }
+            k = match sum % 3 {
+                0 => sha256(k1.as_slice()).to_vec()
+                1 => sha384(k1.as_slice()).to_vec()
+                _ => sha512(k1.as_slice()).to_vec()
+            }
+            let last = match k1.last() {
+                Some(b) => *b as u32
+                None => 0
+            }
+            if round >= 64 && last + 32 <= round {
+                break
+            }
+            round += 1
+        }
+        k.truncate(32)
+        k
+    }
+    /// Algorithm 2.A: the file key from the owner or the user password.
+    fn compute_file_encryption_key_r6(&self, password: &[u8]) -> Result<Vec<u8>, DecryptionError> {
+        let password = password.slice(0, password.len().min(127))
+        let ov = self.owner_value.as_slice()
+        let uv = self.user_value.as_slice()
+        let zero_iv: [u8; 16] = [0; 16]
+        if self.compute_hash(password, ov.slice(32, 40), Some(uv)).as_slice() == ov.slice(0, 32) {
+            let hash = self.compute_hash(password, ov.slice(40, 48), Some(uv))
+            let mut key = self.owner_encrypted.clone()
+            cbc_decrypt(&aes256(hash.as_slice()), &zero_iv, key.as_mut_slice())
+            return Ok(key)
+        }
+        if self.compute_hash(password, uv.slice(32, 40), None).as_slice() == uv.slice(0, 32) {
+            let hash = self.compute_hash(password, uv.slice(40, 48), None)
+            let mut key = self.user_encrypted.clone()
+            cbc_decrypt(&aes256(hash.as_slice()), &zero_iv, key.as_mut_slice())
+            self.validate_permissions(key.as_slice())?
+            return Ok(key)
+        }
+        Err(DecryptionError::IncorrectPassword)
+    }
+    /// Algorithm 4 (R2): RC4 of the padding under the file key.
+    fn compute_hashed_user_password_r2(&self, doc: &Document, password: &[u8]) -> Result<
+        Vec<u8>,
+        DecryptionError,
+    > {
+        let key = self.compute_file_encryption_key_r4(doc, password)?
+        Ok(Rc4::new(key.as_slice()).decrypt(&PAD_BYTES))
+    }
+    /// Algorithm 5 (R3/R4): the first 16 bytes (lopdf fills the rest at random).
+    fn compute_hashed_user_password_r3_r4(&self, doc: &Document, password: &[u8]) -> Result<
+        Vec<u8>,
+        DecryptionError,
+    > {
+        let key = self.compute_file_encryption_key_r4(doc, password)?
+        let mut hasher = Md5::new()
+        hasher.update(&PAD_BYTES)
+        hasher.update(file_id_0(doc)?)
+        let hash = hasher.finish()
+        let mut result = Rc4::new(key.as_slice()).decrypt(&hash)
+        let mut round_key = vec![0u8; key.len()]
+        for i in 1..20 {
+            for (j, &item) in key.iter().enumerate() {
+                round_key[j] = item ^ i as u8
+            }
+            result = Rc4::new(round_key.as_slice()).decrypt(result.as_slice())
+        }
+        result.resize(32, 0)
+        Ok(result)
+    }
+    /// Algorithm 6.
+    fn authenticate_user_password_r4(&self, doc: &Document, password: &[u8]) -> Result<
+        (),
+        DecryptionError,
+    > {
+        let hashed = match self.revision {
+            2 => self.compute_hashed_user_password_r2(doc, password)?
+            3 => self.compute_hashed_user_password_r3_r4(doc, password)?
+            4 => self.compute_hashed_user_password_r3_r4(doc, password)?
+            _ => {
+                return Err(DecryptionError::InvalidRevision)
+            }
+        }
+        let len = if self.revision == 2 {
+            hashed.len()
+        } else {
+            16
+        }
+        if self.user_value.len() < len {
+            return Err(DecryptionError::InvalidHashLength)
+        }
+        if hashed.slice(0, len) != self.user_value.slice(0, len) {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        Ok(())
+    }
+    /// Algorithm 7: recover the user password from `/O`, then Algorithm 6.
+    fn authenticate_owner_password_r4(&self, doc: &Document, password: &[u8]) -> Result<
+        (),
+        DecryptionError,
+    > {
+        let len = password.len().min(32)
+        let mut hasher = Md5::new()
+        hasher.update(password.slice(0, len))
+        hasher.update(PAD_BYTES.slice(0, 32 - len))
+        let mut hash = hasher.finish()
+        if self.revision >= 3 {
+            for _ in 0..50 {
+                hash = md5(&hash)
+            }
+        }
+        let n = self.key_bytes()?
+        let mut result = self.owner_value.clone()
+        if self.revision >= 3 {
+            let mut key = vec![0u8; n]
+            let mut i: u8 = 19
+            while i >= 1 {
+                for j in 0..n {
+                    key[j] = hash[j] ^ i
+                }
+                result = Rc4::new(key.as_slice()).decrypt(result.as_slice())
+                i -= 1
+            }
+        }
+        result = Rc4::new(hash.slice(0, n)).decrypt(result.as_slice())
+        self.authenticate_user_password_r4(doc, result.as_slice())
+    }
+    fn authenticate_user_password_r6(&self, password: &[u8]) -> Result<(), DecryptionError> {
+        let password = password.slice(0, password.len().min(127))
+        let uv = self.user_value.as_slice()
+        if self.compute_hash(password, uv.slice(32, 40), None).as_slice() != uv.slice(0, 32) {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        Ok(())
+    }
+    fn authenticate_owner_password_r6(&self, password: &[u8]) -> Result<(), DecryptionError> {
+        let password = password.slice(0, password.len().min(127))
+        let ov = self.owner_value.as_slice()
+        let uv = self.user_value.as_slice()
+        if self.compute_hash(password, ov.slice(32, 40), Some(uv)).as_slice() != ov.slice(0, 32) {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        Ok(())
+    }
+    /// The `/Perms` check of Algorithm 2.A.
+    fn validate_permissions(&self, file_key: &[u8]) -> Result<(), DecryptionError> {
+        let mut bytes = self.permission_encrypted.clone()
+        ecb_decrypt(&aes256(file_key), bytes.as_mut_slice())
+        if bytes.slice(9, 12) != b"adb" {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        let p = self.permissions
+        if bytes[0] != p as u8 || bytes[1] != (p >> 8) as u8 || bytes[2] != (p >> 16) as u8 {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        let flag = if self.encrypt_metadata {
+            b'T'
+        } else {
+            b'F'
+        }
+        if bytes[8] != flag {
+            return Err(DecryptionError::IncorrectPassword)
+        }
+        Ok(())
+    }
+    pub fn compute_file_encryption_key(&self, doc: &Document, password: &[u8]) -> Result<
+        Vec<u8>,
+        DecryptionError,
+    > {
+        match self.revision {
+            2 | 3 | 4 => self.compute_file_encryption_key_r4(doc, password)
+            5 | 6 => self.compute_file_encryption_key_r6(password)
+            _ => Err(DecryptionError::UnsupportedRevision)
+        }
+    }
+    pub fn authenticate_user_password(&self, doc: &Document, password: &[u8]) -> Result<
+        (),
+        DecryptionError,
+    > {
+        match self.revision {
+            2 | 3 | 4 => self.authenticate_user_password_r4(doc, password)
+            5 | 6 => self.authenticate_user_password_r6(password)
+            _ => Err(DecryptionError::UnsupportedRevision)
+        }
+    }
+    pub fn authenticate_owner_password(&self, doc: &Document, password: &[u8]) -> Result<
+        (),
+        DecryptionError,
+    > {
+        match self.revision {
+            2 | 3 | 4 => self.authenticate_owner_password_r4(doc, password)
+            5 | 6 => self.authenticate_owner_password_r6(password)
+            _ => Err(DecryptionError::UnsupportedRevision)
+        }
+    }
+    /// `owner.or(user)`: the user check's error when both fail.
+    pub fn authenticate(&self, doc: &Document, password: &[u8]) -> Result<(), DecryptionError> {
+        match self.authenticate_owner_password(doc, password) {
+            Ok(()) => Ok(())
+            Err(_) => self.authenticate_user_password(doc, password)
+        }
+    }
+}

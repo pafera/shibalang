@@ -1,0 +1,27 @@
+//! stdout:
+//! 1 2
+//! 5
+//! 2
+//! exit: 0
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+#[allow(clippy::declare_interior_mutable_const)]
+const A: AtomicUsize = AtomicUsize::new(1);
+#[allow(clippy::declare_interior_mutable_const)]
+const M: Mutex<i32> = Mutex::new(5);
+
+static S: AtomicUsize = AtomicUsize::new(1);
+
+#[allow(clippy::borrow_interior_mutable_const)]
+fn main() {
+    A.fetch_add(1, Ordering::SeqCst);
+    let r = &A;
+    r.fetch_add(1, Ordering::SeqCst);
+    println!("{} {}", A.load(Ordering::SeqCst), r.load(Ordering::SeqCst));
+    *M.lock().unwrap() += 1;
+    println!("{}", *M.lock().unwrap());
+    S.fetch_add(1, Ordering::SeqCst);
+    println!("{}", S.load(Ordering::SeqCst));
+}

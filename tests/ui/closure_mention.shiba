@@ -1,0 +1,120 @@
+// A closure that only mentions a place (`let _ = p`, an all-wildcard
+// `let`, `match p { _ => }`) does not capture it, `move` or not (RFC 2229).
+fn a() {
+    let mut x = 1
+    let r = &x
+    let c = fn() { let _ = r }
+    x = 5
+    c()
+}
+
+fn b() {
+    let x = String::new()
+    let c = fn() { let _ = x }
+    drop(x)
+    c()
+}
+
+fn d() {
+    let mut x = 1
+    let r = &x
+    let c = fn() { match r { _ => {} } }
+    x = 5
+    c()
+}
+
+fn e() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let g = move fn() { let (_, _) = pr }
+    x = 5
+    g()
+}
+
+fn f() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let g = move fn() { let _ = pr }
+    x = 5
+    g()
+}
+
+fn h() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let g = fn() { let (_, _) = pr }
+    x = 5
+    g()
+}
+
+// The nearest unsound neighbours: a closure that reads, binds or tests the
+// place captures it.
+fn k1() {
+    let mut x = 1
+    let r = &x
+    let c = fn() { let _y = *r }
+    x = 5
+//~ E0804 59:5
+    c()
+}
+
+fn k2() {
+    let x = String::new()
+    let c = move fn() { let _y = x }
+    drop(x)
+//~ E0801 67:5
+    c()
+}
+
+fn k3() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let g = fn() { let (_a, _) = pr }
+    x = 5
+//~ E0804 77:5
+    g()
+}
+
+fn k4() {
+    let mut x = 1
+    let r = &x
+    let c = fn() { match r { &1 => {} _ => {} } }
+    x = 5
+//~ E0804 86:5
+    c()
+}
+
+// Creating the closure reads what it mentions (rustc's closure fake reads):
+// the place must be initialised, and its loans live, there.
+fn k5() {
+    let x = String::new()
+    drop(x)
+    let c = fn() { let _ = x }
+//~ E0801 96:13
+    c()
+}
+
+fn k6() {
+    let mut x = 1
+    let r = &x
+    x = 5
+//~ E0804 104:5
+    let c = fn() {
+        let c2 = fn() { match r { _ => {} } }
+        c2()
+    }
+    c()
+}
+
+fn main() {
+    a()
+    b()
+    d()
+    e()
+    f()
+    h()
+}

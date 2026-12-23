@@ -1,0 +1,285 @@
+//! The real-terminal backend.
+//!
+//! `TestBackend` proves the `Terminal` diffing against an in-memory buffer; this
+//! is the other half — the same trait, painting escape sequences at a file
+//! descriptor. `Terminal` still owns the buffers and decides which cells
+//! changed, so a backend only has to move the cursor, set the style and write
+//! the glyph.
+//!
+//! Two rules keep a broken write from corrupting the screen:
+//!
+//! - **A failed write is an error, never a retry.** The caller (`Terminal::draw`)
+//!   is mid-frame; retrying a partial write would paint half a frame twice.
+//! - **Every style is reset first** (`SGR 0`), because a cell with no attributes
+//!   must not inherit the previous cell's colour. That is what makes a
+//!   `Reset`-coloured cell cheap and a leaked bold impossible.
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Cell
+use pkg::color::Color
+use pkg::color::Depth
+use pkg::color::bg_params
+use pkg::color::detect_depth
+use pkg::color::fg_params
+use pkg::color::modifier_params
+use pkg::color::no_color_from
+use pkg::escapes::ClearType
+use pkg::escapes::clear
+use pkg::layout::Position
+use pkg::layout::Size
+use pkg::terminal::Backend
+use pkg::terminal::WindowSize
+
+/// A backend that paints to a file descriptor — normally stdout.
+pub struct StdoutBackend {
+    fd: i32
+    /// The colour depth to emit. `Mono` under `NO_COLOR`, so a cell's colour is
+    /// dropped rather than downgraded.
+    depth: Depth
+    /// Paint glyphs the classic Windows console font lacks as ones it has (see
+    /// [`console_glyph`]).
+    basic_glyphs: bool
+}
+
+/// The Windows console has 24-bit colour (VT since Windows 10 1703) but sets
+/// neither `COLORTERM` nor `TERM`, and its sixteen palette slots are remapped by
+/// the shell (PowerShell's dark magenta is its blue background): a sixteen-colour
+/// guess paints the theme in the wrong hues. So on Windows an unset `COLORTERM`
+/// reads as truecolor; `SHIBACODE_COLOR` and `NO_COLOR` still win.
+/// Anything that picks colours by depth reads `COLORTERM` through this, so a
+/// palette and the backend painting it agree.
+pub fn colorterm_or_platform(colorterm: Option<String>) -> Option<String> {
+    match colorterm {
+        Some(v) => Some(v)
+        None => {
+            if cfg(target_os = "windows") {
+                Some("truecolor".to_string())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Whether to paint [`console_glyph`] substitutes: on Windows, when the console
+/// is the classic one (conhost) rather than Windows Terminal (`WT_SESSION`) or an
+/// editor's terminal (`TERM_PROGRAM`), whose fonts have the glyphs.
+/// `SHIBACODE_GLYPHS=basic` forces the substitutes, `=unicode` turns them off.
+pub fn wants_basic_glyphs(
+    windows: bool,
+    shibacode_glyphs: Option<&str>,
+    wt_session: Option<&str>,
+    term_program: Option<&str>,
+) -> bool {
+    match shibacode_glyphs.map(fn(s) { s.trim() }) {
+        Some("basic") => return true
+        Some("unicode") => return false
+        _ => {}
+    }
+    windows && wt_session.is_none() && term_program.is_none()
+}
+
+/// A glyph the classic console's fonts (Consolas, Lucida Console) have, for one
+/// they lack; `None` when `symbol` needs no substitute. Same width as the
+/// original: a wide emoji becomes two columns.
+pub fn console_glyph(symbol: &str) -> Option<&'static str> {
+    let r = match symbol {
+        "▟" | "▙" | "▃" => "▄"
+        "▅" | "▆" | "▇" => "█"
+        "▁" | "▂" => "_"
+        "⌣" => "u"
+        "✓" | "✔" => "√"
+        "✗" | "✘" | "✖" => "×"
+        "◕" => "●"
+        "⇄" => "↔"
+        "❯" => "›"
+        "｜" => "| "
+        "▶" => "►"
+        "◀" => "◄"
+        "⚠" => "!"
+        "⋮" => ":"
+        "⧗" => "~"
+        "⏎" | "↵" | "⌫" => "←"
+        "⎿" => "└"
+        "⬆" => "↑"
+        "⬇" => "↓"
+        "⠋" | "⠼" | "⠇" => "-"
+        "⠙" | "⠴" | "⠏" => "\\"
+        "⠹" | "⠦" => "|"
+        "⠸" | "⠧" => "/"
+        "📷" => "[]"
+        "📁" => "+ "
+        "📄" => "- "
+        "🎤" => "o "
+        _ => return None
+    }
+    Some(r)
+}
+
+impl StdoutBackend {
+    /// A backend over `fd`, with the depth detected from the environment.
+    pub fn new(fd: i32) -> StdoutBackend {
+        StdoutBackend {
+            fd,
+            basic_glyphs: wants_basic_glyphs(
+                cfg(target_os = "windows"),
+                std::env::var("SHIBACODE_GLYPHS").ok().as_deref(),
+                std::env::var("WT_SESSION").ok().as_deref(),
+                std::env::var("TERM_PROGRAM").ok().as_deref(),
+            ),
+            depth: detect_depth(
+                std::env::var("SHIBACODE_COLOR").ok().as_deref(),
+                colorterm_or_platform(std::env::var("COLORTERM").ok()).as_deref(),
+                std::env::var("TERM").ok().as_deref(),
+                no_color_from(std::env::var("NO_COLOR").ok().as_deref()),
+            ),
+        }
+    }
+    /// The same, with the depth given. A `NO_COLOR` value of any non-empty
+    /// string means mono — the convention is presence, not truthiness, so
+    /// `NO_COLOR=0` still disables colour.
+    pub fn with_depth(fd: i32, depth: Depth) -> StdoutBackend {
+        StdoutBackend { fd, depth, basic_glyphs: false }
+    }
+    /// The same backend, painting [`console_glyph`] substitutes or not.
+    pub fn with_basic_glyphs(self, on: bool) -> StdoutBackend {
+        StdoutBackend { fd: self.fd, depth: self.depth, basic_glyphs: on }
+    }
+    /// A backend whose depth follows `NO_COLOR`, as the environment spells it.
+    pub fn with_no_color(fd: i32, no_color: Option<&str>) -> StdoutBackend {
+        if no_color_from(no_color) {
+            return StdoutBackend::with_depth(fd, Depth::Mono).with_basic_glyphs(
+                StdoutBackend::new(fd).basic_glyphs,
+            )
+        }
+        StdoutBackend::new(fd)
+    }
+    /// The descriptor this paints to.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// The depth in force.
+    pub fn depth(&self) -> Depth {
+        self.depth
+    }
+    /// Write `bytes`, turning a short write into an error rather than a silent
+    /// half-frame.
+    fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(())
+        }
+        let written = std::io::write_bytes(self.fd, bytes)
+        if written != bytes.len() {
+            return Err(format("short write: {written} of {} bytes", bytes.len()))
+        }
+        Ok(())
+    }
+}
+
+/// The SGR parameters for one cell: a reset, then the attributes that are on.
+///
+/// `Reset` colours emit nothing at all, which is why the leading `0` matters —
+/// it is what turns the *previous* cell's colour off.
+fn style_params(cell: &Cell, depth: Depth) -> String {
+    let mut params = String::from("0")
+    let modifiers = modifier_params(cell.modifier.bits)
+    if !modifiers.is_empty() {
+        params.push(';')
+        params.push_str(&modifiers)
+    }
+    if cell.fg != Color::Reset {
+        params.push(';')
+        params.push_str(&fg_params(cell.fg, depth))
+    }
+    if cell.bg != Color::Reset {
+        params.push(';')
+        params.push_str(&bg_params(cell.bg, depth))
+    }
+    params
+}
+
+impl Backend for StdoutBackend {
+    fn draw(&mut self, cells: Vec<(u16, u16, Cell)>) -> Result<(), String> {
+        let mut out: Vec<u8> = Vec::new()
+        let mut last: Option<(u16, u16)> = None
+        for (x, y, cell) in &cells {
+            // Only move when the cursor is not already where this cell goes: a
+            // full-width row is one `move_to` and then a run of glyphs.
+            let adjacent = match last {
+                Some((lx, ly)) => ly == *y && lx + 1 == *x
+                None => false
+            }
+            if !adjacent {
+                pkg::frame::move_to(&mut out, *x, *y)
+            }
+            let params = style_params(cell, self.depth)
+            pkg::frame::text(&mut out, &format("\u{1b}[{params}m"))
+            let symbol = cell.symbol()
+            let shown = if self.basic_glyphs {
+                console_glyph(symbol).unwrap_or(symbol)
+            } else {
+                symbol
+            }
+            pkg::frame::text(&mut out, shown)
+            last = Some((*x, *y))
+        }
+        // Leave the pen unadorned, so the next write (a shell prompt, say)
+        // starts from a known state.
+        pkg::frame::text(&mut out, "\u{1b}[0m")
+        self.write(out.as_slice())
+    }
+    fn append_lines(&mut self, count: u16) -> Result<(), String> {
+        let mut out: Vec<u8> = Vec::new()
+        for n in 0..count {
+            pkg::frame::text(&mut out, "\r\n")
+        }
+        self.write(out.as_slice())
+    }
+    fn hide_cursor(&mut self) -> Result<(), String> {
+        self.write(pkg::escapes::HIDE_CURSOR.as_bytes())
+    }
+    fn show_cursor(&mut self) -> Result<(), String> {
+        self.write(pkg::escapes::SHOW_CURSOR.as_bytes())
+    }
+    fn get_cursor_position(&self) -> Result<Position, String> {
+        // A real terminal would send `CSI 6n` and parse the reply. That needs a
+        // read loop the backend does not own, so the honest answer is the one a
+        // caller cannot misread: the origin, which `Terminal` treats as "ask
+        // again after the next draw". A program with a pinned viewport can
+        // wrap this backend and give a real answer.
+        Ok(Position::new(0, 0))
+    }
+    fn set_cursor_position(&mut self, position: Position) -> Result<(), String> {
+        let mut out: Vec<u8> = Vec::new()
+        pkg::frame::move_to(&mut out, position.x, position.y)
+        self.write(out.as_slice())
+    }
+    fn clear(&mut self) -> Result<(), String> {
+        self.write(clear(ClearType::All).as_bytes())
+    }
+    fn clear_region(&mut self, kind: ClearType) -> Result<(), String> {
+        self.write(clear(kind).as_bytes())
+    }
+    fn size(&self) -> Result<Size, String> {
+        match std::io::tty::size(self.fd) {
+            Some((rows, cols)) => Ok(Size::new(cols, rows))
+            None => Err("not a terminal")
+        }
+    }
+    fn window_size(&mut self) -> Result<WindowSize, String> {
+        let size = self.size()?
+        // The pixel size needs `TIOCGWINSZ`'s ws_xpixel/ws_ypixel, which
+        // `tty::size` does not report; cells-only is what every caller here
+        // uses.
+        Ok(
+            WindowSize {
+                columns_rows: size,
+                pixels: Size::new(0, 0),
+            },
+        )
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}

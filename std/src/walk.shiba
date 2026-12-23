@@ -1,0 +1,2168 @@
+use std::env
+use std::fs
+use std::glob::Glob
+use std::glob::GlobBuilder
+use std::io
+use std::marker::Static
+use std::ops::Deref
+use std::ops::DerefMut
+use std::option::Option
+use std::path::AsPath
+use std::path::Path
+use std::path::PathBuf
+use std::result::Result
+use std::string::String
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::time::Duration
+use std::time::Instant
+use std::vec::Vec
+
+/// What a walk found.
+pub struct WalkEntry {
+    path: PathBuf
+    depth: usize
+    kind: u8
+    symlink: bool
+}
+
+impl WalkEntry {
+    /// The entry's path.
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+    /// The entry's path as text, with U+FFFD where its bytes are not UTF-8.
+    pub fn path_str(&self) -> &str {
+        self.path.as_str()
+    }
+    /// The entry's path as bytes, exact even when it is not UTF-8.
+    pub fn path_bytes(&self) -> &[u8] {
+        self.path.path_bytes()
+    }
+    /// How many directories below the root the entry is; the root is 0.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+    /// Whether the entry is a regular file.
+    pub fn is_file(&self) -> bool {
+        self.kind == 1
+    }
+    /// Whether the entry is a directory.
+    pub fn is_dir(&self) -> bool {
+        self.kind == 2
+    }
+    /// Whether the entry is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        self.symlink
+    }
+    /// Whether the entry is a FIFO.
+    pub fn is_fifo(&self) -> bool {
+        self.kind == 5
+    }
+    /// Whether the entry is a socket.
+    pub fn is_socket(&self) -> bool {
+        self.kind == 6
+    }
+    /// Whether the entry is a block device.
+    pub fn is_block_device(&self) -> bool {
+        self.kind == 7
+    }
+    /// Whether the entry is a character device.
+    pub fn is_char_device(&self) -> bool {
+        self.kind == 8
+    }
+    /// The last component of the path.
+    pub fn file_name(&self) -> Option<&str> {
+        self.path.file_name()
+    }
+    /// The entry's metadata, following a symbolic link.
+    pub fn metadata(&self) -> Result<std::fs::Metadata, std::io::Error> {
+        std::fs::metadata(&self.path)
+    }
+}
+
+/// What the walker should do with an entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WalkState {
+    /// Carry on.
+    Continue
+    /// Do not look inside this directory.
+    Skip
+    /// Stop the walk.
+    Quit
+}
+
+// ---- ignore rules -----------------------------------------------------------
+/// One line of an ignore file.
+struct Rule {
+    glob: Glob
+    /// The pattern itself, when `matcher` says a comparison is enough.
+    text: String
+    /// How the pattern is matched: 0 the glob engine, 1 a literal name, 2 a
+    /// `*.ext` suffix. Most rules are one of the last two, and neither needs
+    /// the engine.
+    matcher: u8
+    /// `!pattern`: put back what an earlier rule took out.
+    whitelist: bool
+    /// `dir/`: the rule only speaks about directories.
+    dir_only: bool
+    /// The pattern had no `/`, so it names a file at any depth.
+    basename_only: bool
+}
+
+/// The rules one ignore file holds, relative to the directory it sits in.
+struct RuleSet {
+    base: String
+    /// The path from the rule file's directory down to the walk root, put in
+    /// front of what `base` leaves behind: a parent's rules speak about paths
+    /// that start below that parent.
+    prefix: String
+    /// Which file this is, which decides its precedence: 0 a custom ignore
+    /// file, 1 `.ignore`, 2 `.gitignore`, 3 `.git/info/exclude`, 4 the global
+    /// git ignore, 5 an explicit `--ignore-file`.
+    kind: u8
+    rules: Vec<Rule>
+}
+
+impl RuleSet {
+    /// The set's decision for `path`: `Some(true)` ignore, `Some(false)` keep,
+    /// `None` when no rule speaks. The last rule that matches wins, as git's
+    /// do, so the rules are read backwards and the first match answers.
+    fn decide(&self, relative: &str, name: &str, is_dir: bool) -> Option<bool> {
+        // Every rule in a set speaks about the same path, so the one with a
+        // prefix in front of it is built once rather than per rule.
+        let mut joined = String::new()
+        let mut prefixed = relative
+        if self.prefix.len() > 0 {
+            joined = format("{}/{relative}", self.prefix)
+            prefixed = &joined
+        }
+        let mut at = self.rules.len()
+        while at > 0 {
+            at -= 1
+            if rule_matches(&self.rules[at], relative, prefixed, name, is_dir) {
+                return Some(!self.rules[at].whitelist)
+            }
+        }
+        None
+    }
+}
+
+/// Whether `rule` speaks about `relative`, the path under the rule's base;
+/// `prefixed` is that path with the set's prefix already in front of it.
+fn rule_matches(rule: &Rule, relative: &str, prefixed: &str, name: &str, is_dir: bool) -> bool {
+    if rule.dir_only && !is_dir {
+        return false
+    }
+    if relative.len() == 0 {
+        return false
+    }
+    let mut subject = prefixed
+    if rule.basename_only {
+        if name.len() == 0 {
+            return false
+        }
+        subject = name
+    }
+    match rule.matcher {
+        1 => subject == rule.text.as_str()
+        2 => subject.ends_with(rule.text.as_str())
+        _ => rule.glob.is_match(subject)
+    }
+}
+
+/// One line of an ignore file, or `None` for a comment, a blank line or a
+/// pattern this compiler cannot read.
+fn parse_rule(line: &str) -> Option<Rule> {
+    let mut text = line.trim_end()
+    if text.len() == 0 || text.starts_with("#") {
+        return None
+    }
+    let mut whitelist = false
+    if text.starts_with("!") {
+        whitelist = true
+        text = text.slice_from(1)
+    }
+    let mut dir_only = false
+    if text.ends_with("/") {
+        dir_only = true
+        text = text.slice_range(0, text.len() - 1)
+    }
+    let mut anchored = false
+    if text.starts_with("/") {
+        anchored = true
+        text = text.slice_from(1)
+    }
+    if text.len() == 0 {
+        return None
+    }
+    let basename_only = !anchored && !text.contains("/")
+    // A pattern with no glob syntax is a name; `*.ext` is a suffix. Neither
+    // needs the engine, and they are most of what an ignore file holds.
+    let mut matcher = 0u8
+    let mut literal = String::new()
+    if !has_glob_syntax(text) {
+        matcher = 1
+        literal = String::from(text)
+    } else if basename_only && text.starts_with("*.") && !has_glob_syntax(text.slice_from(2)) {
+        matcher = 2
+        literal = String::from(text.slice_from(1))
+    }
+    let mut builder = GlobBuilder::new(text)
+    builder.literal_separator(true)
+    match builder.build() {
+        Ok(glob) => {
+            Some(
+                Rule {
+                    glob,
+                    text: literal,
+                    matcher,
+                    whitelist,
+                    dir_only,
+                    basename_only,
+                },
+            )
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// Whether `text` holds a character the glob engine reads as syntax.
+fn has_glob_syntax(text: &str) -> bool {
+    text.contains("*") || text.contains("?") || text.contains("[") || text.contains("{") ||
+        text.contains("\\")
+}
+
+/// Every rule in `text`, which came from a file in `base`.
+fn parse_rules(text: &str, base: &str, prefix: &str, kind: u8) -> RuleSet {
+    let mut rules: Vec<Rule> = Vec::new()
+    for line in text.lines() {
+        match parse_rule(line) {
+            Some(rule) => {
+                rules.push(rule)
+            }
+            None => {}
+        }
+    }
+    RuleSet {
+        base: String::from(base),
+        prefix: String::from(prefix),
+        kind,
+        rules,
+    }
+}
+
+/// The text `path` is relative to when it is under `base`.
+fn base_text(base: &PathBuf) -> String {
+    let text = base.as_str()
+    if text == "." || text == "./" {
+        return String::new()
+    }
+    let mut end = text.len()
+    while end > 1 && text.as_bytes()[end - 1] == 47 {
+        end -= 1
+    }
+    String::from(text.slice_range(0, end))
+}
+
+/// The kind of an entry, as the walker spells it: 1 file, 2 directory,
+/// 3 something else, 4 symbolic link, 5 FIFO, 6 socket, 7 block device,
+/// 8 character device.
+fn kind_of(metadata: &std::fs::Metadata) -> u8 {
+    if metadata.is_file() {
+        return 1
+    }
+    if metadata.is_dir() {
+        return 2
+    }
+    if metadata.is_symlink() {
+        return 4
+    }
+    if metadata.is_fifo() {
+        return 5
+    }
+    if metadata.is_socket() {
+        return 6
+    }
+    if metadata.is_block_device() {
+        return 7
+    }
+    if metadata.is_char_device() {
+        return 8
+    }
+    3
+}
+
+fn kind_of_type(file_type: &std::fs::FileType) -> u8 {
+    if file_type.is_file() {
+        return 1
+    }
+    if file_type.is_dir() {
+        return 2
+    }
+    if file_type.is_symlink() {
+        return 4
+    }
+    if file_type.is_fifo() {
+        return 5
+    }
+    if file_type.is_socket() {
+        return 6
+    }
+    if file_type.is_block_device() {
+        return 7
+    }
+    if file_type.is_char_device() {
+        return 8
+    }
+    3
+}
+
+/// Whether `path`'s last component starts with a dot.
+fn is_hidden(path: Path) -> bool {
+    match path.file_name() {
+        Some(name) => {
+            name.starts_with(".")
+        }
+        None => {
+            false
+        }
+    }
+}
+
+// ---- options ----------------------------------------------------------------
+/// Everything a walk needs to know, copied when the walk is built.
+#[derive(Clone)]
+struct Options {
+    hidden: bool
+    ignore: bool
+    parents: bool
+    git_ignore: bool
+    git_global: bool
+    git_exclude: bool
+    require_git: bool
+    follow_links: bool
+    max_depth: usize
+    same_file_system: bool
+    sort: bool
+    custom_names: Vec<String>
+    extra_ignore_files: Vec<String>
+    overrides: Vec<String>
+    threads: usize
+    max_entries: usize
+    max_time: Option<Duration>
+    cancel: Option<Arc<AtomicBool>>
+}
+
+/// Builds a `Walk`.
+pub struct WalkBuilder {
+    roots: Vec<PathBuf>
+    options: Options
+}
+
+impl WalkBuilder {
+    /// A walk of `root` that skips hidden files, reads `.gitignore`, `.ignore`
+    /// and the global git ignore, and does not follow symbolic links.
+    pub fn new(root: &str) -> WalkBuilder {
+        let mut roots: Vec<PathBuf> = Vec::new()
+        roots.push(PathBuf::from(root))
+        WalkBuilder {
+            roots,
+            options: Options {
+                hidden: true,
+                ignore: true,
+                parents: true,
+                git_ignore: true,
+                git_global: true,
+                git_exclude: true,
+                require_git: false,
+                follow_links: false,
+                max_depth: usize::MAX,
+                same_file_system: false,
+                sort: false,
+                custom_names: Vec::new(),
+                extra_ignore_files: Vec::new(),
+                overrides: Vec::new(),
+                threads: 0,
+                max_entries: 0,
+                max_time: None,
+                cancel: None,
+            },
+        }
+    }
+    /// Walk `root` as well.
+    pub fn add_root(&mut self, root: &str) {
+        self.roots.push(PathBuf::from(root))
+    }
+    /// Whether to skip names that start with a dot. On by default, as
+    /// `WalkBuilder::new` documents: `hidden(false)` is how a caller asks for the
+    /// dotfiles too.
+    pub fn hidden(&mut self, yes: bool) {
+        self.options.hidden = yes
+    }
+    /// Whether to read `.ignore` files. On by default.
+    pub fn ignore(&mut self, yes: bool) {
+        self.options.ignore = yes
+    }
+    /// Whether to read the ignore files of the directories above the root.
+    /// On by default.
+    pub fn parents(&mut self, yes: bool) {
+        self.options.parents = yes
+    }
+    /// Whether to read `.gitignore` files. On by default.
+    pub fn git_ignore(&mut self, yes: bool) {
+        self.options.git_ignore = yes
+    }
+    /// Whether to read the global git ignore file. On by default.
+    pub fn git_global(&mut self, yes: bool) {
+        self.options.git_global = yes
+    }
+    /// Whether to read `.git/info/exclude`. On by default.
+    pub fn git_exclude(&mut self, yes: bool) {
+        self.options.git_exclude = yes
+    }
+    /// Whether git rules apply only inside a git repository. Off by default.
+    pub fn require_git(&mut self, yes: bool) {
+        self.options.require_git = yes
+    }
+    /// Whether a symbolic link to a directory is walked into. Off by default.
+    pub fn follow_links(&mut self, yes: bool) {
+        self.options.follow_links = yes
+    }
+    /// Do not go deeper than `depth`; the root is 0.
+    pub fn max_depth(&mut self, depth: usize) {
+        self.options.max_depth = depth
+    }
+    /// Whether to stay on the file system the root is on.
+    pub fn same_file_system(&mut self, yes: bool) {
+        self.options.same_file_system = yes
+    }
+    /// Whether to yield a directory's entries sorted by path.
+    pub fn sort(&mut self, yes: bool) {
+        self.options.sort = yes
+    }
+    /// Also read ignore files called `name`, in every directory.
+    pub fn add_custom_ignore_filename(&mut self, name: &str) {
+        self.options.custom_names.push(String::from(name))
+    }
+    /// Also read the ignore file at `path`.
+    pub fn add_ignore_file(&mut self, path: &str) {
+        self.options.extra_ignore_files.push(String::from(path))
+    }
+    /// Add a rule that outranks every ignore file: `pattern` ignores a path,
+    /// `!pattern` puts it back.
+    pub fn add_override(&mut self, pattern: &str) {
+        self.options.overrides.push(String::from(pattern))
+    }
+    /// How many threads a parallel walk uses; 0 asks the machine.
+    pub fn threads(&mut self, count: usize) {
+        self.options.threads = count
+    }
+    /// Stop after `count` entries; 0 means no cap. `Walk::report` says whether
+    /// the cap cut the walk short. A serial walk only.
+    pub fn max_entries(&mut self, count: usize) {
+        self.options.max_entries = count
+    }
+    /// Stop once the walk has run for `limit`. Checked every 512 entries.
+    pub fn max_time(&mut self, limit: Duration) {
+        self.options.max_time = Some(limit)
+    }
+    /// Stop when `flag` is set. Checked every 512 entries.
+    pub fn cancel(&mut self, flag: Arc<AtomicBool>) {
+        self.options.cancel = Some(flag)
+    }
+    /// A parallel walk of the same roots and options.
+    pub fn build_parallel(&self) -> WalkParallel {
+        let mut overrides: Vec<Rule> = Vec::new()
+        let mut index = 0
+        while index < self.options.overrides.len() {
+            if let Some(rule) = parse_rule(&self.options.overrides[index]) {
+                overrides.push(rule)
+            }
+            index += 1
+        }
+        let mut roots: Vec<PathBuf> = Vec::new()
+        index = 0
+        while index < self.roots.len() {
+            roots.push(self.roots[index].clone())
+            index += 1
+        }
+        WalkParallel {
+            roots,
+            options: self.options.clone(),
+            overrides,
+            threads: self.options.threads,
+        }
+    }
+    /// The walk these options describe.
+    pub fn build(&self) -> Walk {
+        let mut overrides: Vec<Rule> = Vec::new()
+        let mut index = 0
+        while index < self.options.overrides.len() {
+            if let Some(rule) = parse_rule(&self.options.overrides[index]) {
+                overrides.push(rule)
+            }
+            index += 1
+        }
+        let mut roots: Vec<PathBuf> = Vec::new()
+        index = 0
+        while index < self.roots.len() {
+            roots.push(self.roots[index].clone())
+            index += 1
+        }
+        Walk {
+            roots,
+            options: self.options.clone(),
+            overrides,
+            override_base: String::new(),
+            git_rules: false,
+            git_floor: 0,
+            rules: Vec::new(),
+            frames: Vec::new(),
+            root_index: 0,
+            root_entry: None,
+            root_ready: false,
+            pending_dir: None,
+            pending_error: None,
+            root_device: 0,
+            filter: None,
+            started: Instant::now(),
+            yielded: 0,
+            considered: 0,
+            stopped: false,
+            truncated: false,
+            cancelled: false,
+            deadline_hit: false,
+            max_entries_hit: false,
+        }
+    }
+}
+
+/// One directory whose entries are being handed out.
+struct Frame {
+    entries: Vec<(PathBuf, u8, bool)>
+    index: usize
+    depth: usize
+    rules: usize
+    /// The directory's spelling, which the loop message names.
+    path: PathBuf
+    /// Its identity, compared against a followed link's target.
+    dev: u64
+    ino: u64
+    /// The git flags to restore when this frame pops.
+    git_rules: bool
+    git_floor: usize
+}
+
+/// A walk of one or more roots, one entry at a time.
+pub struct Walk {
+    roots: Vec<PathBuf>
+    options: Options
+    overrides: Vec<Rule>
+    override_base: String
+    /// Whether `.gitignore` files apply to the root being walked.
+    git_rules: bool
+    /// The index into `rules` below which gitignore-family rules are ignored:
+    /// a directory holding `.git` cuts the walk off from the rules above it.
+    git_floor: usize
+    rules: Vec<RuleSet>
+    frames: Vec<Frame>
+    root_index: usize
+    root_entry: Option<WalkEntry>
+    root_ready: bool
+    pending_dir: Option<(PathBuf, usize)>
+    pending_error: Option<std::io::Error>
+    root_device: u64
+    filter: Option<Box<dyn FnMut(&WalkEntry) -> bool>>
+    started: Instant
+    yielded: usize
+    considered: usize
+    stopped: bool
+    truncated: bool
+    cancelled: bool
+    deadline_hit: bool
+    max_entries_hit: bool
+}
+
+/// How a walk ended.
+pub struct WalkReport {
+    /// Entries yielded.
+    pub yielded: usize
+    /// Whether a cap, the deadline or the cancel flag stopped it early.
+    pub truncated: bool
+    pub cancelled: bool
+    pub deadline_hit: bool
+    pub max_entries_hit: bool
+}
+
+impl Walk {
+    /// The options the walk runs with.
+    fn load_dir_rules(&mut self, dir: &PathBuf, rule_files: &Vec<String>) {
+        let base = base_text(dir)
+        for set in read_dir_rules(&self.options, dir, &base, "", self.git_rules, Some(rule_files)) {
+            self.rules.push(set)
+        }
+    }
+    fn reset_for_root(&mut self, root: &PathBuf) {
+        self.rules.clear()
+        self.git_floor = 0
+        self.override_base = base_text(root)
+        self.git_rules = git_rules_apply(&self.options, &absolute_root(root))
+        self.root_device = 0
+        for set in root_rule_sets(&self.options, root) {
+            self.rules.push(set)
+        }
+        if self.options.same_file_system {
+            if let Ok(metadata) = std::fs::metadata(root) {
+                self.root_device = metadata.dev()
+            }
+        }
+    }
+    /// Whether the rules ignore `path`. A custom ignore file outranks
+    /// `.ignore`, which outranks `.gitignore` and its relatives; inside one
+    /// kind the deepest directory's rule speaks, as the `ignore` crate decides.
+    fn is_ignored(&self, path: Path, is_dir: bool) -> bool {
+        let name = match path.file_name() {
+            Some(found) => {
+                found
+            }
+            None => {
+                ""
+            }
+        }
+        let mut index = 0
+        while index < self.overrides.len() {
+            let mut relative = ""
+            match path.strip_prefix(&self.override_base) {
+                Some(found) => {
+                    // A walk of `.` yields `./name`, and `.` is no part of the
+                    // path a rule speaks about.
+                    if found.starts_with("./") {
+                        relative = found.slice_from(2)
+                    } else {
+                        relative = found
+                    }
+                }
+                None => {}
+            }
+            if rule_matches(&self.overrides[index], relative, relative, name, is_dir) {
+                return !self.overrides[index].whitelist
+            }
+            index += 1
+        }
+        // The lowest kind decides, and inside one kind the deepest directory's
+        // rule speaks. One reverse pass finds both; a set whose base does not
+        // hold `path` costs one prefix test instead of one test per rule.
+        let mut best_kind = 6
+        let mut decision: Option<bool> = None
+        let mut at = self.rules.len()
+        while at > 0 {
+            at -= 1
+            let kind = self.rules[at].kind
+            // A nested repository cuts the walk off from `.gitignore` and
+            // `.git/info/exclude` above it, but not from the global file:
+            // git's global matcher has no repository boundary.
+            if at < self.git_floor && (kind == 2 || kind == 3) {
+                continue
+            }
+            if kind >= best_kind {
+                continue
+            }
+            let mut relative = ""
+            match path.strip_prefix(&self.rules[at].base) {
+                Some(found) => {
+                    if found.starts_with("./") {
+                        relative = found.slice_from(2)
+                    } else {
+                        relative = found
+                    }
+                }
+                None => {
+                    continue
+                }
+            }
+            match self.rules[at].decide(relative, name, is_dir) {
+                Some(found) => {
+                    decision = Some(found)
+                    best_kind = kind
+                }
+                None => {}
+            }
+        }
+        match decision {
+            Some(found) => {
+                found
+            }
+            None => {
+                false
+            }
+        }
+    }
+    /// Do not look inside the directory `next` just yielded. Call it after
+    /// `next` returned a directory; it is the serial walk's `WalkState::Skip`.
+    pub fn skip_dir(&mut self) {
+        self.pending_dir = None
+    }
+    /// walkdir's name for `skip_dir`.
+    pub fn skip_current_dir(&mut self) {
+        self.pending_dir = None
+    }
+    /// Yield only entries `keep` accepts. A directory it rejects is neither
+    /// yielded nor entered; the root is tested too.
+    pub fn filter_entry<F>(&mut self, keep: F) where F: FnMut(&WalkEntry) -> bool + Static {
+        self.filter = Some(Box::new(keep))
+    }
+    /// How the walk ended; meaningful once `next` has returned `None`.
+    pub fn report(&self) -> WalkReport {
+        WalkReport {
+            yielded: self.yielded,
+            truncated: self.truncated,
+            cancelled: self.cancelled,
+            deadline_hit: self.deadline_hit,
+            max_entries_hit: self.max_entries_hit,
+        }
+    }
+    /// Whether a cap, the deadline or the cancel flag has stopped the walk.
+    fn over_limit(&mut self) -> bool {
+        if self.options.max_entries > 0 && self.yielded >= self.options.max_entries {
+            self.max_entries_hit = true
+            return true
+        }
+        self.interrupted()
+    }
+    /// Whether the cancel flag or the deadline has stopped the walk, checked
+    /// every 512 entries; entries a filter rejects count too.
+    fn interrupted(&mut self) -> bool {
+        self.considered += 1
+        if (self.considered - 1) % 512 != 0 {
+            return false
+        }
+        if let Some(flag) = &self.options.cancel {
+            if flag.load() {
+                self.cancelled = true
+                return true
+            }
+        }
+        if let Some(limit) = self.options.max_time {
+            if self.started.elapsed() >= limit {
+                self.deadline_hit = true
+                return true
+            }
+        }
+        false
+    }
+    /// Read `dir` and push a frame for its entries.
+    fn push_dir(&mut self, dir: PathBuf, depth: usize) -> Option<std::io::Error> {
+        let listing = match std::fs::read_dir(&dir) {
+            Ok(listing) => {
+                listing
+            }
+            Err(error) => {
+                return Some(error)
+            }
+        }
+        let mut entries: Vec<(PathBuf, u8, bool)> = Vec::new()
+        // The listing already says which ignore files this directory holds, so
+        // the rules below cost no failed `open` per name.
+        let mut rule_files: Vec<String> = Vec::new()
+        // A directory holding `.git` is a repository of its own: its rules
+        // start here and the ones above it stop.
+        let mut has_git = false
+        for found in listing {
+            match found {
+                Ok(entry) => {
+                    let name = entry.file_name().to_string_lossy()
+                    if name == "." || name == ".." {
+                        continue
+                    }
+                    if name == ".git" {
+                        has_git = true
+                    }
+                    if name == ".gitignore" || name == ".ignore" ||
+                        is_custom_name(&self.options, &name) {
+                        rule_files.push(name)
+                    }
+                    let kind = match entry.file_type() {
+                        Ok(file_type) => {
+                            kind_of_type(&file_type)
+                        }
+                        Err(_) => {
+                            0
+                        }
+                    }
+                    entries.push((entry.path(), kind, kind == 4))
+                }
+                Err(error) => {
+                    return Some(error)
+                }
+            }
+        }
+        if self.options.sort {
+            entries.sort_by(compare_entries)
+        }
+        let before = self.rules.len()
+        let old_git = self.git_rules
+        let old_floor = self.git_floor
+        // The walk root's repository was found by `root_rule_sets`, cutoff and
+        // all; only a repository entered below it cuts the walk off here, and
+        // only when the walk needs one: `--no-require-git` lets every
+        // `.gitignore` speak for the whole tree.
+        let nested = has_git && depth > 0
+        if nested && self.options.require_git &&
+            (self.options.git_ignore || self.options.git_exclude) {
+            self.git_floor = self.rules.len()
+            self.git_rules = true
+        }
+        self.load_dir_rules(&dir, &rule_files)
+        if nested && self.options.git_ignore {
+            let base = base_text(&dir)
+            if self.options.git_exclude {
+                let path = dir.join(".git").join("info").join("exclude")
+                read_rules_file(&path, &base, 3, &mut self.rules)
+            }
+            // The global file is read once, at the outermost repository.
+            if self.options.git_global && !old_git {
+                if let Some(path) = global_ignore_path() {
+                    read_rules_file(&path, &base, 4, &mut self.rules)
+                }
+            }
+        }
+        // A followed link is a loop when it points back into a directory the
+        // walk is inside, so every frame keeps the identity to compare.
+        let mut dev = 0
+        let mut ino = 0
+        if self.options.follow_links {
+            if let Ok(metadata) = std::fs::metadata(&dir) {
+                dev = metadata.dev()
+                ino = metadata.ino()
+            }
+        }
+        self.frames.push(
+            Frame {
+                entries,
+                index: 0,
+                depth,
+                rules: before,
+                git_rules: old_git,
+                git_floor: old_floor,
+                path: dir,
+                dev,
+                ino,
+            },
+        )
+        None
+    }
+    /// The error walkdir reports when following `link` would enter a
+    /// directory the walk is already inside.
+    fn loop_error(&self, link: &PathBuf, metadata: &std::fs::Metadata) -> Option<std::io::Error> {
+        if metadata.ino() == 0 {
+            return None
+        }
+        let mut at = self.frames.len()
+        while at > 0 {
+            at -= 1
+            if self.frames[at].ino == metadata.ino() && self.frames[at].dev == metadata.dev() {
+                return Some(
+                    std::io::Error::other(
+                        &format(
+                            "File system loop found: {} points to an ancestor {}",
+                            link.as_str(),
+                            self.frames[at].path.as_str(),
+                        ),
+                    ),
+                )
+            }
+        }
+        None
+    }
+    /// Whether a directory on another file system is out of bounds.
+    fn other_file_system(&self, path: &PathBuf) -> bool {
+        if !self.options.same_file_system || self.root_device == 0 {
+            return false
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) => {
+                metadata.dev() != self.root_device
+            }
+            Err(_) => {
+                false
+            }
+        }
+    }
+}
+
+/// Every rule set the ignore files in `dir` hold: `.gitignore`, `.ignore`,
+/// then the named custom files. The walk root's spelling is `base`; `prefix`
+/// is what separates `dir` from that root, empty for the root itself.
+fn read_dir_rules(
+    options: &Options,
+    dir: &PathBuf,
+    base: &str,
+    prefix: &str,
+    git_rules: bool,
+    present: Option<&Vec<String>>,
+) -> Vec<RuleSet> {
+    let mut out: Vec<RuleSet> = Vec::new()
+    if options.git_ignore && git_rules && rule_file_present(present.clone(), ".gitignore") {
+        read_one_rule_file(dir, ".gitignore", base, prefix, 2, &mut out)
+    }
+    if options.ignore && rule_file_present(present.clone(), ".ignore") {
+        read_one_rule_file(dir, ".ignore", base, prefix, 1, &mut out)
+    }
+    let mut index = 0
+    while index < options.custom_names.len() {
+        let name = options.custom_names[index].clone()
+        if rule_file_present(present.clone(), &name) {
+            read_one_rule_file(dir, &name, base, prefix, 0, &mut out)
+        }
+        index += 1
+    }
+    out
+}
+
+/// Whether the directory listing says `name` is there; `None` means the caller
+/// has no listing and the file must be probed.
+fn rule_file_present(present: Option<&Vec<String>>, name: &str) -> bool {
+    match present {
+        Some(names) => {
+            for at in 0..names.len() {
+                if names[at].as_str() == name {
+                    return true
+                }
+            }
+            false
+        }
+        None => {
+            true
+        }
+    }
+}
+
+/// Whether `name` is one of the extra ignore file names the builder was given.
+fn is_custom_name(options: &Options, name: &str) -> bool {
+    for at in 0..options.custom_names.len() {
+        if options.custom_names[at].as_str() == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Push the rules of `dir/name` when that file is there.
+fn read_one_rule_file(
+    dir: &PathBuf,
+    name: &str,
+    base: &str,
+    prefix: &str,
+    kind: u8,
+    out: &mut Vec<RuleSet>,
+) {
+    // One `open` answers both "is it there" and "what does it say"; an error
+    // means the same as an absent file, which is what `exists` was asking.
+    if let Ok(text) = std::fs::read_to_string(&dir.join(name)) {
+        out.push(parse_rules(&text, base, prefix, kind))
+    }
+}
+
+/// The rule sets that apply to `root` before any subdirectory adds its own:
+/// the global git ignore, `.git/info/exclude`, the named extra files, the
+/// parents' ignore files and the root's own, in that order.
+fn root_rule_sets(options: &Options, root: &PathBuf) -> Vec<RuleSet> {
+    let mut out: Vec<RuleSet> = Vec::new()
+    let base = base_text(root)
+    // Parents and the repository are found from the real path, not from the
+    // spelling: a walk of `.` started in `sub/` still reads `../.gitignore`.
+    let absolute = absolute_root(root)
+    let git = git_rules_apply(options, &absolute)
+    if git && options.git_ignore && options.git_global {
+        if let Some(path) = global_ignore_path() {
+            read_rules_file(&path, &base, 4, &mut out)
+        }
+    }
+    if git && options.git_ignore && options.git_exclude {
+        if let Some(dir) = find_git_dir(&absolute) {
+            let path = dir.join(".git").join("info").join("exclude")
+            read_rules_file(&path, &base, 3, &mut out)
+        }
+    }
+    for index in 0..options.extra_ignore_files.len() {
+        let path = PathBuf::from(&options.extra_ignore_files[index])
+        read_rules_file(&path, &base, 5, &mut out)
+    }
+    if options.parents {
+        let ancestors = ancestor_dirs(&absolute)
+        // Git stops at the work tree's root: a directory that holds `.git`
+        // speaks for everything below it, and nothing above it does.
+        let mut cutoff = 0
+        if std::fs::exists(absolute.join(".git").as_str()) {
+            cutoff = ancestors.len()
+        } else {
+            let mut at = ancestors.len()
+            while at > 0 {
+                at -= 1
+                if std::fs::exists(ancestors[at].join(".git").as_str()) {
+                    cutoff = at
+                    break
+                }
+            }
+        }
+        for index in 0..ancestors.len() {
+            let dir = ancestors[index].clone()
+            let prefix = relative_from(&dir, &absolute)
+            let git_here = git && index >= cutoff
+            for set in read_dir_rules(options, &dir, &base, &prefix, git_here, None) {
+                out.push(set)
+            }
+        }
+    }
+    for set in read_dir_rules(options, root, &base, "", git, None) {
+        out.push(set)
+    }
+    out
+}
+
+/// Whether `.gitignore` files apply to `root`: always, unless the walk needs
+/// a repository, in which case one of the root's directories must hold `.git`.
+fn git_rules_apply(options: &Options, absolute: &PathBuf) -> bool {
+    if !options.require_git {
+        return true
+    }
+    find_git_dir(absolute).is_some()
+}
+
+/// `path` made absolute against the working directory, with `.` dropped.
+fn absolute_root(path: &PathBuf) -> PathBuf {
+    if path.as_str().starts_with("/") {
+        return path.clone()
+    }
+    match std::env::current_dir() {
+        Ok(found) => {
+            found.join(path.as_str()).normalize()
+        }
+        Err(_) => {
+            path.clone()
+        }
+    }
+}
+
+/// The path from `dir` down to `inner`, both absolute.
+fn relative_from(dir: &PathBuf, inner: &PathBuf) -> String {
+    match inner.strip_prefix(dir.as_str()) {
+        Some(rest) => {
+            String::from(rest)
+        }
+        None => {
+            String::new()
+        }
+    }
+}
+
+/// The directories above `root`, outermost first.
+fn ancestor_dirs(root: &PathBuf) -> Vec<PathBuf> {
+    let mut chain: Vec<PathBuf> = Vec::new()
+    let mut current = match root.parent() {
+        Some(parent) => {
+            PathBuf::from(parent.as_str())
+        }
+        None => {
+            if root.as_str().starts_with("/") {
+                return chain
+            }
+            // A bare name's parent is the current directory.
+            PathBuf::from(".")
+        }
+    }
+    loop {
+        chain.push(current.clone())
+        match current.parent() {
+            Some(parent) => {
+                let next = PathBuf::from(parent.as_str())
+                if next.as_str() == current.as_str() {
+                    break
+                }
+                current = next
+            }
+            None => {
+                break
+            }
+        }
+    }
+    let mut ordered: Vec<PathBuf> = Vec::new()
+    let mut index = chain.len()
+    while index > 0 {
+        index -= 1
+        ordered.push(chain[index].clone())
+    }
+    ordered
+}
+
+/// Push the rules of the ignore file at `path`, which sit under `base`.
+fn read_rules_file(path: &PathBuf, base: &str, kind: u8, out: &mut Vec<RuleSet>) {
+    if !std::fs::exists(path) {
+        return
+    }
+    if let Ok(text) = std::fs::read_to_string(path) {
+        out.push(parse_rules(&text, base, "", kind))
+    }
+}
+
+/// Sort two directory entries by path.
+fn compare_entries(a: &(PathBuf, u8, bool), b: &(PathBuf, u8, bool)) -> std::cmp::Ordering {
+    if a.0.as_str() < b.0.as_str() {
+        return std::cmp::Ordering::Less
+    }
+    if a.0.as_str() > b.0.as_str() {
+        return std::cmp::Ordering::Greater
+    }
+    std::cmp::Ordering::Equal
+}
+
+impl Iterator for Walk {
+    type Item = Result<WalkEntry, std::io::Error>
+    fn next(&mut self) -> Option<Result<WalkEntry, std::io::Error>> {
+        loop {
+            if self.stopped {
+                return None
+            }
+            match self.advance() {
+                None => {
+                    return None
+                }
+                Some(Err(error)) => {
+                    return Some(Err(error))
+                }
+                Some(Ok(entry)) => {
+                    let mut keep = true
+                    if let Some(test) = self.filter.as_mut() {
+                        keep = test(&entry)
+                    }
+                    if !keep {
+                        self.pending_dir = None
+                        if self.interrupted() {
+                            self.stopped = true
+                            self.truncated = true
+                            return None
+                        }
+                        continue
+                    }
+                    if self.over_limit() {
+                        self.stopped = true
+                        self.truncated = true
+                        self.pending_dir = None
+                        return None
+                    }
+                    self.yielded += 1
+                    return Some(Ok(entry))
+                }
+            }
+        }
+    }
+}
+
+impl Walk {
+    fn advance(&mut self) -> Option<Result<WalkEntry, std::io::Error>> {
+        loop {
+            if self.pending_dir.is_some() {
+                let (dir, depth) = self.pending_dir.take().unwrap()
+                match self.push_dir(dir, depth) {
+                    Some(error) => {
+                        self.pending_error = Some(error)
+                    }
+                    None => {}
+                }
+            }
+            if self.pending_error.is_some() {
+                let error = self.pending_error.take().unwrap()
+                return Some(Err(error))
+            }
+            if self.root_ready {
+                self.root_ready = false
+                let entry = self.root_entry.take().unwrap()
+                if entry.is_dir() && entry.depth() < self.options.max_depth {
+                    self.pending_dir = Some((entry.path().clone(), 0))
+                }
+                return Some(Ok(entry))
+            }
+            if self.frames.len() == 0 {
+                if self.root_index >= self.roots.len() {
+                    return None
+                }
+                let root = self.roots[self.root_index].clone()
+                self.root_index += 1
+                self.reset_for_root(&root)
+                // The root is followed even when `--follow` is off, as fd's
+                // walker does: a symlink to a directory is searched through.
+                match std::fs::metadata(&root) {
+                    Ok(metadata) => {
+                        let kind = kind_of(&metadata)
+                        self.root_entry = Some(
+                            WalkEntry {
+                                path: root,
+                                depth: 0,
+                                kind,
+                                symlink: kind == 4,
+                            },
+                        )
+                        self.root_ready = true
+                    }
+                    Err(error) => {
+                        self.pending_error = Some(error)
+                    }
+                }
+                continue
+            }
+            let top = self.frames.len() - 1
+            if self.frames[top].index >= self.frames[top].entries.len() {
+                let frame = self.frames.pop().unwrap()
+                while self.rules.len() > frame.rules {
+                    self.rules.pop()
+                }
+                self.git_rules = frame.git_rules
+                self.git_floor = frame.git_floor
+                continue
+            }
+            let item = self.frames[top].entries[self.frames[top].index].clone()
+            self.frames[top].index += 1
+            let depth = self.frames[top].depth + 1
+            let mut kind = item.1
+            let symlink = item.2
+            if symlink && self.options.follow_links {
+                match std::fs::metadata(item.0.as_str()) {
+                    Ok(metadata) => {
+                        kind = kind_of(&metadata)
+                        // A link into a directory the walk is inside would
+                        // never end; walkdir reports it instead of descending.
+                        if kind == 2 {
+                            match self.loop_error(&item.0, &metadata) {
+                                Some(error) => {
+                                    return Some(Err(error))
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    // A broken link cannot be followed, so it stays a link.
+                    Err(_) => {}
+                }
+            }
+            if self.options.hidden && is_hidden(&item.0.as_path()) {
+                continue
+            }
+            let is_dir = kind == 2
+            if self.is_ignored(&item.0.as_path(), is_dir) {
+                continue
+            }
+            if is_dir && depth < self.options.max_depth && !self.other_file_system(&item.0) {
+                self.pending_dir = Some((item.0.clone(), depth))
+            }
+            return Some(
+                Ok(
+                    WalkEntry {
+                        path: item.0,
+                        depth,
+                        kind,
+                        symlink,
+                    },
+                ),
+            )
+        }
+    }
+}
+
+/// The repository `root` is in, when one of its directories holds `.git`.
+fn find_git_dir(root: &PathBuf) -> Option<PathBuf> {
+    let mut current = root.clone()
+    loop {
+        if std::fs::exists(current.join(".git").as_str()) {
+            return Some(current)
+        }
+        match current.parent() {
+            Some(parent) => {
+                let next = PathBuf::from(parent.as_str())
+                if next.as_str() == current.as_str() {
+                    return None
+                }
+                current = next
+            }
+            None => {
+                return None
+            }
+        }
+    }
+}
+
+/// The global git ignore file: the `core.excludesFile` path when git's own
+/// config names one, `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`
+/// otherwise.
+fn global_ignore_path() -> Option<PathBuf> {
+    match gitconfig_excludes_path() {
+        Some(found) => {
+            Some(found)
+        }
+        None => {
+            match std::env::config_dir() {
+                Some(base) => {
+                    Some(base.join("git").join("ignore"))
+                }
+                None => {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// The file `core.excludesFile` names in git's global config, in the order
+/// git reads them (`ignore-0.4.33/src/gitignore.rs:583-600`): the config
+/// `GIT_CONFIG_GLOBAL` names, then `~/.gitconfig`, then
+/// `$XDG_CONFIG_HOME/git/config`, then `GIT_CONFIG_SYSTEM` or
+/// `/etc/gitconfig`.
+pub(package) fn gitconfig_excludes_path() -> Option<PathBuf> {
+    if let Some(path) = gitconfig_global_excludes() {
+        return Some(path)
+    }
+    if let Some(home) = std::env::home_dir() {
+        if let Some(found) = excludes_in_file(&home.join(".gitconfig")) {
+            return Some(found)
+        }
+    }
+    if let Some(base) = std::env::config_dir() {
+        if let Some(found) = excludes_in_file(&base.join("git").join("config")) {
+            return Some(found)
+        }
+    }
+    excludes_in_file(&gitconfig_system_path())
+}
+
+/// `core.excludesFile` in the config `GIT_CONFIG_GLOBAL` names, which replaces
+/// `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` when it spells one.
+fn gitconfig_global_excludes() -> Option<PathBuf> {
+    match std::env::var("GIT_CONFIG_GLOBAL") {
+        Ok(text) => {
+            if text.len() == 0 {
+                return None
+            }
+            excludes_in_file(&PathBuf::from(&text))
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// `GIT_CONFIG_SYSTEM` when it names a file, else `/etc/gitconfig`.
+pub(package) fn gitconfig_system_path() -> PathBuf {
+    match std::env::var("GIT_CONFIG_SYSTEM") {
+        Ok(text) => {
+            if text.len() == 0 {
+                PathBuf::from("/etc/gitconfig")
+            } else {
+                PathBuf::from(&text)
+            }
+        }
+        Err(_) => {
+            PathBuf::from("/etc/gitconfig")
+        }
+    }
+}
+
+/// `core.excludesFile` in the config file at `path`, when it can be read.
+fn excludes_in_file(path: &PathBuf) -> Option<PathBuf> {
+    match std::fs::read_to_string(path.as_str()) {
+        Ok(text) => {
+            excludes_from_config(&text)
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// The path `core.excludesFile` names in the git config `text`. git parses a
+/// full INI file; this takes the first line that spells the key, whatever
+/// section it is in, as the `ignore` crate does
+/// (`ignore-0.4.34/src/gitignore.rs:667-688`).
+pub(package) fn excludes_from_config(text: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() < 12 {
+            continue
+        }
+        // The key is case-insensitive; the value is not, so only the key is
+        // lowered.
+        let head = trimmed.slice_range(0, 12).to_lowercase()
+        if head.as_str() != "excludesfile" {
+            continue
+        }
+        let rest = trimmed.slice_from(12).trim()
+        if !rest.starts_with("=") {
+            continue
+        }
+        let mut value = rest.slice_from(1).trim()
+        // git allows the path to be quoted.
+        if value.starts_with("\"") {
+            value = value.slice_from(1)
+        }
+        if value.ends_with("\"") {
+            value = value.slice_range(0, value.len() - 1)
+        }
+        value = value.trim()
+        if value.len() == 0 {
+            continue
+        }
+        let expanded = expand_tilde(value)
+        return Some(PathBuf::from(&expanded))
+    }
+    None
+}
+
+/// `text` with every `~` standing for the home directory, as the `ignore`
+/// crate spells it (`ignore-0.4.34/src/gitignore.rs:691-698`).
+fn expand_tilde(text: &str) -> String {
+    match std::env::home_dir() {
+        Some(home) => {
+            text.replace("~", home.as_str())
+        }
+        None => {
+            String::from(text)
+        }
+    }
+}
+
+// ---- the parallel walk ------------------------------------------------------
+/// A directory whose entries a worker should read.
+struct Job {
+    dir: PathBuf
+    depth: usize
+    rules: Vec<Arc<RuleSet>>
+    device: u64
+    /// Whether `.gitignore` files apply below this job.
+    git_rules: bool
+    /// The directories this one is inside, for a followed link's loop check.
+    ancestors: Vec<Ancestor>
+}
+
+/// One directory on the way down to a job's own, kept only when links are
+/// followed.
+struct Ancestor {
+    dev: u64
+    ino: u64
+    path: PathBuf
+}
+
+/// One entry on its way to the visitor.
+struct Item {
+    entry: Result<WalkEntry, std::io::Error>
+    child: Option<Job>
+}
+
+/// What the workers and the visitor share.
+struct ParallelState {
+    jobs: Vec<Job>
+    items: Vec<Item>
+    active: usize
+    finished: bool
+    quit: bool
+}
+
+/// The part of a parallel walk every worker reads.
+struct Plan {
+    options: Options
+    overrides: Vec<Rule>
+    override_base: String
+}
+
+/// A walk whose directories are read by several threads.
+pub struct WalkParallel {
+    roots: Vec<PathBuf>
+    options: Options
+    overrides: Vec<Rule>
+    threads: usize
+}
+
+impl WalkParallel {
+    /// Walk every root, reading directories on several threads. The visitor
+    /// runs on this thread.
+    ///
+    /// `WalkState::Skip` is honoured: a worker reads a directory's entries
+    /// before the visitor sees them, but the job that reads a subdirectory is
+    /// queued only once the visitor answers `Continue` for its entry. A
+    /// followed link is not checked for a loop, so a cyclic one walks until
+    /// the path is too long.
+    pub fn run<F>(
+        &self,
+        visitor: F,
+    ) where F: FnMut(Result<WalkEntry, std::io::Error>) -> WalkState {
+        let mut visit = visitor
+        let mut count = self.threads
+        if count == 0 {
+            count = std::thread::available_parallelism()
+        }
+        if count == 0 {
+            count = 1
+        }
+        if count > 8 {
+            count = 8
+        }
+        let mut base = String::new()
+        if self.roots.len() == 1 {
+            base = base_text(&self.roots[0])
+        }
+        let plan = Arc::new(
+            Plan {
+                options: self.options.clone(),
+                overrides: clone_rules(&self.overrides),
+                override_base: base,
+            },
+        )
+        let state = Arc::new(
+            Mutex::new(
+                ParallelState {
+                    jobs: Vec::new(),
+                    items: Vec::new(),
+                    active: 0,
+                    finished: false,
+                    quit: false,
+                },
+            ),
+        )
+        // The root itself is handed to the visitor here; its entries go to the
+        // workers, and the visitor's answer decides whether they are read.
+        if !visit_roots(&self.roots, &plan, &state, &mut visit) {
+            return
+        }
+        std::thread::scope(
+            fn(scope: &std::thread::Scope) {
+                let mut started = 0
+                while started < count {
+                    let shared = state.clone()
+                    let shared_plan = plan.clone()
+                    scope.spawn(move fn() { run_worker(&shared, &shared_plan) })
+                    started += 1
+                }
+                loop {
+                    if !visit_items(&state, &mut visit) {
+                        break
+                    }
+                    if is_idle(&state) {
+                        break
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                finish_all(&state)
+            },
+        )
+    }
+    /// Walk every root on several threads, calling `make` once per thread so
+    /// each worker owns its visitor's mutable state.
+    pub fn run_each<F, M>(
+        &self,
+        make: M,
+    ) where F: FnMut(Result<WalkEntry, std::io::Error>) -> WalkState + Send, M: Fn() -> F {
+        let mut count = self.threads
+        if count == 0 {
+            count = std::thread::available_parallelism()
+        }
+        if count == 0 {
+            count = 1
+        }
+        if count > 8 {
+            count = 8
+        }
+        let mut base = String::new()
+        if self.roots.len() == 1 {
+            base = base_text(&self.roots[0])
+        }
+        let plan = Arc::new(
+            Plan {
+                options: self.options.clone(),
+                overrides: clone_rules(&self.overrides),
+                override_base: base,
+            },
+        )
+        let state = Arc::new(
+            Mutex::new(
+                ParallelState {
+                    jobs: Vec::new(),
+                    items: Vec::new(),
+                    active: 0,
+                    finished: false,
+                    quit: false,
+                },
+            ),
+        )
+        let mut mine = make()
+        if !visit_roots(&self.roots, &plan, &state, &mut mine) {
+            return
+        }
+        std::thread::scope(
+            fn(scope: &std::thread::Scope) {
+                let mut started = 0
+                while started < count {
+                    let shared = state.clone()
+                    let shared_plan = plan.clone()
+                    let mut theirs = make()
+                    scope.spawn(move fn() { run_worker_visit(&shared, &shared_plan, &mut theirs) })
+                    started += 1
+                }
+                loop {
+                    let (exit, job) = take_job(&state)
+                    if exit {
+                        break
+                    }
+                    if let Some(found) = job {
+                        read_one_directory(&state, &plan, found)
+                        finish_job(&state)
+                    }
+                    if !visit_items(&state, &mut mine) {
+                        break
+                    }
+                    if is_idle(&state) {
+                        break
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                finish_all(&state)
+            },
+        )
+    }
+}
+
+/// Hand every root to `visit`, queueing the job that reads each directory
+/// root it answers `Continue` for. Returns `false` once it asks to quit.
+fn visit_roots<F>(
+    roots: &Vec<PathBuf>,
+    plan: &Arc<Plan>,
+    state: &Arc<Mutex<ParallelState>>,
+    visit: &mut F,
+) -> bool where F: FnMut(Result<WalkEntry, std::io::Error>) -> WalkState {
+    let mut index = 0
+    while index < roots.len() {
+        let root = roots[index].clone()
+        index += 1
+        match std::fs::metadata(&root) {
+            Ok(metadata) => {
+                let kind = kind_of(&metadata)
+                let answer = visit(
+                    Ok(
+                        WalkEntry {
+                            path: root.clone(),
+                            depth: 0,
+                            kind,
+                            symlink: kind == 4,
+                        },
+                    ),
+                )
+                if answer == WalkState::Quit {
+                    request_quit(state)
+                    return false
+                }
+                if answer == WalkState::Continue && kind == 2 && plan.options.max_depth > 0 {
+                    enqueue(state, root_job(plan, &root))
+                }
+            }
+            Err(error) => {
+                visit(Err(error))
+            }
+        }
+    }
+    true
+}
+
+/// Hand every queued item to `visit`, queueing the job of a directory it
+/// answers `Continue` for. Returns `false` once it asks to quit.
+fn visit_items<F>(
+    state: &Arc<Mutex<ParallelState>>,
+    visit: &mut F,
+) -> bool where F: FnMut(Result<WalkEntry, std::io::Error>) -> WalkState {
+    let items = take_items(state)
+    for item in items {
+        let Item { entry, child } = item
+        let answer = visit(entry)
+        if answer == WalkState::Quit {
+            request_quit(state)
+            return false
+        }
+        if let Some(job) = child {
+            if answer == WalkState::Continue {
+                enqueue(state, job)
+            }
+        }
+    }
+    true
+}
+
+/// A copy of `rules`; a `Glob` is data, so the copy shares nothing.
+fn clone_rules(rules: &Vec<Rule>) -> Vec<Rule> {
+    let mut out: Vec<Rule> = Vec::new()
+    let mut index = 0
+    while index < rules.len() {
+        out.push(
+            Rule {
+                glob: rules[index].glob.clone(),
+                text: rules[index].text.clone(),
+                matcher: rules[index].matcher,
+                whitelist: rules[index].whitelist,
+                dir_only: rules[index].dir_only,
+                basename_only: rules[index].basename_only,
+            },
+        )
+        index += 1
+    }
+    out
+}
+
+/// The job that reads `root`'s entries.
+fn root_job(plan: &Plan, root: &PathBuf) -> Job {
+    let mut rules: Vec<Arc<RuleSet>> = Vec::new()
+    for set in root_rule_sets(&plan.options, root) {
+        rules.push(Arc::new(set))
+    }
+    let mut device = 0
+    if plan.options.same_file_system {
+        if let Ok(metadata) = std::fs::metadata(root) {
+            device = metadata.dev()
+        }
+    }
+    let mut ancestors: Vec<Ancestor> = Vec::new()
+    if plan.options.follow_links {
+        if let Ok(metadata) = std::fs::metadata(root) {
+            ancestors.push(
+                Ancestor {
+                    dev: metadata.dev(),
+                    ino: metadata.ino(),
+                    path: root.clone(),
+                },
+            )
+        }
+    }
+    Job {
+        dir: root.clone(),
+        depth: 0,
+        rules,
+        device,
+        git_rules: git_rules_apply(&plan.options, &absolute_root(root)),
+        ancestors,
+    }
+}
+
+/// The job that reads `dir`, one level below `job`.
+fn child_job(plan: &Plan, job: &Job, dir: PathBuf, depth: usize) -> Job {
+    // A directory holding `.git` is a repository of its own: its rules start
+    // here and the gitignore-family rules above it stop.
+    let has_git = std::fs::exists(dir.join(".git").as_str())
+    // The rules above stop only when the walk needs a repository: with
+    // `--no-require-git` every `.gitignore` speaks for the whole tree.
+    let cuts = has_git && plan.options.require_git &&
+        (plan.options.git_ignore || plan.options.git_exclude)
+    let mut rules: Vec<Arc<RuleSet>> = Vec::new()
+    for index in 0..job.rules.len() {
+        let kind = job.rules[index].kind
+        if !cuts || kind == 0 || kind == 1 || kind == 4 || kind == 5 {
+            rules.push(job.rules[index].clone())
+        }
+    }
+    let mut git_rules = job.git_rules
+    if cuts {
+        git_rules = true
+    }
+    let base = base_text(&dir)
+    for set in read_dir_rules(&plan.options, &dir, &base, "", git_rules, None) {
+        rules.push(Arc::new(set))
+    }
+    if has_git && plan.options.git_ignore {
+        if plan.options.git_exclude {
+            let path = dir.join(".git").join("info").join("exclude")
+            push_rules_file(&path, &base, 3, &mut rules)
+        }
+        // The global file is read once, at the outermost repository.
+        if plan.options.git_global && !job.git_rules {
+            if let Some(path) = global_ignore_path() {
+                push_rules_file(&path, &base, 4, &mut rules)
+            }
+        }
+    }
+    let mut device = job.device
+    if plan.options.same_file_system {
+        if let Ok(metadata) = std::fs::metadata(dir.as_str()) {
+            device = metadata.dev()
+        }
+    }
+    let mut ancestors: Vec<Ancestor> = Vec::new()
+    for at in 0..job.ancestors.len() {
+        ancestors.push(
+            Ancestor {
+                dev: job.ancestors[at].dev,
+                ino: job.ancestors[at].ino,
+                path: job.ancestors[at].path.clone(),
+            },
+        )
+    }
+    if plan.options.follow_links {
+        if let Ok(metadata) = std::fs::metadata(dir.as_str()) {
+            ancestors.push(
+                Ancestor {
+                    dev: metadata.dev(),
+                    ino: metadata.ino(),
+                    path: dir.clone(),
+                },
+            )
+        }
+    }
+    Job {
+        dir,
+        depth,
+        rules,
+        device,
+        git_rules,
+        ancestors,
+    }
+}
+
+/// Push the rules of the ignore file at `path` as a shared set.
+fn push_rules_file(path: &PathBuf, base: &str, kind: u8, out: &mut Vec<Arc<RuleSet>>) {
+    let mut sets: Vec<RuleSet> = Vec::new()
+    read_rules_file(path, base, kind, &mut sets)
+    while sets.len() > 0 {
+        if let Some(set) = sets.pop() {
+            out.push(Arc::new(set))
+        }
+    }
+}
+
+/// Whether `path` is ignored, given the rules a job carries.
+fn ignored_here(plan: &Plan, rules: &Vec<Arc<RuleSet>>, path: Path, is_dir: bool) -> bool {
+    let name = match path.file_name() {
+        Some(found) => {
+            found
+        }
+        None => {
+            ""
+        }
+    }
+    let mut index = 0
+    while index < plan.overrides.len() {
+        let mut relative = ""
+        match path.strip_prefix(&plan.override_base) {
+            Some(found) => {
+                if found.starts_with("./") {
+                    relative = found.slice_from(2)
+                } else {
+                    relative = found
+                }
+            }
+            None => {}
+        }
+        if rule_matches(&plan.overrides[index], relative, relative, name, is_dir) {
+            return !plan.overrides[index].whitelist
+        }
+        index += 1
+    }
+    // The lowest kind decides, and inside one kind the deepest directory's
+    // rule speaks: one reverse pass finds both.
+    let mut best_kind = 6
+    let mut decision: Option<bool> = None
+    let mut at = rules.len()
+    while at > 0 {
+        at -= 1
+        let set = rules[at].get()
+        if set.kind >= best_kind {
+            continue
+        }
+        let mut relative = ""
+        match path.strip_prefix(&set.base) {
+            Some(found) => {
+                if found.starts_with("./") {
+                    relative = found.slice_from(2)
+                } else {
+                    relative = found
+                }
+            }
+            None => {
+                continue
+            }
+        }
+        match set.decide(relative, name, is_dir) {
+            Some(found) => {
+                decision = Some(found)
+                best_kind = set.kind
+            }
+            None => {}
+        }
+    }
+    match decision {
+        Some(found) => {
+            found
+        }
+        None => {
+            false
+        }
+    }
+}
+
+/// Whether `path` sits on another file system than the job's.
+fn beyond_device(plan: &Plan, job: &Job, path: Path) -> bool {
+    if !plan.options.same_file_system || job.device == 0 {
+        return false
+    }
+    match std::fs::metadata(path.as_str()) {
+        Ok(metadata) => {
+            metadata.dev() != job.device
+        }
+        Err(_) => {
+            false
+        }
+    }
+}
+
+/// The error walkdir reports when following `link` would enter a directory
+/// the job is already inside.
+fn loop_error(job: &Job, link: &PathBuf, metadata: &std::fs::Metadata) -> Option<std::io::Error> {
+    if metadata.ino() == 0 {
+        return None
+    }
+    let mut at = job.ancestors.len()
+    while at > 0 {
+        at -= 1
+        if job.ancestors[at].ino == metadata.ino() && job.ancestors[at].dev == metadata.dev() {
+            return Some(
+                std::io::Error::other(
+                    &format(
+                        "File system loop found: {} points to an ancestor {}",
+                        link.as_str(),
+                        job.ancestors[at].path.as_str(),
+                    ),
+                ),
+            )
+        }
+    }
+    None
+}
+
+/// Read one directory and hand its entries to the caller.
+fn read_one_directory(state: &Arc<Mutex<ParallelState>>, plan: &Arc<Plan>, job: Job) {
+    let listing = match std::fs::read_dir(&job.dir) {
+        Ok(listing) => {
+            listing
+        }
+        Err(error) => {
+            push_item(
+                state,
+                Item {
+                    entry: Err(error),
+                    child: None,
+                },
+            )
+            return
+        }
+    }
+    let mut entries: Vec<(PathBuf, u8, bool)> = Vec::new()
+    for found in listing {
+        match found {
+            Ok(entry) => {
+                let name = entry.file_name().to_string_lossy()
+                if name == "." || name == ".." {
+                    continue
+                }
+                let kind = match entry.file_type() {
+                    Ok(file_type) => {
+                        kind_of_type(&file_type)
+                    }
+                    Err(_) => {
+                        0
+                    }
+                }
+                entries.push((entry.path(), kind, kind == 4))
+            }
+            Err(error) => {
+                push_item(
+                    state,
+                    Item {
+                        entry: Err(error),
+                        child: None,
+                    },
+                )
+            }
+        }
+    }
+    if plan.options.sort {
+        entries.sort_by(compare_entries)
+    }
+    let mut index = 0
+    while index < entries.len() {
+        if quit_requested(state) {
+            return
+        }
+        let item = entries[index].clone()
+        index += 1
+        let mut kind = item.1
+        let symlink = item.2
+        if symlink && plan.options.follow_links {
+            match std::fs::metadata(item.0.as_str()) {
+                Ok(metadata) => {
+                    kind = kind_of(&metadata)
+                    // A link into a directory the job is already inside would
+                    // never end; walkdir reports it instead of descending.
+                    if kind == 2 {
+                        match loop_error(&job, &item.0, &metadata) {
+                            Some(error) => {
+                                push_item(
+                                    state,
+                                    Item {
+                                        entry: Err(error),
+                                        child: None,
+                                    },
+                                )
+                                continue
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                // A broken link cannot be followed, so it stays a link.
+                Err(_) => {}
+            }
+        }
+        if plan.options.hidden && is_hidden(&item.0.as_path()) {
+            continue
+        }
+        let is_dir = kind == 2
+        if ignored_here(plan, &job.rules, &item.0.as_path(), is_dir) {
+            continue
+        }
+        let mut child: Option<Job> = None
+        if is_dir && job.depth + 1 < plan.options.max_depth &&
+            !beyond_device(plan, &job, &item.0.as_path()) {
+            child = Some(child_job(plan, &job, item.0.clone(), job.depth + 1))
+        }
+        push_item(
+            state,
+            Item {
+                entry: Ok(
+                    WalkEntry {
+                        path: item.0,
+                        depth: job.depth + 1,
+                        kind,
+                        symlink,
+                    },
+                ),
+                child,
+            },
+        )
+    }
+}
+
+/// What one worker does until the walk finishes.
+fn run_worker(state: &Arc<Mutex<ParallelState>>, plan: &Arc<Plan>) {
+    loop {
+        let (exit, job) = take_job(state)
+        if exit {
+            return
+        }
+        match job {
+            Some(found) => {
+                read_one_directory(state, plan, found)
+                finish_job(state)
+            }
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            }
+        }
+    }
+}
+
+/// What one worker does when it owns its visitor: read a directory, then hand
+/// the entries that came out to it.
+fn run_worker_visit<F>(
+    state: &Arc<Mutex<ParallelState>>,
+    plan: &Arc<Plan>,
+    visit: &mut F,
+) where F: FnMut(Result<WalkEntry, std::io::Error>) -> WalkState {
+    loop {
+        let (exit, job) = take_job(state)
+        if exit {
+            return
+        }
+        match job {
+            Some(found) => {
+                read_one_directory(state, plan, found)
+                finish_job(state)
+            }
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            }
+        }
+        if !visit_items(state, visit) {
+            return
+        }
+    }
+}
+
+fn enqueue(state: &Arc<Mutex<ParallelState>>, job: Job) {
+    let mut held = state.lock()
+    held.deref_mut().jobs.push(job)
+}
+
+fn take_job(state: &Arc<Mutex<ParallelState>>) -> (bool, Option<Job>) {
+    let mut held = state.lock()
+    let inner = held.deref_mut()
+    if inner.finished || inner.quit {
+        return (true, None)
+    }
+    match inner.jobs.pop() {
+        Some(job) => {
+            inner.active += 1
+            (false, Some(job))
+        }
+        None => {
+            (false, None)
+        }
+    }
+}
+
+fn finish_job(state: &Arc<Mutex<ParallelState>>) {
+    let mut held = state.lock()
+    let inner = held.deref_mut()
+    if inner.active > 0 {
+        inner.active -= 1
+    }
+}
+
+fn push_item(state: &Arc<Mutex<ParallelState>>, item: Item) {
+    let mut held = state.lock()
+    held.deref_mut().items.push(item)
+}
+
+fn take_items(state: &Arc<Mutex<ParallelState>>) -> Vec<Item> {
+    let mut held = state.lock()
+    let inner = held.deref_mut()
+    std::mem::replace(&mut inner.items, Vec::new())
+}
+
+fn quit_requested(state: &Arc<Mutex<ParallelState>>) -> bool {
+    let held = state.lock()
+    held.deref().quit
+}
+
+fn request_quit(state: &Arc<Mutex<ParallelState>>) {
+    let mut held = state.lock()
+    held.deref_mut().quit = true
+}
+
+fn is_idle(state: &Arc<Mutex<ParallelState>>) -> bool {
+    let held = state.lock()
+    let inner = held.deref()
+    // A quit stops the walk where it is: the workers leave the queue behind,
+    // so a queued job must not keep the visitor waiting for it.
+    if inner.quit {
+        return true
+    }
+    inner.jobs.len() == 0 && inner.items.len() == 0 && inner.active == 0
+}
+
+fn finish_all(state: &Arc<Mutex<ParallelState>>) {
+    let mut held = state.lock()
+    held.deref_mut().finished = true
+}

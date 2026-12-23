@@ -1,0 +1,320 @@
+// ! The lossless tree: toml_edit's model, with decor as optional strings.
+// ! `None` decor and repr mean "the default".
+use std::collections::Map
+use std::json
+use std::mem
+
+use pkg::value::Datetime
+use pkg::value::Table
+use pkg::value::Value
+
+/// Text around a key, value or header: before it and after it.
+#[derive(Clone)]
+pub struct Decor {
+    pub pre: Option<String>
+    pub suf: Option<String>
+}
+
+impl Decor {
+    pub fn none() -> Decor {
+        Decor {
+            pre: None,
+            suf: None,
+        }
+    }
+}
+
+/// A key: its decoded name, its text, and the decor of a leaf key (`a = 1`:
+/// around the whole path) and of a dotted key part (`a . b`).
+#[derive(Clone)]
+pub struct Key {
+    pub name: String
+    pub repr: Option<String>
+    pub leaf: Decor
+    pub dotted: Decor
+    /// Byte range in the source, for errors.
+    pub at: usize
+    pub end: usize
+}
+
+impl Key {
+    pub fn new(name: &str) -> Key {
+        Key {
+            name: String::from(name),
+            repr: None,
+            leaf: Decor::none(),
+            dotted: Decor::none(),
+            at: 0,
+            end: 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Kind {
+    Str(String)
+    Int(i64)
+    Float(f64)
+    Bool(bool)
+    Dt(Datetime)
+    Arr(Arr)
+    Inline(Tab)
+}
+
+/// A value with the text around it and its own text.
+#[derive(Clone)]
+pub struct Node {
+    pub kind: Kind
+    pub decor: Decor
+    pub repr: Option<String>
+    /// Byte range of the value in the source; `(0, 0)` when made, not parsed.
+    pub span: (usize, usize)
+}
+
+impl Node {
+    pub fn new(kind: Kind) -> Node {
+        Node {
+            kind,
+            decor: Decor::none(),
+            repr: None,
+            span: (0, 0),
+        }
+    }
+    pub fn type_name(&self) -> &'static str {
+        match &self.kind {
+            Kind::Str(_) => "string"
+            Kind::Int(_) => "integer"
+            Kind::Float(_) => "float"
+            Kind::Bool(_) => "boolean"
+            Kind::Dt(_) => "datetime"
+            Kind::Arr(_) => "array"
+            Kind::Inline(_) => "inline table"
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Arr {
+    pub items: Vec<Node>
+    pub comma: bool
+    pub trailing: Option<String>
+}
+
+#[derive(Clone)]
+pub enum Item {
+    Val(Node)
+    Tab(Tab)
+    Aot(Vec<Tab>)
+}
+
+#[derive(Clone)]
+pub struct Entry {
+    pub key: Key
+    pub item: Item
+}
+
+/// A table: standard, implicit, dotted or inline (entries are then `Val`s and
+/// dotted tables). `decor` is the header's; `hdr` the header's text between the
+/// brackets when it was parsed.
+#[derive(Clone)]
+pub struct Tab {
+    pub entries: Map<String, Entry>
+    pub decor: Decor
+    pub hdr: Option<String>
+    pub implicit: bool
+    pub dotted: bool
+    pub position: Option<i64>
+    /// Byte range of the table's `[header]` (brackets included); `(0, 0)` for
+    /// the root and for inline tables (their node carries the span).
+    pub hdr_span: (usize, usize)
+    pub comma: bool
+    pub trailing: Option<String>
+}
+
+impl Tab {
+    pub fn new() -> Tab {
+        Tab {
+            entries: Map::new(),
+            decor: Decor::none(),
+            hdr: None,
+            implicit: false,
+            dotted: false,
+            position: None,
+            hdr_span: (0, 0),
+            comma: false,
+            trailing: None,
+        }
+    }
+}
+
+/// The table a dotted key's path leads to, created as it goes. The error is
+/// the byte offset of the key at fault and the message.
+pub fn descend<'t>(start: &'t mut Tab, path: &[Key], dotted: bool) -> Result<
+    &'t mut Tab,
+    (usize, usize, String),
+> {
+    let mut table = start
+    for key in path {
+        if !table.entries.contains_key(key.name.as_str()) {
+            let mut made = Tab::new()
+            made.implicit = true
+            made.dotted = dotted
+            table.entries.insert(
+                key.name.clone(),
+                Entry {
+                    key: key.clone(),
+                    item: Item::Tab(made),
+                },
+            )
+        }
+        let entry = table.entries.get_mut(key.name.as_str()).unwrap()
+        table = match &mut entry.item {
+            Item::Aot(list) => list.last_mut().unwrap()
+            Item::Tab(inner) => {
+                if dotted && !inner.implicit {
+                    return Err((key.at, key.end, String::from("duplicate key")))
+                }
+                if dotted {
+                    inner.dotted = true
+                }
+                inner
+            }
+            Item::Val(node) => {
+                return Err(
+                    (
+                        key.at,
+                        key.end,
+                        format("cannot extend value of type {} with a dotted key", node.type_name()),
+                    ),
+                )
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// `path.key = node` inside `table`.
+pub fn insert_kv(table: &mut Tab, path: &[Key], key: Key, node: Node) -> Result<
+    (),
+    (usize, usize, String),
+> {
+    let target = descend(table, path, !path.is_empty())?
+    if !path.is_empty() && !target.implicit {
+        return Err((key.at, key.end, String::from("duplicate key")))
+    }
+    if target.entries.contains_key(key.name.as_str()) {
+        return Err((key.at, key.end, String::from("duplicate key")))
+    }
+    target.entries.insert(
+        key.name.clone(),
+        Entry {
+            key,
+            item: Item::Val(node),
+        },
+    )
+    Ok(())
+}
+
+impl Node {
+    pub fn into_value(self) -> Value {
+        match self.kind {
+            Kind::Str(text) => Value::String(text)
+            Kind::Int(n) => Value::Integer(n)
+            Kind::Float(n) => Value::Float(n)
+            Kind::Bool(b) => Value::Boolean(b)
+            Kind::Dt(d) => Value::Datetime(d)
+            Kind::Arr(arr) => {
+                let mut out = Vec::with_capacity(arr.items.len())
+                for item in arr.items {
+                    out.push(item.into_value())
+                }
+                Value::Array(out)
+            }
+            Kind::Inline(tab) => Value::Table(tab.into_table())
+        }
+    }
+    pub fn to_value(&self) -> Value {
+        self.clone().into_value()
+    }
+}
+
+impl Tab {
+    pub fn into_table(self) -> Table {
+        let mut out: Table = Map::with_capacity(self.entries.len())
+        for (name, entry) in self.entries.into_iter() {
+            out.insert(name, entry.item.into_value())
+        }
+        out
+    }
+}
+
+impl Item {
+    pub fn into_value(self) -> Value {
+        match self {
+            Item::Val(node) => node.into_value()
+            Item::Tab(tab) => Value::Table(tab.into_table())
+            Item::Aot(list) => {
+                let mut out = Vec::with_capacity(list.len())
+                for tab in list {
+                    out.push(Value::Table(tab.into_table()))
+                }
+                Value::Array(out)
+            }
+        }
+    }
+    pub fn to_value(&self) -> Value {
+        self.clone().into_value()
+    }
+}
+
+/// Swap a table out of its slot, leaving an empty one.
+pub fn take_tab(slot: &mut Tab) -> Tab {
+    mem::replace(slot, Tab::new())
+}
+
+impl Node {
+    /// This value as `std::json`; datetimes become their canonical text.
+    pub fn into_json(self) -> json::Value {
+        match self.kind {
+            Kind::Str(text) => json::Value::String(text)
+            Kind::Int(n) => json::Value::Number(json::Number::from_i64(n))
+            Kind::Float(n) => json::Value::Number(json::Number::from_f64(n))
+            Kind::Bool(b) => json::Value::Bool(b)
+            Kind::Dt(d) => json::Value::String(d.canonical())
+            Kind::Arr(arr) => {
+                let mut out = Vec::with_capacity(arr.items.len())
+                for item in arr.items {
+                    out.push(item.into_json())
+                }
+                json::Value::Array(out)
+            }
+            Kind::Inline(tab) => json::Value::Object(tab.into_json())
+        }
+    }
+}
+
+impl Tab {
+    pub fn into_json(self) -> json::Object {
+        let mut out = json::Object::new()
+        for (name, entry) in self.entries.into_iter() {
+            out.insert(name, entry.item.into_json())
+        }
+        out
+    }
+}
+
+impl Item {
+    pub fn into_json(self) -> json::Value {
+        match self {
+            Item::Val(node) => node.into_json()
+            Item::Tab(tab) => json::Value::Object(tab.into_json())
+            Item::Aot(list) => {
+                let mut out = Vec::with_capacity(list.len())
+                for tab in list {
+                    out.push(json::Value::Object(tab.into_json()))
+                }
+                json::Value::Array(out)
+            }
+        }
+    }
+}

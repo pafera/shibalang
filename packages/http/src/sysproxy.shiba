@@ -1,0 +1,110 @@
+//! The operating system's proxy settings as `SystemProxies`. Nothing here
+//! runs unless a caller passes `system_proxies` to `ProxyMatcher::from_system`.
+use std::process::Command
+
+use pkg::proxy::SystemProxies
+
+/// macOS: the settings `scutil --proxy` prints. Empty on any other system or
+/// when `scutil` fails.
+pub fn system_proxies() -> SystemProxies {
+    if std::env::consts::OS != "macos" {
+        return SystemProxies::none()
+    }
+    let Ok(output) = Command::new("/usr/sbin/scutil").arg("--proxy").output() else {
+        return SystemProxies::none()
+    }
+    if !output.status.success() {
+        return SystemProxies::none()
+    }
+    parse_scutil(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Reads `scutil --proxy` output: `HTTPEnable`/`HTTPProxy`/`HTTPPort` (and
+/// `HTTPS*`, `SOCKS*`) and the `ExceptionsList` array. A SOCKS proxy becomes
+/// the `socks5h://` fallback for every scheme. `*.local` reads as `.local`
+/// and `169.254/16` as `169.254.0.0/16`.
+pub fn parse_scutil(text: &str) -> SystemProxies {
+    let mut out = SystemProxies::none()
+    let mut enabled: Vec<(String, String)> = Vec::new()
+    let mut values: Vec<(String, String)> = Vec::new()
+    let mut exceptions: Vec<String> = Vec::new()
+    let mut in_list = false
+    for line in text.lines() {
+        let line = line.trim()
+        if line.starts_with("ExceptionsList") {
+            in_list = true
+            continue
+        }
+        if in_list {
+            if line.starts_with('}') {
+                in_list = false
+                continue
+            }
+            if let Some((_, item)) = line.split_once(" : ") {
+                exceptions.push(exception_entry(item.trim()))
+            }
+            continue
+        }
+        if let Some((key, value)) = line.split_once(" : ") {
+            let key = key.trim().to_string()
+            let value = value.trim().to_string()
+            if key.ends_with("Enable") {
+                enabled.push((key, value))
+            } else {
+                values.push((key, value))
+            }
+        }
+    }
+    let lookup = fn(list: &Vec<(String, String)>, key: &str) -> Option<String> {
+        for pair in list {
+            if pair.0 == key {
+                return Some(pair.1.clone())
+            }
+        }
+        None
+    }
+    let entry = fn(prefix: &str, scheme: &str) -> Option<String> {
+        if lookup(&enabled, &format("{prefix}Enable")).as_deref() != Some("1") {
+            return None
+        }
+        let host = lookup(&values, &format("{prefix}Proxy"))?
+        if host.is_empty() {
+            return None
+        }
+        let host = if host.contains(':') {
+            format("[{host}]")
+        } else {
+            host
+        }
+        match lookup(&values, &format("{prefix}Port")) {
+            Some(port) => Some(format("{scheme}://{host}:{port}"))
+            None => Some(format("{scheme}://{host}"))
+        }
+    }
+    out.http = entry("HTTP", "http")
+    out.https = entry("HTTPS", "http")
+    out.all = entry("SOCKS", "socks5h")
+    if !exceptions.is_empty() {
+        out.no_proxy = Some(exceptions.join(","))
+    }
+    out
+}
+
+/// One `ExceptionsList` item as a `NO_PROXY` entry.
+fn exception_entry(item: &str) -> String {
+    if let Some(rest) = item.strip_prefix("*.") {
+        return format(".{rest}")
+    }
+    if let Some((net, bits)) = item.split_once('/') {
+        let parts = net.split('.').count()
+        if parts < 4 && !net.is_empty() &&
+            net.bytes().all(fn(b) { b.is_ascii_digit() || b == b'.' }) {
+            let mut full = net.to_string()
+            for _ in parts..4 {
+                full.push_str(".0")
+            }
+            return format("{full}/{bits}")
+        }
+    }
+    item.to_string()
+}

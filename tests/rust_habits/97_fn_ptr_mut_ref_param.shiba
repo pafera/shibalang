@@ -1,0 +1,34 @@
+//! stdout:
+//! 10
+//! 8
+//! 13
+//! exit: 0
+
+use std::time::Duration;
+
+struct SendOpts {
+    timeout: Option<Duration>,
+    retries: u32,
+    size: u64,
+}
+
+fn open(a: &str, tune: fn(&mut SendOpts)) -> u64 {
+    let mut o = SendOpts { timeout: None, retries: 1, size: a.len() as u64 };
+    tune(&mut o);
+    o.size + o.retries as u64 + o.timeout.map_or(0, |d| d.as_secs())
+}
+
+fn look(f: fn(&SendOpts) -> u32) -> u32 {
+    let o = SendOpts { timeout: Some(Duration::from_secs(2)), retries: 4, size: 9 };
+    f(&o)
+}
+
+fn named(o: &mut SendOpts) {
+    o.retries = 7;
+}
+
+fn main() {
+    println!("{}", open("abc", named));
+    println!("{}", open("abcd", |o| o.timeout = Some(Duration::from_secs(3))));
+    println!("{}", look(|o| o.retries + o.size as u32));
+}

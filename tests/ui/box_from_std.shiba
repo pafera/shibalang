@@ -1,0 +1,53 @@
+// std's `From<T> for Box<T>`, `From<[T; N]> for Box<[T]>` and
+// `From<&str> for Box<str>`; each row has a checked rustc twin.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+// Accepted (rustc accepts).
+fn d04<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let b: Box<fn(&'a str) -> &'a str> = Box::from(g)
+    b(s)
+}
+fn d16() -> usize {
+    let v: Vec<u8> = Vec::from([1, 2])
+//~ W0006 14:22
+//~ fix: vec![1, 2]
+    let b: Box<[u8]> = Box::from([1, 2])
+    let s: String = String::from("x")
+//~ W0008 18:21
+//~ fix: 
+    let o: Option<u8> = Option::from(3)
+    let w: Vec<f64> = Vec::from([1.0])
+//~ W0006 22:23
+//~ fix: vec![1.0]
+    v.len() + b.len() + s.len() + o.unwrap() as usize + w.len()
+}
+fn d24() -> u8 {
+    let v: Vec<u8> = Vec::from([1u8; 2])
+    let s: String = String::from('c')
+    let c: Box<str> = Box::from("x")
+    v[0] + s.len() as u8 + c.len() as u8
+//~ W0008 31:12
+//~ W0008 31:28
+}
+fn k1(s: &str) -> Box<str> {
+    Box::from(s)
+}
+fn a4() -> u8 {
+    let b: Box<u8> = 3u8.into()
+    *b
+}
+fn a5<T>(t: T) -> Box<T> {
+    Box::from(t)
+}
+fn a12(n: u8) -> u8 {
+    let b: Box<Box<u8>> = Box::from(Box::from(n))
+    **b
+}
+fn x5() -> Box<[u8]> {
+    Box::from([1u8, 2])
+}
+
+fn main() {}

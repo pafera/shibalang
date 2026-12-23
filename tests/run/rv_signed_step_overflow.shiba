@@ -1,0 +1,23 @@
+//! release
+//! stdout:
+//! -9223372036854775806 9223372036854775805
+//! exit: 134
+// A signed add or subtract of a constant still panics when it overflows,
+// in either direction.
+use std::env
+
+fn main() {
+    let k = env::args().len() as i64
+    let mut down: i64 = -9223372036854775805 - k
+    down += 0 - 1
+    down = down + 1
+    let mut up: i64 = 9223372036854775806 - k
+    up -= -1 + 2 * 0
+    up = up - 1
+    println("{down} {up}")
+    let mut i: i64 = 9223372036854775806
+    while i > 0 {
+        i += 1 //~ P0002
+    }
+    println("unreachable {i}")
+}

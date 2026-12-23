@@ -1,0 +1,35 @@
+//! stdout:
+//! false
+//! 5 hello
+//! 3
+//! 7
+//! 2
+//! exit: 0
+// `Arc`, `Box` and `Rc` are `AsRef<T>` of what they hold, so Rust's
+// `arc.as_ref()` reads the shared value (it was E0715).
+use std::rc::Rc
+use std::sync::Arc
+use std::sync::Notify
+use std::time::Duration
+
+fn wait(notify: &Notify) -> bool {
+    notify.notified_timeout(Duration::from_millis(1))
+}
+
+fn first<T, P>(pointer: &P) -> &T where P: AsRef<T> {
+    pointer.as_ref()
+}
+
+fn main() {
+    let notify = Arc::new(Notify::new())
+    println("{}", wait(notify.as_ref()))
+    let boxed = Box::new(String::from("hello"))
+    let text: &String = boxed.as_ref()
+    println("{} {text}", text.len())
+    let shared = Rc::new(vec![1, 2, 3])
+    println("{}", shared.as_ref().len())
+    let arc = Arc::new(7)
+    println("{}", *first(&arc))
+    let rc = Rc::new(2u8)
+    println("{}", *first(&rc))
+}

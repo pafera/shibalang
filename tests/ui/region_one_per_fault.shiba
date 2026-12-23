@@ -1,0 +1,43 @@
+// One report per borrow that does not live long enough (rustc E0597).
+struct Spec {
+    name: String
+}
+
+struct Call {
+    spec: &'static Spec
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+fn moved_in() -> usize {
+    let s = String::from("a")
+    let r = s.as_str()
+    let f = move fn() -> usize { keep(r) }
+//~ E0805 17:34
+    f()
+}
+
+fn by_ref() -> usize {
+    let s = String::from("a")
+    let f = fn() -> usize { keep(s.as_str()) }
+//~ E0805 24:29
+    f()
+}
+
+fn field() -> usize {
+    let spec = Spec { name: "ls".to_string() }
+    let c = Call { spec: &spec }
+//~ E0810 31:13
+    c.spec.name.len()
+}
+
+fn ok() -> usize {
+    let f = move fn() -> usize { keep("a") }
+    f()
+}
+
+fn main() {
+    let _ = moved_in() + by_ref() + field() + ok()
+}

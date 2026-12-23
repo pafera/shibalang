@@ -1,0 +1,42 @@
+//! stdout:
+//! 6 5 7
+//! 15
+//! (9, 6) true false
+
+// `&mut` takes any pattern: a name (then not itself `mut`), `ref`,
+// `ref mut`; `&(mut x)` is a `mut` name behind a `&T`.
+
+fn low(n: &i32) -> bool {
+    match n {
+        &(0..=2) => true
+        _ => false
+    }
+}
+
+fn main() {
+    let mut n = 5
+    let &(mut a) = &n
+    a += 1
+    let &mut b = &mut n
+    let &mut mut c = &mut n
+    c += 2
+    println("{a} {b} {c}")
+
+    let &mut ref mut w = &mut n
+    *w += 10
+    let &mut ref r = &mut n
+    println("{r}")
+
+    let mut t = (1, 2)
+    let &mut (ref mut z, _) = &mut t
+    *z = 7
+    match &mut t {
+        &mut (ref mut p, q) => *p += q
+    }
+    if let Some(&mut ref mut s) = Some(&mut t.1) {
+        *s += 1
+    }
+    let f = |&mut ref mut v: &mut i32| *v *= 2
+    f(&mut t.1)
+    println("{:?} {} {}", t, low(&2), low(&3))
+}

@@ -1,0 +1,104 @@
+//! stdout:
+//! 4 ["a", "b", "", "c"]
+//! 1 [""]
+//! 2 ["", ""]
+//! 5 ["", "a", "b", "c", ""]
+//! 3 ["a", "b", "c"]
+//! 2 ["one", "two"]
+//! 2 ["é", "é"]
+//! 2 ["a", "b,c,d"]
+//! 0 []
+//! 3 ["c", "b", "a"]
+//! Some(("k", "v=w")) None
+//! Some(("k=v", "w")) None
+//! 4 ["the", "quick", "brown", "fox"]
+//! 0 []
+//! 0 []
+//! 3 ["a", "b", "c"]
+//! 3 ["a", "", "b"]
+//! 0 []
+//! 1 [""]
+//! [hi] [hi  ] [  hi]
+//! [wide] []
+//! [hixx] [xxhi]
+//! [a/b] [hi]
+//! Some("rest") None
+//! Some("file") None
+//! Some(0) Some(15) None
+//! Some(4) Some(21)
+//! Some(3)
+//! true false true
+//! true true false
+//! true true true
+//! true Some(12)
+//! a cat sat on a mat
+//! The caT saT on The maT
+//! ba
+//! -a-b-c-
+//! e-e
+//! nothing
+//!
+//! hé llo
+//! false true false
+//! mixed_case_words
+//! MIXED/CASE/WORDS
+//! exit: 0
+fn show(parts: Vec<&str>) {
+    println("{} {parts:?}", parts.len())
+}
+
+fn main() {
+    show("a,b,,c".split(",").collect())
+    show("".split(",").collect())
+    show(",".split(",").collect())
+    show("abc".split("").collect())
+    show("a--b--c".split("--").collect())
+    show("one two".split(' ').collect())
+    show("éxé".split('x').collect())
+    show("a,b,c,d".splitn(2, ",").collect())
+    show("a,b,c,d".splitn(0, ",").collect())
+    show("a,b,c".rsplit(",").collect())
+    println("{:?} {:?}", "k=v=w".split_once("="), "kv".split_once("="))
+    println("{:?} {:?}", "k=v=w".rsplit_once("="), "kv".rsplit_once("="))
+    show("  the  quick\tbrown\nfox  ".split_whitespace().collect())
+    show("".split_whitespace().collect())
+    show("   ".split_whitespace().collect())
+    show("a\nb\x0d\nc\n".lines().collect())
+    show("a\n\nb".lines().collect())
+    show("".lines().collect())
+    show("\n".lines().collect())
+    // trim
+    println("[{}] [{}] [{}]", "  hi  ".trim(), "  hi  ".trim_start(), "  hi  ".trim_end())
+    println("[{}] [{}]", "\u{3000}wide\u{3000}".trim(), "".trim())
+    println("[{}] [{}]", "xxhixx".trim_start_matches('x'), "xxhixx".trim_end_matches("xx"))
+    println("[{}] [{}]", "//a/b//".trim_matches('/'), "xxhixx".trim_matches("xx"))
+    println("{:?} {:?}", "prefix-rest".strip_prefix("prefix-"), "prefix-rest".strip_prefix("nope"))
+    println("{:?} {:?}", "file.rs".strip_suffix(".rs"), "file.rs".strip_suffix(".py"))
+    // find
+    let text = "the cat sat on the mat"
+    println("{:?} {:?} {:?}", text.find("the"), text.rfind("the"), text.find("dog"))
+    println("{:?} {:?}", text.find('c'), text.rfind('t'))
+    println("{:?}", "añb".find('b'))
+    println("{} {} {}", text.contains("sat"), text.contains('z'), text.contains(""))
+    println("{} {} {}", text.starts_with("the"), text.starts_with('t'), text.starts_with("The"))
+    println("{} {} {}", text.ends_with("mat"), text.ends_with('t'), text.ends_with(""))
+    let needle = String::from("on")
+    println("{} {:?}", text.contains(&needle), text.find(&needle))
+    // replace
+    println("{}", text.replace("the", "a"))
+    println("{}", text.replace('t', "T"))
+    println("{}", "aaa".replace("aa", "b"))
+    println("{}", "abc".replace("", "-"))
+    println("{}", "é-é".replace('é', "e"))
+    println("{}", "nothing".replace("zzz", "y"))
+    println("{}", "".replace("a", "b"))
+    // split_at, boundaries
+    let (left, right) = "héllo".split_at(3)
+    println("{left} {right}")
+    println("{} {} {}", "héllo".is_char_boundary(2), "héllo".is_char_boundary(3), "héllo".is_char_boundary(9))
+    // String forwards the same methods
+    let owned = String::from("  Mixed Case Words  ")
+    println("{}", owned.trim().to_lowercase().replace(" ", "_"))
+    let joined: Vec<String> = owned.split_whitespace().map(fn(w: &str) -> String { w.to_uppercase() }).collect()
+    println("{}", joined.join("/"))
+}

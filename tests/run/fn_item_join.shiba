@@ -1,0 +1,153 @@
+//! stdout:
+//! 2 0 2 10
+//! 3 8 1 -5 7
+//! b ab b
+//! 11 12 4 5
+//! Some(3) 9
+// Two function items join as a `fn` pointer.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn dec(x: i64) -> i64 {
+    x - 1
+}
+
+fn gen<T>(x: T) -> T {
+    x
+}
+
+fn apply<F>(f: F, x: i64) -> i64 where F: Fn(i64) -> i64 {
+    f(x)
+}
+
+fn by(n: i64) -> i64 {
+    let f = match n {
+        0 => inc
+        1 => dec
+        2 => gen
+        3 => return 100
+        4 => i64::abs
+        _ => {
+            let g = twice
+            g
+        }
+    }
+    f(n)
+}
+
+fn twice(x: i64) -> i64 {
+    x * 2
+}
+
+fn tail(a: &str) -> &str {
+    &a[1..]
+}
+
+fn whole(a: &str) -> &str {
+    a
+}
+
+fn pick(b: bool, s: &str) -> &str {
+    let f = if b {
+        tail
+    } else {
+        whole
+    }
+    f(s)
+}
+
+struct W<T> { f: T }
+
+impl W<i64> {
+    fn get(&self) -> i64 {
+        self.f
+    }
+    fn got(&self) -> i64 {
+        self.f + 1
+    }
+}
+
+fn some(x: i64) -> Option<i64> {
+    Some(x)
+}
+
+fn main() {
+    let yes = inc(0) == 1
+    let no = !yes
+    let f = if yes {
+        inc
+    } else {
+        dec
+    }
+    let g = if no {
+        inc
+    } else {
+        dec
+    }
+    let h = if no {
+        dec
+    } else if no {
+        gen
+    } else {
+        inc
+    }
+    let k = if yes {
+        if no {
+            inc
+        } else {
+            twice
+        }
+    } else {
+        dec
+    }
+    println("{} {} {} {}", f(1), g(1), h(1), k(5))
+    println("{} {} {} {} {}", by(2) + 1, by(1) + 8, by(0), dec(by(4) - 8), by(3) - 93)
+    let owned = "ab".to_string()
+    println("{} {} {}", pick(yes, &owned), pick(no, &owned), pick(yes, &owned))
+    println(
+        "{} {} {} {}",
+        apply(
+            if yes {
+                inc
+            } else {
+                dec
+            },
+            10,
+        ),
+        apply(
+            match no {
+                true => dec
+                false => gen
+            },
+            12,
+        ),
+        if let Some(1) = Some(2) {
+            inc
+        } else {
+            dec
+        }(5),
+        if yes {
+            W::get
+        } else {
+            W::got
+        }(&W { f: 5 }),
+    )
+    let c = if no {
+        some
+    } else {
+        if yes {
+            some
+        } else {
+            Some
+        }
+    }
+    let size = if yes {
+        unsafe {
+            gen::<i64>
+        }
+    } else {
+        inc
+    }
+    println("{:?} {}", c(3), size(9))
+}

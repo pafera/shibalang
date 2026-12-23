@@ -1,0 +1,8 @@
+//! stdout:
+//! b
+//! exit: 134
+fn main() {
+    let mut s = String::from("ab")
+    println("{}", s.remove(1))
+    println("{}", s.remove(1))
+}

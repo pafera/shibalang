@@ -1,0 +1,19 @@
+// A `&T` coerces through references, `Box` and `Deref`, never through a raw
+// pointer, not even in `unsafe`.
+fn total(v: &[i64]) -> i64 {
+    v[0]
+}
+
+fn main() {
+    let x: i32 = 5
+    let p = &x as *const i32
+    let r: &i32 = &p //~ E0710 10:19
+    let v = vec![1, 2]
+    let q = &v as *const Vec<i64>
+    println("{r} {}", total(&q)) //~ E0710 13:29
+    let b = Box::new(q)
+    unsafe {
+        println("{}", total(&b)) //~ E0710 16:29
+        println("{}", total(&*q))
+    }
+}

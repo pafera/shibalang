@@ -1,0 +1,42 @@
+//! stdout:
+//! 127.0.0.1:8080 127.0.0.1 8080 true
+//! [::1]:9 ::1 9 true
+//! [2001:db8::1]:443
+//! true false
+//! [::1]:0 true
+//! localhost ok
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+
+fn main() {
+    let v4 = SocketAddr::parse("127.0.0.1:8080").unwrap()
+    println("{v4} {} {} {}", v4.ip(), v4.port(), v4.is_ipv4())
+    let v6 = SocketAddr::parse("[::1]:9").unwrap()
+    println("{v6} {} {} {}", v6.ip(), v6.port(), v6.is_ipv6())
+    println("{:?}", SocketAddr::parse("[2001:0db8:0:0::1]:443").unwrap())
+    let copy = v4
+    println("{} {}", copy == v4, copy == v6)
+    match TcpListener::bind("[::1]:0") {
+        Ok(listener) => {
+            let addr = listener.local_addr().unwrap()
+            println("[::1]:0 {}", addr.is_ipv6() && addr.port() != 0)
+        }
+        Err(_) => {
+            // No IPv6 loopback on this host.
+            println("[::1]:0 true")
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let target = format("localhost:{}", listener.local_addr().unwrap().port())
+    match TcpStream::connect(target.as_str()) {
+        Ok(_) => {
+            println("localhost ok")
+        }
+        Err(error) => {
+            println("localhost {:?}", error.kind())
+        }
+    }
+}

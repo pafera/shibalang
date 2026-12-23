@@ -1,0 +1,53 @@
+trait Tr {
+    fn go(&self) -> i32
+}
+
+impl Tr for i32 {
+    fn go(&self) -> i32 {
+        *self
+    }
+}
+
+fn call<T>(x: T) -> i32 where T: Tr {
+    x.go()
+}
+
+fn twice<F>(f: F) -> i32 where F: Fn() -> i32 {
+    f() + f()
+}
+
+fn apply<F>(f: F) -> i32 where F: Fn(i32) -> i32 {
+    f(1)
+}
+
+struct Holder<T> {
+    v: T
+}
+
+impl<T> Holder<T> where T: Tr {
+    fn show(&self) -> i32 {
+        self.v.go()
+    }
+}
+
+fn main() {
+    let a = call(true) //~ E0744 34:13
+    let mut n = 0
+    let c = fn() -> i32 {
+        n += 1
+        n
+    }
+    let b = twice(c) //~ E0744 40:13
+    let s = String::from("abc")
+    let d = move fn() -> i32 {
+        let t = s
+        t.len() as i32
+    }
+    let e = twice(d) //~ E0744 46:13
+    let f = apply(fn(x: String) -> String { //~ E0744 47:13
+        x
+    })
+    let h = Holder { v: false }
+    let g = h.show() //~ E0744 51:15
+    let ok = call(5i32) + apply(fn(x: i32) -> i32 { x + 1 })
+}

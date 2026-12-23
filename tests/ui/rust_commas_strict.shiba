@@ -1,0 +1,12 @@
+//~ strict
+//~ E0901 1:1
+//~ W0006 6:11
+//~ fix:
+struct P {
+    x: i64,
+}
+
+fn main() {
+    let p = P { x: 1 }
+    println("{}", p.x)
+}

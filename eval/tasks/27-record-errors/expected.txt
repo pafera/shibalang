@@ -1,0 +1,9 @@
+ok alice 91
+ok bob 100
+error: score out of range: 101
+error: not a number: x
+error: expected 2 fields, got 3
+error: expected 2 fields, got 1
+error: expected 2 fields, got 0
+ok grace 0
+valid 3 invalid 5

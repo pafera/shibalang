@@ -1,0 +1,70 @@
+// before a
+use std::a
+// header
+use std::b  // tb
+
+fn empty() {
+    // inside empty
+}
+
+fn last() {
+    let x = 1
+    // before close
+}
+
+#[derive(Debug)]  // after attr
+struct S {
+    a: i32
+    // dangling in struct
+}
+
+enum E {
+    /// doc a
+    A
+    B  // trailing b
+    C {
+        /// doc field
+        x: i32
+        // dangling in variant
+    }
+    // dangling in enum
+}
+
+fn call() {
+    foo(
+        1,  // one
+        // before two
+        2,
+        // end of args
+    )
+    let t = [
+        1,  // one
+        2,
+    ]
+    x.bar(
+        a,  // first
+        b,
+    )
+    foo(a)  // after the call
+    let p = P {
+        // only a comment
+    }
+}
+
+trait T {
+    fn f(&self)
+    // end of trait
+}
+
+impl T for S {
+    // empty impl
+}
+
+fn params(
+    a: i32,  // first
+    b: i32,
+) {}
+
+// eof comment
+//
+////x

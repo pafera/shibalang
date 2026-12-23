@@ -1,0 +1,302 @@
+//! `shibac import`: writes what `shiba_rsimport` read (docs/design/importer.md §3).
+
+use std::fmt::Write;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{json, Value};
+use shiba_diag::ErrorSink;
+use shiba_pkg::{resolve_in, Locked, ResolveOptions};
+use shiba_rsimport::{Imported, Kind, Options, Package};
+use shiba_span::SourceMap;
+
+use crate::cli::Globals;
+use crate::context::default_std;
+use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
+use crate::report::Report;
+
+/// `shibac import`.
+pub fn import(
+    globals: &Globals,
+    source: &Path,
+    dest: &Path,
+    members: &[String],
+    fix: bool,
+    check: bool,
+) -> Report {
+    let (source, dest) = match places(source, dest) {
+        Ok(places) => places,
+        Err(why) => return Report::usage(why),
+    };
+    let options = Options {
+        members: members.to_vec(),
+        shibac: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    let mut imported = match shiba_rsimport::import(&source, &options) {
+        Ok(imported) => imported,
+        Err(shiba_rsimport::Error::Project(why)) => return Report::usage(why),
+        Err(shiba_rsimport::Error::Internal(why)) => return Report::internal(why),
+    };
+    let std = globals.std_path.clone().or_else(default_std);
+    if let Some(std) = std.as_deref().filter(|std| !std.join("src").is_dir()) {
+        return Report::usage(format!("`{}` holds no `std`", std.display()));
+    }
+    let std = std.as_deref();
+    port::hidden(&mut imported, std);
+    // Beside `dest`, so the rename stays on one file system.
+    let mut staging = dest.clone().into_os_string();
+    staging.push(format!(".import-{}", std::process::id()));
+    let staging = PathBuf::from(staging);
+    let written = write(&staging, &imported, std)
+        .and_then(|()| resolve(&staging, &imported.packages))
+        .and_then(|()| install(&staging, &dest));
+    if let Err(why) = written {
+        // This run made it: `write` refuses a directory that exists.
+        if !why.foreign {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        return Report::internal(why.text);
+    }
+    if !check {
+        return report(
+            &dest,
+            &imported,
+            &port::unchecked(&imported, "`--no-check`"),
+        );
+    }
+    // A compiler crash from here on leaves a whole project.
+    let checked = port::check(&dest, &imported, globals, fix);
+    if let Err(why) = write_port(&dest, &imported, Some(&checked), std) {
+        return Report::internal(why.text);
+    }
+    report(&dest, &imported, &checked)
+}
+
+/// Both directories, canonical, once they are fit to use.
+fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let shown = dest.display();
+    let source = source
+        .canonicalize()
+        .map_err(|why| format!("`{}`: {why}", source.display()))?;
+    if !source.join("Cargo.toml").is_file() {
+        return Err(format!("`{}` has no `Cargo.toml`", source.display()));
+    }
+    // `symlink_metadata` also sees a link that leads nowhere.
+    let dest = if fs::symlink_metadata(dest).is_ok() {
+        let dest = dest
+            .canonicalize()
+            .map_err(|why| format!("`{shown}`: {why}"))?;
+        let mut entries = fs::read_dir(&dest).map_err(|why| format!("`{shown}`: {why}"))?;
+        if entries.next().is_some() {
+            return Err(format!("`{shown}` is not empty"));
+        }
+        dest
+    } else {
+        let name = dest
+            .file_name()
+            .ok_or_else(|| format!("`{shown}` is not a directory name"))?;
+        let parent = match dest.parent() {
+            Some(parent) if parent != Path::new("") => parent,
+            _ => Path::new("."),
+        };
+        parent
+            .canonicalize()
+            .map_err(|why| format!("`{}`: {why}", parent.display()))?
+            .join(name)
+    };
+    if dest.starts_with(&source) || source.starts_with(&dest) {
+        return Err(format!(
+            "`{}` and `{}`: one is inside the other",
+            source.display(),
+            dest.display()
+        ));
+    }
+    Ok((source, dest))
+}
+
+/// Why nothing was written.
+struct Failure {
+    text: String,
+    /// The staging directory is another's.
+    foreign: bool,
+}
+
+fn failure(path: &Path, why: impl std::fmt::Display) -> Failure {
+    Failure {
+        text: format!("`{}`: {why}", path.display()),
+        foreign: false,
+    }
+}
+
+fn write(staging: &Path, imported: &Imported, std: Option<&Path>) -> Result<(), Failure> {
+    fs::create_dir(staging).map_err(|why| Failure {
+        foreign: true,
+        ..failure(staging, why)
+    })?;
+    for file in &imported.files {
+        let plain = file
+            .path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        if !plain {
+            return Err(failure(&file.path, "leads out of the new project"));
+        }
+        let path = staging.join(&file.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+        }
+        fs::write(&path, &file.contents).map_err(|why| failure(&path, why))?;
+    }
+    write_port(staging, imported, None, std)
+}
+
+fn write_port(
+    root: &Path,
+    imported: &Imported,
+    checked: Option<&[Checked]>,
+    std: Option<&Path>,
+) -> Result<(), Failure> {
+    let text = port::write(root, imported, checked, std);
+    let port = root.join("PORT.md");
+    fs::write(&port, text.port).map_err(|why| failure(&port, why))?;
+    let rest = root.join(port::REST);
+    let Some(text) = text.rest else {
+        let _ = fs::remove_file(rest);
+        return Ok(());
+    };
+    fs::write(&rest, text).map_err(|why| failure(&rest, why))
+}
+
+/// Every manifest must resolve as written, without the network.
+fn resolve(staging: &Path, packages: &[Package]) -> Result<(), Failure> {
+    for package in packages {
+        let root = staging.join(&package.dir);
+        let mut sink = ErrorSink::new();
+        let mut sources = SourceMap::new();
+        let options = ResolveOptions {
+            locked: Locked::read(&root),
+            offline: true,
+        };
+        if resolve_in(&root, &mut sink, &mut sources, &options).is_none() {
+            let why: Vec<String> = sink.take().into_iter().map(|diag| diag.message).collect();
+            // The staging directory is gone by the time this is read.
+            let root = format!("{}{}", staging.display(), std::path::MAIN_SEPARATOR);
+            let why = why.join("; ").replace(&root, "");
+            return Err(failure(&package.dir.join("shiba.toml"), why));
+        }
+    }
+    Ok(())
+}
+
+fn install(staging: &Path, dest: &Path) -> Result<(), Failure> {
+    if dest.exists() {
+        // Removes only an empty directory.
+        fs::remove_dir(dest).map_err(|why| failure(dest, why))?;
+    }
+    fs::rename(staging, dest).map_err(|why| failure(dest, why))
+}
+
+fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
+    let mut report = Report::new();
+    let mut text = String::new();
+    let mut total = 0;
+    for (package, checked) in imported.packages.iter().zip(checked) {
+        total += checked.errors.len();
+        let errors = match &checked.failed {
+            Some(why) => format!("not checked: {why}"),
+            None => format!("{} errors", checked.errors.len()),
+        };
+        let _ = writeln!(
+            text,
+            "imported `{}` to `{}`: {} files, {} lines, {errors}",
+            package.name,
+            dest.join(&package.dir).display(),
+            package.files,
+            package.lines
+        );
+    }
+    let _ = writeln!(
+        text,
+        "`{}` says what is left to do",
+        dest.join("PORT.md").display()
+    );
+    report.text = Some(text);
+    report.artifacts = imported
+        .packages
+        .iter()
+        .map(|package| dest.join(&package.dir).join("shiba.toml"))
+        .chain([dest.join("PORT.md")])
+        .map(|path| path.display().to_string())
+        .collect();
+    let packages: Vec<Value> = imported
+        .packages
+        .iter()
+        .zip(checked)
+        .map(|(package, checked)| {
+            let programs: serde_json::Map<String, Value> = (checked.programs.iter())
+                .map(|(name, count)| (name.clone(), json!(count.as_ref().ok())))
+                .collect();
+            let unmapped: Vec<Value> = package
+                .unmapped
+                .iter()
+                .map(|dep| json!({"name": dep.name, "dev": dep.dev, "target": dep.target}))
+                .collect();
+            json!({
+                "name": package.name,
+                "path": dir_name(package),
+                "cargo": package.cargo,
+                "files": package.files,
+                "lines": package.lines,
+                "tests": package.tests,
+                "unmapped": unmapped,
+                "rules": package.rules,
+                "compared": package.compared,
+                "skipped": package.skipped,
+                "formatted": package.formatted,
+                "errors": checked.failed.is_none().then_some(checked.errors.len()),
+                "programs": programs,
+                "fixes": checked.fixes,
+                "failed": checked.failed,
+            })
+        })
+        .collect();
+    let places = Places::new(dest, imported);
+    let findings: Vec<Value> = imported
+        .findings
+        .iter()
+        .map(|found| {
+            json!({
+                "kind": match found.kind {
+                    Kind::Check => "check",
+                    Kind::NotConverted => "not_converted",
+                    Kind::Manifest => "manifest",
+                },
+                "file": slashed(&found.file),
+                "line": found.line,
+                "text": found.text,
+                "shiba": places.line(found).map(|(source, line)| {
+                    json!({"file": slashed(&source.out), "line": line})
+                }),
+            })
+        })
+        .collect();
+    let causes: Vec<Value> = port::causes(imported, checked)
+        .into_iter()
+        .map(|(cause, problems)| {
+            let (kind, code, text) = match cause {
+                Cause::Crate(name) => ("crate", String::new(), name),
+                Cause::Follows => ("follows", String::new(), String::new()),
+                Cause::Other(code, text) => ("code", code, text),
+            };
+            json!({"kind": kind, "code": code, "text": text, "errors": problems.len()})
+        })
+        .collect();
+    report.data = json!({
+        "root": dest.display().to_string(),
+        "packages": packages,
+        "findings": findings,
+        "errors": checked.iter().any(|checked| checked.failed.is_none()).then_some(total),
+        "causes": causes,
+    });
+    report
+}

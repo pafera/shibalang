@@ -1,0 +1,6 @@
+//! `{:x}` prints an integer, and neither a string nor a bool is one.
+
+fn main() {
+    println("{:x}", "text") //~ E0732 4:21
+    println("{:b}", true) //~ E0732 5:21
+}

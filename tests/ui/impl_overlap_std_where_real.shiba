@@ -1,0 +1,34 @@
+// The real overlaps still reject. With `S: Clone` derived, std's
+// `impl<T> Clone for Box<T> where T: Clone` applies, so a second
+// `Clone for Box<S>` conflicts (rustc E0119, shibac E0119); likewise
+// `Into<D> for S` against std's blanket once `D: From<S>` holds.
+#[derive(Clone)]
+struct S {
+    x: i32
+}
+
+impl Clone for Box<S> {
+//~ E0119 10:1
+    fn clone(&self) -> Self {
+        Box::new(S { x: self.x })
+    }
+}
+
+struct D {
+    y: i32
+}
+
+impl From<S> for D {
+    fn from(v: S) -> Self {
+        D { y: v.x }
+    }
+}
+
+impl Into<D> for S {
+//~ E0119 27:1
+    fn into(self) -> D {
+        D { y: self.x }
+    }
+}
+
+fn main() {}

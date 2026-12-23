@@ -1,0 +1,45 @@
+//! stdout:
+//! prod
+//! debug_assertions true
+//! test false
+//! os ok arch ok family ok
+//! combinators ok
+//! exit: 0
+// `cfg(pred)` is a `bool` expression, answered at compile time by the
+// same evaluator `#[cfg(..)]` uses — Rust's `cfg!`, minus the `!`. A dead
+// branch is still type-checked, so `mode` below compiles under `shibac test`
+// as well as `shibac build`.
+use std::env::consts
+
+fn mode() -> &'static str {
+    if cfg(test) { "test" } else { "prod" }
+}
+
+#[cfg(debug_assertions)]
+fn attr_debug() -> bool {
+    true
+}
+
+#[cfg(not(debug_assertions))]
+fn attr_debug() -> bool {
+    false
+}
+
+fn main() {
+    println("{}", mode())
+    println("debug_assertions {}", cfg(debug_assertions))
+    println("test {}", cfg(test))
+    // The value agrees with the `#[cfg]` attribute on the same predicate.
+    assert(cfg(debug_assertions) == attr_debug(), "debug_assertions")
+    assert(cfg(not(debug_assertions)) == !attr_debug(), "not")
+    println(
+        "os {} arch {} family {}",
+        if cfg(target_os = "macos") == (consts::OS == "macos") { "ok" } else { consts::OS },
+        if cfg(target_arch = "aarch64") == (consts::ARCH == "aarch64") { "ok" } else { consts::ARCH },
+        if cfg(unix) == (consts::FAMILY == "unix") { "ok" } else { consts::FAMILY },
+    )
+    let either = cfg(any(unix, windows)) == (consts::FAMILY == "unix" || consts::FAMILY == "windows")
+    let both = cfg(all(unix, not(windows))) == (consts::FAMILY == "unix")
+    let nested = cfg(not(any(windows, target_os = "wasi"))) == (consts::FAMILY == "unix")
+    println("combinators {}", if either && both && nested { "ok" } else { "wrong" })
+}

@@ -1,0 +1,11 @@
+fn main() {
+    let x: bool = true
+    match x {
+        _ => {
+            return
+        }
+        true => { //~ W0001 7:9
+            return
+        }
+    }
+}

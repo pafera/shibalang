@@ -1,0 +1,13 @@
+//! stdout:
+//! 0,1,2,done
+//! exit: 0
+
+use std::fmt::Write;
+fn main() {
+    let mut out = String::new();
+    for i in 0..3 {
+        write!(out, "{},", i).unwrap();
+    }
+    writeln!(&mut out, "done").unwrap();
+    print!("{}", out);
+}

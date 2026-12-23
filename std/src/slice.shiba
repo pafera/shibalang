@@ -1,0 +1,2468 @@
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::intrinsics
+use std::iter::DoubleEndedIterator
+use std::iter::ExactSizeIterator
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::libc
+use std::marker::Copy
+use std::mem
+use std::ops::Bound
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::Range
+use std::ops::RangeFrom
+use std::ops::RangeFull
+use std::ops::RangeInclusive
+use std::ops::RangeTo
+use std::ops::RangeToInclusive
+use std::option::Option
+use std::panic::index_oob
+use std::panic::panic_with
+use std::panic::range_oob
+use std::result::Result
+
+/// The exclusive end of the range `..=end` over `len` values.
+#[track_caller]
+pub(package) fn inclusive_end(end: usize, len: usize) -> usize {
+    if end >= len {
+        index_oob(end, len)
+    }
+    end + 1
+}
+
+impl<T> [T] {
+    /// The address of the first element.
+    pub fn as_ptr(&self) -> *const T {
+        intrinsics::slice_ptr(self)
+    }
+    /// The address of the first element, mutably.
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        intrinsics::slice_ptr_mut(self)
+    }
+    /// The number of elements.
+    #[inline]
+    pub fn len(&self) -> usize {
+        intrinsics::slice_len(self)
+    }
+    /// Whether there are no elements.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The first element.
+    pub fn first(&self) -> Option<&T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(&self[0])
+    }
+    /// The last element.
+    pub fn last(&self) -> Option<&T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(&self[self.len() - 1])
+    }
+    /// The first element, mutably.
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(&mut self[0])
+    }
+    /// The last element, mutably.
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(&mut self[self.len() - 1])
+    }
+    /// The element at `index`, when it is in range.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len() {
+            return None
+        }
+        Some(&self[index])
+    }
+    /// The element at `index`, mutably, when it is in range.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.len() {
+            return None
+        }
+        Some(&mut self[index])
+    }
+    /// The elements from `start` on; `str::slice_from`'s twin.
+    #[track_caller]
+    pub fn slice_from(&self, start: usize) -> &[T] {
+        self.slice(start, self.len())
+    }
+    /// `slice`, under `str::slice_range`'s name.
+    #[track_caller]
+    pub fn slice_range(&self, start: usize, end: usize) -> &[T] {
+        self.slice(start, end)
+    }
+    /// The elements between `start` and `end`.
+    #[track_caller]
+    pub fn slice(&self, start: usize, end: usize) -> &[T] {
+        if start > end || end > self.len() {
+            range_oob(start, end, self.len())
+        }
+        unsafe {
+            intrinsics::slice_range(self, start, end)
+        }
+    }
+    /// The elements between `start` and `end`, mutably.
+    #[track_caller]
+    fn slice_mut(&mut self, start: usize, end: usize) -> &mut [T] {
+        if start > end || end > self.len() {
+            range_oob(start, end, self.len())
+        }
+        unsafe {
+            intrinsics::slice_from_raw_parts_mut(
+                intrinsics::ptr_offset(self.as_ptr(), start as isize) as *mut T,
+                end - start,
+            )
+        }
+    }
+    /// Exchange the elements at `a` and `b`.
+    #[track_caller]
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if a >= self.len() || b >= self.len() {
+            index_oob(
+                if a >= self.len() {
+                    a
+                } else {
+                    b
+                },
+                self.len(),
+            )
+        }
+        if a == b {
+            return
+        }
+        // Move whole elements: neither is dropped, so no drop glue runs.
+        let left = unsafe {
+            intrinsics::ptr_offset(self.as_ptr(), a as isize)
+        }
+        let right = unsafe {
+            intrinsics::ptr_offset(self.as_ptr(), b as isize)
+        }
+        let held = unsafe {
+            intrinsics::ptr_read(left)
+        }
+        unsafe {
+            intrinsics::ptr_write(left as *mut T, intrinsics::ptr_read(right))
+        }
+        unsafe {
+            intrinsics::ptr_write(right as *mut T, held)
+        }
+    }
+    /// Reverse the order of the elements.
+    pub fn reverse(&mut self) {
+        let mut left = 0
+        let mut right = self.len()
+        while left < right {
+            right -= 1
+            if left >= right {
+                return
+            }
+            self.swap(left, right)
+            left += 1
+        }
+    }
+    /// Whether `value` appears in the slice.
+    pub fn contains(&self, value: &T) -> bool where T: PartialEq<T> {
+        let mut index = 0
+        while index < self.len() {
+            if self[index].eq(value) {
+                return true
+            }
+            index += 1
+        }
+        false
+    }
+    /// The position of `value`, when it appears.
+    pub fn position(&self, value: &T) -> Option<usize> where T: PartialEq<T> {
+        let mut index = 0
+        while index < self.len() {
+            if self[index].eq(value) {
+                return Some(index)
+            }
+            index += 1
+        }
+        None
+    }
+    /// The index `value` would be inserted at to keep the slice sorted.
+    pub fn binary_search(&self, value: &T) -> Result<usize, usize> where T: Ord {
+        let mut low = 0
+        let mut high = self.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            match self[middle].cmp(value) {
+                Ordering::Less => {
+                    low = middle + 1
+                }
+                Ordering::Greater => {
+                    high = middle
+                }
+                Ordering::Equal => {
+                    return Ok(middle)
+                }
+            }
+        }
+        Err(low)
+    }
+}
+
+/// Whether `left` and `right` hold the same bytes. A string-literal pattern
+/// tests with this.
+pub fn str_equal(left: &str, right: &str) -> bool {
+    let left = left.as_bytes()
+    let right = right.as_bytes()
+    if left.len() != right.len() {
+        return false
+    }
+    if left.len() <= 8 {
+        // Short: a byte loop beats the out-of-line `memcmp`.
+        let a = left.as_ptr()
+        let b = right.as_ptr()
+        let mut at = 0
+        while at < left.len() {
+            let x = unsafe {
+                intrinsics::ptr_read(intrinsics::ptr_offset(a, at as isize))
+            }
+            let y = unsafe {
+                intrinsics::ptr_read(intrinsics::ptr_offset(b, at as isize))
+            }
+            if x != y {
+                return false
+            }
+            at += 1
+        }
+        return true
+    }
+    unsafe {
+        libc::memcmp(left.as_ptr(), right.as_ptr(), left.len())
+    } == 0
+}
+
+/// Whether `left` and `right` hold the same bytes. A byte-string literal
+/// pattern tests with this.
+pub fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    if left.len() == 0 {
+        return true
+    }
+    unsafe {
+        libc::memcmp(left.as_ptr(), right.as_ptr(), left.len())
+    } == 0
+}
+
+impl<T> [T] {
+    /// The elements, by reference.
+    pub fn iter(&self) -> Iter<T> {
+        Iter {
+            slice: self,
+            index: 0,
+            remaining: self.len(),
+        }
+    }
+    /// The elements, by mutable reference.
+    pub fn iter_mut(&mut self) -> IterMut<T> {
+        let remaining = self.len()
+        IterMut {
+            slice: self,
+            index: 0,
+            remaining,
+        }
+    }
+}
+
+/// The elements of a slice, by reference.
+pub struct Iter<'a, T> {
+    slice: &'a [T]
+    index: usize
+    /// How many elements are still to come.
+    remaining: usize
+}
+
+// An item borrows the slice (`'a`), not the iterator.
+impl<'a, T> Iterator for Iter<'a, T> {
+    type Item = &'a T
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.remaining == 0 {
+            return None
+        }
+        let at = self.index
+        // Neither can overflow: `at < remaining + at == len`.
+        self.index = at.wrapping_add(1)
+        self.remaining = self.remaining.wrapping_sub(1)
+        Some(
+            unsafe {
+                &*intrinsics::ptr_offset(self.slice.as_ptr(), at as isize)
+            },
+        )
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a T> {
+        if self.remaining == 0 {
+            return None
+        }
+        let at = self.index.wrapping_add(self.remaining).wrapping_sub(1)
+        self.remaining = self.remaining.wrapping_sub(1)
+        Some(
+            unsafe {
+                &*intrinsics::ptr_offset(self.slice.as_ptr(), at as isize)
+            },
+        )
+    }
+}
+
+impl<'a, T> ExactSizeIterator for Iter<'a, T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl<'a, T> IntoIterator for &'a [T] {
+    type Item = &'a T
+    type IntoIter = Iter<'a, T>
+    fn into_iter(self) -> Iter<'a, T> {
+        self.iter()
+    }
+}
+
+/// The elements of a slice, by mutable reference.
+pub struct IterMut<'a, T> {
+    slice: &'a mut [T]
+    index: usize
+    /// How many elements are still to come.
+    remaining: usize
+}
+
+impl<'a, T> Iterator for IterMut<'a, T> {
+    type Item = &'a mut T
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+    fn next(&mut self) -> Option<&'a mut T> {
+        if self.remaining == 0 {
+            return None
+        }
+        let at = self.index
+        // Neither can overflow: `at < remaining + at == len`.
+        self.index = at.wrapping_add(1)
+        self.remaining = self.remaining.wrapping_sub(1)
+        // Each element is handed out once, so the borrows never overlap.
+        Some(
+            unsafe {
+                &mut *(intrinsics::ptr_offset(self.slice.as_mut_ptr(), at as isize) as *mut T)
+            },
+        )
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for IterMut<'a, T> {
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a mut T> {
+        if self.remaining == 0 {
+            return None
+        }
+        let at = self.index.wrapping_add(self.remaining).wrapping_sub(1)
+        self.remaining = self.remaining.wrapping_sub(1)
+        // Each element is handed out once, so the borrows never overlap.
+        Some(
+            unsafe {
+                &mut *(intrinsics::ptr_offset(self.slice.as_mut_ptr(), at as isize) as *mut T)
+            },
+        )
+    }
+}
+
+impl<'a, T> ExactSizeIterator for IterMut<'a, T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut [T] {
+    type Item = &'a mut T
+    type IntoIter = IterMut<'a, T>
+    fn into_iter(self) -> IterMut<'a, T> {
+        self.iter_mut()
+    }
+}
+
+/// Runs of `size` elements of a slice, by mutable reference; the last may be
+/// shorter. See `chunks_mut`.
+pub struct ChunksMut<'a, T> {
+    slice: &'a mut [T]
+    size: usize
+    /// Where the runs still to come start and end.
+    start: usize
+    end: usize
+}
+
+impl<'a, T> ChunksMut<'a, T> {
+    /// The elements in `start..start + len`. Each caller moves `start` or `end`
+    /// past them first, so no element is lent twice.
+    fn lend(&mut self, start: usize, len: usize) -> &'a mut [T] {
+        unsafe {
+            let first = intrinsics::ptr_offset(self.slice.as_mut_ptr(), start as isize) as *mut T
+            intrinsics::slice_from_raw_parts_mut(first, len)
+        }
+    }
+}
+
+impl<'a, T> Iterator for ChunksMut<'a, T> {
+    type Item = &'a mut [T]
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let count = self.len()
+        (count, Some(count))
+    }
+    fn next(&mut self) -> Option<&'a mut [T]> {
+        if self.start == self.end {
+            return None
+        }
+        let at = self.start
+        let len = self.size.min(self.end - at)
+        self.start = at + len
+        Some(self.lend(at, len))
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for ChunksMut<'a, T> {
+    fn next_back(&mut self) -> Option<&'a mut [T]> {
+        if self.start == self.end {
+            return None
+        }
+        let short = (self.end - self.start) % self.size
+        let len = if short == 0 {
+            self.size
+        } else {
+            short
+        }
+        self.end -= len
+        Some(self.lend(self.end, len))
+    }
+}
+
+impl<'a, T> ExactSizeIterator for ChunksMut<'a, T> {
+    #[inline]
+    fn len(&self) -> usize {
+        let left = self.end - self.start
+        let whole = left / self.size
+        if left % self.size == 0 {
+            whole
+        } else {
+            whole + 1
+        }
+    }
+}
+
+/// Runs of exactly `size` elements of a slice, by mutable reference. See
+/// `chunks_exact_mut`.
+pub struct ChunksExactMut<'a, T> {
+    chunks: ChunksMut<'a, T>
+    rest: &'a mut [T]
+}
+
+impl<'a, T> ChunksExactMut<'a, T> {
+    /// The elements past the last whole run.
+    pub fn into_remainder(self) -> &'a mut [T] {
+        self.rest
+    }
+}
+
+impl<'a, T> Iterator for ChunksExactMut<'a, T> {
+    type Item = &'a mut [T]
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.chunks.size_hint()
+    }
+    fn next(&mut self) -> Option<&'a mut [T]> {
+        self.chunks.next()
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for ChunksExactMut<'a, T> {
+    fn next_back(&mut self) -> Option<&'a mut [T]> {
+        self.chunks.next_back()
+    }
+}
+
+impl<'a, T> ExactSizeIterator for ChunksExactMut<'a, T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.chunks.len()
+    }
+}
+
+// ---- std API expansion: methods added after the core above ----------------
+use std::alloc
+use std::clone::Clone
+use std::iter::IntoIter
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Drop
+use std::ops::FnMut
+use std::ptr
+use std::str::AsStr
+use std::string::String
+use std::vec::Vec
+
+/// The address of element `index` past `base`.
+#[inline]
+fn element<T>(base: *const T, index: usize) -> *const T {
+    unsafe {
+        intrinsics::ptr_offset(base, index as isize)
+    }
+}
+
+/// A reference to the element at `pointer`, tied to no borrow.
+fn detach<'a, T>(pointer: *mut T) -> &'a mut T {
+    unsafe {
+        &mut *pointer
+    }
+}
+
+/// Move the element at `from` to `to`; the source is left as a stale copy.
+#[inline]
+fn move_element<T>(from: *const T, to: *mut T) {
+    unsafe {
+        ptr::copy_nonoverlapping(from, to, 1)
+    }
+}
+
+/// Slices this short are insertion-sorted, and a stable sort's runs are
+/// extended to this length.
+const SMALL_SORT: usize = 20
+
+/// A stable quicksort's partitions this short take `small_sort`.
+const STABLE_SMALL_SORT: usize = 32
+
+/// Frees the sort's scratch buffer, also when `compare` panics.
+struct Scratch<T> {
+    pointer: *mut T
+    bytes: usize
+}
+
+#[may_dangle]
+impl<T> Drop for Scratch<T> {
+    fn drop(&mut self) {
+        unsafe {
+            alloc::dealloc(self.pointer as *mut u8, self.bytes, align_of::<T>())
+        }
+    }
+}
+
+/// While a merge pass runs from `source` into the slice's other buffer,
+/// `source[done..count]` is what the slice still lacks: on drop (the sort
+/// ended, or `compare` panicked) it is copied into the slice if `source` is
+/// the scratch, which leaves the slice holding every element exactly once.
+struct Pass<T> {
+    base: *mut T
+    source: *const T
+    count: usize
+    done: usize
+}
+
+#[may_dangle]
+impl<T> Drop for Pass<T> {
+    fn drop(&mut self) {
+        if self.source as usize != self.base as usize {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    element(self.source, self.done),
+                    element(self.base as *const T, self.done) as *mut T,
+                    self.count - self.done,
+                )
+            }
+        }
+    }
+}
+
+#[inline]
+fn is_less<T, F>(
+    compare: &mut F,
+    a: *const T,
+    b: *const T,
+) -> bool where F: FnMut(&T, &T) -> Ordering {
+    let x: &T = unsafe {
+        &*a
+    }
+    let y: &T = unsafe {
+        &*b
+    }
+    match compare(x, y) {
+        Ordering::Less => {
+            true
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// Exchange the elements at `a` and `b` (no `compare` runs in between).
+#[inline]
+fn swap_elements<T>(a: *mut T, b: *mut T) {
+    if a as usize != b as usize {
+        let held = unsafe {
+            ptr::read(a as *const T)
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(b as *const T, a, 1)
+        }
+        unsafe {
+            ptr::write(b, held)
+        }
+    }
+}
+
+fn reverse_elements<T>(base: *mut T, count: usize) {
+    let mut left = 0
+    let mut right = count
+    while left + 1 < right {
+        right -= 1
+        swap_elements(
+            element(base as *const T, left) as *mut T,
+            element(base as *const T, right) as *mut T,
+        )
+        left += 1
+    }
+}
+
+/// Insert the element at `index` into the sorted `base[..index]`. `compare`
+/// runs only before any element moves, so a panic leaves the slice intact.
+fn insert_tail<T, F>(
+    base: *mut T,
+    index: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    let last = element(b, index)
+    if !is_less(compare, last, element(b, index - 1)) {
+        return
+    }
+    let mut at = index - 1
+    while at > 0 && is_less(compare, last, element(b, at - 1)) {
+        at -= 1
+    }
+    let held = unsafe {
+        ptr::read(last)
+    }
+    let mut k = index
+    while k > at {
+        move_element(element(b, k - 1), element(b, k) as *mut T)
+        k -= 1
+    }
+    unsafe {
+        ptr::write(element(b, at) as *mut T, held)
+    }
+}
+
+/// Insert the element at `base[0]` into the sorted `base[1..count]`.
+fn insert_head<T, F>(
+    base: *mut T,
+    count: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    if !is_less(compare, element(b, 1), b) {
+        return
+    }
+    let mut at = 2
+    while at < count && is_less(compare, element(b, at), b) {
+        at += 1
+    }
+    let held = unsafe {
+        ptr::read(b)
+    }
+    let mut k = 1
+    while k < at {
+        move_element(element(b, k), element(b, k - 1) as *mut T)
+        k += 1
+    }
+    unsafe {
+        ptr::write(element(b, at - 1) as *mut T, held)
+    }
+}
+
+/// Insertion-sort `base[..count]`, the first `sorted` of which already are.
+fn insertion_sort<T, F>(
+    base: *mut T,
+    count: usize,
+    sorted: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut index = if sorted < 1 {
+        1
+    } else {
+        sorted
+    }
+    while index < count {
+        insert_tail(base, index, compare)
+        index += 1
+    }
+}
+
+/// The length of the run at the start of `base`: non-descending, or strictly
+/// descending (which is reversed in place so it is ascending, stably).
+fn take_run<T, F>(
+    base: *mut T,
+    count: usize,
+    compare: &mut F,
+) -> usize where F: FnMut(&T, &T) -> Ordering {
+    if count < 2 {
+        return count
+    }
+    let b = base as *const T
+    let mut end = 2
+    if is_less(compare, element(b, 1), b) {
+        while end < count && is_less(compare, element(b, end), element(b, end - 1)) {
+            end += 1
+        }
+        reverse_elements(base, end)
+    } else {
+        while end < count && !is_less(compare, element(b, end), element(b, end - 1)) {
+            end += 1
+        }
+    }
+    end
+}
+
+/// Finish one merge chain: merge `src[ai..ae)` and `src[bi..be)` into
+/// `dst[out..]`, stably (`A` first on ties).
+fn merge_chain<T, F>(
+    src: *const T,
+    ai: usize,
+    ae: usize,
+    bi: usize,
+    be: usize,
+    dst: *mut T,
+    out: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut ai = ai
+    let mut bi = bi
+    let mut out = out
+    while ai < ae && bi < be {
+        let take_b = is_less(compare, element(src, bi), element(src, ai)) as usize
+        move_element(element(src, ai + take_b * (bi - ai)), element(dst as *const T, out) as *mut T)
+        bi += take_b
+        ai += 1 - take_b
+        out += 1
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(element(src, ai), element(dst as *const T, out) as *mut T, ae - ai)
+    }
+    out += ae - ai
+    unsafe {
+        ptr::copy_nonoverlapping(element(src, bi), element(dst as *const T, out) as *mut T, be - bi)
+    }
+}
+
+/// Merge the sorted `src[..middle]` and `src[middle..end]` stably into
+/// `dst[..end]`. `src` is only read, so a panic in `compare` leaves it whole.
+/// Two independent halves (split by a binary search) merge side by side,
+/// branch-free, so the CPU overlaps their dependency chains.
+fn merge_into<T, F>(
+    src: *const T,
+    middle: usize,
+    end: usize,
+    dst: *mut T,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    if !is_less(compare, element(src, middle), element(src, middle - 1)) {
+        unsafe {
+            ptr::copy_nonoverlapping(src, dst, end)
+        }
+        return
+    }
+    let half = end / 2
+    let mut low = if half > end - middle {
+        half - (end - middle)
+    } else {
+        0
+    }
+    let mut high = if half < middle {
+        half
+    } else {
+        middle
+    }
+    while low < high {
+        let probe = low + (high - low) / 2
+        if is_less(compare, element(src, middle + half - probe - 1), element(src, probe)) {
+            high = probe
+        } else {
+            low = probe + 1
+        }
+    }
+    let take_a = low
+    let take_b = half - low
+    let mut a1 = 0
+    let mut b1 = middle
+    let mut o1 = 0
+    let mut a2 = take_a
+    let mut b2 = middle + take_b
+    let mut o2 = half
+    let a1e = take_a
+    let b1e = middle + take_b
+    loop {
+        let r1 = if a1e - a1 < b1e - b1 {
+            a1e - a1
+        } else {
+            b1e - b1
+        }
+        let r2 = if middle - a2 < end - b2 {
+            middle - a2
+        } else {
+            end - b2
+        }
+        let steps = if r1 < r2 {
+            r1
+        } else {
+            r2
+        }
+        if steps == 0 {
+            break
+        }
+        // Indices stay below `end`: wrapping ops skip the overflow checks.
+        let mut step = 0
+        while step < steps {
+            let t1 = is_less(compare, element(src, b1), element(src, a1))
+            let t2 = is_less(compare, element(src, b2), element(src, a2))
+            move_element(
+                element(
+                    src,
+                    if t1 {
+                        b1
+                    } else {
+                        a1
+                    },
+                ),
+                element(dst as *const T, o1) as *mut T,
+            )
+            move_element(
+                element(
+                    src,
+                    if t2 {
+                        b2
+                    } else {
+                        a2
+                    },
+                ),
+                element(dst as *const T, o2) as *mut T,
+            )
+            b1 = b1.wrapping_add(t1 as usize)
+            a1 = a1.wrapping_add(!t1 as usize)
+            b2 = b2.wrapping_add(t2 as usize)
+            a2 = a2.wrapping_add(!t2 as usize)
+            o1 = o1.wrapping_add(1)
+            o2 = o2.wrapping_add(1)
+            step = step.wrapping_add(1)
+        }
+    }
+    merge_chain(src, a1, a1e, b1, b1e, dst, o1, compare)
+    merge_chain(src, a2, middle, b2, end, dst, o2, compare)
+}
+
+fn heap_sift_down<T, F>(
+    base: *mut T,
+    from: usize,
+    end: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    let mut node = from
+    loop {
+        let mut child = 2 * node + 1
+        if child >= end {
+            return
+        }
+        if child + 1 < end && is_less(compare, element(b, child), element(b, child + 1)) {
+            child += 1
+        }
+        if !is_less(compare, element(b, node), element(b, child)) {
+            return
+        }
+        swap_elements(element(b, node) as *mut T, element(b, child) as *mut T)
+        node = child
+    }
+}
+
+fn heap_sort<T, F>(base: *mut T, count: usize, compare: &mut F) where F: FnMut(&T, &T) -> Ordering {
+    let mut i = count / 2
+    while i > 0 {
+        i -= 1
+        heap_sift_down(base, i, count, compare)
+    }
+    let mut end = count
+    while end > 1 {
+        end -= 1
+        swap_elements(base, element(base as *const T, end) as *mut T)
+        heap_sift_down(base, 0, end, compare)
+    }
+}
+
+/// Insertion-sort `base[..count]` unless more than a few elements are out of
+/// place; whether it is now sorted.
+fn partial_insertion_sort<T, F>(
+    base: *mut T,
+    count: usize,
+    compare: &mut F,
+) -> bool where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    let mut i = 1
+    let mut step = 0
+    while step < 5 {
+        while i < count && !is_less(compare, element(b, i), element(b, i - 1)) {
+            i += 1
+        }
+        if i == count {
+            return true
+        }
+        if count < 50 {
+            return false
+        }
+        swap_elements(element(b, i - 1) as *mut T, element(b, i) as *mut T)
+        if i >= 2 {
+            insert_tail(base, i - 1, compare)
+        }
+        if count - i >= 2 {
+            insert_head(element(b, i) as *mut T, count - i, compare)
+        }
+        step += 1
+    }
+    false
+}
+
+/// Swap a few elements around the middle for a pseudo-random pattern, so a
+/// run of bad pivots cannot repeat.
+fn break_patterns<T>(base: *mut T, count: usize) {
+    if count < 8 {
+        return
+    }
+    let mut random = count as u64
+    let mut modulus = 1usize
+    while modulus < count {
+        modulus = modulus * 2
+    }
+    let position = count / 4 * 2
+    let mut i = 0
+    while i < 3 {
+        random = random ^ (random << 13)
+        random = random ^ (random >> 7)
+        random = random ^ (random << 17)
+        let mut other = random as usize & modulus - 1
+        if other >= count {
+            other -= count
+        }
+        swap_elements(
+            element(base as *const T, position - 1 + i) as *mut T,
+            element(base as *const T, other) as *mut T,
+        )
+        i += 1
+    }
+}
+
+/// The index of the median of `a`, `b`, `c`, counting swaps in `swaps`.
+fn median_index<T, F>(
+    base: *const T,
+    a: usize,
+    b: usize,
+    c: usize,
+    swaps: &mut usize,
+    compare: &mut F,
+) -> usize where F: FnMut(&T, &T) -> Ordering {
+    let mut x = a
+    let mut y = b
+    let mut z = c
+    if is_less(compare, element(base, y), element(base, x)) {
+        let t = x
+        x = y
+        y = t
+        *swaps += 1
+    }
+    if is_less(compare, element(base, z), element(base, y)) {
+        let t = y
+        y = z
+        z = t
+        *swaps += 1
+    }
+    if is_less(compare, element(base, y), element(base, x)) {
+        let t = x
+        x = y
+        y = t
+        *swaps += 1
+    }
+    y
+}
+
+/// Pick a pivot index; whether the slice looks (nearly) sorted, after
+/// reversing it when it looked reversed.
+fn choose_pivot<T, F>(base: *mut T, count: usize, compare: &mut F) -> (
+    usize,
+    bool,
+) where F: FnMut(&T, &T) -> Ordering {
+    if count < 8 {
+        return (count / 2, false)
+    }
+    let b = base as *const T
+    let step = count / 4
+    let mut a = step
+    let mut m = step * 2
+    let mut c = step * 3
+    let mut swaps = 0
+    if count >= 50 {
+        a = median_index(b, a - 1, a, a + 1, &mut swaps, compare)
+        m = median_index(b, m - 1, m, m + 1, &mut swaps, compare)
+        c = median_index(b, c - 1, c, c + 1, &mut swaps, compare)
+    }
+    let pivot = median_index(b, a, m, c, &mut swaps, compare)
+    if swaps == 0 {
+        return (pivot, true)
+    }
+    if swaps == 12 {
+        reverse_elements(base, count)
+        return (count - 1 - pivot, true)
+    }
+    (pivot, false)
+}
+
+/// Move the elements `<= pivot` (at `base[pivot]`) to the front; the count of
+/// them, the pivot included, which sits first.
+fn partition_equal<T, F>(
+    base: *mut T,
+    count: usize,
+    pivot: usize,
+    compare: &mut F,
+) -> usize where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    swap_elements(base, element(b, pivot) as *mut T)
+    let rest = element(b, 1)
+    let mut l = 0
+    let mut r = count - 1
+    loop {
+        while l < r && !is_less(compare, b, element(rest, l)) {
+            l += 1
+        }
+        while l < r && is_less(compare, b, element(rest, r - 1)) {
+            r -= 1
+        }
+        if l >= r {
+            break
+        }
+        r -= 1
+        swap_elements(element(rest, l) as *mut T, element(rest, r) as *mut T)
+        l += 1
+    }
+    l + 1
+}
+
+/// Partition around `base[pivot]`: the elements `< pivot` first, then the
+/// pivot at the returned index, then the rest; whether it was already so.
+fn partition<T, F>(base: *mut T, count: usize, pivot: usize, compare: &mut F) -> (
+    usize,
+    bool,
+) where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    swap_elements(base, element(b, pivot) as *mut T)
+    let rest = element(b, 1)
+    let mut l = 0
+    let mut r = count - 1
+    while l < r && is_less(compare, element(rest, l), b) {
+        l += 1
+    }
+    while l < r && !is_less(compare, element(rest, r - 1), b) {
+        r -= 1
+    }
+    let partitioned = l >= r
+    // Lomuto, branch-free: swap each element to the end of the `< pivot`
+    // prefix, which grows when it was less. Only swaps, so a panic in
+    // `compare` leaves a permutation.
+    let mut i = l
+    while i < r {
+        let less = is_less(compare, element(rest, i), b) as usize
+        swap_elements(element(rest, i) as *mut T, element(rest, l) as *mut T)
+        l += less
+        i += 1
+    }
+    swap_elements(base, element(b, l) as *mut T)
+    (l, partitioned)
+}
+
+/// Pattern-defeating quicksort of `base[..count]`; `pred` (or null) is an
+/// element, outside the slice, that no element is less than.
+fn quicksort<T, F>(
+    base: *mut T,
+    count: usize,
+    compare: &mut F,
+    pred: *const T,
+    limit: u32,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut v = base
+    let mut len = count
+    let mut pred = pred
+    let mut limit = limit
+    let mut was_balanced = true
+    let mut was_partitioned = true
+    loop {
+        if len <= SMALL_SORT {
+            insertion_sort(v, len, 1, compare)
+            return
+        }
+        if limit == 0 {
+            heap_sort(v, len, compare)
+            return
+        }
+        if !was_balanced {
+            break_patterns(v, len)
+            limit -= 1
+        }
+        let (pivot, likely_sorted) = choose_pivot(v, len, compare)
+        if was_balanced && was_partitioned && likely_sorted &&
+            partial_insertion_sort(v, len, compare) {
+            return
+        }
+        if pred as usize != 0 && !is_less(compare, pred, element(v as *const T, pivot)) {
+            let mid = partition_equal(v, len, pivot, compare)
+            v = element(v as *const T, mid) as *mut T
+            len -= mid
+            continue
+        }
+        let (mid, partitioned) = partition(v, len, pivot, compare)
+        was_balanced = if mid < len - mid {
+            mid
+        } else {
+            len - mid
+        } >= len / 8
+        was_partitioned = partitioned
+        let right = element(v as *const T, mid + 1) as *mut T
+        let right_len = len - mid - 1
+        let pivot_at = element(v as *const T, mid)
+        if mid < right_len {
+            quicksort(v, mid, compare, pred, limit)
+            v = right
+            len = right_len
+            pred = pivot_at
+        } else {
+            quicksort(right, right_len, compare, pivot_at, limit)
+            len = mid
+        }
+    }
+}
+
+/// Merge the sorted runs `base[bounds[i]..bounds[i + 1]]` into one, in the
+/// slice, ping-ponging through `scratch` (as large as the slice).
+fn merge_runs<T, F>(
+    base: *mut T,
+    scratch: *mut T,
+    bounds: &mut Vec<usize>,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let first = bounds[0]
+    let mut pass = Pass {
+        base,
+        source: base as *const T,
+        count: bounds[bounds.len() - 1],
+        done: first,
+    }
+    let mut source = base
+    let mut target = scratch
+    while bounds.len() > 2 {
+        let runs = bounds.len() - 1
+        let mut at = 0
+        let mut kept = 1
+        while at < runs {
+            let low = bounds[at]
+            let high = if at + 1 < runs {
+                bounds[at + 2]
+            } else {
+                bounds[at + 1]
+            }
+            pass.done = low
+            if at + 1 < runs {
+                merge_into(
+                    element(source as *const T, low),
+                    bounds[at + 1] - low,
+                    high - low,
+                    element(target as *const T, low) as *mut T,
+                    compare,
+                )
+            } else {
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        element(source as *const T, low),
+                        element(target as *const T, low) as *mut T,
+                        high - low,
+                    )
+                }
+            }
+            bounds[kept] = high
+            kept += 1
+            at += 2
+        }
+        bounds.truncate(kept)
+        let held = source
+        source = target
+        target = held
+        pass.source = source as *const T
+        pass.done = first
+    }
+}
+
+/// Sort `base[..count]` by runs extended to `SMALL_SORT` and merged through
+/// `scratch` (at least `count` long).
+fn merge_sort<T, F>(
+    base: *mut T,
+    count: usize,
+    scratch: *mut T,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut bounds: Vec<usize> = Vec::new()
+    bounds.push(0)
+    let mut start = 0
+    while start < count {
+        let here = element(base as *const T, start) as *mut T
+        let left = count - start
+        let mut run = take_run(here, left, compare)
+        if run < SMALL_SORT {
+            let want = if left < SMALL_SORT {
+                left
+            } else {
+                SMALL_SORT
+            }
+            insertion_sort(here, want, run, compare)
+            run = want
+        }
+        start += run
+        bounds.push(start)
+    }
+    merge_runs(base, scratch, &mut bounds, compare)
+}
+
+/// The median of the elements at `a`, `b` and `c`.
+fn median3<T, F>(
+    a: *const T,
+    b: *const T,
+    c: *const T,
+    compare: &mut F,
+) -> *const T where F: FnMut(&T, &T) -> Ordering {
+    let x = is_less(compare, a, b)
+    let y = is_less(compare, a, c)
+    if x == y {
+        if is_less(compare, b, c) != x {
+            c
+        } else {
+            b
+        }
+    } else {
+        a
+    }
+}
+
+/// A pseudo-median of the elements around `a`, `b` and `c`, `step` apart.
+fn median3_rec<T, F>(
+    a: *const T,
+    b: *const T,
+    c: *const T,
+    step: usize,
+    compare: &mut F,
+) -> *const T where F: FnMut(&T, &T) -> Ordering {
+    let mut a = a
+    let mut b = b
+    let mut c = c
+    if step >= 8 {
+        let s = step / 8
+        a = median3_rec(a, element(a, s * 4), element(a, s * 7), s, compare)
+        b = median3_rec(b, element(b, s * 4), element(b, s * 7), s, compare)
+        c = median3_rec(c, element(c, s * 4), element(c, s * 7), s, compare)
+    }
+    median3(a, b, c, compare)
+}
+
+/// Stably partition `base[..count]` through `scratch` around the element at
+/// `pivot`: first those `< pivot` (`<= pivot` if `equal`), then the rest;
+/// the count of the first. The pivot goes left iff `equal`, uncompared.
+/// `compare` only runs while the slice is whole, so a panic leaves it so.
+fn stable_partition<T, F>(
+    base: *mut T,
+    count: usize,
+    scratch: *mut T,
+    pivot: usize,
+    equal: bool,
+    compare: &mut F,
+) -> usize where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    let p = element(b, pivot)
+    // Element `i` goes to `scratch[left]`, or (rightwards) to
+    // `scratch[count - 1 - (i - left)]`; indices stay below `count`.
+    let mut left = 0usize
+    let mut back = count
+    let mut i = 0usize
+    let mut end = pivot
+    loop {
+        if equal {
+            while i < end {
+                back = back.wrapping_sub(1)
+                let goes = !is_less(compare, p, element(b, i))
+                let at = if goes {
+                    0
+                } else {
+                    back
+                }
+                move_element(
+                    element(b, i),
+                    element(scratch as *const T, at.wrapping_add(left)) as *mut T,
+                )
+                left = left.wrapping_add(goes as usize)
+                i = i.wrapping_add(1)
+            }
+        } else {
+            while i < end {
+                back = back.wrapping_sub(1)
+                let goes = is_less(compare, element(b, i), p)
+                let at = if goes {
+                    0
+                } else {
+                    back
+                }
+                move_element(
+                    element(b, i),
+                    element(scratch as *const T, at.wrapping_add(left)) as *mut T,
+                )
+                left = left.wrapping_add(goes as usize)
+                i = i.wrapping_add(1)
+            }
+        }
+        if end == count {
+            break
+        }
+        back -= 1
+        let at = if equal {
+            0
+        } else {
+            back
+        }
+        move_element(p, element(scratch as *const T, at + left) as *mut T)
+        left += equal as usize
+        i += 1
+        end = count
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(scratch as *const T, base, left)
+    }
+    let mut k = left
+    let mut from = count
+    while k < count {
+        from = from.wrapping_sub(1)
+        move_element(element(scratch as *const T, from), element(b, k) as *mut T)
+        k = k.wrapping_add(1)
+    }
+    left
+}
+
+/// `a` if `pick`, else `b`.
+#[inline]
+fn pick<T>(pick: bool, a: *const T, b: *const T) -> *const T {
+    if pick {
+        a
+    } else {
+        b
+    }
+}
+
+/// Sort the 4 elements at `src` stably into `dst`, branch-free.
+fn sort4_stable<T, F>(
+    src: *const T,
+    dst: *mut T,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let c1 = is_less(compare, element(src, 1), src) as usize
+    let c2 = is_less(compare, element(src, 3), element(src, 2)) as usize
+    let a = element(src, c1)
+    let b = element(src, c1 ^ 1)
+    let c = element(src, 2 + c2)
+    let d = element(src, 2 + (c2 ^ 1))
+    let c3 = is_less(compare, c, a)
+    let c4 = is_less(compare, d, b)
+    let min = pick(c3, c, a)
+    let max = pick(c4, b, d)
+    let unknown_left = pick(c3, a, pick(c4, c, b))
+    let unknown_right = pick(c4, d, pick(c3, b, c))
+    let c5 = is_less(compare, unknown_right, unknown_left)
+    let lo = pick(c5, unknown_right, unknown_left)
+    let hi = pick(c5, unknown_left, unknown_right)
+    let d0 = dst as *const T
+    move_element(min, dst)
+    move_element(lo, element(d0, 1) as *mut T)
+    move_element(hi, element(d0, 2) as *mut T)
+    move_element(max, element(d0, 3) as *mut T)
+}
+
+/// Merge the sorted `src[..len / 2]` and `src[len / 2..len]` stably into
+/// `dst`, from both ends at once. Reads `src` only; under an inconsistent
+/// order the result may not be a permutation (the caller restores it).
+fn bidirectional_merge<T, F>(
+    src: *const T,
+    len: usize,
+    dst: *mut T,
+    compare: &mut F,
+) -> bool where F: FnMut(&T, &T) -> Ordering {
+    let half = len / 2
+    let mut left = 0usize
+    let mut right = half
+    let mut out = 0usize
+    let mut left_rev = half.wrapping_sub(1)
+    let mut right_rev = len.wrapping_sub(1)
+    let mut out_rev = len.wrapping_sub(1)
+    let d = dst as *const T
+    let mut step = 0usize
+    while step < half {
+        let take_left = !is_less(compare, element(src, right), element(src, left))
+        move_element(element(src, pick_index(take_left, left, right)), element(d, out) as *mut T)
+        left = left.wrapping_add(take_left as usize)
+        right = right.wrapping_add(!take_left as usize)
+        out = out.wrapping_add(1)
+        let take_left = is_less(compare, element(src, right_rev), element(src, left_rev))
+        move_element(
+            element(src, pick_index(take_left, left_rev, right_rev)),
+            element(d, out_rev) as *mut T,
+        )
+        left_rev = left_rev.wrapping_sub(take_left as usize)
+        right_rev = right_rev.wrapping_sub(!take_left as usize)
+        out_rev = out_rev.wrapping_sub(1)
+        step = step.wrapping_add(1)
+    }
+    let left_end = left_rev.wrapping_add(1)
+    let right_end = right_rev.wrapping_add(1)
+    if len % 2 != 0 {
+        let left_nonempty = left < left_end
+        move_element(
+            element(src, pick_index(left_nonempty, left, right)),
+            element(d, out) as *mut T,
+        )
+        left = left.wrapping_add(left_nonempty as usize)
+        right = right.wrapping_add(!left_nonempty as usize)
+    }
+    left == left_end && right == right_end
+}
+
+/// `a` if `pick`, else `b`.
+#[inline]
+fn pick_index(pick: bool, a: usize, b: usize) -> usize {
+    if pick {
+        a
+    } else {
+        b
+    }
+}
+
+/// While a small sort merges from `src` (whole, only read) into the slice,
+/// copies `src` back over the slice if `compare` panics.
+struct Restore<T> {
+    src: *const T
+    dst: *mut T
+    count: usize
+}
+
+#[may_dangle]
+impl<T> Drop for Restore<T> {
+    fn drop(&mut self) {
+        if self.count != 0 {
+            unsafe {
+                ptr::copy_nonoverlapping(self.src, self.dst, self.count)
+            }
+        }
+    }
+}
+
+/// Extend the sorted `dst[..sorted]` to `dst[..want]` with copies of
+/// `src[sorted..want]`, by insertion.
+fn extend_sorted<T, F>(
+    src: *const T,
+    dst: *mut T,
+    sorted: usize,
+    want: usize,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut i = sorted
+    while i < want {
+        move_element(element(src, i), element(dst as *const T, i) as *mut T)
+        insert_tail(dst, i, compare)
+        i += 1
+    }
+}
+
+/// Sort `base[..count]` (`2 <= count <= STABLE_SMALL_SORT`) stably through
+/// `scratch` (at least `count + 16` long): sorting networks and insertion
+/// build two sorted halves in `scratch`, which merge back into the slice.
+fn small_sort<T, F>(
+    base: *mut T,
+    count: usize,
+    scratch: *mut T,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let b = base as *const T
+    let s = scratch as *const T
+    let half = count / 2
+    let presorted = if count >= 16 {
+        let tmp = element(s, count) as *mut T
+        sort4_stable(b, tmp, compare)
+        sort4_stable(element(b, 4), element(s, count + 4) as *mut T, compare)
+        let first = bidirectional_merge(tmp as *const T, 8, scratch, compare)
+        sort4_stable(element(b, half), tmp, compare)
+        sort4_stable(element(b, half + 4), element(s, count + 4) as *mut T, compare)
+        if !(first &&
+            bidirectional_merge(tmp as *const T, 8, element(s, half) as *mut T, compare)) {
+            panic_on_ord_violation()
+        }
+        8
+    } else if count >= 8 {
+        sort4_stable(b, scratch, compare)
+        sort4_stable(element(b, half), element(s, half) as *mut T, compare)
+        4
+    } else {
+        move_element(b, scratch)
+        move_element(element(b, half), element(s, half) as *mut T)
+        1
+    }
+    // The slice is untouched until the merge: a panic so far leaves it whole.
+    extend_sorted(b, scratch, presorted, half, compare)
+    extend_sorted(element(b, half), element(s, half) as *mut T, presorted, count - half, compare)
+    let mut restore = Restore { src: s, dst: base, count }
+    if !bidirectional_merge(s, count, base, compare) {
+        panic_on_ord_violation()
+    }
+    restore.count = 0
+}
+
+#[cold]
+fn panic_on_ord_violation() {
+    panic("user-provided comparison function does not correctly implement a total order")
+}
+
+/// Stable quicksort of `base[..count]` through `scratch` (at least `count`
+/// long); `pivots[depth..]` hold bitwise pivot copies (never dropped), and
+/// `ancestor` (or null) is one that no element is less than. Past `limit`
+/// bad partitions, merge sort.
+fn stable_quicksort<T, F>(
+    base: *mut T,
+    count: usize,
+    scratch: *mut T,
+    pivots: *mut T,
+    depth: usize,
+    limit: u32,
+    ancestor: *const T,
+    compare: &mut F,
+) where F: FnMut(&T, &T) -> Ordering {
+    let mut v = base
+    let mut len = count
+    let mut limit = limit
+    let mut ancestor = ancestor
+    loop {
+        if len <= STABLE_SMALL_SORT {
+            small_sort(v, len, scratch, compare)
+            return
+        }
+        if limit == 0 {
+            merge_sort(v, len, scratch, compare)
+            return
+        }
+        limit -= 1
+        let b = v as *const T
+        let step = len / 8
+        let a = b
+        let m = element(b, step * 4)
+        let c = element(b, step * 7)
+        let chosen = if len < 64 {
+            median3(a, m, c, compare)
+        } else {
+            median3_rec(a, m, c, step, compare)
+        }
+        let pivot = (chosen as usize - b as usize) / size_of::<T>()
+        let mut equal = ancestor as usize != 0 && !is_less(compare, ancestor, chosen)
+        let mut left = 0
+        if !equal {
+            // The copy outlives the partition that moves the pivot.
+            let slot = element(pivots as *const T, depth) as *mut T
+            move_element(chosen, slot)
+            left = stable_partition(v, len, scratch, pivot, false, compare)
+            equal = left == 0
+            if !equal {
+                stable_quicksort(
+                    element(b, left) as *mut T,
+                    len - left,
+                    scratch,
+                    pivots,
+                    depth + 1,
+                    limit,
+                    slot as *const T,
+                    compare,
+                )
+                len = left
+                continue
+            }
+        }
+        // Every element is `>= pivot`: the run `== pivot` is done.
+        let mid = stable_partition(v, len, scratch, pivot, true, compare)
+        v = element(b, mid) as *mut T
+        len -= mid
+        ancestor = 0 as *const T
+    }
+}
+
+impl<T> [T] {
+    /// Sort stably by the order `compare` gives.
+    pub fn sort_by<F>(&mut self, compare: F) where F: FnMut(&T, &T) -> Ordering {
+        let mut compare = compare
+        let count = self.len()
+        if count < 2 || size_of::<T>() == 0 {
+            return
+        }
+        let base = self.as_mut_ptr()
+        if count <= SMALL_SORT {
+            insertion_sort(base, count, 1, &mut compare)
+            return
+        }
+        // As Rust's driftsort: natural runs of at least `good` stay; the
+        // stretches between them are sorted by stable quicksort; then all
+        // are merged pairwise, ping-ponging between the slice and a scratch
+        // buffer. Elements move bitwise, so none is cloned or dropped;
+        // `Scratch` frees the buffer and `Pass` puts the slice right if
+        // `compare` panics.
+        let mut log = 0u32
+        let mut rest = count
+        while rest > 1 {
+            log += 1
+            rest = rest / 2
+        }
+        let limit = 2 * (log + 1)
+        let good = if count <= 4096 {
+            let half = count - count / 2
+            if half < 64 {
+                half
+            } else {
+                64
+            }
+        } else {
+            let shift = (log + 1) / 2
+            ((1usize << shift) + (count >> shift)) / 2
+        }
+        // `count + 16` for `small_sort`, then the pivot copies.
+        let slots = count + 16 + limit as usize + 1
+        let bytes = slots * size_of::<T>()
+        let scratch = alloc::alloc(bytes, align_of::<T>()) as *mut T
+        let _free = Scratch { pointer: scratch, bytes }
+        let pivots = element(scratch as *const T, count + 16) as *mut T
+        let mut bounds: Vec<usize> = Vec::new()
+        bounds.push(0)
+        let mut loose = 0
+        let mut start = 0
+        while start < count {
+            let run = take_run(
+                element(base as *const T, start) as *mut T,
+                count - start,
+                &mut compare,
+            )
+            if run >= good || run == count {
+                if loose < start {
+                    let at = element(base as *const T, loose) as *mut T
+                    stable_quicksort(
+                        at,
+                        start - loose,
+                        scratch,
+                        pivots,
+                        0,
+                        limit,
+                        0 as *const T,
+                        &mut compare,
+                    )
+                    bounds.push(start)
+                }
+                start += run
+                bounds.push(start)
+                loose = start
+            } else {
+                start += run
+            }
+        }
+        if loose < count {
+            let at = element(base as *const T, loose) as *mut T
+            stable_quicksort(
+                at,
+                count - loose,
+                scratch,
+                pivots,
+                0,
+                limit,
+                0 as *const T,
+                &mut compare,
+            )
+            bounds.push(count)
+        }
+        merge_runs(base, scratch, &mut bounds, &mut compare)
+    }
+    /// Sort stably by the natural order.
+    pub fn sort(&mut self) where T: Ord {
+        self.sort_by(fn(a: &T, b: &T) -> Ordering { a.cmp(b) })
+    }
+    /// Sort stably by the key `key` gives each element.
+    pub fn sort_by_key<K, F>(&mut self, mut key: F) where K: Ord, F: FnMut(&T) -> K {
+        self.sort_by(fn(a: &T, b: &T) -> Ordering { key(a).cmp(&key(b)) })
+    }
+    /// Sort by the order `compare` gives; equal elements may be reordered.
+    pub fn sort_unstable_by<F>(&mut self, compare: F) where F: FnMut(&T, &T) -> Ordering {
+        let mut compare = compare
+        let count = self.len()
+        if count < 2 || size_of::<T>() == 0 {
+            return
+        }
+        // Only swaps and `compare` calls over the slice (insertions move
+        // elements only after their last `compare`), so a panic leaves a
+        // permutation.
+        let mut limit = 0u32
+        let mut rest = count
+        while rest > 0 {
+            limit += 1
+            rest = rest / 2
+        }
+        quicksort(self.as_mut_ptr(), count, &mut compare, 0 as *const T, limit)
+    }
+    /// Sort by the natural order; equal elements may be reordered.
+    pub fn sort_unstable(&mut self) where T: Ord {
+        self.sort_unstable_by(fn(a: &T, b: &T) -> Ordering { a.cmp(b) })
+    }
+    /// Binary search with `compare` telling how an element orders against the target.
+    pub fn binary_search_by<F>(&self, mut compare: F) -> Result<
+        usize,
+        usize,
+    > where F: FnMut(&T) -> Ordering {
+        let mut low = 0
+        let mut high = self.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            match compare(&self[middle]) {
+                Ordering::Less => {
+                    low = middle + 1
+                }
+                Ordering::Greater => {
+                    high = middle
+                }
+                Ordering::Equal => {
+                    return Ok(middle)
+                }
+            }
+        }
+        Err(low)
+    }
+    /// Every run of `size` consecutive elements.
+    #[track_caller]
+    pub fn windows(&self, size: usize) -> IntoIter<&[T]> {
+        if size == 0 {
+            panic_with("P0001", "window size must not be zero")
+        }
+        let mut out: Vec<&[T]> = Vec::new()
+        let mut start = 0
+        while start + size <= self.len() {
+            out.push(self.slice(start, start + size))
+            start += 1
+        }
+        out.into_iter()
+    }
+    /// Consecutive runs of `size` elements; the last may be shorter.
+    #[track_caller]
+    pub fn chunks(&self, size: usize) -> IntoIter<&[T]> {
+        if size == 0 {
+            panic_with("P0001", "chunk size must not be zero")
+        }
+        let mut out: Vec<&[T]> = Vec::new()
+        let mut start = 0
+        while start < self.len() {
+            let mut end = start + size
+            if end > self.len() {
+                end = self.len()
+            }
+            out.push(self.slice(start, end))
+            start = end
+        }
+        out.into_iter()
+    }
+    /// A vector holding a clone of every element.
+    pub fn to_vec(&self) -> Vec<T> where T: Clone {
+        // One allocation of the exact size, then `extend_from_slice`,
+        // which memcpys a `Copy` type and clones the rest without a capacity
+        // check per element. The old loop paid both per push.
+        let mut out: Vec<T> = Vec::with_capacity(self.len())
+        out.extend_from_slice(self)
+        out
+    }
+}
+
+impl<T> [T] {
+    /// The strings with `separator` between them.
+    pub fn join(&self, separator: &str) -> String where T: AsStr {
+        let mut out = String::new()
+        let mut index = 0
+        while index < self.len() {
+            if index > 0 {
+                out.push_str(separator)
+            }
+            out.push_str(self[index].as_text())
+            index += 1
+        }
+        out
+    }
+    /// The items one after the other: strings into a `String`, vectors into
+    /// a `Vec`.
+    pub fn concat<Out>(&self) -> Out where T: Concat<Out> {
+        T::concat_all(self)
+    }
+}
+
+impl<T> Index<Range<usize>> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: Range<usize>) -> &[T] {
+        self.slice(range.start, range.end)
+    }
+}
+
+impl<T> IndexMut<Range<usize>> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: Range<usize>) -> &mut [T] {
+        self.slice_mut(range.start, range.end)
+    }
+}
+
+impl<T> Index<RangeFrom<usize>> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeFrom<usize>) -> &[T] {
+        self.slice(range.start, self.len())
+    }
+}
+
+impl<T> IndexMut<RangeFrom<usize>> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut [T] {
+        self.slice_mut(range.start, self.len())
+    }
+}
+
+impl<T> Index<RangeTo<usize>> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeTo<usize>) -> &[T] {
+        self.slice(0, range.end)
+    }
+}
+
+impl<T> IndexMut<RangeTo<usize>> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeTo<usize>) -> &mut [T] {
+        self.slice_mut(0, range.end)
+    }
+}
+
+impl<T> Index<RangeInclusive<usize>> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeInclusive<usize>) -> &[T] {
+        self.slice(range.start, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl<T> IndexMut<RangeInclusive<usize>> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut [T] {
+        self.slice_mut(range.start, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl<T> Index<RangeToInclusive<usize>> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeToInclusive<usize>) -> &[T] {
+        self.slice(0, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl<T> IndexMut<RangeToInclusive<usize>> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut [T] {
+        self.slice_mut(0, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl<T> Index<RangeFull> for [T] {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, _range: RangeFull) -> &[T] {
+        self.slice(0, self.len())
+    }
+}
+
+impl<T> IndexMut<RangeFull> for [T] {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, _range: RangeFull) -> &mut [T] {
+        self.slice_mut(0, self.len())
+    }
+}
+
+/// The bounds a range gives over `len` elements: `1..3`, `..2`, `1..`, `..`.
+pub trait SliceRange {
+    /// The first index and the one past the last.
+    fn bounds(&self, len: usize) -> (usize, usize)
+    /// The same bounds, or `None` when the range does not fit `len` — `get`'s
+    /// non-panicking twin of `bounds`, as Rust's `SliceIndex::get`.
+    fn try_bounds(&self, len: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.bounds(len)
+        if start > end || end > len {
+            return None
+        }
+        Some((start, end))
+    }
+}
+
+impl SliceRange for Range<usize> {
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        (self.start, self.end)
+    }
+}
+
+impl SliceRange for RangeFrom<usize> {
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        (self.start, len)
+    }
+}
+
+impl SliceRange for RangeTo<usize> {
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        (0, self.end)
+    }
+}
+
+impl SliceRange for RangeInclusive<usize> {
+    #[track_caller]
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        let end = inclusive_end(self.end, len)
+        // An exhausted range is empty at `end + 1`, as Rust's `into_slice_range`.
+        (
+            if self.exhausted {
+                end
+            } else {
+                self.start
+            },
+            end,
+        )
+    }
+    fn try_bounds(&self, len: usize) -> Option<(usize, usize)> {
+        if self.end >= len {
+            return None
+        }
+        let start = if self.exhausted {
+            self.end + 1
+        } else {
+            self.start
+        }
+        if start > self.end + 1 {
+            return None
+        }
+        Some((start, self.end + 1))
+    }
+}
+
+impl SliceRange for RangeToInclusive<usize> {
+    #[track_caller]
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        (0, inclusive_end(self.end, len))
+    }
+    fn try_bounds(&self, len: usize) -> Option<(usize, usize)> {
+        if self.end >= len {
+            return None
+        }
+        Some((0, self.end + 1))
+    }
+}
+
+impl SliceRange for RangeFull {
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        (0, len)
+    }
+}
+
+impl SliceRange for (Bound<usize>, Bound<usize>) {
+    #[track_caller]
+    fn bounds(&self, len: usize) -> (usize, usize) {
+        let start = match self.0 {
+            Bound::Included(start) => {
+                start
+            }
+            Bound::Excluded(start) => {
+                start.saturating_add(1)
+            }
+            Bound::Unbounded => {
+                0
+            }
+        }
+        let end = match self.1 {
+            Bound::Included(end) => {
+                inclusive_end(end, len)
+            }
+            Bound::Excluded(end) => {
+                end
+            }
+            Bound::Unbounded => {
+                len
+            }
+        }
+        (start, end)
+    }
+    fn try_bounds(&self, len: usize) -> Option<(usize, usize)> {
+        let start = match self.0 {
+            Bound::Included(start) => {
+                start
+            }
+            Bound::Excluded(start) => match start.checked_add(1) {
+                Some(start) => {
+                    start
+                }
+                None => {
+                    return None
+                }
+            }
+            Bound::Unbounded => {
+                0
+            }
+        }
+        let end = match self.1 {
+            Bound::Included(end) => match end.checked_add(1) {
+                Some(end) => {
+                    end
+                }
+                None => {
+                    return None
+                }
+            }
+            Bound::Excluded(end) => {
+                end
+            }
+            Bound::Unbounded => {
+                len
+            }
+        }
+        if start > end || end > len {
+            return None
+        }
+        Some((start, end))
+    }
+}
+
+impl<'a, T> Clone for Iter<'a, T> {
+    fn clone(&self) -> Iter<'a, T> {
+        Iter {
+            slice: self.slice,
+            index: self.index,
+            remaining: self.remaining,
+        }
+    }
+}
+
+/// What `concat` joins a slice of into `Out`: strings into a `String`,
+/// vectors and slices into a `Vec`.
+pub trait Concat<Out> {
+    /// The items one after the other.
+    fn concat_all(items: &[Self]) -> Out
+}
+
+impl<T> Concat<Vec<T>> for Vec<T> where T: Clone {
+    fn concat_all(items: &[Vec<T>]) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        let mut index = 0
+        while index < items.len() {
+            let part = items[index].as_slice()
+            let mut at = 0
+            while at < part.len() {
+                out.push(part[at].clone())
+                at += 1
+            }
+            index += 1
+        }
+        out
+    }
+}
+
+impl<T> Concat<Vec<T>> for &[T] where T: Clone {
+    fn concat_all(items: &[&[T]]) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        let mut index = 0
+        while index < items.len() {
+            let part = items[index]
+            let mut at = 0
+            while at < part.len() {
+                out.push(part[at].clone())
+                at += 1
+            }
+            index += 1
+        }
+        out
+    }
+}
+
+impl Concat<String> for &str {
+    fn concat_all(items: &[&str]) -> String {
+        items.join("")
+    }
+}
+
+impl Concat<String> for String {
+    fn concat_all(items: &[String]) -> String {
+        items.join("")
+    }
+}
+
+impl<T> [T] {
+    /// The elements before `middle` and those from it on.
+    #[track_caller]
+    pub fn split_at(&self, middle: usize) -> (&[T], &[T]) {
+        (self.slice(0, middle), self.slice(middle, self.len()))
+    }
+    /// The elements before `middle` and from it on, both mutable.
+    #[track_caller]
+    pub fn split_at_mut(&mut self, middle: usize) -> (&mut [T], &mut [T]) {
+        let len = self.len()
+        if middle > len {
+            panic_with("P0001", "mid > len")
+        }
+        let base = self.as_ptr() as *mut T
+        unsafe {
+            let tail = intrinsics::ptr_offset(base as *const T, middle as isize) as *mut T
+            (
+                intrinsics::slice_from_raw_parts_mut(base, middle),
+                intrinsics::slice_from_raw_parts_mut(tail, len - middle),
+            )
+        }
+    }
+    /// The first element and the rest, both mutable.
+    pub fn split_first_mut(&mut self) -> Option<(&mut T, &mut [T])> {
+        if self.is_empty() {
+            return None
+        }
+        let (head, rest) = self.split_at_mut(1)
+        Some((&mut head[0], rest))
+    }
+    /// The last element and the ones before it, both mutable.
+    pub fn split_last_mut(&mut self) -> Option<(&mut T, &mut [T])> {
+        if self.is_empty() {
+            return None
+        }
+        let at = self.len() - 1
+        let (rest, last) = self.split_at_mut(at)
+        Some((&mut last[0], rest))
+    }
+    /// The slice reordered so the element at `index` is the one a sort would
+    /// put there, with no greater one before it and no smaller one after;
+    /// those before, it, and those after. (A sort here, so O(n log n).)
+    #[track_caller]
+    pub fn select_nth_unstable(&mut self, index: usize) -> (
+        &mut [T],
+        &mut T,
+        &mut [T],
+    ) where T: Ord {
+        if index >= self.len() {
+            panic_with("P0001", "partition_at_index index greater than length of slice")
+        }
+        self.sort_unstable()
+        let (before, rest) = self.split_at_mut(index)
+        let (nth, after) = rest.split_at_mut(1)
+        (before, &mut nth[0], after)
+    }
+    /// Copy the elements in `source` to start at `dest`, within the slice.
+    #[track_caller]
+    pub fn copy_within<R>(&mut self, source: R, dest: usize) where R: SliceRange, T: Copy {
+        let (start, end) = source.bounds(self.len())
+        if start > end || end > self.len() {
+            range_oob(start, end, self.len())
+        }
+        let count = end - start
+        if dest > self.len() - count {
+            panic_with("P0001", "dest is out of bounds")
+        }
+        let base = self.as_ptr()
+        unsafe {
+            let from = intrinsics::ptr_offset(base, start as isize)
+            let to = intrinsics::ptr_offset(base, dest as isize) as *mut T
+            std::ptr::copy(from, to, count)
+        }
+    }
+    /// The first element and the rest.
+    pub fn split_first(&self) -> Option<(&T, &[T])> {
+        if self.is_empty() {
+            return None
+        }
+        Some((&self[0], self.slice(1, self.len())))
+    }
+    /// The last element and the ones before it.
+    pub fn split_last(&self) -> Option<(&T, &[T])> {
+        if self.is_empty() {
+            return None
+        }
+        let last = self.len() - 1
+        Some((&self[last], self.slice(0, last)))
+    }
+    /// Whether the slice begins with the elements of `prefix`.
+    pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq<T> {
+        if prefix.len() > self.len() {
+            return false
+        }
+        let mut index = 0
+        while index < prefix.len() {
+            if self[index] != prefix[index] {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+    /// Whether the slice ends with the elements of `suffix`.
+    pub fn ends_with(&self, suffix: &[T]) -> bool where T: PartialEq<T> {
+        if suffix.len() > self.len() {
+            return false
+        }
+        self.slice(self.len() - suffix.len(), self.len()).starts_with(suffix)
+    }
+    /// Consecutive runs of exactly `size` elements; a shorter rest is left out.
+    #[track_caller]
+    pub fn chunks_exact(&self, size: usize) -> IntoIter<&[T]> {
+        if size == 0 {
+            panic_with("P0001", "chunk size must not be zero")
+        }
+        self.slice(0, self.len() - self.len() % size).chunks(size)
+    }
+    /// Consecutive runs of `size` elements, mutable; the last may be shorter.
+    #[track_caller]
+    pub fn chunks_mut(&mut self, size: usize) -> ChunksMut<T> {
+        if size == 0 {
+            panic_with("P0001", "chunk size must be non-zero")
+        }
+        let end = self.len()
+        ChunksMut {
+            slice: self,
+            size,
+            start: 0,
+            end,
+        }
+    }
+    /// Consecutive runs of exactly `size` elements, mutable; `into_remainder`
+    /// gives a shorter rest.
+    #[track_caller]
+    pub fn chunks_exact_mut(&mut self, size: usize) -> ChunksExactMut<T> {
+        if size == 0 {
+            panic_with("P0001", "chunk size must be non-zero")
+        }
+        let whole = self.len() - self.len() % size
+        let (runs, rest) = self.split_at_mut(whole)
+        ChunksExactMut {
+            chunks: runs.chunks_mut(size),
+            rest,
+        }
+    }
+    /// Runs of `size` elements taken from the back; the last may be shorter.
+    #[track_caller]
+    pub fn rchunks(&self, size: usize) -> IntoIter<&[T]> {
+        if size == 0 {
+            panic_with("P0001", "chunk size must not be zero")
+        }
+        let mut out: Vec<&[T]> = Vec::new()
+        let mut end = self.len()
+        while end > 0 {
+            let mut start = 0
+            if end > size {
+                start = end - size
+            }
+            out.push(self.slice(start, end))
+            end = start
+        }
+        out.into_iter()
+    }
+    /// The runs between the elements for which `separator` holds.
+    pub fn split<F>(&self, mut separator: F) -> IntoIter<&[T]> where F: FnMut(&T) -> bool {
+        let mut out: Vec<&[T]> = Vec::new()
+        let mut start = 0
+        let mut index = 0
+        while index < self.len() {
+            if separator(&self[index]) {
+                out.push(self.slice(start, index))
+                start = index + 1
+            }
+            index += 1
+        }
+        out.push(self.slice(start, self.len()))
+        out.into_iter()
+    }
+    /// The slice `count` times over.
+    pub fn repeat(&self, count: usize) -> Vec<T> where T: Clone {
+        let mut out: Vec<T> = Vec::new()
+        let mut round = 0
+        while round < count {
+            let mut index = 0
+            while index < self.len() {
+                out.push(self[index].clone())
+                index += 1
+            }
+            round += 1
+        }
+        out
+    }
+    /// Whether each element is at least the one before it.
+    pub fn is_sorted(&self) -> bool where T: Ord {
+        let mut index = 1
+        while index < self.len() {
+            if self[index].cmp(&self[index - 1]) == Ordering::Less {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+    /// `binary_search` over the keys `key` gives.
+    pub fn binary_search_by_key<K, F>(&self, wanted: &K, mut key: F) -> Result<
+        usize,
+        usize,
+    > where K: Ord, F: FnMut(&T) -> K {
+        let mut low = 0
+        let mut high = self.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            match key(&self[middle]).cmp(wanted) {
+                Ordering::Less => {
+                    low = middle + 1
+                }
+                Ordering::Equal => {
+                    return Ok(middle)
+                }
+                Ordering::Greater => {
+                    high = middle
+                }
+            }
+        }
+        Err(low)
+    }
+    /// The index of the first element `predicate` fails for, in a slice
+    /// where it holds for a prefix only.
+    pub fn partition_point<P>(&self, mut predicate: P) -> usize where P: FnMut(&T) -> bool {
+        let mut low = 0
+        let mut high = self.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            if predicate(&self[middle]) {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        low
+    }
+    /// Set every element to a clone of `value`.
+    pub fn fill(&mut self, value: T) where T: Clone {
+        let mut index = 0
+        while index < self.len() {
+            self[index] = value.clone()
+            index += 1
+        }
+    }
+    /// Move the first `count` elements to the back.
+    #[track_caller]
+    pub fn rotate_left(&mut self, count: usize) {
+        let len = self.len()
+        if count > len {
+            panic_with("P0001", "rotation is longer than the slice")
+        }
+        // Three reversals, O(len).
+        self[..count].reverse()
+        self[count..].reverse()
+        self.reverse()
+    }
+    /// Move the last `count` elements to the front.
+    #[track_caller]
+    pub fn rotate_right(&mut self, count: usize) {
+        let len = self.len()
+        if count > len {
+            panic_with("P0001", "rotation is longer than the slice")
+        }
+        self.rotate_left(len - count)
+    }
+    /// Copy every element of `source`, which must be as long.
+    #[track_caller]
+    pub fn copy_from_slice(&mut self, source: &[T]) where T: Copy {
+        if self.len() != source.len() {
+            panic_with("P0001", "source slice length does not match destination")
+        }
+        let mut index = 0
+        while index < source.len() {
+            self[index] = source[index]
+            index += 1
+        }
+    }
+    /// Clone every element of `source`, which must be as long.
+    #[track_caller]
+    pub fn clone_from_slice(&mut self, source: &[T]) where T: Clone {
+        if self.len() != source.len() {
+            panic_with("P0001", "source slice length does not match destination")
+        }
+        let mut index = 0
+        while index < source.len() {
+            self[index] = source[index].clone()
+            index += 1
+        }
+    }
+    /// Sort by the key `key` gives each element; equal elements may be reordered.
+    pub fn sort_unstable_by_key<K, F>(&mut self, mut key: F) where K: Ord, F: FnMut(&T) -> K {
+        self.sort_unstable_by(fn(a: &T, b: &T) -> Ordering { key(a).cmp(&key(b)) })
+    }
+}
+
+/// The slice of `length` values at `pointer`.
+pub unsafe fn from_raw_parts<'a, T>(pointer: *const T, length: usize) -> &'a [T] {
+    unsafe {
+        intrinsics::slice_from_raw_parts(pointer, length)
+    }
+}
+
+/// The mutable slice of `length` values at `pointer`.
+pub unsafe fn from_raw_parts_mut<'a, T>(pointer: *mut T, length: usize) -> &'a mut [T] {
+    unsafe {
+        intrinsics::slice_from_raw_parts_mut(pointer, length)
+    }
+}

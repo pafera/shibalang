@@ -1,0 +1,6 @@
+[package]
+name = "url"
+version = "0.1.0"
+edition = "2026"
+description = "URL parsing, percent encoding, query pairs and relative reference resolution"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

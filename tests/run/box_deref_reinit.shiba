@@ -1,0 +1,133 @@
+//! stdout:
+//! moved 1
+//! whole 2
+//! c 2
+//! drop 3
+//! d 4
+//! m 5
+//! a 6
+//! x 8 w 10 9
+//! took 11
+//! drop 11
+//! end cond true
+//! end cond false
+//! drop 11
+//! drop 20
+//! drop 21
+//! drop 22
+//! l 23
+//! second first
+//! inner 30
+//! g 31
+//! parts 40 41
+//! drop 41
+//! drop 40
+//! some 50
+//! drop 50
+//! end
+//! drop 31
+//! drop 30
+//! drop 23
+//! drop 10
+//! drop 9
+//! drop 8
+//! drop 6
+//! drop 7
+//! drop 5
+//! drop 4
+//! drop 2
+//! drop 1
+//! exit: 0
+// `*b` of a `Box` is an owned place: a move out leaves the allocation,
+// `*b = v` refills it, and the box drops what is left. Twin of a rustc run.
+use std::boxed::Box
+use std::ops::Drop
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct P {
+    a: N,
+    b: N
+}
+
+fn take_box<T>(b: Box<T>) -> T {
+    *b
+}
+
+fn cond(flag: bool) {
+    let b = Box::new(N { id: 11 })
+    if flag {
+        let t = *b
+        println("took {}", t.id)
+    }
+    println("end cond {}", flag)
+}
+
+fn main() {
+    // Move out, reassign, use whole: no drop of the moved-out value at the write.
+    let mut b = Box::new(N { id: 1 })
+    let n = *b
+    println("moved {}", n.id)
+    *b = N { id: 2 }
+    println("whole {}", b.id)
+    let c = b
+    println("c {}", c.id)
+    // A write over live content drops the old value.
+    let mut d = Box::new(N { id: 3 })
+    *d = N { id: 4 }
+    println("d {}", d.id)
+    // Moved and never reinitialised: the box is freed alone.
+    let e = Box::new(N { id: 5 })
+    let m = *e
+    println("m {}", m.id)
+    // Partial moves out of the content's fields.
+    let p = Box::new(P { a: N { id: 6 }, b: N { id: 7 } })
+    let a = p.a
+    println("a {}", a.id)
+    let mut q = Box::new(P { a: N { id: 8 }, b: N { id: 9 } })
+    let x = (*q).a
+    q.a = N { id: 10 }
+    let w = q
+    println("x {} w {} {}", x.id, w.a.id, w.b.id)
+    // Moved on one path only.
+    cond(true)
+    cond(false)
+    // Moved and reinitialised in a loop.
+    let mut l = Box::new(N { id: 20 })
+    for _ in 0..3 {
+        let t = *l
+        *l = N { id: t.id + 1 }
+    }
+    println("l {}", l.id)
+    // The original program.
+    let mut s = Box::new(String::from("first"))
+    let old = *s
+    *s = String::new()
+    s.push_str("second")
+    println("{} {}", s, old)
+    // Through two boxes, and in a generic body.
+    let bb = Box::new(Box::new(N { id: 30 }))
+    let inner = **bb
+    println("inner {}", inner.id)
+    let g = take_box(Box::new(N { id: 31 }))
+    println("g {}", g.id)
+    // A match that moves both fields out.
+    let r = Box::new(P { a: N { id: 40 }, b: N { id: 41 } })
+    match *r {
+        P { a, b } => println("parts {} {}", a.id, b.id),
+    }
+    // An enum's payload moved out of the box.
+    let o = Box::new(Some(N { id: 50 }))
+    if let Some(v) = *o {
+        println("some {}", v.id)
+    }
+    println("end")
+}

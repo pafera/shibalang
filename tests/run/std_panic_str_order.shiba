@@ -1,0 +1,8 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let text = "abcdef"
+    let mut start: usize = 4
+    start = start + 0
+    println("{}", text.slice_range(start, 2).len()) //~ P0001
+}

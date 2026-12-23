@@ -1,0 +1,17 @@
+//! An error inside a derived impl points at the derive argument that asked
+//! for it, not past the end of the file.
+
+struct Plain {
+    a: i32
+}
+
+//~ E0744 10:17
+//~ fix: #[derive(Default)]
+#[derive(Debug, Default)] //~ E0744 10:10
+//~ fix: #[derive(Debug)]
+struct Outer {
+    inner: Plain
+}
+
+fn main() {
+}

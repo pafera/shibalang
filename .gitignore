@@ -1,0 +1,12 @@
+target/
+**/target/
+bench/generated/
+bench/generated-server/
+dist/shibalang-*/
+dist/*.tar.gz
+dist/*.tar.gz.sha256
+dist/registry/
+__pycache__/
+eval/out/
+.playwright-mcp/
+.cargo/config.toml

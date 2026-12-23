@@ -1,0 +1,641 @@
+// ! Text goldens from html2text 0.16.7 `from_read` (`fixtures/text.json`, written by tools/gen_text.rs):
+// ! results at widths 100, 40, 10, 3, 1, 0 for every input of `fixtures/render.json` (the full cases keep the
+// ! text, the others a hash), 50 synthetic pages, the 2 MiB nested-table page; plus deep nesting, a fuzz,
+// ! the rustdoc corpus (`SHIBA_HTML_CORPUS`) and the throughput.
+use std::fs
+use std::json
+use std::time::Instant
+
+use pkg::Error
+use pkg::Info
+use pkg::PlainDecorator
+use pkg::RenderNode
+use pkg::config::plain
+use pkg::from_read
+
+fn fnv(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325
+    for b in s.as_bytes() {
+        h ^= *b as u64
+        h = h.wrapping_mul(0x100000001b3)
+    }
+    format("{h:016x}")
+}
+
+const WIDTHS: [usize; 6] = [100, 40, 10, 3, 1, 0]
+
+/// "T" + text, or "E" + the error's Display (the generator's `res`).
+fn res(b: &[u8], w: usize) -> String {
+    match from_read(b, w) {
+        Ok(s) => format("T{s}")
+        Err(Error::Panic(_)) => "P".to_string()
+        Err(e) => format("E{e}")
+    }
+}
+
+fn hash_all(b: &[u8]) -> String {
+    let mut all = String::new()
+    for w in WIDTHS {
+        let r = res(b, w)
+        if r == "P" {
+            return "P".to_string()
+        }
+        all.push_str(&format("{}:{r}\u{1}", r.len()))
+    }
+    fnv(&all)
+}
+
+fn render_fixture() -> json::Value {
+    json::parse(include_str("../fixtures/render.json")).unwrap()
+}
+
+fn text_fixture() -> json::Value {
+    json::parse(include_str("../fixtures/text.json")).unwrap()
+}
+
+fn hex_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16).unwrap()
+        let lo = (b[i + 1] as char).to_digit(16).unwrap()
+        out.push(u8::saturating_from(hi * 16 + lo))
+        i += 2
+    }
+    out
+}
+
+fn check_hash(what: &str, input: &[u8], want: &json::Value) {
+    let want = want.as_str().unwrap()
+    let got = hash_all(input)
+    if got != want {
+        let mut shown = String::new()
+        for w in WIDTHS {
+            shown.push_str(&format("w={w}: {:?}\n", res(input, w)))
+        }
+        let text = String::from_utf8_lossy(input)
+        let head = if text.len() > 400 {
+            text.chars().take(400).collect::<String>()
+        } else {
+            text
+        }
+        panic(&format("{what}: hash {got} != {want}\ninput: {head:?}\n{shown}"))
+    }
+}
+
+#[test]
+fn replay_text_full_cases() {
+    let r = render_fixture()
+    let t = text_fixture()
+    let inputs = r.get_array("full").unwrap()
+    let wants = t.get_array("full").unwrap()
+    assert_eq(inputs.len(), wants.len())
+    let ws = t.get_array("widths").unwrap()
+    assert_eq(ws.len(), WIDTHS.len())
+    for (i, c) in inputs.iter().enumerate() {
+        let input = c.get_str("in").unwrap()
+        let row = wants[i].as_array().unwrap()
+        for (k, w) in WIDTHS.iter().enumerate() {
+            let want = row[k].as_str().unwrap()
+            let got = res(input.as_bytes(), *w)
+            if got != want {
+                panic(&format("full {i} width {w}: {input:?}\n--- got\n{got}\n--- want\n{want}"))
+            }
+        }
+    }
+}
+
+#[test]
+fn replay_text_hashed_cases() {
+    let r = render_fixture()
+    let t = text_fixture()
+    let hs = t.get_array("long").unwrap()
+    for (i, s) in r.get("long").unwrap().get_array("in").unwrap().iter().enumerate() {
+        check_hash(&format("long {i}"), s.as_str().unwrap().as_bytes(), &hs[i])
+    }
+    let hs = t.get_array("bytes").unwrap()
+    for (i, s) in r.get("bytes").unwrap().get_array("in").unwrap().iter().enumerate() {
+        check_hash(&format("bytes {i}"), &hex_decode(s.as_str().unwrap()), &hs[i])
+    }
+    let hs = t.get_array("combo").unwrap()
+    let mut n = 0
+    for c in r.get_array("ctx").unwrap() {
+        for p in r.get_array("probe").unwrap() {
+            let input = format("{}{}y", c.as_str().unwrap(), p.as_str().unwrap())
+            check_hash(&format("combo {n}"), input.as_bytes(), &hs[n])
+            n += 1
+        }
+    }
+    assert_eq(n, hs.len())
+    for name in ["soup_tok", "soup_tree", "soup_render"] {
+        let hs = t.get_array(name).unwrap()
+        for (i, s) in r.get(name).unwrap().get_array("in").unwrap().iter().enumerate() {
+            check_hash(&format("{name} {i}"), s.as_str().unwrap().as_bytes(), &hs[i])
+        }
+    }
+    let hs = t.get_array("deep").unwrap()
+    for (i, d) in r.get_array("deep").unwrap().iter().enumerate() {
+        let n = usize::saturating_from(d.get_i64("n").unwrap())
+        let input = format(
+            "{}{}{}",
+            d.get_str("unit").unwrap().repeat(n),
+            d.get_str("mid").unwrap(),
+            d.get_str("tail").unwrap(),
+        )
+        check_hash(&format("deep {i}"), input.as_bytes(), &hs[i])
+    }
+    let hs = t.get_array("bench").unwrap()
+    for (i, (name, page)) in bench_pages().iter().enumerate() {
+        check_hash(&format("bench {name}"), page.as_bytes(), &hs[i])
+    }
+}
+
+fn bench_pages() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("lipsum-zh.html", include_str("../fixtures/bench/lipsum-zh.html")),
+        ("lipsum.html", include_str("../fixtures/bench/lipsum.html")),
+        ("medium-fragment.html", include_str("../fixtures/bench/medium-fragment.html")),
+        ("small-fragment.html", include_str("../fixtures/bench/small-fragment.html")),
+        ("strong.html", include_str("../fixtures/bench/strong.html")),
+        ("tiny-fragment.html", include_str("../fixtures/bench/tiny-fragment.html")),
+    ]
+}
+
+struct Lcg(u64)
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        self.0 >> 33
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+const WORDS: [&str; 26] = [
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+    "nu",
+    "xi",
+    "omicron",
+    "pi",
+    "rho",
+    "sigma",
+    "tau",
+    "upsilon",
+    "phi",
+    "chi",
+    "psi",
+    "omega",
+    "caf\u{e9}",
+    "\u{65e5}\u{672c}\u{8a9e}",
+]
+
+fn words(rng: &mut Lcg, n: usize) -> String {
+    let mut s = String::new()
+    for i in 0..n {
+        if i > 0 {
+            s.push(' ')
+        }
+        s.push_str(WORDS[rng.below(WORDS.len())])
+    }
+    s
+}
+
+/// The generator's `page`: nav, headings, paragraphs with inline markup, tables, code, lists.
+fn page(rng: &mut Lcg, target: usize) -> String {
+    let mut s = "<!DOCTYPE html><html><head><title>".to_string()
+    s.push_str(&words(rng, 3))
+    s.push_str("</title><style>x{}</style></head><body><ul>")
+    for i in 0..12 {
+        let w = words(rng, 2)
+        s.push_str(&format("<li><a href=\"/p/{i}\">{w}</a></li>"))
+    }
+    s.push_str("</ul>")
+    while s.len() < target {
+        match rng.below(5) {
+            0 => {
+                let l = 1 + rng.below(4)
+                let w = words(rng, 3)
+                s.push_str(&format("<h{l}>{w}</h{l}>"))
+            }
+            1 => {
+                s.push_str("<p>")
+                let n = 20 + rng.below(41)
+                for i in 0..n {
+                    if i > 0 {
+                        s.push(' ')
+                    }
+                    let w = words(rng, 1)
+                    if i % 8 == 7 {
+                        match rng.below(4) {
+                            0 => s.push_str(&format("<a href=\"/x/{i}\">{w}</a>"))
+                            1 => s.push_str(&format("<code>{w}</code>"))
+                            2 => s.push_str(&format("<em>{w}</em>"))
+                            _ => s.push_str(&format("<strong>{w}</strong>"))
+                        }
+                    } else {
+                        s.push_str(&w)
+                    }
+                }
+                s.push_str("</p>")
+            }
+            2 => {
+                s.push_str("<table>")
+                let rows = 2 + rng.below(6)
+                let cols = 2 + rng.below(4)
+                for _ in 0..rows {
+                    s.push_str("<tr>")
+                    for _ in 0..cols {
+                        let n = 1 + rng.below(8)
+                        s.push_str("<td>")
+                        s.push_str(&words(rng, n))
+                        s.push_str("</td>")
+                    }
+                    s.push_str("</tr>")
+                }
+                s.push_str("</table>")
+            }
+            3 => {
+                s.push_str("<pre><code>")
+                for k in 0..4 {
+                    let w = words(rng, 4)
+                    s.push_str(&format("{}{w}\n", " ".repeat(4 * (k % 3))))
+                }
+                s.push_str("</code></pre>")
+            }
+            _ => {
+                let tag = if rng.below(2) == 0 {
+                    "ul"
+                } else {
+                    "ol"
+                }
+                s.push_str(&format("<{tag}>"))
+                let n = 3 + rng.below(5)
+                for _ in 0..n {
+                    let k = 1 + rng.below(10)
+                    let w = words(rng, k)
+                    s.push_str(&format("<li>{w}</li>"))
+                }
+                s.push_str(&format("</{tag}>"))
+            }
+        }
+    }
+    s.push_str("</body></html>")
+    s
+}
+
+fn pages() -> Vec<String> {
+    let mut rng = Lcg(0x5EED)
+    let mut v = Vec::new()
+    for _ in 0..50 {
+        let target = 20000 + rng.below(180001)
+        v.push(page(&mut rng, target))
+    }
+    v
+}
+
+/// Tables nested 50 deep, 700 filler rows per level, about 2 MiB.
+fn worst_page() -> String {
+    let mut s = String::new()
+    for _ in 0..50 {
+        s.push_str("<table>")
+        for r in 0..700 {
+            s.push_str(&format("<tr><td>row {r} alpha beta</td><td>gamma delta</td></tr>"))
+        }
+        s.push_str("<tr><td>")
+    }
+    s.push_str("end")
+    for _ in 0..50 {
+        s.push_str("</td></tr></table>")
+    }
+    s
+}
+
+#[test]
+fn replay_synthetic_pages_and_worst_page() {
+    let t = text_fixture()
+    let hs = t.get_array("pages").unwrap()
+    let ps = pages()
+    assert_eq(ps.len(), hs.len())
+    let mut bytes = 0
+    let start = Instant::now()
+    for (i, p) in ps.iter().enumerate() {
+        bytes += p.len()
+        let got = fnv(&res(p.as_bytes(), 100))
+        assert_eq(got, hs[i].as_str().unwrap().to_string())
+    }
+    let secs = start.elapsed().as_secs_f64()
+    let w = worst_page()
+    let start = Instant::now()
+    let got = fnv(&res(w.as_bytes(), 100))
+    let wsecs = start.elapsed().as_secs_f64()
+    assert_eq(got, t.get_str("worst").unwrap().to_string())
+    println(
+        "html2text text: 50 pages {} MB in {secs} s (incl. hashing), nested-table page {} MB in {wsecs} s",
+        bytes as f64 / 1048576.0,
+        w.len() as f64 / 1048576.0,
+    )
+}
+
+/// Visible text is kept and tags are dropped.
+#[test]
+fn web_fetch_visible_text() {
+    let html = "<html><body><h1>Hi</h1><p>world</p></body></html>"
+    let text = from_read(html.as_bytes(), 100).unwrap()
+    assert(text.contains("Hi"), &format("missing heading text: {text}"))
+    assert(text.contains("world"), &format("missing paragraph text: {text}"))
+    assert(!text.contains("<h1>"), &format("raw tag leaked: {text}"))
+    assert(!text.contains("</p>"), &format("raw tag leaked: {text}"))
+    assert_eq(text, "# Hi\n\nworld\n")
+}
+
+/// 200,000 nested elements render without recursion (also run under `ulimit -s 1024`).
+#[test]
+fn deep_nesting_renders_without_recursion() {
+    let n = 200000
+    let units = [
+        "<div>",
+        "<ul><li>",
+        "<table><tr><td>",
+        "<b>",
+        "<span id=s>",
+        "<blockquote>",
+        "<ol><li>",
+        "<dl><dd>",
+        "<a href=u>",
+        "<em>",
+        "<h1>",
+    ]
+    for open in units {
+        let input = open.repeat(n) + "x"
+        let t = Instant::now()
+        let r = from_read(input.as_bytes(), 100)
+        let secs = t.elapsed().as_secs_f64()
+        let what = match &r {
+            Ok(s) => format("ok {} bytes", s.len())
+            Err(e) => format("err {e}")
+        }
+        println("html2text render {open} x {n}: {what}, {secs} s")
+        if open == "<div>" || open == "<span id=s>" {
+            assert_eq(r.unwrap(), "x\n")
+        } else if open == "<b>" || open == "<em>" || open == "<a href=u>" {
+            assert(r.is_ok(), "renders")
+        }
+    }
+}
+
+struct Xor(u64)
+
+impl Xor {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+fn mutate(src: &str, rng: &mut Xor) -> Vec<u8> {
+    let mut b: Vec<u8> = src.as_bytes().to_vec()
+    let specials = "<>&/!-=\"'\r\n\0;#x ]\t".as_bytes()
+    let tags = [
+        "<table>",
+        "<td colspan=0>",
+        "<td colspan=99999999999999999999>",
+        "<td rowspan=3>",
+        "<td rowspan=2 colspan=2>",
+        "<tr>",
+        "</td>",
+        "<ul>",
+        "<ol start=-5>",
+        "<li>",
+        "<dl>",
+        "<dt>",
+        "<dd>",
+        "<a href=x>",
+        "<a name=n>",
+        "</a>",
+        "<img src=a>",
+        "<img alt=\"\u{65e5}\u{672c}\">",
+        "<svg>",
+        "<title>",
+        "<pre>",
+        "<br>",
+        "<sup>2</sup>",
+        "<s>",
+        "<h2>",
+        "<blockquote>",
+        "<em id=e>",
+        "<template>",
+        "<p id=p>",
+        "\u{200b}",
+        "\u{a0}",
+        "\u{65e5}",
+        "\u{301}",
+    ]
+    let rounds = 1 + rng.below(4)
+    for _ in 0..rounds {
+        if b.is_empty() {
+            b.push(specials[rng.below(specials.len())])
+            continue
+        }
+        let at = rng.below(b.len())
+        match rng.below(7) {
+            0 => b[at] ^= 1 << u32::saturating_from(rng.below(8))
+            1 => b.truncate(at)
+            2 => b.insert(at, specials[rng.below(specials.len())])
+            3 => {
+                b.remove(at)
+            }
+            4 => {
+                let mut end = at + 1 + rng.below(16)
+                if end > b.len() {
+                    end = b.len()
+                }
+                let piece: Vec<u8> = b[at..end].to_vec()
+                for &item in &piece {
+                    b.insert(at, item)
+                }
+            }
+            5 => {
+                let t = tags[rng.below(tags.len())].as_bytes()
+                for &item in t.iter().rev() {
+                    b.insert(at, item)
+                }
+            }
+            _ => b[at] = specials[rng.below(specials.len())]
+        }
+    }
+    b
+}
+
+/// Mutated inputs render without a panic (`Err` is allowed) at the six widths.
+#[test]
+fn fuzz_never_panics() {
+    let f = render_fixture()
+    let mut seeds: Vec<String> = Vec::new()
+    for c in f.get_array("full").unwrap() {
+        seeds.push(c.get_str("in").unwrap().to_string())
+    }
+    for x in f.get("soup_render").unwrap().get_array("in").unwrap() {
+        seeds.push(x.as_str().unwrap().to_string())
+    }
+    let mut rng = Xor(0x9E3779B97F4A7C15)
+    for i in 0..20000 {
+        let input = mutate(&seeds[rng.below(seeds.len())], &mut rng)
+        let cfg = plain()
+        let ctx = cfg.make_context()
+        let Ok(tree) = cfg.do_parse(&ctx, &input) else {
+            continue
+        }
+        let w = WIDTHS[i % WIDTHS.len()]
+        let _ = plain().render_to_string(tree, w)
+    }
+    println("html2text text fuzz: 20000 inputs")
+}
+
+/// 2,000 rustdoc pages at width 100: set `SHIBA_HTML_CORPUS` to the directory holding the generator's
+/// `index.tsv` (`gen_text corpus <dir>`: path, hash).
+#[test]
+fn corpus_pages() {
+    let Ok(dir) = std::env::var("SHIBA_HTML_CORPUS") else {
+        return
+    }
+    let index = fs::read_to_string(&format("{dir}/index.tsv")).unwrap()
+    let mut pass = 0
+    let mut fail: Vec<String> = Vec::new()
+    let mut bytes = 0
+    let t = Instant::now()
+    for line in index.lines() {
+        let parts: Vec<&str> = line.split('\t').collect()
+        if parts.len() != 2 {
+            continue
+        }
+        let data = fs::read(parts[0]).unwrap()
+        bytes += data.len()
+        if fnv(&res(&data, 100)) == parts[1] {
+            pass += 1
+        } else {
+            fail.push(parts[0].to_string())
+        }
+    }
+    let secs = t.elapsed().as_secs_f64()
+    println(
+        "html2text corpus: {pass}/{} pass, {} MB in {secs} s = {} MB/s (read + from_read + hash)",
+        pass + fail.len(),
+        bytes as f64 / 1048576.0,
+        bytes as f64 / 1048576.0 / secs,
+    )
+    for p in &fail {
+        println("FAIL {p}")
+    }
+    assert(fail.is_empty(), &format("{} corpus pages differ", fail.len()))
+}
+
+/// Fresh soups: `SHIBA_H2T_FRESH_TEXT=<file>` from `gen_text fresh-text <in.json> <out.json>`.
+#[test]
+fn fresh_soups() {
+    let Ok(path) = std::env::var("SHIBA_H2T_FRESH_TEXT") else {
+        return
+    }
+    let s = json::parse(&fs::read_to_string(&path).unwrap()).unwrap()
+    let inputs = s.get_array("in").unwrap()
+    let hashes = s.get_array("h").unwrap()
+    for (i, input) in inputs.iter().enumerate() {
+        check_hash(&format("fresh {i}"), input.as_str().unwrap().as_bytes(), &hashes[i])
+    }
+    println("html2text fresh text: {} cases equal", inputs.len())
+}
+
+/// Throughput of `from_read` at width 100, best of 3 (the Rust crate, same machine, `gen_text time`).
+/// Asserts only under `SHIBA_BENCH=1`: the nested-table page within 2x of `RUST_WORST_S`, the bench pages
+/// within 2x of `RUST_BENCH_MBS` (set both for your machine).
+#[test]
+fn throughput() {
+    let mut page = String::new()
+    for (_, p) in bench_pages() {
+        page.push_str(p)
+    }
+    let input = page.repeat(100)
+    let mut bench_best: f64 = 1.0e9
+    for _ in 0..3 {
+        let t = Instant::now()
+        let out = from_read(input.as_bytes(), 100).unwrap()
+        assert(out.len() > 1000000, "output")
+        bench_best = bench_best.min(t.elapsed().as_secs_f64())
+    }
+    let mb = input.len() as f64 / 1000000.0
+    let ps = pages()
+    let mut pb = 0
+    for p in &ps {
+        pb += p.len()
+    }
+    let mut pages_best: f64 = 1.0e9
+    for _ in 0..3 {
+        let t = Instant::now()
+        for p in &ps {
+            let _ = from_read(p.as_bytes(), 100).unwrap()
+        }
+        pages_best = pages_best.min(t.elapsed().as_secs_f64())
+    }
+    let w = worst_page()
+    let mut worst_best: f64 = 1.0e9
+    for _ in 0..3 {
+        let t = Instant::now()
+        let wout = from_read(w.as_bytes(), 100).unwrap()
+        assert(wout.len() > 1000000, "output")
+        worst_best = worst_best.min(t.elapsed().as_secs_f64())
+    }
+    let bench_rate = mb / bench_best
+    println(
+        "html2text from_read (best of 3): bench pages x100 ({mb} MB) {bench_rate} MB/s; 50 pages {} MB/s; nested-table page {worst_best} s",
+        pb as f64 / 1000000.0 / pages_best,
+    )
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        let rust_worst: f64 = match std::env::var("RUST_WORST_S") {
+            Ok(v) => v.parse().unwrap()
+            Err(_) => 0.654
+        }
+        let rust_bench: f64 = match std::env::var("RUST_BENCH_MBS") {
+            Ok(v) => v.parse().unwrap()
+            Err(_) => 25.1
+        }
+        assert(worst_best <= 2.0 * rust_worst, &format("nested-table page {worst_best} s"))
+        assert(bench_rate * 2.0 >= rust_bench, &format("bench pages {bench_rate} MB/s"))
+    }
+}
+
+/// `rowspan="0"` divides by zero in the crate (`LineSet::cell_height`); here it is `Error::Panic`.
+#[test]
+fn rowspan_zero_is_an_error() {
+    let html = "<table><tr><td rowspan=0>a<tr><td>b</table>"
+    for w in [100, 10, 1] {
+        match from_read(html.as_bytes(), w) {
+            Err(Error::Panic(m)) => assert_eq(m, "attempt to divide by zero")
+            other => panic(&format("width {w}: {other:?}"))
+        }
+    }
+    assert_eq(from_read(html.as_bytes(), 0), Err(Error::TooNarrow))
+    assert_eq(
+        format("{}", from_read(html.as_bytes(), 100).unwrap_err()),
+        "panicked with message \"attempt to divide by zero\"",
+    )
+}

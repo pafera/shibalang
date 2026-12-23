@@ -1,0 +1,89 @@
+// A type parameter carries an implicit `Sized` bound, so it cannot be
+// erased to a `dyn` — `&dyn Both` is not `Sized`, and `up`/`up2` need that.
+// `T: ?Sized` drops the bound, as `Formatter::write_debug` does.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Both: Speak {
+    fn both(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Both for Dog {
+    fn both(&self) -> i32 {
+        9
+    }
+}
+impl Speak for str {
+    fn say(&self) -> i32 {
+        2
+    }
+}
+
+fn up<T>(x: &T) -> &dyn Speak where T: Speak {
+    x
+}
+
+fn up2<T>(x: &T) -> i32 where T: Speak {
+    let s = x as &dyn Speak
+    s.say()
+}
+
+// `?Sized` admits unsized types for the shapes that need it: `write_debug`
+// takes `&T` and never erases it, so it must accept a `str`.
+fn relaxed<T>(x: &T) -> i32 where T: ?Sized + Speak {
+    x.say()
+}
+
+// A trait's `Self` is `?Sized`, so a default body cannot
+// erase it either (rustc E0277 on the `self`).
+trait Up: Speak {
+    fn up(&self) -> &dyn Speak {
+        self //~ E0744 46:9
+//~ E0710 46:9
+    }
+}
+
+impl Up for Dog {}
+
+fn main() {
+    let d = Dog {}
+    let b: &dyn Both = &d
+    // rustc E0277: `dyn Both` is not `Sized`, so `up`'s `T` cannot be it.
+    println("{} {}", up(b).say(), up2(b)) //~ E0744 57:22
+    //~ E0744 57:35
+    // A `Sized` argument still works, both the value and the reference.
+    let s = up(&d)
+    println("{}", s.say())
+    println("{}", up2(&d))
+    println("{}", relaxed("text"))
+}
+
+// `where Self: Sized` or a `Sized` supertrait re-adds the
+// bound, so these default bodies may erase `self` (rustc accepts both).
+trait UpWhere: Speak {
+    fn up_where(&self) -> i32 where Self: Sized {
+        let s: &dyn Speak = self
+        s.say()
+    }
+}
+
+impl UpWhere for Dog {}
+
+trait UpSized: Speak + Sized {
+    fn up_sized(&self) -> i32 {
+        let s: &dyn Speak = self
+        s.say()
+    }
+}
+
+impl UpSized for Dog {}
+
+fn sized_self() -> i32 {
+    let d = Dog {}
+    d.up_where() + d.up_sized()
+}

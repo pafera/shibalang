@@ -1,0 +1,21 @@
+// A `const fn` cannot read through or make a raw pointer, but makes a
+// null one from an integer (E0752).
+
+const fn read(p: *const i64) -> i64 {
+    unsafe {
+        *p //~ E0752 6:9
+    }
+}
+
+const fn address(x: &i64) -> usize {
+    x as *const i64 as usize //~ E0752 11:5
+}
+
+const fn null() -> *const i64 {
+    0 as *const i64
+}
+
+fn main() {
+    let x = 1
+    println("{} {} {}", read(&x as *const i64), address(&x), null() as usize)
+}

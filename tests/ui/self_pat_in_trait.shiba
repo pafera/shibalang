@@ -1,0 +1,17 @@
+// `Self` in a trait is no pattern either.
+trait T {
+    fn z(&self) -> i64 {
+        match self {
+            Self { .. } => 1
+//~ E0701 5:13
+        }
+    }
+}
+
+struct S
+
+impl T for S {}
+
+fn main() {
+    println("{}", S.z())
+}

@@ -1,0 +1,10 @@
+//! stdout:
+//! one
+//! exit: 134
+//! stderr: assertion failed: n > 1
+// A one-argument `assert` names its own condition.
+fn main() {
+    let n = 1
+    println("one")
+    assert(n > 1)
+}

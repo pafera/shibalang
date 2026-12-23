@@ -1,0 +1,12 @@
+complete -c tool -s a -l alpha -l alp -d 'Alpha\'s [value]: $HOME' -r
+complete -c tool -l delta -d 'Delta.' -r
+complete -c tool -l eps -d 'Eps.' -r
+complete -c tool -l mode -d 'Mode.' -r -f -a "fast\t''
+slow\t''"
+complete -c tool -s b -l beta -d 'Beta flag'
+complete -c tool -s c -d 'Count.'
+complete -c tool -l ghost -d 'Ghost.'
+complete -c tool -l plain
+complete -c tool -l vis -l visible -d 'Vis.'
+complete -c tool -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c tool -s V -l version -d 'Print version'

@@ -1,0 +1,100 @@
+//! stdout:
+//! ["", "b", "a"]
+//! [""]
+//! ["", ""]
+//! ["", "", "", ""]
+//! ["c", "b", "a"]
+//! ["", "β", "α"]
+//! ["c", "b", "a"]
+//! ["c", "b", "a"]
+//! ["c", "b", "a"]
+//! ["b", "a"]
+//! ["b", "", "a"]
+//! []
+//! [""]
+//! ["", "a"]
+//! ["b", "", "a"]
+//! ["b", "a"]
+//! ["b", "a"]
+//! []
+//! ["β", "α"]
+//! ["a", "b", "c"]
+//! ["c", "b", "a"]
+//! Some("a") Some("c") Some("b") None
+//! Some("a") Some("e") Some("b") Some("d") Some("c")
+//! Some("e") Some("a") Some("d") Some("b") Some("c")
+//! Some("a") Some("b") None
+//! Some("a") None
+//! Some("") Some("a") None
+//! Some("a") Some("c") Some("b") None None
+//! Some("") Some("a") Some("b") None
+//! Some("a") Some("") Some("b") None
+//! Some("c") Some("a") Some("b") None
+//! Some("a") Some("c") Some("b") None
+//! Some("a") Some("c") Some("b") None
+//! Some("y") Some("x")
+//! None
+//! exit: 0
+// `DoubleEndedIterator` for the str iterators Rust has it on. Every
+// line is what `rustc -O` prints for the same program.
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+fn main() {
+    // `Split`: the trailing empty piece, an empty subject, and a run of matches.
+    println("{:?}", "a,b,".split(',').rev().into_vec())
+    println("{:?}", "".split(',').rev().into_vec())
+    println("{:?}", ",".split(',').rev().into_vec())
+    println("{:?}", "aaa".split('a').rev().into_vec())
+    println("{:?}", "a b c".split(' ').rev().into_vec())
+    println("{:?}", "α,β,".split(',').rev().into_vec())
+    // The other double-ended patterns: a predicate and a set of characters.
+    println("{:?}", "a1b2c".split(is_digit).rev().into_vec())
+    println("{:?}", "a,b;c".split(&[',', ';']).rev().into_vec())
+    println("{:?}", "a,b;c".split([',', ';']).rev().into_vec())
+    // `Lines` strips `\r\n`, and a trailing newline is no empty last line.
+    println("{:?}", "a\r\nb\n".lines().rev().into_vec())
+    println("{:?}", "a\n\nb\n".lines().rev().into_vec())
+    println("{:?}", "".lines().rev().into_vec())
+    println("{:?}", "\n".lines().rev().into_vec())
+    println("{:?}", "a\n\n".lines().rev().into_vec())
+    println("{:?}", "a\r\n\r\nb".lines().rev().into_vec())
+    println("{:?}", "a\r\nb\r\n".lines().rev().into_vec())
+    // `SplitWhitespace` from both ends.
+    println("{:?}", "  a  b ".split_whitespace().rev().into_vec())
+    println("{:?}", "  ".split_whitespace().rev().into_vec())
+    println("{:?}", "α β".split_whitespace().rev().into_vec())
+    // `RSplit` reversed is the forward order; `next_back` is `Split`'s `next`.
+    println("{:?}", "a,b,c".rsplit(',').rev().into_vec())
+    println("{:?}", "a,b,c".rsplit(',').into_vec())
+    // Mixing `next` and `next_back` meets in the middle, each piece once.
+    let mut it = "a,b,c".split(',')
+    println("{:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back())
+    let mut it = "a,b,c,d,e".split(',')
+    println("{:?} {:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back(), it.next())
+    let mut it = "a,b,c,d,e".split(',').rev()
+    println("{:?} {:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back(), it.next())
+    let mut it = "a,b".split(',')
+    println("{:?} {:?} {:?}", it.next(), it.next_back(), it.next())
+    let mut it = "a".split(',')
+    println("{:?} {:?}", it.next(), it.next_back())
+    let mut it = "a,".split(',')
+    println("{:?} {:?} {:?}", it.next_back(), it.next(), it.next())
+    let mut it = "a b c".split(' ')
+    println("{:?} {:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back(), it.next())
+    let mut it = "a,b,".split(',')
+    println("{:?} {:?} {:?} {:?}", it.next_back(), it.next(), it.next_back(), it.next())
+    let mut it = "a,b,".split(',')
+    println("{:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back())
+    let mut it = "a,b,c".rsplit(',')
+    println("{:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back())
+    let mut it = " a b c ".split_whitespace()
+    println("{:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back())
+    let mut it = "a\nb\nc".lines()
+    println("{:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back())
+    let mut it = "x\ny".lines()
+    println("{:?} {:?}", it.next_back(), it.next())
+    println("{:?}", "".lines().next_back())
+}

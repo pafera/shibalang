@@ -1,0 +1,19 @@
+// `inferred_static`'s `joined`, split out so the region check's added
+// lines there stay under the 20-error cap.
+fn joined() -> usize {
+    let s = String::from("zz")
+    let x = Some(s.as_str()).map(
+        fn(y) {
+            if y.len() > 9 {
+                "l"
+            } else {
+                y
+            }
+        },
+    ).unwrap()
+    drop(s) //~ E0804 14:5
+    x.len()
+}
+fn main() {
+    println("{}", joined())
+}

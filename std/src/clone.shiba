@@ -1,0 +1,18 @@
+use std::marker::Sized
+use std::string::String
+
+/// A type that can make an explicit copy of itself.
+pub trait Clone: Sized {
+    /// A copy of `self`, which may allocate.
+    fn clone(&self) -> Self
+    /// Replace `self` with a copy of `source`.
+    fn clone_from(&mut self, source: &Self) {
+        *self = source.clone()
+    }
+}
+
+impl Clone for String {
+    fn clone(&self) -> String {
+        String::from(self.as_str())
+    }
+}

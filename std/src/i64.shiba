@@ -1,0 +1,6 @@
+// `std::i64`: Rust's deprecated constant module; `i64::MAX` is the spelling to prefer.
+/// The smallest `i64`.
+pub const MIN: i64 = i64::MIN
+
+/// The largest `i64`.
+pub const MAX: i64 = i64::MAX

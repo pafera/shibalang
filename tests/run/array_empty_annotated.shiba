@@ -1,0 +1,19 @@
+//! stdout:
+//! 0 0 0 0
+// An annotated `[]` takes its element type and its zero length from the
+// expected type: a `let`, a parameter, a return type and a struct field.
+fn takes(a: [u8; 0]) -> usize {
+    a.len()
+}
+
+fn gives() -> [u8; 0] {
+    []
+}
+
+struct Holder { xs: [u8; 0] }
+
+fn main() {
+    let empty: [u8; 0] = []
+    let holder = Holder { xs: [] }
+    println("{} {} {} {}", empty.len(), takes([]), gives().len(), holder.xs.len())
+}

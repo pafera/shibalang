@@ -1,0 +1,21 @@
+//! stdout:
+//! before
+//! exit: 1
+struct Failure {
+    code: i32
+}
+
+fn step(fail: bool) -> Result<i32, Failure> {
+    if fail {
+        return Err(Failure { code: 3 })
+    }
+    Ok(1)
+}
+
+fn main() -> Result<(), Failure> {
+    let value = step(false)?
+    println("before")
+    step(value == 1)?
+    println("after")
+    Ok(())
+}

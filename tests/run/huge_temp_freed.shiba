@@ -1,0 +1,20 @@
+//! stdout:
+//! 20300
+//! exit: 0
+// An array too large for the frame is built in a heap temporary, which is
+// freed once it is stored: 200 calls would otherwise hold 800 MB. The leak
+// gate (`SHIBA_LEAKS=1`) is what fails if it is not.
+fn work(seed: u8) -> u64 {
+    let mut a = [0u8; 4000000]
+    a[17] = seed
+    a[3999999] = 2
+    a[17] as u64 + a[3999999] as u64
+}
+
+fn main() {
+    let mut total = 0u64
+    for i in 0..200 {
+        total += work(i as u8)
+    }
+    println("{total}")
+}

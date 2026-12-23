@@ -1,0 +1,76 @@
+//! stdout:
+//! abc def
+//! ghi
+//! 2
+//! lit
+//! owned
+//! jkl
+use std::vec::Vec
+
+struct S { text: String }
+
+impl S {
+    fn put(&self, out: &mut Vec<String>) {
+        out.push(self.text.clone())
+    }
+    fn name(&self, out: &mut Vec<&str>) {
+        out.push("lit")
+    }
+}
+
+struct View<'a> { r: &'a str }
+
+impl<'a> View<'a> {
+    fn keep(&self, out: &mut Vec<&'a str>) {
+        out.push(self.r)
+    }
+}
+
+fn keep_named<'a>(s: &'a S, out: &mut Vec<&'a str>) {
+    out.push(&s.text)
+}
+
+fn keep_both<'a>(a: &'a str, b: &'a str, out: &mut Vec<&'a str>) {
+    out.push(a)
+    out.push(b)
+}
+
+// A `dyn Fn` cannot store one argument in the other either.
+fn dispatch(h: &Box<dyn Fn(&String, &mut Vec<&str>)>, c: &String, out: &mut Vec<&str>) {
+    h(c, out)
+}
+
+fn fill(out: &mut Vec<&str>) {
+    out.push("ghi")
+}
+
+fn main() {
+    let a = "abc".to_string()
+    let b = "def".to_string()
+    let mut refs: Vec<&str> = Vec::new()
+    keep_both(&a, &b, &mut refs)
+    println("{} {}", refs[0], refs[1])
+    let mut more: Vec<&str> = Vec::new()
+    fill(&mut more)
+    let h: Box<dyn Fn(&String, &mut Vec<&str>)> = Box::new(
+        fn(c: &String, out: &mut Vec<&str>) { out.push("ghi") },
+    )
+    dispatch(&h, &a, &mut more)
+    println("{}", more[0])
+    println("{}", more.len())
+    let s = S { text: "owned".to_string() }
+    let mut names: Vec<&str> = Vec::new()
+    s.name(&mut names)
+    println("{}", names[0])
+    let mut owned: Vec<String> = Vec::new()
+    s.put(&mut owned)
+    drop(s)
+    println("{}", owned[0])
+    let text = "jkl".to_string()
+    let v = View { r: text.as_str() }
+    let mut kept: Vec<&str> = Vec::new()
+    v.keep(&mut kept)
+    let t = S { text: "x".to_string() }
+    keep_named(&t, &mut kept)
+    println("{}", kept[0])
+}

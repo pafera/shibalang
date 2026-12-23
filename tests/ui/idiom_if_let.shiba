@@ -1,0 +1,52 @@
+// `W0008` `if_let`: a `match` with one arm doing the work and the other
+// empty is `if let`.
+fn show(found: Option<i32>, parsed: Result<i32, String>, flag: bool) {
+    match found {
+//~ W0008 4:11
+//~ fix: if let Some(value) =
+//~ fix-ok
+        Some(value) => {
+            println("{value}")
+        }
+        None => {}
+    }
+    match &parsed {
+//~ W0008 13:11
+//~ fix: if let Err(why) =
+        Err(why) if flag => println("{why}")
+        _ => ()
+    }
+    match found {
+//~ W0008 19:11
+//~ fix: if let Some(value) =
+        None => {}
+        Some(value) => {
+            println("{value}")
+        }
+    }
+}
+
+// Not rewritten: the other arm binds, a literal is a comparison, the other
+// arm works too, and a `_` first leaves the second arm unreached.
+fn kept(found: Option<i32>, parsed: Result<i32, String>, flag: bool) {
+    match parsed {
+        Ok(value) => println("{value}")
+        Err(why) => {}
+    }
+    match flag {
+        true => println("yes")
+        false => {}
+    }
+    match found {
+        Some(value) => println("{value}")
+        None => println("none")
+    }
+}
+
+fn main() {
+    show(Some(1), Err("no"), true)
+    kept(None, Ok(1), false)
+}
+// `bool_match` takes the `bool` above.
+//~ W0008 36:11
+//~ fix: if

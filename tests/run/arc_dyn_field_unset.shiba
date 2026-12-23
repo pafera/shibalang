@@ -1,0 +1,49 @@
+//! stdout:
+//! 4
+//! 340282366920938463463374607431768211455 0
+//! 2 1 1
+//! 0
+//! exit: 0
+// A field of type `Option<Arc<dyn Trait + Send + Sync>>` (or `Rc`) that
+// is never set still has drop glue; it read `ArcInner<dyn Trait>.value`, a
+// field an unsized layout has none of (E1009 in a release build). `Arc` and
+// `Rc` now point at the value, the counts before it.
+use std::rc::Rc
+use std::sync::Arc
+use std::sync::Mutex
+
+trait Verifier {
+    fn check(&self) -> bool
+}
+
+struct Ctx {
+    plan: Mutex<Option<u32>>
+    verifier: Option<Arc<dyn Verifier + Send + Sync>>
+    local: Option<Rc<dyn Verifier>>
+    n: u32
+}
+
+#[repr(c)]
+struct Wide {
+    flag: u8
+    big: u128
+}
+
+struct Unit {}
+
+fn main() {
+    let c = Ctx { plan: Mutex::new(Some(1)), verifier: None, local: None, n: 3 }
+    let none = c.verifier.is_none() && c.local.is_none()
+    println("{}", c.n + if none { 1 } else { 0 })
+    // A 16-aligned value after the counts.
+    let w = Arc::new(Wide { flag: 7, big: 340282366920938463463374607431768211455 })
+    let r = Rc::new(Wide { flag: 7, big: 340282366920938463463374607431768211455 })
+    println("{} {}", w.big, (&w.big as *const u128 as usize) % 16 + (&r.big as *const u128 as usize) % 16)
+    let u = Arc::new(Unit {})
+    let u2 = u.clone()
+    let weak = Arc::downgrade(&u)
+    println("{} {} {}", Arc::strong_count(&u2), Arc::weak_count(&u), weak.upgrade().is_some() as u8)
+    drop(u)
+    drop(u2)
+    println("{}", weak.upgrade().is_some() as u8 + r.flag - r.flag)
+}

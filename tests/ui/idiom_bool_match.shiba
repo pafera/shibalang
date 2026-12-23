@@ -1,0 +1,115 @@
+// `W0008` `bool_match`: a `match` on a `bool` is `if`/`else`.
+struct Flags {
+    on: bool
+}
+
+fn ready(n: i32) -> bool {
+    n > 2
+}
+
+fn value(c: bool) -> i32 {
+    let picked = match c {
+        true => 1
+        false => 2
+    }
+    picked
+}
+
+fn statement(c: bool) {
+    match c {
+        true => {
+            println("yes")
+        }
+        false => println("no")
+    }
+}
+
+fn wild(n: i32) -> i32 {
+    match ready(n) {
+        true => 3
+        _ => 4
+    }
+}
+
+fn negated(f: &Flags) -> i32 {
+    match f.on {
+        false => 0
+        true => 1
+    }
+}
+
+fn swapped(n: i32) -> i32 {
+    match n > 1 {
+        false => 10
+        _ => 20
+    }
+}
+
+fn empty_else(c: bool) {
+    match c {
+        true => println("only")
+        false => {}
+    }
+}
+
+fn closure(items: &Vec<i32>) -> Vec<i32> {
+    items.iter().map(
+        fn(x) {
+            match *x > 1 {
+                true => 1
+                false => 0
+            }
+        },
+    ).collect()
+}
+
+// Not rewritten: a guard, a tuple, a bool in a struct pattern, `_` first.
+fn kept(a: bool, b: bool, f: Flags) -> i32 {
+    let x = match a {
+        true if b => 1
+        _ => 2
+    }
+    let y = match (a, b) {
+        (true, true) => 1
+        _ => 0
+    }
+    let z = match f {
+        Flags { on: true } => 1
+        _ => 0
+    }
+    x + y + z
+}
+
+// Reported, but `shibac fix` leaves a rewrite over a comment to the author.
+fn commented(c: bool) -> i32 {
+    match c {
+        // the usual case
+        true => 1
+        false => 0
+    }
+}
+
+fn main() {
+    println("{} {} {} {} {}", value(true), wild(3), negated(&Flags { on: false }), swapped(0), commented(true))
+    statement(false)
+    empty_else(true)
+    println("{:?}", closure(&vec![1, 2]))
+    println("{}", kept(true, false, Flags { on: true }))
+}
+//~ W0008 11:24
+//~ fix: if
+//~ fix-ok
+//~ W0008 19:11
+//~ fix: if
+//~ W0008 28:11
+//~ fix: if
+//~ W0008 35:11
+//~ fix: if !
+//~ W0008 42:11
+//~ fix: if n > 1 { 20 } else { 10 }
+//~ W0008 49:11
+//~ fix: if
+//~ W0008 58:19
+//~ fix: if
+//~ W0008 85:11
+//~ fix: if

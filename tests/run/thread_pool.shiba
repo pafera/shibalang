@@ -1,0 +1,40 @@
+//! stdout:
+//! threads 4
+//! sum 5050 true
+//! default true
+//! dropped 3
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `thread::Pool`: jobs run on a fixed set of workers, `join` waits for all of
+// them, and dropping the pool joins it.
+use std::sync::Arc
+use std::sync::atomic::AtomicI32
+use std::thread
+use std::thread::Pool
+
+fn main() {
+    let pool = Pool::new(4)
+    println("threads {}", pool.threads())
+    let sum = Arc::new(AtomicI32::new(0))
+    for value in 1..101 {
+        let sum = sum.clone()
+        pool.execute(move fn() {
+            let _ = sum.get().fetch_add(value)
+        })
+    }
+    let done = pool.join()
+    println("sum {} {}", sum.get().load(), done.is_ok())
+    println("default {}", Pool::new(0).threads() == thread::available_parallelism())
+
+    let ran = Arc::new(AtomicI32::new(0))
+    {
+        let pool = Pool::new(1)
+        for _ in 0..3 {
+            let ran = ran.clone()
+            pool.execute(move fn() {
+                let _ = ran.get().fetch_add(1)
+            })
+        }
+    }
+    println("dropped {}", ran.get().load())
+}

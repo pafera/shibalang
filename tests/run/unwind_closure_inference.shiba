@@ -1,0 +1,17 @@
+//! panic: unwind
+//! stdout:
+//! hooked boom
+//! caught true
+//! value 3
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// A closure whose body diverges returns `()`, and
+// `Box::new(|info| …)` takes its parameter type from the expected
+// `Box<dyn Fn(&PanicHookInfo)>`, as Rust's.
+fn main() {
+    std::panic::set_hook(Box::new(fn(info) { println("hooked {}", info.message()) }))
+    let r = std::panic::catch_unwind(fn() { panic("boom") })
+    println("caught {}", r.is_err())
+    let f: Box<dyn Fn(&i32) -> i32> = Box::new(fn(x) { *x + 1 })
+    println("value {}", f(&2))
+}

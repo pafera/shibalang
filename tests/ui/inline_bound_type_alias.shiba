@@ -1,0 +1,9 @@
+// A type alias has no `where` clause, so an inline bound there is E0201 and
+// the fix deletes it. rustc accepts it with a warning.
+type Pairs<T: Copy> = Vec<(T, T)>
+//~ E0201 3:13
+
+fn main() {
+    let p: Pairs<i64> = vec![(1, 2)]
+    println("{}", p.len())
+}

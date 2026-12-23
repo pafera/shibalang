@@ -1,0 +1,26 @@
+pub struct Request {
+    pub method: String
+    pub path: String
+    pub params: Map<String, String>
+}
+
+impl Request {
+    pub fn new(method: &str, path: &str) -> Request {
+        Request {
+            method: method.to_string(),
+            path: path.to_string(),
+            params: Map::new(),
+        }
+    }
+    pub fn param(&self, name: &str) -> String {
+        match self.params.get(&name.to_string()) {
+            Some(value) => value.clone()
+            None => String::new()
+        }
+    }
+    pub fn segments(&self) -> Vec<String> {
+        self.path.split('/').filter(fn(part: &&str) -> bool { !part.is_empty() }).map(
+            fn(part: &str) -> String { part.to_string() },
+        ).collect()
+    }
+}

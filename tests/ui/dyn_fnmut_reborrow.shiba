@@ -1,0 +1,65 @@
+// `&mut *v[i]` lowers as `IndexMut` then a reborrow, and `(**g)()`
+// calls through the `&mut` it holds. rustc accepts both.
+struct S {
+    v: Vec<Box<dyn FnMut() -> i32>>
+}
+
+impl S {
+    fn get(&mut self, i: usize) -> &mut (dyn FnMut() -> i32) { &mut *self.v[i] }
+}
+
+fn a1(v: &mut Vec<Box<dyn FnMut() -> i32>>) -> i32 {
+    let g = &mut v[0]
+    (**g)()
+}
+
+fn a2(g: &mut Box<dyn FnMut() -> i32>) -> i32 {
+    (**g)()
+}
+
+fn a3(g: &mut dyn FnMut() -> i32) -> i32 {
+    (*g)()
+}
+
+fn a4(s: &mut S) -> i32 {
+    (*s.get(0))()
+}
+
+// The nearest unsound neighbours.
+
+// A shared view of the index cannot be reborrowed mutably.
+fn r1(v: &Vec<Box<dyn FnMut() -> i32>>) -> i32 {
+    let g = &v[0]
+//~ E0809 34:5
+    (**g)()
+}
+
+// A `&self` method cannot reach `IndexMut`.
+struct T {
+    v: Vec<Box<dyn FnMut() -> i32>>
+}
+
+impl T {
+    fn get(&self, i: usize) -> &mut (dyn FnMut() -> i32) {
+//~ E0809 45:9
+        &mut *self.v[i]
+    }
+}
+
+fn main() {
+    let mut v: Vec<Box<dyn FnMut() -> i32>> = Vec::new()
+    v.push(Box::new(fn() -> i32 { 1 }))
+    a1(&mut v)
+    let mut b: Box<dyn FnMut() -> i32> = Box::new(fn() -> i32 { 2 })
+    a2(&mut b)
+    a3(&mut fn() -> i32 { 3 })
+    let mut s = S { v: Vec::new() }
+    s.v.push(Box::new(fn() -> i32 { 4 }))
+    a4(&mut s)
+    let mut w: Vec<Box<dyn FnMut() -> i32>> = Vec::new()
+    w.push(Box::new(fn() -> i32 { 5 }))
+    r1(&w)
+    let mut t = T { v: Vec::new() }
+    t.v.push(Box::new(fn() -> i32 { 6 }))
+    let _n = (*t.get(0))()
+}

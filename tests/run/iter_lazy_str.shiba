@@ -1,0 +1,67 @@
+//! stdout:
+//! map c
+//! map b
+//! ["c", "b"]
+//! map the
+//! map quick
+//! ["the", "quick"]
+//! map (0, 'h')
+//! map (1, 'i')
+//! [(0, 'h'), (1, 'i')]
+//! map 104
+//! map 105
+//! [104, 105]
+//! ["c", "b", "a"]
+//! ["", "c", "b", "a", ""]
+//! ["a,b,c"]
+//! ["the", "quick", "brown", "fox"]
+//! []
+//! []
+//! [(0, 'a'), (1, 'é'), (3, 'b')]
+//! [(3, 'b'), (1, 'é'), (0, 'a')]
+//! 2 2
+//! [105, 104]
+//! 3 ["a", "é", "b"]
+//! exit: 0
+use std::iter_ext::IterExt
+
+fn loud_str(s: &str) -> &str {
+    println("map {s}")
+    s
+}
+
+fn loud_char(p: (usize, char)) -> (usize, char) {
+    println("map {p:?}")
+    p
+}
+
+fn loud_byte(b: u8) -> u8 {
+    println("map {b}")
+    b
+}
+
+fn slice_at(p: (usize, char)) -> &'static str {
+    "aéb".slice_range(p.0, p.0 + p.1.len_utf8())
+}
+
+fn main() {
+    // `take(2)` pulls two values, so the map runs twice and no more.
+    println("{:?}", "a,b,c".rsplit(",").map(loud_str).take(2).collect::<Vec<&str>>())
+    println("{:?}", "the quick brown fox".split_whitespace().map(loud_str).take(2).collect::<Vec<&str>>())
+    println("{:?}", "hi fox".char_indices().map(loud_char).take(2).collect::<Vec<(usize, char)>>())
+    println("{:?}", "hif".bytes().map(loud_byte).take(2).collect::<Vec<u8>>())
+    // The old eager results are unchanged.
+    println("{:?}", "a,b,c".rsplit(",").collect::<Vec<&str>>())
+    println("{:?}", "abc".rsplit("").collect::<Vec<&str>>())
+    println("{:?}", "a,b,c".rsplit(' ').collect::<Vec<&str>>())
+    println("{:?}", "  the  quick\tbrown\nfox  ".split_whitespace().collect::<Vec<&str>>())
+    println("{:?}", "".split_whitespace().collect::<Vec<&str>>())
+    println("{:?}", "   ".split_whitespace().collect::<Vec<&str>>())
+    // The double-ended and exact-size sources.
+    println("{:?}", "aéb".char_indices().collect::<Vec<(usize, char)>>())
+    println("{:?}", "aéb".char_indices().rev().collect::<Vec<(usize, char)>>())
+    let mut bs = "hi".bytes()
+    println("{} {}", bs.len(), bs.drain_all().len())
+    println("{:?}", "hi".bytes().rev().collect::<Vec<u8>>())
+    println("{} {:?}", "aéb".chars().count(), "aéb".char_indices().map(slice_at).collect::<Vec<&str>>())
+}

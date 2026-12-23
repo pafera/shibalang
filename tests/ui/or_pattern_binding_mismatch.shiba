@@ -1,0 +1,21 @@
+// Every alternative of an or-pattern binds the same names, in the same mode, at the same type.
+fn main() {
+    let r: Result<i32, i32> = Ok(1)
+    match r {
+        Ok(x) | Err(_) => println("{x}")
+//~ E0335 5:9
+    }
+    match r {
+        Ok(mut x) | Err(x) => println("{x}")
+//~ E0335 9:9
+    }
+    match r {
+        Ok(ref x) | Err(x) => println("{x}")
+//~ E0335 13:9
+    }
+    let s: Result<i32, i64> = Ok(1)
+    match s {
+        Ok(x) | Err(x) => println("{x}")
+//~ E0335 18:9
+    }
+}

@@ -1,0 +1,534 @@
+// ! Prefix codes, RFC 7932 §3: length-limited Huffman code lengths, their
+// ! canonical codes, and a code's serialization, simple (up to four symbols)
+// ! or complex (run-length coded lengths under a code-length code).
+use pkg::bits::BitWriter
+
+/// The order code-length code lengths are stored in.
+const STORAGE_ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// The fixed code a code-length code length (0-5) is written with.
+const LENGTH_SYMBOLS: [u32; 6] = [0, 7, 3, 2, 1, 15]
+
+/// That code's lengths.
+const LENGTH_BITS: [u32; 6] = [2, 4, 3, 2, 2, 4]
+
+/// A prefix code over an alphabet: each symbol's length and bit-reversed
+/// canonical code (length 0 is unused, or the one symbol of a one-symbol code).
+pub struct PrefixCode {
+    /// Each symbol's code length.
+    pub lengths: Vec<u8>
+    /// Each symbol's code, bit-reversed for writing.
+    pub codes: Vec<u32>
+    /// The used symbols when there are at most four, in storage order.
+    simple: Vec<usize>
+}
+
+impl PrefixCode {
+    /// The code for symbols seen `counts` times, none longer than 15 bits.
+    /// An alphabet with nothing seen gets a one-symbol code for symbol 0.
+    pub fn new(counts: &[u32]) -> PrefixCode {
+        let mut used: Vec<usize> = Vec::new()
+        for (s, &count) in counts.iter().enumerate() {
+            if count > 0 {
+                used.push(s)
+                if used.len() > 4 {
+                    break
+                }
+            }
+        }
+        if used.len() <= 1 {
+            let only = if used.len() == 1 {
+                used[0]
+            } else {
+                0
+            }
+            return PrefixCode {
+                lengths: vec![0; counts.len()],
+                codes: vec![0; counts.len()],
+                simple: Vec::from(&[only]),
+            }
+        }
+        let mut smoothed = Vec::from(counts)
+        smooth_for_runs(&mut smoothed)
+        let lengths = code_lengths(smoothed.as_slice(), 15)
+        let codes = canonical(lengths.as_slice())
+        let mut simple: Vec<usize> = Vec::new()
+        if used.len() <= 4 {
+            // Shortest first, then by symbol: the order a decoder assigns in.
+            let mut length = 1
+            while length <= 3 {
+                for &s in &used {
+                    if lengths[s] == length {
+                        simple.push(s)
+                    }
+                }
+                length += 1
+            }
+        }
+        PrefixCode {
+            lengths,
+            codes,
+            simple,
+        }
+    }
+    /// Write `symbol`'s code.
+    #[inline]
+    pub fn write(&self, writer: &mut BitWriter, symbol: usize) {
+        writer.write(self.codes[symbol], self.lengths[symbol] as u32)
+    }
+    /// Serialize the code; symbols of a simple code take `alphabet_bits`.
+    pub fn store(&self, writer: &mut BitWriter, alphabet_bits: u32) {
+        let count = self.simple.len()
+        if count > 0 {
+            writer.write(1, 2)
+            writer.write((count - 1) as u32, 2)
+            for &s in &self.simple {
+                writer.write(s as u32, alphabet_bits)
+            }
+            if count == 4 {
+                writer.write(
+                    if self.lengths[self.simple[0]] == 1 {
+                        1
+                    } else {
+                        0
+                    },
+                    1,
+                )
+            }
+            return
+        }
+        let mut tree: Vec<u8> = Vec::new()
+        let mut extra: Vec<u8> = Vec::new()
+        run_lengths(self.lengths.as_slice(), &mut tree, &mut extra)
+        let mut counts: Vec<u32> = vec![0; 18]
+        for &t in &tree {
+            counts[t as usize] += 1
+        }
+        let tree_lengths = code_lengths(counts.as_slice(), 5)
+        let tree_codes = canonical(tree_lengths.as_slice())
+        let mut stored = 18
+        while stored > 0 && tree_lengths[STORAGE_ORDER[stored - 1]] == 0 {
+            stored -= 1
+        }
+        let mut skip = 0
+        if tree_lengths[STORAGE_ORDER[0]] == 0 && tree_lengths[STORAGE_ORDER[1]] == 0 {
+            skip = 2
+            if tree_lengths[STORAGE_ORDER[2]] == 0 {
+                skip = 3
+            }
+        }
+        writer.write(skip as u32, 2)
+        for i in skip..stored {
+            let l = tree_lengths[STORAGE_ORDER[i]] as usize
+            writer.write(LENGTH_SYMBOLS[l], LENGTH_BITS[l])
+        }
+        for (k, &t) in tree.iter().enumerate() {
+            let symbol = t as usize
+            writer.write(tree_codes[symbol], tree_lengths[symbol] as u32)
+            if symbol == 16 {
+                writer.write(extra[k] as u32, 2)
+            } else if symbol == 17 {
+                writer.write(extra[k] as u32, 3)
+            }
+        }
+    }
+}
+
+/// Run-length code `lengths` as the reference encoder does: symbols 0-15 are
+/// lengths, 16 repeats the previous non-zero length and 17 repeats zero, with
+/// consecutive repeat codes multiplying; trailing zeros are left out.
+fn run_lengths(lengths: &[u8], tree: &mut Vec<u8>, extra: &mut Vec<u8>) {
+    let mut end = lengths.len()
+    while end > 0 && lengths[end - 1] == 0 {
+        end -= 1
+    }
+    // Short alphabets, and long ones with few runs, are written length by
+    // length.
+    let mut runs_of_zero = false
+    let mut runs_of_other = false
+    if lengths.len() > 50 {
+        let (zero, other) = runs_pay(lengths.slice(0, end))
+        runs_of_zero = zero
+        runs_of_other = other
+    }
+    let mut previous: u8 = 8
+    let mut i = 0
+    while i < end {
+        let value = lengths[i]
+        let mut run = 1
+        if (value == 0 && runs_of_zero) || (value != 0 && runs_of_other) {
+            while i + run < end && lengths[i + run] == value {
+                run += 1
+            }
+        }
+        if value == 0 {
+            zeros(run, tree, extra)
+        } else {
+            repeats(previous, value, run, tree, extra)
+            previous = value
+        }
+        i += run
+    }
+}
+
+/// Whether runs pay for zero lengths and for the others: their runs average
+/// more than two (three or more zeros, four or more of another length).
+fn runs_pay(lengths: &[u8]) -> (bool, bool) {
+    let mut zero_total = 0
+    let mut zero_runs = 1
+    let mut other_total = 0
+    let mut other_runs = 1
+    let mut i = 0
+    while i < lengths.len() {
+        let value = lengths[i]
+        let mut run = 1
+        while i + run < lengths.len() && lengths[i + run] == value {
+            run += 1
+        }
+        if value == 0 && run >= 3 {
+            zero_total += run
+            zero_runs += 1
+        }
+        if value != 0 && run >= 4 {
+            other_total += run
+            other_runs += 1
+        }
+        i += run
+    }
+    (zero_total > zero_runs * 2, other_total > other_runs * 2)
+}
+
+/// The reference encoder's smoothing of `counts` before building a code:
+/// fill single-zero gaps when counts are small, and flatten strides of
+/// near-equal counts so their lengths come out equal and run-length code.
+fn smooth_for_runs(counts: &mut Vec<u32>) {
+    let mut length = counts.len()
+    let mut nonzero = 0
+    for &count in counts.iter() {
+        if count != 0 {
+            nonzero += 1
+        }
+    }
+    if nonzero < 16 {
+        return
+    }
+    while length > 0 && counts[length - 1] == 0 {
+        length -= 1
+    }
+    let mut smallest: u32 = 1 << 30
+    for &count in counts.slice(0, length) {
+        if count != 0 && count < smallest {
+            smallest = count
+        }
+    }
+    if smallest < 4 && length - nonzero < 6 {
+        for i in 1..length - 1 {
+            if counts[i - 1] != 0 && counts[i] == 0 && counts[i + 1] != 0 {
+                counts[i] = 1
+            }
+        }
+    }
+    if nonzero < 28 {
+        return
+    }
+    // Counts already in a run: zeros five or more, others seven or more.
+    let mut good: Vec<bool> = vec![false; length]
+    let mut symbol = counts[0]
+    let mut step = 0
+    for i in 0..length + 1 {
+        if i == length || counts[i] != symbol {
+            if (symbol == 0 && step >= 5) || (symbol != 0 && step >= 7) {
+                for k in 0..step {
+                    good[i - k - 1] = true
+                }
+            }
+            step = 1
+            if i != length {
+                symbol = counts[i]
+            }
+        } else {
+            step += 1
+        }
+    }
+    let streak: i64 = 1240
+    let mut stride: u64 = 0
+    let mut limit: i64 = 256 * (counts[0] as i64 + counts[1] as i64 + counts[2] as i64) / 3 + 420
+    let mut sum: u64 = 0
+    for i in 0..length + 1 {
+        let ends = i == length || good[i] || (i != 0 && good[i - 1]) ||
+            {
+                let off = 256 * counts[i] as i64 - limit
+                off >= streak || off < -streak
+            }
+        if ends {
+            if stride >= 4 || (stride >= 3 && sum == 0) {
+                let mut count = (sum + stride / 2) / stride
+                if count == 0 {
+                    count = 1
+                }
+                if sum == 0 {
+                    count = 0
+                }
+                for k in 0..stride as usize {
+                    counts[i - k - 1] = count as u32
+                }
+            }
+            stride = 0
+            sum = 0
+            if i + 2 < length {
+                limit = 256 * (counts[i] as i64 + counts[i + 1] as i64 + counts[i + 2] as i64) / 3 +
+                    420
+            } else if i < length {
+                limit = 256 * counts[i] as i64
+            } else {
+                limit = 0
+            }
+        }
+        stride += 1
+        if i != length {
+            sum += counts[i] as u64
+            if stride >= 4 {
+                limit = ((256 * sum + stride / 2) / stride) as i64
+            }
+            if stride == 4 {
+                limit += 120
+            }
+        }
+    }
+}
+
+/// A run of `run` zero lengths.
+fn zeros(run: usize, tree: &mut Vec<u8>, extra: &mut Vec<u8>) {
+    let mut left = run
+    if left == 11 {
+        tree.push(0)
+        extra.push(0)
+        left -= 1
+    }
+    if left < 3 {
+        for _ in 0..left {
+            tree.push(0)
+            extra.push(0)
+        }
+        return
+    }
+    let start = tree.len()
+    left -= 3
+    loop {
+        tree.push(17)
+        extra.push((left & 7) as u8)
+        left = left >> 3
+        if left == 0 {
+            break
+        }
+        left -= 1
+    }
+    reverse_from(tree, start)
+    reverse_from(extra, start)
+}
+
+/// A run of `run` lengths `value` after the non-zero length `previous`.
+fn repeats(previous: u8, value: u8, run: usize, tree: &mut Vec<u8>, extra: &mut Vec<u8>) {
+    let mut left = run
+    if previous != value {
+        tree.push(value)
+        extra.push(0)
+        left -= 1
+    }
+    if left == 7 {
+        tree.push(value)
+        extra.push(0)
+        left -= 1
+    }
+    if left < 3 {
+        for _ in 0..left {
+            tree.push(value)
+            extra.push(0)
+        }
+        return
+    }
+    let start = tree.len()
+    left -= 3
+    loop {
+        tree.push(16)
+        extra.push((left & 3) as u8)
+        left = left >> 2
+        if left == 0 {
+            break
+        }
+        left -= 1
+    }
+    reverse_from(tree, start)
+    reverse_from(extra, start)
+}
+
+/// Reverse `v` from `start` to its end.
+fn reverse_from(v: &mut Vec<u8>, start: usize) {
+    let mut a = start
+    let mut b = v.len()
+    while a + 1 < b {
+        b -= 1
+        v.swap(a, b)
+        a += 1
+    }
+}
+
+/// Huffman code lengths for symbols seen `counts` times, none longer than
+/// `limit`. At least two symbols get a code.
+pub fn code_lengths(counts: &[u32], limit: u32) -> Vec<u8> {
+    let mut lengths: Vec<u8> = vec![0; counts.len()]
+    // Count << 16 | symbol, so sorting orders by count, then symbol.
+    let mut order: Vec<u64> = Vec::new()
+    for (s, &count) in counts.iter().enumerate() {
+        if count > 0 {
+            order.push(((count as u64) << 16) | s as u64)
+        }
+    }
+    if order.len() < 2 {
+        lengths[0] = 1
+        lengths[1] = 1
+        if order.len() == 1 {
+            let only = (order[0] & 65535) as usize
+            lengths[only] = 1
+            if only > 1 {
+                lengths[1] = 0
+            }
+        }
+        return lengths
+    }
+    order.sort_unstable()
+    let mut depths: Vec<u32> = Vec::with_capacity(order.len())
+    for &item in &order {
+        depths.push((item >> 16) as u32)
+    }
+    minimum_redundancy(&mut depths)
+    // How many codes of each length, with the deepest folded into `limit`,
+    // then rebalanced until the code is complete again.
+    let mut per: [u32; 16] = [0; 16]
+    for &depth in &depths {
+        let d = if depth > limit {
+            limit
+        } else {
+            depth
+        }
+        per[d as usize] += 1
+    }
+    let full = (1 as u64) << limit
+    let mut total: u64 = 0
+    let mut length = 1
+    while length <= limit {
+        total += (per[length as usize] as u64) << limit - length
+        length += 1
+    }
+    while total > full {
+        per[limit as usize] -= 1
+        let mut shorter = limit - 1
+        while shorter > 0 {
+            if per[shorter as usize] > 0 {
+                per[shorter as usize] -= 1
+                per[shorter as usize + 1] += 2
+                break
+            }
+            shorter -= 1
+        }
+        total -= 1
+    }
+    // The rarest symbols take the longest codes.
+    let mut k = 0
+    length = limit
+    while length > 0 {
+        for _ in 0..per[length as usize] {
+            lengths[(order[k] & 65535) as usize] = length as u8
+            k += 1
+        }
+        length -= 1
+    }
+    lengths
+}
+
+/// Moffat and Katajainen's in-place minimum-redundancy code: `a` holds counts
+/// in ascending order and is left holding each one's code length.
+fn minimum_redundancy(a: &mut Vec<u32>) {
+    let n = a.len()
+    a[0] = a[0] + a[1]
+    let mut root = 0
+    let mut leaf = 2
+    let mut next = 1
+    while next < n - 1 {
+        if leaf >= n || a[root] < a[leaf] {
+            let value = a[root]
+            a[next] = value
+            a[root] = next as u32
+            root += 1
+        } else {
+            let value = a[leaf]
+            a[next] = value
+            leaf += 1
+        }
+        if leaf >= n || (root < next && a[root] < a[leaf]) {
+            let value = a[next] + a[root]
+            a[next] = value
+            a[root] = next as u32
+            root += 1
+        } else {
+            let value = a[next] + a[leaf]
+            a[next] = value
+            leaf += 1
+        }
+        next += 1
+    }
+    a[n - 2] = 0
+    let mut k = n - 2
+    while k > 0 {
+        k -= 1
+        let value = a[a[k] as usize] + 1
+        a[k] = value
+    }
+    let mut available: u32 = 1
+    let mut used: u32 = 0
+    let mut depth: u32 = 0
+    let mut top = n as i64 - 2
+    let mut slot = n as i64 - 1
+    while available > 0 {
+        while top >= 0 && a[top as usize] == depth {
+            used += 1
+            top -= 1
+        }
+        while available > used {
+            a[slot as usize] = depth
+            slot -= 1
+            available -= 1
+        }
+        available = 2 * used
+        depth += 1
+        used = 0
+    }
+}
+
+/// Each symbol's canonical code for `lengths`, bit-reversed for writing.
+pub fn canonical(lengths: &[u8]) -> Vec<u32> {
+    let mut counts: [u32; 16] = [0; 16]
+    for &length in lengths {
+        counts[length as usize] += 1
+    }
+    counts[0] = 0
+    let mut next: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    for l in 1..16 {
+        code = code + counts[l - 1] << 1
+        next[l] = code
+    }
+    let mut codes: Vec<u32> = vec![0; lengths.len()]
+    for (s, &length) in lengths.iter().enumerate() {
+        if length > 0 {
+            let width = length as u32
+            let mut reversed = 0
+            for i in 0..width {
+                reversed = (reversed << 1) | ((next[length as usize] >> i) & 1)
+            }
+            codes[s] = reversed
+            next[length as usize] += 1
+        }
+    }
+    codes
+}

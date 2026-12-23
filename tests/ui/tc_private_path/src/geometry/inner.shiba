@@ -1,0 +1,4 @@
+// A descendant module sees its ancestor's private items.
+pub fn deep() -> i32 {
+    pkg::geometry::secret() + pkg::geometry::HIDDEN
+}

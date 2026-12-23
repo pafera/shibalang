@@ -1,0 +1,47 @@
+//! stdout:
+//! differ true
+//! bounds true
+//! ends true
+//! degenerate 7
+//! exit: 0
+// Two fills differ; `range` stays in [low, high) and reaches both ends.
+
+use std::random
+
+fn main() {
+    let mut a = [0u8; 32]
+    let mut b = [0u8; 32]
+    random::fill(&mut a)
+    random::fill(&mut b)
+    let mut differ = false
+    let mut k = 0
+    while k < 32 {
+        if a[k] != b[k] {
+            differ = true
+        }
+        k += 1
+    }
+    println("differ {differ}")
+    let mut ok = true
+    let mut saw_low = false
+    let mut saw_high = false
+    let mut i = 0
+    while i < 100000 {
+        let v = random::range(10, 15)
+        if v < 10 || v >= 15 {
+            ok = false
+        }
+        if v == 10 {
+            saw_low = true
+        }
+        if v == 14 {
+            saw_high = true
+        }
+        i += 1
+    }
+    println("bounds {ok}")
+    println("ends {}", saw_low && saw_high)
+    println("degenerate {}", random::range(7, 8))
+    let _ = random::u64()
+    let _ = random::u32()
+}

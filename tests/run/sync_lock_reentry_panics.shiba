@@ -1,0 +1,15 @@
+//! stdout:
+//! 0
+//! exit: 134
+
+// Locking a `Mutex` this thread already holds would wait for its own guard
+// forever, so the second `lock` panics at the line it is written on.
+use std::sync::Mutex
+
+fn main() {
+    let lock = Mutex::new(0)
+    let guard = lock.lock()
+    println("{}", *guard.value())
+    let again = lock.lock() //~ P0009 here
+    println("{}", *again.value())
+}

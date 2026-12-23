@@ -1,0 +1,116 @@
+// A field of an enum value is a match's to read (rustc's E0609). Each
+// marked line is rejected by rustc too, with the code beside it.
+use std::ops::Deref
+
+enum V {
+    A { a: String, n: i64, f: fn(i64) -> i64 }
+//~ W0006 6:18
+//~ fix: 
+//~ W0006 6:26
+//~ fix: 
+    B(i64, i64, i64)
+}
+
+enum One {
+    Only { a: i64 }
+}
+
+enum Pair {
+    Both(i64, i64)
+}
+
+enum Gen<T> {
+    A { a: T }
+    B
+}
+
+struct Holder {
+    v: V
+}
+
+const ONE: One = One::Only { a: 1 }
+
+const FIELD: i64 = ONE.a  // E0609
+//~ E0716 33:24
+
+const fn read(one: One) -> i64 {
+    one.a  // E0609
+//~ E0716 37:9
+}
+
+fn by_value(w: V) -> String {
+    w.a  // E0609
+//~ E0716 42:7
+}
+
+fn by_ref(w: &V) -> usize {
+    w.a.len()  // E0609
+//~ E0716 47:7
+}
+
+fn by_mut(w: &mut V) {
+    w.n = 1  // E0609
+//~ E0716 52:7
+    w.n += 1  // E0609
+//~ E0710 54:5
+//~ E0716 54:7
+}
+
+fn borrow(w: &V) -> &String {
+    &w.a  // E0609
+//~ E0716 60:8
+}
+
+fn borrow_mut(w: &mut V) -> &mut i64 {
+    &mut w.n  // E0609
+//~ E0716 65:12
+}
+
+fn boxed(w: Box<V>) -> i64 {
+    w.n  // E0609
+//~ E0716 70:7
+}
+
+fn param<T>(w: &T) -> i64 where T: Deref<Target = V> {
+    w.n  // E0609
+//~ E0716 75:7
+}
+
+fn generic<T>(w: Gen<T>) -> T {
+    w.a  // E0609
+//~ E0716 80:7
+}
+
+fn called(w: &V) -> i64 {
+    (w.f)(1)  // E0609
+//~ E0716 85:8
+}
+
+fn method(w: &V) -> i64 {
+    w.f(1)  // E0599
+//~ E0715 90:7
+}
+
+fn nested(h: &Holder) -> i64 {
+    h.v.n  // E0609
+//~ E0716 95:9
+}
+
+fn one(w: One, p: Pair) -> i64 {
+    w.a + p.0  // E0609 E0609
+//~ E0716 100:7
+//~ E0716 100:11
+}
+
+fn captured(w: V) -> i64 {
+    let read = fn() -> i64 { w.n }  // E0609
+//~ E0716 106:32
+    read()
+}
+
+fn raw(w: *const V) -> i64 {
+    unsafe { (*w).n }  // E0609
+//~ E0716 112:19
+}
+
+fn main() {}

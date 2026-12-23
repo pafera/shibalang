@@ -1,0 +1,39 @@
+//! stdout:
+//! 30 1500 0 2000000
+//! 32 65295 3 192 [1, 2, 3, 4] 16909060 16909060
+//! 81 3 8 31 13330 4 127 1 256
+//! 32 30
+//! exit: 0
+// `Duration`'s constructors and the integer methods are `const fn`s,
+// so constants call them; `(1 << 5)` takes the expected `u32`.
+use std::time::Duration
+
+const IDLE: Duration = Duration::from_secs(30)
+const HALF: Duration = Duration::from_millis(1500)
+const NONE: Duration = Duration::ZERO
+const TICK: Duration = Duration::new(0, 2000000)
+const FLAG: u32 = (1 << 5)
+const MASK: u64 = ((255u64 << 8) | 15)
+const ROT: u8 = 129u8.rotate_left(1)
+const ROR: u8 = 129u8.rotate_right(1)
+const BE: [u8; 4] = 16909060u32.to_be_bytes()
+const BACK: u32 = u32::from_le_bytes([4, 3, 2, 1])
+const NET: u32 = u32::from_be(67305985u32.to_be())
+const POW: i64 = 3i64.pow(4)
+const SMALL: i32 = 7i32.min(3).max(-2)
+const ONES: u32 = 255u16.count_ones()
+const LZ: u32 = 1u32.leading_zeros()
+const SW: u16 = 4660u16.swap_bytes()
+const WRAP: u8 = 250u8.wrapping_add(10)
+const NEG: i8 = i8::MIN.wrapping_sub(1)
+const MAXED: i64 = (i64::MAX >> 62)
+const TZ: u32 = 256u64.trailing_zeros().pow(1) * 32
+
+fn main() {
+    println("{} {} {} {}", IDLE.as_secs(), HALF.as_millis_u64(), NONE.as_nanos_u64(), TICK.as_nanos_u64())
+    println("{FLAG} {MASK} {ROT} {ROR} {BE:?} {BACK} {}", NET.swap_bytes())
+    println("{POW} {SMALL} {ONES} {LZ} {SW} {WRAP} {NEG} {MAXED} {TZ}")
+    // A `const fn` is an ordinary function at run time.
+    let n: u32 = 1
+    println("{} {}", (n << 5), Duration::from_secs(30).as_secs())
+}

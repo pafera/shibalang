@@ -1,0 +1,61 @@
+use std::env
+use std::fs
+use std::io
+use std::process
+
+fn walk(dir: &str, prefix: &str, out: &mut Vec<(String, u64)>) {
+    let mut entries = fs::read_dir(dir).unwrap()
+    loop {
+        let entry = match entries.next() {
+            Some(found) => {
+                found.unwrap()
+            }
+            None => {
+                break
+            }
+        }
+        let name = entry.file_name().to_str().unwrap().to_string()
+        let relative = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format("{prefix}/{name}")
+        }
+        let meta = entry.metadata().unwrap()
+        if meta.is_dir() {
+            walk(&format("{dir}/{name}"), &relative, out)
+        } else if meta.is_file() {
+            out.push((relative, meta.len()))
+        }
+    }
+}
+
+fn main() {
+    let root = format("{}/shiba_eval_walk_{}", env::temp_dir().as_str(), process::id())
+    fs::create_dir_all(root.as_str()).unwrap()
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let fields: Vec<&str> = text.split_whitespace().collect()
+        if fields.len() != 2 {
+            continue
+        }
+        let path = format("{root}/{}", fields[0])
+        let parent = path.rsplit_once("/").unwrap().0
+        fs::create_dir_all(parent).unwrap()
+        let size = fields[1].parse::<usize>().unwrap()
+        let mut bytes: Vec<u8> = Vec::new()
+        for i in 0..size {
+            bytes.push(120)
+        }
+        fs::write(path.as_str(), bytes.as_slice()).unwrap()
+    }
+    let mut found: Vec<(String, u64)> = Vec::new()
+    walk(&root, "", &mut found)
+    found.sort()
+    let mut total: u64 = 0
+    for item in found.iter() {
+        println("{} {}", item.0, item.1)
+        total += item.1
+    }
+    println("total: {} files, {total} bytes", found.len())
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

@@ -1,0 +1,20 @@
+//! stdout:
+//! 5 None 7 5 5
+//! 4294967295 true
+//! 4 -2147483648 18446744073709551614 144
+//! exit: 0
+
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize, Wrapping};
+
+fn main() {
+    let n = NonZeroU32::new(5).unwrap();
+    let z = NonZeroUsize::new(0);
+    let m = NonZeroU64::new(7).unwrap();
+    println!("{} {:?} {} {:?} {}", n.get(), z, m, n, u32::from(n));
+    println!("{} {}", NonZeroU32::MAX, n < NonZeroU32::new(6).unwrap());
+    let w = Wrapping(250u8) + Wrapping(10u8);
+    let mut x = Wrapping(i32::MAX);
+    x += Wrapping(1);
+    let y = Wrapping(3u64) - Wrapping(5u64);
+    println!("{} {:?} {} {}", w.0, x, y, Wrapping(200u8) * Wrapping(2));
+}

@@ -1,0 +1,12 @@
+//! A Rust statement terminator is accepted and reported as `W0006`.
+
+fn main() {
+    let x = 1; //~ W0006 4:14
+    //~ fix:
+    let y = x + 1; //~ W0006 6:18
+    //~ fix:
+    if y > 1 {
+        return; //~ W0006 9:15
+        //~ fix:
+    }
+}

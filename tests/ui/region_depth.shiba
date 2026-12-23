@@ -1,0 +1,8 @@
+// Too deep to relate is an error, not a pass.
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl<T> Len for Vec<T> where T: Len { fn sl(&self) -> &'static str { self[0].sl() } }
+fn usel<L>(l: L) -> &'static str where L: Len { l.sl() }
+fn deep(s: &str) -> &'static str { usel(vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![W { x: s }]]]]]]]]]]]]]]]) } //~ E0805 7:36
+fn main() {}

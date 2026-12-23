@@ -1,0 +1,9 @@
+# //~ E1011
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+other = { path = "left" }
+# //~ E1011
+renamed = { path = "left", package = "other" }

@@ -1,0 +1,6 @@
+[package]
+name = "left"
+version = "0.2.0"
+
+[dependencies]
+base = { path = "../base" }

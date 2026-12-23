@@ -1,0 +1,6 @@
+[package]
+name = "rust_import"
+version = "0.1.0"
+
+[dependencies.rust]
+rustlib = { path = "./rustlib", header = "rustlib.h" }

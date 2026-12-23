@@ -1,0 +1,8 @@
+//! stdout:
+//! 1162261467
+//! exit: 134
+fn main() {
+    let x: i32 = 3
+    println("{}", x.pow(19))
+    println("{}", x.pow(20))
+}

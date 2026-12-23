@@ -1,0 +1,62 @@
+use std::collections::HashMap
+use std::fmt::Display
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl W<'static> { fn go(&self) -> &'static str { self.x } }
+trait Any2<T> { fn any(&self) -> usize }
+impl Any2<&'static str> for W<'_> { fn any(&self) -> usize { self.x.len() } }
+fn useg<G: Get<&'static str>>(g: G) -> &'static str { g.get() }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn get1<T, G: Get<T>>(g: G) -> T { g.get() }
+fn anyu<A: Any2<&'static str>>(a: A) -> usize { a.any() }
+fn cl<F: Fn() -> &'static str>(f: F) -> &'static str { f() }
+fn cl1<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn clh<F: Fn(&str) -> &'static str>(f: F, s: &str) -> &'static str { f(s) }
+fn pair<'a, T, F: FnOnce(T) -> (&'static str, &'a str)>(t: T, f: F) -> (&'static str, &'a str) { f(t) }
+fn lit(x: &str) -> &'static str { "l" }
+fn lk(x: &str) -> Option<&'static str> { if x == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn it<I: Iterator<Item = &'static str>>(mut i: I) -> &'static str { i.next().unwrap() }
+fn into<T: Into<String>>(t: T) -> String { t.into() }
+fn k1() -> &'static str { useg(W { x: "a" }) }
+fn k2() -> &'static str { usel(W { x: "a" }) }
+fn k3<'a>(s: &'a str) -> &'a str { get1(W { x: s }) }
+fn k4(s: &str) -> usize { anyu(W { x: s }) }
+fn k6(s: &str) -> &'static str { cl(fn() { lit(s) }) }
+fn k7(s: &str) -> &'static str { cl1(s, fn(x) { lit(x) }) }
+fn k8(s: &str) -> &'static str { clh(lit, s) }
+fn k9(s: &str) -> &'static str { clh(fn(x) { lit(x) }, s) }
+fn k10<'a>(s: &'a str) -> (&'static str, &'a str) { pair(s, fn(x) { ("z", x) }) }
+fn k11() -> usize { Some("abc").map(keep).unwrap_or(0) }
+fn k12() -> &'static str { it(vec!["a", "b"].into_iter()) }
+fn k13() -> &'static str { it(["a", "b"].iter().copied()) }
+fn k14(s: &str) -> String { into(s) }
+fn k16(s: &str) -> Vec<&str> { let v: Vec<&str> = ["a", "b", s].into(); v }
+fn k17(s: &str) -> bool { "lit" == s && s == "lit" && Some("lit") == Some(s) && ["a"].contains(&s) }
+fn k18(s: &str) -> bool { let m = HashMap::from([("a", 1)]); m.contains_key(s) && ["b"].iter().any(fn(x) { *x == s }) }
+fn k19(s: &str) -> Option<&'static str> { ["a", "b"].iter().copied().find(fn(x) { *x == s }) }
+fn k20(s: &str) -> Box<dyn Fn() -> &'static str + '_> { Box::new(move fn() { lit(s) }) }
+fn k21(s: &str) -> impl Fn() -> &'static str + '_ { move fn() { lit(s) } }
+fn k22(s: &str) -> Result<&'static str, String> { lk(s).ok_or_else(fn() { s.to_string() }) }
+fn k23(s: &str) -> Result<&'static str, &str> { lk(s).ok_or(s) }
+fn k24<'a>(s: &'a str) -> Vec<&'a str> { let mut v: Vec<&'a str> = Vec::new(); v.extend(["a"]); v.push(s); v }
+fn k25() -> &'static str { W { x: "a" }.go() }
+fn k26() -> &'static str { let w = W { x: "a" }; w.sl() }
+fn k27(w: &W<'static>) -> &'static str { w.sl() }
+fn k28() -> &'static str { let w = W { x: "a" }; let d: &dyn Len = &w; d.sl() }
+fn k29(v: &[W<'static>]) -> Vec<&'static str> { v.iter().map(fn(w) { w.sl() }).collect() }
+fn k30(v: &[&'static str]) -> &'static str { it(v.iter().copied()) }
+fn k31(s: &str) -> &'static str { let v = vec![("a", "x"), ("b", "y")]; v.into_iter().find(fn(p) { p.0 == s }).map(fn(p) { p.1 }).unwrap_or("z") }
+fn k32(v: &[(&'static str, usize)], s: &str) -> Option<&'static str> { v.iter().find(fn(p) { p.0 == s }).map(fn(p) { p.0 }) }
+fn k33(s: &str) -> &'static str { lk(s).map_or_else(fn() { lit(s) }, fn(x) { x }) }
+fn k34() -> &'static str { "x".into() }
+fn k38(s: &str) -> Vec<&'static str> { s.chars().map(fn(c) { if c == 'a' { "A" } else { "B" } }).collect() }
+fn k39(s: &str) -> usize { s.split(',').map(fn(p) { lk(p).unwrap_or("q") }).map(keep).sum() }
+fn k40(s: &str) -> HashMap<&'static str, &str> { let mut m = HashMap::new(); m.insert("k", s); m }
+fn k41(s: &str) -> HashMap<&'static str, &str> { HashMap::from([("k", s)]) }
+fn k42(s: &str) -> HashMap<&'static str, &str> { [("k", s)].into_iter().collect() }
+fn k43(s: &str) -> Vec<(&'static str, &str)> { vec![("a", s), ("b", s)].into_iter().filter(fn(p) { p.0 != s }).collect() }
+fn main() {}

@@ -1,0 +1,7 @@
+#[derive(Debug)]
+struct Pin<'a> { x: &'a str }
+impl Clone for Pin<'static> { fn clone(&self) -> Pin<'static> { Pin { x: self.x } } }
+impl Copy for Pin<'static> {}
+fn r1(s: &str) -> usize { let p = Pin { x: s }; let q = p; p.x.len() + q.x.len() }
+fn k1() -> usize { let p = Pin { x: "a" }; let q = p; p.x.len() + q.x.len() }
+fn main() {}

@@ -1,0 +1,30 @@
+// `W0008` `json_value`: an integer literal typed by later code keeps its type through `to_json`, so the cast goes; a general variable's cast stays.
+use std::json::{Number, Value}
+
+fn count(rows: &[u8]) -> usize {
+    let mut problems = 0
+    for &row in rows {
+        if row > 1 {
+            problems += 1
+        }
+    }
+    let v = Value::Number(Number::from_u64(problems as u64))
+    //~ W0008 11:13
+    //~ fix: problems.to_json()
+    println("{v}")
+    problems
+}
+
+fn later() -> u32 {
+    let x = Default::default()
+    let v = Value::uint(x as u64)
+    //~ W0008 20:13
+    //~ fix: (x as u64).to_json()
+    println("{v}")
+    x
+}
+
+fn main() {
+    println("{}", later())
+    println("{}", count(&[1, 2, 3]))
+}

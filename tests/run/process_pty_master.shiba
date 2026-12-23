@@ -1,0 +1,36 @@
+//! windows: skip needs a pty (Unix only)
+//! stdout:
+//! abc 2
+//! cloned 2
+//! exit: 0
+//! wasm: skip pty (spawn_pty is Unsupported on wasm32-wasip1)
+// `Pty::write_all` reaches the child's standard input, and `try_clone`
+// is a second handle on the same terminal. Each line comes back twice: the
+// terminal's echo, then `cat`'s copy.
+use std::process::Command
+use std::process::Pty
+
+fn read_twice(master: &mut Pty, word: &str) -> usize {
+    let mut out = String::new()
+    let mut buffer = vec![0u8; 256]
+    while out.matches(word).count() < 2 {
+        let count = master.read(buffer.as_mut_slice()).unwrap()
+        if count == 0 {
+            break
+        }
+        out.push_str(&String::from_utf8_lossy(buffer.slice(0, count)))
+    }
+    out.matches(word).count()
+}
+
+fn main() {
+    let mut pty = Command::new("cat").spawn_pty(24, 80).unwrap()
+    pty.master.write_all(b"abc\n").unwrap()
+    println("abc {}", read_twice(&mut pty.master, "abc"))
+    let mut writer = pty.master.try_clone().unwrap()
+    writer.write_all(b"cloned\n").unwrap()
+    drop(writer)
+    println("cloned {}", read_twice(&mut pty.master, "cloned"))
+    pty.child.kill().unwrap()
+    let _ = pty.child.wait().unwrap()
+}

@@ -1,0 +1,84 @@
+//! stdout:
+//! 12
+//! 9
+//! negative
+//! 19
+//! 25
+//! shiba
+//! shiba
+//! 27
+
+trait Shape {
+    fn area(&self) -> i64
+}
+
+struct Circle {
+    r: i64
+}
+
+impl Shape for Circle {
+    fn area(&self) -> i64 {
+        3 * self.r * self.r
+    }
+}
+
+struct Square {
+    s: i64
+}
+
+impl Shape for Square {
+    fn area(&self) -> i64 {
+        self.s * self.s
+    }
+}
+
+struct Wrap<T> {
+    item: T
+}
+
+fn make(round: bool) -> Option<Box<dyn Shape>> {
+    if round {
+        return Some(Box::new(Circle { r: 2 }))
+    }
+    None
+}
+
+fn build(n: i64) -> Result<Box<dyn Shape>, String> {
+    if n < 0 {
+        return Err(String::from("negative"))
+    }
+    Ok(Box::new(Square { s: n }))
+}
+
+fn show(name: Option<&str>) {
+    match name {
+        Some(s) => { println(s) }
+        None => { println("none") }
+    }
+}
+
+fn main() {
+    match make(true) {
+        Some(s) => { println(format("{}", s.area())) }
+        None => { println("none") }
+    }
+    match build(3) {
+        Ok(s) => { println(format("{}", s.area())) }
+        Err(e) => { println(e) }
+    }
+    match build(-1) {
+        Ok(s) => { println(format("{}", s.area())) }
+        Err(e) => { println(e) }
+    }
+    let shapes: [Box<dyn Shape>; 2] = [Box::new(Circle { r: 1 }), Box::new(Square { s: 4 })]
+    println(format("{}", shapes[0].area() + shapes[1].area()))
+    let w: Wrap<Box<dyn Shape>> = Wrap { item: Box::new(Square { s: 5 }) }
+    println(format("{}", w.item.area()))
+    let name = String::from("shiba")
+    show(Some(&name))
+    let r = &name
+    show(Some(r))
+    let mut v: Vec<Box<dyn Shape>> = Vec::new()
+    v.push(Box::new(Circle { r: 3 }))
+    println(format("{}", v[0].area()))
+}

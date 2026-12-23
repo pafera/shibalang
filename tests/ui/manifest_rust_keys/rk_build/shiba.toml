@@ -1,0 +1,5 @@
+[package]
+name = "rk_build"
+version = "0.1.0"
+# //~ E1003
+build = "build.rs"

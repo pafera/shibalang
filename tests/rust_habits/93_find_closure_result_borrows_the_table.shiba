@@ -1,0 +1,33 @@
+//! stdout:
+//! b 2
+//! a 1
+//! exit: 0
+
+struct Entry {
+    name: String,
+    size: u32,
+}
+
+fn pick<'a>(table: &'a [Entry], names: &[String]) -> Vec<&'a Entry> {
+    let mut out = Vec::new();
+    for n in names.iter() {
+        if let Some(t) = table.iter().find(|t| t.name == n.as_str()) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn main() {
+    let table = vec![
+        Entry { name: "a".to_string(), size: 1 },
+        Entry { name: "b".to_string(), size: 2 },
+    ];
+    let picked = {
+        let names = vec!["b".to_string(), "z".to_string(), "a".to_string()];
+        pick(&table, &names)
+    };
+    for e in &picked {
+        println!("{} {}", e.name, e.size);
+    }
+}

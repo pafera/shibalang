@@ -1,0 +1,106 @@
+//! stdout:
+//! owned
+//! borrowed
+//! 5
+//! generic
+//! failed: bad input
+//! io error
+//! exit: 0
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fs
+
+trait Show {
+    fn show(&self) -> String
+}
+
+struct Owned {
+    text: String
+}
+
+impl Show for Owned {
+    fn show(&self) -> String {
+        self.text.clone()
+    }
+}
+
+struct Holder<'a> {
+    r: &'a String
+}
+
+impl<'a> Show for Holder<'a> {
+    fn show(&self) -> String {
+        self.r.clone()
+    }
+}
+
+fn boxed(text: &String) -> Box<dyn Show> {
+    Box::new(Owned { text: text.clone() })
+}
+
+fn boxit<T>(t: T) -> Box<dyn Show> where T: Show + 'static {
+    Box::new(t)
+}
+
+#[derive(Debug)]
+struct BadInput {
+    what: String
+}
+
+impl Display for BadInput {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.what.as_str())
+    }
+}
+
+impl std::error::Error for BadInput {}
+
+fn parse(text: &str) -> Result<i32, BadInput> {
+    if text.len() > 3 {
+        return Err(BadInput { what: String::from("bad input") })
+    }
+    Ok(1)
+}
+
+fn run(text: &str) -> Result<i32, Error> {
+    let n = parse(text)?
+    Ok(n)
+}
+
+fn read(path: &str) -> Result<String, Error> {
+    let text = fs::read_to_string(path)?
+    Ok(text)
+}
+
+fn main() {
+    let s = String::from("owned")
+    let b = boxed(&s)
+    println("{}", b.show())
+    let t = String::from("borrowed")
+    let h = Holder { r: &t }
+    let d: &dyn Show = &h
+    println("{}", d.show())
+    let v: Vec<i32> = Vec::new()
+    let n: usize = 5
+    let f: Box<dyn Fn() -> usize + '_> = Box::new(fn() -> usize {
+        v.len() + n
+    })
+    println("{}", f())
+    println("{}", boxit(Owned { text: String::from("generic") }).show())
+    match run("long text") {
+        Ok(_) => {
+            println("ok")
+        }
+        Err(e) => {
+            println("failed: {e}")
+        }
+    }
+    match read("/nonexistent/snd") {
+        Ok(_) => {
+            println("read")
+        }
+        Err(_) => {
+            println("io error")
+        }
+    }
+}

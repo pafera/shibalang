@@ -1,0 +1,8 @@
+//! stdout:
+//! before
+//! exit: 134
+fn main() {
+    println("before")
+    assert!(1 == 2)
+    println("after")
+}

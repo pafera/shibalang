@@ -1,0 +1,9 @@
+pub struct Extra(pub i32)
+
+impl Extra {
+    pub const ONE: Extra = Extra(1)
+}
+
+pub fn parse(s: &str) -> i32 {
+    s.len() as i32
+}

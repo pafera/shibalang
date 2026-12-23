@@ -1,0 +1,1 @@
+fn main() { let v = vec![String::from("zz")]; let w: Vec<&'static String> = v.iter().collect(); drop(v); println("{}", w[0]) }

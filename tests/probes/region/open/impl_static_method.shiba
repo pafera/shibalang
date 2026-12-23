@@ -1,0 +1,4 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn main() { let s = String::from("zz"); let w = W { x: s.as_str() }; let r = w.sl(); drop(s); println("{r}") }

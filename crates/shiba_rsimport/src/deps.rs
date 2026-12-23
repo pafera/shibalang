@@ -1,0 +1,808 @@
+//! The crate table, `deps.toml`, and the rules that use it: R7 and R9.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use proc_macro2::{TokenStream, TokenTree};
+use serde::Deserialize;
+use syn::visit::{self, Visit};
+
+use crate::edits::Edits;
+use crate::names::{self, Crate, Leaf, Use, Written};
+use crate::rules::{range, Rewritten};
+use crate::{comments, tree};
+
+/// What a crate becomes. The fields are explained in `deps.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Entry {
+    pub to: Option<String>,
+    pub items: BTreeMap<String, String>,
+    pub changed: BTreeMap<String, Changed>,
+    pub plain: Vec<String>,
+    pub differs: Option<String>,
+    pub without: BTreeMap<String, String>,
+    pub package: Option<String>,
+    pub drop: Vec<String>,
+    /// What of `std` replaces it, for `shibac api`.
+    pub api: Vec<String>,
+    pub advice: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changed {
+    pub to: String,
+    pub text: String,
+}
+
+/// The table, by Cargo package.
+pub fn table() -> &'static BTreeMap<String, Entry> {
+    static TABLE: OnceLock<BTreeMap<String, Entry>> = OnceLock::new();
+    TABLE.get_or_init(|| toml::from_str(include_str!("deps.toml")).expect("deps.toml is valid"))
+}
+
+/// Where a path of an outside crate leads.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    /// How much of the path it stands for.
+    taken: usize,
+    path: String,
+    /// A macro: no path and no `use`.
+    macro_: bool,
+    /// Its generic arguments go.
+    plain: bool,
+}
+
+fn target(crates: &Crate, path: &[String]) -> Option<Target> {
+    let head = path.first()?;
+    if matches!(head.as_str(), "core" | "alloc") && !crates.defined.contains(head) {
+        return Some(Target {
+            taken: 1,
+            path: "std".to_string(),
+            macro_: false,
+            plain: false,
+        });
+    }
+    let entry = table().get(crates.package(head)?)?;
+    let to = entry.to.as_ref()?;
+    [2, 1].into_iter().find_map(|parts| {
+        let item = path.get(1..=parts)?.join("::");
+        let new = entry
+            .items
+            .get(&item)
+            .or(entry.changed.get(&item).map(|changed| &changed.to))?;
+        let word = new.strip_suffix('!');
+        Some(Target {
+            taken: parts + 1,
+            path: word.map_or_else(|| format!("{to}::{new}"), str::to_string),
+            macro_: word.is_some(),
+            plain: entry.plain.contains(&item),
+        })
+    })
+}
+
+/// Names of `std` that only an idiom R8 rewrites needs.
+const DROPPED: &[&str] = &["std::sync::PoisonError"];
+
+fn last(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+pub fn rewrite(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
+    let Ok(tokens) = text.parse::<TokenStream>() else {
+        return;
+    };
+    let uses = names::uses(file);
+    let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
+    let written = names::paths(tokens.clone(), &skip);
+    let mut rule = Rule {
+        text,
+        crates,
+        edits,
+        out,
+        local: BTreeMap::new(),
+        plain: BTreeSet::new(),
+        used: written
+            .iter()
+            .filter(|path| !path.attribute)
+            .filter_map(|path| path.parts.first().map(|(name, _)| name.clone()))
+            .collect(),
+        heads: BTreeMap::new(),
+        globs: uses
+            .iter()
+            .flat_map(|item| &item.leaves)
+            .any(|leaf| leaf.glob),
+        own: BTreeSet::new(),
+        twice: BTreeSet::new(),
+        gone: Vec::new(),
+    };
+    let mut from: BTreeMap<&str, &[String]> = BTreeMap::new();
+    for leaf in uses
+        .iter()
+        .flat_map(|item| &item.leaves)
+        .filter(|leaf| !leaf.glob)
+    {
+        rule.own.insert(leaf.local().to_string());
+        if from
+            .insert(leaf.local(), &leaf.path)
+            .is_some_and(|other| other != leaf.path)
+        {
+            rule.twice.insert(leaf.local().to_string());
+        }
+    }
+    for item in &uses {
+        rule.import(item);
+    }
+    rule.version(tokens);
+    for path in &written {
+        rule.path(path);
+    }
+    Externs(&mut rule, false).visit_file(file);
+}
+
+/// Each `extern crate name as alias;`, and whether `#[macro_use]` is on it.
+pub fn extern_crates(file: &syn::File) -> Vec<(String, Option<String>, bool)> {
+    (file.items.iter())
+        .filter_map(|item| match item {
+            syn::Item::ExternCrate(item) => Some((
+                item.ident.to_string(),
+                item.rename.as_ref().map(|(_, name)| name.to_string()),
+                item.attrs
+                    .iter()
+                    .any(|attribute| attribute.path().is_ident("macro_use")),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether paths of the crate `head` are rewritten where they are used.
+fn maps(crates: &Crate, head: &str) -> bool {
+    (crates
+        .package(head)
+        .and_then(|package| table().get(package)))
+    .is_some_and(|entry| entry.to.is_some() && !entry.items.is_empty())
+}
+
+struct Rule<'a> {
+    text: &'a str,
+    crates: &'a Crate,
+    edits: &'a mut Edits,
+    out: &'a mut Rewritten,
+    /// Names this file now has another word for.
+    local: BTreeMap<String, String>,
+    /// Names whose generic arguments go.
+    plain: BTreeSet<String>,
+    /// First names of the file's paths.
+    used: BTreeSet<String>,
+    /// `use serde_json as sj;`
+    heads: BTreeMap<String, String>,
+    /// Whether the file has a `use path::*;`.
+    globs: bool,
+    /// The names it imports.
+    own: BTreeSet<String>,
+    /// The ones that mean two things, in two of its scopes.
+    twice: BTreeSet<String>,
+    /// Places already rewritten whole.
+    gone: Vec<Range<usize>>,
+}
+
+impl Rule<'_> {
+    fn count(&mut self, rule: &'static str) {
+        *self.out.counts.entry(rule).or_default() += 1;
+    }
+
+    /// Whether every `name` of the crate is `path`, so that all can change.
+    fn everywhere(&self, name: &str, path: &[String], new: &str) -> bool {
+        !self.twice.contains(name)
+            && !self.crates.heads.contains(new)
+            && !self.crates.defined.contains(new)
+            && !self.crates.defined.contains(name)
+            && self.outside(name).is_some_and(|only| only == path)
+    }
+
+    /// Where `name` comes from, if every file that imports it from outside the
+    /// crate means the same.
+    fn outside(&self, name: &str) -> Option<&'_ [String]> {
+        let mut paths = self
+            .crates
+            .imported
+            .get(name)?
+            .iter()
+            .filter(|path| !inside(path));
+        let first = paths.next()?;
+        paths.next().is_none().then_some(first)
+    }
+
+    fn import(&mut self, item: &Use) {
+        let mut changed = false;
+        let mut leaves = Vec::new();
+        for leaf in &item.leaves {
+            match self.leaf(leaf) {
+                Some(new) => {
+                    changed = true;
+                    leaves.extend(new);
+                }
+                None => leaves.push(leaf.clone()),
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.count("R7 paths");
+        let global = self.text[item.before.end..item.place.end]
+            .trim_start_matches("use")
+            .trim_start()
+            .starts_with("::");
+        // One `use` for each module, in the order first seen.
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for leaf in &leaves {
+            let mut path = leaf.path.clone();
+            let mut name = if leaf.glob {
+                "*".to_string()
+            } else {
+                path.pop().unwrap_or_default()
+            };
+            if let Some(alias) = &leaf.alias {
+                name = format!("{name} as {alias}");
+            }
+            let module = path.join("::");
+            match groups.iter_mut().find(|(other, _)| *other == module) {
+                Some((_, names)) if !names.contains(&name) => names.push(name),
+                Some(_) => {}
+                None => groups.push((module, vec![name])),
+            }
+        }
+        let before = &self.text[item.before.clone()];
+        let line = self.text[..item.place.start]
+            .rfind('\n')
+            .map_or(0, |at| at + 1);
+        let indent = &self.text[line..item.place.start];
+        let indent = &indent[..indent.len() - indent.trim_start().len()];
+        let lines: Vec<String> = groups
+            .iter()
+            .map(|(module, names)| {
+                let lead = if global && !module.starts_with("std") {
+                    "::"
+                } else {
+                    ""
+                };
+                match (module.is_empty(), names.as_slice()) {
+                    (true, [name]) => format!("{before}use {lead}{name};"),
+                    (true, _) => format!("{before}use {{{}}};", names.join(", ")),
+                    (false, [name]) => format!("{before}use {lead}{module}::{name};"),
+                    (false, _) => format!("{before}use {lead}{module}::{{{}}};", names.join(", ")),
+                }
+            })
+            .collect();
+        let comments = comments::kept(&self.text[item.before.end..item.place.end]);
+        let new = comments.into_iter().chain(lines).collect::<Vec<_>>();
+        let mut place = item.place.clone();
+        if new.is_empty() {
+            // The whole line goes with it.
+            let rest = &self.text[place.end..];
+            if indent.len() + line == place.start && rest.starts_with('\n') {
+                place = line..place.end + 1;
+            }
+        }
+        self.edits.replace(place, new.join(&format!("\n{indent}")));
+    }
+
+    /// What one name of a `use` becomes; `None` when it stays.
+    fn leaf(&mut self, leaf: &Leaf) -> Option<Vec<Leaf>> {
+        let local = leaf.local().to_string();
+        let whole = leaf.path.join("::");
+        let idle = || {
+            let entry = table().get(self.crates.package(leaf.path.first()?)?)?;
+            Some(leaf.path.len() > 1 && entry.drop.contains(leaf.path.last()?))
+        };
+        let unused = !leaf.glob && !self.used.contains(&local);
+        if unused && (DROPPED.contains(&whole.as_str()) || idle() == Some(true)) {
+            return Some(Vec::new());
+        }
+        if let [head] = leaf.path.as_slice() {
+            // The crate itself: its paths are rewritten where they are used.
+            let entry = table().get(self.crates.package(head)?)?;
+            entry.to.as_ref()?;
+            if leaf.glob || entry.items.is_empty() {
+                return None;
+            }
+            self.heads.insert(local, head.clone());
+            return Some(Vec::new());
+        }
+        if inside(&leaf.path) {
+            // `use super::Map`, where every `Map` is one that changes.
+            let path = self.outside(leaf.path.last()?)?.to_vec();
+            let path = &path;
+            let target = target(self.crates, path)?;
+            let name = leaf.path.last()?.clone();
+            let new = last(&target.path).to_string();
+            if target.plain {
+                self.plain.insert(local.clone());
+            }
+            if target.macro_ || new == name || !self.everywhere(&name, path, &new) {
+                return None;
+            }
+            if leaf.alias.is_none() {
+                self.local.insert(local, new.clone());
+            }
+            let mut path = leaf.path.clone();
+            *path.last_mut()? = new;
+            return Some(vec![Leaf {
+                path,
+                ..leaf.clone()
+            }]);
+        }
+        let target = target(self.crates, &leaf.path)?;
+        if target.macro_ {
+            return Some(Vec::new());
+        }
+        let mut path: Vec<String> = target.path.split("::").map(str::to_string).collect();
+        path.extend_from_slice(&leaf.path[target.taken..]);
+        let mut alias = leaf.alias.clone();
+        if target.taken == leaf.path.len() && !leaf.glob {
+            if target.plain {
+                self.plain.insert(local.clone());
+            }
+            let new = path.last().cloned().unwrap_or_default();
+            if alias.is_none() && new != local {
+                if self.everywhere(&local, &leaf.path, &new) {
+                    self.local.insert(local, new);
+                } else {
+                    alias = Some(local);
+                }
+            }
+        }
+        Some(vec![Leaf {
+            path,
+            alias,
+            glob: leaf.glob,
+        }])
+    }
+
+    fn path(&mut self, path: &Written) {
+        if path.attribute {
+            return;
+        }
+        let Some((first, place)) = path.parts.first() else {
+            return;
+        };
+        let start = place.start;
+        if self.gone.iter().any(|gone| gone.contains(&start)) {
+            return;
+        }
+        let mut parts: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
+        if let Some(head) = self.heads.get(first) {
+            parts[0].clone_from(head);
+        }
+        if parts.len() > 1 {
+            if let Some(target) = target(self.crates, &parts) {
+                if target.macro_ != path.call && target.taken == parts.len() {
+                    return;
+                }
+                // `::serde_json::x` has two colons to lose.
+                let start = if path.global {
+                    self.colons(start)
+                } else {
+                    start
+                };
+                let end = path.parts[target.taken - 1].1.end;
+                self.edits.replace(start..end, target.path);
+                self.count("R7 paths");
+                if target.plain && target.taken == parts.len() {
+                    self.plainly(path);
+                }
+                return;
+            }
+        }
+        if path.global {
+            return;
+        }
+        if let Some(new) = self.local.get(first).cloned().or(self.by_glob(first)) {
+            self.edits.replace(place.clone(), new);
+            self.count("R7 paths");
+        }
+        if parts.len() == 1
+            && !self.twice.contains(first)
+            && (self.plain.contains(first) || self.plain_by_glob(first))
+        {
+            self.plainly(path);
+        }
+    }
+
+    /// Where the `::` before `at` starts.
+    fn colons(&self, at: usize) -> usize {
+        self.text[..at].rfind("::").unwrap_or(at)
+    }
+
+    fn plainly(&mut self, path: &Written) {
+        if let Some(generics) = &path.generics {
+            self.edits.replace(generics.clone(), "");
+            self.gone.push(generics.clone());
+        }
+    }
+
+    /// The item a name stands for that this file has only by a glob.
+    fn globbed(&self, name: &str) -> Option<Target> {
+        if self.crates.defined.contains(name) {
+            return None;
+        }
+        // The file says itself what it is, or has no glob to get it by.
+        if !self.globs || self.own.contains(name) {
+            return None;
+        }
+        let path = self.outside(name).filter(|path| path.len() > 1)?;
+        let target = target(self.crates, path)?;
+        (!target.macro_ && target.taken == path.len()).then_some(target)
+    }
+
+    fn by_glob(&self, name: &str) -> Option<String> {
+        let target = self.globbed(name)?;
+        let new = last(&target.path);
+        let path = self.outside(name)?;
+        (new != name && self.everywhere(name, path, new)).then(|| new.to_string())
+    }
+
+    fn plain_by_glob(&self, name: &str) -> bool {
+        self.globbed(name).is_some_and(|target| target.plain)
+    }
+
+    /// R9: `env!("CARGO_PKG_VERSION")` and its name.
+    fn version(&mut self, tokens: TokenStream) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        for (at, token) in tokens.iter().enumerate() {
+            let TokenTree::Group(group) = token else {
+                continue;
+            };
+            let called = at > 0
+                && matches!(&tokens[at - 1], TokenTree::Punct(mark) if mark.as_char() == '!');
+            let word = at
+                .checked_sub(2)
+                .and_then(|at| tokens.get(at))
+                .filter(|_| called);
+            let name = match word {
+                Some(TokenTree::Ident(word)) if word == "env" || word == "option_env" => {
+                    crate::tree::one_literal(&group.stream()).map(|(name, _)| (word, name))
+                }
+                _ => None,
+            };
+            let Some((word, name)) = name.filter(|(_, name)| name.starts_with("CARGO_")) else {
+                self.version(group.stream());
+                continue;
+            };
+            let value = match name.as_str() {
+                "CARGO_PKG_VERSION" => Some(&self.crates.version),
+                "CARGO_PKG_NAME" => Some(&self.crates.name),
+                _ => None,
+            };
+            match value {
+                Some(value) if word == "env" => {
+                    // `core::env!` too.
+                    let mut first = at - 2;
+                    while first > 2
+                        && matches!(&tokens[first - 1], TokenTree::Punct(_))
+                        && matches!(&tokens[first - 2], TokenTree::Punct(mark) if mark.as_char() == ':')
+                        && matches!(&tokens[first - 3], TokenTree::Ident(_))
+                    {
+                        first -= 3;
+                    }
+                    let place =
+                        tokens[first].span().byte_range().start..token.span().byte_range().end;
+                    self.gone.push(place.clone());
+                    self.edits.replace(place, format!("{value:?}"));
+                    self.count("R9 package version");
+                }
+                _ => self.out.findings.push((
+                    word.span().start().line,
+                    format!("`{word}!(\"{name}\")`: Cargo sets it, shibac does not"),
+                )),
+            }
+        }
+    }
+}
+
+/// Whether a path starts in the crate.
+fn inside(path: &[String]) -> bool {
+    path.first()
+        .is_some_and(|head| matches!(head.as_str(), "crate" | "super" | "self"))
+}
+
+/// `extern crate alloc;`, and the attributes and derives of `drop`; whether it
+/// is in an enum's variant.
+struct Externs<'a, 'b>(&'a mut Rule<'b>, bool);
+
+impl Externs<'_, '_> {
+    /// The crate whose `drop` names what `path` is.
+    fn dropped(&self, path: &syn::Path) -> Option<String> {
+        let parts: Vec<String> = path
+            .segments
+            .iter()
+            .map(|part| part.ident.to_string())
+            .collect();
+        let crates = self.0.crates;
+        let last = parts.last()?;
+        let from = if parts.len() > 1 {
+            vec![parts[0].clone()]
+        } else {
+            let mut from: Vec<String> = crates
+                .imported
+                .get(last)
+                .into_iter()
+                .flatten()
+                .filter_map(|path| path.first().cloned())
+                .collect();
+            // `#[specta(..)]`, a derive's own attribute.
+            from.push(last.clone());
+            from
+        };
+        from.into_iter().find_map(|head| {
+            let package = crates.package(&head)?;
+            let entry = table().get(package)?;
+            entry.drop.contains(last).then(|| package.to_string())
+        })
+    }
+}
+
+impl<'ast> Visit<'ast> for Externs<'_, '_> {
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if matches!(item.ident.to_string().as_str(), "alloc" | "core" | "std")
+            && item.rename.is_none()
+        {
+            self.0.edits.replace(range(item), "");
+            self.0.count("R7 paths");
+            return;
+        }
+        // Shiba has no such item, and needs none.
+        let plain = matches!(item.vis, syn::Visibility::Inherited) && item.ident != "self";
+        if plain {
+            let new = (item.rename.as_ref())
+                .filter(|(_, alias)| !maps(self.0.crates, &alias.to_string()))
+                .map(|(_, name)| format!("use {} as {name};", item.ident))
+                .unwrap_or_default();
+            self.0.edits.replace(range(item), new);
+            self.0.count("R7 paths");
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        self.1 = true;
+        for attribute in &variant.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.1 = false;
+        self.visit_fields(&variant.fields);
+    }
+
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        let text = self.0.text;
+        if !text[range(attribute)].starts_with('#') {
+            return;
+        }
+        let path = attribute.path();
+        if path.is_ident("derive") {
+            let Ok(list) = attribute.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            ) else {
+                return;
+            };
+            let (gone, kept): (Vec<_>, Vec<_>) =
+                list.iter().partition(|path| self.dropped(path).is_some());
+            // A derive has no path in shiba.
+            let serde = |path: &syn::Path| {
+                let parts: Vec<_> = path.segments.iter().collect();
+                matches!(parts.as_slice(), [head, name]
+                    if self.0.crates.package(&head.ident.to_string()) == Some("serde")
+                        && (name.ident == "Serialize" || name.ident == "Deserialize"))
+            };
+            if gone.is_empty() && !kept.iter().any(|path| serde(path)) {
+                return;
+            }
+            for path in gone {
+                self.lost(path);
+            }
+            if kept.is_empty() {
+                let place = crate::rules::whole_line(text, range(attribute));
+                self.0.edits.replace(place, "");
+            } else {
+                let kept: Vec<&str> = kept
+                    .into_iter()
+                    .map(|path| match path.segments.last() {
+                        Some(name) if serde(path) => &text[range(&name.ident)],
+                        _ => &text[range(path)],
+                    })
+                    .collect();
+                self.0.edits.replace(range(&list), kept.join(", "));
+            }
+        } else if path.is_ident("serde") && self.0.crates.package("serde") == Some("serde") {
+            self.serde(attribute);
+        } else if self.dropped(path).is_some() {
+            self.lost(path);
+            let place = crate::rules::whole_line(text, range(attribute));
+            self.0.edits.replace(place, "");
+        }
+        visit::visit_attribute(self, attribute);
+    }
+}
+
+/// The `rename_all` rules shiba has.
+const CASES: &[&str] = &[
+    "lowercase",
+    "snake_case",
+    "camelCase",
+    "kebab-case",
+    "SCREAMING_SNAKE_CASE",
+];
+
+/// R5: one `#[serde(..)]` option as `#[json(..)]` has it.
+fn json(option: &syn::Meta, text: &str) -> Option<String> {
+    let name = option.path().get_ident()?.to_string();
+    match option {
+        syn::Meta::Path(_) => matches!(
+            name.as_str(),
+            "default" | "skip" | "flatten" | "untagged" | "deny_unknown_fields" | "other"
+        )
+        .then_some(name),
+        syn::Meta::NameValue(pair) => {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value),
+                ..
+            }) = &pair.value
+            else {
+                return None;
+            };
+            let written = &text[range(&pair.value)];
+            match name.as_str() {
+                "rename" | "alias" | "default" | "tag" => Some(format!("{name} = {written}")),
+                "rename_all" if CASES.contains(&value.value().as_str()) => {
+                    Some(format!("{name} = {written}"))
+                }
+                "skip_serializing_if"
+                    if matches!(
+                        value.value().trim_start_matches("::"),
+                        "Option::is_none"
+                            | "std::option::Option::is_none"
+                            | "core::option::Option::is_none"
+                    ) =>
+                {
+                    Some("skip_if_none".to_string())
+                }
+                "skip_serializing_if" => Some(format!("skip_if = {written}")),
+                _ => None,
+            }
+        }
+        syn::Meta::List(_) => None,
+    }
+}
+
+impl Externs<'_, '_> {
+    /// R5: what `#[json(..)]` has goes there; the rest stays and is reported.
+    fn serde(&mut self, attribute: &syn::Attribute) {
+        let Ok(list) = attribute.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        ) else {
+            return;
+        };
+        let text = self.0.text;
+        // Beside `content`, `tag` means another shape.
+        let content = list.iter().any(|option| option.path().is_ident("content"));
+        let mut new = Vec::new();
+        let mut kept = Vec::new();
+        for option in &list {
+            // `#[json(..)]` renames an enum's variants, not one's fields.
+            let lacks = content && option.path().is_ident("tag")
+                || self.1 && option.path().is_ident("rename_all");
+            match json(option, text).filter(|_| !lacks) {
+                Some(option) => new.push(option),
+                None => kept.push(text[range(option)].to_string()),
+            }
+        }
+        let mut out = Vec::new();
+        if !new.is_empty() {
+            out.push(format!("#[json({})]", new.join(", ")));
+            self.0.count("R5 serde");
+        }
+        if !kept.is_empty() {
+            let kept = kept.join(", ");
+            self.0.out.findings.push((
+                attribute.pound_token.spans[0].start().line,
+                format!("`#[serde({kept})]` has no counterpart: write that impl by hand"),
+            ));
+            out.push(format!("#[serde({kept})]"));
+        }
+        self.0.edits.replace(range(attribute), out.join(" "));
+    }
+
+    /// Count what was dropped: it marks what the crate was used for.
+    fn lost(&mut self, path: &syn::Path) {
+        if let Some(package) = self.dropped(path) {
+            let name = self.0.text[range(path)].to_string();
+            let name = name.rsplit("::").next().unwrap_or_default().trim();
+            *self
+                .0
+                .out
+                .dropped
+                .entry((package, name.to_string()))
+                .or_default() += 1;
+            self.0.count("R7 attributes");
+        }
+    }
+}
+
+/// Where a file uses an outside crate: the Cargo package, what of it, the line.
+pub fn sites(text: &str, crates: &Crate) -> Vec<(String, String, usize)> {
+    let Ok(file) = tree::parse(text, syn::parse_file) else {
+        return Vec::new();
+    };
+    let Ok(tokens) = text.parse::<TokenStream>() else {
+        return Vec::new();
+    };
+    let uses = names::uses(&file);
+    let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
+    let externs = extern_crates(&file);
+    let mut local: BTreeMap<String, Vec<String>> = uses
+        .iter()
+        .flat_map(|item| &item.leaves)
+        .filter(|leaf| !leaf.glob)
+        .map(|leaf| (leaf.local().to_string(), leaf.path.clone()))
+        .collect();
+    let mut found = Vec::new();
+    let written = names::paths(tokens, &skip);
+    for (name, alias, macros) in externs {
+        if let Some(package) = crates.package(&name).filter(|_| macros) {
+            found.push((package.to_string(), "#[macro_use]".to_string(), 1));
+        }
+        if let Some(alias) = alias {
+            local.insert(alias, vec![name]);
+        }
+    }
+    // What is only imported: a glob, a trait, a `pub use`.
+    let named: BTreeSet<&String> = (written.iter())
+        .filter_map(|path| path.parts.first().map(|(name, _)| name))
+        .collect();
+    for item in &uses {
+        let line = text[..item.place.start].matches('\n').count() + 1;
+        for leaf in &item.leaves {
+            let package = leaf.path.first().and_then(|head| crates.package(head));
+            let Some(package) =
+                package.filter(|_| leaf.glob || !named.contains(&leaf.local().to_string()))
+            else {
+                continue;
+            };
+            let mut name = leaf.path[1..leaf.path.len().min(3)].join("::");
+            if leaf.glob {
+                name.push_str(if name.is_empty() { "*" } else { "::*" });
+            }
+            if !name.is_empty() {
+                found.push((package.to_string(), name, line));
+            }
+        }
+    }
+    for path in written {
+        let mut parts: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
+        if let (Some(from), false) = (local.get(&parts[0]), path.global) {
+            let mut whole = from.clone();
+            whole.extend(parts.drain(1..));
+            parts = whole;
+        } else if parts.len() < 2 {
+            continue;
+        }
+        if let Some(package) = crates.package(&parts[0]) {
+            let mut name = parts[1..parts.len().min(3)].join("::");
+            if path.call {
+                name.push('!');
+            }
+            if !name.is_empty() {
+                found.push((package.to_string(), name, path.line));
+            }
+        }
+    }
+    found
+}

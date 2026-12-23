@@ -1,0 +1,8 @@
+//! stdout:
+//! 1
+//! exit: 134
+//! wasm: skip a usize literal wider than 32 bits is E0101 on wasm32
+fn main() {
+    println("{}", 1)
+    let v: Vec<i64> = Vec::with_capacity(4611686018427387904) //~ P0002 here
+}

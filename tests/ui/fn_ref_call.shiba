@@ -1,0 +1,30 @@
+// What a reference to a callable may call.
+fn q<F>(f: &F) -> i64 where F: FnMut(i64) -> i64 {
+    f(1)
+//~ E0710 3:5
+}
+
+fn q2<F>(f: &F) -> String where F: FnOnce() -> String {
+    f()
+//~ E0710 8:5
+}
+
+fn q3<F>(f: &mut F) -> String where F: FnOnce() -> String {
+    f()
+//~ E0710 13:5
+}
+
+fn ok<F, G>(f: &F, g: &mut G) -> i64 where F: Fn(i64) -> i64, G: FnMut(i64) -> i64 {
+    f(1) + g(2)
+}
+
+fn main() {
+    let mut n = 0
+    println("{}", ok(&fn(x) { x }, &mut fn(x) {
+        n += x
+        n
+    }))
+    let s = "x".to_string()
+    let g = fn() { s }
+    println("{} {}", q2(&g), q2(&g))
+}

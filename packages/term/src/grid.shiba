@@ -1,0 +1,222 @@
+//! Cells and the grid they live in.
+//!
+//! A grid is a rectangle of `Cell`s. A wide character owns the cell it starts
+//! in and leaves the next one with an empty symbol, so the two can never be
+//! painted apart; a combining mark is appended to the cell before it.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::char_width
+use unicode_width::str_width
+
+use pkg::color::Color
+
+/// Bold (`SGR 1`).
+pub const BOLD: u16 = 1
+
+/// Dim (`SGR 2`).
+pub const DIM: u16 = 2
+
+/// Italic (`SGR 3`).
+pub const ITALIC: u16 = 4
+
+/// Underline (`SGR 4`).
+pub const UNDERLINE: u16 = 8
+
+/// Reverse video (`SGR 7`).
+pub const REVERSED: u16 = 16
+
+/// One character position: what to draw and how.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Cell {
+    /// The text, empty when a wide character in the cell before covers this
+    /// one.
+    pub symbol: String
+    pub fg: Color
+    pub bg: Color
+    /// The `BOLD`/`DIM`/`ITALIC`/`UNDERLINE`/`REVERSED` bits.
+    pub modifiers: u16
+}
+
+impl Cell {
+    /// A cell showing `symbol` in the terminal's own colours.
+    pub fn new(symbol: &str) -> Cell {
+        Cell {
+            symbol: String::from(symbol),
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifiers: 0,
+        }
+    }
+    /// A single space in the terminal's own colours.
+    pub fn blank() -> Cell {
+        Cell::new(" ")
+    }
+    /// The same cell with foreground `color`.
+    pub fn fg(mut self, color: Color) -> Cell {
+        self.fg = color
+        self
+    }
+    /// The same cell with background `color`.
+    pub fn bg(mut self, color: Color) -> Cell {
+        self.bg = color
+        self
+    }
+    /// The same cell with `bit` (one of the modifier constants) set.
+    pub fn modifier(mut self, bit: u16) -> Cell {
+        self.modifiers |= bit
+        self
+    }
+    /// Whether a wide character in the previous cell covers this one.
+    pub fn is_continuation(&self) -> bool {
+        self.symbol.is_empty()
+    }
+    /// The display width this cell occupies: 2 for a wide character, else 1.
+    pub fn width(&self) -> usize {
+        str_width(&self.symbol)
+    }
+    /// Whether `other` would paint the same pixels.
+    pub fn same_as(&self, other: &Cell) -> bool {
+        self.fg == other.fg && self.bg == other.bg && self.modifiers == other.modifiers &&
+            self.symbol == other.symbol
+    }
+}
+
+impl Default for Cell {
+    fn default() -> Cell {
+        Cell::blank()
+    }
+}
+
+/// A rectangle of cells, row-major from the top left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid {
+    pub width: u16
+    pub height: u16
+    cells: Vec<Cell>
+}
+
+impl Grid {
+    /// A `width` by `height` grid of blanks.
+    pub fn new(width: u16, height: u16) -> Grid {
+        let mut cells: Vec<Cell> = Vec::with_capacity(width as usize * height as usize)
+        let mut left = width as usize * height as usize
+        while left > 0 {
+            cells.push(Cell::blank())
+            left -= 1
+        }
+        Grid { width, height, cells }
+    }
+    /// The cell at `(x, y)`, or `None` when it is outside the grid.
+    pub fn get(&self, x: u16, y: u16) -> Option<&Cell> {
+        if x >= self.width || y >= self.height {
+            return None
+        }
+        self.cells.get(y as usize * self.width as usize + x as usize)
+    }
+    /// The cell at `(x, y)` for writing, or `None` outside the grid.
+    pub fn get_mut(&mut self, x: u16, y: u16) -> Option<&mut Cell> {
+        if x >= self.width || y >= self.height {
+            return None
+        }
+        self.cells.get_mut(y as usize * self.width as usize + x as usize)
+    }
+    /// Put `cell` at `(x, y)`; outside the grid this does nothing. A cell that
+    /// is not a continuation clears the one after it, so replacing a wide
+    /// character never leaves half of it behind.
+    pub fn set(&mut self, x: u16, y: u16, cell: Cell) {
+        let wide = cell.width() >= 2
+        let continuation = cell.is_continuation()
+        if let Some(slot) = self.get_mut(x, y) {
+            *slot = cell
+        }
+        if wide {
+            if let Some(after) = self.get_mut(x + 1, y) {
+                *after = Cell::new("")
+            }
+        } else if !continuation && x + 1 < self.width {
+            if let Some(after) = self.get_mut(x + 1, y) {
+                if after.is_continuation() {
+                    *after = Cell::blank()
+                }
+            }
+        }
+    }
+    /// Put `symbol` at `(x, y)` with the cell's colours left alone.
+    pub fn set_symbol(&mut self, x: u16, y: u16, symbol: &str) {
+        let Some(found) = self.get(x, y) else {
+            return
+        }
+        let mut cell = found.clone()
+        cell.symbol = String::from(symbol)
+        self.set(x, y, cell)
+    }
+    /// Lay `text` out from `(x, y)`, one cell per display column, and return
+    /// the width written. Text past the right edge is dropped; a combining
+    /// mark joins the cell before it rather than taking one of its own.
+    pub fn set_string(&mut self, x: u16, y: u16, text: &str) -> u16 {
+        let mut column = x as usize
+        let limit = self.width as usize
+        let mut wrote: usize = 0
+        for character in text.chars() {
+            let width = char_width(character).unwrap_or(0)
+            if width == 0 {
+                // A combining mark belongs to the character it follows.
+                if column > x as usize && column - 1 < limit {
+                    let before = u16::saturating_from(column - 1)
+                    if let Some(cell) = self.get_mut(before, y) {
+                        cell.symbol.push(character)
+                        continue
+                    }
+                }
+                continue
+            }
+            if column + width > limit {
+                break
+            }
+            let mut cell = Cell::new(&String::from(character))
+            if let Some(existing) = self.get(u16::saturating_from(column), y) {
+                cell.fg = existing.fg
+                cell.bg = existing.bg
+                cell.modifiers = existing.modifiers
+            }
+            self.set(u16::saturating_from(column), y, cell)
+            column += width
+            wrote += width
+        }
+        u16::saturating_from(wrote)
+    }
+    /// Every cell becomes `cell`.
+    pub fn fill(&mut self, cell: Cell) {
+        for index in 0..self.cells.len() {
+            self.cells[index] = cell.clone()
+        }
+    }
+    /// Every cell becomes a blank.
+    pub fn clear(&mut self) {
+        self.fill(Cell::blank())
+    }
+    /// Grow or shrink to `width` by `height`, keeping the cells that survive
+    /// and blanking the ones that are new.
+    pub fn resize(&mut self, width: u16, height: u16) {
+        if width == self.width && height == self.height {
+            return
+        }
+        let mut next = Grid::new(width, height)
+        let mut y = 0
+        while y < height && y < self.height {
+            let mut x = 0
+            while x < width && x < self.width {
+                if let Some(cell) = self.get(x, y) {
+                    next.set(x, y, cell.clone())
+                }
+                x += 1
+            }
+            y += 1
+        }
+        self.width = next.width
+        self.height = next.height
+        self.cells = next.cells
+    }
+}

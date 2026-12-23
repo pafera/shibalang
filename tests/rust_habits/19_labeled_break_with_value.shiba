@@ -1,0 +1,16 @@
+//! stdout:
+//! 6
+//! exit: 0
+
+fn main() {
+    let r = 'outer: loop {
+        let mut i = 0;
+        loop {
+            i += 1;
+            if i == 3 {
+                break 'outer i * 2;
+            }
+        }
+    };
+    println!("{}", r);
+}

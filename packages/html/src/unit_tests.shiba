@@ -1,0 +1,484 @@
+// ! Goldens from the real html5ever 0.38.0 (fixtures/tokens.json, tools/gen_tokens.rs;
+// ! fixtures/entities.json, tools/gen_entities.rs).
+use std::json
+use std::time::Instant
+
+use pkg::Atom
+use pkg::BufferQueue
+use pkg::RawKind
+use pkg::State
+use pkg::TagKind
+use pkg::Token
+use pkg::TokenSink
+use pkg::TokenSinkResult
+use pkg::Tokenizer
+use pkg::TokenizerOpts
+use pkg::TokenizerResult
+use pkg::atom_of
+use pkg::decode_entity_for_test
+
+/// JSON string as the generator writes it: `\\`, `"`, controls as `\u00xx`, the rest raw.
+fn esc(s: &str) -> String {
+    let mut o = "\"".to_string()
+    for c in s.chars() {
+        if c == '\\' {
+            o.push_str("\\\\")
+        } else if c == '"' {
+            o.push_str("\\\"")
+        } else if (c as u32) < 0x20 {
+            o.push_str(&format("\\u{:04x}", c as u32))
+        } else {
+            o.push(c)
+        }
+    }
+    o.push('"')
+    o
+}
+
+fn opt(s: &Option<String>) -> String {
+    match s {
+        Some(t) => esc(t)
+        None => "null"
+    }
+}
+
+struct Rec {
+    toks: Vec<String>
+    cdata: bool
+    mode: u32
+}
+
+impl TokenSink for Rec {
+    fn process_token(&mut self, token: Token, _line: u64) -> TokenSinkResult {
+        let s = match token {
+            Token::Doctype(d) => format(
+                "[\"Doctype\",{},{},{},{}]",
+                opt(&d.name),
+                opt(&d.public_id),
+                opt(&d.system_id),
+                d.force_quirks,
+            )
+            Token::Tag(t) => {
+                let mut attrs: Vec<String> = Vec::new()
+                for a in &t.attrs {
+                    attrs.push(format("[{},{}]", esc(&a.name), esc(&a.value)))
+                }
+                let kind = if t.kind == TagKind::StartTag {
+                    "StartTag"
+                } else {
+                    "EndTag"
+                }
+                format("[\"{kind}\",{},[{}],{}]", esc(&t.name), attrs.join(","), t.self_closing)
+            }
+            Token::Comment(c) => format("[\"Comment\",{}]", esc(&c))
+            Token::Characters(c) => format("[\"Chars\",{}]", esc(&c))
+            Token::NullCharacter => "[\"Null\"]"
+            Token::EOF => "[\"EOF\"]"
+            Token::ParseError(_) => return TokenSinkResult::Continue
+        }
+        self.toks.push(s)
+        TokenSinkResult::Continue
+    }
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        self.cdata
+    }
+}
+
+fn state_of(name: &str) -> Option<State> {
+    match name {
+        "Data" => None
+        "Rcdata" => Some(State::RawData(RawKind::Rcdata))
+        "Rawtext" => Some(State::RawData(RawKind::Rawtext))
+        "ScriptData" => Some(State::RawData(RawKind::ScriptData))
+        "Plaintext" => Some(State::Plaintext)
+        _ => panic(&format("state {name}"))
+    }
+}
+
+fn chunks(input: &str, n: usize) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new()
+    if n == 0 {
+        out.push(input)
+        return out
+    }
+    let mut i = 0
+    while i < input.len() {
+        let mut j = i + n
+        if j > input.len() {
+            j = input.len()
+        }
+        while !input.is_char_boundary(j) {
+            j += 1
+        }
+        out.push(&input[i..j])
+        i = j
+    }
+    out
+}
+
+/// Tokens and step count of one run.
+fn run_vec(input: &str, chunk: usize, state: &str, last: Option<&str>, cdata: bool) -> (
+    Vec<String>,
+    u64,
+) {
+    let mut opts = TokenizerOpts::default()
+    opts.initial_state = state_of(state)
+    opts.last_start_tag_name = match last {
+        Some(l) => Some(l.to_string())
+        None => None
+    }
+    let mut tk = Tokenizer::new(Rec { toks: Vec::new(), cdata, mode: 0 }, opts)
+    let mut q = BufferQueue::new()
+    for c in chunks(input, chunk) {
+        q.push_back(c.to_string())
+        while tk.feed(&mut q) == TokenizerResult::Script {}
+    }
+    tk.end()
+    let steps = tk.steps()
+    (tk.into_sink().toks, steps)
+}
+
+fn run(input: &str, chunk: usize, state: &str, last: Option<&str>, cdata: bool) -> String {
+    format("[{}]", run_vec(input, chunk, state, last, cdata).0.join(","))
+}
+
+fn fnv(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325
+    for b in s.as_bytes() {
+        h ^= *b as u64
+        h = h.wrapping_mul(0x100000001b3)
+    }
+    format("{h:016x}")
+}
+
+fn cases() -> Vec<json::Value> {
+    json::parse(include_str("../fixtures/tokens.json")).unwrap().as_array().unwrap().clone()
+}
+
+#[test]
+fn replay_tokens() {
+    let all = cases()
+    assert(all.len() >= 7000, "case count")
+    let mut n = 0
+    for c in &all {
+        let input = c.get_str("in").unwrap()
+        let state = c.get_str("state").unwrap()
+        let last = c.get_str("last")
+        let cdata = c.get_bool("cdata").unwrap()
+        let got = run(input, 0, state, last, cdata)
+        let want = c.get_str("toks").unwrap()
+        if got != want {
+            panic(&format("case {n} {input:?} in {state}: got {got}, want {want}"))
+        }
+        let mut k = 0
+        for (size, key) in [(1, "h1"), (3, "h3"), (7, "h7")] {
+            let g = fnv(&run(input, size, state, last, cdata))
+            if g != c.get_str(key).unwrap() {
+                k += 1
+                panic(
+                    &format(
+                        "case {n} {input:?} in {state}, {size}-byte chunks: got {}",
+                        run(input, size, state, last, cdata),
+                    ),
+                )
+            }
+        }
+        n += 1
+    }
+}
+
+#[test]
+fn entities_all() {
+    let doc = json::parse(include_str("../fixtures/entities.json")).unwrap()
+    let list = doc.as_array().unwrap()
+    assert(list.len() == 2231, "entity count")
+    for e in list {
+        let name = e.at(0).unwrap().as_str().unwrap()
+        let want = e.at(1).unwrap().as_str().unwrap()
+        let got = decode_entity_for_test(name)
+        assert(got == Some(want.to_string()), &format("table {name}"))
+        let toks = run_vec(&format("&{name} "), 0, "Data", None, false).0
+        let mut text = String::new()
+        for t in &toks {
+            if t.starts_with("[\"Chars\",") {
+                let v = json::parse(&t[9..t.len() - 1]).unwrap()
+                text.push_str(v.as_str().unwrap())
+            }
+        }
+        assert(text == format("{want} "), &format("tokenizer {name}: {text:?}"))
+    }
+    assert(decode_entity_for_test("amp") == Some("&".to_string()), "amp")
+    assert(decode_entity_for_test("am").is_none(), "prefix is no entity")
+    assert(decode_entity_for_test("zzz;").is_none(), "unknown")
+    assert(decode_entity_for_test("").is_none(), "empty")
+}
+
+/// Adjacent `Chars` joined, so chunking cannot show.
+fn merged(toks: &Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    let mut pending: Option<String> = None
+    for t in toks {
+        if t.starts_with("[\"Chars\",\"") {
+            let body = &t[10..t.len() - 2]
+            match &mut pending {
+                Some(p) => p.push_str(body)
+                None => pending = Some(body.to_string())
+            }
+        } else {
+            if let Some(p) = pending.take() {
+                out.push(format("[\"Chars\",\"{p}\"]"))
+            }
+            out.push(t.clone())
+        }
+    }
+    if let Some(p) = pending.take() {
+        out.push(format("[\"Chars\",\"{p}\"]"))
+    }
+    out
+}
+
+#[test]
+fn chunk_boundaries_do_not_change_tokens() {
+    let all = cases()
+    let mut checked = 0
+    let mut i = 0
+    while i < all.len() {
+        let c = &all[i]
+        i += 3
+        let input = c.get_str("in").unwrap()
+        if input.contains("\u{feff}") {
+            continue
+        }
+        let state = c.get_str("state").unwrap()
+        let last = c.get_str("last")
+        let cdata = c.get_bool("cdata").unwrap()
+        let whole = merged(&run_vec(input, 0, state, last, cdata).0)
+        for size in [1, 2, 3, 5, 7, 16] {
+            let got = merged(&run_vec(input, size, state, last, cdata).0)
+            if got != whole {
+                panic(&format("{input:?} in {state}, {size}-byte chunks: {got:?} != {whole:?}"))
+            }
+        }
+        checked += 1
+    }
+    assert(checked > 2000, "enough cases")
+}
+
+struct Xor(u64)
+
+impl Xor {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+fn mutate(src: &str, rng: &mut Xor) -> String {
+    let mut b: Vec<u8> = src.as_bytes().to_vec()
+    let specials = "<>&/!-=\"'\r\n\0;#x ]".as_bytes()
+    let rounds = 1 + rng.below(4)
+    for _ in 0..rounds {
+        if b.is_empty() {
+            b.push(specials[rng.below(specials.len())])
+            continue
+        }
+        let at = rng.below(b.len())
+        match rng.below(6) {
+            0 => b[at] ^= 1 << u32::saturating_from(rng.below(8))
+            1 => b.truncate(at)
+            2 => b.insert(at, specials[rng.below(specials.len())])
+            3 => {
+                b.remove(at)
+            }
+            4 => {
+                let mut end = at + 1 + rng.below(16)
+                if end > b.len() {
+                    end = b.len()
+                }
+                let piece: Vec<u8> = b[at..end].to_vec()
+                for &item in &piece {
+                    b.insert(at, item)
+                }
+            }
+            _ => b[at] = specials[rng.below(specials.len())]
+        }
+    }
+    String::from_utf8_lossy(&b)
+}
+
+#[test]
+fn fuzz_never_panics_or_loops() {
+    let all = cases()
+    let mut rng = Xor(0x9E3779B97F4A7C15)
+    for n in 0..20000 {
+        let c = &all[rng.below(all.len())]
+        let input = mutate(c.get_str("in").unwrap(), &mut rng)
+        let states = ["Data", "Rcdata", "Rawtext", "ScriptData", "Plaintext"]
+        let state = states[rng.below(5)]
+        let last = if state == "Data" || state == "Plaintext" {
+            None
+        } else {
+            Some("script")
+        }
+        let size = rng.below(9)
+        let (_, steps) = run_vec(&input, size, state, last, rng.below(4) == 0)
+        if steps > 10 * input.len() as u64 + 16 {
+            panic(&format("{input:?}: {steps} steps for {} bytes", input.len()))
+        }
+    }
+}
+
+#[test]
+fn queue_eat_across_chunks() {
+    let mut q = BufferQueue::new()
+    q.push_back("a")
+    q.push_back("bc")
+    assert(q.eat("abcd", true).is_none(), "short input is undecided")
+    assert(q.eat("ax", true) == Some(false), "mismatch")
+    assert(q.eat("AB", true) == Some(true), "case-insensitive match")
+    assert(q.next() == Some('c'), "rest")
+    assert(q.next().is_none(), "empty")
+    assert(q.is_empty(), "queue empty")
+    q.push_back("é😀x")
+    assert(q.peek() == Some('é'), "peek")
+    assert(q.next() == Some('é'), "2-byte")
+    assert(q.next() == Some('😀'), "4-byte")
+    q.push_front("yz")
+    assert(q.next() == Some('y'), "pushed front")
+}
+
+#[test]
+fn atoms() {
+    assert(atom_of("a") == Atom::A, "a")
+    assert(atom_of("table") == Atom::Table, "table")
+    assert(atom_of("xmp") == Atom::Xmp, "xmp")
+    assert(atom_of("annotation-xml") == Atom::AnnotationXml, "annotation-xml")
+    assert(atom_of("aa") == Atom::Other, "aa")
+    assert(atom_of("") == Atom::Other, "empty")
+    assert(atom_of("zzz") == Atom::Other, "past the end")
+    for (i, &atom_name) in pkg::atoms_table::ATOM_NAMES.iter().enumerate() {
+        assert(atom_of(atom_name) == pkg::atoms_table::ATOMS[i], "every name finds its atom")
+    }
+}
+
+struct Script {
+    out: Vec<String>
+    lines: Vec<u64>
+}
+
+impl TokenSink for Script {
+    fn process_token(&mut self, token: Token, line: u64) -> TokenSinkResult {
+        match token {
+            Token::Tag(t) => {
+                self.out.push(format("{}:{:?}:{:?}", t.name, t.kind, t.atom))
+                self.lines.push(line)
+                if t.kind == TagKind::StartTag && t.name == "script" {
+                    return TokenSinkResult::Script
+                }
+                if t.kind == TagKind::StartTag && t.name == "title" {
+                    return TokenSinkResult::RawData(RawKind::Rcdata)
+                }
+                if t.kind == TagKind::StartTag && t.name == "plaintext" {
+                    return TokenSinkResult::Plaintext
+                }
+            }
+            Token::Characters(c) => self.out.push(format("T{c:?}"))
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+
+#[test]
+fn sink_results_steer_the_tokenizer() {
+    let mut tk = Tokenizer::new(
+        Script { out: Vec::new(), lines: Vec::new() },
+        TokenizerOpts::default(),
+    )
+    let mut q = BufferQueue::new()
+    q.push_back("<p>a\nb</p>\n<script>x</script><title>&lt;<b></title><plaintext></p>&amp;")
+    let mut pauses = 0
+    while tk.feed(&mut q) == TokenizerResult::Script {
+        pauses += 1
+    }
+    tk.end()
+    assert(pauses == 1, "one script pause")
+    let want = [
+        "p:StartTag:P",
+        "T\"a\\nb\"",
+        "p:EndTag:P",
+        "T\"\\n\"",
+        "script:StartTag:Script",
+        "T\"x\"",
+        "script:EndTag:Script",
+        "title:StartTag:Title",
+        "T\"<\"",
+        "T\"<\"",
+        "T\"b\"",
+        "T\">\"",
+        "title:EndTag:Title",
+        "plaintext:StartTag:Plaintext",
+        "T\"</p>&amp;\"",
+    ]
+    let got = &tk.sink().out
+    assert(got.len() == want.len(), &format("{got:?}"))
+    for (i, &item) in want.iter().enumerate() {
+        assert(got[i] == item, &format("{i}: {} != {item}", got[i]))
+    }
+    assert(
+        tk.sink().lines[0] == 1 && tk.sink().lines[1] == 2 && tk.sink().lines[2] == 3,
+        "line numbers",
+    )
+}
+
+#[test]
+fn bom_and_cdata() {
+    let a = run("\u{feff}a", 0, "Data", None, false)
+    assert(a == "[[\"Chars\",\"a\"],[\"EOF\"]]", &a)
+    let c = run("<![CDATA[x]]>", 0, "Data", None, true)
+    assert(c == "[[\"Chars\",\"x\"],[\"EOF\"]]", &c)
+    let d = run("<![CDATA[x]]>", 0, "Data", None, false)
+    assert(d == "[[\"Comment\",\"[CDATA[x]]\"],[\"EOF\"]]", &d)
+}
+
+fn repeat_a(mb: usize) -> String {
+    "<a ".repeat(mb * 1024 * 1024 / 3)
+}
+
+fn timed(input: &str) -> (f64, u64) {
+    let t = Instant::now()
+    let (_, steps) = run_vec(input, 0, "Data", None, false)
+    (t.elapsed().as_secs_f64(), steps)
+}
+
+#[test]
+fn ten_megabytes_of_open_tags_is_linear() {
+    let one = repeat_a(1)
+    let ten = repeat_a(10)
+    let (t1, s1) = timed(&one)
+    let (t10, s10) = timed(&ten)
+    assert(s10 <= 10 * s1 + 100, &format("steps: {s1} for 1 MB, {s10} for 10 MB"))
+    let mbs = 10.0 / t10
+    println("html tokenizer `<a ` x 10 MB: {mbs} MB/s (1 MB: {} MB/s)", 1.0 / t1)
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(t10 <= 2.0 * 10.0 * t1, &format("{t10} s for 10 MB, {t1} s for 1 MB"))
+    }
+}
+
+#[test]
+fn throughput() {
+    let page = "<div class=\"a b\" id=x><p>Hello &amp; welcome, <a href=\"https://example.com/?a=1&b=2\">link</a> &copy; 2026</p><!-- c --></div>\n"
+    let input = page.repeat(40000)
+    let t = Instant::now()
+    let (toks, _) = run_vec(&input, 0, "Data", None, false)
+    let secs = t.elapsed().as_secs_f64()
+    let mb = input.len() as f64 / 1048576.0
+    println("html tokenizer markup: {} MB/s ({} tokens)", mb / secs, toks.len())
+}

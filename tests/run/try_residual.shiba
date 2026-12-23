@@ -1,0 +1,32 @@
+//! stdout:
+//! 3 7
+//! exit: 0
+// `?` ends a chain at a type of the function's own, through
+// `FromResidual`.
+use std::ops::FromResidual
+
+struct Response {
+    code: i32
+}
+
+impl FromResidual<i32> for Response {
+    fn from_residual(error: i32) -> Response {
+        Response { code: error }
+    }
+}
+
+fn fails(n: i32) -> Result<i32, i32> {
+    if n > 0 {
+        return Err(n)
+    }
+    Ok(7)
+}
+
+fn handler(n: i32) -> Response {
+    let value = fails(n)?
+    Response { code: value }
+}
+
+fn main() {
+    println("{} {}", handler(3).code, handler(-1).code)
+}

@@ -1,0 +1,307 @@
+//! What the names of a file and of a crate stand for (docs/design/importer.md §5.4 R7).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::visit::{self, Visit};
+
+use crate::rules::range;
+
+/// One name a `use` brings in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leaf {
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    /// `use path::*;`
+    pub glob: bool,
+}
+
+impl Leaf {
+    /// The name the file uses.
+    pub fn local(&self) -> &str {
+        self.alias
+            .as_deref()
+            .or(self.path.last().map(String::as_str))
+            .unwrap_or_default()
+    }
+}
+
+/// A `use` item: its place with attributes, what is before `use`, its names.
+#[derive(Debug)]
+pub struct Use {
+    pub place: Range<usize>,
+    pub before: Range<usize>,
+    pub leaves: Vec<Leaf>,
+}
+
+/// Every `use` of a file, in blocks too.
+pub fn uses(file: &syn::File) -> Vec<Use> {
+    struct Uses(Vec<Use>);
+    impl<'ast> Visit<'ast> for Uses {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            let place = range(item);
+            let mut leaves = Vec::new();
+            flatten(&item.tree, &mut Vec::new(), &mut leaves);
+            self.0.push(Use {
+                before: place.start..range(&item.use_token).start,
+                place,
+                leaves,
+            });
+        }
+    }
+    let mut found = Uses(Vec::new());
+    found.visit_file(file);
+    found.0
+}
+
+fn flatten(tree: &syn::UseTree, path: &mut Vec<String>, leaves: &mut Vec<Leaf>) {
+    let mut leaf = |name: Option<&syn::Ident>, alias: Option<&syn::Ident>, path: &[String]| {
+        let mut path = path.to_vec();
+        // `a::{self}` is `a`.
+        path.extend(
+            name.map(ToString::to_string)
+                .filter(|name| name != "self" || path.is_empty()),
+        );
+        leaves.push(Leaf {
+            path,
+            alias: alias.map(ToString::to_string),
+            glob: name.is_none(),
+        });
+    };
+    match tree {
+        syn::UseTree::Path(step) => {
+            path.push(step.ident.to_string());
+            flatten(&step.tree, path, leaves);
+            path.pop();
+        }
+        syn::UseTree::Name(name) => leaf(Some(&name.ident), None, path),
+        syn::UseTree::Rename(name) => leaf(Some(&name.ident), Some(&name.rename), path),
+        syn::UseTree::Glob(_) => leaf(None, None, path),
+        syn::UseTree::Group(group) => {
+            for tree in &group.items {
+                flatten(tree, path, leaves);
+            }
+        }
+    }
+}
+
+/// A path as written outside `use`, macro arguments included.
+#[derive(Debug)]
+pub struct Written {
+    pub parts: Vec<(String, Range<usize>)>,
+    /// Led by `::`.
+    pub global: bool,
+    /// Followed by `!`.
+    pub call: bool,
+    /// `<..>` or `::<..>` after it.
+    pub generics: Option<Range<usize>>,
+    pub line: usize,
+    /// In an attribute.
+    pub attribute: bool,
+    /// `name:` or `name =`: a field or an argument's name.
+    pub label: bool,
+}
+
+/// Every path of `tokens` outside the ranges in `skip`.
+pub fn paths(tokens: TokenStream, skip: &[Range<usize>]) -> Vec<Written> {
+    let mut found = Vec::new();
+    scan(tokens, skip, false, &mut found);
+    found
+}
+
+fn is_punct(token: Option<&TokenTree>, ch: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ch)
+}
+
+fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut Vec<Written>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let colons = |at: usize| is_punct(tokens.get(at), ':') && is_punct(tokens.get(at + 1), ':');
+    let mut at = 0;
+    while at < tokens.len() {
+        let place = tokens[at].span().byte_range();
+        match &tokens[at] {
+            TokenTree::Group(_) if is_quoted(&tokens, at) => at += 1,
+            TokenTree::Group(group) => {
+                let marked = at > 0 && is_punct(tokens.get(at - 1), '#')
+                    || at > 1
+                        && is_punct(tokens.get(at - 1), '!')
+                        && is_punct(tokens.get(at - 2), '#');
+                let inside = attribute || marked && group.delimiter() == Delimiter::Bracket;
+                scan(group.stream(), skip, inside, found);
+                at += 1;
+            }
+            TokenTree::Ident(first) if !skip.iter().any(|item| item.contains(&place.start)) => {
+                let line = first.span().start().line;
+                let member = at > 0
+                    && is_punct(tokens.get(at - 1), '.')
+                    // `..name` is a range.
+                    && !(at > 1 && is_punct(tokens.get(at - 2), '.'));
+                let global = at > 1 && colons(at - 2);
+                // `<T as A>::B` and `a::<T>::b` go on from what is before them.
+                let continues = global && at > 2 && is_punct(tokens.get(at - 3), '>')
+                    || at > 0 && is_punct(tokens.get(at - 1), '\'');
+                let mut parts = vec![(first.to_string(), place)];
+                at += 1;
+                while colons(at) {
+                    let Some(TokenTree::Ident(next)) = tokens.get(at + 2) else {
+                        break;
+                    };
+                    parts.push((next.to_string(), next.span().byte_range()));
+                    at += 3;
+                }
+                if member || continues {
+                    continue;
+                }
+                let open = if colons(at) { at + 2 } else { at };
+                let next = tokens.get(at + 1);
+                let label = parts.len() == 1
+                    && (is_punct(tokens.get(at), ':') && !colons(at)
+                        || is_punct(tokens.get(at), '=')
+                            && !is_punct(next, '=')
+                            && !is_punct(next, '>'));
+                found.push(Written {
+                    parts,
+                    global,
+                    // `a != b` is not a macro.
+                    call: is_punct(tokens.get(at), '!') && !is_punct(tokens.get(at + 1), '='),
+                    generics: generics(&tokens, open)
+                        .map(|end| tokens[at].span().byte_range().start..end),
+                    line,
+                    attribute,
+                    label,
+                });
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// Where the `<..>` that opens at `at` ends.
+fn generics(tokens: &[TokenTree], at: usize) -> Option<usize> {
+    if !is_punct(tokens.get(at), '<') {
+        return None;
+    }
+    let mut depth = 0;
+    for (index, token) in tokens.iter().enumerate().skip(at) {
+        if let TokenTree::Punct(punct) = token {
+            match punct.as_char() {
+                '<' => depth += 1,
+                // Not the `>` of `->`.
+                '>' if !is_punct(tokens.get(index - 1), '-') => depth -= 1,
+                ';' => return None,
+                _ => {}
+            }
+            if depth == 0 {
+                return Some(token.span().byte_range().end);
+            }
+        }
+    }
+    None
+}
+
+/// Every word of `tokens`.
+pub fn words(tokens: TokenStream, found: &mut BTreeSet<String>) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => words(group.stream(), found),
+            TokenTree::Ident(word) => {
+                found.insert(word.to_string());
+            }
+            TokenTree::Literal(literal) => {
+                // `{name:>width$}`.
+                let text = literal.to_string();
+                let parts = text.split(|ch: char| !(ch == '_' || ch.is_alphanumeric()));
+                if text.contains('{') {
+                    found.extend(parts.filter(|part| !part.is_empty()).map(str::to_string));
+                }
+            }
+            TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+/// Whether the group at `at` is what `stringify!` makes a string of.
+pub fn is_quoted(tokens: &[TokenTree], at: usize) -> bool {
+    at > 1
+        && is_punct(tokens.get(at - 1), '!')
+        && matches!(&tokens[at - 2], TokenTree::Ident(name) if name == "stringify")
+}
+
+/// What the rules must know of the whole crate.
+#[derive(Debug, Default)]
+pub struct Crate {
+    /// The Cargo package's name and version.
+    pub name: String,
+    pub version: String,
+    /// The name each outside crate has in the code, and its Cargo package.
+    pub crates: BTreeMap<String, String>,
+    /// Every name a path of the crate starts with, or a `use` brings in.
+    pub heads: BTreeSet<String>,
+    /// The types, traits, modules and aliases it defines.
+    pub defined: BTreeSet<String>,
+    /// Where each name brought in by `use` comes from.
+    pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
+}
+
+impl Crate {
+    /// Add one file of the crate.
+    pub fn add(&mut self, file: &syn::File, tokens: TokenStream) {
+        let uses = uses(file);
+        let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
+        for path in paths(tokens, &skip) {
+            self.heads
+                .extend(path.parts.into_iter().next().map(|(name, _)| name));
+        }
+        for item in uses {
+            for leaf in item.leaves.into_iter().filter(|leaf| !leaf.glob) {
+                let local = leaf.local().to_string();
+                self.heads.insert(local.clone());
+                self.imported.entry(local).or_default().insert(leaf.path);
+            }
+        }
+        Defined(&mut self.defined).visit_file(file);
+    }
+
+    /// The Cargo package a path's first name stands for.
+    pub fn package(&self, head: &str) -> Option<&str> {
+        if self.defined.contains(head) {
+            return None;
+        }
+        let package = self.crates.get(head)?;
+        // `use crate::helpers as serde_json;` in any file: it may be that.
+        let same = |path: &Vec<String>| match path.as_slice() {
+            [name] => self.crates.get(name) == Some(package),
+            [first, .., last] => {
+                matches!(first.as_str(), "crate" | "self" | "super") && last == head
+            }
+            [] => false,
+        };
+        let own = self.imported.get(head);
+        own.is_none_or(|paths| paths.iter().all(same))
+            .then_some(package)
+    }
+}
+
+struct Defined<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Defined<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let name = match item {
+            syn::Item::Struct(item) => &item.ident,
+            syn::Item::Enum(item) => &item.ident,
+            syn::Item::Union(item) => &item.ident,
+            syn::Item::Trait(item) => &item.ident,
+            syn::Item::TraitAlias(item) => &item.ident,
+            syn::Item::Type(item) => &item.ident,
+            syn::Item::Mod(item) => &item.ident,
+            _ => return visit::visit_item(self, item),
+        };
+        self.0.insert(name.to_string());
+        visit::visit_item(self, item);
+    }
+
+    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        self.0.insert(param.ident.to_string());
+    }
+}

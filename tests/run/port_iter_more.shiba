@@ -1,0 +1,114 @@
+//! `lt`/`le`/`gt`/`ge`/`partial_cmp`/`size_hint`/`cycle`/`unzip` on iterators; output is rustc's.
+//! stdout:
+//! 7
+//! true (1, Some(1))
+//! Some(Less)
+//! 1 1
+//! true true false true
+//! Some(Greater) None
+//! true false
+//! [1, 2, 3, 1, 2, 3, 1]
+//! [2, 3] [2, 3]
+//! [1, 2, 3] [2, 4, 6]
+//! 1 [2, 3]
+//! [1, 2] ab
+//! (3, Some(3)) (3, Some(3))
+//! (5, Some(5)) (5, Some(5)) true
+//! (3, Some(3))
+//! (0, Some(3))
+//! (0, Some(3))
+//! (3, Some(3)) (3, Some(3))
+//! (2, Some(2)) (4, Some(4))
+//! (2, Some(2)) (0, Some(0))
+//! (6, Some(6)) (2, Some(2))
+//! (1, Some(1)) (0, Some(0))
+//! true (2, Some(6))
+//! (3, Some(3))
+//! (3, Some(3)) (0, None)
+//! (4, Some(4))
+//! (1, Some(1))
+//! (1, Some(1)) (0, Some(3))
+
+use std::collections::{HashSet, VecDeque}
+
+fn less<I>(i: I, j: I) -> bool where I: Iterator<Item = i64> {
+    i.lt(j)
+}
+
+struct Three(u8)
+
+impl Iterator for Three {
+    type Item = u8
+    fn next(&mut self) -> Option<u8> {
+        self.0 = self.0.checked_sub(1)?
+        Some(self.0)
+    }
+}
+
+fn hint<I>(i: &I) -> (usize, Option<usize>) where I: Iterator {
+    i.size_hint()
+}
+
+fn main() {
+    {
+        let s: i64 = vec![1i64, 2].into_iter().cycle().take(5).sum()
+        println("{s}")
+        println(
+            "{} {:?}",
+            less(vec![1i64].into_iter(), vec![2i64].into_iter()),
+            vec![1i64].iter().size_hint(),
+        )
+        println("{:?}", vec![1i64].iter().partial_cmp(vec![2i64].iter()))
+        let (a, b) = vec![(1i64, 1i64)].into_iter().unzip::<i64, i64, Vec<i64>, Vec<i64>>()
+        println("{} {}", a[0], b[0])
+    }
+    let v = vec![1, 2, 3]
+    println(
+        "{} {} {} {}",
+        v.iter().lt([1, 2, 4].iter()),
+        v.iter().le(&v),
+        v.iter().gt(&v),
+        v.iter().ge(&v),
+    )
+    println(
+        "{:?} {:?}",
+        v.iter().partial_cmp([1, 2].iter()),
+        [1.0, f64::NAN].iter().partial_cmp([1.0, 2.0].iter()),
+    )
+    println("{} {}", (0..3).lt(0..4), "ab".chars().ge("b".chars()))
+    let c: Vec<i32> = v.clone().into_iter().cycle().take(7).collect()
+    println("{c:?}")
+    let mut it = v.clone().into_iter()
+    it.next()
+    let again = it.clone()
+    println("{:?} {:?}", it.collect::<Vec<_>>(), again.collect::<Vec<_>>())
+    let (a, b) = v.iter().map(fn(x) { (*x, x * 2) }).unzip::<i32, i32, Vec<i32>, Vec<i32>>()
+    println("{a:?} {b:?}")
+    let (s, d): (HashSet<i32>, VecDeque<i32>) = vec![(1, 2), (1, 3)].into_iter().unzip()
+    println("{} {d:?}", s.len())
+    let (x, y): (Vec<i32>, String) = [(1, 'a'), (2, 'b')].into_iter().unzip()
+    println("{x:?} {y}")
+    println("{:?} {:?}", v.iter().size_hint(), v.clone().into_iter().size_hint())
+    println("{:?} {:?} {:?}", (0..5).size_hint(), (1..=5).size_hint(), (2..).size_hint() == (usize::MAX, None))
+    println("{:?}", v.iter().map(fn(x) { x + 1 }).size_hint())
+    println("{:?}", v.iter().filter(fn(x) { **x > 1 }).size_hint())
+    println("{:?}", v.iter().filter_map(fn(x) { Some(*x) }).size_hint())
+    println("{:?} {:?}", v.iter().enumerate().rev().size_hint(), v.iter().cloned().size_hint())
+    println("{:?} {:?}", v.iter().take(2).size_hint(), (0..).take(4).size_hint())
+    println("{:?} {:?}", v.iter().skip(1).size_hint(), v.iter().skip(9).size_hint())
+    println("{:?} {:?}", v.iter().chain(&v).size_hint(), v.iter().zip(0..2).size_hint())
+    println("{:?} {:?}", std::iter::once(1).size_hint(), std::iter::empty::<i32>().size_hint())
+    println("{:?} {:?}", std::iter::repeat(1).size_hint() == (usize::MAX, None), "héllo".chars().size_hint())
+    let mut p = v.iter().peekable()
+    p.peek()
+    println("{:?}", p.size_hint())
+    println("{:?} {:?}", hint(&v.iter()), hint(&Three(3)))
+    let mut q = (0..4).into_iter()
+    println("{:?}", q.by_ref().size_hint())
+    println("{:?}", VecDeque::from(vec![1]).iter().size_hint())
+    println(
+        "{:?} {:?}",
+        Some(1).iter().size_hint(),
+        v.iter().take_while(fn(_) { true }).size_hint(),
+    )
+}

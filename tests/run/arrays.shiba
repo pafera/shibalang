@@ -1,0 +1,10 @@
+//! stdout:
+//! 1 2 3
+//! 6
+//! exit: 0
+fn main() {
+    let values: [i32; 3] = [1, 2, 3]
+    println("{} {} {}", values[0], values[1], values[2])
+    let sum = values[0] + values[1] + values[2]
+    println("{sum}")
+}

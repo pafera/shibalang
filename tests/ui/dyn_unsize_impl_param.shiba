@@ -1,0 +1,79 @@
+// An impl's own type parameters are implicitly `Sized` too, so
+// `impl<T: Speak> Speak for E<T>` is no impl for `E<dyn Both>`, however it is
+// selected (a bound, UFCS, a `?Sized` caller). An associated type is
+// implicitly `Sized` unless it says `type A: ?Sized`, and a `?Sized` one
+// cannot be erased to a `dyn`. Each of these ran `both` (9) for `say` (1).
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Both: Speak {
+    fn both(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Both for Dog {
+    fn both(&self) -> i32 {
+        9
+    }
+}
+
+enum E<T> {
+    A(Box<T>)
+}
+
+impl<T> Speak for E<T> where T: Speak {
+    fn say(&self) -> i32 {
+        match self {
+            E::A(r) => {
+                let s: &dyn Speak = &**r
+                s.say()
+            }
+        }
+    }
+}
+
+fn need<S>(s: &S) -> i32 where S: Speak {
+    s.say()
+}
+
+// A `?Sized` caller cannot pick the impl at its relaxed `T` either.
+fn relaxed<T>(e: &E<T>) -> &dyn Speak where T: ?Sized + Speak {
+    e //~ E0710 45:5
+}
+
+struct H {
+    b: Box<dyn Both>
+}
+
+trait Loose {
+    type A: ?Sized + Speak
+    fn get(&self) -> &Self::A
+}
+
+impl Loose for H {
+    type A = dyn Both
+    fn get(&self) -> &dyn Both {
+        &*self.b
+    }
+}
+
+fn erase<X>(h: &X) -> &dyn Speak where X: Loose {
+    h.get() //~ E0744 65:5
+//~ E0710 65:5
+}
+
+fn main() {
+    let b: Box<dyn Both> = Box::new(Dog {})
+    println("{}", need(&E::A(b))) //~ E0744 71:19
+    let c: Box<dyn Both> = Box::new(Dog {})
+    println("{}", <E<dyn Both> as Speak>::say(&E::A(c))) //~ E0744 73:19
+    // Sized arguments still pick the impl, and a `?Sized` associated type
+    // still reads through its own bound.
+    println("{}", need(&E::A(Box::new(Dog {}))))
+    let h = H { b: Box::new(Dog {}) }
+    println("{}", Loose::get(&h).say())
+}

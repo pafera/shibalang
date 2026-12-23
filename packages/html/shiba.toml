@@ -1,0 +1,5 @@
+[package]
+name = "html"
+version = "0.1.0"
+description = "HTML5 tokenizer and tree builder matching html5ever 0.38"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

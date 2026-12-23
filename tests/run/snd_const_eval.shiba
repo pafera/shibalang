@@ -1,0 +1,21 @@
+//! stdout:
+//! 5 -9 -128 300 true true x
+//! 340282366920938463463374607431768211455 -170141183460469231731687303715884105728 7
+//! exit: 0
+
+const FIVE: i32 = 2 + 3
+const NEG: i64 = -9
+const MIN8: i8 = -128
+const WIDE: u16 = 200 + 100
+const HALF: f64 = 5.0 / 2.0
+const YES: bool = !false && true
+const NAME: &str = "x"
+const UMAX: u128 = 340282366920938463463374607431768211455
+const IMIN: i128 = -170141183460469231731687303715884105728
+const DERIVED: i32 = FIVE * 3 % 8
+static COUNT: i32 = FIVE + 2
+
+fn main() {
+    println("{FIVE} {NEG} {MIN8} {WIDE} {} {YES} {NAME}", HALF == 2.5)
+    println("{UMAX} {IMIN} {DERIVED}")
+}

@@ -1,0 +1,166 @@
+//! `multipart/form-data` bodies, laid out as reqwest's `multipart::Form`.
+use pkg::request::Request
+
+/// One part: a name, an optional file name and type, extra headers, bytes.
+pub struct Part {
+    name: String
+    file_name: Option<String>
+    mime: Option<String>
+    headers: Vec<(String, String)>
+    data: Vec<u8>
+}
+
+impl Part {
+    /// A text field.
+    pub fn text(name: &str, value: &str) -> Part {
+        Part::bytes(name, value.as_bytes().to_vec())
+    }
+    /// A field holding `data`.
+    pub fn bytes(name: &str, data: Vec<u8>) -> Part {
+        Part {
+            name: name.to_string(),
+            file_name: None,
+            mime: None,
+            headers: Vec::new(),
+            data,
+        }
+    }
+    pub fn file_name(mut self, name: &str) -> Part {
+        self.file_name = Some(name.to_string())
+        self
+    }
+    /// The part's `Content-Type`.
+    pub fn mime(mut self, mime: &str) -> Part {
+        self.mime = Some(line(mime))
+        self
+    }
+    pub fn header(mut self, name: &str, value: &str) -> Part {
+        self.headers.push((line(name), line(value)))
+        self
+    }
+}
+
+pub struct Form {
+    boundary: String
+    parts: Vec<Part>
+}
+
+impl Form {
+    /// A form with a random boundary (four 16-digit hex groups, as reqwest).
+    pub fn new() -> Form {
+        let mut random = [0u8; 32]
+        std::random::fill(&mut random)
+        let mut boundary = String::with_capacity(67)
+        let digits = b"0123456789abcdef"
+        for (index, &byte) in random.iter().enumerate() {
+            if index > 0 && index % 8 == 0 {
+                boundary.push('-')
+            }
+            boundary.push(digits[(byte >> 4) as usize] as char)
+            boundary.push(digits[(byte & 15) as usize] as char)
+        }
+        Form::with_boundary(&boundary)
+    }
+    pub fn with_boundary(boundary: &str) -> Form {
+        Form {
+            boundary: line(boundary),
+            parts: Vec::new(),
+        }
+    }
+    pub fn boundary(&self) -> &str {
+        &self.boundary
+    }
+    pub fn text(self, name: &str, value: &str) -> Form {
+        self.part(Part::text(name, value))
+    }
+    /// A file part: `name`, `file_name`, its `mime` type and bytes.
+    pub fn file(self, name: &str, file_name: &str, mime: &str, data: Vec<u8>) -> Form {
+        self.part(Part::bytes(name, data).file_name(file_name).mime(mime))
+    }
+    pub fn part(mut self, part: Part) -> Form {
+        self.parts.push(part)
+        self
+    }
+    /// `multipart/form-data; boundary=…`.
+    pub fn content_type(&self) -> String {
+        format("multipart/form-data; boundary={}", self.boundary)
+    }
+    /// The encoded body.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new()
+        for part in &self.parts {
+            out.extend_from_slice(b"--")
+            out.extend_from_slice(self.boundary.as_bytes())
+            out.extend_from_slice(b"\r\nContent-Disposition: form-data; ")
+            parameter(&mut out, "name", &part.name)
+            if let Some(file) = &part.file_name {
+                out.extend_from_slice(b"; ")
+                parameter(&mut out, "filename", file)
+            }
+            if let Some(mime) = &part.mime {
+                out.extend_from_slice(b"\r\nContent-Type: ")
+                out.extend_from_slice(mime.as_bytes())
+            }
+            for pair in &part.headers {
+                out.extend_from_slice(b"\r\n")
+                out.extend_from_slice(pair.0.as_bytes())
+                out.extend_from_slice(b": ")
+                out.extend_from_slice(pair.1.as_bytes())
+            }
+            out.extend_from_slice(b"\r\n\r\n")
+            out.extend_from_slice(&part.data)
+            out.extend_from_slice(b"\r\n")
+        }
+        out.extend_from_slice(b"--")
+        out.extend_from_slice(self.boundary.as_bytes())
+        out.extend_from_slice(b"--\r\n")
+        out
+    }
+}
+
+impl Request {
+    /// `form` as the body, with its `Content-Type`.
+    pub fn multipart(self, form: &Form) -> Request {
+        self.header("Content-Type", &form.content_type()).body(form.to_bytes())
+    }
+}
+
+/// `name="value"`, or `name*=utf-8''<percent-encoded>` when the value has
+/// a byte outside reqwest's path-segment set (controls, space, `"#%/<>?`{}`
+/// and non-ASCII).
+fn parameter(out: &mut Vec<u8>, name: &str, value: &str) {
+    let plain = value.bytes().all(fn(byte) { !needs_escape(byte) })
+    out.extend_from_slice(name.as_bytes())
+    if plain {
+        out.extend_from_slice(b"=\"")
+        out.extend_from_slice(value.as_bytes())
+        out.push(b'"')
+        return
+    }
+    out.extend_from_slice(b"*=utf-8''")
+    let digits = b"0123456789ABCDEF"
+    for byte in value.bytes() {
+        if needs_escape(byte) {
+            out.push(b'%')
+            out.push(digits[(byte >> 4) as usize])
+            out.push(digits[(byte & 15) as usize])
+        } else {
+            out.push(byte)
+        }
+    }
+}
+
+fn needs_escape(byte: u8) -> bool {
+    byte < b' ' || byte >= 127 || b" \"#<>`?{}/%".contains(&byte)
+}
+
+/// `s` without CR, LF and NUL, so a value cannot end its header line.
+fn line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len())
+    for c in s.chars() {
+        if c != '\r' && c != '\n' && c != '\0' {
+            out.push(c)
+        }
+    }
+    out
+}

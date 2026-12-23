@@ -1,0 +1,4 @@
+fn main() {
+    let format = "zip"
+    let _a = format("{} {}", 1) //~ E0731 3:14
+}

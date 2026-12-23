@@ -1,0 +1,9 @@
+// An empty array literal whose element type nothing fixes is E0722 (rustc:
+// E0282); a non-zero length in the annotation is a mismatch.
+
+fn main() {
+    let bad = []
+//~ E0722 5:15
+    let wrong: [u8; 3] = [] //~ E0710 7:26
+    println("{} {}", bad.len(), wrong.len())
+}

@@ -1,0 +1,77 @@
+//! stdout:
+//! -3 5 [1] [4]
+//! false 7
+//! -3 -4 -5 -6 2
+//! exit: 0
+// After `;` a tail led by an operator is its own expression.
+fn h() -> i32 {
+    7
+}
+
+fn semi(b: i32) -> i32 {
+    h();
+    -b
+}
+
+fn one_line(b: i32) -> i32 {
+    h(); -b
+}
+
+fn paren(b: i32) -> i32 {
+    h()
+    (-b)
+}
+
+fn returned(b: i32) -> i32 {
+    h();
+    return -b;
+}
+
+fn deref(b: &i32) -> i32 {
+    h();
+    *b
+}
+
+fn unused_let(b: i32) -> i32 {
+    let r = h();
+    -b
+}
+
+fn jump(b: i32) -> i32 {
+    if b > 0 {
+        return b;
+        -b
+    } else {
+        b
+    }
+}
+
+fn array(b: i32) -> [i32; 1] {
+    h();
+    [b]
+}
+
+fn lone(v: [i32; 1]) -> [i32; 1] {
+    let r = v;
+    [0];
+    r
+}
+
+fn after_block(b: i32) -> bool {
+    if b > 0 { }
+    &&7 == &&b
+}
+
+fn closure(b: i32) -> i32 {
+    let k = {
+        if b > 0 { }
+        || 7
+    }
+    k()
+}
+
+fn main() {
+    println("{} {} {:?} {:?}", unused_let(3), jump(5), array(1), lone([4]))
+    println("{} {}", after_block(1), closure(1))
+    println("{} {} {} {} {}", semi(3), one_line(4), paren(5), returned(6), deref(&2))
+}

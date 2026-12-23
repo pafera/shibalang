@@ -1,0 +1,2855 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::PartialEq
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::marker::Copy
+use std::num::ParseError
+use std::num::TryFromIntError
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+/// A lossless conversion, viewed from the target type.
+pub trait From<T> {
+    /// Convert `value`.
+    fn from(value: T) -> Self
+}
+
+/// A lossless conversion, viewed from the source type.
+pub trait Into<T> {
+    /// Convert `self`.
+    fn into(self) -> T
+}
+
+/// A cheap view of `self` as a `&T`: a `String` or a `&str` as `str`. A
+/// function that only reads text takes `S: AsRef<str>` to accept both.
+pub trait AsRef<T> where T: ?Sized {
+    /// The view.
+    fn as_ref(&self) -> &T
+}
+
+impl AsRef<str> for String {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+
+impl AsRef<str> for &str {
+    fn as_ref(&self) -> &str {
+        *self
+    }
+}
+
+impl AsRef<str> for &String {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for &&str {
+    fn as_ref(&self) -> &str {
+        **self
+    }
+}
+
+impl AsRef<str> for &&String {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// A fallible conversion, viewed from the target type.
+pub trait TryFrom<T> {
+    /// Why the conversion can fail.
+    type Error
+    /// Convert `value`, or say why it could not.
+    fn try_from(value: T) -> Result<Self, Self::Error>
+}
+
+/// A fallible conversion, viewed from the source type.
+pub trait TryInto<T> {
+    /// Why the conversion can fail.
+    type Error
+    /// Convert `self`, or say why it could not.
+    fn try_into(self) -> Result<T, Self::Error>
+}
+
+/// A type that lends its bytes, so `fs::write` takes text and buffers alike.
+///
+/// The method is `byte_slice`, not `as_bytes`: an impl for `&str` would win
+/// method resolution over `str`'s own `as_bytes`, and its result borrows from
+/// the `&str` value rather than from the text it points at.
+pub trait AsBytes {
+    /// The bytes of `self`.
+    fn byte_slice(&self) -> &[u8]
+}
+
+impl AsBytes for &str {
+    fn byte_slice(&self) -> &[u8] {
+        (**self).as_bytes()
+    }
+}
+
+impl AsBytes for &&str {
+    fn byte_slice(&self) -> &[u8] {
+        (**self).as_bytes()
+    }
+}
+
+impl AsBytes for String {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+}
+
+impl AsBytes for &String {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+}
+
+impl AsBytes for &&String {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+}
+
+impl AsBytes for &[u8] {
+    fn byte_slice(&self) -> &[u8] {
+        *self
+    }
+}
+
+impl AsBytes for Vec<u8> {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsBytes for &Vec<u8> {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsBytes for &&Vec<u8> {
+    fn byte_slice(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+/// A type that renders itself as an owned string.
+pub trait ToString {
+    /// The rendered form of `self`.
+    fn to_string(&self) -> String
+}
+
+/// A type that can be parsed from text.
+pub trait FromStr: Sized {
+    /// What a failed parse gives; `ParseError` when the impl names none.
+    type Err = ParseError
+    /// Parse `text`.
+    fn from_str(text: &str) -> Result<Self, Self::Err>
+}
+
+/// A cheap conversion to a mutable reference.
+pub trait AsMut<T> where T: ?Sized {
+    /// `self` as `&mut T`.
+    fn as_mut(&mut self) -> &mut T
+}
+
+impl<T> AsMut<[T]> for Vec<T> {
+    fn as_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+/// `value`, unchanged: the identity function.
+pub fn identity<T>(value: T) -> T {
+    value
+}
+
+/// The error of a conversion that cannot fail: it has no values.
+pub enum Infallible {}
+
+impl Clone for Infallible {
+    fn clone(&self) -> Infallible {
+        match *self {}
+    }
+}
+
+impl Copy for Infallible {}
+
+impl PartialEq for Infallible {
+    fn eq(&self, other: &Infallible) -> bool {
+        match *self {}
+    }
+}
+
+impl Eq for Infallible {}
+
+impl Debug for Infallible {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match *self {}
+    }
+}
+
+impl Display for Infallible {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match *self {}
+    }
+}
+
+impl Error for Infallible {}
+
+impl<T, U> Into<U> for T where U: From<T> {
+    fn into(self) -> U {
+        U::from(self)
+    }
+}
+
+impl<T> From<T> for T {
+    fn from(value: T) -> T {
+        value
+    }
+}
+
+impl<T, U> TryInto<U> for T where U: TryFrom<T> {
+    type Error = U::Error
+    fn try_into(self) -> Result<U, U::Error> {
+        U::try_from(self)
+    }
+}
+
+impl<T> ToString for T where T: ?Sized + Display {
+    fn to_string(&self) -> String {
+        let mut formatter = Formatter::new()
+        formatter.write_display(self)
+        formatter.finish()
+    }
+}
+
+impl From<i8> for i16 {
+    fn from(value: i8) -> i16 {
+        value as i16
+    }
+}
+
+impl From<u8> for i16 {
+    fn from(value: u8) -> i16 {
+        value as i16
+    }
+}
+
+impl From<i8> for i32 {
+    fn from(value: i8) -> i32 {
+        value as i32
+    }
+}
+
+impl From<i16> for i32 {
+    fn from(value: i16) -> i32 {
+        value as i32
+    }
+}
+
+impl From<u8> for i32 {
+    fn from(value: u8) -> i32 {
+        value as i32
+    }
+}
+
+impl From<u16> for i32 {
+    fn from(value: u16) -> i32 {
+        value as i32
+    }
+}
+
+impl From<i8> for i64 {
+    fn from(value: i8) -> i64 {
+        value as i64
+    }
+}
+
+impl From<i16> for i64 {
+    fn from(value: i16) -> i64 {
+        value as i64
+    }
+}
+
+impl From<i32> for i64 {
+    fn from(value: i32) -> i64 {
+        value as i64
+    }
+}
+
+impl From<u8> for i64 {
+    fn from(value: u8) -> i64 {
+        value as i64
+    }
+}
+
+impl From<u16> for i64 {
+    fn from(value: u16) -> i64 {
+        value as i64
+    }
+}
+
+impl From<u32> for i64 {
+    fn from(value: u32) -> i64 {
+        value as i64
+    }
+}
+
+impl From<u8> for u16 {
+    fn from(value: u8) -> u16 {
+        value as u16
+    }
+}
+
+impl From<u8> for u32 {
+    fn from(value: u8) -> u32 {
+        value as u32
+    }
+}
+
+impl From<u16> for u32 {
+    fn from(value: u16) -> u32 {
+        value as u32
+    }
+}
+
+impl From<u8> for u64 {
+    fn from(value: u8) -> u64 {
+        value as u64
+    }
+}
+
+impl From<u16> for u64 {
+    fn from(value: u16) -> u64 {
+        value as u64
+    }
+}
+
+impl From<u32> for u64 {
+    fn from(value: u32) -> u64 {
+        value as u64
+    }
+}
+
+impl From<u8> for usize {
+    fn from(value: u8) -> usize {
+        value as usize
+    }
+}
+
+impl From<u16> for usize {
+    fn from(value: u16) -> usize {
+        value as usize
+    }
+}
+
+impl From<i8> for isize {
+    fn from(value: i8) -> isize {
+        value as isize
+    }
+}
+
+impl From<i16> for isize {
+    fn from(value: i16) -> isize {
+        value as isize
+    }
+}
+
+impl From<u8> for isize {
+    fn from(value: u8) -> isize {
+        value as isize
+    }
+}
+
+impl From<usize> for u64 {
+    fn from(value: usize) -> u64 {
+        value as u64
+    }
+}
+
+/// Differs from Rust (docs/design/language-decisions.md, Numbers):
+/// the 128-bit targets below are deliberate. rustc has no `From<usize> for u128` because it keeps
+/// `usize` portable to 16- and 128-bit targets; shiba's targets are 64-bit and
+/// `wasm32`, where `usize` → `u128`/`i128` loses nothing, so the lossless-
+/// conversion rule (`.into()` for lossless, `try_from` for lossy, never
+/// `as`) can cover every integer pair. Removing them would make `usize` → the
+/// 128-bit types the one widening that needs `try_from`, which is a lie on both
+/// targets. Programs that compile here and not in rustc are accepted, not
+/// miscompiled — `tests/run/int_from_pointer_width.shiba` runs them.
+impl From<usize> for u128 {
+    fn from(value: usize) -> u128 {
+        value as u128
+    }
+}
+
+/// See the `From<usize> for u128` note: 64-bit and `wasm32` targets make this
+/// lossless, which is the condition the rule needs.
+impl From<usize> for i128 {
+    fn from(value: usize) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u32> for usize {
+    fn from(value: u32) -> usize {
+        value as usize
+    }
+}
+
+impl From<isize> for i64 {
+    fn from(value: isize) -> i64 {
+        value as i64
+    }
+}
+
+/// See the `From<usize> for u128` note: 64-bit and `wasm32` make `isize` →
+/// `i128` lossless, so it belongs in the lossless set.
+impl From<isize> for i128 {
+    fn from(value: isize) -> i128 {
+        value as i128
+    }
+}
+
+impl From<i32> for isize {
+    fn from(value: i32) -> isize {
+        value as isize
+    }
+}
+
+impl From<i8> for f32 {
+    fn from(value: i8) -> f32 {
+        value as f32
+    }
+}
+
+impl From<i16> for f32 {
+    fn from(value: i16) -> f32 {
+        value as f32
+    }
+}
+
+impl From<u8> for f32 {
+    fn from(value: u8) -> f32 {
+        value as f32
+    }
+}
+
+impl From<u16> for f32 {
+    fn from(value: u16) -> f32 {
+        value as f32
+    }
+}
+
+impl From<i8> for f64 {
+    fn from(value: i8) -> f64 {
+        value as f64
+    }
+}
+
+impl From<i16> for f64 {
+    fn from(value: i16) -> f64 {
+        value as f64
+    }
+}
+
+impl From<i32> for f64 {
+    fn from(value: i32) -> f64 {
+        value as f64
+    }
+}
+
+impl From<u8> for f64 {
+    fn from(value: u8) -> f64 {
+        value as f64
+    }
+}
+
+impl From<u16> for f64 {
+    fn from(value: u16) -> f64 {
+        value as f64
+    }
+}
+
+impl From<u32> for f64 {
+    fn from(value: u32) -> f64 {
+        value as f64
+    }
+}
+
+impl From<f32> for f64 {
+    fn from(value: f32) -> f64 {
+        value as f64
+    }
+}
+
+impl From<u8> for char {
+    fn from(value: u8) -> char {
+        value as char
+    }
+}
+
+impl From<char> for u32 {
+    fn from(value: char) -> u32 {
+        value as u32
+    }
+}
+
+impl From<i8> for i128 {
+    fn from(value: i8) -> i128 {
+        value as i128
+    }
+}
+
+impl From<i16> for i128 {
+    fn from(value: i16) -> i128 {
+        value as i128
+    }
+}
+
+impl From<i32> for i128 {
+    fn from(value: i32) -> i128 {
+        value as i128
+    }
+}
+
+impl From<i64> for i128 {
+    fn from(value: i64) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u8> for i128 {
+    fn from(value: u8) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u16> for i128 {
+    fn from(value: u16) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u32> for i128 {
+    fn from(value: u32) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u64> for i128 {
+    fn from(value: u64) -> i128 {
+        value as i128
+    }
+}
+
+impl From<bool> for i128 {
+    fn from(value: bool) -> i128 {
+        value as i128
+    }
+}
+
+impl From<u8> for u128 {
+    fn from(value: u8) -> u128 {
+        value as u128
+    }
+}
+
+impl From<u16> for u128 {
+    fn from(value: u16) -> u128 {
+        value as u128
+    }
+}
+
+impl From<u32> for u128 {
+    fn from(value: u32) -> u128 {
+        value as u128
+    }
+}
+
+impl From<u64> for u128 {
+    fn from(value: u64) -> u128 {
+        value as u128
+    }
+}
+
+impl From<char> for u128 {
+    fn from(value: char) -> u128 {
+        value as u128
+    }
+}
+
+impl From<bool> for u128 {
+    fn from(value: bool) -> u128 {
+        value as u128
+    }
+}
+
+impl From<bool> for f64 {
+    fn from(value: bool) -> f64 {
+        if value {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
+
+impl From<bool> for f32 {
+    fn from(value: bool) -> f32 {
+        if value {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
+
+impl From<char> for u64 {
+    fn from(value: char) -> u64 {
+        value as u64
+    }
+}
+
+impl From<bool> for i8 {
+    fn from(value: bool) -> i8 {
+        value as i8
+    }
+}
+
+impl From<bool> for i16 {
+    fn from(value: bool) -> i16 {
+        value as i16
+    }
+}
+
+impl From<bool> for i32 {
+    fn from(value: bool) -> i32 {
+        value as i32
+    }
+}
+
+impl From<bool> for i64 {
+    fn from(value: bool) -> i64 {
+        value as i64
+    }
+}
+
+impl From<bool> for isize {
+    fn from(value: bool) -> isize {
+        value as isize
+    }
+}
+
+impl From<bool> for u8 {
+    fn from(value: bool) -> u8 {
+        value as u8
+    }
+}
+
+impl From<bool> for u16 {
+    fn from(value: bool) -> u16 {
+        value as u16
+    }
+}
+
+impl From<bool> for u32 {
+    fn from(value: bool) -> u32 {
+        value as u32
+    }
+}
+
+impl From<bool> for u64 {
+    fn from(value: bool) -> u64 {
+        value as u64
+    }
+}
+
+impl From<bool> for usize {
+    fn from(value: bool) -> usize {
+        value as usize
+    }
+}
+
+/// An integer converted to the integer type `T` with a range check: what
+/// `T::try_from` and `try_into` call.
+pub trait IntConvert<T> {
+    /// `self` as a `T`, or the error when it does not fit.
+    fn int_convert(self) -> Result<T, TryFromIntError>
+}
+
+impl<T> TryFrom<T> for i8 where T: IntConvert<i8> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<i8, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for i16 where T: IntConvert<i16> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<i16, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for i32 where T: IntConvert<i32> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<i32, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for i64 where T: IntConvert<i64> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<i64, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for i128 where T: IntConvert<i128> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<i128, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for isize where T: IntConvert<isize> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<isize, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for u8 where T: IntConvert<u8> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<u8, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for u16 where T: IntConvert<u16> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<u16, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for u32 where T: IntConvert<u32> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<u32, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for u64 where T: IntConvert<u64> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<u64, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for u128 where T: IntConvert<u128> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<u128, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+impl<T> TryFrom<T> for usize where T: IntConvert<usize> {
+    type Error = TryFromIntError
+    fn try_from(value: T) -> Result<usize, TryFromIntError> {
+        value.int_convert()
+    }
+}
+
+/// A value clamped into the integer type `T`: what `T::saturating_from` calls.
+/// Integers clamp to `T::MIN`/`T::MAX`; an `f64` truncates toward zero, clamps,
+/// and NaN is 0.
+pub trait Saturate<T> {
+    /// `self` clamped to the range of `T`.
+    fn saturate(self) -> T
+}
+
+impl<U, T> Saturate<T> for U where U: IntConvert<T>, T: IntBounds {
+    fn saturate(self) -> T {
+        match self.int_convert() {
+            Ok(v) => v
+            Err(why) => if why == TryFromIntError(true) {
+                T::lowest()
+            } else {
+                T::highest()
+            }
+        }
+    }
+}
+
+/// The least and greatest value of an integer type.
+pub trait IntBounds {
+    /// `T::MIN`.
+    fn lowest() -> Self
+    /// `T::MAX`.
+    fn highest() -> Self
+}
+
+impl IntBounds for i8 {
+    fn lowest() -> i8 {
+        i8::MIN
+    }
+    fn highest() -> i8 {
+        i8::MAX
+    }
+}
+
+impl Saturate<i8> for f64 {
+    fn saturate(self) -> i8 {
+        self as i8
+    }
+}
+
+impl IntBounds for i16 {
+    fn lowest() -> i16 {
+        i16::MIN
+    }
+    fn highest() -> i16 {
+        i16::MAX
+    }
+}
+
+impl Saturate<i16> for f64 {
+    fn saturate(self) -> i16 {
+        self as i16
+    }
+}
+
+impl IntBounds for i32 {
+    fn lowest() -> i32 {
+        i32::MIN
+    }
+    fn highest() -> i32 {
+        i32::MAX
+    }
+}
+
+impl Saturate<i32> for f64 {
+    fn saturate(self) -> i32 {
+        self as i32
+    }
+}
+
+impl IntBounds for i64 {
+    fn lowest() -> i64 {
+        i64::MIN
+    }
+    fn highest() -> i64 {
+        i64::MAX
+    }
+}
+
+impl Saturate<i64> for f64 {
+    fn saturate(self) -> i64 {
+        self as i64
+    }
+}
+
+impl IntBounds for i128 {
+    fn lowest() -> i128 {
+        i128::MIN
+    }
+    fn highest() -> i128 {
+        i128::MAX
+    }
+}
+
+impl Saturate<i128> for f64 {
+    fn saturate(self) -> i128 {
+        self as i128
+    }
+}
+
+impl IntBounds for isize {
+    fn lowest() -> isize {
+        isize::MIN
+    }
+    fn highest() -> isize {
+        isize::MAX
+    }
+}
+
+impl Saturate<isize> for f64 {
+    fn saturate(self) -> isize {
+        self as isize
+    }
+}
+
+impl IntBounds for u8 {
+    fn lowest() -> u8 {
+        u8::MIN
+    }
+    fn highest() -> u8 {
+        u8::MAX
+    }
+}
+
+impl Saturate<u8> for f64 {
+    fn saturate(self) -> u8 {
+        self as u8
+    }
+}
+
+impl IntBounds for u16 {
+    fn lowest() -> u16 {
+        u16::MIN
+    }
+    fn highest() -> u16 {
+        u16::MAX
+    }
+}
+
+impl Saturate<u16> for f64 {
+    fn saturate(self) -> u16 {
+        self as u16
+    }
+}
+
+impl IntBounds for u32 {
+    fn lowest() -> u32 {
+        u32::MIN
+    }
+    fn highest() -> u32 {
+        u32::MAX
+    }
+}
+
+impl Saturate<u32> for f64 {
+    fn saturate(self) -> u32 {
+        self as u32
+    }
+}
+
+impl IntBounds for u64 {
+    fn lowest() -> u64 {
+        u64::MIN
+    }
+    fn highest() -> u64 {
+        u64::MAX
+    }
+}
+
+impl Saturate<u64> for f64 {
+    fn saturate(self) -> u64 {
+        self as u64
+    }
+}
+
+impl IntBounds for u128 {
+    fn lowest() -> u128 {
+        u128::MIN
+    }
+    fn highest() -> u128 {
+        u128::MAX
+    }
+}
+
+impl Saturate<u128> for f64 {
+    fn saturate(self) -> u128 {
+        self as u128
+    }
+}
+
+impl IntBounds for usize {
+    fn lowest() -> usize {
+        usize::MIN
+    }
+    fn highest() -> usize {
+        usize::MAX
+    }
+}
+
+impl Saturate<usize> for f64 {
+    fn saturate(self) -> usize {
+        self as usize
+    }
+}
+
+/// An integer as `f64`, rounded to nearest when it has more than 53 bits:
+/// what `f64::from_int` calls.
+pub trait IntToF64 {
+    /// `self` as `f64`.
+    fn to_f64(self) -> f64
+}
+
+impl IntToF64 for i8 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for i16 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for i32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for i64 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for i128 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for isize {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for u8 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for u16 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for u32 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for u64 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for u128 {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl IntToF64 for usize {
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
+}
+
+impl f64 {
+    /// Any integer as `f64`; rounds to nearest above 2^53 (`f64::from` takes
+    /// only the types that convert without loss).
+    pub fn from_int<T>(value: T) -> f64 where T: IntToF64 {
+        value.to_f64()
+    }
+}
+
+/// `T::saturating_from(x)`, shiba's own: `x` clamped to `T`'s range. Rust
+/// spells it `T::try_from(x).unwrap_or(if x < 0 { T::MIN } else { T::MAX })`.
+impl i8 {
+    /// `x` clamped to the range of `i8`.
+    pub fn saturating_from<U>(value: U) -> i8 where U: Saturate<i8> {
+        value.saturate()
+    }
+}
+
+impl i16 {
+    /// `x` clamped to the range of `i16`.
+    pub fn saturating_from<U>(value: U) -> i16 where U: Saturate<i16> {
+        value.saturate()
+    }
+}
+
+impl i32 {
+    /// `x` clamped to the range of `i32`.
+    pub fn saturating_from<U>(value: U) -> i32 where U: Saturate<i32> {
+        value.saturate()
+    }
+}
+
+impl i64 {
+    /// `x` clamped to the range of `i64`.
+    pub fn saturating_from<U>(value: U) -> i64 where U: Saturate<i64> {
+        value.saturate()
+    }
+}
+
+impl i128 {
+    /// `x` clamped to the range of `i128`.
+    pub fn saturating_from<U>(value: U) -> i128 where U: Saturate<i128> {
+        value.saturate()
+    }
+}
+
+impl isize {
+    /// `x` clamped to the range of `isize`.
+    pub fn saturating_from<U>(value: U) -> isize where U: Saturate<isize> {
+        value.saturate()
+    }
+}
+
+impl u8 {
+    /// `x` clamped to the range of `u8`.
+    pub fn saturating_from<U>(value: U) -> u8 where U: Saturate<u8> {
+        value.saturate()
+    }
+}
+
+impl u16 {
+    /// `x` clamped to the range of `u16`.
+    pub fn saturating_from<U>(value: U) -> u16 where U: Saturate<u16> {
+        value.saturate()
+    }
+}
+
+impl u32 {
+    /// `x` clamped to the range of `u32`.
+    pub fn saturating_from<U>(value: U) -> u32 where U: Saturate<u32> {
+        value.saturate()
+    }
+}
+
+impl u64 {
+    /// `x` clamped to the range of `u64`.
+    pub fn saturating_from<U>(value: U) -> u64 where U: Saturate<u64> {
+        value.saturate()
+    }
+}
+
+impl u128 {
+    /// `x` clamped to the range of `u128`.
+    pub fn saturating_from<U>(value: U) -> u128 where U: Saturate<u128> {
+        value.saturate()
+    }
+}
+
+impl usize {
+    /// `x` clamped to the range of `usize`.
+    pub fn saturating_from<U>(value: U) -> usize where U: Saturate<usize> {
+        value.saturate()
+    }
+}
+
+impl IntConvert<i8> for i8 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<i16> for i8 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for i8 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for i8 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for i8 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for i8 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for i8 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for i8 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for i8 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for i8 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for i8 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for i8 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for i16 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for i16 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<i32> for i16 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for i16 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for i16 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for i16 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for i16 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for i16 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for i16 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for i16 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for i16 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for i16 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for i32 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for i32 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for i32 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<i64> for i32 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for i32 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for i32 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for i32 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for i32 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for i32 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for i32 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for i32 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for i32 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for i64 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for i64 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for i64 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for i64 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<i128> for i64 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for i64 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for i64 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for i64 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for i64 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for i64 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for i64 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for i64 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for i128 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for i128 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for i128 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for i128 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for i128 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<isize> for i128 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for i128 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for i128 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for i128 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for i128 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for i128 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for i128 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for isize {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for isize {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for isize {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for isize {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for isize {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for isize {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<u8> for isize {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for isize {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for isize {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for isize {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for isize {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        if self < 0 {
+            Err(TryFromIntError(true))
+        } else {
+            Ok(self as u128)
+        }
+    }
+}
+
+impl IntConvert<usize> for isize {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for u8 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for u8 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for u8 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for u8 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for u8 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for u8 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for u8 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<u16> for u8 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for u8 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for u8 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for u8 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self as u128)
+    }
+}
+
+impl IntConvert<usize> for u8 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for u16 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for u16 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for u16 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for u16 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for u16 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for u16 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for u16 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for u16 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<u32> for u16 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for u16 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for u16 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self as u128)
+    }
+}
+
+impl IntConvert<usize> for u16 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for u32 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for u32 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for u32 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for u32 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for u32 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for u32 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for u32 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for u32 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for u32 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<u64> for u32 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for u32 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self as u128)
+    }
+}
+
+impl IntConvert<usize> for u32 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for u64 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for u64 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for u64 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for u64 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for u64 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for u64 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for u64 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for u64 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for u64 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for u64 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<u128> for u64 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self as u128)
+    }
+}
+
+impl IntConvert<usize> for u64 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        let wide = self as i128
+        if wide < usize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > usize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for u128 {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        if self > i8::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for u128 {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        if self > i16::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for u128 {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        if self > i32::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for u128 {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        if self > i64::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for u128 {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        if self > i128::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for u128 {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        if self > isize::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for u128 {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        if self > u8::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for u128 {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        if self > u16::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for u128 {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        if self > u32::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for u128 {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        if self > u64::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for u128 {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self)
+    }
+}
+
+impl IntConvert<usize> for u128 {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        if self > usize::MAX as u128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as usize)
+        }
+    }
+}
+
+impl IntConvert<i8> for usize {
+    fn int_convert(self) -> Result<i8, TryFromIntError> {
+        let wide = self as i128
+        if wide < i8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i8)
+        }
+    }
+}
+
+impl IntConvert<i16> for usize {
+    fn int_convert(self) -> Result<i16, TryFromIntError> {
+        let wide = self as i128
+        if wide < i16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i16)
+        }
+    }
+}
+
+impl IntConvert<i32> for usize {
+    fn int_convert(self) -> Result<i32, TryFromIntError> {
+        let wide = self as i128
+        if wide < i32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i32)
+        }
+    }
+}
+
+impl IntConvert<i64> for usize {
+    fn int_convert(self) -> Result<i64, TryFromIntError> {
+        let wide = self as i128
+        if wide < i64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i64)
+        }
+    }
+}
+
+impl IntConvert<i128> for usize {
+    fn int_convert(self) -> Result<i128, TryFromIntError> {
+        let wide = self as i128
+        if wide < i128::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > i128::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as i128)
+        }
+    }
+}
+
+impl IntConvert<isize> for usize {
+    fn int_convert(self) -> Result<isize, TryFromIntError> {
+        let wide = self as i128
+        if wide < isize::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > isize::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as isize)
+        }
+    }
+}
+
+impl IntConvert<u8> for usize {
+    fn int_convert(self) -> Result<u8, TryFromIntError> {
+        let wide = self as i128
+        if wide < u8::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u8::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u8)
+        }
+    }
+}
+
+impl IntConvert<u16> for usize {
+    fn int_convert(self) -> Result<u16, TryFromIntError> {
+        let wide = self as i128
+        if wide < u16::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u16::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u16)
+        }
+    }
+}
+
+impl IntConvert<u32> for usize {
+    fn int_convert(self) -> Result<u32, TryFromIntError> {
+        let wide = self as i128
+        if wide < u32::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u32::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u32)
+        }
+    }
+}
+
+impl IntConvert<u64> for usize {
+    fn int_convert(self) -> Result<u64, TryFromIntError> {
+        let wide = self as i128
+        if wide < u64::MIN as i128 {
+            Err(TryFromIntError(true))
+        } else if wide > u64::MAX as i128 {
+            Err(TryFromIntError(false))
+        } else {
+            Ok(self as u64)
+        }
+    }
+}
+
+impl IntConvert<u128> for usize {
+    fn int_convert(self) -> Result<u128, TryFromIntError> {
+        Ok(self as u128)
+    }
+}
+
+impl IntConvert<usize> for usize {
+    fn int_convert(self) -> Result<usize, TryFromIntError> {
+        Ok(self)
+    }
+}

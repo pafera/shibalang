@@ -1,0 +1,28 @@
+//! stdout:
+//! set /
+//! true None
+//! ""
+//! set
+//! not present
+//! environment variable not found NotPresent true
+//! exit: 0
+//! env: SHIBA_FIXTURE_VAR=set
+//! wasm: skip the environment
+// `env::var` gives Rust's `Result<String, VarError>`.
+use std::env;
+fn main() {
+    let home = env::var("SHIBA_FIXTURE_VAR").unwrap_or_else(|_| "/".into());
+    let none = env::var("SHIBA_FIXTURE_NO_VAR").unwrap_or_else(|_| "/".into());
+    println!("{home} {none}");
+    println!("{} {:?}", env::var("SHIBA_FIXTURE_VAR").is_ok(), env::var("SHIBA_FIXTURE_NO_VAR").ok());
+    println!("{:?}", env::var("SHIBA_FIXTURE_NO_VAR").unwrap_or_default());
+    if let Ok(v) = env::var("SHIBA_FIXTURE_VAR") {
+        println!("{v}");
+    }
+    match env::var("SHIBA_FIXTURE_NO_VAR") {
+        Err(env::VarError::NotPresent) => println!("not present"),
+        other => println!("{other:?}"),
+    }
+    let err = env::var("SHIBA_FIXTURE_NO_VAR").unwrap_err();
+    println!("{err} {err:?} {}", err == env::VarError::NotPresent);
+}

@@ -1,0 +1,6 @@
+[package]
+name = "c_import"
+version = "0.1.0"
+
+[dependencies.c]
+clib = { header = "clib.h", sources = ["src/clib.c"], include = ["include"] }

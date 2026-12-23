@@ -1,0 +1,115 @@
+//! stdout:
+//! 1 2
+//! 1 2 2
+//! 5 4
+//! 7 6
+//! 8 9
+//! 12
+//! 4 3
+//! 2 2 2
+// An impl's const read through `G::<X>::S` is the impl that applies
+// at `G<X>`, not the first impl with the name (rustc prints the same).
+trait A {
+    const S: i32
+}
+
+trait B {
+    const S: i32
+}
+
+struct G<T> {
+    t: T
+}
+
+impl A for G<i32> {
+    const S: i32 = 1
+}
+
+impl B for G<u8> {
+    const S: i32 = 2
+}
+
+type X<T> = G<T>
+
+type U = G<u8>
+
+// `A` and `B` for `M<u8>`, `A` alone for `M<i32>`.
+struct M<T> {
+    t: T
+}
+
+impl A for M<u8> {
+    const S: i32 = 3
+}
+
+impl B for M<u8> {
+    const S: i32 = 4
+}
+
+impl A for M<i32> {
+    const S: i32 = 5
+}
+
+// A trait's default.
+trait D {
+    const S: i32 = 6
+}
+
+struct F<T> {
+    t: T
+}
+
+impl A for F<i32> {
+    const S: i32 = 7
+}
+
+impl D for F<u8> {}
+
+// A bound the argument does not meet.
+struct Bd<T> {
+    t: T
+}
+
+impl<T> A for Bd<T> where T: Copy {
+    const S: i32 = 8
+}
+
+impl B for Bd<String> {
+    const S: i32 = 9
+}
+
+// One trait, two instantiations.
+trait C {
+    const K: i32
+}
+
+impl C for G<u8> {
+    const K: i32 = 3
+}
+
+impl C for G<i32> {
+    const K: i32 = 4
+}
+
+// Read by the const evaluator.
+const CU: i32 = G::<u8>::S
+
+static SU: i32 = G::<u8>::S
+
+const fn read() -> i32 {
+    G::<u8>::S
+}
+
+const CF: i32 = read()
+
+fn main() {
+    println("{} {}", G::<i32>::S, G::<u8>::S)
+    println("{} {} {}", X::<i32>::S, X::<u8>::S, U::S)
+    println("{} {}", M::<i32>::S, <M<u8> as B>::S)
+    println("{} {}", F::<i32>::S, F::<u8>::S)
+    println("{} {}", Bd::<i32>::S, Bd::<String>::S)
+    let x: i32 = G::<u8>::S + 10
+    println("{}", x)
+    println("{} {}", G::<i32>::K, G::<u8>::K)
+    println("{} {} {}", CU, SU, CF)
+}

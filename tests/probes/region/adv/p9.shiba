@@ -1,0 +1,24 @@
+fn lk(x: &str) -> Option<&'static str> { if x == "a" { Some("A") } else { None } }
+fn pair<'a, T, F: FnOnce(T) -> (&'static str, &'a str)>(t: T, f: F) -> (&'static str, &'a str) { f(t) }
+fn cl<F: Fn() -> &'static str>(f: F) -> &'static str { f() }
+fn clo<F: Fn() -> Option<&'static str>>(f: F) -> Option<&'static str> { f() }
+fn cls<F: Fn(&str) -> &'static str>(f: F) -> &'static str { f("q") }
+fn cld(f: &dyn Fn(&str) -> &'static str) -> &'static str { f("q") }
+struct Opt { name: &'static str, help: String }
+fn k1<'a>(t: &'a str) -> (&'static str, &'a str) { pair(1, fn(_) { ("z", t) }) }
+fn k2<'a>(t: &'a str) -> (&'static str, &'a str) { let k = lk(t).unwrap_or("d"); pair(1, fn(_) { (k, t) }) }
+fn k3(t: &str, n: &'static str) -> &'static str { cl(fn() { if t.is_empty() { n } else { "x" } }) }
+fn k4(t: &str) -> Option<&'static str> { clo(fn() { lk(t) }) }
+fn k5(o: &Opt) -> &'static str { cl(fn() { o.name }) }
+fn k6(o: &[Opt]) -> &'static str { cls(fn(q) { o.iter().find(fn(x) { x.help == q }).map_or("n", fn(x) { x.name }) }) }
+fn k7(o: &Opt) -> &'static str { cld(&fn(q) { if q == o.help { o.name } else { "z" } }) }
+fn k8(o: &Opt) -> &'static str { let t = [("a", o.name)]; cls(fn(q) { t.iter().find(fn(p) { p.0 == q }).map(fn(p) { p.1 }).unwrap_or("z") }) }
+fn k9(t: &str) -> &'static str { cl(fn() { let o = lk(t); match o { Some(x) => x, None => "n" } }) }
+fn k10(o: &Opt) -> &'static str { let n = o.name; cl(move fn() { n }) }
+fn k11(o: Option<&Opt>) -> &'static str { cl(fn() { o.map(fn(x) { x.name }).unwrap_or("n") }) }
+fn k12(v: &[&'static str]) -> &'static str { cl(fn() { v[0] }) }
+fn k13(v: &[&'static str]) -> &'static str { cl(fn() { v.iter().copied().next().unwrap_or("z") }) }
+fn k14(v: &Vec<(&'static str, String)>) -> &'static str { cl(fn() { v.first().map(fn(p) { p.0 }).unwrap_or("z") }) }
+fn k15(v: &std::collections::HashMap<String, &'static str>) -> &'static str { cls(fn(q) { v.get(q).copied().unwrap_or("z") }) }
+fn k16(s: &str) -> &'static str { cls(fn(q) { if q == s { "a" } else { "b" } }) }
+fn main() {}

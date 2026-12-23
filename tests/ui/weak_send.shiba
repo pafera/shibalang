@@ -1,0 +1,19 @@
+// `sync::Weak` crosses threads when its value may; `rc::Weak` never.
+use std::rc
+use std::rc::Rc
+use std::sync
+use std::sync::Arc
+use std::thread
+
+fn main() {
+    let shared = Arc::new(1)
+    let weak = Arc::downgrade(&shared)
+    let a = thread::spawn(move fn() -> bool { weak.upgrade().is_some() })
+    let local = Rc::new(1)
+    let local_weak = Rc::downgrade(&local)
+    let b = thread::spawn(move fn() -> bool { local_weak.upgrade().is_some() }) //~ E0747 14:13
+    let empty: sync::Weak<i32> = sync::Weak::new()
+    let c = thread::spawn(move fn() -> bool { empty.upgrade().is_none() })
+    let none: rc::Weak<i32> = rc::Weak::new()
+    let d = thread::spawn(move fn() -> bool { none.upgrade().is_none() }) //~ E0747 18:13
+}

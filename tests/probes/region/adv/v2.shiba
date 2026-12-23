@@ -1,0 +1,59 @@
+struct S { v: i32 }
+struct A
+trait Tr { fn n(&self) -> usize }
+impl Tr for S { fn n(&self) -> usize { 1 } }
+static S0: S = S { v: 1 }
+trait It2 { type Item; fn it(&self) -> Self::Item }
+impl It2 for A { type Item = &'static dyn Tr; fn it(&self) -> &'static dyn Tr { &S0 } }
+trait A2 { type B; fn b(&self) -> &Self::B }
+impl A2 for A { type B = S; fn b(&self) -> &S { &S0 } }
+trait C2 { fn c(&self) -> usize }
+impl C2 for S { fn c(&self) -> usize { 1 } }
+fn useb<T: A2>(t: &T) -> usize where T::B: C2 { t.b().c() }
+fn useb2<T: A2<B = S>>(t: &T) -> usize { t.b().c() }
+fn usebq<T: A2>(t: &T) -> &<T as A2>::B { t.b() }
+fn dynit(x: &dyn It2<Item = &'static dyn Tr>) -> usize { x.it().n() }
+fn callit(x: &dyn Fn(&str) -> usize, s: &str) -> usize { x(s) }
+fn callm<F: Fn() -> usize>(f: F) -> usize { f() }
+struct SW<'a> { x: &'a str }
+impl<'a> Tr for SW<'a> { fn n(&self) -> usize { 1 } }
+fn k1(s: &str) -> usize { let f = fn() { let g = fn() { s.len() }; g() }; f() }
+fn k2() -> usize { let mut n = 0; let mut f = fn() { let mut g = fn() { n += 1 }; g(); g() }; f(); n }
+fn k3() -> usize { let n = 3; let f = fn() { let g = fn() { n }; g() }; f() + n }
+fn r4(v: &mut i32) -> i32 { let f = fn() { let g = fn() { *v += 1 }; g(); *v }; f() }
+fn r5(v: &mut i32) -> i32 { let mut g = fn() { *v += 1 }; let f = fn() { g() }; f(); *v }
+fn r6(s: &str) -> Box<dyn Fn() -> usize + 'static> { Box::new(move fn() { s.len() }) }
+fn k7<'a>(s: &'a str) -> Box<dyn Fn() -> usize + 'a> { Box::new(move fn() { s.len() }) }
+fn r8(s: String) -> impl Fn() -> usize { move fn() { let g = move fn() { s.len() }; g() } }
+fn k9() -> impl Fn() -> usize { let s = String::from("ab"); let n = s.len(); move fn() { n } }
+fn r10(v: &mut Vec<i32>) -> usize { let f = move fn() { let mut g = move fn() { v.push(1) }; g(); g(); v.len() }; f() }
+fn k11(x: &dyn It2<Item = &'static dyn Tr>) -> usize { dynit(x) }
+fn k12<'a>(x: &'a dyn It2<Item = &'a dyn Tr>) -> usize { x.it().n() }
+fn k13(x: &dyn It2<Item = &'static dyn Tr>) -> &'static dyn Tr { x.it() }
+fn k14(x: &dyn It2<Item = &'static dyn Tr>) -> &'static dyn Tr { let y = x.it(); y }
+fn r15() -> &'static dyn Tr { let s = S { v: 1 }; &s }
+fn k16() -> &'static dyn It2<Item = &'static dyn Tr> { &A }
+fn k17(x: &dyn Fn(&str) -> usize, s: &str) -> usize { callit(x, s) }
+fn k18() -> Box<dyn Tr> { Box::new(S { v: 1 }) }
+fn k19() -> &'static dyn Fn(&str) -> usize { &fn(x: &str) { x.len() } }
+fn r20(x: &dyn It2<Item = &'static dyn Tr>) -> Box<dyn Tr + '_> { Box::new(x.it()) }
+fn k21(x: &dyn Fn() -> usize) -> usize { x() }
+fn r22() -> Box<dyn Fn(&str) -> usize> { Box::new(fn(s: &'static str) { s.len() }) }
+fn k23() -> usize { useb(&A) }
+fn k24() -> usize { useb2(&A) }
+fn k25(t: &A) -> &S { usebq(t) }
+fn r26<T: A2>(t: &T) -> usize { t.b().c() }
+fn k27<U: C2, T: A2<B = U>>(t: &T) -> usize { t.b().c() }
+fn k28<T: A2<B = S>>(t: &T) -> &S { t.b() }
+fn k29(x: &dyn A2<B = S>) -> usize { x.b().c() }
+fn k30<T: A2<B = &'static str>>(t: &T) -> &'static str { *t.b() }
+fn r31() -> usize { let mut n = 0; callm(fn() { n += 1; n }) }
+fn r32(v: &mut i32) -> i32 { let f = fn() { *v += 1 }; let g = fn() { *v += 1 }; f(); g(); *v }
+fn k33(v: &mut i32) -> i32 { let mut g = fn() { *v += 1 }; g(); g(); *v }
+fn r34(x: impl AsRef<str>) -> &str { x.as_ref() }
+fn r35(s: &str) -> Box<dyn Tr + 'static> { Box::new(SW { x: s }) }
+fn k36(s: &str) -> Box<dyn Tr + '_> { Box::new(SW { x: s }) }
+fn r37() -> usize { let mut n = 0; let f = fn() { n += 1 }; f(); n }
+fn k38<'a>(v: &'a mut i32) -> &'a mut i32 { let f = move fn() { v }; f() }
+fn r39<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &'a str + 'a> { Box::new(fn(x: &str) { s }) }
+fn main() {}

@@ -1,0 +1,104 @@
+// What an alias does not name.
+mod m {
+    pub struct P { x: i64 }
+
+    pub struct S<T> { pub v: T }
+
+    pub enum E<T> {
+        A(T)
+        B { t: T }
+    }
+
+    pub type Q = P
+
+    type Hid = P
+
+    pub type Si = S<i64>
+
+    pub type Ei = E<i64>
+}
+
+use m::Q
+
+type V = Vec<i64>
+
+type Pr = (i64, i64)
+
+type L = L2
+//~ E0701 27:10
+
+type L2 = L
+//~ E0701 30:11
+//~ E0701 30:11
+
+impl L {
+    fn z() {}
+}
+
+trait A {
+    fn two() -> i64
+    fn only() -> i64
+}
+
+trait B {
+    fn two() -> i64
+}
+
+impl A for Pr {
+    fn two() -> i64 {
+        1
+    }
+    fn only() -> i64 {
+        2
+    }
+}
+
+impl B for Pr {
+    fn two() -> i64 {
+        1
+    }
+}
+
+trait Own {}
+
+impl Own for Q {}
+
+impl Own for m::P {}
+//~ E0119 66:1
+
+impl Q {
+    fn q() -> i64 {
+        1
+    }
+}
+
+fn f() {
+    let a = Q { x: 1 }
+//~ E0407 76:17
+    let b = m::Hid { x: 1 }
+//~ E0407 78:16
+//~ E0407 78:22
+    let c = m::Si { v: "s" }
+//~ E0710 81:24
+    let d = m::Ei::A("s")
+//~ E0710 83:22
+    let e = m::Ei::B { t: "s" }
+//~ E0710 85:27
+    let h = Pr::two()
+//~ E0409 87:17
+    let i = Pr::only()
+    let j = Pr::nope2()
+//~ E0409 90:17
+    let k = m::Si::<u8> { v: 1 }
+//~ E0702 92:13
+    let l = m::Ei::C
+//~ E0409 94:20
+    let Q { x } = a
+//~ E0407 96:13
+    let n: m::Ei::A = 3
+//~ E0701 98:12
+    let o = Pr { a: 1 }
+//~ E0701 100:13
+}
+
+fn main() {}

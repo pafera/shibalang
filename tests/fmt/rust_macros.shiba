@@ -1,0 +1,13 @@
+fn main() {
+    let a = 1
+    println!("{}", a)
+    let v = vec![1, 2, 3]
+    let w = vec![0; 3]
+    let e: Vec<i32> = vec![]
+    assert!(a == 1)
+    assert_eq!(v.len(), 3)
+    assert_ne!(w.len(), 4)
+    let s = format!("{}", a)
+    print!("{}", s)
+    return
+}

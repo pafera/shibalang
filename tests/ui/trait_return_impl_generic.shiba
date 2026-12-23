@@ -1,0 +1,19 @@
+// A trait method returning `impl Trait` may have type parameters or a
+// default body; each impl's return type still meets the bounds.
+trait Make {
+    fn make<T>(&self, t: T) -> impl Iterator<Item = T>
+    fn other(&self) -> impl Clone {
+        1
+    }
+}
+
+struct Wrong
+
+impl Make for Wrong {
+    fn make<T>(&self, t: T) -> Vec<T> { //~ E0744 13:5
+        vec![t]
+    }
+}
+
+fn main() {
+}

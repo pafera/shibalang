@@ -1,0 +1,11 @@
+use std::ops::Deref
+
+// A parameter bounded by `Deref` alone reads through `*d` but cannot write.
+fn push_x<D>(d: D) where D: Deref<Target = String> {
+    let mut d = d
+    *d = String::from("xx") //~ E0809 6:5
+}
+
+fn main() {
+    push_x(Box::new("a".to_string()))
+}

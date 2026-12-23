@@ -1,0 +1,63 @@
+//! stdout:
+//! 5 5 abc 1 1 6 a abc q zz
+// The nearest sound closures: captures of `'static` data, references
+// returned or stored where the inferred or named region allows.
+// `thread::spawn`'s bound without a thread, so wasm runs this too.
+fn spawned<F>(f: F) -> i64 where F: FnOnce() -> i64 + Send + Static {
+    f()
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+fn named<'a>(out: &mut Vec<&'a str>, x: &'a String) {
+    let mut f = fn() { out.push(x.as_str()) }
+    f()
+}
+
+fn ret<'a>(x: &'a str) -> &'a str {
+    let f = move fn() -> &'a str { x }
+    f()
+}
+
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" {
+        Some("A")
+    } else {
+        None
+    }
+}
+
+// An inferred result is not the caller's `'static`.
+fn canonical(id: &str) -> &str {
+    lookup(id).unwrap_or_else(fn() { id })
+}
+
+fn main() {
+    let lit = "lit"
+    let st: &'static str = "st"
+    let f = fn() -> usize { keep(lit) + keep(st) }
+    let g = move fn() -> usize { keep(lit) + keep(st) }
+    let s = String::from("abc")
+    let r = s.as_str()
+    let h = move fn() -> &str { r }
+    let mut out: Vec<&str> = Vec::new()
+    let mut push = fn() { out.push(s.as_str()) }
+    push()
+    let mut statics: Vec<&'static str> = Vec::new()
+    let mut add = fn() { statics.push(lit) }
+    add()
+    let v = vec![1, 2, 3]
+    let total = spawned(move fn() -> i64 { v.iter().sum() })
+    let mut keys = vec!["bb", "a"]
+    keys.sort_by_key(fn(k) { k.len() })
+    let mut xs: Vec<String> = vec!["bb", "a"]
+    let pre = String::from("x")
+    xs.sort_by_key(fn(k) { pre.len() + k.len() })
+    let mut named_out: Vec<&str> = Vec::new()
+    named(&mut named_out, &s)
+    let (a, b, c, d, e) = (f(), g(), h(), out.len(), statics.len())
+    let (k, n, q) = (keys[0], named_out[0], ret("q"))
+    println("{a} {b} {c} {d} {e} {total} {k} {n} {q} {}", canonical("zz"))
+}

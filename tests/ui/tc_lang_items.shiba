@@ -1,0 +1,16 @@
+enum Option {
+    Some(i32)
+    None
+}
+
+fn first() -> Option {
+    Option::Some(1)
+}
+
+fn user() -> Option {
+    let v = first()? //~ E0717 11:13
+    Option::Some(v)
+}
+
+fn main() {
+}

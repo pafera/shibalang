@@ -1,0 +1,126 @@
+//! A case-insensitive, order-preserving header multimap.
+//!
+//! Every name and value lives in one `String`; a field is three offsets
+//! (name, value, end), so a parsed head costs two allocations, not two per
+//! field.
+struct Span {
+    name: usize
+    value: usize
+    end: usize
+}
+
+pub struct Headers {
+    text: String
+    spans: Vec<Span>
+}
+
+impl Headers {
+    pub fn new() -> Headers {
+        Headers {
+            text: String::new(),
+            spans: Vec::new(),
+        }
+    }
+    /// Room for `bytes` of names and values and `fields` fields.
+    pub(package) fn with_capacity(bytes: usize, fields: usize) -> Headers {
+        Headers {
+            text: String::with_capacity(bytes),
+            spans: Vec::with_capacity(fields),
+        }
+    }
+    fn named(&self, span: &Span, name: &str) -> bool {
+        self.text[span.name..span.value].eq_ignore_ascii_case(name)
+    }
+    fn value(&self, span: &Span) -> &str {
+        &self.text[span.value..span.end]
+    }
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+    /// The first value for `name`, case-insensitively.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        for span in &self.spans {
+            if self.named(span, name) {
+                return Some(self.value(span))
+            }
+        }
+        None
+    }
+    /// Every value for `name`, in order.
+    pub fn get_all(&self, name: &str) -> Vec<&str> {
+        let mut found = Vec::new()
+        for span in &self.spans {
+            if self.named(span, name) {
+                found.push(self.value(span))
+            }
+        }
+        found
+    }
+    pub fn contains(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    /// Whether a comma-separated `name` holds `token`.
+    pub fn has_token(&self, name: &str, token: &str) -> bool {
+        for span in &self.spans {
+            if !self.named(span, name) {
+                continue
+            }
+            for part in self.value(span).split(',') {
+                if ows(part).eq_ignore_ascii_case(token) {
+                    return true
+                }
+            }
+        }
+        false
+    }
+    /// Appends a field, keeping existing ones.
+    pub fn add(&mut self, name: &str, value: &str) {
+        let start = self.text.len()
+        self.text.push_str(name)
+        let name_end = self.text.len()
+        self.text.push_str(value)
+        self.spans.push(
+            Span {
+                name: start,
+                value: name_end,
+                end: self.text.len(),
+            },
+        )
+    }
+    /// Removes every field named `name`: how many went.
+    pub fn remove(&mut self, name: &str) -> usize {
+        let before = self.spans.len()
+        let text = &self.text
+        self.spans.retain(fn(span) { !text[span.name..span.value].eq_ignore_ascii_case(name) })
+        before - self.spans.len()
+    }
+    /// The field at `index` as `(name, value)`, in arrival order.
+    pub fn at(&self, index: usize) -> Option<(&str, &str)> {
+        if index >= self.spans.len() {
+            return None
+        }
+        let span = &self.spans[index]
+        Some((&self.text[span.name..span.value], self.value(span)))
+    }
+    /// Every field in order, as `(name, value)`.
+    pub fn entries(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new()
+        for span in &self.spans {
+            out.push((self.text[span.name..span.value].to_string(), self.value(span).to_string()))
+        }
+        out
+    }
+}
+
+/// `a` and `b` match ignoring ASCII case.
+/// `text` without leading and trailing SP and HTAB (not Unicode space).
+pub(package) fn ows(text: &str) -> &str {
+    text.trim_matches(fn(c: char) -> bool { c == ' ' || c == '\t' })
+}
+
+pub fn eq_ignore_case(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}

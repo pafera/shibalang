@@ -1,0 +1,44 @@
+//! stdout:
+//! woken 0
+//! fast true
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io::Read
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+// A `shutdown` of a clone from another thread ends a read blocked on a peer
+// that says nothing: the read returns 0, as on Unix. Winsock leaves such a
+// `recv` blocked until the peer closes.
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap().to_string()
+    let server = thread::spawn(
+        move fn() {
+            // Silent until the client is gone: the read ends when it closes.
+            let (mut silent, _) = listener.accept().unwrap()
+            let mut sink = [0u8; 4]
+            let _ = silent.read(&mut sink)
+        },
+    )
+    let mut client = TcpStream::connect(&addr).unwrap()
+    let killer = client.try_clone().unwrap()
+    let start = Instant::now()
+    let waker = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(50))
+            let _ = killer.shutdown(Shutdown::Both)
+        },
+    )
+    let mut buffer = [0u8; 4]
+    let count = client.read(&mut buffer).unwrap()
+    println("woken {count}")
+    println("fast {}", start.elapsed() < Duration::from_secs(10))
+    waker.join().unwrap()
+    drop(client)
+    server.join().unwrap()
+}

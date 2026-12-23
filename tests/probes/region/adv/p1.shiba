@@ -1,0 +1,58 @@
+use std::fmt::Display
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl W<'static> { fn go(&self) -> &'static str { self.x }
+ fn into_go(self) -> &'static str { self.x } }
+fn useg<G: Get<&'static str>>(g: G) -> &'static str { g.get() }
+fn usegr<G: Get<&'static str>>(g: &G) -> &'static str { g.get() }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn usedl(l: &dyn Len) -> &'static str { l.sl() }
+fn usedg(l: &dyn Get<&'static str>) -> &'static str { l.get() }
+fn get1<T, G: Get<T>>(g: G) -> T { g.get() }
+fn r1(s: &str) -> &'static str { useg(W { x: s }) }
+fn r2(s: &str) -> &'static str { let w = W { x: s }; usegr(&w) }
+fn r3(s: &str) -> &'static str { usel(W { x: s }) }
+fn r4(s: &str) -> &'static str { W { x: s }.sl() }
+fn r5(s: &str) -> &'static str { W { x: s }.go() }
+fn r6(s: &str) -> &'static str { W { x: s }.into_go() }
+fn r7(s: &str) -> &'static str { let w = W { x: s }; usedl(&w) }
+fn r8(s: &str) -> &'static str { let w = W { x: s }; usedg(&w) }
+fn r9(s: &str) -> &'static str { W { x: s }.get() }
+fn r10(s: &str) -> &'static str { get1(W { x: s }) }
+impl<T: Len> Len for Vec<T> { fn sl(&self) -> &'static str { self[0].sl() } }
+fn r11(s: &str) -> &'static str { vec![W { x: s }].sl() }
+fn r12(s: &str) -> &'static str { usel(vec![W { x: s }]) }
+fn cl<F: Fn() -> &'static str>(f: F) -> &'static str { f() }
+fn cl1<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn clh<F: Fn(&str) -> &'static str>(f: F, s: &str) -> &'static str { f(s) }
+fn cld(f: &dyn Fn(&str) -> &'static str, s: &str) -> &'static str { f(s) }
+fn id(x: &str) -> &str { x }
+fn keep(x: &'static str) -> usize { x.len() }
+fn r13(s: &str) -> &'static str { cl(fn() { s }) }
+fn r14(s: &str) -> &'static str { cl1(s, fn(x) { x }) }
+fn r15(s: &str) -> &'static str { clh(id, s) }
+fn r16(s: &str) -> &'static str { clh(fn(x) { x }, s) }
+fn r17(s: &str) -> &'static str { cld(&id, s) }
+fn r18(s: &str) -> &'static str { let f = fn(x: &str) -> &str { x }; cld(&f, s) }
+fn r19(s: &str) -> &'static str { let b: Box<dyn Fn(&str) -> &'static str> = Box::new(id); b(s) }
+fn r20(s: &str) -> usize { Some(s).map(keep).unwrap() }
+fn r21(s: &str) -> Option<&'static str> { Some(s).map(id) }
+fn it<I: Iterator<Item = &'static str>>(mut i: I) -> &'static str { i.next().unwrap() }
+fn r22(s: &str) -> &'static str { it(Some(s).into_iter()) }
+fn r23(s: &str) -> &'static str { s.into() }
+fn r24(s: &str) -> impl Fn() -> &'static str { move fn() { s } }
+fn r25(s: &str) -> &'static str { let f = r24(s); f() }
+trait Mk { fn mk(s: &str) -> Self }
+fn bx2<T: Display>(x: T) -> Box<dyn Display> { Box::new(x) }
+fn r26(s: &str) -> Vec<&'static str> { let v: Vec<&str> = vec![s]; v.iter().copied().collect() }
+fn r27(s: &str) -> Vec<&'static str> { let w = W { x: s }; vec![w].iter().map(fn(w) { w.sl() }).collect() }
+fn apd(f: fn(&W) -> &'static str, w: &W) -> &'static str { f(w) }
+fn r28(s: &str) -> &'static str { let w = W { x: s }; apd(W::go, &w) }
+fn r29(s: &str) -> &'static str { let w = W { x: s }; apd(Len::sl, &w) }
+fn r30(s: &str) -> &'static str { let w = W { x: s }; let f = fn(w: &W) { w.sl() }; f(&w) }
+fn r31(w: &W) -> &'static str { w.sl() }
+fn r32<'a>(w: W<'a>) -> &'static str { useg(w) }
+fn main() {}

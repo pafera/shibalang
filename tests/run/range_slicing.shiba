@@ -1,0 +1,78 @@
+//! stdout:
+//! hello|world|hello|hello world|hello|hello
+//! hé|llo|é|5
+//! 9 3 5 10 5 1
+//! [1, 2, 30, 40] 3
+//! 9 9 1
+//! [1, 20, 3, 4, 5]
+//! 7 0
+//! 2 30
+//! [9, 9]
+//! 6 6 [0, 1, 2]
+use std::ops::Range
+
+fn total(xs: &[i32]) -> i32 {
+    let mut n = 0
+    for x in xs {
+        n += *x
+    }
+    n
+}
+
+fn fill(xs: &mut [i32], value: i32) {
+    for x in xs {
+        *x = value
+    }
+}
+
+fn main() {
+    // str and String
+    let s = "hello world"
+    println("{}|{}|{}|{}|{}|{}", &s[0..5], &s[6..], &s[..5], &s[..], &s[0..=4], &s[..=4])
+    let owned = String::from("héllo")
+    println("{}|{}|{}|{}", &owned[..3], &owned[3..], &owned[1..=2], owned[1..].len())
+    // Vec, read and written through
+    let mut v = vec![1, 2, 3, 4]
+    println(
+        "{} {} {} {} {} {}",
+        total(&v[1..]),
+        total(&v[..2]),
+        total(&v[1..3]),
+        total(&v[..]),
+        total(&v[1..=2]),
+        total(&v[..=0]),
+    )
+    let tail = &mut v[2..]
+    tail[0] = 30
+    v[3..][0] = 40
+    println("{v:?} {}", v[1..].len())
+    // arrays and slices
+    let mut a = [1, 2, 3, 4, 5]
+    let sl: &[i32] = &a
+    println("{} {} {}", total(&a[1..4]), total(&sl[3..]), sl[1..2].len())
+    let m = &mut a[..2]
+    m[1] = 20
+    println("{a:?}")
+    // a range held in a variable; an empty range
+    let r: Range<usize> = 2..4
+    println("{} {}", total(&a[r]), total(&a[5..]))
+    let w = &mut v
+    println("{} {}", w[1..2][0], w[2..][0])
+    let mut pair = [0, 0]
+    fill(&mut pair[..], 9)
+    println("{pair:?}")
+    // `..=` iterates its end
+    let mut n = 0
+    for i in 1..=3 {
+        n += i
+    }
+    let mut k: usize = 0
+    for i in 0..=k {
+        k += i + 6
+    }
+    let mut seen = Vec::new()
+    for i in 0..=2 {
+        seen.push(i)
+    }
+    println("{n} {k} {seen:?}")
+}

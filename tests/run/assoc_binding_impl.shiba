@@ -1,0 +1,43 @@
+//! stdout:
+//! Some((1, 7))
+//! [1]
+
+
+trait MyExt<T> {
+    fn nx(&mut self) -> Option<T>
+}
+
+impl<I, T> MyExt<T> for I where I: Iterator<Item = T> {
+    fn nx(&mut self) -> Option<T> {
+        self.next()
+    }
+}
+
+trait PairExt<A, B> {
+    fn firsts(self) -> Vec<A>
+}
+
+impl<A, B, I> PairExt<A, B> for I where I: MyExt<(A, B)> {
+    fn firsts(self) -> Vec<A> {
+        let mut iter = self
+        let mut out: Vec<A> = Vec::new()
+        loop {
+            match iter.nx() {
+                Some((a, _b)) => {
+                    out.push(a)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut v: Vec<(i32, usize)> = Vec::new()
+    v.push((1, 7))
+    let mut it = v.clone().into_iter()
+    println("{:?}", it.nx())
+    println("{:?}", v.into_iter().firsts())
+}

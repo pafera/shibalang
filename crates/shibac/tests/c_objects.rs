@@ -1,0 +1,260 @@
+//! How `[dependencies.c]` objects are compiled and shared.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// A package whose C dependency `v` has `count` sources; `cval()` sums them.
+fn package(dir: &Path, count: usize) {
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::create_dir_all(dir.join("c")).expect("c");
+    let mut sources = Vec::new();
+    let mut sum = String::from("long cval(void) { return 0");
+    for at in 0..count {
+        fs::write(
+            dir.join(format!("c/v{at}.c")),
+            format!(
+                "#include \"v.h\"\nlong part{at}(void) {{ return {}; }}\n",
+                at + 1
+            ),
+        )
+        .expect("source");
+        sources.push(format!("\"c/v{at}.c\""));
+        sum.push_str(&format!(" + part{at}()"));
+    }
+    sum.push_str("; }\n");
+    let decls: String = (0..count)
+        .map(|at| format!("long part{at}(void);\n"))
+        .collect();
+    fs::write(dir.join("c/v.h"), format!("{decls}long cval(void);\n")).expect("header");
+    fs::write(dir.join("c/sum.c"), format!("#include \"v.h\"\n{sum}")).expect("sum");
+    sources.push("\"c/sum.c\"".to_string());
+    fs::write(
+        dir.join("shiba.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\n\
+             v = {{ header = \"c/v.h\", sources = [{}] }}\n",
+            sources.join(", ")
+        ),
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("src/main.shiba"),
+        "import c \"v.h\" as v\n\nfn main() {\n    println(\"{}\", unsafe { v::cval() })\n}\n",
+    )
+    .expect("main");
+}
+
+/// The C compiler a wrapper script runs: `cc`, which Windows has as `clang`.
+const REAL_CC: &str = if cfg!(windows) { "clang" } else { "cc" };
+
+/// What a compiler wrapper does on Windows, which runs no `#!` script (and
+/// whose `sh` eats the backslashes of the paths it is handed): it waits for a
+/// second `c/` source to start when `CC_MARKS_DIR` names a directory, as the
+/// script in `c_sources_compile_in_parallel` does, then runs the real compiler.
+#[cfg(windows)]
+const WRAPPER: &str = r#"
+use std::process::Command;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let compiles_a_dependency = args.iter().any(|arg| arg == "-c")
+        && args.iter().any(|arg| arg.replace('\\', "/").contains("/app/c/"));
+    if let (Some(marks), true) = (std::env::var_os("CC_MARKS_DIR"), compiles_a_dependency) {
+        let marks = std::path::PathBuf::from(marks);
+        let me = std::process::id();
+        std::fs::write(marks.join(format!("s.{me}")), "").unwrap();
+        let started = |marks: &std::path::Path| {
+            std::fs::read_dir(marks)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("s."))
+                .count()
+        };
+        let mut waited = 0;
+        while started(&marks) < 2 {
+            waited += 1;
+            if waited > 300 {
+                std::fs::write(marks.join(format!("alone.{me}")), "").unwrap();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let status = Command::new(env!("CC_REAL_PATH")).args(&args).status().unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}
+"#;
+
+/// A compiler for `SHIBA_CC` that waits for a second source of `c/` to start
+/// (when `CC_MARKS_DIR` names a directory) and then runs the real one:
+/// `unix_script` at `path` where a `#!` line starts it, and on Windows a
+/// program `rustc` builds from [`WRAPPER`].
+fn wrapper_cc(path: &Path, unix_script: &str) -> String {
+    #[cfg(windows)]
+    {
+        let _ = unix_script;
+        let source = path.with_extension("rs");
+        fs::write(&source, WRAPPER).expect("wrapper source");
+        let program = path.with_extension("exe");
+        // `clang` as `shibac` finds it: beside `libclang`, else on `PATH`.
+        let clang = std::env::var_os("LIBCLANG_PATH")
+            .map(|dir| Path::new(&dir).join("clang.exe"))
+            .filter(|path| path.is_file())
+            .map_or_else(|| "clang".into(), |path| path.display().to_string());
+        let built = Command::new("rustc")
+            .env("CC_REAL_PATH", clang)
+            .args(["--edition", "2021", "-o"])
+            .arg(&program)
+            .arg(&source)
+            .output()
+            .expect("run rustc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        program.display().to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::write(path, unix_script).expect("cc");
+        let made = Command::new("chmod").arg("+x").arg(path).status();
+        assert!(made.is_ok_and(|status| status.success()));
+        path.display().to_string()
+    }
+}
+
+/// The sources of a C dependency compile at once, not one by one.
+#[test]
+fn c_sources_compile_in_parallel() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 3);
+    // A compiler whose `v` objects each wait (up to 30 s) for a second one to
+    // start: one by one, the first waits alone.
+    let marks = tmp.path().join("marks");
+    fs::create_dir_all(&marks).expect("marks");
+    let cc = tmp.path().join("slow-cc");
+    let cc = wrapper_cc(
+        &cc,
+        &format!(
+            "#!/bin/sh\nm='{}'\ncase \" $* \" in *\" -c \"*/app/c/*|*/app/c/*\" -c \"*)\n\
+             : > \"$m/s.$$\"; i=0\n\
+             while [ \"$(ls \"$m\" | grep -c '^s\\.')\" -lt 2 ]; do\n\
+             i=$((i+1)); if [ $i -gt 300 ]; then : > \"$m/alone.$$\"; break; fi; sleep 0.1\n\
+             done;;\nesac\nexec cc \"$@\"\n",
+            marks.display()
+        ),
+    );
+    let output = crate::shibac_cmd()
+        .current_dir(&dir)
+        .args(["run", "--no-daemon"])
+        .env("SHIBA_CC", &cc)
+        .env("CC_MARKS_DIR", &marks)
+        .env("SHIBA_C_CACHE", "0")
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.trim(),
+        "6",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let names: Vec<String> = fs::read_dir(&marks)
+        .expect("marks")
+        .map(|entry| {
+            entry
+                .expect("mark")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| n.starts_with("s.")).count(),
+        4,
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.starts_with("alone.")), "{names:?}");
+}
+
+/// `shibac run` in `dir` with the C cache under `home`: stdout, and the
+/// `c-objects hit N miss M` line.
+fn run_cached(dir: &Path, home: &Path, env: &[(&str, &str)]) -> (String, String) {
+    let _ = fs::remove_dir_all(dir.join("target"));
+    let mut command = crate::shibac_cmd();
+    command
+        .current_dir(dir)
+        .args(["run", "--no-daemon"])
+        .env("SHIBA_HOME", home)
+        .env("SHIBA_TIMINGS", "1")
+        .env_remove("SHIBA_C_CACHE")
+        .env_remove("SHIBA_CC");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command.output().expect("run shibac");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let line = errors
+        .lines()
+        .find(|line| line.starts_with("c-objects"))
+        .unwrap_or_default()
+        .to_string();
+    (
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        line,
+    )
+}
+
+/// A clean build takes its C objects from `$SHIBA_HOME/cache/c`, keyed
+/// by content: a header, a flag or the compiler is a miss, so is a corrupt
+/// entry, and `SHIBA_C_CACHE=0` and `shibac clean --cache` leave it out.
+#[test]
+fn c_objects_are_shared_between_clean_builds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let dir = tmp.path().join("app");
+    package(&dir, 3);
+    let all = |hit: usize, miss: usize| format!("c-objects hit {hit} miss {miss}");
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(0, 4)));
+    // A second clean build compiles no C.
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(4, 0)));
+    assert_eq!(
+        run_cached(&dir, &home, &[("SHIBA_C_CACHE", "0")]),
+        ("6".into(), all(0, 4))
+    );
+    // A header every source includes.
+    let header = dir.join("c/v.h");
+    let text = fs::read_to_string(&header).expect("header");
+    fs::write(&header, format!("/* edited */\n{text}")).expect("edit");
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(0, 4)));
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(4, 0)));
+    // A flag, then another compiler.
+    let flagged_cc = format!("{REAL_CC} -DSHIBA_FLAGGED=1");
+    let flagged = [("SHIBA_CC", flagged_cc.as_str())];
+    assert_eq!(run_cached(&dir, &home, &flagged), ("6".into(), all(0, 4)));
+    let cc = tmp.path().join("other-cc");
+    let cc = wrapper_cc(&cc, "#!/bin/sh\nexec cc \"$@\"\n");
+    let other = [("SHIBA_CC", cc.as_str())];
+    assert_eq!(run_cached(&dir, &home, &other), ("6".into(), all(0, 4)));
+    // Truncated objects are misses that rebuild, not a link error.
+    for entry in fs::read_dir(home.join("cache/c")).expect("cache").flatten() {
+        if entry.path().extension().is_some_and(|ext| ext == "o") {
+            let bytes = fs::read(entry.path()).expect("object");
+            fs::write(entry.path(), &bytes[..bytes.len() / 2]).expect("truncate");
+        }
+    }
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(0, 4)));
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(4, 0)));
+    let cleaned = crate::shibac_cmd()
+        .args(["clean", "--cache"])
+        .env("SHIBA_HOME", &home)
+        .env_remove("SHIBA_C_CACHE")
+        .output()
+        .expect("clean --cache");
+    assert!(cleaned.status.success(), "{cleaned:?}");
+    assert!(!home.join("cache/c").exists());
+    assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(0, 4)));
+}

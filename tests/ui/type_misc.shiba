@@ -1,0 +1,52 @@
+struct S {
+    x: i32
+    y: i32
+}
+
+struct Plain {
+    value: i32
+}
+
+fn assign() {
+    1 = 2 //~ E0712 11:5
+}
+
+fn question() -> i32 {
+    let x = 1? //~ E0717 15:13
+    x
+}
+
+fn cast(x: i32) -> bool {
+    x as bool //~ E0718 20:5
+}
+
+fn deref(x: &i32) -> i32 {
+    let p = x as *const i32
+    *p //~ E0719 25:5
+}
+
+fn missing() -> S {
+    S { x: 1 } //~ E0720 29:5
+    //~ fix: , y: todo()
+}
+
+fn extra() -> S {
+    S { x: 1, y: 2, z: 3 } //~ E0721 34:21
+}
+
+fn unconstrained() {
+    let v = Vec::new() //~ E0722 38:13
+}
+
+fn unsized(s: str) -> i32 { //~ E0726 41:12
+    0
+}
+
+fn formats() {
+    println("{:q}", 1) //~ E0730 46:13
+    println("{}", 1, 2) //~ E0731 47:5
+    println("{}", Plain { value: 1 }) //~ E0732 48:19
+}
+
+fn main() {
+}

@@ -1,0 +1,57 @@
+// `mod name { … }` is a module inside its parent's file (SPEC §6). Rust's
+// `crate::`, `self::`, `super::`, `pub(crate)` and `mod name;` are W0006.
+use crate::geo::deep //~ W0006 3:5
+//~ fix: pkg
+//~ fix-ok
+
+mod elsewhere //~ W0006 7:1
+//~ fix:
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+mod geo {
+    pub(crate) fn area(w: i32, h: i32) -> i32 { //~ W0006 15:9
+        //~ fix: package
+        w * h
+    }
+
+    pub struct Size { pub w: i32 }
+
+    pub mod deep {
+        use super::Size //~ W0006 23:13
+        //~ fix: pkg::geo
+
+        pub fn one() -> i32 {
+            let s = Size { w: 1 }
+            let a = super::area(s.w, 1) //~ W0006 28:21
+            //~ fix: pkg::geo
+            let b = self::two() //~ W0006 30:21
+            //~ fix: pkg::geo::deep
+            a + b + crate::add(0, 0) //~ W0006 32:21
+            //~ fix: pkg
+        }
+
+        fn two() -> i32 {
+            2
+        }
+    }
+
+    fn hidden() -> i32 {
+        0
+    }
+}
+
+mod tests {
+    use super::* //~ W0006 47:9
+    //~ fix: pkg
+
+    pub fn check() -> i32 {
+        add(1, 2) + geo::area(1, 1)
+    }
+}
+
+fn main() {
+    println("{} {} {}", geo::area(2, 3), deep::one(), tests::check())
+}

@@ -1,0 +1,20 @@
+//! stdout:
+//! true
+//! true
+//! false
+//! exit: 0
+// `{:?}` of `Metadata` is Rust's form (type, permissions, len, times), not the private fields.
+
+use std::fs
+
+fn main() {
+    let dir = std::env::temp_dir().join(format("shiba_md_dbg_{}", std::process::id()))
+    fs::create_dir_all(&dir).unwrap()
+    let path = dir.join("f")
+    fs::write(&path, "hello").unwrap()
+    let text = format("{:?}", fs::metadata(&path).unwrap())
+    fs::remove_dir_all(&dir).unwrap()
+    println(text.starts_with("Metadata { file_type: FileType { is_file: true, is_dir: false, is_symlink: false, .. }, permissions: Permissions(FilePermissions { mode: 0o100"))
+    println(text.contains(" }), len: 5, modified: SystemTime { tv_sec: ") && text.ends_with(", .. }"))
+    println(text.contains("modified_seconds"))
+}

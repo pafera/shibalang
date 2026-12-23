@@ -1,0 +1,17 @@
+//! stdout:
+//! hello
+//! value 42 done
+//! 1 and 2
+//!     7|
+//! 3.14
+//! true 'x'
+//! exit: 0
+fn main() {
+    println("hello")
+    println("value {} done", 42)
+    let text = format("{} and {}", 1, 2)
+    println("{text}")
+    println("{:>5}|", 7)
+    println("{:.2}", 3.14159)
+    println("{:?} {:?}", true, 'x')
+}

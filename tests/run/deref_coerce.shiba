@@ -1,0 +1,40 @@
+//! stdout:
+//! 5
+//! 5
+//! 2
+//! 0
+//! [2, 4]
+
+use std::rc::Rc
+
+fn takes(s: &str) -> usize {
+    s.len()
+}
+
+fn sum(xs: &[i32]) -> i32 {
+    let mut total = 0
+    for x in xs {
+        total += *x
+    }
+    total
+}
+
+fn double(xs: &mut [i32]) {
+    for x in xs {
+        *x *= 2
+    }
+}
+
+fn main() {
+    let owned = String::from("hello")
+    println("{}", takes(&owned))
+    println("{}", takes(&Box::new(String::from("boxed"))))
+    println("{}", takes(&Rc::new(String::from("rc"))))
+    let empty = Vec::new()
+    println("{}", sum(&empty))
+    let mut numbers = Vec::new()
+    numbers.push(1)
+    numbers.push(2)
+    double(&mut numbers)
+    println("{numbers:?}")
+}

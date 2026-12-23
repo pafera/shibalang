@@ -1,0 +1,14 @@
+// A type's lifetime argument elided in a higher-ranked bound
+// (`Fn(Wrap) -> T`) is the bound's too: the closure cannot return it.
+struct Wrap<'a> { s: &'a str }
+
+fn store<T, F>(slot: &mut Option<T>, mk: F) where F: Fn(Wrap) -> T {
+    let s = format("secret-{}", 42)
+    *slot = Some(mk(Wrap { s: s.as_str() }))
+}
+
+fn main() {
+    let mut o: Option<&str> = None
+    store(&mut o, fn(w) { w.s }) //~ E0805 12:25
+    println("{}", o.unwrap())
+}

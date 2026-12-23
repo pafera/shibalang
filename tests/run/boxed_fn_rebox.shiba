@@ -1,0 +1,60 @@
+//! stdout:
+//! jobs 2
+//! consume stored
+//! drop stored
+//! plain
+//! drop dropped
+//! pool ran
+//! sent 1
+//! end
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `Box<dyn FnOnce()>` passed where `F: FnOnce() + Send + Static` is
+// boxed again (`Box::new(f)` in a generic body) is that box, not a box in a
+// box: each closure runs once and drops once.
+use std::sync::mpsc
+use std::thread
+use std::thread::Pool
+
+struct D(&'static str)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn consume(d: D) {
+    println("consume {}", d.0)
+}
+
+fn store<F>(jobs: &mut Vec<Box<dyn FnOnce() + Send>>, f: F) where F: FnOnce() + Send + Static {
+    jobs.push(Box::new(f))
+}
+
+fn main() {
+    let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new()
+    let d = D("stored")
+    let job: Box<dyn FnOnce() + Send> = Box::new(move fn() { consume(d) })
+    store(&mut jobs, job)
+    store(&mut jobs, fn() { println("plain") })
+    println("jobs {}", jobs.len())
+    for job in jobs {
+        job()
+    }
+    let d = D("dropped")
+    let job: Box<dyn FnOnce() + Send> = Box::new(move fn() { consume(d) })
+    let mut never: Vec<Box<dyn FnOnce() + Send>> = Vec::new()
+    store(&mut never, job)
+    drop(never)
+    let pool = Pool::new(1)
+    let (tx, rx) = mpsc::channel::<i32>()
+    let boxed: Box<dyn FnOnce() + Send> = Box::new(move fn() {
+        println("pool ran")
+        tx.send(1).unwrap()
+    })
+    pool.execute(boxed)
+    drop(pool)
+    println("sent {}", rx.recv().unwrap())
+    println("end")
+}

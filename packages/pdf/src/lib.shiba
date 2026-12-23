@@ -1,0 +1,223 @@
+// ! The read subset of lopdf 0.42 that pdf-extract uses: a PDF's objects,
+// ! cross-reference data, streams and filters, in pure shiba.
+// !
+// ! Input is untrusted: every nesting, size and chain is bounded, and a
+// ! malformed file gives an `Err`, never a panic or a runaway loop. Where the
+// ! limits differ from lopdf's (which has none for these) `README.md` lists them.
+use std::fmt::Display
+use std::fmt::Formatter
+
+pub use pkg::content::Content
+pub use pkg::content::Operation
+pub use pkg::document::Document
+pub use pkg::extract::ExtractError
+pub use pkg::extract::OutputError
+pub use pkg::extract::extract_text_by_pages
+pub use pkg::extract::extract_text_by_pages_with_cancel
+pub use pkg::object::Dictionary
+pub use pkg::object::Object
+pub use pkg::object::Stream
+pub use pkg::object::StringFormat
+pub use pkg::xref::Xref
+pub use pkg::xref::XrefEntry
+pub use pkg::xref::XrefType
+
+/// An object number and a generation number.
+pub type ObjectId = (u32, u16)
+
+/// `lopdf::error::DecompressError`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DecompressError {
+    Ascii85(String)
+}
+
+/// `lopdf::error::ParseError`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParseError {
+    EndOfInput
+    InvalidContentStream
+    InvalidFileHeader
+    InvalidTrailer
+    InvalidXref
+}
+
+/// `lopdf::error::XrefError`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum XrefError {
+    Start
+    PrevStart
+    StreamStart
+}
+
+/// `lopdf::Error`: the variants and the `Display` text are lopdf's.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    Unimplemented(String)
+    ObjectType {
+        expected: String
+        found: String
+    }
+    DictType {
+        expected: String
+        found: String
+    }
+    AlreadyEncrypted
+    CharacterEncoding
+    Decompress(DecompressError)
+    Parse(ParseError)
+    /// `decryption error: {0}`, with lopdf's text.
+    Decryption(String)
+    DictKey(String)
+    InvalidInlineImage(String)
+    InvalidOutline(String)
+    InvalidStream(String)
+    InvalidObjectStream(String)
+    InvalidOffset(usize)
+    /// `IO error: {0}`, with the `std::io::Error` text.
+    IO(String)
+    NoOutline
+    NotEncrypted
+    InvalidPassword
+    MissingXrefEntry
+    ObjectNotFound(ObjectId)
+    ReferenceCycle(ObjectId)
+    PageNumberNotFound(u32)
+    NumericCast(String)
+    ReferenceLimit
+    TextStringDecode
+    Xref(XrefError)
+    IndirectObject { offset: usize }
+    ObjectIdMismatch
+    Syntax(String)
+    /// `failed parsing ToUnicode CMap: {0}`, with the CMap error's text.
+    ToUnicodeCMap(String)
+    TryFromInt(String)
+    UnsupportedSecurityHandler(Vec<u8>)
+    InvalidEncodingDifferenceCode { code: i64 }
+    InvalidEncodingDifferenceGlyph { name: String }
+}
+
+impl Display for DecompressError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            DecompressError::Ascii85(why) => f.write_str(&format("decoding ASCII85 failed: {why}"))
+        }
+    }
+}
+
+impl Display for ParseError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            ParseError::EndOfInput => "unexpected end of input"
+            ParseError::InvalidContentStream => "invalid content stream"
+            ParseError::InvalidFileHeader => "invalid file header"
+            ParseError::InvalidTrailer => "invalid file trailer"
+            ParseError::InvalidXref => "invalid cross reference table"
+        }
+        f.write_str(text)
+    }
+}
+
+impl Display for XrefError {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            XrefError::Start => "invalid start value"
+            XrefError::PrevStart => "invalid start value in Prev field"
+            XrefError::StreamStart => "invalid start value of XRefStm"
+        }
+        f.write_str(text)
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match self {
+            Error::Unimplemented(what) => format(
+                "missing feature of lopdf: {what}; please open an issue at https://github.com/J-F-Liu/lopdf/ to let the developers know of your usecase",
+            )
+            Error::ObjectType { expected, found } => format(
+                "object has wrong type; expected type {expected} but found type {found}",
+            )
+            Error::DictType { .. } => "dictionary has wrong type: ".to_string()
+            Error::AlreadyEncrypted => "PDF document is already encrypted".to_string()
+            Error::CharacterEncoding => "invalid character encoding".to_string()
+            Error::Decompress(why) => format("couldn't decompress stream {why}")
+            Error::Parse(why) => format("couldn't parse input: {why}")
+            Error::Decryption(why) => format("decryption error: {why}")
+            Error::DictKey(key) => format("missing required dictionary key \"{key}\"")
+            Error::InvalidInlineImage(why) => format("invalid inline image: {why}")
+            Error::InvalidOutline(why) => format("invalid document outline: {why}")
+            Error::InvalidStream(why) => format("invalid stream: {why}")
+            Error::InvalidObjectStream(why) => format("invalid object stream: {why}")
+            Error::InvalidOffset(_) => "invalid byte offset".to_string()
+            Error::IO(why) => format("IO error: {why}")
+            Error::NoOutline => "PDF document does not have an outline".to_string()
+            Error::NotEncrypted => "PDF document is not encrypted".to_string()
+            Error::InvalidPassword => "invalid password for encrypted PDF".to_string()
+            Error::MissingXrefEntry => "missing xref entry".to_string()
+            Error::ObjectNotFound(id) => format("object ID {} {} not found", id.0, id.1)
+            Error::ReferenceCycle(id) => format("reference cycle with object ID {} {}", id.0, id.1)
+            Error::PageNumberNotFound(_) => "page number not found".to_string()
+            Error::NumericCast(why) => format("numberic type cast failed: {why}")
+            Error::ReferenceLimit => {
+                "dereferencing object reached limit, may indicate a reference cycle".to_string()
+            }
+            Error::TextStringDecode => "decoding text string failed".to_string()
+            Error::Xref(why) => format("failed parsing cross reference table: {why}")
+            Error::IndirectObject { offset } => format(
+                "invalid indirect object at byte offset {offset}",
+            )
+            Error::ObjectIdMismatch => "found object ID does not match expected object ID".to_string()
+            Error::Syntax(why) => format("syntax error in content stream: {why}")
+            Error::ToUnicodeCMap(why) => format("failed parsing ToUnicode CMap: {why}")
+            Error::TryFromInt(why) => format("converting integer: {why}")
+            Error::UnsupportedSecurityHandler(_) => "unsupported security handler".to_string()
+            Error::InvalidEncodingDifferenceCode { code } => {
+                format("invalid encoding difference code: {code}")
+            }
+            Error::InvalidEncodingDifferenceGlyph { name } => {
+                format("invalid encoding difference glyph name: {name}")
+            }
+        }
+        f.write_str(&text)
+    }
+}
+
+impl std::error::Error for DecompressError {}
+
+impl std::error::Error for ParseError {}
+
+impl std::error::Error for XrefError {}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&dyn std::error::Error> {
+        match self {
+            Error::Decompress(why) => Some(why)
+            Error::Parse(why) => Some(why)
+            Error::Xref(why) => Some(why)
+            _ => None
+        }
+    }
+}
+
+impl From<ParseError> for Error {
+    fn from(why: ParseError) -> Error {
+        Error::Parse(why)
+    }
+}
+
+impl From<DecompressError> for Error {
+    fn from(why: DecompressError) -> Error {
+        Error::Decompress(why)
+    }
+}
+
+/// The deepest chain of indirect `/Length` lookups the reader follows (lopdf
+/// recurses without a bound).
+pub const MAX_LENGTH_DEPTH: usize = 64
+
+/// The most `Prev` cross-reference sections one file may chain (lopdf: no bound).
+pub const MAX_XREF_SECTIONS: usize = 4096
+
+/// The most bytes one stream may decode to (lopdf: no bound).
+pub const MAX_DECODED: usize = 512 << 20

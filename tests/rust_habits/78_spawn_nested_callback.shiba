@@ -1,0 +1,58 @@
+//! stdout:
+//! registered, state count 5
+//! ["job 0", "job 1", "job 2", "job 3"]
+//! state count 1
+//! exit: 0
+
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Callbacks = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+
+struct Cancel {
+    callbacks: Callbacks,
+}
+
+impl Cancel {
+    fn on_cancel(&self, f: Box<dyn FnOnce() + Send>) {
+        self.callbacks.lock().unwrap().push(f);
+    }
+
+    fn cancel(&self) {
+        let callbacks: Vec<Box<dyn FnOnce() + Send>> =
+            self.callbacks.lock().unwrap().drain(..).collect();
+        for f in callbacks {
+            f();
+        }
+    }
+}
+
+fn main() {
+    let token = Arc::new(Cancel {
+        callbacks: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = Arc::new(String::from("job"));
+    let (tx, rx) = mpsc::channel();
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let tok = token.clone();
+        let tx = tx.clone();
+        let state = state.clone();
+        handles.push(thread::spawn(move || {
+            tok.on_cancel(Box::new(move || {
+                tx.send(format!("{} {}", state, i)).unwrap();
+            }));
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    drop(tx);
+    println!("registered, state count {}", Arc::strong_count(&state));
+    token.cancel();
+    let mut got: Vec<String> = rx.iter().collect();
+    got.sort();
+    println!("{:?}", got);
+    println!("state count {}", Arc::strong_count(&state));
+}

@@ -1,0 +1,145 @@
+//! `#[ignore]`d: they need the real library and the Parakeet int8 model.
+//!
+//! ```sh
+//! cd packages/sherpa && SHERPA_LIB=/tmp/sherpa/venv/lib/python3.15/site-packages/sherpa_onnx/lib/libsherpa-onnx-c-api.dylib \
+//!   SHERPA_MODEL=/tmp/sherpa/dl/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 shibac test --ignored
+//! ```
+use std::path::PathBuf
+
+use pkg::OfflineRecognizer
+use pkg::TransducerConfig
+
+const PINNED: &str = "2.0.4"
+
+fn recognizer() -> Option<OfflineRecognizer> {
+    let (Ok(l), Ok(m)) = (std::env::var("SHERPA_LIB"), std::env::var("SHERPA_MODEL")) else {
+        println("skipped: set SHERPA_LIB and SHERPA_MODEL")
+        return None
+    }
+    let (lib, model) = (l, m)
+    pkg::load(&PathBuf::from(&lib), PINNED).unwrap()
+    let dir = PathBuf::from(&model)
+    let cfg = TransducerConfig {
+        encoder: dir.join("encoder.int8.onnx"),
+        decoder: dir.join("decoder.int8.onnx"),
+        joiner: dir.join("joiner.int8.onnx"),
+        tokens: dir.join("tokens.txt"),
+        model_type: "nemo_transducer".to_string(),
+        num_threads: 4,
+    }
+    Some(OfflineRecognizer::transducer(&cfg).unwrap())
+}
+
+/// 16-bit mono PCM behind a 44-byte header.
+fn wav() -> Vec<f32> {
+    let dir = std::env::var("SHERPA_MODEL").unwrap()
+    let bytes = std::fs::read(PathBuf::from(&dir).join("test_wavs").join("0.wav")).unwrap()
+    let mut out = Vec::new()
+    let mut i = 44
+    while i + 1 < bytes.len() {
+        let v = i16::from_le_bytes([bytes[i], bytes[i + 1]])
+        out.push(v as f32 / 32768.0)
+        i += 2
+    }
+    out
+}
+
+#[ignore]
+#[test]
+fn parakeet_transcribes_its_test_wav() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    let got = rec.decode(16000, &wav()).unwrap()
+    assert_eq(
+        got.text.trim().to_string(),
+        "Well, I don't wish to see it any more, observed Phebe, turning away her eyes. It is certainly very like the old portrait.".to_string(),
+    )
+    let w = pkg::words(&got)
+    println("first word {:?}", w[0])
+    assert_eq(w[0].0, "Well,".to_string())
+    assert(w[0].1 > 0.39 && w[0].1 < 0.41, &format("Well, starts at {}", w[0].1))
+}
+
+#[ignore]
+#[test]
+fn a_hundred_decodes_do_not_leak() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    let samples = wav()
+    let _ = rec.decode(16000, &samples).unwrap()
+    let before = rss_bytes().unwrap()
+    for _ in 0..100 {
+        let _ = rec.decode(16000, &samples).unwrap()
+    }
+    let grew = rss_bytes().unwrap().saturating_sub(before)
+    println("rss grew {} MB", grew / 1048576)
+    assert(grew < 100 * 1048576, &format("grew {grew} bytes"))
+}
+
+#[ignore]
+#[test]
+fn empty_and_sub_frame_audio_decode_to_nothing() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    // Each of these aborted the process (uncaught Ort::Exception) before the guard.
+    for (rate, n) in [(16000u32, 0usize), (16000, 79), (8000, 1), (48000, 20)] {
+        let got = rec.decode(rate, &vec![0.1f32; n]).unwrap()
+        assert(got.text.is_empty() && got.tokens.is_empty(), &format("{rate} Hz x {n}: {got:?}"))
+    }
+    let got = rec.decode(16000, &vec![0.1f32; 80]).unwrap()
+    println("80 samples: {:?}", got.text)
+}
+
+#[ignore]
+#[test]
+fn an_unsupported_sample_rate_is_an_error() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    // 0 aborted, 1 and 2^31-1 hung in the resampler before the check.
+    for rate in [0u32, 1, 7999, 192001, u32::MAX, 134219, 191999] {
+        match rec.decode(rate, &vec![0.0f32; 16000]) {
+            Err(pkg::SherpaError::Decode(m)) => assert(m.contains("sample rate"), &m)
+            other => panic(&format("{rate}: {other:?}"))
+        }
+    }
+}
+
+/// The largest rate whose lcm with 16000 still fits is accepted.
+#[ignore]
+#[test]
+fn a_rate_with_a_fitting_ratio_decodes() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    let got = rec.decode(134217, &vec![0.0f32; 134217]).unwrap()
+    println("{got:?}")
+}
+
+/// 0.wav upsampled to 48 kHz (each sample three times) gives the same text.
+#[ignore]
+#[test]
+fn a_48_khz_input_is_resampled() {
+    let Some(rec) = recognizer() else {
+        return
+    }
+    let mut up = Vec::new()
+    for s in wav().iter() {
+        up.push(*s)
+        up.push(*s)
+        up.push(*s)
+    }
+    let want = rec.decode(16000, &wav()).unwrap().text
+    assert_eq(rec.decode(48000, &up).unwrap().text, want)
+}
+
+fn rss_bytes() -> Option<u64> {
+    let output = std::process::Command::new("ps").arg("-o").arg("rss=").arg("-p").arg(
+        &format("{}", std::process::id()),
+    ).output().ok()?
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim().to_string()
+    Some(text.parse::<u64>().ok()? * 1024)
+}

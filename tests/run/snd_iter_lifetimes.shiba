@@ -1,0 +1,55 @@
+//! stdout:
+//! 6
+//! 1 2
+//! 3 3
+//! 20 40 60
+//! 2
+//! 5
+//! exit: 0
+
+fn largest(v: &Vec<i32>) -> &i32 {
+    let mut best = &v[0]
+    for x in v.iter() {
+        if *x > *best {
+            best = x
+        }
+    }
+    best
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    let mut sum = 0
+    for x in &v {
+        sum += *x
+    }
+    println("{sum}")
+    // Two items held at once: each borrows `v`, not the iterator.
+    let mut it = v.iter()
+    let a = it.next().unwrap()
+    let b = it.next().unwrap()
+    println("{} {}", *a, *b)
+    let mut refs: Vec<&i32> = Vec::new()
+    for x in v.iter() {
+        refs.push(x)
+    }
+    println("{} {}", *refs[2], *largest(&v))
+    for x in v.iter_mut() {
+        *x = *x * 20
+    }
+    for x in &mut v {
+        *x = *x / 2
+    }
+    println("{} {} {}", v[0] * 2, v[1] * 2, v[2] * 2)
+    // The loan ends with the last use of the items, then `v` may change.
+    let mut keep = &0
+    for x in v.iter() {
+        keep = x
+    }
+    println("{}", *keep / 15)
+    v.push(5)
+    println("{}", v[3])
+}

@@ -1,0 +1,50 @@
+// `write!`, `writeln!`, `dbg!`, `unimplemented!` and a message on `todo!` /
+// `unreachable!` are W0006 spellings (SPEC §2.1).
+use std::fmt
+use std::io
+use std::io::Write
+
+struct P { x: i32 }
+
+impl fmt::Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { //~ W0006 10:42
+        //~ fix:
+        //~ fix-ok
+        write!(f, "({})", self.x)? //~ W0006 13:14
+        //~ fix: f.write_str(&format("({})", self.x))
+        if self.x < 0 {
+            return Ok(())
+        }
+        writeln!(f, "!") //~ W0006 18:16
+        //~ fix: f.write_str("!\n")
+    }
+}
+
+fn pick(n: i32) -> i32 {
+    if n == 5 {
+        unreachable!("five {}", n) //~ W0006 25:20
+        //~ fix: panic(&format("five {n}"))
+    }
+    if n == 4 {
+        todo!("four") //~ W0006 29:13
+        //~ fix: panic("four")
+    }
+    if n == 3 {
+        unimplemented!() //~ W0006 33:22
+        //~ fix: todo()
+    }
+    n
+}
+
+fn main() -> Result<(), io::Error> {
+    let mut out = io::stdout()
+    write!(out, "a{}", 1)? //~ W0006 41:10
+    //~ fix: out.write_fmt(&format("a{}", 1))
+    writeln!(out)? //~ W0006 43:12
+    //~ fix: out.write_fmt("\n")
+    writeln!(io::stderr(), "e {}", P { x: 2 })? //~ W0006 45:12
+    //~ fix: io::stderr().write_fmt(&format("e {}\n", P { x: 2 }))
+    let v = dbg!(pick(2)) //~ W0006 47:16
+    //~ fix:
+    Ok(())
+}

@@ -1,0 +1,167 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! unstable_by_key is sort_unstable_by
+//! stable ok 64 cases
+//! inconsistent order keeps every element: 40 cases
+//! panic cases 120, drops exact
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// `sort_unstable_by_key` is the unstable sort; the stable sort is a
+// driftsort (good natural runs kept, the rest by stable quicksort with a
+// network small sort, then merged). Mixed run/random inputs, duplicates,
+// an inconsistent comparator and panics in every phase keep each element
+// in the slice exactly once.
+static mut DROPS: usize = 0
+static mut DROP_ID_SUM: u64 = 0
+
+struct Item {
+    key: u64
+    id: usize
+}
+
+impl Drop for Item {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+            DROP_ID_SUM += self.id as u64
+        }
+    }
+}
+
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    *state = x
+    x
+}
+
+/// Key `i` of `n`: long sorted or descending runs between random stretches.
+fn key_of(pattern: usize, i: usize, n: usize, state: &mut u64) -> u64 {
+    let r = next(state)
+    let block = (i * 8 / n) as u64
+    match pattern {
+        0 => if block % 2 == 0 { r % 100000 } else { i as u64 }
+        1 => if block % 3 == 0 { (n - i) as u64 } else { r % 7 }
+        2 => r % 3
+        3 => if block < 4 { block * 10 + r % 10 } else { (n - i) as u64 % 50 }
+        4 => (i as u64 * 7919) % 1009
+        5 => if r % 100 == 0 { r % 100000 } else { i as u64 }
+        6 => r % 1000000
+        _ => (i % 33) as u64
+    }
+}
+
+fn stable_cases() -> usize {
+    let mut cases = 0
+    let mut state = 4242u64
+    for n in vec![23usize, 33, 48, 100, 1000, 5000, 20000, 100000] {
+        for pattern in 0..8 {
+            let mut v: Vec<Item> = Vec::new()
+            for i in 0..n {
+                v.push(Item { key: key_of(pattern, i, n, &mut state), id: i })
+            }
+            v.sort_by_key(fn(a: &Item) -> u64 { a.key })
+            let mut seen: Vec<bool> = Vec::new()
+            for _ in 0..n {
+                seen.push(false)
+            }
+            for i in 0..n {
+                if i > 0 {
+                    assert(v[i - 1].key <= v[i].key, "stable sort orders keys")
+                    if v[i - 1].key == v[i].key {
+                        assert(v[i - 1].id < v[i].id, "stable sort keeps equal keys in order")
+                    }
+                }
+                assert(!seen[v[i].id], "no element twice")
+                seen[v[i].id] = true
+            }
+            cases += 1
+        }
+    }
+    cases
+}
+
+/// Runs `body` on `n` items and checks every one was dropped exactly once.
+fn drops_exact<B>(n: usize, keys: &Vec<u64>, body: B) where B: FnMut(&mut Vec<Item>) {
+    let mut body = body
+    let before = unsafe { (DROPS, DROP_ID_SUM) }
+    let moved = keys.clone()
+    let result = std::panic::catch(fn() {
+        let mut v: Vec<Item> = Vec::new()
+        for i in 0..moved.len() {
+            v.push(Item { key: moved[i], id: i })
+        }
+        body(&mut v)
+    })
+    let _unused = result
+    let after = unsafe { (DROPS, DROP_ID_SUM) }
+    assert(after.0 - before.0 == n, "every element dropped once")
+    assert(after.1 - before.1 == (n as u64) * (n as u64 - 1) / 2, "no id dropped twice")
+}
+
+fn main() {
+    let mut state = 7u64
+    let mut v: Vec<(u64, usize)> = Vec::new()
+    for i in 0..200 {
+        v.push((next(&mut state) % 4, i))
+    }
+    let mut by_key = v.clone()
+    by_key.sort_unstable_by_key(fn(p: &(u64, usize)) -> u64 { p.0 })
+    let mut by = v.clone()
+    by.sort_unstable_by(fn(a: &(u64, usize), b: &(u64, usize)) -> Ordering { a.0.cmp(&b.0) })
+    let mut stable = v.clone()
+    stable.sort_by_key(fn(p: &(u64, usize)) -> u64 { p.0 })
+    assert(by != stable, "the input tells the sorts apart")
+    assert(by_key == by, "sort_unstable_by_key is the unstable sort")
+    println("unstable_by_key is sort_unstable_by")
+    println("stable ok {} cases", stable_cases())
+
+    let mut cases = 0
+    for n in vec![21usize, 40, 300, 5000] {
+        for seed in 0..10u64 {
+            let mut keys: Vec<u64> = Vec::new()
+            for i in 0..n {
+                keys.push(key_of((seed % 8) as usize, i, n, &mut state))
+            }
+            let mut chaos = seed + 1
+            drops_exact(n, &keys, fn(v: &mut Vec<Item>) {
+                v.sort_by(fn(_a: &Item, _b: &Item) -> Ordering {
+                    match next(&mut chaos) % 3 {
+                        0 => Ordering::Less
+                        1 => Ordering::Equal
+                        _ => Ordering::Greater
+                    }
+                })
+            })
+            cases += 1
+        }
+    }
+    println("inconsistent order keeps every element: {cases} cases")
+
+    let mut cases = 0
+    for n in vec![50usize, 3000, 20000] {
+        for pattern in vec![0usize, 1, 3, 6] {
+            for point in vec![3usize, 30, 300, 3000, 40000, 200000, 250000, 300000, 400000, 600000] {
+                let mut keys: Vec<u64> = Vec::new()
+                for i in 0..n {
+                    keys.push(key_of(pattern, i, n, &mut state))
+                }
+                drops_exact(n, &keys, fn(v: &mut Vec<Item>) {
+                    let mut calls = 0usize
+                    v.sort_by(fn(a: &Item, b: &Item) -> Ordering {
+                        calls += 1
+                        if calls == point {
+                            panic("comparator panics")
+                        }
+                        a.key.cmp(&b.key)
+                    })
+                })
+                cases += 1
+            }
+        }
+    }
+    println("panic cases {cases}, drops exact")
+}

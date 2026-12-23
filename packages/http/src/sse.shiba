@@ -1,0 +1,399 @@
+//! Server-sent events (WHATWG HTML §9.2) read from any `io::Read`.
+//!
+//! One input buffer holds the event being parsed, so a line costs no
+//! allocation; `advance` and the accessors read an event without copying it,
+//! `next` returns an owned `SseItem`.
+use std::io
+use std::io::Read
+use std::mem
+use std::time::Duration
+
+use pkg::conn::shift
+
+/// A dispatched event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    /// The `event:` field, `message` when the event had none.
+    pub event: String
+    /// The `data:` lines joined by LF.
+    pub data: String
+    /// The last event ID (it carries over from earlier events).
+    pub id: String
+    /// The `retry:` field of this event, when it had a valid one.
+    pub retry: Option<Duration>
+}
+
+/// What `next` read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SseItem {
+    Event(Event)
+    /// A `:` line, without the colon (and one leading space): a keep-alive.
+    Comment(String)
+}
+
+/// What `advance` read; the reader's accessors hold its text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Event
+    Comment
+}
+
+/// Reads events from `R`.
+pub struct EventReader<R> {
+    inner: R
+    buf: Vec<u8>
+    /// The current event's first line in `buf`.
+    block: usize
+    /// The next line to parse.
+    pos: usize
+    /// The end of the bytes read.
+    end: usize
+    eof: bool
+    started: bool
+    /// The last line ended in a CR: an LF first thing is its pair.
+    skip_lf: bool
+    data: Vec<u8>
+    data_lines: usize
+    kind: Vec<u8>
+    last_id: Vec<u8>
+    text: Vec<u8>
+    retry: Option<u64>
+    block_retry: Option<u64>
+    max: usize
+    events: u64
+}
+
+impl<R> EventReader<R> where R: Read {
+    /// A reader allowing events of up to 16 MiB.
+    pub fn new(inner: R) -> EventReader<R> {
+        EventReader::with_limit(inner, 16 << 20)
+    }
+    /// A reader that fails (`InvalidData`) on an event (its lines, line ends
+    /// included, not the blank line that ends it) or a line larger than `max`
+    /// bytes; a comment between events is not part of one.
+    pub fn with_limit(inner: R, max: usize) -> EventReader<R> {
+        EventReader {
+            inner,
+            buf: vec![0u8; 16384],
+            block: 0,
+            pos: 0,
+            end: 0,
+            eof: false,
+            started: false,
+            skip_lf: false,
+            data: Vec::new(),
+            data_lines: 0,
+            kind: Vec::new(),
+            last_id: Vec::new(),
+            text: Vec::new(),
+            retry: None,
+            block_retry: None,
+            max,
+            events: 0,
+        }
+    }
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+    /// The next event or comment, `None` at the end of the stream.
+    pub fn next(&mut self) -> Result<Option<SseItem>, io::Error> {
+        match self.advance()? {
+            None => Ok(None)
+            Some(Kind::Comment) => Ok(Some(SseItem::Comment(self.comment().to_string())))
+            Some(Kind::Event) => {
+                Ok(
+                    Some(
+                        SseItem::Event(
+                            Event {
+                                event: self.event_type().to_string(),
+                                data: self.data().to_string(),
+                                id: self.last_id().to_string(),
+                                retry: match self.block_retry {
+                                    Some(ms) => Some(Duration::from_millis(ms))
+                                    None => None
+                                },
+                            },
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+    /// The event type of the event `advance` returned.
+    pub fn event_type(&self) -> &str {
+        if self.kind.is_empty() {
+            return "message"
+        }
+        utf8(&self.kind)
+    }
+    /// The data of the event `advance` returned.
+    pub fn data(&self) -> &str {
+        utf8(&self.data)
+    }
+    /// The last event ID.
+    pub fn last_id(&self) -> &str {
+        utf8(&self.last_id)
+    }
+    /// The comment `advance` returned.
+    pub fn comment(&self) -> &str {
+        utf8(&self.text)
+    }
+    /// The reconnection time the stream last set.
+    pub fn retry(&self) -> Option<Duration> {
+        match self.retry {
+            Some(ms) => Some(Duration::from_millis(ms))
+            None => None
+        }
+    }
+    /// Events dispatched so far.
+    pub fn events(&self) -> u64 {
+        self.events
+    }
+    /// At the end of the stream, the bytes of an event that was never
+    /// terminated by an empty line (dropped, as the spec says): non-empty
+    /// means the stream was cut short.
+    pub fn partial(&self) -> &[u8] {
+        if !self.eof {
+            return &self.buf[..0]
+        }
+        &self.buf[self.block..self.end]
+    }
+    /// Reads to the next event or comment.
+    pub fn advance(&mut self) -> Result<Option<Kind>, io::Error> {
+        if self.pos == self.block {
+            // A new event starts: last event's text goes.
+            self.data.clear()
+            self.data_lines = 0
+            self.kind.clear()
+            self.block_retry = None
+        }
+        loop {
+            if !self.started && !self.strip_bom()? {
+                return Ok(None)
+            }
+            if self.skip_lf && self.pos < self.end {
+                if self.buf[self.pos] == 10 {
+                    self.pos += 1
+                    if self.pos - 1 == self.block {
+                        self.block = self.pos
+                    }
+                }
+                self.skip_lf = false
+            }
+            // The next line end: LF, CR or CR LF.
+            let lf = mem::find_byte(&self.buf[..self.end], 10, self.pos)
+            let scan_to = if lf < self.end {
+                lf
+            } else {
+                self.end
+            }
+            let cr = mem::find_byte(&self.buf[..scan_to], 13, self.pos)
+            let (line_end, next) = if cr < scan_to {
+                if cr + 1 < self.end {
+                    (
+                        cr,
+                        if self.buf[cr + 1] == 10 {
+                            cr + 2
+                        } else {
+                            cr + 1
+                        },
+                    )
+                } else if self.eof {
+                    (cr, cr + 1)
+                } else {
+                    // A CR at the end of what was read: a line end whose LF,
+                    // if any, comes with the next read.
+                    self.skip_lf = true
+                    (cr, cr + 1)
+                }
+            } else if lf < self.end {
+                (lf, lf + 1)
+            } else {
+                if self.eof {
+                    // An unterminated last line is dropped with its event.
+                    return Ok(None)
+                }
+                self.fill()?
+                continue
+            }
+            let start = self.pos
+            self.pos = next
+            if start == line_end {
+                // An empty line dispatches.
+                self.block = self.pos
+                if self.data_lines == 0 {
+                    self.data.clear()
+                    self.kind.clear()
+                    self.block_retry = None
+                    continue
+                }
+                // The data's last LF goes.
+                let _ = self.data.pop()
+                if std::str::from_utf8(&self.data).is_err() {
+                    self.data = String::from_utf8_lossy(&self.data).as_bytes().to_vec()
+                }
+                self.events += 1
+                return Ok(Some(Kind::Event))
+            }
+            // One event, comments and all, is at most `max` bytes.
+            if self.pos - self.block > self.max {
+                return Err(
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        &format("an event is larger than {} bytes", self.max),
+                    ),
+                )
+            }
+            if self.line(start, line_end) {
+                // A comment between events belongs to none: it costs nothing.
+                if start == self.block {
+                    self.block = self.pos
+                }
+                return Ok(Some(Kind::Comment))
+            }
+        }
+    }
+    /// One non-empty line; true for a comment.
+    fn line(&mut self, start: usize, end: usize) -> bool {
+        let line = &self.buf[start..end]
+        let colon = mem::find_byte(line, b':', 0)
+        if colon == 0 {
+            let mut from = 1
+            if line.len() > 1 && line[1] == b' ' {
+                from = 2
+            }
+            self.text.clear()
+            self.text.extend_from_slice(&line[from..])
+            if std::str::from_utf8(&self.text).is_err() {
+                self.text = String::from_utf8_lossy(&self.text).as_bytes().to_vec()
+            }
+            return true
+        }
+        let (name, value) = if colon < line.len() {
+            let mut from = colon + 1
+            if from < line.len() && line[from] == b' ' {
+                from += 1
+            }
+            (&line[..colon], &line[from..])
+        } else {
+            (line, &line[line.len()..])
+        }
+        if name == b"data" {
+            self.data.extend_from_slice(value)
+            self.data.push(10)
+            self.data_lines += 1
+        } else if name == b"event" {
+            self.kind.clear()
+            self.kind.extend_from_slice(value)
+            if std::str::from_utf8(&self.kind).is_err() {
+                self.kind = String::from_utf8_lossy(&self.kind).as_bytes().to_vec()
+            }
+        } else if name == b"id" {
+            if !value.contains(&0) {
+                self.last_id.clear()
+                self.last_id.extend_from_slice(value)
+                if std::str::from_utf8(&self.last_id).is_err() {
+                    self.last_id = String::from_utf8_lossy(&self.last_id).as_bytes().to_vec()
+                }
+            }
+        } else if name == b"retry" {
+            if !value.is_empty() && value.len() < 20 &&
+                value.iter().all(fn(byte) { *byte >= b'0' && *byte <= b'9' }) {
+                let mut ms: u64 = 0
+                for &byte in value {
+                    ms = ms * 10 + (byte - b'0') as u64
+                }
+                self.retry = Some(ms)
+                self.block_retry = Some(ms)
+            }
+        }
+        false
+    }
+    /// Skips a UTF-8 BOM at the very start; false at an empty stream.
+    fn strip_bom(&mut self) -> Result<bool, io::Error> {
+        while self.end < 3 && !self.eof {
+            self.fill()?
+        }
+        self.started = true
+        if self.end >= 3 && self.buf[0] == 239 && self.buf[1] == 187 && self.buf[2] == 191 {
+            self.pos = 3
+            self.block = 3
+        }
+        Ok(self.end > self.pos || !self.eof)
+    }
+    /// Reads more, keeping the current event; past `max` bytes it fails.
+    fn fill(&mut self) -> Result<(), io::Error> {
+        if self.block > 0 && (self.end == self.buf.len() || self.block == self.end) {
+            let keep = self.end - self.block
+            shift(&mut self.buf, self.block, self.end)
+            self.pos -= self.block
+            self.end = keep
+            self.block = 0
+        }
+        // Called with no line end in `pos..end`: `block..end` is all one event.
+        if self.end - self.block > self.max {
+            return Err(
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    &format("an event is larger than {} bytes", self.max),
+                ),
+            )
+        }
+        if self.end == self.buf.len() {
+            let mut grown = self.buf.len() * 2
+            if grown > self.max + 1 {
+                grown = self.max + 1
+            }
+            if grown <= self.buf.len() {
+                grown = self.buf.len() + 1
+            }
+            self.buf.resize(grown, 0)
+        }
+        let mut stalls = 0
+        loop {
+            let end = self.end
+            match self.inner.read(&mut self.buf[end..]) {
+                Ok(0) => {
+                    self.eof = true
+                    return Ok(())
+                }
+                Ok(count) => {
+                    self.end += count
+                    return Ok(())
+                }
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        // A reader that keeps failing this way is stuck, not interrupted.
+                        stalls += 1
+                        if stalls <= MAX_INTERRUPTS {
+                            continue
+                        }
+                        return Err(
+                            io::Error::new(
+                                io::ErrorKind::Other,
+                                &format(
+                                    "the reader was interrupted {stalls} times without data: {error}",
+                                ),
+                            ),
+                        )
+                    }
+                    return Err(error)
+                }
+            }
+        }
+    }
+}
+
+/// How many `Interrupted` reads in a row `fill` retries before it gives up.
+const MAX_INTERRUPTS: u32 = 64
+
+/// `bytes` as text; the reader keeps only valid UTF-8 in its fields.
+fn utf8(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap_or("")
+}

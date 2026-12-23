@@ -1,0 +1,27 @@
+fn first() -> i32 {
+    let count = 3
+    cout + 1 //~ E0409 3:5
+}
+
+fn second(v: Vec<i32>) -> usize {
+    v.lenght() //~ E0715 7:7
+}
+
+fn same_body(v: Vec<i32>) -> usize {
+    let n = zzz + 1 //~ E0409 11:13
+    let m: i32 = "s" //~ E0710 12:18
+    v.lenght() //~ E0715 13:7
+}
+
+fn cascade_free() {
+    let c = fn(k) { k + nope } //~ E0409 17:25
+    let d = Foo::A(1) //~ E0409 18:13
+    match d {
+        Foo::A(z) => z //~ E0409 20:9
+        _ => 1
+    }
+}
+
+fn main() {
+    println("{} {}", first(), second(vec![1]))
+}

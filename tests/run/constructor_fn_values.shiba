@@ -1,0 +1,44 @@
+//! stdout:
+//! 3
+//! Ok(1) Err(Parse("empty"))
+//! Parse("x")
+//! Some(3) None
+//! [Some(1), Some(2)]
+//! exit: 0
+// A tuple struct's or a tuple variant's constructor is a value of type
+// `fn(F..) -> Self`, so it goes where a `fn` pointer does — an argument, a
+// `let` with a written type, a `map_err`.
+// Each form must compile, with no E0710 "found `fn W`".
+#[derive(Debug)]
+enum E {
+    Parse(String)
+    Io(i32)
+}
+
+struct W(i32)
+
+fn parse(s: &str) -> Result<usize, String> {
+    if s.is_empty() {
+        Err("empty".to_string())
+    } else {
+        Ok(s.len())
+    }
+}
+
+fn main() {
+    // A tuple struct's constructor as a `fn` value.
+    let wrap: fn(i32) -> W = W
+    println("{}", wrap(3).0)
+    // A tuple variant's constructor passed to `map_err`.
+    let ok: Result<usize, E> = parse("a").map_err(E::Parse)
+    let bad: Result<usize, E> = parse("").map_err(E::Parse)
+    println("{:?} {:?}", ok, bad)
+    // The same constructor stored in a `let`.
+    let ctor: fn(String) -> E = E::Parse
+    println("{:?}", ctor("x".to_string()))
+    // A generic variant's constructor is a value too.
+    let some: fn(i32) -> Option<i32> = Option::Some
+    println("{:?} {:?}", some(3), some(3).filter(|v| *v > 9))
+    let mapped: Vec<Option<i32>> = vec![1, 2].iter().map(|v| Some(*v)).collect()
+    println("{:?}", mapped)
+}

@@ -1,0 +1,54 @@
+// A write or `&mut` through a `*const` is E0809; `*mut` is fine.
+struct S {
+    p: *const i32
+}
+
+fn bad_borrow(p: *const i32) {
+    unsafe {
+        let r = &mut *p //~ E0809 8:17
+        *r = 1
+    }
+}
+
+fn bad_write(p: *const i32) {
+    unsafe {
+        *p = 1 //~ E0809 15:9
+    }
+}
+
+fn bad_field(s: &S) {
+    unsafe {
+        let r = &mut *s.p //~ E0809 21:17
+        *r = 1
+    }
+}
+
+fn bad_call(p: *const Box<dyn FnMut()>) {
+    unsafe {
+        (*p)() //~ E0809 28:9
+    }
+}
+
+fn ok_mut(p: *mut i32) {
+    unsafe {
+        let r = &mut *p
+        *r = 1
+        *p = 2
+    }
+}
+
+fn ok_read(p: *const i32) -> i32 {
+    unsafe { *p }
+}
+
+fn ok_call(p: *mut Box<dyn FnMut()>) {
+    unsafe {
+        (*p)()
+    }
+}
+
+fn main() {
+    let mut x = 1
+    ok_mut(&mut x as *mut i32)
+    println("{}", ok_read(&x as *const i32))
+}

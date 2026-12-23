@@ -1,0 +1,17 @@
+fn len(ref s: String) -> usize {
+    s.len()
+}
+
+fn bump(ref mut n: i32) {
+    *n += 1
+}
+
+fn main() {
+    let a = 1
+    if a > 0 {
+        bump(a)
+    }
+    else {
+        println("{}", len(String::new()))
+    }
+}

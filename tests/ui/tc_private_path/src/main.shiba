@@ -1,0 +1,13 @@
+// A private item reached by a full path is `E0407`, in every position.
+fn main() {
+    let a = pkg::geometry::secret() //~ E0407
+    let b = pkg::geometry::HIDDEN //~ E0407
+    let c: pkg::geometry::Closed = pkg::geometry::Closed { a: 1 } //~ E0407
+    //~^ E0407
+    let d = pkg::geometry::Shape::make() //~ E0407
+    match 1 {
+        pkg::geometry::HIDDEN => {} //~ E0407
+        _ => {}
+    }
+    let e = pkg::geometry::open() + pkg::geometry::Shape::new().a
+}

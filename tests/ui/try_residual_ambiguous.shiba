@@ -1,0 +1,32 @@
+// An unannotated `map_err` closure returning another type is not the
+// function's error, and a closure's open return is never bound to it.
+
+struct Response {
+    code: i32
+}
+
+struct Why {
+    message: String
+}
+
+fn check(n: i32) -> Result<i32, Why> {
+    Err(Why { message: n.to_string() })
+}
+
+fn unrelated(n: i32) -> Response {
+    let value = check(n).map_err(fn(why) { why.message })?
+//~ E0717 17:17
+    Response { code: value }
+}
+
+fn open(n: i32) -> Response {
+    let value = check(n).map_err(fn(why) { Default::default() })?
+//~ E0717 23:17
+//~ E0722 23:44
+    Response { code: value }
+}
+
+fn main() {
+    println("{}", unrelated(1).code)
+    println("{}", open(1).code)
+}

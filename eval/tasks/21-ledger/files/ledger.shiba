@@ -1,0 +1,34 @@
+use std::collections::Map
+
+pub struct Entry {
+    pub category: String
+    pub amount: i64
+}
+
+/// The sum of each category's amounts, sorted by category.
+pub fn totals(entries: &Vec<Entry>) -> Vec<(String, i64)> {
+    let mut sums: Map<String, i64> = Map::new()
+    for e in entries.iter() {
+        let running = match sums.get(&e.category) {
+            Some(value) => {
+                *value
+            }
+            None => {
+                0
+            }
+        }
+        sums.insert(e.category.clone(), running + e.amount)
+    }
+    let mut out: Vec<(String, i64)> = sums.into_iter().collect()
+    out.sort_by(fn(a: &(String, i64), b: &(String, i64)) -> Ordering { a.0.cmp(&b.0) })
+    out
+}
+
+/// The sum of every amount.
+pub fn total(entries: &Vec<Entry>) -> i64 {
+    let mut sum: i64 = 0
+    for e in entries.iter() {
+        sum += e.amount
+    }
+    sum
+}

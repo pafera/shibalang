@@ -1,0 +1,24 @@
+//! stdout:
+//! written through the handle
+//! and the lock
+//! fd 1 2
+//! exit: 0
+// `io::stdout()` and `io::stderr()` are `Write` handles; `stdout_fd()`
+// and `stderr_fd()` are the raw descriptors.
+
+use std::io
+use std::io::Write
+
+fn main() {
+    let mut out = io::stdout()
+    match out.write_all("written through the handle\n".as_bytes()) {
+        Ok(_) => {}
+        Err(_) => {}
+    }
+    let mut locked = out.lock()
+    match locked.write_all("and the lock\n".as_bytes()) {
+        Ok(_) => {}
+        Err(_) => {}
+    }
+    println("fd {} {}", io::stdout_fd(), io::stderr_fd())
+}

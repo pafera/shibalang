@@ -1,0 +1,5 @@
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+fn mk(s: &str) -> Box<dyn Get<&'static str> + '_> { Box::new(W { x: s }) }
+fn main() { let s = String::from("zz"); let b = mk(s.as_str()); let r = b.get(); drop(b); drop(s); println("{r}") }

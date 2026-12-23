@@ -1,0 +1,29 @@
+use pkg::geo::deep
+struct Count { n: u32 }
+// about geo
+pub mod geo {
+use std::fmt
+    // area
+    pub(package) fn area(w: i32, h: i32) -> i32 { return w * h }
+    pub mod deep {
+        pub fn one() -> i32 { return 1 }
+        // last
+    }
+
+
+    mod empty {}
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn holes() {
+        let v: Vec<_> = Vec::from(&[1])
+        let n = v.iter().map(fn(x) { *x }).collect::<Vec<_>>().len() as _
+        let m: u8 = n
+        for c in (Count { n: 1 }).n..3 {
+            println("{}", c)
+        }
+        if (Count { n: 2 }).n == 2 { println("{}", m) }
+        return
+    }
+}

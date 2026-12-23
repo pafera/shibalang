@@ -1,0 +1,31 @@
+//! stdout:
+//! dir true
+//! removed true
+//! file true
+//! persisted true kept
+//! keep true
+//! exit: 0
+
+use std::fs::NamedTempFile
+use std::fs::TempDir
+use std::io::Write
+
+fn main() {
+    let path = {
+        let dir = TempDir::with_prefix("shiba-run").unwrap()
+        std::fs::write(dir.path().join("f").as_str(), "x").unwrap()
+        println("dir {}", std::fs::exists(dir.path().as_str()))
+        dir.path().clone()
+    }
+    println("removed {}", !std::fs::exists(path.as_str()))
+    let dir = TempDir::new().unwrap()
+    let mut file = NamedTempFile::new_in(dir.path()).unwrap()
+    file.file().write_all("kept".as_bytes()).unwrap()
+    println("file {}", std::fs::exists(file.path().as_str()))
+    let target = dir.path().join("out")
+    file.persist(target.as_str()).unwrap()
+    println("persisted {} {}", std::fs::exists(target.as_str()), std::fs::read_to_string(target.as_str()).unwrap())
+    let kept = dir.keep()
+    println("keep {}", std::fs::exists(kept.as_str()))
+    std::fs::remove_dir_all(kept.as_str()).unwrap()
+}

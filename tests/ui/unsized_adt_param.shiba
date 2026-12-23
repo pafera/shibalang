@@ -1,0 +1,12 @@
+//! A struct or enum takes an unsized argument only for a `?Sized`
+//! parameter that no field holds by value.
+
+struct Boxed<T> where T: ?Sized { b: Box<T> }
+
+struct Plain<T> { b: Box<T> }
+
+fn ok(x: &Boxed<str>) {}
+
+fn bad(x: &Plain<str>) {} //~ E0744 10:1
+
+fn main() {}

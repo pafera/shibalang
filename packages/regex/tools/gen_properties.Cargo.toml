@@ -1,0 +1,18 @@
+[package]
+name = "gen_properties"
+version = "0.0.0"
+edition = "2021"
+
+[[bin]]
+name = "gen_properties"
+path = "gen_properties.rs"
+
+[[bin]]
+name = "gen_size_limit"
+path = "gen_size_limit.rs"
+
+[dependencies]
+regex = "=1.12.4"
+regex-syntax = "=0.8.11"
+
+[workspace]

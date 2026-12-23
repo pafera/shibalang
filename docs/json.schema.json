@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/pafera/shibalang/main/docs/json.schema.json",
+  "title": "A shibac diagnostic",
+  "description": "SPEC §11.2. `shibac check --json` prints one of these per line. A key this schema does not declare is a bug: `crates/shiba_diag/src/schema.rs` fails on a `with_extra` call whose key is missing here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "severity", "message", "spans", "explain"],
+  "properties": {
+    "code": {
+      "type": "string",
+      "description": "A stable code; `shibac explain <code>` prints its page."
+    },
+    "severity": { "type": "string", "enum": ["error", "warning", "note"] },
+    "message": { "type": "string" },
+    "explain": { "type": "string" },
+    "spans": { "type": "array", "items": { "$ref": "#/$defs/span" } },
+    "fix": {
+      "$ref": "#/$defs/fix",
+      "description": "The fix to apply: the certain one when there is one, else the first likely one."
+    },
+    "fixes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/edit" },
+      "description": "Every certain edit, when the fix is more than one edit."
+    },
+    "accepted": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "`E0013`: the `name!` spellings the parser accepts."
+    },
+    "byte_offset": {
+      "type": "integer",
+      "description": "`E0009`: the offset of the first byte that is not UTF-8."
+    },
+    "idiom": {
+      "type": "string",
+      "description": "`W0008`: which longer spelling this is (`shibac explain W0008`)."
+    },
+    "missing": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "The match arms or variants a non-exhaustive pattern leaves out."
+    },
+    "note": { "type": "string", "description": "An extra remark under the message." },
+    "output": {
+      "type": "string",
+      "description": "`E1014`/`E1016`: what the linker or the C compiler printed."
+    },
+    "spelling": {
+      "type": "string",
+      "description": "`W0006`: which accepted Rust spelling this is (SPEC §2.1)."
+    },
+    "suggestion": {
+      "type": "string",
+      "description": "The canonical form to write instead, when a fix cannot express it."
+    }
+  },
+  "$defs": {
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end", "line", "col"],
+      "properties": {
+        "file": { "type": "string" },
+        "start": { "type": "integer", "description": "Byte offset, inclusive." },
+        "end": { "type": "integer", "description": "Byte offset, exclusive." },
+        "line": { "type": "integer", "description": "1-based." },
+        "col": { "type": "integer", "description": "1-based." }
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "at", "text"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["insert", "replace", "delete", "create"] },
+        "at": { "type": "integer", "description": "Byte offset the edit applies at." },
+        "file": {
+          "type": "string",
+          "description": "The file `at` is in, when it is not `spans[0]`'s."
+        },
+        "text": { "type": "string" },
+        "path": {
+          "type": "string",
+          "description": "`create`: the file to write, relative to the package root."
+        }
+      }
+    },
+    "fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "at", "text", "confidence"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["insert", "replace", "delete", "create"] },
+        "at": { "type": "integer" },
+        "file": {
+          "type": "string",
+          "description": "The file `at` is in, when it is not `spans[0]`'s."
+        },
+        "text": { "type": "string" },
+        "path": {
+          "type": "string",
+          "description": "`create`: the file to write, relative to the package root."
+        },
+        "confidence": { "type": "string", "enum": ["certain", "likely"] }
+      }
+    }
+  }
+}

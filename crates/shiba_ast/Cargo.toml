@@ -1,0 +1,16 @@
+[package]
+name = "shiba_ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+shiba_span.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

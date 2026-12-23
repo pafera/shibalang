@@ -1,0 +1,171 @@
+//! stdout:
+//! V(3) V(3.5) V(3)
+//! V(3) V(3.5) V(7)
+//! V(5) V(3) V(3.5)
+//! V(21) V(21.0)
+//! V(2) V(7) V(true) V(true)
+//! V(48) V(8) V(16)
+//! V(-1) V(-1.5) V(254) V(false)
+//! V(56)
+//! V(2.0)
+//! V(255)
+// A bound on an operator trait holds for the primitives, in each operator form.
+use std::ops::{Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitXor, Div, Mul, MulAssign, Neg, Not, Rem, Shl, ShlAssign, Shr, Sub, SubAssign}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct V<T>(T)
+
+impl<T> Add for V<T> where T: Add {
+    type Output = V<T::Output>
+    fn add(self, o: V<T>) -> V<T::Output> {
+        V(self.0 + o.0)
+    }
+}
+
+impl<'a, T> Add<&'a V<T>> for &'a V<T> where T: Copy + Add<Output = T> {
+    type Output = V<T>
+    fn add(self, o: &'a V<T>) -> V<T> {
+        V(self.0 + o.0)
+    }
+}
+
+impl<T> Sub for V<T> where T: Sub<Output = T> {
+    type Output = V<T>
+    fn sub(self, o: V<T>) -> V<T> {
+        V(self.0 - o.0)
+    }
+}
+
+impl<T> Rem for V<T> where T: Rem<Output = T> {
+    type Output = V<T>
+    fn rem(self, o: V<T>) -> V<T> {
+        V(self.0 % o.0)
+    }
+}
+
+impl<T> Div<T> for V<T> where T: Div<Output = T> + Copy {
+    type Output = V<T>
+    fn div(self, o: T) -> V<T> {
+        V(self.0 / o)
+    }
+}
+
+impl<T, U> Mul<U> for V<T> where T: Mul<U> {
+    type Output = V<T::Output>
+    fn mul(self, o: U) -> V<T::Output> {
+        V(self.0 * o)
+    }
+}
+
+impl<T> BitAnd for V<T> where T: BitAnd<Output = T> {
+    type Output = V<T>
+    fn bitand(self, o: V<T>) -> V<T> {
+        V(self.0 & o.0)
+    }
+}
+
+impl<T> BitOr for V<T> where T: BitOr<Output = T> {
+    type Output = V<T>
+    fn bitor(self, o: V<T>) -> V<T> {
+        V(self.0 | o.0)
+    }
+}
+
+impl<T> BitXor for V<T> where T: BitXor<Output = T> {
+    type Output = V<T>
+    fn bitxor(self, o: V<T>) -> V<T> {
+        V(self.0 ^ o.0)
+    }
+}
+
+impl<T> Shl<u32> for V<T> where T: Shl<u32, Output = T> {
+    type Output = V<T>
+    fn shl(self, o: u32) -> V<T> {
+        V(self.0 << o)
+    }
+}
+
+impl<T, S> Shr<S> for V<T> where T: Shr<S, Output = T> {
+    type Output = V<T>
+    fn shr(self, o: S) -> V<T> {
+        V(self.0 >> o)
+    }
+}
+
+impl<T> Neg for V<T> where T: Neg<Output = T> {
+    type Output = V<T>
+    fn neg(self) -> V<T> {
+        V(-self.0)
+    }
+}
+
+impl<T> Not for V<T> where T: Not<Output = T> {
+    type Output = V<T>
+    fn not(self) -> V<T> {
+        V(!self.0)
+    }
+}
+
+impl<T> AddAssign for V<T> where T: AddAssign {
+    fn add_assign(&mut self, o: V<T>) {
+        self.0 += o.0
+    }
+}
+
+impl<'a, T> SubAssign<&'a V<T>> for V<T> where T: SubAssign<&'a T> {
+    fn sub_assign(&mut self, o: &'a V<T>) {
+        self.0 -= &o.0
+    }
+}
+
+impl<T> MulAssign<T> for V<T> where T: MulAssign + Copy {
+    fn mul_assign(&mut self, o: T) {
+        self.0 *= o
+    }
+}
+
+impl<T> BitAndAssign for V<T> where T: BitAndAssign {
+    fn bitand_assign(&mut self, o: V<T>) {
+        self.0 &= o.0
+    }
+}
+
+impl<T> ShlAssign<u8> for V<T> where T: ShlAssign<u8> {
+    fn shl_assign(&mut self, o: u8) {
+        self.0 <<= o
+    }
+}
+
+fn sum<T>(a: V<T>, b: V<T>) -> V<T> where T: Copy + Add<Output = T> {
+    a + b + a
+}
+
+fn main() {
+    println("{:?} {:?} {:?}", V(1) + V(2), V(1.5) + V(2.0), V(1u8) + V(2))
+    println("{:?} {:?} {:?}", &V(1) + &V(2), &V(1.5f32) + &V(2.0), sum(V(1i16), V(5)))
+    println("{:?} {:?} {:?}", V(7) - V(2), V(7) % V(4), V(7.0) / 2.0)
+    println("{:?} {:?}", V(7) * 3, V(7.0f32) * 3.0)
+    println(
+        "{:?} {:?} {:?} {:?}",
+        V(6) & V(3),
+        V(6u8) | V(1),
+        V(true) ^ V(false),
+        V(false) | V(true),
+    )
+    println("{:?} {:?} {:?}", V(6) << 3, V(64u64) >> 3u8, V(64i128) >> 2)
+    println("{:?} {:?} {:?} {:?}", -V(1), -V(1.5), !V(1u8), !V(true))
+    let mut a = V(10)
+    a += V(5)
+    a -= &V(1)
+    a *= 2
+    a &= V(0xfe)
+    a <<= 1
+    println("{a:?}")
+    let mut f = V(1.0f32)
+    f += V(0.5)
+    f -= &V(1.0)
+    f *= 4.0
+    println("{f:?}")
+    let x = V(200u8) + V(55)
+    println("{x:?}")
+}

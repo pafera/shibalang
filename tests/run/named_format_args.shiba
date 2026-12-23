@@ -1,0 +1,25 @@
+//! stdout:
+//! 1-2
+//!     1|"hi"
+//! 5 6
+//! 3 3
+//! 100 200
+//! a=7 b=8 c=9
+//! exit: 0
+// Rust's named format arguments: `name = value` after the positional
+// ones, `{name}` and `{name:spec}` resolving to the named argument.
+fn main() {
+    println("{x}-{y}", x = 1, y = 2)
+    // A spec rides along with the name.
+    println("{a:>5}|{b:?}", a = 1, b = "hi")
+    // A named argument is also reachable by position, as in Rust.
+    println("{0} {1}", x = 5, y = 6)
+    // One name in two holes.
+    println("{n} {n}", n = 3)
+    // A local hole and a named one in the same template.
+    let z = 100
+    println("{z} {w}", w = 200)
+    // Positional, named, then a local hole: each resolves where it should.
+    let tail = 9
+    println("a={a} b={b} c={c}", a = 7, b = 8, c = tail)
+}

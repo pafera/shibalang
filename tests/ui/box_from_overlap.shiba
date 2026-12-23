@@ -1,0 +1,24 @@
+// See box_from_std; rustc twins checked.
+// Rejected: a second impl of what std already has, and duplicate inherent
+// methods whose impls share a parameter name (rustc E0119, E0592).
+struct S {}
+impl From<S> for Box<S> {
+//~ E0119 5:1
+    fn from(s: S) -> Box<S> {
+        Box::new(s)
+    }
+}
+struct P<A, B> {
+    a: A,
+//~ W0006 12:9
+//~ fix: 
+    b: B
+}
+impl<T> P<T, u8> {
+    fn m(&self) {}
+}
+impl<T> P<u16, T> {
+    fn m(&self) {}
+//~ E0724 21:5
+}
+fn main() {}

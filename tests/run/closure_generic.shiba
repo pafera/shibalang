@@ -1,0 +1,28 @@
+//! stdout:
+//! 42
+//! 3
+//! 10
+//! exit: 0
+fn apply<F>(f: F, value: i32) -> i32 where F: Fn(i32) -> i32 {
+    f(value)
+}
+
+fn apply_twice<F>(f: F) where F: FnMut() {
+    let mut f = f
+    f()
+    f()
+}
+
+fn consume<F>(f: F) -> usize where F: FnOnce() -> usize {
+    f()
+}
+
+fn main() {
+    let offset = 21
+    println("{}", apply(fn(x: i32) -> i32 { x + offset }, 21))
+    let mut count = 1
+    apply_twice(fn() { count += 1 })
+    println("{count}")
+    let text = String::from("0123456789")
+    println("{}", consume(move fn() -> usize { text.len() }))
+}

@@ -1,0 +1,53 @@
+// Borrows a closure stores between its captures, `extend` stores, a
+// `RefCell` guard holds, and a closure's borrow of its own captures.
+
+use std::cell::RefCell
+
+fn captured_store() {
+    let mut data = vec![1, 2, 3]
+    let mut out: Vec<&i32> = Vec::new()
+    let mut f = fn() { out.push(&data[0]) }
+    f()
+    data.push(4) //~ E0802 11:5
+    println("{out:?}")
+}
+
+fn extend_store() {
+    let mut words: Vec<&str> = Vec::new()
+    {
+        let text: String = "a b c"
+        words.extend(text.split(' ')) //~ E0805 19:22
+    }
+    println("{words:?}")
+}
+
+fn guard_store() {
+    let c: RefCell<Vec<&String>> = RefCell::new(Vec::new())
+    {
+        let s: String = "a"
+        c.borrow_mut().push(&s) //~ E0805 28:29
+    }
+    println("{}", c.borrow().len())
+}
+
+fn guard_outlives() {
+    let c = RefCell::new(vec![1])
+    let g = c.borrow_mut()
+    drop(c) //~ E0804 36:5
+    println("{:?}", *g)
+}
+
+fn escapes() {
+    let mut count = 0
+    let mut f = fn() -> &mut i32 { &mut count } //~ E0805 42:34
+    let a = f()
+    *a += 1
+}
+
+fn main() {
+    captured_store()
+    extend_store()
+    guard_store()
+    guard_outlives()
+    escapes()
+}

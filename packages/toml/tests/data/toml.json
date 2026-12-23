@@ -1,0 +1,2253 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "json": {}
+      },
+      "input": "",
+      "kind": "parse",
+      "label": "empty",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {}
+      }
+    },
+    {
+      "expected": {
+        "json": {}
+      },
+      "input": "# just a comment\n",
+      "kind": "parse",
+      "label": "only_comment",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {}
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "b": true,
+          "f": 1.5,
+          "n": 1,
+          "title": "TOML"
+        }
+      },
+      "input": "title = \"TOML\"\nn = 1\nf = 1.5\nb = true\n",
+      "kind": "parse",
+      "label": "basic",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "b": true,
+          "f": 1.5,
+          "n": 1,
+          "title": "TOML"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": {
+              "y": 2
+            },
+            "x": 1
+          },
+          "c": {
+            "z": 3
+          }
+        }
+      },
+      "input": "[a]\nx = 1\n[a.b]\ny = 2\n[c]\nz = 3\n",
+      "kind": "parse",
+      "label": "tables",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": {
+              "y": 2
+            },
+            "x": 1
+          },
+          "c": {
+            "z": 3
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": {
+              "c": 1,
+              "d": 2
+            },
+            "e": 3
+          },
+          "q.k": {
+            "x": 4
+          }
+        }
+      },
+      "input": "a.b.c = 1\na.b.d = 2\na.e = 3\n\"q.k\".x = 4\n",
+      "kind": "parse",
+      "label": "dotted_keys",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": {
+              "c": 1,
+              "d": 2
+            },
+            "e": 3
+          },
+          "q.k": {
+            "x": 4
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": 1,
+            "c": {
+              "d": 2
+            }
+          }
+        }
+      },
+      "input": "a.b = 1\n[a.c]\nd = 2\n",
+      "kind": "parse",
+      "label": "dotted_then_table",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": 1,
+            "c": {
+              "d": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "p": {
+            "x": 1,
+            "y": 2,
+            "z": {
+              "w": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "input": "p = { x = 1, y = 2, z = { w = [1, 2] } }\n",
+      "kind": "parse",
+      "label": "inline_table",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "p": {
+            "x": 1,
+            "y": 2,
+            "z": {
+              "w": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "p": {
+            "x": 1,
+            "y": 2
+          }
+        }
+      },
+      "input": "p = {\n  x = 1,\n  y = 2,\n}\n",
+      "kind": "parse",
+      "label": "inline_table_multiline_trailing_comma_1_1",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "p": {
+            "x": 1,
+            "y": 2
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "p": [
+            {
+              "n": "a"
+            },
+            {
+              "n": "b",
+              "sub": {
+                "k": 1
+              }
+            },
+            {
+              "n": "c"
+            }
+          ]
+        }
+      },
+      "input": "[[p]]\nn = \"a\"\n[[p]]\nn = \"b\"\n[p.sub]\nk = 1\n[[p]]\nn = \"c\"\n",
+      "kind": "parse",
+      "label": "array_of_tables",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "p": [
+            {
+              "n": "a"
+            },
+            {
+              "n": "b",
+              "sub": {
+                "k": 1
+              }
+            },
+            {
+              "n": "c"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": [
+              {
+                "c": [
+                  {
+                    "y": 2
+                  }
+                ],
+                "x": 1
+              },
+              {
+                "x": 3
+              }
+            ]
+          }
+        }
+      },
+      "input": "[[a.b]]\nx = 1\n[[a.b.c]]\ny = 2\n[[a.b]]\nx = 3\n",
+      "kind": "parse",
+      "label": "nested_aot",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": [
+              {
+                "c": [
+                  {
+                    "y": 2
+                  }
+                ],
+                "x": 1
+              },
+              {
+                "x": 3
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": [
+            1,
+            2,
+            3
+          ],
+          "b": [
+            "x",
+            "y"
+          ],
+          "c": [
+            [
+              1,
+              2
+            ],
+            [
+              "a"
+            ]
+          ],
+          "d": [
+            1,
+            2
+          ],
+          "e": [],
+          "f": [
+            1,
+            2
+          ]
+        }
+      },
+      "input": "a = [1, 2, 3]\nb = [\"x\", \"y\"]\nc = [[1, 2], [\"a\"]]\nd = [ 1, 2, ]\ne = []\nf = [\n  1, # c\n  2,\n]\n",
+      "kind": "parse",
+      "label": "arrays",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": [
+            1,
+            2,
+            3
+          ],
+          "b": [
+            "x",
+            "y"
+          ],
+          "c": [
+            [
+              1,
+              2
+            ],
+            [
+              "a"
+            ]
+          ],
+          "d": [
+            1,
+            2
+          ],
+          "e": [],
+          "f": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": [
+            1,
+            "two",
+            3.0,
+            true,
+            [
+              1
+            ],
+            {
+              "k": 1
+            }
+          ]
+        }
+      },
+      "input": "a = [1, \"two\", 3.0, true, [1], { k = 1 }]\n",
+      "kind": "parse",
+      "label": "mixed_array_1_0",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": [
+            1,
+            "two",
+            3.0,
+            true,
+            [
+              1
+            ],
+            {
+              "k": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "tab\there",
+          "b": "q\"uote",
+          "c": "é😀",
+          "d": "back\\slash",
+          "e": "\b\f\n\r"
+        }
+      },
+      "input": "a = \"tab\\there\"\nb = \"q\\\"uote\"\nc = \"\\u00e9\\U0001F600\"\nd = \"back\\\\slash\"\ne = \"\\b\\f\\n\\r\"\n",
+      "kind": "parse",
+      "label": "basic_strings",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "tab\there",
+          "b": "q\"uote",
+          "c": "é😀",
+          "d": "back\\slash",
+          "e": "\b\f\n\r"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "\u001b",
+          "b": "A"
+        }
+      },
+      "input": "a = \"\\e\"\nb = \"\\x41\\x7f\"\n",
+      "kind": "parse",
+      "label": "escapes_1_1",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "\u001b",
+          "b": "A"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "C:\\path\\n",
+          "b": "say \"hi\"",
+          "c": ""
+        }
+      },
+      "input": "a = 'C:\\path\\n'\nb = 'say \"hi\"'\nc = ''\n",
+      "kind": "parse",
+      "label": "literal_strings",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "C:\\path\\n",
+          "b": "say \"hi\"",
+          "c": ""
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "line1\nline2 continued\n",
+          "b": "one",
+          "c": "\"q\""
+        }
+      },
+      "input": "a = \"\"\"\nline1\nline2 \\\n   continued\n\"\"\"\nb = \"\"\"one\"\"\"\nc = \"\"\"\"q\"\"\"\"\n",
+      "kind": "parse",
+      "label": "multiline_basic",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "line1\nline2 continued\n",
+          "b": "one",
+          "c": "\"q\""
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "raw \\n \\\\\n  indented\n",
+          "b": "x"
+        }
+      },
+      "input": "a = '''\nraw \\n \\\\\n  indented\n'''\nb = '''x'''\n",
+      "kind": "parse",
+      "label": "multiline_literal",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "raw \\n \\\\\n  indented\n",
+          "b": "x"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 0,
+          "b": 1,
+          "c": -1,
+          "d": 1000,
+          "e": 3735928559,
+          "f": 493,
+          "g": 13,
+          "h": 9223372036854775807,
+          "i": -9223372036854775808
+        }
+      },
+      "input": "a = 0\nb = +1\nc = -1\nd = 1_000\ne = 0xDEAD_beef\nf = 0o755\ng = 0b1101\nh = 9223372036854775807\ni = -9223372036854775808\n",
+      "kind": "parse",
+      "label": "integers",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 0,
+          "b": 1,
+          "c": -1,
+          "d": 1000,
+          "e": 3735928559,
+          "f": 493,
+          "g": 13,
+          "h": 9223372036854775807,
+          "i": -9223372036854775808
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = 9223372036854775808\n  |     ^^^^^^^^^^^^^^^^^^^\nu64 value was too large\n",
+          "line": 1,
+          "message": "u64 value was too large",
+          "span": [
+            4,
+            23
+          ]
+        }
+      },
+      "input": "a = 9223372036854775808\n",
+      "kind": "parse",
+      "label": "int_overflow",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 9223372036854775808
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = 01\n  |     ^\nunexpected leading zero, expected nothing\n",
+          "line": 1,
+          "message": "unexpected leading zero, expected nothing",
+          "span": [
+            4,
+            5
+          ]
+        }
+      },
+      "input": "a = 01\n",
+      "kind": "parse",
+      "label": "int_leading_zero",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unexpected leading zero, expected nothing"
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1.5,
+          "b": -0.0,
+          "c": 1000.0,
+          "d": 0.001,
+          "e": 6.626e-34,
+          "f": 224617.445991,
+          "g": {
+            "$float": "inf"
+          },
+          "h": {
+            "$float": "-inf"
+          },
+          "i": {
+            "$float": "NaN"
+          },
+          "j": {
+            "$float": "NaN"
+          },
+          "k": 5e+22,
+          "l": 3.14159265358979
+        }
+      },
+      "input": "a = 1.5\nb = -0.0\nc = 1e3\nd = 1E-3\ne = 6.626e-34\nf = 224_617.445_991\ng = inf\nh = -inf\ni = nan\nj = +nan\nk = 5e+22\nl = 3.14159265358979\n",
+      "kind": "parse",
+      "label": "floats",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1.5,
+          "b": -0.0,
+          "c": 1000.0,
+          "d": 0.001,
+          "e": 6.626e-34,
+          "f": 224617.445991,
+          "g": null,
+          "h": null,
+          "i": null,
+          "j": null,
+          "k": 5e+22,
+          "l": 3.14159265358979
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 7,
+          "display": "TOML parse error at line 1, column 7\n  |\n1 | a = 1.\n  |       ^\ninvalid fraction, expected digits\n",
+          "line": 1,
+          "message": "invalid fraction, expected digits",
+          "span": [
+            6,
+            6
+          ]
+        }
+      },
+      "input": "a = 1.\n",
+      "kind": "parse",
+      "label": "float_no_digit",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid fraction, expected digits"
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "f": false,
+          "t": true
+        }
+      },
+      "input": "t = true\nf = false\n",
+      "kind": "parse",
+      "label": "booleans",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "f": false,
+          "t": true
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "$datetime": "1979-05-27T07:32:00Z"
+          },
+          "b": {
+            "$datetime": "1979-05-27T00:32:00-07:00"
+          },
+          "c": {
+            "$datetime": "1979-05-27T07:32:00.999999"
+          },
+          "d": {
+            "$datetime": "1979-05-27"
+          },
+          "e": {
+            "$datetime": "07:32:00"
+          },
+          "f": {
+            "$datetime": "1979-05-27T07:32:00"
+          },
+          "g": {
+            "$datetime": "1979-05-27T07:32Z"
+          },
+          "h": {
+            "$datetime": "07:32"
+          }
+        }
+      },
+      "input": "a = 1979-05-27T07:32:00Z\nb = 1979-05-27T00:32:00-07:00\nc = 1979-05-27T07:32:00.999999\nd = 1979-05-27\ne = 07:32:00\nf = 1979-05-27 07:32:00\ng = 1979-05-27T07:32Z\nh = 07:32\n",
+      "kind": "parse",
+      "label": "datetimes",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "$__toml_private_datetime": "1979-05-27T07:32:00Z"
+          },
+          "b": {
+            "$__toml_private_datetime": "1979-05-27T00:32:00-07:00"
+          },
+          "c": {
+            "$__toml_private_datetime": "1979-05-27T07:32:00.999999"
+          },
+          "d": {
+            "$__toml_private_datetime": "1979-05-27"
+          },
+          "e": {
+            "$__toml_private_datetime": "07:32:00"
+          },
+          "f": {
+            "$__toml_private_datetime": "1979-05-27T07:32:00"
+          },
+          "g": {
+            "$__toml_private_datetime": "1979-05-27T07:32Z"
+          },
+          "h": {
+            "$__toml_private_datetime": "07:32"
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = 1979-13-27\n  |     ^^^^^^^^^^\ninvalid date, expected month between 01 and 12\n",
+          "line": 1,
+          "message": "invalid date, expected month between 01 and 12",
+          "span": [
+            4,
+            14
+          ]
+        }
+      },
+      "input": "a = 1979-13-27\n",
+      "kind": "parse",
+      "label": "bad_date",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid date, expected month between 01 and 12"
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "": 3,
+          "1234": 4,
+          "a b": 1,
+          "bare-key_1": 6,
+          "c.d": 2,
+          "é": 5
+        }
+      },
+      "input": "\"a b\" = 1\n'c.d' = 2\n\"\" = 3\n1234 = 4\n\"é\" = 5\nbare-key_1 = 6\n",
+      "kind": "parse",
+      "label": "quoted_keys",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "": 3,
+          "1234": 4,
+          "a b": 1,
+          "bare-key_1": 6,
+          "c.d": 2,
+          "é": 5
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a\u0000b": 1
+        }
+      },
+      "input": "\"a\\u0000b\" = 1\n",
+      "kind": "parse",
+      "label": "nul_key",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a\u0000b": 1
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a\u0000b": {
+            "x": 1
+          }
+        }
+      },
+      "input": "[\"a\\u0000b\"]\nx = 1\n",
+      "kind": "parse",
+      "label": "nul_joined_table",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a\u0000b": {
+            "x": 1
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "s": "日本語 😀 é"
+        }
+      },
+      "input": "s = \"日本語 😀 é\"\n",
+      "kind": "parse",
+      "label": "unicode_values",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "s": "日本語 😀 é"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1,
+          "t": {
+            "b": 2
+          }
+        }
+      },
+      "input": "# top\na = 1 # trailing\n# between\n[t] # table comment\nb = 2\n",
+      "kind": "parse",
+      "label": "comments",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1,
+          "t": {
+            "b": 2
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1,
+          "b": "x",
+          "t": {
+            "c": [
+              1,
+              2
+            ]
+          }
+        }
+      },
+      "input": "a = 1\r\nb = \"x\"\r\n[t]\r\nc = [1,\r\n 2]\r\n",
+      "kind": "parse",
+      "label": "crlf",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1,
+          "b": "x",
+          "t": {
+            "c": [
+              1,
+              2
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1
+        }
+      },
+      "input": "﻿a = 1\n",
+      "kind": "parse",
+      "label": "bom",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1
+        }
+      },
+      "input": "a = 1",
+      "kind": "parse",
+      "label": "no_trailing_newline",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": 1,
+          "b": 2,
+          "t": {
+            "c": 3
+          },
+          "x": {
+            "y": {
+              "d": 4
+            }
+          }
+        }
+      },
+      "input": "a=1\n  b   =   2  \n\t[ t ]\n\tc\t=\t3\n[ x . y ]\nd = 4\n",
+      "kind": "parse",
+      "label": "whitespace_variants",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": 1,
+          "b": 2,
+          "t": {
+            "c": 3
+          },
+          "x": {
+            "y": {
+              "d": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": {
+              "c": {
+                "x": 1
+              }
+            }
+          }
+        }
+      },
+      "input": "[a.b.c]\nx = 1\n",
+      "kind": "parse",
+      "label": "super_table_implicit",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": {
+              "c": {
+                "x": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {
+            "b": {
+              "c": {
+                "x": 1
+              }
+            },
+            "y": 2
+          }
+        }
+      },
+      "input": "[a.b.c]\nx = 1\n[a]\ny = 2\n",
+      "kind": "parse",
+      "label": "super_table_later",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {
+            "b": {
+              "c": {
+                "x": 1
+              }
+            },
+            "y": 2
+          }
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": {}
+        }
+      },
+      "input": "[a]\n",
+      "kind": "parse",
+      "label": "empty_table_header",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": {}
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 1,
+          "display": "TOML parse error at line 2, column 1\n  |\n2 | a = 2\n  | ^\nduplicate key\n",
+          "line": 2,
+          "message": "duplicate key",
+          "span": [
+            6,
+            7
+          ]
+        }
+      },
+      "input": "a = 1\na = 2\n",
+      "kind": "parse",
+      "label": "duplicate_key",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "duplicate key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 3, column 2\n  |\n3 | [a]\n  |  ^\nduplicate key\n",
+          "line": 3,
+          "message": "duplicate key",
+          "span": [
+            11,
+            12
+          ]
+        }
+      },
+      "input": "[a]\nx = 1\n[a]\ny = 2\n",
+      "kind": "parse",
+      "label": "duplicate_table",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "duplicate key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 2, column 2\n  |\n2 | [a]\n  |  ^\nduplicate key\n",
+          "line": 2,
+          "message": "duplicate key",
+          "span": [
+            9,
+            10
+          ]
+        }
+      },
+      "input": "a.b = 1\n[a]\nc = 2\n",
+      "kind": "parse",
+      "label": "redefine_dotted_as_table",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "duplicate key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 2, column 2\n  |\n2 | [a]\n  |  ^\nduplicate key\n",
+          "line": 2,
+          "message": "duplicate key",
+          "span": [
+            7,
+            8
+          ]
+        }
+      },
+      "input": "a = 1\n[a]\nb = 2\n",
+      "kind": "parse",
+      "label": "table_after_value",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "duplicate key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 3, column 2\n  |\n3 | [a]\n  |  ^\nduplicate key\n",
+          "line": 3,
+          "message": "duplicate key",
+          "span": [
+            13,
+            14
+          ]
+        }
+      },
+      "input": "[[a]]\nx = 1\n[a]\ny = 2\n",
+      "kind": "parse",
+      "label": "aot_conflict",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "duplicate key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 2, column 2\n  |\n2 | [a.y]\n  |  ^\ncannot extend value of type inline table with a dotted key\n",
+          "line": 2,
+          "message": "cannot extend value of type inline table with a dotted key",
+          "span": [
+            15,
+            16
+          ]
+        }
+      },
+      "input": "a = { x = 1 }\n[a.y]\nz = 1\n",
+      "kind": "parse",
+      "label": "inline_table_extend_error",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "cannot extend value of type inline table with a dotted key"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 9,
+          "display": "TOML parse error at line 1, column 9\n  |\n1 | a = \"abc\n  |         ^\ninvalid basic string, expected `\"`\n",
+          "line": 1,
+          "message": "invalid basic string, expected `\"`",
+          "span": [
+            8,
+            8
+          ]
+        }
+      },
+      "input": "a = \"abc\n",
+      "kind": "parse",
+      "label": "unterminated_string",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid basic string, expected `\"`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 1,
+          "display": "TOML parse error at line 1, column 12\n  |\n1 | a = \"\"\"abc\n  |            ^\ninvalid multi-line basic string, expected `\"`\n",
+          "line": 2,
+          "message": "invalid multi-line basic string, expected `\"`",
+          "span": [
+            11,
+            11
+          ]
+        }
+      },
+      "input": "a = \"\"\"abc\n",
+      "kind": "parse",
+      "label": "unterminated_multiline",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid multi-line basic string, expected `\"`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 7,
+          "display": "TOML parse error at line 1, column 7\n  |\n1 | a = \"\\q\"\n  |       ^\nmissing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`\n",
+          "line": 1,
+          "message": "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`",
+          "span": [
+            6,
+            6
+          ]
+        }
+      },
+      "input": "a = \"\\q\"\n",
+      "kind": "parse",
+      "label": "bad_escape",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 7,
+          "display": "TOML parse error at line 1, column 7\n  |\n1 | a = \"x\u0001y\"\n  |       ^\ninvalid basic string, expected non-double-quote visible characters, `\\`\n",
+          "line": 1,
+          "message": "invalid basic string, expected non-double-quote visible characters, `\\`",
+          "span": [
+            6,
+            7
+          ]
+        }
+      },
+      "input": "a = \"x\u0001y\"\n",
+      "kind": "parse",
+      "label": "control_char_in_string",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid basic string, expected non-double-quote visible characters, `\\`"
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "x\ty"
+        }
+      },
+      "input": "a = \"x\ty\"\n",
+      "kind": "parse",
+      "label": "tab_in_string_ok",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "x\ty"
+        }
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 4,
+          "display": "TOML parse error at line 1, column 4\n  |\n1 | a =\n  |    ^\nstring values must be quoted, expected literal string\n",
+          "line": 1,
+          "message": "string values must be quoted, expected literal string",
+          "span": [
+            3,
+            3
+          ]
+        }
+      },
+      "input": "a =\n",
+      "kind": "parse",
+      "label": "missing_value",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "string values must be quoted, expected literal string"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 3,
+          "display": "TOML parse error at line 1, column 3\n  |\n1 | a 1\n  |   ^\nkey with no value, expected `=`\n",
+          "line": 1,
+          "message": "key with no value, expected `=`",
+          "span": [
+            2,
+            2
+          ]
+        }
+      },
+      "input": "a 1\n",
+      "kind": "parse",
+      "label": "missing_equals",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "key with no value, expected `=`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 9,
+          "display": "TOML parse error at line 1, column 9\n  |\n1 | a = 1 b = 2\n  |         ^\nunexpected key or value, expected newline, `#`\n",
+          "line": 1,
+          "message": "unexpected key or value, expected newline, `#`",
+          "span": [
+            8,
+            8
+          ]
+        }
+      },
+      "input": "a = 1 b = 2\n",
+      "kind": "parse",
+      "label": "trailing_garbage",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unexpected key or value, expected newline, `#`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 6,
+          "display": "TOML parse error at line 1, column 6\n  |\n1 | a = 1, b = 2\n  |      ^\nunexpected key or value, expected newline, `#`\n",
+          "line": 1,
+          "message": "unexpected key or value, expected newline, `#`",
+          "span": [
+            5,
+            5
+          ]
+        }
+      },
+      "input": "a = 1, b = 2\n",
+      "kind": "parse",
+      "label": "two_per_line",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unexpected key or value, expected newline, `#`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 6,
+          "display": "TOML parse error at line 1, column 6\n  |\n1 | just text\n  |      ^\nkey with no value, expected `=`\n",
+          "line": 1,
+          "message": "key with no value, expected `=`",
+          "span": [
+            5,
+            5
+          ]
+        }
+      },
+      "input": "just text\n",
+      "kind": "parse",
+      "label": "bare_value",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "key with no value, expected `=`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 10,
+          "display": "TOML parse error at line 1, column 10\n  |\n1 | a = [1, 2\n  |          ^\nunclosed array, expected `]`\n",
+          "line": 1,
+          "message": "unclosed array, expected `]`",
+          "span": [
+            9,
+            9
+          ]
+        }
+      },
+      "input": "a = [1, 2\n",
+      "kind": "parse",
+      "label": "unclosed_array",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unclosed array, expected `]`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 3,
+          "display": "TOML parse error at line 1, column 3\n  |\n1 | [a\n  |   ^\nunclosed table, expected `]`\n",
+          "line": 1,
+          "message": "unclosed table, expected `]`",
+          "span": [
+            2,
+            2
+          ]
+        }
+      },
+      "input": "[a\nb = 1\n",
+      "kind": "parse",
+      "label": "unclosed_table",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unclosed table, expected `]`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 12,
+          "display": "TOML parse error at line 1, column 12\n  |\n1 | a = { x = 1\n  |            ^\nunclosed inline table, expected `}`\n",
+          "line": 1,
+          "message": "unclosed inline table, expected `}`",
+          "span": [
+            11,
+            11
+          ]
+        }
+      },
+      "input": "a = { x = 1\n",
+      "kind": "parse",
+      "label": "unclosed_inline",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unclosed inline table, expected `}`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 1,
+          "display": "TOML parse error at line 1, column 1\n  |\n1 | = 1\n  | ^\nunquoted keys cannot be empty, expected letters, numbers, `-`, `_`\n",
+          "line": 1,
+          "message": "unquoted keys cannot be empty, expected letters, numbers, `-`, `_`",
+          "span": [
+            0,
+            0
+          ]
+        }
+      },
+      "input": "= 1\n",
+      "kind": "parse",
+      "label": "empty_key",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "unquoted keys cannot be empty, expected letters, numbers, `-`, `_`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 2,
+          "display": "TOML parse error at line 1, column 2\n  |\n1 | a$b = 1\n  |  ^\ninvalid unquoted key, expected letters, numbers, `-`, `_`\n",
+          "line": 1,
+          "message": "invalid unquoted key, expected letters, numbers, `-`, `_`",
+          "span": [
+            1,
+            2
+          ]
+        }
+      },
+      "input": "a$b = 1\n",
+      "kind": "parse",
+      "label": "invalid_bare_key",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid unquoted key, expected letters, numbers, `-`, `_`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 1,
+          "display": "TOML parse error at line 1, column 1\n  |\n1 | é = 1\n  | ^^\ninvalid unquoted key, expected letters, numbers, `-`, `_`\n",
+          "line": 1,
+          "message": "invalid unquoted key, expected letters, numbers, `-`, `_`",
+          "span": [
+            0,
+            2
+          ]
+        }
+      },
+      "input": "é = 1\n",
+      "kind": "parse",
+      "label": "nonascii_bare",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid unquoted key, expected letters, numbers, `-`, `_`"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 8,
+          "display": "TOML parse error at line 1, column 8\n  |\n1 | a = \"\\ud800\"\n  |        ^\ninvalid value, expected unicode hexadecimal value\n",
+          "line": 1,
+          "message": "invalid value, expected unicode hexadecimal value",
+          "span": [
+            7,
+            7
+          ]
+        }
+      },
+      "input": "a = \"\\ud800\"\n",
+      "kind": "parse",
+      "label": "lone_surrogate_escape",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid value, expected unicode hexadecimal value"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 8,
+          "display": "TOML parse error at line 1, column 8\n  |\n1 | a = 0x1.8p3\n  |        ^\ninvalid hexadecimal number\n",
+          "line": 1,
+          "message": "invalid hexadecimal number",
+          "span": [
+            7,
+            7
+          ]
+        }
+      },
+      "input": "a = 0x1.8p3\n",
+      "kind": "parse",
+      "label": "hex_float",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "invalid hexadecimal number"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 6,
+          "display": "TOML parse error at line 1, column 6\n  |\n1 | a = 1__0\n  |      ^\n`_` may only go between digits, expected nothing\n",
+          "line": 1,
+          "message": "`_` may only go between digits, expected nothing",
+          "span": [
+            5,
+            6
+          ]
+        }
+      },
+      "input": "a = 1__0\n",
+      "kind": "parse",
+      "label": "double_underscore",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "`_` may only go between digits, expected nothing"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = _1\n  |     ^\n`_` may only go between digits, expected nothing\n",
+          "line": 1,
+          "message": "`_` may only go between digits, expected nothing",
+          "span": [
+            4,
+            5
+          ]
+        }
+      },
+      "input": "a = _1\n",
+      "kind": "parse",
+      "label": "leading_underscore",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "`_` may only go between digits, expected nothing"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = +0xA\n  |     ^\nintegers with a radix cannot be signed, expected nothing\n",
+          "line": 1,
+          "message": "integers with a radix cannot be signed, expected nothing",
+          "span": [
+            4,
+            5
+          ]
+        }
+      },
+      "input": "a = +0xA\n",
+      "kind": "parse",
+      "label": "plus_before_hex",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "integers with a radix cannot be signed, expected nothing"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 5,
+          "display": "TOML parse error at line 1, column 5\n  |\n1 | a = 1e1000\n  |     ^^^^^^\nfloating-point number overflowed\n",
+          "line": 1,
+          "message": "floating-point number overflowed",
+          "span": [
+            4,
+            10
+          ]
+        }
+      },
+      "input": "a = 1e1000\n",
+      "kind": "parse",
+      "label": "exp_int",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "floating-point number overflowed"
+      }
+    },
+    {
+      "expected": {
+        "error": {
+          "col": 8,
+          "display": "TOML parse error at line 1, column 8\n  |\n1 | a = [1,,2]\n  |        ^\nextra comma in array, expected value\n",
+          "line": 1,
+          "message": "extra comma in array, expected value",
+          "span": [
+            7,
+            8
+          ]
+        }
+      },
+      "input": "a = [1,,2]\n",
+      "kind": "parse",
+      "label": "array_trailing_comma_double",
+      "ok": false,
+      "serde_json_value_bridge": {
+        "error": "extra comma in array, expected value"
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": [
+            [
+              [
+                [
+                  [
+                    [
+                      [
+                        [
+                          [
+                            [
+                              [
+                                [
+                                  [
+                                    [
+                                      [
+                                        [
+                                          [
+                                            [
+                                              [
+                                                [
+                                                  [
+                                                    [
+                                                      [
+                                                        [
+                                                          [
+                                                            [
+                                                              [
+                                                                [
+                                                                  [
+                                                                    [
+                                                                      [
+                                                                        [
+                                                                          [
+                                                                            [
+                                                                              [
+                                                                                [
+                                                                                  [
+                                                                                    [
+                                                                                      [
+                                                                                        [
+                                                                                          1
+                                                                                        ]
+                                                                                      ]
+                                                                                    ]
+                                                                                  ]
+                                                                                ]
+                                                                              ]
+                                                                            ]
+                                                                          ]
+                                                                        ]
+                                                                      ]
+                                                                    ]
+                                                                  ]
+                                                                ]
+                                                              ]
+                                                            ]
+                                                          ]
+                                                        ]
+                                                      ]
+                                                    ]
+                                                  ]
+                                                ]
+                                              ]
+                                            ]
+                                          ]
+                                        ]
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "input": "a = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n",
+      "kind": "parse",
+      "label": "deep_nested",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": [
+            [
+              [
+                [
+                  [
+                    [
+                      [
+                        [
+                          [
+                            [
+                              [
+                                [
+                                  [
+                                    [
+                                      [
+                                        [
+                                          [
+                                            [
+                                              [
+                                                [
+                                                  [
+                                                    [
+                                                      [
+                                                        [
+                                                          [
+                                                            [
+                                                              [
+                                                                [
+                                                                  [
+                                                                    [
+                                                                      [
+                                                                        [
+                                                                          [
+                                                                            [
+                                                                              [
+                                                                                [
+                                                                                  [
+                                                                                    [
+                                                                                      [
+                                                                                        [
+                                                                                          1
+                                                                                        ]
+                                                                                      ]
+                                                                                    ]
+                                                                                  ]
+                                                                                ]
+                                                                              ]
+                                                                            ]
+                                                                          ]
+                                                                        ]
+                                                                      ]
+                                                                    ]
+                                                                  ]
+                                                                ]
+                                                              ]
+                                                            ]
+                                                          ]
+                                                        ]
+                                                      ]
+                                                    ]
+                                                  ]
+                                                ]
+                                              ]
+                                            ]
+                                          ]
+                                        ]
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "a": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "input": "a = \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n",
+      "kind": "parse",
+      "label": "very_long_string",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "a": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    },
+    {
+      "expected": {
+        "json": {
+          "model": "m",
+          "providers": [
+            {
+              "name": "a",
+              "server_url": "https://x"
+            },
+            {
+              "extra": {
+                "k": "v"
+              },
+              "name": "b"
+            }
+          ],
+          "reasoning": {
+            "gpt-5": "high"
+          },
+          "sandbox": true,
+          "server_url": "http://localhost:8080"
+        }
+      },
+      "input": "server_url = \"http://localhost:8080\"\nmodel = \"m\"\nsandbox = true\n\n[[providers]]\nname = \"a\"\nserver_url = \"https://x\"\n\n[[providers]]\nname = \"b\"\n\n[providers.extra]\nk = \"v\"\n\n[reasoning]\n\"gpt-5\" = \"high\"\n",
+      "kind": "parse",
+      "label": "realistic_config",
+      "ok": true,
+      "serde_json_value_bridge": {
+        "ok": {
+          "model": "m",
+          "providers": [
+            {
+              "name": "a",
+              "server_url": "https://x"
+            },
+            {
+              "extra": {
+                "k": "v"
+              },
+              "name": "b"
+            }
+          ],
+          "reasoning": {
+            "gpt-5": "high"
+          },
+          "sandbox": true,
+          "server_url": "http://localhost:8080"
+        }
+      }
+    },
+    {
+      "input": {
+        "b": true,
+        "big": 9007199254740993,
+        "f": 1.5,
+        "i": 1,
+        "neg": -3,
+        "s": "x"
+      },
+      "kind": "serialize",
+      "label": "scalars",
+      "to_string": {
+        "ok": "b = true\nbig = 9007199254740993\nf = 1.5\ni = 1\nneg = -3\ns = \"x\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "b = true\nbig = 9007199254740993\nf = 1.5\ni = 1\nneg = -3\ns = \"x\"\n"
+      }
+    },
+    {
+      "input": {
+        "a": 0.1,
+        "b": 1e+21,
+        "c": 1e-7,
+        "d": 100.0,
+        "e": -0.0,
+        "f": 123456789.125
+      },
+      "kind": "serialize",
+      "label": "floats",
+      "to_string": {
+        "ok": "a = 0.1\nb = 1000000000000000000000.0\nc = 0.0000001\nd = 100.0\ne = -0.0\nf = 123456789.125\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = 0.1\nb = 1000000000000000000000.0\nc = 0.0000001\nd = 100.0\ne = -0.0\nf = 123456789.125\n"
+      }
+    },
+    {
+      "input": {
+        "a": {
+          "b": {
+            "c": 1
+          }
+        },
+        "x": 2
+      },
+      "kind": "serialize",
+      "label": "nested",
+      "to_string": {
+        "ok": "x = 2\n\n[a.b]\nc = 1\n"
+      },
+      "to_string_pretty": {
+        "ok": "x = 2\n\n[a.b]\nc = 1\n"
+      }
+    },
+    {
+      "input": {
+        "a": 2,
+        "t": {
+          "k": 1
+        },
+        "z": 1
+      },
+      "kind": "serialize",
+      "label": "scalars_after_tables",
+      "to_string": {
+        "ok": "a = 2\nz = 1\n\n[t]\nk = 1\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = 2\nz = 1\n\n[t]\nk = 1\n"
+      }
+    },
+    {
+      "input": {
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          "x",
+          "y"
+        ],
+        "c": [
+          [
+            1,
+            2
+          ],
+          [
+            3
+          ]
+        ],
+        "e": []
+      },
+      "kind": "serialize",
+      "label": "arrays",
+      "to_string": {
+        "ok": "a = [1, 2, 3]\nb = [\"x\", \"y\"]\nc = [[1, 2], [3]]\ne = []\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = [\n    1,\n    2,\n    3,\n]\nb = [\n    \"x\",\n    \"y\",\n]\nc = [\n    [\n    1,\n    2,\n],\n    [3],\n]\ne = []\n"
+      }
+    },
+    {
+      "input": {
+        "p": [
+          {
+            "n": "a"
+          },
+          {
+            "n": "b",
+            "sub": {
+              "k": 1
+            }
+          }
+        ]
+      },
+      "kind": "serialize",
+      "label": "array_of_tables",
+      "to_string": {
+        "ok": "[[p]]\nn = \"a\"\n\n[[p]]\nn = \"b\"\n\n[p.sub]\nk = 1\n"
+      },
+      "to_string_pretty": {
+        "ok": "[[p]]\nn = \"a\"\n\n[[p]]\nn = \"b\"\n\n[p.sub]\nk = 1\n"
+      }
+    },
+    {
+      "input": {
+        "p": [
+          1,
+          {
+            "n": "a"
+          }
+        ]
+      },
+      "kind": "serialize",
+      "label": "array_of_inline_scalars_and_tables_mixed",
+      "to_string": {
+        "ok": "p = [1, { n = \"a\" }]\n"
+      },
+      "to_string_pretty": {
+        "ok": "p = [\n    1,\n    { n = \"a\" },\n]\n"
+      }
+    },
+    {
+      "input": {
+        "t": {}
+      },
+      "kind": "serialize",
+      "label": "empty_table",
+      "to_string": {
+        "ok": "[t]\n"
+      },
+      "to_string_pretty": {
+        "ok": "[t]\n"
+      }
+    },
+    {
+      "input": {
+        "a": {
+          "b": {}
+        }
+      },
+      "kind": "serialize",
+      "label": "empty_nested",
+      "to_string": {
+        "ok": "[a.b]\n"
+      },
+      "to_string_pretty": {
+        "ok": "[a.b]\n"
+      }
+    },
+    {
+      "input": {
+        "a": "he said \"hi\"",
+        "b": "back\\slash",
+        "c": "tab\there",
+        "d": "it's",
+        "e": "both ' and \""
+      },
+      "kind": "serialize",
+      "label": "string_quotes",
+      "to_string": {
+        "ok": "a = 'he said \"hi\"'\nb = 'back\\slash'\nc = \"tab\\there\"\nd = \"it's\"\ne = \"\"\"both ' and \"\"\"\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = 'he said \"hi\"'\nb = 'back\\slash'\nc = \"tab\\there\"\nd = \"it's\"\ne = \"\"\"both ' and \"\"\"\"\n"
+      }
+    },
+    {
+      "input": {
+        "a": "line1\nline2",
+        "b": "line1\nline2\n",
+        "c": "trailing\n\n",
+        "d": "cr\r\nlf"
+      },
+      "kind": "serialize",
+      "label": "string_newlines",
+      "to_string": {
+        "ok": "a = \"\"\"\nline1\nline2\"\"\"\nb = \"\"\"\nline1\nline2\n\"\"\"\nc = \"\"\"\ntrailing\n\n\"\"\"\nd = \"\"\"\ncr\\r\nlf\"\"\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = \"\"\"\nline1\nline2\"\"\"\nb = \"\"\"\nline1\nline2\n\"\"\"\nc = \"\"\"\ntrailing\n\n\"\"\"\nd = \"\"\"\ncr\\r\nlf\"\"\"\n"
+      }
+    },
+    {
+      "input": {
+        "a": "\u0000",
+        "b": "\u001b[0m",
+        "c": "",
+        "d": "\b\f"
+      },
+      "kind": "serialize",
+      "label": "string_control",
+      "to_string": {
+        "ok": "a = \"\\u0000\"\nb = \"\\u001B[0m\"\nc = \"\\u007F\"\nd = \"\\b\\f\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = \"\\u0000\"\nb = \"\\u001B[0m\"\nc = \"\\u007F\"\nd = \"\\b\\f\"\n"
+      }
+    },
+    {
+      "input": {
+        "a": "日本語😀é",
+        "b": " ﻿"
+      },
+      "kind": "serialize",
+      "label": "string_unicode",
+      "to_string": {
+        "ok": "a = \"日本語😀é\"\nb = \" ﻿\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = \"日本語😀é\"\nb = \" ﻿\"\n"
+      }
+    },
+    {
+      "input": {
+        "a": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "kind": "serialize",
+      "label": "long_string",
+      "to_string": {
+        "ok": "a = \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n"
+      }
+    },
+    {
+      "input": {
+        "": 3,
+        "1": 5,
+        "a\u0000b": 9,
+        "a\nb": 8,
+        "a b": 1,
+        "a\"b": 7,
+        "a-b_c": 6,
+        "a.b": 2,
+        "é": 4
+      },
+      "kind": "serialize",
+      "label": "keys_quoting",
+      "to_string": {
+        "ok": "\"\" = 3\n1 = 5\n\"a\\u0000b\" = 9\n\"a\\nb\" = 8\n\"a b\" = 1\n'a\"b' = 7\na-b_c = 6\n\"a.b\" = 2\n\"é\" = 4\n"
+      },
+      "to_string_pretty": {
+        "ok": "\"\" = 3\n1 = 5\n\"a\\u0000b\" = 9\n\"a\\nb\" = 8\n\"a b\" = 1\n'a\"b' = 7\na-b_c = 6\n\"a.b\" = 2\n\"é\" = 4\n"
+      }
+    },
+    {
+      "input": {
+        "x y": {
+          "p.q": {
+            "r s": 1
+          }
+        }
+      },
+      "kind": "serialize",
+      "label": "nested_key_quoting",
+      "to_string": {
+        "ok": "[\"x y\".\"p.q\"]\n\"r s\" = 1\n"
+      },
+      "to_string_pretty": {
+        "ok": "[\"x y\".\"p.q\"]\n\"r s\" = 1\n"
+      }
+    },
+    {
+      "input": {
+        "a": null
+      },
+      "kind": "serialize",
+      "label": "null_value",
+      "to_string": {
+        "error": "unsupported unit type"
+      },
+      "to_string_pretty": {
+        "error": "unsupported unit type"
+      }
+    },
+    {
+      "input": {
+        "a": [
+          1,
+          null
+        ]
+      },
+      "kind": "serialize",
+      "label": "null_in_array",
+      "to_string": {
+        "error": "unsupported unit type"
+      },
+      "to_string_pretty": {
+        "error": "unsupported unit type"
+      }
+    },
+    {
+      "input": [
+        1,
+        2
+      ],
+      "kind": "serialize",
+      "label": "top_not_table",
+      "to_string": {
+        "error": "unsupported array type"
+      },
+      "to_string_pretty": {
+        "error": "unsupported array type"
+      }
+    },
+    {
+      "input": 1,
+      "kind": "serialize",
+      "label": "top_scalar",
+      "to_string": {
+        "error": "unsupported u64 type"
+      },
+      "to_string_pretty": {
+        "error": "unsupported u64 type"
+      }
+    },
+    {
+      "input": {
+        "a": 18446744073709551615
+      },
+      "kind": "serialize",
+      "label": "int_u64_max",
+      "to_string": {
+        "ok": "a = 18446744073709551615\n"
+      },
+      "to_string_pretty": {
+        "ok": "a = 18446744073709551615\n"
+      }
+    },
+    {
+      "input": {
+        "max_turns": 50,
+        "providers": [
+          {
+            "models": [
+              "m1",
+              "m2"
+            ],
+            "name": "a",
+            "server_url": "https://x"
+          },
+          {
+            "name": "b"
+          }
+        ],
+        "reasoning": {
+          "gpt-5": "high"
+        },
+        "sandbox": true,
+        "server_url": "http://x"
+      },
+      "kind": "serialize",
+      "label": "provider_like",
+      "to_string": {
+        "ok": "max_turns = 50\nsandbox = true\nserver_url = \"http://x\"\n\n[[providers]]\nmodels = [\"m1\", \"m2\"]\nname = \"a\"\nserver_url = \"https://x\"\n\n[[providers]]\nname = \"b\"\n\n[reasoning]\ngpt-5 = \"high\"\n"
+      },
+      "to_string_pretty": {
+        "ok": "max_turns = 50\nsandbox = true\nserver_url = \"http://x\"\n\n[[providers]]\nmodels = [\n    \"m1\",\n    \"m2\",\n]\nname = \"a\"\nserver_url = \"https://x\"\n\n[[providers]]\nname = \"b\"\n\n[reasoning]\ngpt-5 = \"high\"\n"
+      }
+    },
+    {
+      "expected": "a = [1, 2]\n\n[b]\nx = 1\n",
+      "input": "a = [1, 2]\nb = {x = 1}\n",
+      "kind": "table_display"
+    },
+    {
+      "expected": "k = \"v\"\n",
+      "input": "k = \"v\"\n",
+      "kind": "table_display"
+    },
+    {
+      "expected": "[[a]]\ny = 2\n\n[t]\nx = 1\n",
+      "input": "[t]\nx = 1\n[[a]]\ny = 2\n",
+      "kind": "table_display"
+    }
+  ],
+  "count": 94,
+  "family": "toml",
+  "host_os": "macos",
+  "notes": "toml 1.x (TOML 1.1 spec) parse -> JSON and serialize. expected.json: strings/ints/bools plain; floats plain JSON numbers (non-finite as {\"$float\"}); datetimes as {\"$datetime\": text}; tables as objects with SORTED keys (toml::Table is a BTreeMap). Error line/col are derived from span.start (1-based, col in chars). serde_json_value_bridge is toml::from_str::<serde_json::Value> (datetimes appear as the private-key object). serialize inputs are serde_json::Value (sorted keys).",
+  "reference": "shibacode 0.1.375"
+}

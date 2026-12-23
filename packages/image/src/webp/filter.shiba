@@ -1,0 +1,182 @@
+// ! The loop filters of image-webp 0.2.4 (`loop_filter.rs`). Every function takes
+// ! the index of q0 and the distance between taps: 1 across a vertical edge,
+// ! the row stride across a horizontal one.
+#[inline]
+fn c(v: i32) -> i32 {
+    if v < -128 {
+        -128
+    } else if v > 127 {
+        127
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn s2u(v: i32) -> u8 {
+    (c(v) + 128) as u8
+}
+
+#[inline]
+fn diff(a: i32, b: i32) -> i32 {
+    if a > b {
+        a - b
+    } else {
+        b - a
+    }
+}
+
+/// `common_adjust`: moves p0 and q0, returns `a`.
+#[inline]
+fn adjust(
+    buf: &mut [u8],
+    pt: usize,
+    st: usize,
+    outer: bool,
+    p1: i32,
+    p0: i32,
+    q0: i32,
+    q1: i32,
+) -> i32 {
+    let o = if outer {
+        c(p1 - q1)
+    } else {
+        0
+    }
+    let a = c(o + 3 * (q0 - p0))
+    let b = c(a + 3) >> 3
+    let a = c(a + 4) >> 3
+    buf[pt] = s2u(q0 - a)
+    buf[pt - st] = s2u(p0 + b)
+    a
+}
+
+/// `simple_segment_*`.
+pub fn simple(buf: &mut [u8], pt: usize, st: usize, edge: i32) {
+    let p1 = buf[pt - 2 * st] as i32
+    let p0 = buf[pt - st] as i32
+    let q0 = buf[pt] as i32
+    let q1 = buf[pt + st] as i32
+    if diff(p0, q0) * 2 + diff(p1, q1) / 2 <= edge {
+        adjust(buf, pt, st, true, p1 - 128, p0 - 128, q0 - 128, q1 - 128)
+    }
+}
+
+/// `subblock_filter_*` (`mb` false) and `macroblock_filter_*` (`mb` true).
+pub fn normal(buf: &mut [u8], pt: usize, st: usize, mb: bool, hev: i32, interior: i32, edge: i32) {
+    let p3 = buf[pt - 4 * st] as i32
+    let p2 = buf[pt - 3 * st] as i32
+    let p1 = buf[pt - 2 * st] as i32
+    let p0 = buf[pt - st] as i32
+    let q0 = buf[pt] as i32
+    let q1 = buf[pt + st] as i32
+    let q2 = buf[pt + 2 * st] as i32
+    let q3 = buf[pt + 3 * st] as i32
+    if diff(p0, q0) * 2 + diff(p1, q1) / 2 > edge {
+        return
+    }
+    let d10 = diff(p1, p0)
+    let e10 = diff(q1, q0)
+    let worst = diff(p3, p2).max(diff(p2, p1)).max(d10).max(diff(q3, q2)).max(diff(q2, q1)).max(e10)
+    if worst > interior {
+        return
+    }
+    let hv = d10.max(e10) > hev
+    if mb {
+        if hv {
+            adjust(buf, pt, st, true, p1 - 128, p0 - 128, q0 - 128, q1 - 128)
+        } else {
+            let (p2, p1, p0) = (p2 - 128, p1 - 128, p0 - 128)
+            let (q0, q1, q2) = (q0 - 128, q1 - 128, q2 - 128)
+            let w = c(c(p1 - q1) + 3 * (q0 - p0))
+            let a = c(27 * w + 63 >> 7)
+            buf[pt] = s2u(q0 - a)
+            buf[pt - st] = s2u(p0 + a)
+            let a = c(18 * w + 63 >> 7)
+            buf[pt + st] = s2u(q1 - a)
+            buf[pt - 2 * st] = s2u(p1 + a)
+            let a = c(9 * w + 63 >> 7)
+            buf[pt + 2 * st] = s2u(q2 - a)
+            buf[pt - 3 * st] = s2u(p2 + a)
+        }
+    } else {
+        let a = adjust(buf, pt, st, hv, p1 - 128, p0 - 128, q0 - 128, q1 - 128) + 1 >> 1
+        if !hv {
+            buf[pt + st] = s2u(q1 - 128 - a)
+            buf[pt - 2 * st] = s2u(p1 - 128 + a)
+        }
+    }
+}
+
+/// `adjust` over an eight-pixel window (p3 at 0, q0 at 4).
+#[inline]
+fn adjust_w(w: &mut [u8], outer: bool, p1: i32, p0: i32, q0: i32, q1: i32) -> i32 {
+    let o = if outer {
+        c(p1 - q1)
+    } else {
+        0
+    }
+    let a = c(o + 3 * (q0 - p0))
+    let b = c(a + 3) >> 3
+    let a = c(a + 4) >> 3
+    w[4] = s2u(q0 - a)
+    w[3] = s2u(p0 + b)
+    a
+}
+
+/// `simple` across a vertical edge: `w` is the window p3..q3.
+pub fn simple_w(w: &mut [u8], edge: i32) {
+    let p1 = w[2] as i32
+    let p0 = w[3] as i32
+    let q0 = w[4] as i32
+    let q1 = w[5] as i32
+    if diff(p0, q0) * 2 + diff(p1, q1) / 2 <= edge {
+        adjust_w(w, true, p1 - 128, p0 - 128, q0 - 128, q1 - 128)
+    }
+}
+
+/// `normal` across a vertical edge: `w` is the window p3..q3.
+pub fn normal_w(w: &mut [u8], mb: bool, hev: i32, interior: i32, edge: i32) {
+    let p1 = w[2] as i32
+    let p0 = w[3] as i32
+    let q0 = w[4] as i32
+    let q1 = w[5] as i32
+    if diff(p0, q0) * 2 + diff(p1, q1) / 2 > edge {
+        return
+    }
+    let p3 = w[0] as i32
+    let p2 = w[1] as i32
+    let q2 = w[6] as i32
+    let q3 = w[7] as i32
+    let d10 = diff(p1, p0)
+    let e10 = diff(q1, q0)
+    let worst = diff(p3, p2).max(diff(p2, p1)).max(d10).max(diff(q3, q2)).max(diff(q2, q1)).max(e10)
+    if worst > interior {
+        return
+    }
+    let hv = d10.max(e10) > hev
+    if mb {
+        if hv {
+            adjust_w(w, true, p1 - 128, p0 - 128, q0 - 128, q1 - 128)
+        } else {
+            let (p2, p1, p0) = (p2 - 128, p1 - 128, p0 - 128)
+            let (q0, q1, q2) = (q0 - 128, q1 - 128, q2 - 128)
+            let wv = c(c(p1 - q1) + 3 * (q0 - p0))
+            let a = c(27 * wv + 63 >> 7)
+            w[4] = s2u(q0 - a)
+            w[3] = s2u(p0 + a)
+            let a = c(18 * wv + 63 >> 7)
+            w[5] = s2u(q1 - a)
+            w[2] = s2u(p1 + a)
+            let a = c(9 * wv + 63 >> 7)
+            w[6] = s2u(q2 - a)
+            w[1] = s2u(p2 + a)
+        }
+    } else {
+        let a = adjust_w(w, hv, p1 - 128, p0 - 128, q0 - 128, q1 - 128) + 1 >> 1
+        if !hv {
+            w[5] = s2u(q1 - 128 - a)
+            w[2] = s2u(p1 - 128 + a)
+        }
+    }
+}

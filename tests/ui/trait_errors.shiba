@@ -1,0 +1,45 @@
+struct S {
+    x: i32
+}
+
+trait First {
+    fn go(&self) -> i32
+}
+
+trait Second {
+    fn go(&self) -> i32
+}
+
+impl First for S {
+    fn go(&self) -> i32 {
+        1
+    }
+}
+
+impl Second for S {
+    fn go(&self) -> i32 {
+        2
+    }
+}
+
+trait Cyc {}
+
+impl<T> Cyc for T where T: Cyc {}
+
+fn need<T>(t: T) where T: Cyc {
+}
+
+struct W {
+    x: i32
+}
+
+fn ambiguous(s: S) -> i32 {
+    s.go() //~ E0714 37:7
+}
+
+fn cyclic(a: W) {
+    need(a) //~ E0723 41:5
+}
+
+fn main() {
+}

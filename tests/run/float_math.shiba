@@ -1,0 +1,12 @@
+//! stdout:
+//! 10.00
+//! 1.50
+//! true
+//! exit: 0
+fn main() {
+    let x: f64 = 2.5
+    let y: f64 = 4.0
+    println("{:.2}", x * y)
+    println("{:.2}", y - x)
+    println("{}", x < y)
+}

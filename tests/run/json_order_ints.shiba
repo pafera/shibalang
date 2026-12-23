@@ -1,0 +1,99 @@
+//! stdout:
+//! {"b":1,"a":2}
+//! {"b":9,"a":2}
+//! 2 b 9
+//! {"b":9}
+//! 9007199254740993 18446744073709551615
+//! true true true
+//! 1500.0 true
+//! 3 true
+//! 18446744073709551615 true -9223372036854775808
+//! true
+//! 20 k0 19 true
+//! k0 k1 k2 k3 k4 190 0
+//! exit: 0
+// A parsed object keeps the order the document wrote, and writing it back
+// does not reorder it. A number the document wrote as an integer stays exact,
+// even past the 2^53 a double can hold.
+use std::json
+use std::json::Object
+use std::json::Value
+
+fn main() {
+    let doc = json::parse("{\"b\": 1, \"a\": 2}").unwrap()
+    println("{}", json::to_string(&doc))
+    // Setting a member that exists keeps its place.
+    let mut object = Object::new()
+    object.insert(String::from("b"), Value::Number(json::Number::from_i64(1)))
+    object.insert(String::from("a"), Value::Number(json::Number::from_i64(2)))
+    object.insert(String::from("b"), Value::Number(json::Number::from_i64(9)))
+    println("{}", json::to_string(&Value::Object(object.clone())))
+    println(
+        "{} {} {}",
+        object.len(),
+        object.keys().next().unwrap().as_str(),
+        object.get("b").unwrap().as_i64().unwrap(),
+    )
+    object.remove("a")
+    println("{}", json::to_string(&Value::Object(object)))
+    let numbers = json::parse("{\"i\": 9007199254740993, \"u\": 18446744073709551615}").unwrap()
+    let whole = numbers.get("i").unwrap()
+    let huge = numbers.get("u").unwrap()
+    println("{} {}", json::to_string(whole), json::to_string(huge))
+    println(
+        "{} {} {}",
+        whole.as_i64().unwrap() == 9007199254740993,
+        huge.as_u64().unwrap() == u64::MAX,
+        huge.as_i64().is_none(),
+    )
+    // A fraction or an exponent makes a float, and a float prints as it did.
+    let float = json::parse("1.5e3").unwrap()
+    println("{} {}", json::to_string(&float), float.as_number().unwrap().is_f64())
+    let small = json::parse("3").unwrap()
+    println("{} {}", json::to_string(&small), small.as_number().unwrap().is_i64())
+    let text = json::to_string(&u64::MAX)
+    println(
+        "{text} {} {}",
+        json::parse(text.as_str()).unwrap().as_u64().unwrap() == u64::MAX,
+        json::to_string(&i64::MIN),
+    )
+    // Members compare by name, not by order.
+    println(
+        "{}",
+        json::parse("{\"a\": 1, \"b\": 2}").unwrap() == json::parse("{\"b\": 2, \"a\": 1}").unwrap(),
+    )
+    // Past eight members the object keeps an index; it must not disturb the
+    // order or the lookups.
+    let mut many = Object::new()
+    let mut index = 0
+    while index < 20 {
+        many.insert(format("k{index}"), Value::Number(json::Number::from_i64(index as i64)))
+        index += 1
+    }
+    let mut names = String::new()
+    let mut count = 0
+    for key in many.keys() {
+        if count < 5 {
+            if count > 0 {
+                names.push(' ')
+            }
+            names.push_str(key.as_str())
+        }
+        count += 1
+    }
+    let mut total: i64 = 0
+    for entry in many.clone() {
+        let number = entry.1
+        total += number.as_i64().unwrap()
+    }
+    let first: &String = many.keys().next().unwrap()
+    let head: &Value = many.values().next().unwrap()
+    println(
+        "{} {} {} {}",
+        many.len(),
+        first.as_str(),
+        many.get("k19").unwrap().as_i64().unwrap(),
+        many.get("nope").is_none(),
+    )
+    println("{names} {total} {}", head.as_i64().unwrap())
+}

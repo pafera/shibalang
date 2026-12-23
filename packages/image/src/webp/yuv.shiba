@@ -1,0 +1,107 @@
+// ! The fancy-upsampling YUV to RGB conversion of image-webp 0.2.4 (`yuv.rs`).
+#[inline]
+fn mulhi(v: i32, coeff: i32) -> i32 {
+    v * coeff >> 8
+}
+
+#[inline]
+fn clip(v: i32) -> u8 {
+    let s = v >> 6
+    if s < 0 {
+        0
+    } else if s > 255 {
+        255
+    } else {
+        s as u8
+    }
+}
+
+#[inline]
+fn blend(a: u8, b: u8, c: u8, d: u8) -> i32 {
+    9 * a as i32 + 3 * b as i32 + 3 * c as i32 + d as i32 + 8 >> 4
+}
+
+/// `yuv_to_r`.
+#[inline]
+pub fn yuv_to_r(y: u8, v: u8) -> u8 {
+    clip(mulhi(y as i32, 19077) + mulhi(v as i32, 26149) - 14234)
+}
+
+/// `yuv_to_g`.
+#[inline]
+pub fn yuv_to_g(y: u8, u: u8, v: u8) -> u8 {
+    clip(mulhi(y as i32, 19077) - mulhi(u as i32, 6419) - mulhi(v as i32, 13320) + 8708)
+}
+
+/// `yuv_to_b`.
+#[inline]
+pub fn yuv_to_b(y: u8, u: u8) -> u8 {
+    clip(mulhi(y as i32, 19077) + mulhi(u as i32, 33050) - 17685)
+}
+
+#[inline]
+fn put(row: &mut [u8], o: usize, y: u8, u: i32, v: i32) {
+    let u = u as u8
+    let v = v as u8
+    row[o + 2] = yuv_to_b(y, u)
+    row[o + 1] = yuv_to_g(y, u, v)
+    row[o] = yuv_to_r(y, v)
+}
+
+/// Fill `out` (width x height, `bpp` bytes a pixel, the first three set) from the planes;
+/// `bw` is the luma stride and `bw / 2` the chroma stride.
+pub fn fill_rgb(
+    out: &mut [u8],
+    bpp: usize,
+    yb: &[u8],
+    ub: &[u8],
+    vb: &[u8],
+    width: usize,
+    height: usize,
+    bw: usize,
+) {
+    let cs = bw / 2
+    let cw = (width + 1) / 2
+    let ch = (height + 1) / 2
+    let pairs = (width - 1) / 2
+    for y in 0..height {
+        let main = y / 2
+        let other = if y % 2 == 1 {
+            main + 1
+        } else if main == 0 {
+            ch
+        } else {
+            main - 1
+        }
+        let other = if other >= ch {
+            main
+        } else {
+            other
+        }
+        let u1 = &ub[main * cs..main * cs + cw]
+        let u2 = &ub[other * cs..other * cs + cw]
+        let v1 = &vb[main * cs..main * cs + cw]
+        let v2 = &vb[other * cs..other * cs + cw]
+        let yr = &yb[y * bw..y * bw + width]
+        let row = &mut out[y * width * bpp..(y + 1) * width * bpp]
+        put(row, 0, yr[0], blend(u1[0], u1[0], u2[0], u2[0]), blend(v1[0], v1[0], v2[0], v2[0]))
+        let mut o = bpp
+        for i in 0..pairs {
+            let (a0, a1, b0, b1) = (u1[i], u1[i + 1], u2[i], u2[i + 1])
+            let (c0, c1, d0, d1) = (v1[i], v1[i + 1], v2[i], v2[i + 1])
+            put(row, o, yr[2 * i + 1], blend(a0, a1, b0, b1), blend(c0, c1, d0, d1))
+            put(row, o + bpp, yr[2 * i + 2], blend(a1, a0, b1, b0), blend(c1, c0, d1, d0))
+            o += 2 * bpp
+        }
+        if width % 2 == 0 && width > 1 {
+            let l = cw - 1
+            put(
+                row,
+                o,
+                yr[width - 1],
+                blend(u1[l], u1[l], u2[l], u2[l]),
+                blend(v1[l], v1[l], v2[l], v2[l]),
+            )
+        }
+    }
+}

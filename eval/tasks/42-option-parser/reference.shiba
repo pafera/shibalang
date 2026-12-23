@@ -1,0 +1,104 @@
+use std::io
+
+pub struct Entry {
+    start: i64
+    end: Option<i64>
+    label: Option<String>
+}
+
+fn parse_time(text: &str) -> Option<i64> {
+    let (hours, minutes) = text.split_once(":")?
+    if hours.is_empty() || hours.len() > 2 || minutes.len() != 2 {
+        return None
+    }
+    for byte in hours.bytes() {
+        if byte < 48 || byte > 57 {
+            return None
+        }
+    }
+    for byte in minutes.bytes() {
+        if byte < 48 || byte > 57 {
+            return None
+        }
+    }
+    let h: i64 = hours.parse::<i64>().ok()?
+    let m: i64 = minutes.parse::<i64>().ok()?
+    if h > 23 || m > 59 {
+        return None
+    }
+    Some(h * 60 + m)
+}
+
+fn parse_entry(line: &str) -> Option<Entry> {
+    let (times, rest) = match line.split_once(" ") {
+        Some((times, rest)) => {
+            (times, rest.trim())
+        }
+        None => {
+            (line, "")
+        }
+    }
+    let (start, end) = match times.split_once("-") {
+        Some((first, last)) => {
+            (parse_time(first)?, Some(parse_time(last)?))
+        }
+        None => {
+            (parse_time(times)?, None)
+        }
+    }
+    if let Some(limit) = end {
+        if limit <= start {
+            return None
+        }
+    }
+    let label = if rest.is_empty() {
+        None
+    } else {
+        Some(rest.to_string())
+    }
+    Some(
+        Entry {
+            start,
+            end,
+            label,
+        },
+    )
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        if text.trim().is_empty() {
+            continue
+        }
+        let Some(entry) = parse_entry(&text) else {
+            println("invalid: {text}")
+            continue
+        }
+        let end = match entry.end {
+            Some(limit) => {
+                limit.to_string()
+            }
+            None => {
+                "-"
+            }
+        }
+        let label = match &entry.label {
+            Some(text) => {
+                text.clone()
+            }
+            None => {
+                "-"
+            }
+        }
+        let length = match entry.end {
+            Some(limit) => {
+                format(" ({} min)", limit - entry.start)
+            }
+            None => {
+                String::new()
+            }
+        }
+        println("{} {end} {label}{length}", entry.start)
+    }
+}

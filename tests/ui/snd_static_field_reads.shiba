@@ -1,0 +1,56 @@
+// A `&'static` read out of a borrowed place carries no loan, so a
+// `&'static` field may hold only `'static` borrows; a field of the place's
+// own lifetime still borrows.
+struct Spec { name: String }
+
+struct GateCall<'a> {
+    call: &'a String
+    spec: &'static Spec
+    pair: (&'static str, &'a str)
+}
+
+struct Job {
+    spec: &'static Spec
+    name: &'static str
+}
+
+fn ok(gc: &GateCall) -> Job {
+    Job { spec: gc.spec, name: gc.pair.0 }
+}
+
+fn own_lifetime(gc: &GateCall) -> Job {
+    Job { spec: gc.spec, name: gc.call.trim() } //~ E0810 22:5
+}
+
+fn tuple_half(gc: &GateCall) -> Job {
+    Job { spec: gc.spec, name: gc.pair.1 } //~ E0810 26:5
+}
+
+fn stored(call: &String) -> Job {
+    let spec = Spec { name: "ls".to_string() }
+    let gc = GateCall { call, spec: &spec, pair: ("a", "b") } //~ E0810 31:14
+    ok(&gc)
+}
+
+fn assigned(gc: &mut GateCall, call: &String) -> Job {
+    let spec = Spec { name: call.clone() }
+    gc.spec = &spec //~ E0810 37:5
+    ok(gc)
+}
+
+struct Out {
+    source: &'static str
+}
+
+fn store_static(out: &mut Out, source: &'static str) {
+    out.source = source
+}
+
+fn store_shorter<'a>(out: &mut Out, source: &'a str) {
+    out.source = source //~ E0810 50:5
+}
+
+fn main() {
+    let s = "x".to_string()
+    println("{}", stored(&s).name)
+}

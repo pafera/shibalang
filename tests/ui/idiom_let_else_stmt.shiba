@@ -1,0 +1,88 @@
+// `W0008` `let_else` over a statement `match` whose other arm leaves: the
+// working arm's statements follow the `let … else`.
+fn count(lines: &Vec<String>) -> i32 {
+    let mut total = 0
+    for line in lines.iter() {
+        match line.find(':') {
+//~ W0008 6:15
+//~ fix: let Some(at) = 
+//~ fix-ok
+            Some(at) => {
+                total += 1
+                println("{}", &line[..at])
+            }
+            // no colon: skip it
+            None => continue
+        }
+    }
+    total
+}
+
+fn key_len(line: &str) -> usize {
+    match line.find('=') {
+//~ W0008 22:11
+//~ fix: let Some(at) = 
+        None => return 0
+        Some(at) => {
+            let key = &line[..at]
+            println("{key}")
+        }
+    }
+    line.len()
+}
+
+fn value_of(line: &str) -> String {
+    match line.split_once('=') {
+//~ W0008 35:11
+//~ fix: let Some((key, value)) = 
+        Some((key, value)) => {
+            println("{key}")
+            value.to_string()
+        }
+        None => panic("no value")
+    }
+}
+
+// A body's last `return e` is `e` (`W0006`): that arm does not leave.
+fn tail_value(line: &str) -> usize {
+    match line.find('=') {
+        Some(at) => at + 1
+        None => return 0
+//~ W0006 50:17
+//~ fix:
+    }
+}
+
+struct Noisy {
+    n: i32
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+// Not rewritten: a binding would take a name used later, and a `Drop` would
+// run later.
+fn kept(line: &str, at: usize) -> usize {
+    match line.find('=') {
+        Some(at) => println("{at}")
+        None => return 0
+    }
+    match line.find('-') {
+        Some(_) => {
+            let noisy = Noisy { n: 1 }
+            println("{}", noisy.n)
+        }
+        None => return 1
+    }
+    println("after")
+    at
+}
+
+fn main() {
+    let lines = vec!["a:b".to_string()]
+    println("{} {} {} {}", count(&lines), key_len("k=v"), value_of("k=v"), kept("a=b-c", 2))
+    println("{}", tail_value("a"))
+}

@@ -1,0 +1,32 @@
+// `let Some(e) = make().first() else { .. }` drops the `Vec` at the end
+// of the `let` while `e` borrows it (E0716), so a `match` over such a
+// scrutinee is not `let_else`. A scrutinee that owns what it yields is.
+struct Entry {
+    name: String
+}
+
+fn entries() -> Vec<Entry> {
+    vec![Entry { name: String::new() }]
+}
+
+fn name() -> String {
+    let first = match entries().first() {
+        Some(entry) => entry.name.clone()
+        None => panic("no rows")
+    }
+    first
+}
+
+fn owned() -> String {
+    let first = match entries().pop() {
+        Some(entry) => entry.name.clone()
+        None => panic("no rows")
+    }
+    first
+}
+
+fn main() {
+    println("{} {}", name(), owned())
+}
+//~ W0008 21:23
+//~ fix: Some(entry) =

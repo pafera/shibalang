@@ -1,0 +1,12 @@
+//! stdout:
+//! stdout terminal false
+//! exit: 0
+// The runner captures stdout, so it is not a terminal; the others depend on
+// how the runner was started and are only called.
+use std::io
+
+fn main() {
+    let stdin = io::stdin_is_terminal()
+    let stderr = io::stderr_is_terminal()
+    println("stdout terminal {}", io::stdout_is_terminal())
+}

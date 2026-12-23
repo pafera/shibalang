@@ -1,0 +1,31 @@
+//! stdout:
+//! [8, 7, 6, 5, 4, 3, 2, 1]
+//! 79
+//! 385
+//! exit: 0
+
+fn spread(value: u64) -> [u8; 8] {
+    let mut bytes = [0u8; 8];
+    for i in 0..8 {
+        bytes[i] = ((value >> (i * 8) as u32) & 255) as u8;
+    }
+    bytes
+}
+
+fn masks(byte: u8, n: u32, high: u8, low: u8) -> u32 {
+    let bit = (1 << (byte & 7) as u32) as u8;
+    let small = (n % 10 * 3 + 2) as u8;
+    let joined = (((high & 15) << 4) | (low & 15)) as u8;
+    let limit = i64::MAX as u64;
+    (bit as u64 + small as u64 + joined as u64 + limit % 7) as u32
+}
+
+fn main() {
+    println!("{:?}", spread(0x0102030405060708));
+    println!("{}", masks(13, 9, 1, 2));
+    let mut total = 0u32;
+    for i in 0..=10 {
+        total += (i * i) as u32;
+    }
+    println!("{}", total);
+}

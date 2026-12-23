@@ -1,0 +1,55 @@
+//! stdout:
+//! -1 -1 0 0
+//! 7 7 7 0
+//! 7 8 708 15
+//! 7 9 709 0
+//! arr 1 4
+//! exit: 0
+fn first(x: &[i32]) -> i32 {
+    match x {
+        [] => { -1 }
+        [a, ..] => { *a }
+    }
+}
+
+fn last(x: &[i32]) -> i32 {
+    match x {
+        [.., z] => { *z }
+        [] => { -1 }
+    }
+}
+
+fn ends(x: &[i32]) -> i32 {
+    match x {
+        [a, .., z] => { *a * 100 + *z }
+        [a] => { *a }
+        _ => { 0 }
+    }
+}
+
+fn exact(x: &[i32]) -> i32 {
+    match x {
+        [a, b] => { *a + *b }
+        [..] => { 0 }
+    }
+}
+
+fn show(v: &Vec<i32>) {
+    let x = v.as_slice()
+    println("{} {} {} {}", first(x), last(x), ends(x), exact(x))
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    show(&v)
+    v.push(7)
+    show(&v)
+    v.push(8)
+    show(&v)
+    v.push(9)
+    show(&v)
+    let arr = [1, 2, 3, 4]
+    match arr {
+        [p, .., q] => { println("arr {p} {q}") }
+    }
+}

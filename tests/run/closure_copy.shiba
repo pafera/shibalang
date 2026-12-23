@@ -1,0 +1,35 @@
+//! stdout:
+//! 4
+//! 1 1
+//! 2 2
+//! hi hi
+//! 4 4
+//! exit: 0
+// A closure that captures only `Copy` values is `Copy`.
+fn f() -> i32 {
+    let c = fn(x: i32) -> i32 { x + 1 }
+    let d = c
+    c(1) + d(1)
+}
+
+fn twice<F>(f: F) -> i64 where F: Fn() -> i64 {
+    f()
+}
+
+fn main() {
+    println("{}", f())
+    // Captureless, passed by value twice.
+    let g = fn() -> i64 { 1 }
+    println("{} {}", twice(g), twice(g))
+    // A capture by `&` of a local: the environment holds a `&String`.
+    let s = String::from("hi")
+    let h = fn() -> usize { s.len() }
+    println("{} {}", h(), h())
+    let name = String::from("hi")
+    let r = fn() -> &str { &name }
+    println("{} {}", r(), r())
+    // A `move` closure over a `Copy` local.
+    let n = 4
+    let k = move fn() -> i64 { n }
+    println("{} {}", twice(k), twice(k))
+}

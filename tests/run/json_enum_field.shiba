@@ -1,0 +1,67 @@
+//! stdout:
+//! {"name":"a","kind":"restore"}
+//! true
+//! b deletion
+//! c deletion
+//! d restore
+//! e deletion
+//! unknown variant
+//! exit: 0
+// An enum field with the tolerance of a hand-written reader: `#[default]`
+// for an absent member, `#[json(other)]` for an unknown name.
+use std::json
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[json(rename_all = "lowercase")]
+pub enum TrashKind {
+    #[default]
+    #[json(other)]
+    Deletion
+    Restore
+    Purge
+}
+
+impl TrashKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            TrashKind::Deletion => "deletion"
+            TrashKind::Restore => "restore"
+            TrashKind::Purge => "purge"
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct TrashRecord {
+    name: String
+    #[json(default)]
+    kind: TrashKind
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Strict {
+    On
+    Off
+}
+
+fn main() {
+    let record = TrashRecord {
+        name: "a",
+        kind: TrashKind::Restore,
+    }
+    let text = json::to_string(&record)
+    println("{text}")
+    let hand = json!({"name": record.name.clone(), "kind": record.kind.as_str()})
+    println("{}", json::to_string(&hand) == text)
+    // Absent → `#[default]`; unknown → `other`.
+    let back: TrashRecord = json::from_str("{\"name\": \"b\"}").unwrap()
+    println("{} {}", back.name, back.kind.as_str())
+    let back: TrashRecord = json::from_str("{\"name\": \"c\", \"kind\": \"nonsense\"}").unwrap()
+    println("{} {}", back.name, back.kind.as_str())
+    let back: TrashRecord = json::from_str("{\"name\": \"d\", \"kind\": \"restore\"}").unwrap()
+    println("{} {}", back.name, back.kind.as_str())
+    println("e {}", TrashKind::default().as_str())
+    // Without `other` an unknown name stays an error.
+    let wrong: Result<Strict, json::JsonError> = json::from_str("\"maybe\"")
+    println("{}", wrong.unwrap_err().message())
+}

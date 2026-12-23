@@ -1,0 +1,31 @@
+//! stdout:
+//! 3000000000 7 9
+//! 7 9 200000000 7
+//! 1048576 1 2
+//! exit: 0
+//! memory: 8
+//! wasm: skip a 3 GB local: wasi-libc's allocator cannot hand out more than 2 GiB
+fn fill_both(a: &mut [u8], first: u8, last: u8) {
+    let n = a.len()
+    a[0] = first
+    a[n - 1] = last
+}
+
+fn main() {
+    // A 3 GB local does not fit in a stack frame, so it is heap-allocated.
+    let mut big = [0u8; 3000000000]
+    let n = big.len()
+    big[0] = 7
+    big[n - 1] = 9
+    println("{n} {} {}", big[0], big[2999999999])
+    // The same through a slice, in a called function.
+    let mut medium = [0u8; 200000000]
+    let view: &mut [u8] = &mut medium
+    fill_both(view, 7, 9)
+    println("{} {} {} {}", medium[0], medium[199999999], medium.len(), big[0])
+    // Exactly at the 1 MiB threshold, which stays in the frame.
+    let mut edge = [0u8; 1048576]
+    edge[0] = 1
+    edge[1048575] = 2
+    println("{} {} {}", edge.len(), edge[0], edge[1048575])
+}

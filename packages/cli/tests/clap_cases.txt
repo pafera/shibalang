@@ -1,0 +1,1654 @@
+##CASE a	--model	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-1.5
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-0.5
+error: unexpected argument '-0' found
+
+  tip: to pass '-0' as a value, use '-- -0'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--verbose
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-m	-v
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-m	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	-1.5
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	0
+error: invalid value '0' for '--top-k <N>': 0 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	101
+error: invalid value '101' for '--top-k <N>': 101 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	abc
+error: invalid value 'abc' for '--top-k <N>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	99999999999
+error: invalid value '99999999999' for '--top-k <N>': 99999999999 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k
+error: a value is required for '--top-k <N>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	5
+OK
+##EXIT 0
+##CASE a	--temp	-0.5
+error: unexpected argument '-0' found
+
+  tip: to pass '-0' as a value, use '-- -0'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--temp	3
+error: invalid value '3' for '--temp <T>': 3 is not in 0..=2
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--temp	abc
+error: invalid value 'abc' for '--temp <T>': invalid float literal
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--temp	1.5
+OK
+##EXIT 0
+##CASE a	--mode	fats
+error: invalid value 'fats' for '--mode <MODE>'
+  [possible values: fast, slow, balanced]
+
+  tip: a similar value exists: 'fast'
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mode	xyz
+error: invalid value 'xyz' for '--mode <MODE>'
+  [possible values: fast, slow, balanced]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mode
+error: a value is required for '--mode <MODE>' but none was supplied
+  [possible values: fast, slow, balanced]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mode	--verbose
+error: a value is required for '--mode <MODE>' but none was supplied
+  [possible values: fast, slow, balanced]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mode=slow
+OK
+##EXIT 0
+##CASE a	--level	-3
+OK
+##EXIT 0
+##CASE a	--level	9
+error: invalid value '9' for '--level <L>': 9 is not in -5..=5
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-9
+error: invalid value '-9' for '--level <L>': -9 is not in -5..=5
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	x
+error: invalid value 'x' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--hy	-x
+OK
+##EXIT 0
+##CASE a	--hy	--bogus
+OK
+##EXIT 0
+##CASE a	--hy	-1
+OK
+##EXIT 0
+##CASE a	--hy	--verbose
+OK
+##EXIT 0
+##CASE a	--hy
+error: a value is required for '--hy <X>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--quiet
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--quiet	--verbose
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --quiet [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-q	-v
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --quiet [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	-q
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	--quiet	--verbose
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --model <MODEL> --quiet [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--model	m	--quiet
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --verbose --model <MODEL> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x
+error: the following required arguments were not provided:
+  --format <FORMAT>
+
+Usage: tool --format <FORMAT> --out <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	--out	x
+error: the following required arguments were not provided:
+  --format <FORMAT>
+
+Usage: tool --format <FORMAT> --model <MODEL> --out <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--out	x
+error: the following required arguments were not provided:
+  --format <FORMAT>
+
+Usage: tool --format <FORMAT> --verbose --out <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--format	json
+OK
+##EXIT 0
+##CASE a	--format	yaml
+error: invalid value 'yaml' for '--format <FORMAT>'
+  [possible values: json, text]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--format	yaml
+error: invalid value 'yaml' for '--format <FORMAT>'
+  [possible values: json, text]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	0	--verbose	--quiet
+error: invalid value '0' for '--top-k <N>': 0 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--quiet	--top-k	0
+error: invalid value '0' for '--top-k <N>': 0 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--out	x	--top-k	0
+error: invalid value '0' for '--top-k <N>': 0 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--bogus=1
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --model <MODEL> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-z
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-vz
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbos
+error: unexpected argument '--verbos' found
+
+  tip: a similar argument exists: '--verbose'
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mod	x
+error: unexpected argument '--mod' found
+
+  tip: a similar argument exists: '--mode'
+
+Usage: tool --mode <MODE> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose=
+error: unexpected value '' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--verbose
+error: the argument '--verbose' cannot be used multiple times
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	a	--model	b
+error: the argument '--model <MODEL>' cannot be used multiple times
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	1	--top-k	2
+error: the argument '--top-k <N>' cannot be used multiple times
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-vv
+error: the argument '--verbose' cannot be used multiple times
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	f1	f2	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <FILES>...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--	--bogus
+OK
+##EXIT 0
+##CASE a	--model=--x
+OK
+##EXIT 0
+##CASE a	--model=-1
+OK
+##EXIT 0
+##CASE a	-m-1
+OK
+##EXIT 0
+##CASE a	-mfoo
+OK
+##EXIT 0
+##CASE a	-m=foo
+OK
+##EXIT 0
+##CASE a	--top-k=-1
+error: invalid value '-1' for '--top-k <N>': -1 is not in 1..=100
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k=abc
+error: invalid value 'abc' for '--top-k <N>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--version
+tool 1.2.3
+##EXIT 0
+##CASE a	-V
+tool 1.2.3
+##EXIT 0
+##CASE a	--version	--bogus
+tool 1.2.3
+##EXIT 0
+##CASE a	--bogus	--help
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--format
+error: a value is required for '--format <FORMAT>' but none was supplied
+  [possible values: json, text]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--format	--verbose
+error: a value is required for '--format <FORMAT>' but none was supplied
+  [possible values: json, text]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--format	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level
+error: a value is required for '--level <L>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	--verbose
+error: a value is required for '--level <L>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-1.5
+error: invalid value '-1.5' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	1.5
+error: invalid value '1.5' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--temp
+error: a value is required for '--temp <T>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--temp	--verbose
+error: a value is required for '--temp <T>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b
+error: the following required arguments were not provided:
+  <--build|--run>
+  <INPUT>
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	x
+error: the following required arguments were not provided:
+  <--build|--run>
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build
+error: the following required arguments were not provided:
+  <INPUT>
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	x
+OK
+##EXIT 0
+##CASE b	--run	x
+OK
+##EXIT 0
+##CASE b	--build	--run	x
+error: the argument '--build' cannot be used with '--run'
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--run	--build	x
+error: the argument '--run' cannot be used with '--build'
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	-v
+error: the following required arguments were not provided:
+  <--build|--run>
+  <INPUT>
+
+Usage: tool --verbose <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	-v	x
+error: the following required arguments were not provided:
+  <--build|--run>
+
+Usage: tool --verbose <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	-v	--build
+error: the following required arguments were not provided:
+  <INPUT>
+
+Usage: tool --verbose <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	n
+error: the following required arguments were not provided:
+  <--build|--run>
+  <INPUT>
+
+Usage: tool --name <NAME> <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	n	x
+error: the following required arguments were not provided:
+  <--build|--run>
+
+Usage: tool --name <NAME> <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	n	--run
+error: the following required arguments were not provided:
+  <INPUT>
+
+Usage: tool --name <NAME> <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--run	--name	n
+error: the following required arguments were not provided:
+  <INPUT>
+
+Usage: tool --name <NAME> <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	n	--run	x
+OK
+##EXIT 0
+##CASE b	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	-v	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --verbose <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	x	y
+error: unexpected argument 'y' found
+
+Usage: tool [OPTIONS] <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	x	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name
+error: a value is required for '--name <NAME>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	--build
+error: a value is required for '--name <NAME>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--name	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	--name	-1	x
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	-v	--run	--name	n
+error: the following required arguments were not provided:
+  <INPUT>
+
+Usage: tool --verbose --name <NAME> <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--version
+tool 1.2.3
+##EXIT 0
+##CASE c
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	p	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> <PATH>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--cfg	a
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X> --cfg <C> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--cfg	a
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X> --verbose --cfg <C> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--cfg	a	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> --cfg <C> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must	a	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must	a	p	q
+error: unexpected argument 'q' found
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--must	a	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must=a	--must=b
+error: the argument '--must <X>' cannot be used multiple times
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	-v	--must	a
+error: the argument '--verbose' cannot be used multiple times
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--mus	a
+error: unexpected argument '--mus' found
+
+  tip: a similar argument exists: '--must'
+
+Usage: tool --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must
+error: a value is required for '--must <X>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must	a	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--mod	x
+error: unexpected argument '--mod' found
+
+  tip: to pass '--mod' as a value, use '-- --mod'
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--mus	a
+error: unexpected argument '--mus' found
+
+  tip: a similar argument exists: '--must'
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	--must	a	-q
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --must <X> --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--must	a	-v
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --must <X> --quiet [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	--must	a	-q	-v
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --must <X> --quiet [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --must <X> --quiet --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--must=a	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --must <X> --quiet --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--must	a	--mus	a
+error: unexpected argument '--mus' found
+
+  tip: a similar argument exists: '--must'
+
+Usage: tool --must <X> --quiet [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	-v
+error: the argument '--verbose' cannot be used multiple times
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	-v
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --must <X> --quiet [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--must	a	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> --quiet [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	-v	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --verbose [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	p	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	p	q	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <PATH> <FILES>...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	p	q	r	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool <PATH> <FILES>...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	-v	p	q	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	--verbos
+error: unexpected argument '--verbos' found
+
+  tip: a similar argument exists: '--verbose'
+
+Usage: tool --verbose [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	-v	--verbos
+error: unexpected argument '--verbos' found
+
+  tip: a similar argument exists: '--verbose'
+
+Usage: tool --verbose [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE d	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [PATH] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--mod	x
+error: unexpected argument '--mod' found
+
+  tip: a similar argument exists: '--mode'
+
+Usage: tool --verbose --mode <MODE> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--mode
+error: a value is required for '--mode <MODE>' but none was supplied
+  [possible values: fast, slow, balanced]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--verbos
+error: unexpected argument '--verbos' found
+
+  tip: a similar argument exists: '--verbose'
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	-q	--model	m
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --verbose --model <MODEL> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	-v	-q	--out	x
+error: the argument '--verbose' cannot be used with '--quiet'
+
+Usage: tool --format <FORMAT> --model <MODEL> --verbose --out <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-q	--model	m	-v	--format	json
+error: the argument '--quiet' cannot be used with '--verbose'
+
+Usage: tool --quiet --model <MODEL> --format <FORMAT> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	f1	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --verbose <FILES>...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	f1	f2	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-q	--must	a	-v	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --must <X> --quiet --verbose [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--format	json	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	5	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-q	--model	m	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --quiet --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--format	json	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --out <PATH> --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-q	--out	x	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --quiet --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-q	--top-k	5	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --quiet --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--bogus
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool --out <PATH> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--out	x	--quiet=1
+error: unexpected value '1' for '--quiet' found; no more were expected
+
+Usage: tool --quiet [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	f1	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	f1	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --model <MODEL> --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--help
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-h
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-V
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-vx
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-xv
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--mod
+error: unexpected argument '--mod' found
+
+  tip: a similar argument exists: '--mode'
+
+Usage: tool --mode <MODE> [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--bogus=1
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-
+OK
+##EXIT 0
+##CASE a	--model	-inf
+error: unexpected argument '-i' found
+
+  tip: to pass '-i' as a value, use '-- -i'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-inf
+error: unexpected argument '-i' found
+
+  tip: to pass '-i' as a value, use '-- -i'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-.5
+error: unexpected argument '-.' found
+
+  tip: to pass '-.' as a value, use '-- -.'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-1e3
+error: invalid value '-1e3' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-1_0
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	--5
+error: unexpected argument '--5' found
+
+  tip: to pass '--5' as a value, use '-- --5'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--level	-5.
+error: invalid value '-5.' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--model	-z
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-vx
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-1
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-1.5
+error: unexpected argument '-1' found
+
+  tip: to pass '-1' as a value, use '-- -1'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-q
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--mode	-x
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model=
+OK
+##EXIT 0
+##CASE a	--hy	-q
+OK
+##EXIT 0
+##CASE a	--hy	--
+OK
+##EXIT 0
+##CASE a	--level	-
+error: invalid value '-' for '--level <L>': invalid digit found in string
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-m
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-m	-h
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-vm
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-m
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--top-k	-vq
+error: a value is required for '--top-k <N>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	--bogus
+error: unexpected argument '--bogus' found
+
+Usage: tool [OPTIONS] --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	-x
+error: unexpected argument '-x' found
+
+Usage: tool [OPTIONS] --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	--must	a	--bogus
+error: unexpected argument '--bogus' found
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	--must	a	extra
+error: unexpected argument 'extra' found
+
+Usage: tool [OPTIONS] --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	--must	a	--	extra
+error: unexpected argument 'extra' found
+
+Usage: tool [OPTIONS] --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	-v	-x
+error: unexpected argument '-x' found
+
+Usage: tool [OPTIONS] --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	-v
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X> --verbose
+
+For more information, try '--help'.
+##EXIT 2
+##CASE e	--mus	a
+error: unexpected argument '--mus' found
+
+  tip: a similar argument exists: '--must'
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	-z
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE c	-v	-z
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] --must <X> [PATH]
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	-z
+error: unexpected argument '-z' found
+
+  tip: to pass '-z' as a value, use '-- -z'
+
+Usage: tool [OPTIONS] [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--verbose	--verbose=1
+error: unexpected value '1' for '--verbose' found; no more were expected
+
+Usage: tool --verbose [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--top-k=5
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--mode=fast
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	--top-k=abc
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	-vq
+error: a value is required for '--model <MODEL>' but none was supplied
+
+For more information, try '--help'.
+##EXIT 2
+##CASE f	--bogus
+error: unexpected argument '--bogus' found
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE f
+error: the following required arguments were not provided:
+  --must <X>
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE f	--must	a	x
+error: unexpected argument 'x' found
+
+Usage: tool --must <X>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--version=x
+error: unexpected value 'x' for '--version' found; no more were expected
+
+Usage: tool --version [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--help=
+error: unexpected value '' for '--help' found; no more were expected
+
+Usage: tool --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --verbose --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	file	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--version=x
+error: unexpected value 'x' for '--version' found; no more were expected
+
+Usage: tool --version <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--build	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2
+##CASE g	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help <SRC> [REST]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE g	--version=x
+error: unexpected value 'x' for '--version' found; no more were expected
+
+Usage: tool --version <SRC> [REST]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model	m	-v	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --model <MODEL> --verbose --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	-v	-q	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --verbose --quiet --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE a	--model=m	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --model <MODEL> --help [FILES]...
+
+For more information, try '--help'.
+##EXIT 2
+##CASE b	--run	--help=x
+error: unexpected value 'x' for '--help' found; no more were expected
+
+Usage: tool --help <--build|--run> <INPUT>
+
+For more information, try '--help'.
+##EXIT 2

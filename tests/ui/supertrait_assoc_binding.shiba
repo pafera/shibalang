@@ -1,0 +1,11 @@
+// A binding naming no associated type of the trait or its supertraits.
+trait A { type O }
+
+trait B: A {}
+
+fn ok<T>(_t: &T) where T: B<O = u8> {}
+
+fn f<T>(_t: &T) where T: B<Z = u8> {}
+//~ E0816 8:28
+
+fn main() {}

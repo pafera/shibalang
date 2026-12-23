@@ -1,0 +1,52 @@
+//! stdout:
+//! 24
+//! true
+//! false
+//! true
+//! true
+//! 4
+//! 1
+//! exit: 0
+// What a cast followed by a comparison or a parenthesised shift does,
+// and the shifts that keep the cast on the right side.
+fn parenthesised(x: u8) -> usize {
+    (x as usize) << 3
+}
+
+fn greater(x: u8) -> bool {
+    x as u64 > 3
+}
+
+fn greater_equal(x: u8) -> bool {
+    x as i64 >= 3
+}
+
+fn less(x: u8) -> bool {
+    (x as u8) < 200
+}
+
+fn less_equal(x: u8) -> bool {
+    x as usize <= 3
+}
+
+fn shift_assign(x: u8) -> u8 {
+    let mut y = 1u8
+    y <<= x as u8
+    y
+}
+
+fn shift_right(x: u8) -> u8 {
+    let mut y = 1u8
+    y << x as u8
+    y
+}
+
+fn main() {
+    println("{}", parenthesised(3))
+    println("{}", greater(5))
+    println("{}", greater_equal(2))
+    println("{}", less(1))
+    println("{}", less_equal(3))
+    println("{}", shift_assign(2))
+    println("{}", shift_right(3))
+}

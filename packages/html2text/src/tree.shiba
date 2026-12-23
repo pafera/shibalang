@@ -1,0 +1,761 @@
+//! html2text's render tree (`lib.rs:423-1129`): nodes, tables, size estimates, the
+//! `Display` dump. Dropping, dumping and estimating are iterative, so a tree
+//! of any depth is safe.
+use std::cell::Cell
+
+use unicode_width::char_width
+use unicode_width::str_width
+
+use pkg::debug::push_debug_str
+use pkg::decorator::TextDecorator
+use pkg::style::ComputedStyle
+use pkg::style::always_takes_space
+use pkg::style::trim_collapsible_ws
+
+/// `MIN_WIDTH`.
+pub const MIN_WIDTH: usize = 3
+
+/// How images with missing alt text are handled (`config::ImageRenderMode`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImageRenderMode {
+    IgnoreEmpty
+    ShowAlways
+    Replace(&'static str)
+    Filename
+}
+
+/// The `HtmlContext` fields the non-css build reads.
+#[derive(Clone, Debug)]
+pub struct HtmlContext {
+    pub style_data: pkg::style::StyleData
+    pub max_wrap_width: Option<usize>
+    pub pad_block_width: bool
+    pub allow_width_overflow: bool
+    pub min_wrap_width: usize
+    pub raw: bool
+    pub draw_borders: bool
+    pub wrap_links: bool
+    pub include_link_footnotes: bool
+    pub use_unicode_strikeout: bool
+    pub image_mode: ImageRenderMode
+}
+
+/// Size information/estimate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeEstimate {
+    pub size: usize
+    pub min_width: usize
+    pub prefix_size: usize
+}
+
+impl SizeEstimate {
+    /// Add sizes, take the larger min width.
+    pub fn add(self, other: SizeEstimate) -> SizeEstimate {
+        SizeEstimate {
+            size: self.size + other.size,
+            min_width: std::cmp::max(self.min_width, other.min_width),
+            prefix_size: 0,
+        }
+    }
+    /// Side by side: min widths add.
+    pub fn add_hor(self, other: SizeEstimate) -> SizeEstimate {
+        SizeEstimate {
+            size: self.size + other.size,
+            min_width: self.min_width + other.min_width,
+            prefix_size: 0,
+        }
+    }
+    pub fn max(self, other: SizeEstimate) -> SizeEstimate {
+        SizeEstimate {
+            size: std::cmp::max(self.size, other.size),
+            min_width: std::cmp::max(self.min_width, other.min_width),
+            prefix_size: 0,
+        }
+    }
+}
+
+/// Render tree table cell.
+pub struct RenderTableCell {
+    pub colspan: usize
+    pub rowspan: usize
+    pub content: Vec<RenderNode>
+    pub size_estimate: Cell<Option<SizeEstimate>>
+    pub col_width: Option<usize>
+    pub x_pos: Option<usize>
+    pub style: ComputedStyle
+    pub is_dummy: bool
+}
+
+impl RenderTableCell {
+    /// The estimate, computed from the content (already estimated) on first use.
+    pub fn get_size_estimate(&self) -> SizeEstimate {
+        if let Some(size) = self.size_estimate.get() {
+            return size
+        }
+        let mut size = SizeEstimate::default()
+        for node in &self.content {
+            size = size.add(node.get_size_estimate())
+        }
+        self.size_estimate.set(Some(size))
+        size
+    }
+    /// A placeholder cell covering a cell above with a larger rowspan.
+    pub fn dummy(colspan: usize) -> RenderTableCell {
+        RenderTableCell {
+            colspan,
+            rowspan: 1,
+            content: Vec::new(),
+            size_estimate: Cell::new(Some(SizeEstimate::default())),
+            col_width: None,
+            x_pos: None,
+            style: ComputedStyle::default(),
+            is_dummy: true,
+        }
+    }
+}
+
+/// Render tree table row.
+pub struct RenderTableRow {
+    pub cells: Vec<RenderTableCell>
+    pub col_sizes: Option<Vec<usize>>
+    pub style: ComputedStyle
+}
+
+impl RenderTableRow {
+    /// The number of cells, counting colspan.
+    pub fn num_cells(&self) -> usize {
+        let mut n: usize = 0
+        for cell in &self.cells {
+            n = n.wrapping_add(std::cmp::max(cell.colspan, 1))
+        }
+        n
+    }
+    /// The cells as nodes annotated with widths; zero-width columns are skipped.
+    pub fn into_cells(mut self, vertical: bool) -> Vec<RenderNode> {
+        let mut result = Vec::new()
+        let mut colno: usize = 0
+        let col_sizes = self.col_sizes.take().unwrap()
+        let mut x_pos: usize = 0
+        let cells = std::mem::take(&mut self.cells)
+        for mut cell in cells {
+            let colspan = cell.colspan
+            let col_width = if vertical {
+                col_sizes[colno]
+            } else {
+                let mut sum: usize = 0
+                for w in &col_sizes[colno..colno + cell.colspan] {
+                    sum += *w
+                }
+                sum
+            }
+            if col_width > 0 {
+                let this_col_width = col_width + cell.colspan - 1
+                cell.col_width = Some(this_col_width)
+                cell.x_pos = Some(x_pos)
+                x_pos += this_col_width + 1
+                let style = cell.style.clone()
+                result.push(RenderNode::new_styled(Info::TableCell(cell), style))
+            }
+            colno += colspan
+        }
+        result
+    }
+}
+
+/// A table render tree with metadata.
+pub struct RenderTable {
+    pub rows: Vec<RenderTableRow>
+    pub num_columns: usize
+    pub size_estimate: Cell<Option<SizeEstimate>>
+}
+
+impl RenderTable {
+    /// Remaps column positions to the smallest values (a `colspan="1000000000"` must not
+    /// size a vector), inserting dummy cells under rowspans.
+    pub fn new(mut rows: Vec<RenderTableRow>) -> RenderTable {
+        let mut col_positions: Vec<usize> = vec![0]
+        // (rows_left, colpos, colspan); in reverse order so they can be popped
+        let mut overhang_cells: Vec<(usize, usize, usize)> = Vec::new()
+        let mut next_overhang_cells: Vec<(usize, usize, usize)> = Vec::new()
+        for row in &mut rows {
+            let mut col: usize = 0
+            let mut new_cells: Vec<RenderTableCell> = Vec::new()
+            let cells = std::mem::take(&mut row.cells)
+            for cell in cells {
+                while let Some(hanging) = overhang_cells.last() {
+                    let hanging = *hanging
+                    if hanging.1 <= col {
+                        new_cells.push(RenderTableCell::dummy(hanging.2))
+                        col = col.wrapping_add(hanging.2)
+                        col_positions.push(col)
+                        let mut used = overhang_cells.pop().unwrap()
+                        if used.0 > 1 {
+                            used.0 -= 1
+                            next_overhang_cells.push(used)
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if cell.rowspan > 1 {
+                    next_overhang_cells.push((cell.rowspan - 1, col, cell.colspan))
+                }
+                col = col.wrapping_add(cell.colspan)
+                col_positions.push(col)
+                new_cells.push(cell)
+            }
+            while let Some(mut hanging) = overhang_cells.pop() {
+                new_cells.push(RenderTableCell::dummy(hanging.2))
+                col = col.wrapping_add(hanging.2)
+                col_positions.push(col)
+                if hanging.0 > 1 {
+                    hanging.0 -= 1
+                    next_overhang_cells.push(hanging)
+                }
+            }
+            row.cells = new_cells
+            overhang_cells = std::mem::take(&mut next_overhang_cells)
+            overhang_cells.reverse()
+        }
+        col_positions.sort()
+        col_positions.dedup()
+        for row in &mut rows {
+            let mut pos: usize = 0
+            let mut mapped_pos: usize = 0
+            for cell in &mut row.cells {
+                let nextpos = pos.wrapping_add(std::cmp::max(cell.colspan, 1))
+                let next_mapped_pos = col_positions.binary_search(&nextpos).unwrap()
+                cell.colspan = next_mapped_pos - mapped_pos
+                pos = nextpos
+                mapped_pos = next_mapped_pos
+            }
+        }
+        let mut num_columns: usize = 0
+        for r in &rows {
+            num_columns = std::cmp::max(num_columns, r.num_cells())
+        }
+        RenderTable { rows, num_columns, size_estimate: Cell::new(None) }
+    }
+    /// Consumes this: the rows as nodes that know the column sizes.
+    pub fn into_rows(self, col_sizes: Vec<usize>, vert: bool) -> Vec<RenderNode> {
+        let mut out = Vec::new()
+        let mut me = self
+        let rows = std::mem::take(&mut me.rows)
+        for mut tr in rows {
+            tr.col_sizes = Some(col_sizes.clone())
+            let style = tr.style.clone()
+            out.push(RenderNode::new_styled(Info::TableRow(tr, vert), style))
+        }
+        out
+    }
+    pub fn calc_size_estimate(&self, _context: &HtmlContext) -> SizeEstimate {
+        if self.num_columns == 0 {
+            let result = SizeEstimate { size: 0, min_width: 0, prefix_size: 0 }
+            self.size_estimate.set(Some(result))
+            return result
+        }
+        let mut sizes: Vec<SizeEstimate> = vec![SizeEstimate::default(); self.num_columns]
+        for row in &self.rows {
+            let mut colno: usize = 0
+            for cell in &row.cells {
+                let cellsize = cell.get_size_estimate()
+                for colnum in 0..cell.colspan {
+                    sizes[colno + colnum].size += cellsize.size / cell.colspan
+                    sizes[colno + colnum].min_width = std::cmp::max(
+                        sizes[colno + colnum].min_width,
+                        cellsize.min_width / cell.colspan,
+                    )
+                }
+                colno += cell.colspan
+            }
+        }
+        let mut size = self.num_columns.saturating_sub(1)
+        let mut min_width = self.num_columns - 1
+        for s in &sizes {
+            size += s.size
+            min_width += s.min_width
+        }
+        let result = SizeEstimate { size, min_width, prefix_size: 0 }
+        self.size_estimate.set(Some(result))
+        result
+    }
+}
+
+/// The node-specific information distilled from the DOM.
+pub enum Info {
+    Text(String)
+    Container(Vec<RenderNode>)
+    Link(String, Vec<RenderNode>)
+    Em(Vec<RenderNode>)
+    Strong(Vec<RenderNode>)
+    Strikeout(Vec<RenderNode>)
+    Code(Vec<RenderNode>)
+    /// (src, title)
+    Img(String, String)
+    /// (title)
+    Svg(String)
+    Block(Vec<RenderNode>)
+    Header(usize, Vec<RenderNode>)
+    Div(Vec<RenderNode>)
+    BlockQuote(Vec<RenderNode>)
+    Ul(Vec<RenderNode>)
+    Ol(i64, Vec<RenderNode>)
+    Dl(Vec<RenderNode>)
+    Dt(Vec<RenderNode>)
+    Dd(Vec<RenderNode>)
+    Break
+    Table(RenderTable)
+    TableBody(Vec<RenderTableRow>)
+    /// The flag: cells drawn vertically.
+    TableRow(RenderTableRow, bool)
+    TableCell(RenderTableCell)
+    FragStart(String)
+    ListItem(Vec<RenderNode>)
+    Sup(Vec<RenderNode>)
+}
+
+/// A node: its info, style and (once computed) size estimate.
+pub struct RenderNode {
+    pub size_estimate: Cell<Option<SizeEstimate>>
+    pub info: Info
+    pub style: ComputedStyle
+}
+
+impl Info {
+    /// The children of a variant that holds a `Vec<RenderNode>`.
+    pub fn kids(&self) -> Option<&Vec<RenderNode>> {
+        match self {
+            Info::Container(v) | Info::Link(_, v) | Info::Em(v) | Info::Strong(v) | Info::Strikeout(
+                v,
+            ) | Info::Code(v) | Info::Block(v) | Info::Header(_, v) | Info::Div(
+                v,
+            ) | Info::BlockQuote(v) | Info::Ul(v) | Info::Ol(_, v) | Info::Dl(v) | Info::Dt(
+                v,
+            ) | Info::Dd(v) | Info::ListItem(v) | Info::Sup(v) => Some(v)
+            _ => None
+        }
+    }
+    pub fn kids_mut(&mut self) -> Option<&mut Vec<RenderNode>> {
+        match self {
+            Info::Container(v) | Info::Link(_, v) | Info::Em(v) | Info::Strong(v) | Info::Strikeout(
+                v,
+            ) | Info::Code(v) | Info::Block(v) | Info::Header(_, v) | Info::Div(
+                v,
+            ) | Info::BlockQuote(v) | Info::Ul(v) | Info::Ol(_, v) | Info::Dl(v) | Info::Dt(
+                v,
+            ) | Info::Dd(v) | Info::ListItem(v) | Info::Sup(v) => Some(v)
+            _ => None
+        }
+    }
+}
+
+impl RenderNode {
+    /// A node with the default style.
+    pub fn new(info: Info) -> RenderNode {
+        RenderNode { size_estimate: Cell::new(None), info, style: ComputedStyle::default() }
+    }
+    pub fn new_styled(info: Info, style: ComputedStyle) -> RenderNode {
+        RenderNode { size_estimate: Cell::new(None), info, style }
+    }
+    /// The info, leaving a `Break` behind (a node cannot be destructured: it drops iteratively).
+    pub fn take_info(&mut self) -> Info {
+        std::mem::replace(&mut self.info, Info::Break)
+    }
+    /// Panics when the estimate has not been calculated.
+    pub fn get_size_estimate(&self) -> SizeEstimate {
+        self.size_estimate.get().unwrap()
+    }
+    /// Calculate the size of this node; the children's estimates are used as cached
+    /// (`precalc_size_estimate` runs first).
+    pub fn calc_size_estimate<D>(
+        &self,
+        context: &HtmlContext,
+        decorator: &D,
+    ) -> SizeEstimate where D: TextDecorator {
+        if let Some(s) = self.size_estimate.get() {
+            return s
+        }
+        let estimate = match &self.info {
+            Info::Text(t) | Info::Img(_, t) | Info::Svg(t) => {
+                let mut len: usize = 0
+                let mut in_whitespace = false
+                for c in trim_collapsible_ws(t).chars() {
+                    let is_collapsible_ws = !always_takes_space(c)
+                    if !is_collapsible_ws {
+                        len += char_width(c).unwrap_or(0)
+                        if in_whitespace {
+                            len += 1
+                        }
+                    }
+                    in_whitespace = is_collapsible_ws
+                }
+                if let Some(first) = t.chars().next() {
+                    if !always_takes_space(first) && len > 0 {
+                        len += 1
+                    }
+                }
+                if let Info::Img(_, _) = &self.info {
+                    len += 2
+                }
+                SizeEstimate {
+                    size: len,
+                    min_width: std::cmp::min(len, context.min_wrap_width),
+                    prefix_size: 0,
+                }
+            }
+            Info::Container(v) | Info::Em(v) | Info::Strong(v) | Info::Strikeout(v) | Info::Code(
+                v,
+            ) | Info::Block(v) | Info::Div(v) | Info::Dl(v) | Info::Dt(v) | Info::ListItem(
+                v,
+            ) | Info::Sup(v) => fold_children(v, context, decorator)
+            Info::Link(_, v) => fold_children(v, context, decorator).add(
+                SizeEstimate {
+                    size: 5,
+                    min_width: 5,
+                    prefix_size: 0,
+                },
+            )
+            Info::Dd(v) | Info::BlockQuote(v) | Info::Ul(v) => {
+                let prefix = match &self.info {
+                    Info::Dd(_) => "  ".to_string()
+                    Info::BlockQuote(_) => decorator.quote_prefix()
+                    _ => decorator.unordered_item_prefix()
+                }
+                let prefix_width = str_width(&prefix)
+                let mut size = fold_children(v, context, decorator).add_hor(
+                    SizeEstimate {
+                        size: prefix_width,
+                        min_width: prefix_width,
+                        prefix_size: 0,
+                    },
+                )
+                size.prefix_size = prefix_width
+                size
+            }
+            Info::Ol(i, v) => {
+                let prefix_size = calc_ol_prefix_size(*i, v.len(), decorator)
+                let mut result = fold_children(v, context, decorator).add_hor(
+                    SizeEstimate {
+                        size: prefix_size,
+                        min_width: prefix_size,
+                        prefix_size: 0,
+                    },
+                )
+                result.prefix_size = prefix_size
+                result
+            }
+            Info::Header(level, v) => {
+                let prefix_size = decorator.header_prefix(*level).len()
+                let mut size = fold_children(v, context, decorator).add_hor(
+                    SizeEstimate {
+                        size: prefix_size,
+                        min_width: prefix_size,
+                        prefix_size: 0,
+                    },
+                )
+                size.prefix_size = prefix_size
+                size
+            }
+            Info::Break => SizeEstimate { size: 1, min_width: 1, prefix_size: 0 }
+            Info::Table(t) => t.calc_size_estimate(context)
+            Info::TableRow(_, _) | Info::TableBody(_) | Info::TableCell(_) => {
+                panic("not implemented")
+            }
+            Info::FragStart(_) => SizeEstimate::default()
+        }
+        self.size_estimate.set(Some(estimate))
+        estimate
+    }
+    /// True when this node is definitely empty (links with no text); does not recurse.
+    pub fn is_shallow_empty(&self) -> bool {
+        match &self.info {
+            Info::Text(t) | Info::Img(_, t) | Info::Svg(t) => t.trim().len() == 0
+            Info::Break => true
+            Info::Table(_) => false
+            Info::TableRow(_, _) | Info::TableBody(_) | Info::TableCell(_) => false
+            Info::FragStart(_) => true
+            _ => match self.info.kids() {
+                Some(v) => v.is_empty()
+                None => false
+            }
+        }
+    }
+}
+
+fn fold_children<D>(
+    v: &Vec<RenderNode>,
+    context: &HtmlContext,
+    decorator: &D,
+) -> SizeEstimate where D: TextDecorator {
+    let mut acc = SizeEstimate::default()
+    for n in v {
+        acc = acc.add(n.calc_size_estimate(context, decorator))
+    }
+    acc
+}
+
+/// `calc_ol_prefix_size`: the wider of the first and last item's prefix.
+pub fn calc_ol_prefix_size<D>(
+    start: i64,
+    num_items: usize,
+    decorator: &D,
+) -> usize where D: TextDecorator {
+    let min_number = start
+    let max_number = start.wrapping_add(i64::saturating_from(num_items)).wrapping_sub(1)
+    let prefix_width_min = decorator.ordered_item_prefix(min_number).len()
+    let prefix_width_max = decorator.ordered_item_prefix(max_number).len()
+    std::cmp::max(prefix_width_min, prefix_width_max)
+}
+
+/// Whether the node's estimate is still to be computed after its children.
+struct EstFrame<'a> {
+    node: &'a RenderNode
+    kids: Vec<&'a RenderNode>
+    pos: usize
+}
+
+/// `precalc_size_estimate` driven by `tree_map_reduce`: every node's estimate, children first.
+pub fn precalc_size_estimate<D>(
+    root: &RenderNode,
+    context: &HtmlContext,
+    decorator: &D,
+) where D: TextDecorator {
+    let mut stack: Vec<EstFrame> = Vec::new()
+    let mut next: Option<&RenderNode> = Some(root)
+    loop {
+        if let Some(node) = next.take() {
+            if node.size_estimate.get().is_some() {
+                // done already: nothing to do
+            } else {
+                match &node.info {
+                    Info::TableRow(_, _) | Info::TableBody(_) | Info::TableCell(_) => {
+                        panic("not implemented")
+                    }
+                    Info::Table(t) => {
+                        let mut kids: Vec<&RenderNode> = Vec::new()
+                        for row in &t.rows {
+                            for cell in &row.cells {
+                                for c in &cell.content {
+                                    kids.push(c)
+                                }
+                            }
+                        }
+                        kids.reverse()
+                        stack.push(EstFrame { node, kids, pos: 0 })
+                    }
+                    other => match other.kids() {
+                        Some(v) => {
+                            let mut kids: Vec<&RenderNode> = Vec::new()
+                            for c in v {
+                                kids.push(c)
+                            }
+                            kids.reverse()
+                            stack.push(EstFrame { node, kids, pos: 0 })
+                        }
+                        None => {
+                            let _ = node.calc_size_estimate(context, decorator)
+                        }
+                    }
+                }
+            }
+        }
+        let Some(top) = stack.last_mut() else {
+            break
+        }
+        if let Some(child) = top.kids.pop() {
+            next = Some(child)
+        } else {
+            let frame = stack.pop().unwrap()
+            let _ = frame.node.calc_size_estimate(context, decorator)
+        }
+    }
+}
+
+impl Drop for RenderNode {
+    fn drop(&mut self) {
+        let mut work: Vec<RenderNode> = Vec::new()
+        take_children(&mut self.info, &mut work)
+        while let Some(mut n) = work.pop() {
+            take_children(&mut n.info, &mut work)
+        }
+    }
+}
+
+/// Moves a node's children (table cell content included) onto `out`.
+fn take_children(info: &mut Info, out: &mut Vec<RenderNode>) {
+    match info {
+        Info::Table(t) => {
+            for row in &mut t.rows {
+                for cell in &mut row.cells {
+                    out.append(&mut cell.content)
+                }
+            }
+        }
+        Info::TableBody(rows) => {
+            for row in rows {
+                for cell in &mut row.cells {
+                    out.append(&mut cell.content)
+                }
+            }
+        }
+        Info::TableRow(row, _) => {
+            for cell in &mut row.cells {
+                out.append(&mut cell.content)
+            }
+        }
+        Info::TableCell(cell) => out.append(&mut cell.content)
+        other => {
+            if let Some(v) = other.kids_mut() {
+                out.append(v)
+            }
+        }
+    }
+}
+
+fn pad(out: &mut String, n: usize) {
+    for _ in 0..n {
+        out.push(' ')
+    }
+}
+
+fn write_style(out: &mut String, indent: usize, style: &ComputedStyle) {
+    let mut stylestr = String::new()
+    if let Some(ws) = &style.white_space {
+        stylestr.push_str(&format(" white_space={ws:?}"))
+    }
+    if style.internal_pre {
+        stylestr.push_str(" internal_pre")
+    }
+    if !stylestr.is_empty() {
+        pad(out, indent)
+        out.push_str("[Style:")
+        out.push_str(&stylestr)
+        out.push('\n')
+    }
+}
+
+/// A line to write, or a node (with its style) still to expand.
+enum Work<'a> {
+    Node(&'a RenderNode, usize)
+    Style(&'a ComputedStyle, usize)
+    Line(usize, String)
+}
+
+fn container<'a>(
+    name: String,
+    items: &'a Vec<RenderNode>,
+    indent: usize,
+    plan: &mut Vec<Work<'a>>,
+) {
+    plan.push(Work::Line(indent, format("{name}:")))
+    for item in items {
+        plan.push(Work::Node(item, indent + 1))
+    }
+}
+
+fn opt_usize(v: Option<usize>) -> String {
+    match v {
+        Some(n) => format("Some({n})")
+        None => "None"
+    }
+}
+
+/// `RenderNode::write_self(f, indent)` for the whole subtree, as text.
+pub fn write_tree(root: &RenderNode, indent: usize, out: &mut String) {
+    let mut stack: Vec<Work> = vec![Work::Node(root, indent)]
+    while let Some(w) = stack.pop() {
+        let mut plan: Vec<Work> = Vec::new()
+        match w {
+            Work::Line(i, s) => {
+                pad(out, i)
+                out.push_str(&s)
+                out.push('\n')
+            }
+            Work::Style(st, i) => write_style(out, i, st)
+            Work::Node(node, indent) => {
+                write_style(out, indent, &node.style)
+                match &node.info {
+                    Info::Text(s) => {
+                        pad(out, indent)
+                        push_debug_str(out, s)
+                        out.push('\n')
+                    }
+                    Info::Container(v) => container("Container", v, indent, &mut plan)
+                    Info::Link(targ, v) => container(format("Link({targ})"), v, indent, &mut plan)
+                    Info::Em(v) => container("Em", v, indent, &mut plan)
+                    Info::Strong(v) => container("Strong", v, indent, &mut plan)
+                    Info::Strikeout(v) => container("Strikeout", v, indent, &mut plan)
+                    Info::Code(v) => container("Code", v, indent, &mut plan)
+                    Info::Img(src, title) => {
+                        pad(out, indent)
+                        out.push_str("Img src=")
+                        push_debug_str(out, src)
+                        out.push_str(" title=")
+                        push_debug_str(out, title)
+                        out.push_str(":\n")
+                    }
+                    Info::Svg(title) => {
+                        pad(out, indent)
+                        out.push_str("Svg title=")
+                        push_debug_str(out, title)
+                        out.push_str(":\n")
+                    }
+                    Info::Block(v) => container("Block", v, indent, &mut plan)
+                    Info::Header(depth, v) => container(
+                        format("Header({depth})"),
+                        v,
+                        indent,
+                        &mut plan,
+                    )
+                    Info::Div(v) => container("Div", v, indent, &mut plan)
+                    Info::BlockQuote(v) => container("BlockQuote", v, indent, &mut plan)
+                    Info::Ul(v) => container("Ul", v, indent, &mut plan)
+                    Info::Ol(start, v) => container(format("Ol({start})"), v, indent, &mut plan)
+                    Info::Dl(v) => container("Dl", v, indent, &mut plan)
+                    Info::Dt(v) => container("Dt", v, indent, &mut plan)
+                    Info::Dd(v) => container("Dd", v, indent, &mut plan)
+                    Info::Break => {
+                        pad(out, indent)
+                        out.push_str("Break\n")
+                    }
+                    Info::Table(rows) => {
+                        plan.push(Work::Line(indent, format("Table ({} cols):", rows.num_columns)))
+                        for rtr in &rows.rows {
+                            plan.push(Work::Style(&rtr.style, indent + 1))
+                            plan.push(
+                                Work::Line(indent + 1, format("Row ({} cells):", rtr.cells.len())),
+                            )
+                            for cell in &rtr.cells {
+                                plan.push(Work::Style(&cell.style, indent + 2))
+                                plan.push(
+                                    Work::Line(
+                                        indent + 2,
+                                        format(
+                                            "Cell colspan={} width={}:",
+                                            cell.colspan,
+                                            opt_usize(cell.col_width),
+                                        ),
+                                    ),
+                                )
+                                for n in &cell.content {
+                                    plan.push(Work::Node(n, indent + 3))
+                                }
+                            }
+                        }
+                    }
+                    Info::TableBody(_) | Info::TableRow(_, _) | Info::TableCell(_) => {
+                        panic("not yet implemented")
+                    }
+                    Info::FragStart(frag) => {
+                        pad(out, indent)
+                        out.push_str(&format("FragStart({frag}):\n"))
+                    }
+                    Info::ListItem(v) => container("ListItem", v, indent, &mut plan)
+                    Info::Sup(v) => container("Sup", v, indent, &mut plan)
+                }
+            }
+        }
+        plan.reverse()
+        stack.append(&mut plan)
+    }
+}

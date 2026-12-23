@@ -1,0 +1,588 @@
+// ! lopdf's `object.rs`: the object model, dictionaries and stream decoding.
+use std::collections::Map
+use std::fmt::Debug
+use std::fmt::Formatter
+
+use pkg::DecompressError
+use pkg::Error
+use pkg::MAX_DECODED
+use pkg::ObjectId
+use pkg::inflate
+use pkg::lzw::lzw_decode_max
+use pkg::png::decode_frame
+
+/// How a string object was written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StringFormat {
+    Literal
+    Hexadecimal
+}
+
+/// A PDF object.
+#[derive(Clone, PartialEq)]
+pub enum Object {
+    Null
+    Boolean(bool)
+    Integer(i64)
+    Real(f32)
+    Name(Vec<u8>)
+    String(Vec<u8>, StringFormat)
+    Array(Vec<Object>)
+    Dictionary(Dictionary)
+    Stream(Stream)
+    Reference(ObjectId)
+}
+
+/// A dictionary: keys in the order first set, as lopdf's `IndexMap`.
+#[derive(Clone)]
+pub struct Dictionary {
+    keys: Vec<Vec<u8>>
+    vals: Vec<Object>
+    index: Map<Vec<u8>, usize>
+}
+
+/// A stream object.
+#[derive(Clone, PartialEq)]
+pub struct Stream {
+    pub dict: Dictionary
+    pub content: Vec<u8>
+    pub allows_compression: bool
+    /// Where the data starts in the file, when `/Length` could not be read while parsing.
+    pub start_position: Option<usize>
+}
+
+fn wrong_type(expected: &str, found: &str) -> Error {
+    Error::ObjectType { expected: expected.to_string(), found: found.to_string() }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef"
+    let mut out = String::new()
+    for b in bytes {
+        out.push(digits[(*b >> 4) as usize] as char)
+        out.push(digits[(*b & 15) as usize] as char)
+    }
+    out
+}
+
+impl Object {
+    pub fn string_literal(text: Vec<u8>) -> Object {
+        Object::String(text, StringFormat::Literal)
+    }
+    pub fn is_null(&self) -> bool {
+        match self {
+            Object::Null => true
+            _ => false
+        }
+    }
+    pub fn as_bool(&self) -> Result<bool, Error> {
+        match self {
+            Object::Boolean(value) => Ok(*value)
+            _ => Err(wrong_type("Boolean", self.enum_variant()))
+        }
+    }
+    pub fn as_i64(&self) -> Result<i64, Error> {
+        match self {
+            Object::Integer(value) => Ok(*value)
+            _ => Err(wrong_type("Integer", self.enum_variant()))
+        }
+    }
+    pub fn as_f32(&self) -> Result<f32, Error> {
+        match self {
+            Object::Real(value) => Ok(*value)
+            _ => Err(wrong_type("Real", self.enum_variant()))
+        }
+    }
+    /// An Integer or a Real as a float.
+    pub fn as_float(&self) -> Result<f32, Error> {
+        match self {
+            Object::Integer(value) => Ok(*value as f32)
+            Object::Real(value) => Ok(*value)
+            _ => Err(wrong_type("Integer or Real", self.enum_variant()))
+        }
+    }
+    pub fn as_name(&self) -> Result<&[u8], Error> {
+        match self {
+            Object::Name(name) => Ok(name.as_slice())
+            _ => Err(wrong_type("Name", self.enum_variant()))
+        }
+    }
+    pub fn as_str(&self) -> Result<&[u8], Error> {
+        match self {
+            Object::String(text, _) => Ok(text.as_slice())
+            _ => Err(wrong_type("String", self.enum_variant()))
+        }
+    }
+    pub fn as_reference(&self) -> Result<ObjectId, Error> {
+        match self {
+            Object::Reference(id) => Ok(*id)
+            _ => Err(wrong_type("Reference", self.enum_variant()))
+        }
+    }
+    pub fn as_array(&self) -> Result<&Vec<Object>, Error> {
+        match self {
+            Object::Array(items) => Ok(items)
+            _ => Err(wrong_type("Array", self.enum_variant()))
+        }
+    }
+    pub fn as_dict(&self) -> Result<&Dictionary, Error> {
+        match self {
+            Object::Dictionary(dict) => Ok(dict)
+            _ => Err(wrong_type("Dictionary", self.enum_variant()))
+        }
+    }
+    pub fn as_stream(&self) -> Result<&Stream, Error> {
+        match self {
+            Object::Stream(stream) => Ok(stream)
+            _ => Err(wrong_type("Stream", self.enum_variant()))
+        }
+    }
+    pub fn as_stream_mut(&mut self) -> Result<&mut Stream, Error> {
+        match self {
+            Object::Stream(stream) => Ok(stream)
+            _ => Err(wrong_type("Stream", "Stream"))
+        }
+    }
+    /// The `/Type` of a dictionary or stream.
+    pub fn type_name(&self) -> Result<&[u8], Error> {
+        match self {
+            Object::Dictionary(dict) => dict.get_type()
+            Object::Stream(stream) => stream.dict.get_type()
+            other => Err(wrong_type("Dictionary or Stream", other.enum_variant()))
+        }
+    }
+    pub fn enum_variant(&self) -> &'static str {
+        match self {
+            Object::Null => "Null"
+            Object::Boolean(_) => "Boolean"
+            Object::Integer(_) => "Integer"
+            Object::Real(_) => "Real"
+            Object::Name(_) => "Name"
+            Object::String(_, _) => "String"
+            Object::Array(_) => "Array"
+            Object::Dictionary(_) => "Dictionary"
+            Object::Stream(_) => "Stream"
+            Object::Reference(_) => "Reference"
+        }
+    }
+    /// A text form that is exact for every variant (reals as their bits), the
+    /// one the golden files use; streams show their dictionary and length.
+    pub fn canonical(&self) -> String {
+        match self {
+            Object::Null => "null".to_string()
+            Object::Boolean(value) => format("{value}")
+            Object::Integer(value) => format("{value}")
+            Object::Real(value) => format("r{:08x}", value.to_bits())
+            Object::Name(name) => format("n({})", hex(name.as_slice()))
+            Object::String(text, StringFormat::Literal) => format("sL({})", hex(text.as_slice()))
+            Object::String(text, StringFormat::Hexadecimal) => format(
+                "sH({})",
+                hex(text.as_slice()),
+            )
+            Object::Array(items) => {
+                let mut parts: Vec<String> = Vec::new()
+                for item in items {
+                    parts.push(item.canonical())
+                }
+                format("[{}]", parts.join(" "))
+            }
+            Object::Dictionary(dict) => dict.canonical()
+            Object::Stream(stream) => format(
+                "stream{}#{}",
+                stream.dict.canonical(),
+                stream.content.len(),
+            )
+            Object::Reference(id) => format("R{}.{}", id.0, id.1)
+        }
+    }
+}
+
+impl Debug for Object {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.canonical())
+    }
+}
+
+impl Debug for Dictionary {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&self.canonical())
+    }
+}
+
+impl Debug for Stream {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&Object::Stream(self.clone()).canonical())
+    }
+}
+
+impl PartialEq for Dictionary {
+    fn eq(&self, other: &Dictionary) -> bool {
+        if self.keys.len() != other.keys.len() {
+            return false
+        }
+        for (i, key) in self.keys.iter().enumerate() {
+            let Some(at) = other.index.get(key) else {
+                return false
+            }
+            if self.vals[i] != other.vals[*at] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl Dictionary {
+    pub fn new() -> Dictionary {
+        Dictionary { keys: Vec::new(), vals: Vec::new(), index: Map::new() }
+    }
+    pub fn has(&self, key: &[u8]) -> bool {
+        self.index.contains_key(&key.to_vec())
+    }
+    pub fn get(&self, key: &[u8]) -> Result<&Object, Error> {
+        match self.index.get(&key.to_vec()) {
+            Some(at) => Ok(&self.vals[*at])
+            None => Err(Error::DictKey(String::from_utf8_lossy(key)))
+        }
+    }
+    pub fn get_mut(&mut self, key: &[u8]) -> Result<&mut Object, Error> {
+        match self.index.get(&key.to_vec()) {
+            Some(at) => {
+                let at = *at
+                Ok(&mut self.vals[at])
+            }
+            None => Err(Error::DictKey(String::from_utf8_lossy(key)))
+        }
+    }
+    /// Insert or replace; an existing key keeps its place.
+    pub fn set(&mut self, key: &[u8], value: Object) {
+        let owned = key.to_vec()
+        match self.index.get(&owned) {
+            Some(at) => {
+                let at = *at
+                self.vals[at] = value
+            }
+            None => {
+                self.index.insert(owned.clone(), self.keys.len())
+                self.keys.push(owned)
+                self.vals.push(value)
+            }
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+    /// Remove a key; the last entry takes its place (`IndexMap::swap_remove`).
+    pub fn remove(&mut self, key: &[u8]) -> Option<Object> {
+        let owned = key.to_vec()
+        let at = self.index.remove(&owned)?
+        let last = self.keys.len() - 1
+        if at != last {
+            self.keys.swap(at, last)
+            self.vals.swap(at, last)
+            self.index.insert(self.keys[at].clone(), at)
+        }
+        self.keys.pop()
+        self.vals.pop()
+    }
+    pub fn has_type(&self, type_name: &[u8]) -> bool {
+        match self.get(b"Type") {
+            Ok(Object::Name(name)) => name.as_slice() == type_name
+            _ => false
+        }
+    }
+    /// `/Type`, or `Linearized` for a linearization dictionary.
+    pub fn get_type(&self) -> Result<&[u8], Error> {
+        match self.get(b"Type") {
+            Ok(Object::Name(name)) => Ok(name.as_slice())
+            Ok(other) => {
+                if self.has(b"Linearized") {
+                    Ok(b"Linearized")
+                } else {
+                    Err(wrong_type("Name", other.enum_variant()))
+                }
+            }
+            Err(why) => {
+                if self.has(b"Linearized") {
+                    Ok(b"Linearized")
+                } else {
+                    Err(why)
+                }
+            }
+        }
+    }
+    /// The entries in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Vec<u8>, &Object)> {
+        self.keys.iter().zip(self.vals.iter())
+    }
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Vec<u8>, &mut Object)> {
+        self.keys.iter().zip(self.vals.iter_mut())
+    }
+    pub fn canonical(&self) -> String {
+        let mut out = String::from("<<")
+        for (i, key) in self.keys.iter().enumerate() {
+            if i > 0 {
+                out.push(' ')
+            }
+            out.push_str(&hex(key.as_slice()))
+            out.push('=')
+            out.push_str(&self.vals[i].canonical())
+        }
+        out.push_str(">>")
+        out
+    }
+}
+
+impl Stream {
+    /// A stream with `content`; sets `/Length`.
+    pub fn new(mut dict: Dictionary, content: Vec<u8>) -> Stream {
+        dict.set(b"Length", Object::Integer(content.len() as i64))
+        Stream { dict, content, allows_compression: true, start_position: None }
+    }
+    pub fn with_position(dict: Dictionary, position: usize) -> Stream {
+        Stream {
+            dict,
+            content: Vec::new(),
+            allows_compression: true,
+            start_position: Some(position),
+        }
+    }
+    /// The filter names in decoding order.
+    pub fn filters(&self) -> Result<Vec<Vec<u8>>, Error> {
+        let filter = self.dict.get(b"Filter")?
+        match filter {
+            Object::Name(name) => Ok(vec![name.clone()])
+            Object::Array(items) => {
+                let mut names = Vec::new()
+                for item in items {
+                    names.push(item.as_name()?.to_vec())
+                }
+                Ok(names)
+            }
+            other => Err(wrong_type("Name or Array", other.enum_variant()))
+        }
+    }
+    pub fn set_content(&mut self, content: Vec<u8>) {
+        self.dict.set(b"Length", Object::Integer(content.len() as i64))
+        self.content = content
+    }
+    pub fn is_compressed(&self) -> bool {
+        self.dict.get(b"Filter").is_ok()
+    }
+    /// The content with every filter undone. A stream with no `/Filter` is
+    /// returned as stored; `FlateDecode`, `LZWDecode` and `ASCII85Decode` are
+    /// decoded, any other filter is `Err(Unimplemented)`.
+    pub fn decompressed_content(&self) -> Result<Vec<u8>, Error> {
+        Ok(self.decode_max(MAX_DECODED)?.0)
+    }
+    /// `decompressed_content` with each filter's output stopped at `max`
+    /// bytes; `Ok(None)` when one would pass it (a decompression bomb).
+    pub fn decompressed_content_max(&self, max: usize) -> Result<Option<Vec<u8>>, Error> {
+        let (data, capped) = self.decode_max(max)?
+        if capped || data.len() > max {
+            return Ok(None)
+        }
+        Ok(Some(data))
+    }
+    /// The decoded content and whether a filter's output was cut at `max`.
+    fn decode_max(&self, max: usize) -> Result<(Vec<u8>, bool), Error> {
+        let params = match self.dict.get(b"DecodeParms") {
+            Ok(Object::Dictionary(dict)) => Some(dict)
+            _ => None
+        }
+        let Ok(filters) = self.filters() else {
+            return Ok((self.content.clone(), false))
+        }
+        let mut capped = false
+        let mut current: Option<Vec<u8>> = None
+        for filter in filters {
+            let next = {
+                let input: &[u8] = match &current {
+                    Some(data) => data.as_slice()
+                    None => self.content.as_slice()
+                }
+                match filter.as_slice() {
+                    b"FlateDecode" => {
+                        let (data, cut) = decompress_zlib_max(input, params, max)?
+                        capped = capped || cut
+                        data
+                    }
+                    b"LZWDecode" => {
+                        let (data, cut) = decompress_lzw_max(input, params, max)?
+                        capped = capped || cut
+                        data
+                    }
+                    b"ASCII85Decode" => decode_ascii85(input)?
+                    _ => {
+                        return Err(Error::Unimplemented("decompression algorithms".to_string()))
+                    }
+                }
+            }
+            current = Some(next)
+        }
+        match current {
+            Some(data) => Ok((data, capped))
+            None => Ok((Vec::new(), capped))
+        }
+    }
+    /// Replace the content by its decoded form and drop `/Filter` and `/DecodeParms`.
+    pub fn decompress(&mut self) -> Result<(), Error> {
+        let data = self.decompressed_content()?
+        self.dict.remove(b"DecodeParms")
+        self.dict.remove(b"Filter")
+        self.set_content(data)
+        Ok(())
+    }
+}
+
+/// `ZlibDecoder::read_to_end`'s output (kept bytes when it errors), and
+/// whether the decode stopped at `max` bytes.
+fn zlib_read(input: &[u8], max: usize) -> (Vec<u8>, bool) {
+    if input.len() < 2 {
+        return (Vec::new(), false)
+    }
+    let cmf = input[0] as u32
+    let flg = input[1] as u32
+    if (cmf & 15) != 8 || (cmf >> 4) > 7 || ((cmf << 8) | flg) % 31 != 0 || (flg & 32) != 0 {
+        return (Vec::new(), false)
+    }
+    let scan = inflate::scan_max(input, 2, true, max)
+    let (kept, _) = inflate::read_all(&scan, input.len(), input.len().wrapping_mul(2))
+    let capped = scan.capped
+    let mut out = scan.out
+    out.truncate(kept)
+    (out, capped)
+}
+
+/// `Stream::decompress_zlib`.
+pub fn decompress_zlib(input: &[u8], params: Option<&Dictionary>) -> Result<Vec<u8>, Error> {
+    Ok(decompress_zlib_max(input, params, MAX_DECODED)?.0)
+}
+
+/// `decompress_zlib` with the inflated output stopped at `max` bytes (`true`).
+fn decompress_zlib_max(input: &[u8], params: Option<&Dictionary>, max: usize) -> Result<
+    (Vec<u8>, bool),
+    Error,
+> {
+    let mut output: Vec<u8> = Vec::new()
+    let mut capped = false
+    if !input.is_empty() {
+        let (read, cut) = zlib_read(input, max)
+        output = read
+        capped = cut
+        // A failed zlib read: retry as raw deflate without the two-byte header.
+        if output.is_empty() && input.len() > 2 {
+            let body = input.slice(2, input.len())
+            let scan = inflate::scan_max(body, 0, false, max)
+            let (kept, _) = inflate::read_all(&scan, body.len(), input.len().wrapping_mul(2))
+            capped = scan.capped
+            output = scan.out
+            output.truncate(kept)
+        }
+    }
+    Ok((decompress_predictor(output, params)?, capped))
+}
+
+/// `Stream::decompress_lzw`.
+pub fn decompress_lzw(input: &[u8], params: Option<&Dictionary>) -> Result<Vec<u8>, Error> {
+    Ok(decompress_lzw_max(input, params, MAX_DECODED)?.0)
+}
+
+/// `decompress_lzw` stopped once the output passes `max` bytes (`true`).
+fn decompress_lzw_max(input: &[u8], params: Option<&Dictionary>, max: usize) -> Result<
+    (Vec<u8>, bool),
+    Error,
+> {
+    let early_change = match params {
+        Some(dict) => match dict.get(b"EarlyChange") {
+            Ok(Object::Integer(v)) => *v != 0
+            _ => true
+        }
+        None => true
+    }
+    let output = lzw_decode_max(input, early_change, max)
+    let capped = output.len() > max
+    Ok((decompress_predictor(output, params)?, capped))
+}
+
+/// `Stream::decode_ascii85`.
+pub fn decode_ascii85(input: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut output: Vec<u8> = Vec::new()
+    let mut buffer: u32 = 0
+    let mut count = 0
+    let body = if input.len() >= 2 && input[input.len() - 2] == b'~' &&
+        input[input.len() - 1] == b'>' {
+        input.slice(0, input.len() - 2)
+    } else {
+        input
+    }
+    for ch in body {
+        let ch = *ch
+        if ch == b'z' {
+            if count != 0 {
+                return Err(
+                    DecompressError::Ascii85(
+                        "z character is not allowed in the middle of a group".to_string(),
+                    ).into(),
+                )
+            }
+            output.extend_from_slice(&[0, 0, 0, 0])
+            continue
+        }
+        if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == 12 || ch == b'\r' {
+            continue
+        }
+        if ch < b'!' || ch > b'u' {
+            break
+        }
+        buffer = buffer.checked_mul(85).ok_or_else(
+            fn() { DecompressError::Ascii85("multiplication overflow".to_string()).into() },
+        )?
+        buffer = buffer.wrapping_add((ch - b'!') as u32)
+        count += 1
+        if count == 5 {
+            output.push((buffer >> 24) as u8)
+            output.push((buffer >> 16) as u8)
+            output.push((buffer >> 8) as u8)
+            output.push(buffer as u8)
+            buffer = 0
+            count = 0
+        }
+    }
+    if count > 0 {
+        for k in count..5 {
+            buffer = buffer.checked_mul(85).ok_or_else(
+                fn() { DecompressError::Ascii85("multiplication overflow".to_string()).into() },
+            )?
+            buffer = buffer.wrapping_add(84)
+        }
+        let bytes = [(buffer >> 24) as u8, (buffer >> 16) as u8, (buffer >> 8) as u8, buffer as u8]
+        output.extend_from_slice(bytes.slice(0, count - 1))
+    }
+    Ok(output)
+}
+
+/// `Stream::decompress_predictor`: PNG predictors 10-15; others pass through.
+fn decompress_predictor(data: Vec<u8>, params: Option<&Dictionary>) -> Result<Vec<u8>, Error> {
+    let Some(params) = params else {
+        return Ok(data)
+    }
+    let int = fn(key: &[u8], default: i64) -> i64 {
+        match params.get(key) {
+            Ok(Object::Integer(v)) => *v
+            _ => default
+        }
+    }
+    let predictor = int(b"Predictor", 1)
+    if predictor >= 10 && predictor <= 15 {
+        let columns = int(b"Columns", 1).max(1) as usize
+        let colors = int(b"Colors", 1).max(1) as usize
+        let bits = int(b"BitsPerComponent", 8).max(8) as usize
+        let bytes_per_pixel = colors.wrapping_mul(bits) / 8
+        return decode_frame(data.as_slice(), bytes_per_pixel, columns)
+    }
+    Ok(data)
+}

@@ -1,0 +1,102 @@
+//! stdout:
+//! abc
+//! 1 2
+//! Some(7) 1
+//! xy
+//! dot 3
+//! line 1 2
+//! empty
+//! Tagged { value: 5 }
+//! 9
+// `where` on struct (named, tuple) and enum definitions, as rustc.
+use std::fmt::Display
+
+// Eval 45-skip-repeats, attempt 1.
+struct SkipRepeats<'a, I> where I: Iterator<Item = &'a str> {
+    inner: I
+    last: Option<&'a str>
+}
+
+impl<'a, I> Iterator for SkipRepeats<'a, I> where I: Iterator<Item = &'a str> {
+    type Item = &'a str
+
+    fn next(&mut self) -> Option<&'a str> {
+        loop {
+            let w = self.inner.next()?
+            if self.last == Some(w) {
+                continue
+            }
+            self.last = Some(w)
+            return Some(w)
+        }
+    }
+}
+
+struct Pair<T>(T, T) where T: Display
+
+enum Shape<T>
+where
+    T: Display,
+{
+    Dot(T)
+    Line {
+        a: T
+        b: T
+    }
+    Empty
+}
+
+#[derive(Clone, Debug)]
+struct Tagged<T> where T: Clone {
+    value: T
+}
+
+struct Ref<'a, T> where T: 'a {
+    r: &'a T
+}
+
+fn show<T>(s: &Shape<T>) -> String where T: Display {
+    match s {
+        Shape::Dot(x) => format("dot {x}")
+        Shape::Line { a, b } => format("line {a} {b}")
+        Shape::Empty => String::from("empty")
+    }
+}
+
+// The item type as a parameter of its own works too.
+struct Peek<I, T> where I: Iterator<Item = T> {
+    it: I
+    next: Option<T>
+}
+
+fn first<I, T>(mut it: I) -> Peek<I, T> where I: Iterator<Item = T> {
+    let next = it.next()
+    Peek { it, next }
+}
+
+// A bound an `impl` meets, in a signature.
+fn joined(p: &Pair<String>) -> String {
+    format("{}{}", p.0, p.1)
+}
+
+fn main() {
+    let adapter = SkipRepeats { inner: "a a b b c".split(' '), last: None }
+    let mut out = String::new()
+    for w in adapter {
+        out.push_str(w)
+    }
+    println("{out}")
+    let p = Pair(1, 2)
+    println("{} {}", p.0, p.1)
+    let peek = first(vec![7, 8].into_iter())
+    println("{:?} {}", peek.next, peek.it.count())
+    println("{}", joined(&Pair(String::from("x"), String::from("y"))))
+    println("{}", show(&Shape::Dot(3)))
+    println("{}", show(&Shape::Line { a: 1, b: 2 }))
+    println("{}", show::<i64>(&Shape::Empty))
+    let t = Tagged { value: 5 }.clone()
+    println("{t:?}")
+    let x = 9
+    let r = Ref { r: &x }
+    println("{}", r.r)
+}

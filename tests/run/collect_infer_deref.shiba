@@ -1,0 +1,36 @@
+//! stdout:
+//! 3
+//! 1
+//! 3
+//! exit: 0
+// A `Vec<_>` whose element is still open settles its pending
+// `FromIterator` obligation before `&w[0]` meets a `&str` parameter.
+fn g(x: &str) -> usize {
+    x.len()
+}
+
+fn k31(s: &str) -> usize {
+    let w = s.split(' ').collect::<Vec<_>>()
+    w.iter().filter_map(fn(x) { Some(*x) }).count()
+}
+
+fn deref() -> usize {
+    let w = "a b a".split(' ').collect::<Vec<_>>()
+    g(&w[0])
+}
+
+fn string_elem() -> usize {
+    let w = vec![String::from("abc")]
+    g(&w[0])
+}
+
+fn set_collect() -> usize {
+    let w = "a b a".split(' ').collect::<std::collections::HashSet<_>>()
+    w.len()
+}
+
+fn main() {
+    println("{}", k31("a b a"))
+    println("{}", deref())
+    println("{}", string_elem() + set_collect() - 2)
+}

@@ -1,0 +1,185 @@
+//! stdout:
+//! 4 5 8 10 97 6 2
+//! [B, C, A] A
+//! true Greater Some(Greater)
+//! true true true [A(1), B { x: 2 }, C]
+//! 5 B 2
+//! 1
+//! b a
+//! true true
+//! true 1 18446744073709551615 -1
+//! B
+//! 21 kept
+//! exit: 0
+// What an enum stores, and what a match, a derive, a drop and a static
+// read, is its discriminant. Each value is rustc's.
+use std::cmp::Ord
+use std::cmp::PartialOrd
+use std::hash::DefaultHasher
+use std::hash::Hash
+use std::hash::Hasher
+use std::mem::size_of
+
+mod levels {
+    const KEY: isize = 4
+
+    const fn twice(x: isize) -> isize {
+        x * 2
+    }
+
+    pub enum Level {
+        A = KEY
+        B
+        C = 1 << 3
+        D = twice(5)
+        E = 'a' as isize
+        F = Self::A as isize + 2
+        G = {
+            let x = 1
+            x * 2
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Rank {
+    A = 3
+    B = -4
+    C = 1
+}
+
+// With data, a discriminant needs the `repr`; no cast reads it.
+#[repr(u8)]
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+enum Data {
+    A(i32) = 9
+    B { x: i32 } = 4
+    C = 6
+}
+
+#[repr(u8)]
+enum Boxed {
+    A(Box<i32>) = 3
+    B = 7
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Top {
+    A = u64::MAX
+    B = 1
+}
+
+#[repr(i128)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Huge {
+    A = 1 << 100
+    B = -1
+    C = (1 << 100) + (1 << 90)
+}
+
+#[repr(u8)]
+#[derive(Debug)]
+enum Raw {
+    A = 5
+    B = 9
+}
+
+#[derive(Debug, Default)]
+enum Def {
+    A = 1
+    #[default]
+    B = 2
+}
+
+struct Noisy(&'static str)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("{}", self.0)
+    }
+}
+
+#[repr(i16)]
+enum Held {
+    A(Noisy, i32) = -300
+    B(i32) = 300
+}
+
+static KEPT: [Rank; 3] = [Rank::B, Rank::A, Rank::C]
+
+fn hash_of<T>(value: &T) -> u64 where T: Hash {
+    let mut hasher = DefaultHasher::new()
+    value.hash(&mut hasher)
+    hasher.finish()
+}
+
+fn huge(e: Huge) -> i32 {
+    match e {
+        Huge::A => 1
+        Huge::B => 2
+        Huge::C => 3
+    }
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {} {}",
+        levels::Level::A as i32,
+        levels::Level::B as i32,
+        levels::Level::C as i32,
+        levels::Level::D as i32,
+        levels::Level::E as i32,
+        levels::Level::F as i32,
+        levels::Level::G as i32,
+    )
+    let mut ranks = [Rank::A, Rank::B, Rank::C]
+    ranks.sort()
+    println("{ranks:?} {:?}", Rank::A.max(Rank::B))
+    println("{} {:?} {:?}", Rank::A > Rank::C, Rank::A.cmp(&Rank::C), Rank::A.partial_cmp(&Rank::B))
+    let data = [Data::A(1), Data::B { x: 2 }, Data::C]
+    println("{} {} {} {data:?}", data[0] > data[1], data[1] < data[2], data[2] < data[0])
+    for e in [Boxed::A(Box::new(5)), Boxed::B] {
+        match e {
+            Boxed::A(b) => print("{b} ")
+            Boxed::B => print("B ")
+        }
+    }
+    println("{}", size_of::<Boxed>() / size_of::<usize>())
+    let some = [Some(Rank::A), None, Some(Rank::B)]
+    println("{}", some.iter().filter(fn(x) { x.is_none() }).count())
+    println("{} {}", spell(KEPT[0]), spell(KEPT[1]))
+    println("{} {}", hash_of(&Rank::A) == hash_of(&3isize), hash_of(&Rank::B) == hash_of(&-4isize))
+    println(
+        "{} {} {} {}",
+        Huge::C > Huge::A && Huge::A > Huge::B,
+        huge(Huge::A),
+        Top::A as u64,
+        Top::A as i64,
+    )
+    let byte = 9u8
+    println(
+        "{:?}",
+        unsafe {
+            &*(&byte as *const u8 as *const Raw)
+        },
+    )
+    let held = [Held::B(1), Held::A(Noisy("kept"), 20)]
+    let mut sum = 0
+    for h in &held {
+        sum += match h {
+            Held::A(_, n) => *n
+            Held::B(n) => *n
+        }
+    }
+    print("{sum} ")
+    let _ = Def::default()
+}
+
+fn spell(r: Rank) -> &'static str {
+    match r {
+        Rank::A => "a"
+        Rank::B => "b"
+        Rank::C => "c"
+    }
+}

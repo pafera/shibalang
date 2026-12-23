@@ -1,0 +1,140 @@
+# Markers a bless may lose, one per line: `<file stem> <code> <named line's text>`.
+#
+# `scripts/markers.sh <base-rev>` fails when a bless loses or moves a marker in
+# `tests/ui/**/*.shiba`. A loss listed here passes, so this file is the record
+# of every one that was deliberate. Keep the reason on the line or above it.
+#
+# A borrow that a closure's body already reports is reported once, so these
+# markers went with the duplicate diagnostic. Each lost
+# line's fault is still named by the marker that stayed.
+closure_capture_loans E0805 let r = s.as_str()
+closure_capture_loans E0805 let r = s.as_str()
+closure_capture_loans E0805 let f = fn() -> usize { keep(s.as_str()) }
+closure_capture_loans E0805 let mut f = fn() { out.push(s.as_str()) }
+closure_static_result E0805 Holder { x: lookup("q").unwrap_or_else(fn() { s.as_str() }) }
+hr_bound_named E0805 let f = fn() -> T {
+snd_dyn_static E0805 n = Named { name: &t }
+snd_static_field_reads E0805 let gc = GateCall { call, spec: &spec, pair: ("a", "b") }
+snd_static_field_reads E0805 gc.spec = &spec
+static_field_through_borrow E0805 let pair = (text.as_str(), 1)
+# `rust_spelling_param_ref`'s `.map(|ref s: &&str| ..)` was built on a
+# `vec![..]` temporary, which rustc rejects (E0716) and the new mention rule
+# reports; the temporary became `let words = vec!["ab"]`, so the W0006 marker's
+# line text changed and the same three W0006 markers remain.
+rust_spelling_param_ref W0006 let sizes = vec!["ab"].iter().map(|ref s: &&str| s.len())
+
+# The callee is borrowed for the whole call, so moving out of it inside one of
+# its own arguments is E0804 "cannot move out ... because it is borrowed"
+# rather than E0801 "use of moved value". rustc says E0505 for both lines,
+# which `shiba_diag`'s table maps to E0804; the span did not move.
+boxed_closure_call E0801 f({
+callee_moved_by_arg E0801 println("{}", (r.f)(r))
+# A `dyn` in a fn body has an inferred object lifetime, as in rustc (edition 2024 accepts both lines).
+dyn_default_static E0748 let f: Box<dyn Fn() -> usize> = Box::new(fn() -> usize { text.len() })
+thread_send E0748 let f = thread::spawn(move fn() -> i32 { job() })
+
+# A destructuring `let` may defer its value (rustc accepts); E0301 is removed.
+let_init E0301 let (a, b): (i32, i32)
+
+# The region check proves `T: 'static` for a `dyn` unsizing, so these
+# three now report the borrow (E0805) where the erased-region check said E0810.
+region_dyn E0810 fn esc(s: &str) -> Box<dyn Tr> { Box::new(SW { x: s }) }
+snd_dyn_static E0810 Box::new(Holder { r: s })
+arc_dyn_rejects E0810 Arc::new(View { text })
+# `T: 'a` parses now, so `static_bound`'s `where F: Send + 'a` is no
+# longer E0010 (rustc accepts the line).
+static_bound E0010 fn named<'a, F>(f: F, s: &'a str) -> F where F: Send + 'a {
+# A `Box<T> as Box<dyn Tr>` whose `T: Tr` is unmet now reports the
+# obligation (E0744, rustc's E0277) where the cast said E0718; a `dyn Clone`
+# target is E0743 (rustc's E0038), not an obligation with a derive fix.
+cast_box_dyn_bad E0718 let b = Box::new(Dog {}) as Box<dyn Other>
+cast_box_dyn_bad E0718 let e = Box::new(Dog {}) as Box<dyn Clone>
+cast_box_dyn_bad E0718 let h = Box::new(Dog {}) as Box<dyn Speak + Send + Other>
+cast_box_dyn_bad E0718 let a = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(u8) -> i32>
+cast_box_dyn_bad E0718 let b = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(i32) -> String>
+cast_box_dyn_bad E0744 let c = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(i32, i32) -> i32>
+cast_box_dyn_bad E0744 let f = Box::new(fn() {}) as Box<dyn Fn(i32)>
+# A binding naming no associated type is now the E0816 rustc's E0220
+# maps to, so the E0409 marker became E0816 on the same line; the fault is
+# still reported once.
+supertrait_assoc_binding E0409 fn f<T>(_t: &T) where T: B<Z = u8> {}
+# `Tr2::n(&g)` for a `for<'x>` `g` against `impl Tr2 for
+# fn(&'static str)` is now E0744 (no impl applies) instead of E0805 (the
+# region check got there first). Both reject the program, and rustc rejects it
+# too, so the fault is still reported once — only the code moved.
+fn_ptr_lub E0805 Tr2::n(&g)
+# `[Box::new(7); 1]` into `[Box<dyn Display>; 1]` is now accepted — the
+# repeat's value is checked at the expected element type, so rustc's verdict
+# (accept, print 7) is shibac's and the rejection marker went with the fix.
+array_repeat_coercion E0710 let a: [Box<dyn Display>; 1] = [Box::new(7); 1]
+# A trait takes lifetime parameters, so these E0409s are gone.
+trait_lifetime_arg E0409 impl<'a> Wrap<'a> for W<'a> {
+trait_lifetime_arg E0409 fn go<'a, T>(t: &T) -> &'a str where T: Wrap<'a> {
+# Rustc accepts the upcast; tests/run/dyn_upcast_cast.shiba runs it.
+dyn_pointer_casts E0718 let _q = p as *const dyn Tr
+dyn_upcast_cast E0710 let s: &dyn Speak = b
+dyn_upcast_cast E0718 let m = l as &dyn Mid
+dyn_upcast_cast E0718 let o = b as &dyn Other
+dyn_upcast_cast E0718 let s = b as &dyn Speak
+dyn_upcast_cast E0718 let t = l as &dyn Top
+# The arity cases moved out of `trait_lifetime_param` into
+# `trait_lifetime_arity_bound`, whose resolve-time bound errors would otherwise
+# stop the body pass and hide that file's 11 borrowck markers.
+trait_lifetime_param E0702 fn ar28<'a, T>(t: &T) where T: Ga<'a, 'a> {}
+trait_lifetime_param E0702 fn ar29<'a, T>(t: &T) where T: Qa<'a, u8> {}
+trait_lifetime_param E0702 fn ar29<'a, T>(t: &T) where T: Qa<'a, u8> {}
+trait_lifetime_param E0702 impl<'a, 'b> Ga<'a, 'b> for Y {
+# `signum` on an open `{integer}` is E0689 (shibac's E0722), so the
+# E0710 that `open_literal_method_u128` used to expect is unreachable — rustc
+# reports the E0689 too.
+open_literal_method_u128 E0710 let m: u128 = p
+# `erased_through_impl(w: &W<dyn Both>)` is now E0744 at its signature
+# (the well-formedness check; rustc E0277 there too), which stops body
+# checking; the impl-selection door it tested is `dyn_unsize_impl_param`.
+dyn_unsize_param E0710 w
+# The call is now the first fault (rustc E0310 there too)
+region_param_to_dyn E0805 Box::new(x)
+# A struct has a `where` clause now, so its inline bound moves there (W0006), as rustc accepts it
+where_inline E0201 struct Bound<T: Ord> {
+# projection-typed fields are supported, so E0760 is gone. The bounded forms are rustc-accepts
+# (now tests/run/struct_projection_field.shiba); the unbounded ones are E0744 (rustc E0277) in the rewritten fixture.
+struct_where_projection_field E0760 next: Option<I::Item>
+struct_where_projection_field E0760 next: Option<<I as Iterator>::Item>
+struct_where_projection_field E0760 A(I::Item)
+struct_where_projection_field E0760 B { v: Vec<I::Item> }
+struct_where_projection_field E0760 struct Boxed<I>(I, Box<dyn Fn() -> I::Item>) where I: Iterator
+struct_where_projection_field E0760 v: Option<ItemOf<I>>
+struct_where_projection_field E0760 w: W<I::Item>
+# The inline `dyn` closure is held to the returned call's `'static`, so E0805 is reported at the closure, not the call.
+dyn_static_closure_result_borrow E0805 self.hooks.with_mut(
+# A where-bound on a non-parameter type now parses; rustc accepts the program.
+where_type_args E0010 fn g<'a, T>(w: W<'a>, t: T) -> usize where W<'a>: Len, T: Len {
+
+# Overlapping trait impls report E0119, as rustc does, where these fixtures said
+# E0724. An inherent overlap stays E0724.
+coherence_on_threads E0724 impl A for S3 {}
+coherence_on_threads E0724 impl B for S17 {}
+coherence_on_threads E0724 impl A for S39 {}
+impl_errors E0724 impl Show for S {}
+impl_overlap_blanket_foreign E0724 impl Tr for String {
+impl_overlap_projection_head E0724 impl Tr for S {
+impl_overlap_repeated_param E0724 impl<T> Tr for (T, u8) {
+impl_overlap_repeated_param E0724 impl Bounded for u8 {
+impl_overlap_repeated_param E0119 fn m(&self) -> i32 {
+type_alias_items E0724 impl Own for m::P {}
+
+# E1015 became E1021, which covers every type too big.
+local_too_large E1015 let huge = [0u8; 9223372036854775808]
+
+# An unannotated `[]` is a type nothing fixes, E0722 (rustc E0282).
+array_empty_unannotated E0710 let bad = []
+
+# The borrow read after `p.y += &3` is now read after `p.y += &three()`,
+# whose fix is not certain, so the fix check does not apply it.
+compound_assign_ref W0006 println("{} {} {}", a, v[0], shown.y)
+compound_assign_ref E0802 p.y += &3
+compound_assign_ref W0006 p.y += &3
+# The same fixture, rewritten in shiba's own spelling.
+compound_assign_ref W0006 x: i32,
+compound_assign_ref W0006 y: i32,
+compound_assign_ref W0006 let mut add = || {

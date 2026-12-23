@@ -1,0 +1,9 @@
+//! stdout:
+//! 127
+//! exit: 134
+fn main() {
+    let mut s: i8 = -127
+    println("{}", -s)
+    s = s - 1
+    println("{}", -s) //~ P0002
+}

@@ -1,0 +1,9 @@
+//! stdout:
+//! [1, 2, 3]
+//! exit: 134
+fn main() {
+    let mut v: Vec<i32> = vec![1, 2]
+    v.insert(2, 3)
+    println("{v:?}")
+    v.insert(5, 9)
+}

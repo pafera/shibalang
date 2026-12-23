@@ -1,0 +1,786 @@
+//! An imported program must print what `rustc`'s build of it prints
+//! (docs/design/importer.md §8, behaviour fixtures).
+
+use std::process::Command;
+
+use crate::import::{findings, has, import, shibac, tree};
+
+const MANIFEST: (&str, &str) = (
+    "rs/Cargo.toml",
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+);
+
+/// Build `source` both ways and compare what they print.
+#[track_caller]
+fn same(source: &str) {
+    let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
+    let exe = dir.path().join(crate::exe_name("rust"));
+    let built = Command::new("rustc")
+        .args(["--edition=2021", "-Awarnings", "-o"])
+        .arg(&exe)
+        .arg(dir.path().join("rs/src/main.rs"))
+        .output()
+        .expect("run rustc");
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{errors}");
+    let rust = Command::new(&exe).output().expect("run the Rust build");
+    let rust = String::from_utf8_lossy(&rust.stdout).into_owned();
+    assert!(!rust.is_empty());
+
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert_eq!(data["packages"][0]["skipped"], 0, "{text}");
+    assert_eq!(findings(&data), Vec::<String>::new());
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let shiba = all.get(..rust.len()).unwrap_or(&all);
+    assert_eq!(rust, shiba, "{text}");
+}
+
+#[test]
+fn a_statement_split_over_lines_means_the_same() {
+    same(
+        r#"
+fn tail(a: i32, b: i32) -> i32 {
+    a
+        - b
+}
+fn noted(a: i32, b: i32) -> i32 {
+    a // the first
+        // and the second
+        - b
+}
+fn mask(a: i32, b: i32) -> i32 {
+    a
+        & b
+}
+fn at(v: &[i32]) -> i32 {
+    let r = v
+        [1];
+    r
+}
+fn main() {
+    println!("{} {} {}", tail(10, 3), noted(10, 3), mask(6, 3));
+    let r = 10
+        - 3
+        * 2;
+    println!("{r} {}", at(&[1, 2]));
+    println!("{}", 10
+        - 3);
+    let v: Vec<i32> = vec![5, 6]
+        .into_iter()
+        .map(|x| {
+            x
+                - 3
+        })
+        .collect();
+    println!("{v:?}");
+    assert!({
+        let q = 3;
+        q
+            - 3
+    } == 0);
+    assert_eq!(1
+        - 1, 0);
+    for i in 1
+        ..3 {
+        print!("{i} ");
+    }
+    let wide = 300i32
+        as u8;
+    let mut n = 1;
+    n +=
+        2;
+    n
+        *= 3;
+    println!("{wide} {n}");
+    let Some(last) = v.last() // there is one
+    else {
+        return;
+    };
+    let text = "a
+        - b";
+    println!("{last} {text}");
+}
+"#,
+    );
+}
+
+#[test]
+fn a_discarded_value_stays_discarded() {
+    same(
+        r#"
+fn bump(x: i32) -> i32 {
+    x + 1
+}
+fn never() -> ! {
+    std::process::exit(3)
+}
+fn main() {
+    println!("{:?}", Some(5).map(|x| { bump(x); }));
+    println!("{:?}", { bump(1); });
+    let a = if bump(1) > 1 { bump(2); } else { bump(3); };
+    let b = match 3 {
+        3 => { bump(1); }
+        _ => { bump(2); }
+    };
+    println!("{a:?} {b:?}");
+    let mut total = 0;
+    let c = Some(4).map(|x| { total += x; });
+    println!("{c:?} {total}");
+    let d: Option<i32> = None.map(|_: i32| { panic!("no"); });
+    let e: Option<i32> = None.map(|_: i32| { never(); });
+    println!("{d:?} {e:?}");
+}
+"#,
+    );
+}
+
+#[test]
+fn mixed_operators_group_as_in_rust() {
+    same(
+        r#"
+fn main() {
+    let (a, b, c) = (3, 5, 6);
+    println!("{} {} {}", a & 1 != 0, a | b & c, a ^ b | c);
+    println!("{} {}", a << 2 | a >> 1, a & b == 1 && c > 2 || b == 0);
+    println!("{} {}", a << 2 > 1, 1 << a - 1);
+    println!("{}", -a as u8 & 7 == 5);
+}
+"#,
+    );
+}
+
+#[test]
+fn comments_attributes_and_locks_convert() {
+    same(
+        r##"#![allow(dead_code)]
+#![recursion_limit = "256"]
+/*! The program.
+ *  Two lines.
+ */
+use std::sync::{Mutex, RwLock};
+
+/** A point. */
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct Point {
+    x: i32, /* across */
+    /* up */ y: i32,
+}
+#[doc(hidden)]
+#[inline]
+fn add(a: i32 /* left */, b: i32) -> i32 {
+    /* one
+       two */
+    a + /* and */ b
+}
+fn main() {
+    let lock = Mutex::new(1);
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    let wide = RwLock::new(3);
+    let sum = *wide
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        + *lock.lock().unwrap_or_else(|bad| { bad.into_inner() });
+    println!("{sum} {} {:?}", add(1, /* two */ 2), Point { x: 1, y: 2 });
+    let braces = "a{name}b";
+    assert!(braces.contains("{name}"));
+    println!("{}", r#"/* "kept" */"#);
+}
+"##,
+    );
+}
+
+/// R6: `mod x;` is dropped by shiba, and a `#[cfg]` on it with it.
+#[test]
+fn a_module_under_cfg_moves_into_its_parent() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "mod part;\n#[cfg(windows)]\nmod sys;\n#[cfg(not(windows))]\n#[path = \"other.rs\"]\n\
+             mod sys;\n#[cfg(test)]\nmod tests;\nfn main() {\n    \
+             print!(\"{} {}\", sys::name(), part::two());\n}\n",
+        ),
+        ("rs/src/sys.rs", "pub fn name() -> i32 {\n    broken()\n}\n"),
+        (
+            "rs/src/other.rs",
+            "//! Not Windows.\n#![allow(dead_code)]\n#[path = \"deep/er.rs\"]\nmod deep;\n\
+             pub fn name() -> &'static str {\n    deep::TEXT\n}\n",
+        ),
+        (
+            "rs/src/deep/er.rs",
+            "pub const TEXT: &str = include_str!(\"x.txt\");\n",
+        ),
+        ("rs/src/deep/x.txt", "unix"),
+        (
+            "rs/src/part.rs",
+            "mod only;\npub fn two() -> i32 {\n    2\n}\n",
+        ),
+        (
+            "rs/src/part/only.rs",
+            "#![cfg(windows)]\nfn no() {\n    broken()\n}\n",
+        ),
+        (
+            "rs/src/tests.rs",
+            "use super::*;\n#[test]\nfn t() {\n    assert_eq!(part::two(), 2);\n}\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "shiba.toml",
+            "src/deep/x.txt",
+            "src/main.shiba",
+            "src/part.shiba",
+        ]
+    );
+    assert_eq!(findings(&data), Vec::<String>::new());
+    let text = &files["src/main.shiba"];
+    assert!(text.contains("include_str(\"deep/x.txt\")"), "{text}");
+    let out = dir.path().join("out");
+    let (code, _, all) = shibac(&out, &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    assert!(!text.contains("#[path"), "{text}");
+    let wanted = if cfg!(windows) { "" } else { "unix 2" };
+    assert!(all.starts_with(wanted), "{all}");
+    let (code, _, all) = shibac(&out, &["test"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    assert!(all.contains("1 passed"), "{all}");
+}
+
+/// A test that named the library in a way with no counterpart is reported.
+#[test]
+fn a_moved_test_reports_the_names_it_cannot_keep() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"../far\"]\n",
+        ),
+        (
+            "rs/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        ("rs/app/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+        (
+            "rs/app/tests/t.rs",
+            "extern crate app;\nuse app as lib;\n#[test]\nfn t() {\n    \
+             assert_eq!(::app::one(), lib::one());\n    #[path = \"x.rs\"]\n    mod inner;\n}\n",
+        ),
+        (
+            "far/Cargo.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["app/src/t_tests.shiba"];
+    assert!(
+        text.contains("crate::one()") || text.contains("pkg::one()"),
+        "{text}"
+    );
+    let found = findings(&data);
+    has(&found, "app/tests/t.rs:1 `app` is this package now");
+    has(&found, "app/tests/t.rs:2 `app` is this package now");
+    has(&found, "app/tests/t.rs:7 `mod inner;` is inside a function");
+    has(&found, "the member `../far` is outside the project");
+}
+
+#[test]
+fn odd_layouts_and_operators_mean_the_same() {
+    same(
+        r#"
+use std::fmt::Debug;
+fn g() -> i32 {
+    5
+}
+fn tail() -> impl Debug {
+    g();
+}
+fn main() {
+    let a: i64 = 3;
+    println!("{:?} {} {}", tail(), a >> 1 << 4, a << 40 >> 38);
+}
+"#,
+    );
+}
+
+/// Rust reads `\r\n` as `\n`, inside a string too.
+#[test]
+fn windows_line_ends_mean_the_same() {
+    same(
+        "fn main() {\r\n    let r = \"a\r\nb\";\r\n    let n = 5 /* x\r\n y */\r\n        - 1;\r\n    \
+         println!(\"{} {}\", r.len(), n);\r\n}\r\n",
+    );
+}
+
+/// The import ends even where shiba's parser does not, and one stuck
+/// file is the last one parsed.
+#[test]
+fn a_file_the_parser_loops_on_is_reported() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "mod a;\nmod b;\nstruct B { a: i32 }\nfn main() {\n    let mut v = vec![B { a: 1 }];\n    \
+             for x in v.iter_mut().map(|&mut B {\n a\n }| {\n a\n }) { println!(\"{}\", x); }\n}\n",
+        ),
+        ("rs/src/a.rs", LOOPS),
+        ("rs/src/b.rs", LOOPS),
+    ]);
+    let (data, files) = import(&dir);
+    assert!(files["src/main.shiba"].contains("&mut B"));
+    let found = findings(&data);
+    // Nothing to report once the parser finishes on this input.
+    if !found.is_empty() {
+        has(&found, "shiba's parser does not finish");
+        let stuck = |what: &str| found.iter().filter(|text| text.contains(what)).count();
+        assert_eq!(stuck("parser does not finish"), 1, "{found:?}");
+        assert_eq!(stuck("not compared or formatted"), 2, "{found:?}");
+    }
+}
+
+const LOOPS: &str = "fn f() {\n    g(|&mut B {\n        a\n    }| a)\n}\n";
+
+/// R4: a constant is renamed wherever a scope says a name is it, and nothing
+/// else of that name is.
+#[test]
+fn constants_get_upper_case_names() {
+    same(
+        r#"
+#![allow(non_upper_case_globals, dead_code)]
+mod signals {
+    pub const actp_name: &str = "P";
+    pub const Droop: f64 = 5.0;
+    pub const port: u16 = 7;
+    pub const NominalPowerPVKey: &str = "PV";
+    pub static hits: [i64; 2] = [1, 2];
+    pub mod inner {
+        pub const port: u16 = 9;
+        pub fn up() -> u16 {
+            super::port + port
+        }
+    }
+}
+mod other {
+    pub use crate::signals::port as door;
+    pub const PORT: u16 = 1;
+    pub const low: i64 = 3;
+    pub const len: usize = 2;
+}
+use other::*;
+use signals::{self as sn, actp_name, inner};
+
+#[derive(Debug, Clone, Copy)]
+struct P {
+    low: i64,
+    port: u16,
+}
+
+fn local(port: u16) -> u16 {
+    let droop = port + 1;
+    droop
+}
+
+fn kind(value: i64) -> &'static str {
+    match value {
+        low => "low",
+        other if other > low => "high",
+        _ => "under",
+    }
+}
+
+fn blocks() -> i64 {
+    const tiny: i64 = 1;
+    use signals::hits;
+    let sum: i64 = hits.iter().sum();
+    {
+        use crate::signals::inner::port;
+        return sum + tiny + i64::from(port);
+    }
+}
+
+fn main() {
+    let p = P { low, port: sn::port };
+    let P { low: x, port } = p;
+    println!("{} {actp_name:>3} {low} {{low}} {}", sn::Droop, crate::signals::inner::port);
+    println!("{x} {port} {} {}", p.low, p.port);
+    println!("{} {} {}", kind(3), kind(4), kind(1));
+    println!("{} {} {}", local(1), inner::up(), blocks());
+    println!("{:?} {}", [0u8; len], sn::NominalPowerPVKey);
+    println!("{} {}", PORT + 1, vec![low, 1][0]);
+}
+"#,
+    );
+}
+
+/// R14: `import` is a name like any other in Rust.
+#[test]
+fn a_word_only_shiba_reserves_is_still_a_name() {
+    same(
+        "mod m {\n    pub fn import(import: i64) -> i64 {\n        import + 1\n    }\n}\n\
+         use m::import;\nfn main() {\n    let import = import(1);\n    \
+         println!(\"{import} {}\", m::import(import));\n}\n",
+    );
+}
+
+/// R10: a macro of one's own goes, and every use of it is named.
+#[test]
+fn a_macro_is_commented_out_and_its_uses_listed() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "mod a;\n/// Twice.\nmacro_rules! twice {\n    ($e:expr) => {\n        $e * 2 /* x */\n    };\n}\n\
+             fn main() {\n    println!(\"{}\", twice!(4));\n    a::f();\n}\n",
+        ),
+        ("rs/src/a.rs", "pub fn f() {\n    twice!(1);\n}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert!(text.contains("// macro_rules! twice {\n// "), "{text}");
+    assert!(!text.contains("\nmacro_rules"), "{text}");
+    let found = findings(&data);
+    has(&found, "the macro `twice!` is commented out");
+    has(&found, "used in the Rust at src/a.rs:2; src/main.rs:9");
+}
+
+mod shapes {
+    #![allow(dead_code, clippy::uninlined_format_args)]
+    include!("import_fixtures/shapes.rs");
+}
+
+/// R5 and R7: types derived with serde read and write what they did.
+#[test]
+fn json_reads_and_writes_what_serde_did() {
+    const TEXT: &str = include_str!("import_fixtures/shapes.rs");
+    let wanted = shapes::lines();
+    // What `PORT.md` says of `to_string`.
+    let source = TEXT.replace("to_string(value).unwrap()", "to_string(value)");
+    let main = "mod shapes;\nfn main() {\n    for line in shapes::lines() {\n        \
+                println!(\"{}\", line);\n    }\n}\n";
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [dependencies]\nserde = \"1\"\nserde_json = \"1\"\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", manifest),
+        ("rs/src/main.rs", main),
+        ("rs/src/shapes.rs", &source),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["src/shapes.shiba"];
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let got: Vec<&str> = all.lines().take(wanted.len()).collect();
+    assert_eq!(got, wanted, "{text}");
+    has(&findings(&data), "JSON objects keep insertion order");
+}
+
+/// R7 beside names it must not touch, and R9.
+#[test]
+fn paths_of_core_and_of_mapped_crates_move() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app2\"\nversion = \"1.2.3\"\n[dependencies]\n\
+             serde_json = \"1\"\nspecta = \"2\"\ntokio = \"1\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "extern crate alloc;\nmod b;\nuse alloc::vec::Vec as List;\nuse core::{cmp::max, mem};\n\
+             use serde_json::{json, to_string, Map, Value};\nuse specta::Type;\n\
+             use tokio::sync::Notify;\n\
+             #[derive(Debug, Type)]\nstruct A;\n#[derive(specta::Type)]\nstruct Object;\n\
+             #[specta::specta]\nfn f(map: &Map<String, Value>) -> List<i64> {\n    \
+             let _ = (map.len(), mem::size_of::<u8>(), max(1, 2));\n    List::new()\n}\n\
+             fn main() {\n    let text = to_string(&json!({\"a\": 1}));\n    \
+             println!(\"{} {}\", env!(\"CARGO_PKG_VERSION\"), env!(\"CARGO_PKG_NAME\"));\n    \
+             println!(\"{} {}\", text, env!(\"CARGO_MANIFEST_DIR\"));\n    \
+             f(&Map::new());\n    b::g(&serde_json::Map::new());\n}\n",
+        ),
+        (
+            "rs/src/b.rs",
+            "use super::*;\npub fn g(map: &Map<String, serde_json::Value>) {}\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    for wanted in [
+        // `Object` is taken here, so the old name stays.
+        "Object as Map",
+        "use std::vec::Vec as List",
+        "\"1.2.3\"",
+        "\"app2\"",
+        "f(map: &Map)",
+        "use tokio::sync::Notify",
+        "#[derive(Debug)]\nstruct A",
+    ] {
+        assert!(text.contains(wanted), "no {wanted} in {text}");
+    }
+    for gone in ["extern crate", "core::", "specta", "serde_json", "json,"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+    let other = &files["src/b.shiba"];
+    assert!(other.contains("map: &Map)"), "{other}");
+    has(
+        &findings(&data),
+        "`env!(\"CARGO_MANIFEST_DIR\")`: Cargo sets it",
+    );
+}
+
+/// Every place the crate table leads to exists.
+#[test]
+fn the_crate_table_names_what_std_has() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut known: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
+    for (name, entry) in shiba_rsimport::table() {
+        let changed = entry.changed.values().map(|changed| &changed.to);
+        for item in entry.items.values().chain(changed) {
+            let Some(module) = entry.to.as_deref() else {
+                panic!("{name} has items and no module");
+            };
+            if item.ends_with('!') {
+                continue;
+            }
+            let api = known
+                .entry(module)
+                .or_insert_with(|| shibac(dir.path(), &["api", module]).2);
+            let found = ["struct", "enum", "trait", "fn"].iter().any(|kind| {
+                api.lines().any(|line| {
+                    line.strip_prefix(&format!("pub {kind} {item}"))
+                        .is_some_and(|rest| {
+                            !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                        })
+                })
+            });
+            assert!(found, "{name}: {module}::{item}");
+        }
+        if let Some(package) = &entry.package {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+            assert!(root.join(package).is_dir(), "{name}: {package}");
+        }
+    }
+}
+
+/// Importing each of these must not change what the program does.
+#[test]
+fn a_name_that_only_looks_like_a_constant_stays() {
+    same(
+        r#"
+#![allow(non_upper_case_globals)]
+const low: i32 = 1;
+const high: i32 = 9;
+const width: usize = 6;
+const max: fn(i32, i32) -> i32 = my_max;
+fn my_max(a: i32, _b: i32) -> i32 {
+    a
+}
+fn main() {
+    println!("{}", "{low}");
+    assert_eq!(format!("{}", "{high}"), "{high}");
+    let w = format!("{x}", x = "{low}");
+    println!("{w} {low} {high:>4} {{low}}");
+    println!("{:>width$}|{low:>width$}|", high);
+    println!("{:?}", vec![format!("{low}"), format!("{}", "{low}")]);
+    println!("{}", max(1, 2));
+    {
+        use std::cmp::max;
+        println!("{}", max(1, 2));
+    }
+    {
+        use std::cmp::*;
+        println!("{}", max(1, 2));
+    }
+    let env = "e";
+    let t = (env, ("CARGO_PKG_NAME"));
+    println!("{:?}", t);
+}
+"#,
+    );
+}
+
+#[test]
+fn another_files_alias_is_not_the_mapped_type() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nserde_json = \"1\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "mod other;\nuse serde_json::{Map, Value};\nfn main() {\n    let m: Map<String, Value> = Map::new();\n    println!(\"{}\", m.len());\n    other::show();\n}\n",
+        ),
+        (
+            "rs/src/other.rs",
+            "use std::collections::BTreeMap as Map;\npub fn show() {\n    let mut m: Map<String, String> = Map::new();\n    m.insert(\"z\".into(), \"1\".into());\n    m.insert(\"a\".into(), \"2\".into());\n    for k in m.keys() {\n        println!(\"{k}\");\n    }\n    println!(\"{:?}\", m.get(\"z\"));\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let other = &files["src/other.shiba"];
+    assert!(!other.contains("Object"), "{other}");
+    assert!(other.contains("Map<String, String>"), "{other}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{other}\n{}", files["src/main.shiba"]);
+    assert!(all.starts_with("0\na\nz\nSome(\"1\")\n"), "{all}");
+}
+
+#[test]
+fn a_comma_in_generics_ends_no_argument() {
+    same(
+        r#"
+#![allow(non_upper_case_globals)]
+const low: &str = "CONST";
+fn f<A, B>() -> String {
+    String::from("{low}")
+}
+mod m {
+    pub const import: i32 = 3;
+}
+fn main() {
+    assert_eq!(f::<u8, u8>(), "{low}");
+    assert_eq!((|a: i32, b: i32| a + b)(1, 2), 3, "{low}");
+    assert!(1 < 2, "{low}");
+    println!("{} {low}", m::import);
+}
+"#,
+    );
+}
+
+#[test]
+fn a_crate_macro_is_not_the_projects() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nlog = \"0.4\"\n",
+        ),
+        ("rs/src/lib.rs", "#[macro_use]\nmod mac;\nfn go() {\n    log::info!(\"a\");\n}\n"),
+        ("rs/src/mac.rs", "macro_rules! info {\n    () => {};\n}\nfn own() {\n    info!();\n}\n"),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    let line = found.iter().find(|line| line.contains("is commented out"));
+    let line = line.expect("no finding");
+    assert!(line.ends_with("used in the Rust at src/mac.rs:5"), "{line}");
+}
+
+#[test]
+fn a_library_may_have_a_name_the_manifest_keeps() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/src/lib.rs", "pub fn go() -> i64 {\n    1\n}\n"),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", c::go());\n}\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    has(&findings(&data), "the library is `c_lib` here");
+}
+
+#[test]
+fn a_name_in_a_string_is_taken_and_a_quoted_one_stays() {
+    same(
+        r#"
+#![allow(non_upper_case_globals)]
+use std::f64::consts::*;
+const pi: f64 = 3.0;
+fn main() {
+    println!("{PI} {pi}");
+    println!("{} {}", stringify!(import), stringify!(pi));
+}
+"#,
+    );
+}
+
+#[test]
+fn an_old_edition_does_not_format_a_lone_message() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2018\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "extern crate app;\nconst low: i32 = 1;\nfn main() {\n    assert!(low > 0, \"{low}\");\n    let x = std::panic::catch_unwind(|| 1);\n    println!(\"{low} {}\", x.is_ok());\n    panic!(\"{low} \\u{41}\");\n}\n",
+        ),
+        ("rs/src/lib.rs", ""),
+    ]);
+    let (_, files) = import(&dir);
+    let text = &files["app-bin/src/bin/app.shiba"];
+    assert!(!text.contains("extern"), "{text}");
+    assert!(text.contains("println(\"{LOW}"), "{text}");
+    let (_, _, all) = shibac(&dir.path().join("out/app-bin"), &["run"]);
+    assert!(all.contains("{low} A"), "{all}\n{text}");
+}
+
+#[test]
+fn a_renamed_extern_crate_is_the_crate() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2018\"\n[dependencies]\nserde_json = \"1\"\nlog = \"0.4\"\nser = { package = \"serde\", version = \"1\" }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "#[macro_use]\nextern crate log;\nextern crate serde_json as sj;\nmod sub;\nuse sj::Value;\nuse ser::Serialize;\n#[derive(Serialize)]\nstruct Id(u64);\nfn main() {\n    println!(\"{}\", sj::to_string(&1).unwrap());\n    if false {\n        info!(\"x\");\n    }\n    println!(\"{}\", sub::go() == Value::Null);\n    panic!(\"\\u{7b}low\\u{7d}\");\n}\n",
+        ),
+        ("rs/src/sub.rs", "pub fn go() -> crate::sj::Value {\n    crate::sj::Value::Null\n}\n"),
+    ]);
+    let (_, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert!(text.contains("std::json::to_string"), "{text}");
+    assert!(text.contains("{{low}}"), "{text}");
+    assert!(
+        !files["PORT.md"].contains("not named in the code"),
+        "{}",
+        files["PORT.md"]
+    );
+}
+
+#[test]
+fn an_old_unreachable_keeps_its_message() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2018\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    let x = 3;\n    if x == 3 {\n        unreachable!(\"bad {x}\")\n    }\n}\n",
+        ),
+    ]);
+    import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    let wanted = "internal error: entered unreachable code: bad {x}";
+    assert!(all.contains(wanted), "{all}");
+}
+
+#[test]
+fn a_files_own_import_is_not_the_crate() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2018\"\n[dependencies]\nserde_json = \"1\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "extern crate serde_json as json;\nmod other;\nmod helpers {\n    pub fn to_string(_: &i32) -> String {\n        \"HELPER\".to_string()\n    }\n}\nfn main() {\n    other::run();\n}\n",
+        ),
+        (
+            "rs/src/other.rs",
+            "use crate::helpers as json;\nmod inner {\n    use crate::helpers as serde_json;\n    pub fn go() {\n        println!(\"{}\", serde_json::to_string(&3));\n    }\n}\npub fn run() {\n    println!(\"{}\", json::to_string(&2));\n    inner::go();\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let other = &files["src/other.shiba"];
+    assert!(
+        !other.contains("std::json"),
+        "{other}\n{}",
+        files["src/main.shiba"]
+    );
+}

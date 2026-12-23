@@ -1,0 +1,22 @@
+//! stdout:
+//! 2 4 true
+//! 0
+//! exit: 0
+
+fn main() {
+    let v = vec!["1", "x", "3"];
+    let n: Vec<i32> = v.iter().filter_map(|s| s.parse().ok()).collect();
+    let first = n
+        .first()
+        .map(|x| x + 1)
+        .filter(|x| *x > 1)
+        .and_then(|x| if x > 0 { Some(x * 2) } else { None })
+        .unwrap_or_else(|| 0);
+    let r: Result<Vec<i32>, _> = v.iter().map(|s| s.parse::<i32>()).collect();
+    println!("{} {} {}", n.len(), first, r.is_err());
+    let o: Option<Option<i32>> = Some(None);
+    match o.map(|i| i.or(Some(0))) {
+        Some(Some(x)) => println!("{:?}", x),
+        Some(None) | None => {}
+    }
+}

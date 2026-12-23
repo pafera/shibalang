@@ -1,0 +1,61 @@
+//! stdout:
+//! 10
+//! 7 7
+//! 4 4
+//! 9 9
+//! 6 6
+//! 2 2
+//! 8 8
+//! exit: 0
+
+// A `Copy` bound lets a type parameter be used twice (where-clause,
+// supertrait, impl bound, generic wrapper, closure capture, trait default method).
+trait Pod: Copy {
+    fn dup(self) -> (Self, Self) { (self, self) }
+}
+impl Pod for i64 {}
+
+struct W<T> { v: T }
+impl<T> Copy for W<T> where T: Copy {}
+impl<T> Clone for W<T> where T: Copy {
+    fn clone(&self) -> W<T> { W { v: self.v } }
+}
+
+struct H<T> { v: T }
+impl<T> H<T> where T: Copy {
+    fn two(&self) -> (T, T) {
+        let x = self.v
+        (x, x)
+    }
+}
+
+fn go<T>(x: T) -> (T, T) where T: Copy { (x, x) }
+fn sup<T>(x: T) -> (T, T) where T: Pod { (x, x) }
+fn pair<T>(x: (T, T)) -> ((T, T), (T, T)) where T: Copy { (x, x) }
+fn wrap<T>(w: W<T>) -> (T, T) where T: Copy {
+    let a = w
+    let b = w
+    (a.v, b.v)
+}
+fn cap<T>(x: T) -> (T, T) where T: Copy {
+    let f = fn() -> T { x }
+    (f(), x)
+}
+
+fn main() {
+    let t = go(5)
+    println("{}", t.0 + t.1)
+    let s = sup(7)
+    println("{} {}", s.0, s.1)
+    let h = H { v: 4 }.two()
+    println("{} {}", h.0, h.1)
+    let w = wrap(W { v: 9 })
+    println("{} {}", w.0, w.1)
+    let p = pair((6, 6))
+    let (a, b) = p
+    println("{} {}", a.0, b.1)
+    let c = cap(2)
+    println("{} {}", c.0, c.1)
+    let d = 8.dup()
+    println("{} {}", d.0, d.1)
+}

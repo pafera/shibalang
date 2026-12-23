@@ -1,0 +1,120 @@
+//! stdout:
+//! 400 invalid-request bad 9
+//! 200 3
+//! 422 custom nope
+//! 200 5
+//! code ident bad 7
+//! 9
+//! closed 9
+//! 2
+//! exit: 0
+// `Result::or_code` ends `?` through `FromResidual<Coded<E>>`.
+use std::ops::Coded
+use std::ops::FromResidual
+
+struct Resp {
+    status: i32
+    body: String
+}
+
+struct MyErr {
+    msg: String
+}
+
+impl FromResidual<Coded<String>> for Resp {
+    fn from_residual(error: Coded<String>) -> Resp {
+        Resp { status: 400, body: format("{} {}", error.code, error.error) }
+    }
+}
+
+impl FromResidual<Coded<MyErr>> for Resp {
+    fn from_residual(error: Coded<MyErr>) -> Resp {
+        Resp { status: 422, body: format("custom {}", error.error.msg) }
+    }
+}
+
+struct Guard {
+    id: i32
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println("closed {}", self.id)
+    }
+}
+
+fn parse(n: i32) -> Result<i32, String> {
+    if n > 5 {
+        return Err(format("bad {}", n))
+    }
+    Ok(n)
+}
+
+fn mine(n: i32) -> Result<i32, MyErr> {
+    if n > 5 {
+        return Err(MyErr { msg: "nope".to_string() })
+    }
+    Ok(n)
+}
+
+fn handler(n: i32) -> Resp {
+    let v = parse(n).or_code("invalid-request")?
+    Resp { status: 200, body: v.to_string() }
+}
+
+fn handler2(n: i32) -> Resp {
+    let v = mine(n).or_code("ignored")?
+    Resp { status: 200, body: v.to_string() }
+}
+
+fn ident(n: i32) -> Result<i32, Coded<String>> {
+    let v = parse(n).or_code("ident")?
+    Ok(v)
+}
+
+fn guarded(n: i32) -> Result<i32, Guard> {
+    if n > 1 {
+        return Err(Guard { id: n })
+    }
+    Ok(n)
+}
+
+fn moves(n: i32) -> Result<i32, Coded<Guard>> {
+    let v = guarded(n).or_code("g")?
+    Ok(v + 1)
+}
+
+fn main() {
+    let a = handler(9)
+    println("{} {}", a.status, a.body)
+    let b = handler(3)
+    println("{} {}", b.status, b.body)
+    let c = handler2(9)
+    println("{} {}", c.status, c.body)
+    let d = handler2(5)
+    println("{} {}", d.status, d.body)
+    match ident(7) {
+        Ok(_) => {
+            println("ok")
+        }
+        Err(e) => {
+            println("code {} {}", e.code, e.error)
+        }
+    }
+    match moves(9) {
+        Ok(_) => {
+            println("ok")
+        }
+        Err(e) => {
+            println("{}", e.error.id)
+        }
+    }
+    match moves(1) {
+        Ok(v) => {
+            println("{}", v)
+        }
+        Err(_) => {
+            println("err")
+        }
+    }
+}

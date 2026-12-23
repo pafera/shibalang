@@ -1,0 +1,12 @@
+// An array of short literals packs as many per line as fit.
+const SMALL: [u16; 20] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+
+const LONG: [u64; 3] = [1111111111111, 2222222222222, 3333333333333]
+
+const SHORT: [u8; 3] = [1, 2, 3]
+
+const NAMED: [char; 4] = ['a', 'b', 'c', 'd']
+
+fn main() {
+    println("{}", SMALL[0] + LONG[0] + SHORT[0] as u64 + NAMED[0] as u64)
+}

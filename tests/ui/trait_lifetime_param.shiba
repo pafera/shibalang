@@ -1,0 +1,198 @@
+// A trait's lifetime arguments are invariant, as in Rust's — choosing
+// the impl fixes what the trait's parameter is, which is what makes these
+// reject.
+trait L<'a> {
+    fn f(&self, b: &'a str) -> usize
+}
+
+struct X {}
+
+impl<'a> L<'a> for X {
+    fn f(&self, b: &'a str) -> usize {
+        b.len()
+    }
+}
+
+// Rejected: `s` is not `'a`.
+fn g<'a, T>(t: &T, s: &str) -> usize where T: L<'a> {
+    t.f(s) //~ E0805 18:5
+}
+
+trait G<'a> {
+    fn g(&self, b: &'a str) -> usize
+}
+
+impl G<'static> for X {
+    fn g(&self, b: &'static str) -> usize {
+        b.len()
+    }
+}
+
+// Rejected: the impl is `G<'static>`, so `'a` cannot be the trait's.
+fn h<'a>(x: &X, s: &'a str) -> usize {
+    x.g(s) //~ E0805 33:5
+}
+
+trait P<'a> {
+    fn p(&self) -> &'a str
+}
+
+struct H<'a> {
+    s: &'a str
+}
+
+impl<'a> P<'a> for H<'a> {
+    fn p(&self) -> &'a str {
+        self.s
+    }
+}
+
+// Rejected: the result cannot be `'static` from a shorter borrow.
+fn take(h: H) -> &'static str {
+    h.p() //~ E0805 52:5
+}
+
+// Rejected: the object's `'a` is the trait's, invariantly, so the result is `'a`.
+fn obj<'a>(d: &dyn P<'a>) -> &'static str {
+    d.p() //~ E0805 57:5
+}
+
+// Accepted: the result is `'a`.
+fn use_it<'a>(d: &dyn P<'a>) -> &'a str {
+    d.p()
+}
+
+// Rejected: a boxed object's trait argument is invariant too.
+fn use_box<'a>(d: Box<dyn P<'a>>) -> &'static str {
+    d.p() //~ E0805 67:5
+}
+
+// Accepted: the object lives as long as `'a`.
+fn use_box_ok<'a>(d: Box<dyn P<'a> + 'a>) -> &'a str {
+    d.p()
+}
+
+fn via<'a, T>(t: &T, s: &'a str) -> usize where T: G<'a> {
+    t.g(s)
+}
+
+// Rejected: `X: G<'static>` is selected at the call, so `'a` is `'static`.
+fn call_bad() -> usize {
+    let x = X {}
+    let s = String::from("abc")
+    via(&x, &s) //~ E0805 83:13
+}
+
+// Accepted: a `'static` argument.
+fn call_ok() -> usize {
+    let x = X {}
+    via(&x, "abc")
+}
+
+trait Two<'a, 'b> {
+    fn t(&self, x: &'a str, y: &'b str) -> usize
+}
+
+struct Y {}
+
+impl<'b> Two<'static, 'b> for Y {
+    fn t(&self, x: &'static str, y: &'b str) -> usize {
+        x.len() + y.len()
+    }
+}
+
+fn two<'a, 'b, T>(t: &T, x: &'a str, y: &'b str) -> usize where T: Two<'a, 'b> {
+    t.t(x, y)
+}
+
+// Rejected: the first argument is the impl's `'static`, not the second.
+fn two_bad() -> usize {
+    let y = Y {}
+    let s = String::from("abc")
+    two(&y, &s, "lit") //~ E0805 112:13
+}
+
+// Accepted: the same call with the arguments in the impl's order.
+fn two_ok() -> usize {
+    let y = Y {}
+    let s = String::from("abc")
+    two(&y, "lit", &s)
+}
+
+trait Base<'a> {
+    fn b(&self, x: &'a str) -> usize
+}
+
+trait Sub<'a>: Base<'a> {
+    fn s(&self) -> usize
+}
+
+// Rejected: `Sub<'a>` implies `Base<'a>`, so `x` must be `'a`.
+fn sup_bad<'a, T>(t: &T, x: &str) -> usize where T: Sub<'a> {
+    t.b(x) //~ E0805 132:5
+}
+
+// Accepted: `x` is `'a`.
+fn sup_ok<'a, T>(t: &T, x: &'a str) -> usize where T: Sub<'a> {
+    t.b(x)
+}
+
+fn use_mut<'a>(d: &mut dyn P<'a>) -> &'a str {
+    d.p()
+}
+
+fn use_send<'a>(d: &(dyn P<'a> + Send)) -> &'a str {
+    d.p()
+}
+
+fn use_x<'a, 'x>(d: &'x dyn P<'a>) -> &'a str where 'a: 'x {
+    d.p()
+}
+
+// A qualified path names the trait's lifetimes.
+// Accepted: `'static` is the impl's.
+fn qual_static(x: &X) -> usize {
+    <X as G<'static>>::g(x, "abc")
+}
+
+// Rejected: the impl is `G<'static>`, `'a` is not.
+fn qual_bad<'a>(x: &X, s: &'a str) -> usize {
+    <X as G<'a>>::g(x, s) //~ E0805 160:5
+}
+
+// Rejected: the spec's `Tr::<'a>::m` form, the same reason.
+fn call_form_bad<'a>(x: &X, s: &'a str) -> usize {
+    G::<'a>::g(x, s) //~ E0805 165:5
+}
+
+// Accepted: `'static` is the impl's.
+fn call_form_static(x: &X) -> usize {
+    G::<'static>::g(x, "abc")
+}
+
+trait It<'a> {
+    type Out
+    fn get(&self) -> Self::Out
+}
+
+impl<'a> It<'a> for X {
+    type Out = &'a str
+    fn get(&self) -> &'a str {
+        "x"
+    }
+}
+
+// Rejected: `'b` is the trait's, so the result is `&'b str`.
+fn out_bad<'b>(x: &X) -> &'static str {
+    <X as It<'b>>::get(x) //~ E0805 187:5
+}
+
+// Accepted: the result is `'b`.
+fn out_ok<'b>(x: &X) -> &'b str {
+    <X as It<'b>>::get(x)
+}
+
+fn main() {
+    let x = X {}
+    println("{}", g(&x, "abc"))
+}

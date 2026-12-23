@@ -1,0 +1,89 @@
+use std::fmt::Formatter
+use std::io
+
+enum ParseError {
+    Empty
+    NoDigits
+    InvalidChar(char, usize)
+    OutOfRange
+}
+
+impl Display for ParseError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            ParseError::Empty => {
+                formatter.write_str("empty")
+            }
+            ParseError::NoDigits => {
+                formatter.write_str("no digits")
+            }
+            ParseError::InvalidChar(c, i) => {
+                formatter.write_str(&format("invalid character '{}' at index {}", *c, *i))
+            }
+            ParseError::OutOfRange => {
+                formatter.write_str("out of range")
+            }
+        }
+    }
+}
+
+fn parse_i32(text: &str) -> Result<i32, ParseError> {
+    if text.is_empty() {
+        return Err(ParseError::Empty)
+    }
+    let chars: Vec<char> = text.chars().collect()
+    let mut negative = false
+    let mut start: usize = 0
+    if chars[0] == '-' {
+        negative = true
+        start = 1
+    } else if chars[0] == '+' {
+        start = 1
+    }
+    for i in start..chars.len() {
+        if !chars[i].is_ascii_digit() {
+            return Err(ParseError::InvalidChar(chars[i], i))
+        }
+    }
+    if start == chars.len() {
+        return Err(ParseError::NoDigits)
+    }
+    let mut value: i64 = 0
+    for i in start..chars.len() {
+        value = value * 10 + chars[i].to_digit(10).unwrap() as i64
+        if value > 2147483648 {
+            return Err(ParseError::OutOfRange)
+        }
+    }
+    if negative {
+        value = -value
+    }
+    if value > 2147483647 {
+        return Err(ParseError::OutOfRange)
+    }
+    Ok(value as i32)
+}
+
+fn main() {
+    let mut sum: i64 = 0
+    let mut ok = 0
+    let mut errors = 0
+    let mut n = 0
+    for line in io::stdin().lines() {
+        n += 1
+        let text = line.unwrap()
+        match parse_i32(text.trim()) {
+            Ok(v) => {
+                println("line {n}: ok {v}")
+                sum += v as i64
+                ok += 1
+            }
+            Err(e) => {
+                println("line {n}: error: {e}")
+                errors += 1
+            }
+        }
+    }
+    println("sum {sum}")
+    println("ok {ok} errors {errors}")
+}

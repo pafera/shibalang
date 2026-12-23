@@ -1,0 +1,31 @@
+//! windows: skip file watching is not ported yet (docs/windows.md)
+//! stdout:
+//! Other root
+//! exit: 0
+//! wasm: skip fs::Watcher is Unsupported on wasm32-wasip1
+// A moved-in tree past the queue cap is one `Other` on the root; a timeout
+// past i64 milliseconds waits, not overflows. Symlinks, just past the cap of
+// 4096: each create is a file-system call that stalls under load.
+use std::fs::TempDir
+use std::fs::Watcher
+use std::time::Duration
+
+fn main() {
+    let outside = TempDir::new().unwrap()
+    let tree = outside.path().join("tree")
+    std::fs::create_dir(tree.as_str()).unwrap()
+    for index in 0..4100 {
+        std::fs::symlink("x", tree.join(&format("f{index}")).as_str()).unwrap()
+    }
+    let dir = TempDir::new().unwrap()
+    let root = dir.path().as_str().to_string()
+    let mut watcher = Watcher::new(root.as_str(), true).unwrap()
+    std::fs::rename(tree.as_str(), format("{root}/tree").as_str()).unwrap()
+    let event = watcher.recv_timeout(Duration::from_millis(9223372036854775807)).unwrap().unwrap()
+    let name = if event.path.as_str() == root {
+        "root"
+    } else {
+        event.path.as_str()
+    }
+    println("{:?} {name}", event.kind)
+}

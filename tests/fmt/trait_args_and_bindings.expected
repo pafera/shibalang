@@ -1,0 +1,9 @@
+use std::ops::Add
+
+fn twice<T>(a: T) -> T where T: Add<T, Output = T> + Copy {
+    a + a
+}
+
+fn main() {
+    println("{}", twice(1))
+}

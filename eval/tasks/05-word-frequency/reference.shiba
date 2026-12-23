@@ -1,0 +1,33 @@
+use std::io
+use std::io::Read
+
+fn main() {
+    let mut text = String::new()
+    io::stdin().read_to_string(&mut text).unwrap()
+    let mut counts: Map<String, i64> = Map::new()
+    let mut total = 0
+    let mut word = String::new()
+    for c in text.chars() {
+        if c.is_ascii_alphabetic() {
+            word.push(c)
+            continue
+        }
+        if !word.is_empty() {
+            *counts.entry(word.to_ascii_lowercase()).or_insert(0) += 1
+            total += 1
+            word.clear()
+        }
+    }
+    if !word.is_empty() {
+        *counts.entry(word.to_ascii_lowercase()).or_insert(0) += 1
+        total += 1
+    }
+    let mut entries: Vec<(String, i64)> = counts.into_iter().collect()
+    entries.sort_by(
+        fn(a: &(String, i64), b: &(String, i64)) -> Ordering { b.1.cmp(&a.1).then(a.0.cmp(&b.0)) },
+    )
+    for entry in entries.iter() {
+        println("{} {}", entry.0, entry.1)
+    }
+    println("total {total} distinct {}", entries.len())
+}

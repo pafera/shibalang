@@ -1,0 +1,282 @@
+// ! Prefix codes, fixed outputs, and round trips through the reference
+// ! decoder (`brotli -d`, skipped when it is not installed).
+use std::env
+use std::fs
+use std::intrinsics
+use std::io
+use std::io::Write
+use std::process::Command
+
+use pkg::Encoder
+use pkg::compress
+use pkg::huffman::code_lengths
+use pkg::lz77::Matcher
+
+/// `length` pseudo-random bytes from `seed`.
+fn noise(length: usize, seed: u64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(length)
+    let mut state = seed
+    for _ in 0..length {
+        state = intrinsics::int_wrapping_add(
+            intrinsics::int_wrapping_mul(state, 6364136223846793005),
+            1442695040888963407,
+        )
+        bytes.push((state >> 33) as u8)
+    }
+    bytes
+}
+
+/// `length` bytes of English-like text: words drawn from a small list.
+fn text(length: usize) -> Vec<u8> {
+    let words = [
+        "the ",
+        "brotli ",
+        "stream ",
+        "of ",
+        "meta-blocks ",
+        "and ",
+        "prefix ",
+        "codes ",
+        "carries ",
+        "a ",
+        "window ",
+        "literal ",
+        "insert ",
+        "copy ",
+        "distance ",
+        "ring ",
+        "buffer.\n",
+    ]
+    let picks = noise(length, 7)
+    let mut out = Vec::with_capacity(length + 16)
+    let mut i = 0
+    while out.len() < length {
+        let word = words[picks[i] as usize % words.len()]
+        out.extend_from_slice(word.as_bytes())
+        i += 1
+    }
+    out.truncate(length)
+    out
+}
+
+/// What `brotli -d` makes of `packed`; `None` without the tool.
+fn reference_decode(packed: &[u8], name: &str) -> Option<Vec<u8>> {
+    // A directory per call: concurrent runs do not race, and the path is a
+    // real one where a Unix-style `/tmp` is not (Windows).
+    let Ok(dir) = fs::TempDir::new() else {
+        return None
+    }
+    let path = dir.path().join(format("{name}.br"))
+    if let Err(_) = fs::write(path.as_str(), packed) {
+        return None
+    }
+    let mut command = Command::new("brotli")
+    command.arg("-d")
+    command.arg("-c")
+    command.arg(path.as_str())
+    // Windows looks for a bare program name in the directory of the running
+    // program first, and this test binary is itself named `brotli`: it would
+    // run itself. A `PATH` given to the command is searched before that.
+    if let Ok(search) = env::var("PATH") {
+        command.env("PATH", search)
+    }
+    let output = command.output()
+    let Ok(output) = output else {
+        // No brotli on this machine: nothing to check against.
+        return None
+    }
+    assert(output.status.success(), "brotli -d refused the stream")
+    Some(output.stdout)
+}
+
+/// A sink that keeps what is written and counts flushes.
+struct Sink {
+    bytes: Vec<u8>
+    flushes: usize
+}
+
+impl io::Write for Sink {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.bytes.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+    fn flush(&mut self) -> Result<(), io::Error> {
+        self.flushes += 1
+        Ok(())
+    }
+}
+
+#[test]
+fn code_lengths_are_limited_and_complete() {
+    // Fibonacci counts make the unlimited code 30 deep.
+    let mut counts: Vec<u32> = Vec::new()
+    let mut a: u32 = 1
+    let mut b: u32 = 1
+    for _ in 0..30 {
+        counts.push(a)
+        let c = a + b
+        a = b
+        b = c
+    }
+    let lengths = code_lengths(counts.as_slice(), 15)
+    let mut kraft: u64 = 0
+    for &length in &lengths {
+        assert(length >= 1 && length <= 15, "length within 1..15")
+        kraft += (1 as u64) << 15 - length as u32
+    }
+    assert(kraft == 32768, "the code is complete")
+}
+
+#[test]
+fn empty_input_is_header_and_last_block() {
+    // WBITS 22 (1, 101), ISLAST 1, ISLASTEMPTY 1.
+    let packed = compress(Vec::new().as_slice(), 5)
+    assert(packed.len() == 1 && packed[0] == b';', "one byte, 0x3b")
+}
+
+#[test]
+fn compressed_text_is_smaller_than_stored() {
+    let input = text(100000)
+    let stored = compress(input.as_slice(), 0)
+    let packed = compress(input.as_slice(), 5)
+    assert(stored.len() > input.len(), "stored carries headers")
+    assert(packed.len() < input.len() * 7 / 10, "literal codes shrink text")
+}
+
+#[test]
+fn random_input_falls_back_to_stored() {
+    let input = noise(70000, 3)
+    let packed = compress(input.as_slice(), 5)
+    assert(packed.len() < input.len() + 32, "no more than the stored size")
+}
+
+#[test]
+fn the_reference_decoder_reads_every_shape() {
+    let mut inputs: Vec<Vec<u8>> = Vec::new()
+    inputs.push(Vec::new())
+    inputs.push(vec![65])
+    inputs.push(vec![0, 0, 0, 1])
+    inputs.push(vec![7, 7, 9, 9, 9, 11])
+    inputs.push(noise(5000, 1))
+    inputs.push(text(1))
+    inputs.push(text(300))
+    inputs.push(text(200000))
+    inputs.push(noise(1048576 + 1000, 2))
+    inputs.push(text(1048576 * 2 + 77))
+    for (n, input) in inputs.iter().enumerate() {
+        for &quality in &[0, 1, 2, 3, 4, 5, 6] {
+            let packed = compress(input.as_slice(), quality)
+            let Some(back) = reference_decode(packed.as_slice(), &format("{n}-{quality}")) else {
+                return
+            }
+            assert(back == *input, "brotli -d gives the input back")
+        }
+    }
+}
+
+#[test]
+fn the_encoder_streams_what_compress_writes() {
+    let input = text(1048576 + 5000)
+    let mut encoder = Encoder::new(
+        Sink {
+            bytes: Vec::new(),
+            flushes: 0,
+        },
+        5,
+    )
+    let mut at = 0
+    while at < input.len() {
+        let end = if at + 4099 < input.len() {
+            at + 4099
+        } else {
+            input.len()
+        }
+        encoder.write_all(input.slice(at, end)).unwrap()
+        at = end
+    }
+    let sink = encoder.finish().unwrap()
+    assert(sink.bytes == compress(input.as_slice(), 5), "same bytes as compress")
+}
+
+#[test]
+fn a_flushed_stream_decodes_to_what_was_written() {
+    let input = text(30000)
+    let mut encoder = Encoder::new(
+        Sink {
+            bytes: Vec::new(),
+            flushes: 0,
+        },
+        1,
+    )
+    encoder.write_all(input.slice(0, 10000)).unwrap()
+    encoder.flush().unwrap()
+    assert(encoder.get_ref().flushes == 1, "flush reaches the writer")
+    encoder.write_all(input.slice(10000, 30000)).unwrap()
+    let sink = encoder.finish().unwrap()
+    let Some(back) = reference_decode(sink.bytes.as_slice(), "flushed") else {
+        return
+    }
+    assert(back == input, "brotli -d reads across the flush")
+}
+
+#[test]
+fn repeats_become_copies() {
+    let unit = text(1000)
+    let mut input = Vec::new()
+    for _ in 0..100 {
+        input.extend_from_slice(unit.as_slice())
+    }
+    for quality in 1..7 {
+        let packed = compress(input.as_slice(), quality)
+        assert(packed.len() < 1500, "100 copies cost little more than one")
+        let Some(back) = reference_decode(packed.as_slice(), &format("repeats-{quality}")) else {
+            return
+        }
+        assert(back == input, "brotli -d gives the input back")
+    }
+}
+
+#[test]
+fn a_repeated_distance_is_the_last_distance() {
+    let unit = noise(64, 11)
+    let mut data = Vec::new()
+    for k in 0..4 {
+        data.extend_from_slice(unit.as_slice())
+        data.extend_from_slice(noise(3, 20 + k).as_slice())
+    }
+    let mut matcher = Matcher::new(5, 0)
+    let commands = matcher.commands(data.as_slice(), 0, 0, data.len())
+    let mut explicit = 0
+    let mut last = 0
+    for command in &commands {
+        if command.copy > 0 {
+            if command.distance_code >= 16 {
+                explicit += 1
+            } else if command.distance_code == 0 {
+                last += 1
+            }
+        }
+    }
+    assert(explicit == 1, "the first copy names its distance")
+    assert(last == 2, "the next two reuse it")
+}
+
+#[test]
+fn copies_reach_back_across_blocks_and_the_window_moves() {
+    // 1 MiB of noise comes back 3.9 MiB later, and then the text's first
+    // 1 MiB, also 3.9 MiB back: by then the encoder has dropped the input
+    // before the window.
+    let far = noise(1048576, 9)
+    let mut input = far.clone()
+    input.extend_from_slice(text(4089446).as_slice())
+    let without = compress(input.as_slice(), 1)
+    input.truncate(1048576 + 3040870)
+    input.extend_from_slice(far.as_slice())
+    input.extend_from_slice(text(1048576).as_slice())
+    let packed = compress(input.as_slice(), 1)
+    assert(packed.len() < without.len() + 131072, "the repeats are copies")
+    let Some(back) = reference_decode(packed.as_slice(), "far") else {
+        return
+    }
+    assert(back == input, "brotli -d gives the input back")
+}

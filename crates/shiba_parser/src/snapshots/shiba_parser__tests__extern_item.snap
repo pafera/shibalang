@@ -1,0 +1,141 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"extern \\\"C\\\" {\\n    fn puts(s: *const u8) -> i32\\n    static mut ERRNO: i32\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 6,
+      "span": "0:0..73",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Extern": {
+          "abi": "C",
+          "items": [
+            {
+              "id": 3,
+              "span": "0:17..45",
+              "doc": null,
+              "attrs": [],
+              "vis": "Private",
+              "kind": {
+                "Fn": {
+                  "name": {
+                    "name": "puts",
+                    "span": "0:20..24"
+                  },
+                  "generics": {
+                    "params": [],
+                    "span": "0:24..24"
+                  },
+                  "params": [
+                    {
+                      "Named": {
+                        "name": {
+                          "name": "s",
+                          "span": "0:25..26"
+                        },
+                        "ty": {
+                          "id": 1,
+                          "span": "0:28..37",
+                          "kind": {
+                            "Ptr": [
+                              "Not",
+                              {
+                                "id": 0,
+                                "span": "0:35..37",
+                                "kind": {
+                                  "Path": [
+                                    {
+                                      "segments": [
+                                        {
+                                          "name": "u8",
+                                          "span": "0:35..37"
+                                        }
+                                      ],
+                                      "span": "0:35..37"
+                                    },
+                                    []
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "mutable": false,
+                        "span": "0:25..37"
+                      }
+                    }
+                  ],
+                  "ret": {
+                    "id": 2,
+                    "span": "0:42..45",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "i32",
+                              "span": "0:42..45"
+                            }
+                          ],
+                          "span": "0:42..45"
+                        },
+                        []
+                      ]
+                    }
+                  },
+                  "where_": [],
+                  "body": null,
+                  "is_unsafe": false,
+                  "abi": "C",
+                  "span": "0:17..45"
+                }
+              }
+            },
+            {
+              "id": 5,
+              "span": "0:50..71",
+              "doc": null,
+              "attrs": [],
+              "vis": "Private",
+              "kind": {
+                "Static": {
+                  "name": {
+                    "name": "ERRNO",
+                    "span": "0:61..66"
+                  },
+                  "ty": {
+                    "id": 4,
+                    "span": "0:68..71",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "i32",
+                              "span": "0:68..71"
+                            }
+                          ],
+                          "span": "0:68..71"
+                        },
+                        []
+                      ]
+                    }
+                  },
+                  "value": null,
+                  "is_mut": true,
+                  "span": "0:50..71"
+                }
+              }
+            }
+          ],
+          "span": "0:0..73"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

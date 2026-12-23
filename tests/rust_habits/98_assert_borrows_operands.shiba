@@ -1,0 +1,30 @@
+//! stdout:
+//! true
+//! false
+//! false
+//! true
+//! hi x
+//! exit: 0
+
+#[derive(Debug, PartialEq, PartialOrd, Clone)]
+struct P {
+    name: String,
+    n: u32,
+}
+
+fn main() {
+    let a = vec![P { name: "x".to_string(), n: 1 }];
+    let b = vec![P { name: "x".to_string(), n: 1 }];
+    println!("{}", a[0] == b[0]);
+    println!("{}", a[0] != b[0]);
+    println!("{}", a[0] < b[0]);
+    println!("{}", a[0].name == b[0].name);
+    let s = String::from("hi");
+    assert_eq!(s, "hi");
+    assert_eq!(a[0].name, "x");
+    assert_eq!(a[0], b[0]);
+    assert_ne!(a[0].n, 5);
+    assert!(a[0] == b[0], "msg {}", s);
+    let t = s;
+    println!("{} {}", t, a[0].name);
+}

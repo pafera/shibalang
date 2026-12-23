@@ -1,0 +1,61 @@
+// A constant's body obeys moves, `mut` and borrows; its `&` temporaries are static.
+struct S {
+    x: usize
+}
+
+const MOVED: usize = {
+    let s = S { x: 3 }
+    let t = s
+    t.x + s.x
+//~ E0801 9:5
+}
+
+const FIXED: usize = {
+    let n = 1
+    n = 2
+//~ E0808 15:5
+//~ fix: mut
+    n
+}
+
+const TWICE: usize = {
+    let mut n = 1
+    let a = &mut n
+    let b = &mut n
+//~ E0802 24:13
+    *a += 1
+    *b += 1
+    n
+}
+
+const OK: &[usize] = {
+    let mut n = 1
+    n += 1
+    &[7, 8]
+}
+
+fn main() {}
+
+// A slice of the body's own local is not static data.
+static LOCAL_SLICE: &[i64] = {
+    let a = [1, 2]
+    &a
+//~ E0805 42:5
+}
+
+static LITERAL_SLICE: &[i64] = &[1, 2, 3]
+
+const LITERAL_IN_BLOCK: &[i64] = {
+    let _n = 1
+    &[1, 2, 3]
+}
+
+static LOCAL_IN_LITERAL: &[i64] = {
+    let n = 1
+    &[n, 2]
+}
+
+const BRANCH_LITERAL: &[i64] = {
+    let n = 1
+    if n == 1 { &[n, 2] } else { &[3] }
+}

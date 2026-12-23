@@ -1,0 +1,7 @@
+use std::marker::Sized
+
+/// A type with a meaningful empty value.
+pub trait Default: Sized {
+    /// The empty value.
+    fn default() -> Self
+}

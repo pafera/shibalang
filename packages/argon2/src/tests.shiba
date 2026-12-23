@@ -1,0 +1,302 @@
+// ! RFC 9106's vectors, the PHC string, and the verifier.
+use std::intrinsics
+use std::time::Instant
+
+use pkg::Limits
+use pkg::Params
+use pkg::Variant
+use pkg::hash_encoded
+use pkg::hash_raw
+use pkg::verify_encoded
+use pkg::verify_encoded_limited
+use pkg::verify_encoded_with
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::new()
+    for &byte in bytes {
+        text.push(nibble((byte as u32) >> 4))
+        text.push(nibble(byte as u32 & 15))
+    }
+    text
+}
+
+fn nibble(value: u32) -> char {
+    let code = if value < 10 {
+        intrinsics::int_wrapping_add(48, value)
+    } else {
+        intrinsics::int_wrapping_add(87, value)
+    }
+    char::from_u32(code).unwrap()
+}
+
+/// RFC 9106 §5's inputs: 32 bytes of 0x01, a salt of 0x02, a secret of 0x03 and
+/// 12 bytes of associated data.
+fn rfc_params() -> Params {
+    let mut params = Params::new(32, 3, 4, 32)
+    params.secret = vec_of(8, 3)
+    params.ad = vec_of(12, 4)
+    params
+}
+
+fn vec_of(length: usize, value: u8) -> Vec<u8> {
+    let mut bytes = Vec::new()
+    for i in 0..length {
+        bytes.push(value)
+    }
+    bytes
+}
+
+#[test]
+fn rfc_9106_vectors() {
+    let password = vec_of(32, 1)
+    let salt = vec_of(16, 2)
+    let params = rfc_params()
+    let d = hash_raw(Variant::D, password.as_slice(), salt.as_slice(), &params)
+    assert(
+        hex(d.as_slice()) == "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb",
+        "argon2d",
+    )
+    let i = hash_raw(Variant::I, password.as_slice(), salt.as_slice(), &params)
+    assert(
+        hex(i.as_slice()) == "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8",
+        "argon2i",
+    )
+    let id = hash_raw(Variant::Id, password.as_slice(), salt.as_slice(), &params)
+    assert(
+        hex(id.as_slice()) == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
+        "argon2id",
+    )
+}
+
+#[test]
+fn a_phc_string_round_trips() {
+    let params = Params::new(64, 2, 1, 32)
+    let encoded = hash_encoded("correct horse".as_bytes(), "saltsaltsalt".as_bytes(), &params)
+    assert(encoded.starts_with("$argon2id$v=19$m=64,t=2,p=1$"), &encoded)
+    assert(verify_encoded(&encoded, "correct horse".as_bytes()).unwrap(), "the right password")
+    assert(!verify_encoded(&encoded, "wrong horse".as_bytes()).unwrap(), "the wrong password")
+}
+
+#[test]
+fn a_long_tag_and_a_single_lane() {
+    let mut params = Params::new(32, 1, 1, 64)
+    params.output_len = 64
+    let encoded = hash_encoded("pw".as_bytes(), "0123456789abcdef".as_bytes(), &params)
+    let tag = encoded.split("$").last().unwrap()
+    let decoded = pkg::base64::decode(tag).unwrap()
+    assert(decoded.len() == 64, "a 64-byte tag")
+    assert(verify_encoded(&encoded, "pw".as_bytes()).unwrap(), "verifies")
+}
+
+#[test]
+fn bad_phc_strings_are_refused() {
+    let cases = [
+        "",
+        "argon2id",
+        "$argon2id$v=19$m=64,t=2,p=1$c2FsdA",
+        "$argon2x$v=19$m=64,t=2,p=1$c2FsdA$aGFzaA",
+        "$argon2id$v=18$m=64,t=2,p=1$c2FsdA$aGFzaA",
+        "$argon2id$v=19$m=64,t=x,p=1$c2FsdA$aGFzaA",
+    ]
+    for &case in &cases {
+        if let Ok(_) = verify_encoded(case, "pw".as_bytes()) {
+            assert(false, "a bad PHC string was accepted")
+        }
+    }
+}
+
+#[test]
+fn a_well_formed_string_with_the_wrong_tag_is_false() {
+    // Every field parses; the tag simply is not this password's.
+    let encoded = "$argon2id$v=19$m=64,t=2,p=1$c2FsdHNhbHQ$aGFzaA"
+    match verify_encoded(encoded, "pw".as_bytes()) {
+        Ok(matched) => {
+            assert(!matched, "a wrong tag is a false, not an error")
+        }
+        Err(_) => {
+            assert(false, "the string parses")
+        }
+    }
+}
+
+#[test]
+fn the_defaults_hash_in_a_reasonable_time() {
+    let params = Params::defaults()
+    let started = Instant::now()
+    let encoded = hash_encoded("password".as_bytes(), "somesalt".as_bytes(), &params)
+    let elapsed = started.elapsed().as_millis_u64()
+    assert(verify_encoded(&encoded, "password".as_bytes()).unwrap(), "verifies")
+    assert(elapsed < 5000, "the default costs are usable")
+}
+
+fn refused(encoded: &str) -> bool {
+    match verify_encoded(encoded, "pw".as_bytes()) {
+        Ok(_) => {
+            false
+        }
+        Err(_) => {
+            true
+        }
+    }
+}
+
+#[test]
+fn rfc_9106_limits_are_enforced() {
+    // `c2FsdHNhbHQ` is the 8-byte salt "saltsalt"; `aGFzaA` a 4-byte tag.
+    assert(!refused("$argon2id$v=19$m=64,t=2,p=1$c2FsdHNhbHQ$aGFzaA"), "a valid string")
+    assert(refused("$argon2id$v=19$m=64,t=2,p=0$c2FsdHNhbHQ$aGFzaA"), "p=0")
+    assert(refused("$argon2id$v=19$m=64,t=2,p=16777216$c2FsdHNhbHQ$aGFzaA"), "p=2^24")
+    assert(refused("$argon2id$v=19$m=64,t=0,p=1$c2FsdHNhbHQ$aGFzaA"), "t=0")
+    assert(refused("$argon2id$v=19$m=15,t=1,p=2$c2FsdHNhbHQ$aGFzaA"), "m < 8p")
+    assert(refused("$argon2id$v=19$m=64,t=2,p=1$c2FsdA$aGFzaA"), "a 4-byte salt")
+    assert(refused("$argon2id$v=19$m=64,t=2,p=1$c2FsdHNhbHQ$aGFz"), "a 3-byte tag")
+}
+
+#[test]
+fn a_cost_that_overflows_u32_is_refused() {
+    // 4294967304 is 2^32 + 8: it must not wrap to 8.
+    assert(refused("$argon2id$v=19$m=4294967304,t=1,p=1$c2FsdHNhbHQ$aGFzaA"), "m wraps")
+    assert(refused("$argon2id$v=19$m=64,t=99999999999999999999,p=1$c2FsdHNhbHQ$aGFzaA"), "t")
+}
+
+#[test]
+fn memory_above_the_limit_is_refused() {
+    // 4 TiB: refused before anything is allocated.
+    assert(refused("$argon2id$v=19$m=4294967295,t=1,p=1$c2FsdHNhbHQ$aGFzaA"), "4 TiB")
+    let ok = "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaA"
+    assert(verify_encoded_limited(ok, "pw".as_bytes(), 64).is_ok(), "at the limit")
+    assert(verify_encoded_limited(ok, "pw".as_bytes(), 63).is_err(), "over the limit")
+}
+
+#[test]
+fn time_and_lanes_are_capped_and_configurable() {
+    let big_t = "$argon2id$v=19$m=64,t=4294967295,p=1$c2FsdHNhbHQ$aGFzaA"
+    assert(refused(big_t), "t = 2^32-1")
+    assert(refused("$argon2id$v=19$m=4194304,t=17,p=1$c2FsdHNhbHQ$aGFzaA"), "t = 17")
+    assert(refused("$argon2id$v=19$m=4194304,t=1,p=65$c2FsdHNhbHQ$aGFzaA"), "p = 65")
+    let mut limits = Limits::defaults()
+    limits.max_passes = 17
+    limits.max_lanes = 65
+    limits.max_memory_kib = 8
+    // Past the caps now, so the error is the memory one, not t or p.
+    let low = "$argon2id$v=19$m=64,t=17,p=1$c2FsdHNhbHQ$aGFzaA"
+    assert(verify_encoded_with(low, "pw".as_bytes(), &limits).is_err(), "memory still capped")
+    limits.max_memory_kib = 1024
+    let wide = "$argon2id$v=19$m=1024,t=17,p=65$c2FsdHNhbHQ$aGFzaA"
+    assert(verify_encoded_with(wide, "pw".as_bytes(), &limits).is_ok(), "raised caps")
+}
+
+#[test]
+fn standard_parameter_sets_are_within_the_caps() {
+    // RFC 9106 §4 (2 GiB t=1 p=4; 64 MiB t=3 p=4), OWASP (46 MiB t=1 p=1 ... 7 MiB t=5 p=1).
+    let sets = [
+        (2097152, 1, 4),
+        (65536, 3, 4),
+        (47104, 1, 1),
+        (19456, 2, 1),
+        (12288, 3, 1),
+        (9216, 4, 1),
+        (7168, 5, 1),
+    ]
+    for &set in &sets {
+        let text = format("$argon2id$v=19$m={},t={},p={}$c2FsdHNhbHQ$aGFzaA", set.0, set.1, set.2)
+        let mut limits = Limits::defaults()
+        limits.max_memory_kib = 8
+        // Only the memory cap may trip; t and p pass.
+        match verify_encoded_with(&text, "pw".as_bytes(), &limits) {
+            Err(e) => assert(e.message() == "the memory cost is above the limit", "t/p capped")
+            Ok(_) => assert(false, "memory cap not hit")
+        }
+    }
+}
+
+#[test]
+fn duplicate_missing_and_unknown_costs_are_refused() {
+    assert(refused("$argon2id$v=19$m=64,m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaA"), "m twice")
+    assert(refused("$argon2id$v=19$m=64,t=1,t=1,p=1$c2FsdHNhbHQ$aGFzaA"), "t twice")
+    assert(refused("$argon2id$v=19$m=64,t=1,p=1,p=1$c2FsdHNhbHQ$aGFzaA"), "p twice")
+    assert(refused("$argon2id$v=19$m=64,t=1$c2FsdHNhbHQ$aGFzaA"), "no p")
+    assert(refused("$argon2id$v=19$t=1,p=1$c2FsdHNhbHQ$aGFzaA"), "no m")
+    assert(refused("$argon2id$v=19$m=64,p=1$c2FsdHNhbHQ$aGFzaA"), "no t")
+    assert(refused("$argon2id$v=19$m=64,t=1,p=1,x=1$c2FsdHNhbHQ$aGFzaA"), "unknown")
+}
+
+#[test]
+fn non_canonical_base64_is_refused() {
+    // `aGFzaB` has nonzero trailing bits; `aGF=zaA` a stray `=`.
+    assert(refused("$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaB"), "trailing bits")
+    assert(refused("$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGF=zaA"), "a stray =")
+    assert(refused("$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaAAAA"), "a lone sextet")
+}
+
+/// A xorshift64 step.
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    *state = x
+    x
+}
+
+#[test]
+fn hostile_phc_strings_never_panic() {
+    let alphabet = "$argon2idv=19mtp,0123456789aGFzc2HNbQ+/=".as_bytes()
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 64) as usize
+        let mut text = String::new()
+        for i in 0..length {
+            let byte = alphabet[(next(&mut state) % alphabet.len() as u64) as usize]
+            text.push(char::from_u32(byte as u32).unwrap())
+        }
+        let _ = verify_encoded_limited(&text, "pw".as_bytes(), 64)
+        round += 1
+    }
+    let valid = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$aGFzaA".as_bytes()
+    round = 0
+    while round < 2000 {
+        let mut bytes = valid.to_vec()
+        let at = (next(&mut state) % bytes.len() as u64) as usize
+        bytes[at] = alphabet[(next(&mut state) % alphabet.len() as u64) as usize]
+        let text = String::from_utf8(bytes).unwrap()
+        let _ = verify_encoded_limited(&text, "pw".as_bytes(), 64)
+        round += 1
+    }
+}
+
+#[test]
+fn a_hash_the_argon2_crate_wrote_verifies() {
+    // `Argon2::default().hash_password(b"correct horse battery")` from the Rust
+    // `argon2` crate: m=19456, t=2, p=1, a 16-byte salt. Its segment length is
+    // 4864, so slice 0 of pass 0 actually fills blocks — unlike RFC 9106's
+    // 32 KiB vector, whose segment length is 2 and whose slice 0 is therefore
+    // empty. That vector cannot see a missing first address block; this can.
+    let encoded = "$argon2id$v=19$m=19456,t=2,p=1$ghsXVkImz9pLKsIXtwrg7A$FnvPQsJI8O+kPyOY6W3o240H0pzfhhr3QsOu6NwDMWM"
+    assert(verify_encoded(encoded, "correct horse battery".as_bytes()).unwrap(), "the crate's hash")
+    assert(!verify_encoded(encoded, "correct horse batter".as_bytes()).unwrap(), "a near miss")
+}
+
+#[bench]
+pub fn argon2id_defaults(b: &mut Bencher) {
+    b.iter(
+        fn() -> i64 {
+            let tag = hash_raw(
+                Variant::Id,
+                "password".as_bytes(),
+                "somesalt".as_bytes(),
+                &Params::defaults(),
+            )
+            black_box(tag[0] as i64)
+        },
+    )
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn check() -> Result<bool, Error> {
+        Ok(verify_encoded("plain", b"password")?)
+    }
+    assert_eq(check().unwrap_err().to_string(), "not an Argon2 PHC string")
+}

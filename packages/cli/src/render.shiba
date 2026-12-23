@@ -1,0 +1,376 @@
+//! Usage, help text and "did you mean".
+use pkg::Flag
+use pkg::Kind
+use pkg::Spec
+use pkg::error
+
+/// `<NAME>` of a flag: `value_name`, else the id upper-cased.
+pub fn value_name(f: &Flag) -> String {
+    if f.value_name.is_empty() {
+        f.id.to_uppercase()
+    } else {
+        f.value_name.to_string()
+    }
+}
+
+fn is_option(f: &Flag) -> bool {
+    !f.long.is_empty() || !f.short.is_empty()
+}
+
+/// The usage line without `Usage: `: `[OPTIONS]`, required options and groups, positionals.
+pub fn usage(spec: &Spec) -> String {
+    let mut out = spec.name.to_string()
+    if spec.flags.iter().any(fn(f) { is_option(f) && !f.required && !f.hide }) {
+        out.push_str(" [OPTIONS]")
+    }
+    for f in spec.flags.iter() {
+        if is_option(f) && f.required {
+            out.push(' ')
+            out.push_str(&error::shown(f))
+        }
+    }
+    for g in spec.groups.iter() {
+        if g.required {
+            out.push(' ')
+            out.push_str(&error::group_text(spec, g))
+        }
+    }
+    for f in spec.flags.iter() {
+        if !is_option(f) {
+            out.push(' ')
+            out.push_str(&error::shown(f))
+            if f.many {
+                out.push_str("...")
+            }
+        }
+    }
+    out
+}
+
+/// Jaro similarity, as `strsim::jaro`.
+pub fn jaro(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = a.chars().collect()
+    let b: Vec<char> = b.chars().collect()
+    if a.is_empty() && b.is_empty() {
+        return 1.0
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0
+    }
+    let longer = if a.len() > b.len() {
+        a.len()
+    } else {
+        b.len()
+    }
+    let window = (longer / 2).saturating_sub(1)
+    let mut am = vec![false; a.len()]
+    let mut bm = vec![false; b.len()]
+    let mut matches = 0
+    for i in 0..a.len() {
+        let lo = i.saturating_sub(window)
+        let hi = if i + window + 1 > b.len() {
+            b.len()
+        } else {
+            i + window + 1
+        }
+        for j in lo..hi {
+            if !bm[j] && a[i] == b[j] {
+                am[i] = true
+                bm[j] = true
+                matches += 1
+                break
+            }
+        }
+    }
+    if matches == 0 {
+        return 0.0
+    }
+    let mut swaps = 0
+    let mut k = 0
+    for i in 0..a.len() {
+        if am[i] {
+            while !bm[k] {
+                k += 1
+            }
+            if a[i] != b[k] {
+                swaps += 1
+            }
+            k += 1
+        }
+    }
+    let m = matches as f64
+    (m / a.len() as f64 + m / b.len() as f64 + (m - swaps as f64 / 2.0) / m) / 3.0
+}
+
+/// The long name closest to `name` (similarity above 0.7), with its flag (`usize::MAX` for the built-in `--help`/`--version`).
+pub fn suggest_flag(spec: &Spec, name: &str) -> Option<(usize, &'static str)> {
+    let mut best = 0.7
+    let mut found: Option<(usize, &'static str)> = None
+    let s = jaro(name, "help")
+    if s > best {
+        best = s
+        found = Some((usize::MAX, "help"))
+    }
+    let s = jaro(name, "version")
+    if s > best && !spec.version.is_empty() {
+        best = s
+        found = Some((usize::MAX, "version"))
+    }
+    for (i, f) in spec.flags.iter().enumerate() {
+        if f.long.is_empty() || f.hide {
+            continue
+        }
+        let s = jaro(name, f.long)
+        if s > best {
+            best = s
+            found = Some((i, f.long))
+        }
+        for &a in f.visible_aliases.iter() {
+            let s = jaro(name, a)
+            if s > best {
+                best = s
+                found = Some((i, a))
+            }
+        }
+    }
+    found
+}
+
+/// The allowed value closest to `value` (similarity above 0.7).
+pub fn suggest_value(f: &Flag, value: &str) -> Option<&'static str> {
+    let mut best = 0.7
+    let mut found: Option<&'static str> = None
+    for &v in f.values.iter() {
+        let s = jaro(value, v)
+        if s > best {
+            best = s
+            found = Some(v)
+        }
+    }
+    found
+}
+
+/// `text` split at `width` columns after `indent`; `width` 0 never wraps.
+fn wrap(out: &mut String, text: &str, indent: usize, width: usize) {
+    let pad = " ".repeat(indent)
+    let mut first = true
+    for line in text.split('\n') {
+        if !first {
+            out.push('\n')
+        }
+        first = false
+        out.push_str(&pad)
+        let room = if width > indent {
+            width - indent
+        } else {
+            0
+        }
+        if room == 0 || line.chars().count() <= room {
+            out.push_str(line)
+            continue
+        }
+        let mut col = 0
+        let mut start = true
+        for word in line.split(' ') {
+            let n = word.chars().count()
+            if !start && col + 1 + n > room {
+                out.push('\n')
+                out.push_str(&pad)
+                col = 0
+                start = true
+            }
+            if !start {
+                out.push(' ')
+                col += 1
+            }
+            out.push_str(word)
+            col += n
+            start = false
+        }
+    }
+}
+
+struct Item {
+    head: String
+    text: String
+    notes: Vec<String>
+}
+
+fn head_of(f: &Flag) -> String {
+    let mut out = String::from("  ")
+    if !f.short.is_empty() {
+        out.push_str(&format("-{}", f.short))
+        if !f.long.is_empty() {
+            out.push_str(", ")
+        }
+    } else {
+        out.push_str("    ")
+    }
+    if !f.long.is_empty() {
+        out.push_str(&format("--{}", f.long))
+    }
+    if f.kind != Kind::Bool && f.kind != Kind::Count {
+        let name = value_name(f)
+        if f.optional {
+            out.push_str(&format(" [<{name}>]"))
+        } else {
+            out.push_str(&format(" <{name}>"))
+        }
+    }
+    out
+}
+
+fn notes_of(f: &Flag) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new()
+    if !f.env.is_empty() {
+        notes.push(format("[env: {}=]", f.env))
+    }
+    if let Some(d) = f.default {
+        notes.push(format("[default: {d}]"))
+    }
+    if !f.visible_aliases.is_empty() {
+        notes.push(format("[aliases: {}]", f.visible_aliases.join(", ")))
+    }
+    if !f.values.is_empty() {
+        notes.push(format("[possible values: {}]", f.values.join(", ")))
+    }
+    notes
+}
+
+fn emit(out: &mut String, item: &Item, long: bool, width: usize) {
+    out.push_str(&item.head)
+    out.push('\n')
+    if long {
+        let mut body = item.text.clone()
+        if !item.notes.is_empty() {
+            if !body.is_empty() {
+                body.push_str("\n\n")
+            }
+            body.push_str(&item.notes.join("\n"))
+        }
+        wrap(out, &body, 10, width)
+    } else {
+        let mut body = item.text.clone()
+        for n in item.notes.iter() {
+            if !body.is_empty() {
+                body.push(' ')
+            }
+            body.push_str(n)
+        }
+        wrap(out, &body, 10, width)
+    }
+    out.push('\n')
+}
+
+fn render(spec: &Spec, width: usize, long: bool) -> String {
+    let mut out = String::new()
+    let about = if long && !spec.long_about.is_empty() {
+        spec.long_about
+    } else {
+        spec.about
+    }
+    if !about.is_empty() {
+        let mut text = String::new()
+        wrap(&mut text, about, 0, width)
+        out.push_str(&text)
+        out.push_str("\n\n")
+    }
+    out.push_str(&format("Usage: {}\n", usage(spec)))
+    let mut args: Vec<Item> = Vec::new()
+    let mut opts: Vec<Item> = Vec::new()
+    let mut any_long = false
+    for f in spec.flags.iter() {
+        if f.hide {
+            continue
+        }
+        if !f.long_help.is_empty() {
+            any_long = true
+        }
+        let text = if long && !f.long_help.is_empty() {
+            f.long_help
+        } else {
+            f.help
+        }
+        if is_option(f) {
+            opts.push(
+                Item {
+                    head: head_of(f),
+                    text: text.to_string(),
+                    notes: notes_of(f),
+                },
+            )
+        } else {
+            let mut head = format("  {}", error::shown(f))
+            if f.many {
+                head.push_str("...")
+            }
+            args.push(
+                Item {
+                    head,
+                    text: text.to_string(),
+                    notes: notes_of(f),
+                },
+            )
+        }
+    }
+    let mut has_h = false
+    let mut has_v = false
+    for f in spec.flags.iter() {
+        if f.long == "help" || f.short == "h" {
+            has_h = true
+        }
+        if f.long == "version" || f.short == "V" {
+            has_v = true
+        }
+    }
+    if !has_h {
+        let text = if long {
+            "Print help (see a summary with '-h')"
+        } else if any_long || !spec.long_about.is_empty() {
+            "Print help (see more with '--help')"
+        } else {
+            "Print help"
+        }
+        opts.push(
+            Item {
+                head: String::from("  -h, --help"),
+                text: text.to_string(),
+                notes: Vec::new(),
+            },
+        )
+    }
+    if !has_v && !spec.version.is_empty() {
+        opts.push(
+            Item {
+                head: String::from("  -V, --version"),
+                text: String::from("Print version"),
+                notes: Vec::new(),
+            },
+        )
+    }
+    let mut sections: Vec<(&str, Vec<Item>)> = Vec::new()
+    if !args.is_empty() {
+        sections.push(("Arguments:", args))
+    }
+    sections.push(("Options:", opts))
+    for (title, items) in sections.iter() {
+        out.push_str(&format("\n{title}\n"))
+        for (n, item) in items.iter().enumerate() {
+            if long && n > 0 {
+                out.push('\n')
+            }
+            emit(&mut out, item, long, width)
+        }
+    }
+    out
+}
+
+/// `--help`: every flag's long help, one blank line apart. `width` 0 never wraps.
+pub fn help(spec: &Spec, width: usize) -> String {
+    render(spec, width, true)
+}
+
+/// `-h`: first-paragraph help, compact.
+pub fn help_short(spec: &Spec, width: usize) -> String {
+    render(spec, width, false)
+}

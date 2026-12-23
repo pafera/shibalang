@@ -1,0 +1,92 @@
+// What must stay rejected. rustc's E0503 (use while mutably borrowed) is
+// shibac's E0803; E0499 is E0802; E0382 (borrow of a partly moved value) is E0804.
+// An index read beside a `&mut` is E0803 here (rustc E0502).
+#[derive(Clone, Copy)]
+struct Rect {
+    w: u32
+}
+
+struct Buf {
+    area: Rect
+    cells: Vec<u32>
+    name: String
+}
+
+impl Buf {
+    fn two(&mut self, a: u32, b: u32) {
+        self.cells.push(a + b)
+    }
+
+    fn set(&mut self, w: u32) {
+        self.cells.push(w)
+    }
+}
+
+fn render2(buf: &mut Buf, area: Rect) {
+    buf.cells.push(area.w)
+}
+
+fn three(a: Rect, buf: &mut Buf, c: Rect) {
+    buf.cells.push(a.w + c.w)
+}
+
+fn inc2(b: &mut u32, a: u32) {
+    *b += a
+}
+
+fn take(n: String, b: &mut Buf) {
+    b.cells.push(1)
+}
+
+fn push(v: &mut Vec<u32>, a: u32) {
+    v.push(a)
+}
+
+fn buf() -> Buf {
+    Buf { area: Rect { w: 3 }, cells: Vec::new(), name: String::new() }
+}
+
+// The `&mut` is taken first, so the later read conflicts.
+fn reverse() {
+    let mut b = buf()
+    render2(&mut b, b.area) //~ E0803 52:5
+}
+
+fn copy_local() {
+    let mut x = 1u32
+    inc2(&mut x, x) //~ E0803 57:5
+}
+
+fn index_read() {
+    let mut v = vec![1u32]
+    push(&mut v, v[0]) //~ E0803 62:18
+}
+
+// The last argument is read at the call, after the middle one's `&mut`.
+fn last_read() {
+    let mut b = buf()
+    three(b.area, &mut b, b.area) //~ E0803 68:5
+}
+
+// A `&mut` taken before the call is live through it.
+fn live_borrow() {
+    let mut b = buf()
+    let r = &mut b
+    render2(r, b.area) //~ E0803 75:5
+}
+
+// A move of a field is not a copy: `b` is partly moved at the borrow.
+fn moved_field() {
+    let mut b = buf()
+    take(b.name, &mut b) //~ E0804 81:5
+}
+
+// The block's `&mut` is not two-phase.
+fn block_arg() {
+    let mut b = buf()
+    b.two(b.area.w, {
+        b.set(1)
+//~ E0802 88:9
+        2
+    })
+}

@@ -1,0 +1,33 @@
+// What needs an `unsafe` block: a raw pointer's field, tuple field and index,
+// a foreign function and the raw-memory functions of `std::ptr`.
+struct S {
+    x: i64
+}
+
+extern "c" {
+    fn abs(x: i32) -> i32
+}
+
+fn main() {
+    let mut s = S { x: 7 }
+    let p = &mut s as *mut S
+    println("{}", p.x) //~ E0719 14:19
+    p.x = 9 //~ E0719 15:5
+    let pair = (1, 2)
+    let q = &pair as *const (i64, i64)
+    println("{}", q.0) //~ E0719 18:19
+    let v = vec![1, 2]
+    let r = &v as *const Vec<i64>
+    println("{}", r[0]) //~ E0719 21:19
+    println("{}", abs(-3)) //~ E0719 22:19
+    let f = abs
+    println("{}", f(-3)) //~ E0719 24:19
+    let mut n = 1
+    let m = &mut n as *mut i64
+    std::ptr::write(m, 2) //~ E0719 27:5
+    println("{}", std::ptr::read(m)) //~ E0719 28:19
+    unsafe {
+        p.x = q.0 + r[0] + abs(-3) as i64
+        std::ptr::write(m, std::ptr::read(m) + 1)
+    }
+}

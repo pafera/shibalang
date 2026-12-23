@@ -1,0 +1,3 @@
+fn main() {
+    let bytes = include_bytes("no_such_file.bin") //~ E0750 2:31
+}

@@ -1,0 +1,18 @@
+fn main() {}
+
+#[cfg(target_os = "no_such_os")]
+#[test]
+fn dropped() {
+    missing_fn()
+}
+
+#[cfg(not(target_os = "no_such_os"))]
+#[test]
+fn kept() {
+    assert(true, "kept")
+}
+
+#[test]
+fn plain() {
+    assert(true, "plain")
+}

@@ -1,0 +1,28 @@
+//! stdout:
+//! fast
+//! 4
+//! 2
+//! exit: 0
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+
+static CONFIG: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+fn config() -> &'static HashMap<String, String> {
+    CONFIG.get_or_init(|| {
+        let mut m = HashMap::new();
+        m.insert(String::from("mode"), String::from("fast"));
+        m
+    })
+}
+
+fn main() {
+    println!("{}", config()["mode"]);
+    let mut counts: BTreeMap<String, i32> = BTreeMap::new();
+    counts.insert(String::from("k"), 4);
+    println!("{}", counts["k"]);
+    let mut hm: HashMap<String, i32> = HashMap::new();
+    hm.insert("k".to_string(), 2);
+    println!("{}", hm["k"]);
+}

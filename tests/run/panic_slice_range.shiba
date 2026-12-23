@@ -1,0 +1,10 @@
+//! stdout:
+//! exit: 134
+//! stderr: range 1..9 out of range for length 3
+fn main() {
+    let values = [1, 2, 3]
+    let mut end: usize = 4
+    end = end + 5
+    let part = &values[1..end] //~ P0001
+    println("{}", part.len())
+}

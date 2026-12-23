@@ -1,0 +1,407 @@
+//! Assigning an rvalue to a place, walking a body's statements into edges,
+//! and closing the graph over its variables.
+
+use rustc_hash::FxHashMap;
+use shiba_ast::Mutability;
+use shiba_hir::{DefId, DefKind};
+use shiba_sir::{AggKind, CastKind, Operand, Place, Proj, Rvalue, Stmt, Terminator};
+use shiba_span::Span;
+use shiba_typeck::GlobalCtxt;
+use shiba_types::{GenericArg, Substs, TraitRef, Ty, TyCtxt, TyKind};
+
+use super::ty::Var;
+use super::{infer, var, Build, STATIC};
+use crate::dataflow::Location;
+
+impl Build<'_, '_> {
+    pub(super) fn assign(&mut self, loc: Location, dest: &Place, rvalue: &Rvalue) {
+        let tcx = self.tcx();
+        let want = self.place_ty(dest);
+        match rvalue {
+            Rvalue::Use(operand) => {
+                let have = self.operand_ty(operand);
+                // Only a `Copy` read is a copy — building the value
+                // (`let r = Pin { x: s }`) must not demand `'static`.
+                self.copy_operand(operand);
+                self.sub(have, want);
+            }
+            Rvalue::UnOp(_, operand) => {
+                self.copy_operand(operand);
+                let have = self.operand_ty(operand);
+                self.sub(have, want);
+            }
+            Rvalue::Repeat(operand, _) => {
+                self.copy_operand(operand);
+                let have = self.operand_ty(operand);
+                if let TyKind::Array(item, _) = tcx.kind(want) {
+                    self.sub(have, item);
+                }
+            }
+            Rvalue::Ref(m, place) => {
+                let inner = self.place_ty(place);
+                let region = self.fresh();
+                self.loans.insert(loc, region);
+                self.reborrow(place, region);
+                let have = tcx.intern(TyKind::Ref(infer(region), *m, inner));
+                self.sub(have, want);
+            }
+            Rvalue::AddrOf(_, place) => {
+                let inner = self.place_ty(place);
+                if let TyKind::Ptr(m, out) = tcx.kind(want) {
+                    let at = if m.is_mut() { Var::Inv } else { Var::Co };
+                    if same_head(tcx, inner, out) {
+                        self.relate(inner, out, at);
+                    }
+                }
+            }
+            Rvalue::BinOp(_, left, _) => {
+                if matches!(tcx.kind(want), TyKind::Ptr(..)) {
+                    let have = self.operand_ty(left);
+                    self.sub(have, want);
+                }
+            }
+            Rvalue::Cast(kind, operand, _) => {
+                let have = self.operand_ty(operand);
+                if !matches!(
+                    kind,
+                    CastKind::IntToInt
+                        | CastKind::IntToFloat
+                        | CastKind::FloatToInt
+                        | CastKind::FloatToFloat
+                        | CastKind::PtrToInt
+                        | CastKind::IntToPtr
+                ) {
+                    self.coerce(have, want);
+                }
+            }
+            Rvalue::Aggregate(kind, operands) => {
+                for operand in operands {
+                    self.copy_operand(operand);
+                }
+                match kind {
+                    AggKind::Tuple => {
+                        if let TyKind::Tuple(items) = tcx.kind(want) {
+                            for (operand, item) in operands.iter().zip(items) {
+                                let have = self.operand_ty(operand);
+                                self.sub(have, item);
+                            }
+                        }
+                    }
+                    AggKind::Array => {
+                        if let TyKind::Array(item, _) = tcx.kind(want) {
+                            for operand in operands {
+                                let have = self.operand_ty(operand);
+                                self.sub(have, item);
+                            }
+                        }
+                    }
+                    AggKind::Adt(def, variant, substs) => {
+                        let ty = tcx.intern(TyKind::Adt(*def, substs.clone()));
+                        let ty = self.renumber(ty);
+                        let TyKind::Adt(_, substs) = tcx.kind(ty) else {
+                            return;
+                        };
+                        let fields: Vec<Ty> = self
+                            .ctxt
+                            .adt_def(*def)
+                            .and_then(|adt| adt.variants.get(*variant as usize))
+                            .map(|v| v.fields.iter().map(|f| f.ty).collect())
+                            .unwrap_or_default();
+                        for (operand, field) in operands.iter().zip(fields) {
+                            let field = self.put(field, &substs);
+                            let field = self.normalize(field);
+                            let have = self.operand_ty(operand);
+                            self.sub(have, field);
+                        }
+                        self.sub(ty, want);
+                    }
+                    AggKind::Closure(..) => {
+                        if let TyKind::Closure(_, substs) = tcx.kind(want) {
+                            if let Some(TyKind::Tuple(items)) = substs.ty(0).map(|ty| tcx.kind(ty))
+                            {
+                                for (operand, item) in operands.iter().zip(items) {
+                                    let have = self.operand_ty(operand);
+                                    self.sub(have, item);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Rvalue::CheckedBinOp(..) | Rvalue::Len(_) | Rvalue::Discriminant(_) => {}
+        }
+    }
+
+    /// `impl Copy for Pin<'static>` makes a `Pin<'a>` copy only when
+    /// `'a` is `'static`, which rustc reports as a plain lifetime error. Each
+    /// region such an impl writes `'static` must outlive `'static` here.
+    pub(super) fn copy_static(&mut self, ty: Ty) {
+        for region in shiba_typeck::copy_static_regions(self.ctxt, ty, &self.env) {
+            self.outlives(var(region), STATIC);
+        }
+    }
+
+    /// [`Self::copy_static`] for one operand, wherever a copy may sit —
+    /// a call argument, an aggregate field, a repeat, a binop. Only a `Copy`
+    /// read is a copy; building the value is not.
+    fn copy_operand(&mut self, operand: &Operand) {
+        if matches!(operand, Operand::Copy(_)) {
+            let ty = self.operand_ty(operand);
+            self.copy_static(ty);
+        }
+    }
+
+    /// The references a borrow of `place` reads through outlive it.
+    pub(super) fn reborrow(&mut self, place: &Place, region: u32) {
+        for at in (0..place.proj.len()).rev() {
+            if place.proj[at] != Proj::Deref {
+                continue;
+            }
+            let base = Place {
+                local: place.local,
+                proj: place.proj[..at].to_vec(),
+            };
+            let ty = self.place_ty(&base);
+            match self.tcx().kind(ty) {
+                TyKind::Ref(outer, m, _) => {
+                    self.outlives(var(outer), region);
+                    if m == Mutability::Not {
+                        return;
+                    }
+                }
+                TyKind::Ptr(..) => return,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn walk(&mut self) {
+        let body = self.body;
+        // A `let`'s written type must be well-formed: `&'static &'a T` needs
+        // `'a: 'static`.
+        for &local in &body.annotated {
+            self.span = body.local(local).span;
+            let ty = self.locals[local.0 as usize];
+            self.well_formed(ty, false);
+        }
+        for block in body.reverse_postorder() {
+            let data = body.block(block);
+            for (stmt, statement) in data.stmts.iter().enumerate() {
+                let loc = Location { block, stmt };
+                match statement {
+                    Stmt::Assign(dest, rvalue) => {
+                        self.span = loc.span(body);
+                        match self.user_fn(loc) {
+                            Some(have) => {
+                                let want = self.place_ty(dest);
+                                self.sub(have, want);
+                            }
+                            None => self.assign(loc, dest, rvalue),
+                        }
+                    }
+                    // The place's type must fit the written one.
+                    Stmt::Ascribe(local, place) => {
+                        self.span = loc.span(body);
+                        let rvalue = Rvalue::Use(Operand::Copy(place.clone()));
+                        self.assign(loc, &Place::new(*local), &rvalue);
+                    }
+                    _ => {}
+                }
+            }
+            if let Terminator::Call {
+                func, args, dest, ..
+            } = &data.term
+            {
+                let at = Location::terminator(body, block);
+                self.span = at.span(body);
+                let callee = match self.user_fn(at) {
+                    Some(callee) => callee,
+                    None => self.operand_ty(func),
+                };
+                // An argument is a copy site too (`take(p)` twice).
+                for arg in args {
+                    self.copy_operand(arg);
+                }
+                let args: Vec<Ty> = args.iter().map(|arg| self.operand_ty(arg)).collect();
+                let out = self.place_ty(dest);
+                self.call(callee, &args, out, false);
+            }
+        }
+    }
+
+    /// The fn item read at `loc` as its path wrote it: the lifetimes
+    /// written are the body's, the rest fresh.
+    fn user_fn(&mut self, loc: Location) -> Option<Ty> {
+        let &(_, _, user) = (self.body.user_fns.iter())
+            .find(|&&(block, stmt, _)| block == loc.block && stmt == loc.stmt)?;
+        Some(self.own(user))
+    }
+
+    pub(super) fn solve(&self) -> Graph {
+        let mut graph = Graph {
+            starts: vec![0; self.next as usize + 1],
+            targets: vec![0; self.edges.len()],
+            spans: vec![self.body.span; self.edges.len()],
+            seen: vec![0; self.next as usize],
+            epoch: 0,
+        };
+        for &(long, _) in &self.edges {
+            graph.starts[long as usize + 1] += 1;
+        }
+        for index in 1..graph.starts.len() {
+            graph.starts[index] += graph.starts[index - 1];
+        }
+        let mut at = graph.starts.clone();
+        for (&(long, short), &span) in self.edges.iter().zip(&self.spans) {
+            let slot = &mut at[long as usize];
+            graph.targets[*slot] = short;
+            graph.spans[*slot] = span;
+            *slot += 1;
+        }
+        graph
+    }
+
+    pub(super) fn close(&mut self) {
+        loop {
+            let pairs: Vec<(u32, u32)> = self.known.iter().copied().collect();
+            let mut by: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for &(a, b) in &pairs {
+                by.entry(a).or_default().push(b);
+            }
+            let mut grew = false;
+            for &(a, b) in &pairs {
+                for &c in by.get(&b).into_iter().flatten() {
+                    // Nor do two of the body's lifetimes meet through one
+                    // that a `fn` type binds.
+                    let own = |v| self.placeholders.contains(&v);
+                    if a != c && (!own(b) || own(a) || own(c)) {
+                        grew |= self.known.insert((a, c));
+                    }
+                }
+            }
+            // `P: 'r` when every component of `P` outlives `'r`.
+            for (pv, parts) in &self.proj_parts {
+                let Some(parts) = parts else { continue };
+                let mut parts = parts.iter().filter(|&&c| c != STATIC);
+                let Some(&first) = parts.next() else {
+                    grew |= self.known.insert((*pv, STATIC));
+                    continue;
+                };
+                let mut common: Vec<u32> = by.get(&first).cloned().unwrap_or_default();
+                common.push(first);
+                for &c in parts {
+                    common.retain(|&x| x == c || self.known.contains(&(c, x)));
+                }
+                for x in common {
+                    if x != *pv {
+                        grew |= self.known.insert((*pv, x));
+                    }
+                }
+            }
+            if !grew {
+                return;
+            }
+        }
+    }
+}
+
+pub(super) struct Graph {
+    starts: Vec<usize>,
+    targets: Vec<u32>,
+    spans: Vec<Span>,
+    seen: Vec<u32>,
+    epoch: u32,
+}
+
+impl Graph {
+    /// What `from` must outlive, with where; `block` is not passed.
+    pub(super) fn reach(&mut self, from: u32, block: &dyn Fn(u32) -> bool) -> Vec<(u32, Span)> {
+        self.epoch += 1;
+        let mut out = vec![(from, Span::dummy())];
+        self.seen[from as usize] = self.epoch;
+        let mut at = 0;
+        while at < out.len() {
+            let (node, _) = out[at];
+            at += 1;
+            if at > 1 && block(node) {
+                continue;
+            }
+            for index in self.starts[node as usize]..self.starts[node as usize + 1] {
+                let next = self.targets[index];
+                if self.seen[next as usize] != self.epoch {
+                    self.seen[next as usize] = self.epoch;
+                    out.push((next, self.spans[index]));
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(crate) fn opaque_args(tcx: &TyCtxt<'_>, ty: Ty) -> Substs {
+    match tcx.kind(ty) {
+        TyKind::Opaque(_, substs) => Substs(substs.tys().map(GenericArg::Ty).collect()),
+        _ => Substs::empty(),
+    }
+}
+
+pub(crate) fn opaque_regions(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<u32>) {
+    if let TyKind::Opaque(_, substs) = tcx.kind(ty) {
+        out.extend(substs.region(0).map(var));
+    }
+    for part in ty.walk(tcx) {
+        opaque_regions(tcx, part, out);
+    }
+}
+
+pub(crate) fn hides_fn(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    matches!(tcx.kind_ref(ty), TyKind::FnPtr(..)) || ty.walk(tcx).any(|part| hides_fn(tcx, part))
+}
+
+/// Whether `ty` has any region at all.
+pub(crate) fn hides_any(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    match tcx.kind_ref(ty) {
+        TyKind::Ref(..) | TyKind::Dyn(..) | TyKind::FnPtr(..) | TyKind::Param(..) => true,
+        TyKind::Adt(_, substs)
+            if substs
+                .0
+                .iter()
+                .any(|arg| matches!(arg, GenericArg::Region(_))) =>
+        {
+            true
+        }
+        _ => ty.walk(tcx).any(|part| hides_any(tcx, part)),
+    }
+}
+
+pub(crate) fn unsizes(tcx: &TyCtxt<'_>, p: Ty, q: Ty) -> bool {
+    match (tcx.kind_ref(p), tcx.kind_ref(q)) {
+        (_, TyKind::Dyn(..)) => true,
+        (TyKind::Adt(x, _), TyKind::Adt(y, _)) => x != y,
+        _ => false,
+    }
+}
+
+pub(crate) fn same_head(tcx: &TyCtxt<'_>, p: Ty, q: Ty) -> bool {
+    match (tcx.kind_ref(p), tcx.kind_ref(q)) {
+        (TyKind::Adt(x, _), TyKind::Adt(y, _)) => x == y,
+        (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+    }
+}
+
+pub(crate) fn split(tcx: &TyCtxt<'_>, bound: &TraitRef) -> Option<(Vec<Ty>, Ty)> {
+    let mut tys = bound.substs.tys();
+    let (args, output) = (tys.next()?, tys.next()?);
+    let inputs = match tcx.kind(args) {
+        TyKind::Tuple(items) => items,
+        TyKind::Unit => Vec::new(),
+        _ => vec![args],
+    };
+    Some((inputs, output))
+}
+
+/// The function a closure is in.
+pub(crate) fn function_of(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<DefId> {
+    std::iter::successors(ctxt.pkg().def(def).parent, |&id| ctxt.pkg().def(id).parent)
+        .find(|&id| matches!(ctxt.pkg().def(id).kind, DefKind::Fn | DefKind::AssocFn))
+}

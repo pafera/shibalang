@@ -1,0 +1,1395 @@
+//! A safe binding to the system libsqlite3, straight through `csrc/sqlite3_min.h`
+//! (the slice of the C API used; no `sqlite3.h` and no C compiled).
+//!
+//! A `Statement<'c>` borrows its `Connection`, so neither can outlive the other
+//! and `Drop` finalizes then closes. Column reads copy out of SQLite's buffers
+//! and strings are bound with an explicit length and `SQLITE_TRANSIENT`, so no
+//! pointer SQLite hands out or keeps is ever left dangling. `Connection` is
+//! `Send` and not `Sync`.
+use std::cell::Cell
+use std::cell::RefCell
+use std::ffi::CStr
+use std::ffi::CString
+use std::ops::Deref
+use std::ptr
+use std::time::Duration
+
+import c "sqlite3_min.h" as ffi
+
+const SQLITE_BUSY: i32 = 5
+
+const SQLITE_LOCKED: i32 = 6
+
+const SQLITE_CONSTRAINT: i32 = 19
+
+const SQLITE_MISUSE: i32 = 21
+
+const SQLITE_RANGE: i32 = 25
+
+const SQLITE_ROW: i32 = 100
+
+const SQLITE_DONE: i32 = 101
+
+const SQLITE_TRANSIENT: i64 = -1
+
+const SQLITE_UTF8: u8 = 1
+
+/// A failed call: SQLite's result code, its extended code and its message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub code: i32
+    pub extended_code: i32
+    pub message: String
+}
+
+pub type Result<T> = std::result::Result<T, Error>
+
+impl Error {
+    /// An error of the binding's own (bad argument, invalid UTF-8).
+    fn misuse(message: &str) -> Error {
+        Error {
+            code: SQLITE_MISUSE,
+            extended_code: SQLITE_MISUSE,
+            message: message.to_string(),
+        }
+    }
+    /// `SQLITE_BUSY` (the database file is locked by another connection).
+    pub fn is_busy(&self) -> bool {
+        self.code == SQLITE_BUSY
+    }
+    /// `SQLITE_LOCKED` (a table lock inside one connection or shared cache).
+    pub fn is_locked(&self) -> bool {
+        self.code == SQLITE_LOCKED
+    }
+    /// Any constraint failure (`UNIQUE`, `NOT NULL`, `CHECK`, foreign key).
+    pub fn is_constraint(&self) -> bool {
+        self.code == SQLITE_CONSTRAINT
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(
+            &format("sqlite error {} ({}): {}", self.code, self.extended_code, self.message),
+        )
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A value stored in or bound to a column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null
+    Integer(i64)
+    Real(f64)
+    Text(String)
+    Blob(Vec<u8>)
+}
+
+impl From<i64> for Value {
+    fn from(v: i64) -> Value {
+        Value::Integer(v)
+    }
+}
+
+impl From<i32> for Value {
+    fn from(v: i32) -> Value {
+        Value::Integer(v as i64)
+    }
+}
+
+impl From<bool> for Value {
+    fn from(v: bool) -> Value {
+        Value::Integer(
+            if v {
+                1
+            } else {
+                0
+            },
+        )
+    }
+}
+
+impl From<f64> for Value {
+    fn from(v: f64) -> Value {
+        Value::Real(v)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(v: &str) -> Value {
+        Value::Text(v.to_string())
+    }
+}
+
+impl From<String> for Value {
+    fn from(v: String) -> Value {
+        Value::Text(v)
+    }
+}
+
+impl From<Vec<u8>> for Value {
+    fn from(v: Vec<u8>) -> Value {
+        Value::Blob(v)
+    }
+}
+
+impl<T> From<Option<T>> for Value where T: Into<Value> {
+    fn from(v: Option<T>) -> Value {
+        match v {
+            Some(x) => x.into()
+            None => Value::Null
+        }
+    }
+}
+
+/// The storage class of a column in the current row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ColumnType {
+    Integer
+    Real
+    Text
+    Blob
+    Null
+}
+
+/// How to open a database: combine with `.or(..)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flags { bits: i32 }
+
+impl Flags {
+    pub fn read_only() -> Flags {
+        Flags { bits: 1 }
+    }
+    pub fn read_write() -> Flags {
+        Flags { bits: 2 }
+    }
+    /// Read-write, creating the file when it is missing.
+    pub fn create() -> Flags {
+        Flags { bits: 6 }
+    }
+    /// Open the path as a `file:` URI.
+    pub fn uri() -> Flags {
+        Flags { bits: 0x40 }
+    }
+    /// No mutex inside SQLite: a connection used by one thread at a time.
+    pub fn no_mutex() -> Flags {
+        Flags { bits: 0x8000 }
+    }
+    pub fn or(self, other: Flags) -> Flags {
+        Flags { bits: self.bits | other.bits }
+    }
+}
+
+impl Default for Flags {
+    fn default() -> Flags {
+        Flags::create()
+    }
+}
+
+/// How many statements `prepare_cached` keeps by default.
+const DEFAULT_CACHE: usize = 16
+
+/// An open database. `Send`, not `Sync`.
+pub struct Connection {
+    db: *mut ffi::Sqlite3
+    /// Statements `prepare_cached` returned to the cache, most recently used first.
+    cache: RefCell<Vec<(String, *mut ffi::Sqlite3Stmt)>>
+    cache_cap: Cell<usize>
+}
+
+unsafe impl Send for Connection {}
+
+/// Whether `p` is the null pointer.
+fn is_null<T>(p: *const T) -> bool {
+    p as usize == 0
+}
+
+/// The text at `p`, or "" for a null pointer.
+fn c_text(p: *const u8) -> String {
+    if is_null(p) {
+        return String::new()
+    }
+    String::from_utf8_lossy(
+        unsafe {
+            CStr::from_ptr(p)
+        }.as_bytes(),
+    )
+}
+
+/// A C string for `text`, or an error when it holds a NUL byte.
+fn c_string(text: &str) -> Result<CString> {
+    if text.as_bytes().contains(&0u8) {
+        return Err(Error::misuse("text holds a NUL byte"))
+    }
+    Ok(CString::new(text).unwrap())
+}
+
+impl Connection {
+    /// Opens `path` (`":memory:"` and `""` give private databases).
+    pub fn open(path: &str, flags: Flags) -> Result<Connection> {
+        let cpath = c_string(path)?
+        let mut db: *mut ffi::Sqlite3 = ptr::null_mut()
+        let rc = unsafe {
+            ffi::sqlite3_open_v2(
+                cpath.as_ptr(),
+                &mut db as *mut *mut ffi::Sqlite3,
+                flags.bits,
+                ptr::null(),
+            )
+        }
+        let conn = Connection {
+            db,
+            cache: RefCell::new(Vec::new()),
+            cache_cap: Cell::new(DEFAULT_CACHE),
+        }
+        if rc != 0 {
+            let err = if is_null(db as *const ffi::Sqlite3) {
+                Error {
+                    code: rc,
+                    extended_code: rc,
+                    message: "out of memory".to_string(),
+                }
+            } else {
+                conn.error(rc)
+            }
+            return Err(err)
+        }
+        Ok(conn)
+    }
+    /// A private in-memory database.
+    pub fn open_in_memory() -> Result<Connection> {
+        Connection::open(":memory:", Flags::create())
+    }
+    /// The last error of this connection, tagged `rc`.
+    fn error(&self, rc: i32) -> Error {
+        unsafe {
+            Error {
+                code: rc & 0xff,
+                extended_code: ffi::sqlite3_extended_errcode(self.db),
+                message: c_text(ffi::sqlite3_errmsg(self.db)),
+            }
+        }
+    }
+    /// How long a locked database is retried before `SQLITE_BUSY`.
+    pub fn busy_timeout(&self, timeout: Duration) -> Result<()> {
+        let ms = if timeout.as_millis_u64() > 2147483647 {
+            2147483647
+        } else {
+            i32::saturating_from(timeout.as_millis_u64())
+        }
+        let rc = unsafe {
+            ffi::sqlite3_busy_timeout(self.db, ms)
+        }
+        if rc != 0 {
+            return Err(self.error(rc))
+        }
+        Ok(())
+    }
+    /// Runs one or more `;`-separated statements, discarding rows.
+    pub fn exec(&self, sql: &str) -> Result<()> {
+        let csql = c_string(sql)?
+        let rc = unsafe {
+            ffi::sqlite3_exec(
+                self.db,
+                csql.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        }
+        if rc != 0 {
+            return Err(self.error(rc))
+        }
+        Ok(())
+    }
+    /// Compiles the first statement of `sql`; what follows it is ignored
+    /// (`execute` and the `query_*` methods refuse it instead).
+    pub fn prepare(&self, sql: &str) -> Result<Statement> {
+        self.prepare_inner(sql, false)
+    }
+    /// `prepare`, but more SQL after the statement (past whitespace, `;` and
+    /// comments) is an error, as rusqlite's `MultipleStatement`.
+    fn prepare_inner(&self, sql: &str, strict: bool) -> Result<Statement> {
+        let csql = c_string(sql)?
+        let mut stmt: *mut ffi::Sqlite3Stmt = ptr::null_mut()
+        let mut tail: *const u8 = ptr::null()
+        let rc = unsafe {
+            ffi::sqlite3_prepare_v2(
+                self.db,
+                csql.as_ptr(),
+                -1,
+                &mut stmt as *mut *mut ffi::Sqlite3Stmt,
+                &mut tail as *mut *const u8,
+            )
+        }
+        if rc != 0 {
+            return Err(self.error(rc))
+        }
+        if is_null(stmt as *const ffi::Sqlite3Stmt) {
+            return Err(Error::misuse("no statement in the SQL text"))
+        }
+        if strict && !is_null(tail) {
+            let at = (tail as usize).saturating_sub(csql.as_ptr() as usize)
+            if at <= sql.len() && has_more_sql(&sql.as_bytes()[at..]) {
+                finalize(stmt)
+                return Err(Error::misuse("more than one statement in the SQL text (use exec)"))
+            }
+        }
+        Ok(
+            Statement {
+                stmt,
+                conn: self,
+                keep: false,
+            },
+        )
+    }
+    /// Like `prepare`, but the statement goes back to a per-connection cache
+    /// (an LRU of `statement_cache_capacity()`, 16 by default) when the guard
+    /// drops, reset and with its bindings cleared; the next `prepare_cached`
+    /// of the same text reuses it. The cache is owned by the connection, so it
+    /// works the same when the connection lives in a `static`. Cached
+    /// statements are finalized before the connection closes.
+    pub fn prepare_cached(&self, sql: &str) -> Result<CachedStatement> {
+        self.cached_inner(sql, false)
+    }
+    fn cached_inner(&self, sql: &str, strict: bool) -> Result<CachedStatement> {
+        let found = {
+            let mut cache = self.cache.borrow_mut()
+            let mut at: Option<usize> = None
+            for (i, entry) in cache.iter().enumerate() {
+                if entry.0 == sql {
+                    at = Some(i)
+                    break
+                }
+            }
+            match at {
+                Some(i) => Some(cache.remove(i))
+                None => None
+            }
+        }
+        match found {
+            Some((text, raw)) => Ok(
+                CachedStatement {
+                    stmt: Statement {
+                        stmt: raw,
+                        conn: self,
+                        keep: false,
+                    },
+                    sql: text,
+                },
+            )
+            None => Ok(
+                CachedStatement {
+                    stmt: self.prepare_inner(sql, strict)?,
+                    sql: sql.to_string(),
+                },
+            )
+        }
+    }
+    /// `execute` through the statement cache.
+    pub fn execute_cached(&self, sql: &str, params: &[Value]) -> Result<i64> {
+        let mut stmt = self.cached_inner(sql, true)?
+        stmt.execute(params)
+    }
+    /// `query_row` through the statement cache.
+    pub fn query_row_cached<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Row) -> Result<T> {
+        let mut stmt = self.cached_inner(sql, true)?
+        stmt.query_row(params, f)
+    }
+    /// `query_map` through the statement cache (deprecated: aborts the query
+    /// at the first bad row; use [`query_map_rows_cached`]).
+    #[deprecated(note = "query_map_cached aborts the query on the first row error; use query_map_rows_cached, which yields one Result per row like rusqlite")]
+    pub fn query_map_cached<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        let mut stmt = self.cached_inner(sql, true)?
+        stmt.query_map_abort(params, f)
+    }
+    /// `query_map_rows` through the statement cache.
+    pub fn query_map_rows_cached<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Vec<Result<T>> where F: FnMut(&Row) -> Result<T> {
+        match self.cached_inner(sql, true) {
+            Ok(mut stmt) => stmt.query_map_rows(params, f)
+            Err(e) => vec![Err(e)]
+        }
+    }
+    /// How many statements the cache keeps (0 turns caching off).
+    pub fn statement_cache_capacity(&self) -> usize {
+        self.cache_cap.get()
+    }
+    /// Sets the cache size, finalizing the least recently used statements
+    /// that no longer fit.
+    pub fn set_statement_cache_capacity(&self, capacity: usize) {
+        self.cache_cap.set(capacity)
+        let mut cache = self.cache.borrow_mut()
+        while cache.len() > capacity {
+            if let Some((_, raw)) = cache.pop() {
+                finalize(raw)
+            }
+        }
+    }
+    /// Statements waiting in the cache now.
+    pub fn cached_statements(&self) -> usize {
+        self.cache.borrow().len()
+    }
+    /// Finalizes every cached statement.
+    pub fn flush_statement_cache(&self) {
+        let mut cache = self.cache.borrow_mut()
+        while let Some((_, raw)) = cache.pop() {
+            finalize(raw)
+        }
+    }
+    /// Statements not yet finalized on this connection, cached ones included.
+    pub fn open_statements(&self) -> usize {
+        let mut n = 0
+        let mut at: *mut ffi::Sqlite3Stmt = ptr::null_mut()
+        loop {
+            at = unsafe {
+                ffi::sqlite3_next_stmt(self.db, at)
+            }
+            if is_null(at as *const ffi::Sqlite3Stmt) {
+                return n
+            }
+            n += 1
+        }
+    }
+    /// Files a statement under `sql` as the most recently used.
+    fn cache_put(&self, sql: String, raw: *mut ffi::Sqlite3Stmt) {
+        let mut cache = self.cache.borrow_mut()
+        if self.cache_cap.get() == 0 || cache.iter().any(fn(entry) { entry.0 == sql }) {
+            finalize(raw)
+            return
+        }
+        cache.insert(0, (sql, raw))
+        while cache.len() > self.cache_cap.get() {
+            if let Some((_, old)) = cache.pop() {
+                finalize(old)
+            }
+        }
+    }
+    /// The file of the main database; `None` for an in-memory or temporary one.
+    pub fn path(&self) -> Option<String> {
+        let p = unsafe {
+            ffi::sqlite3_db_filename(self.db, "main\0".as_ptr())
+        }
+        let text = c_text(p)
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+    /// Whether the main database was opened read-only.
+    pub fn is_readonly(&self) -> bool {
+        unsafe {
+            ffi::sqlite3_db_readonly(self.db, "main\0".as_ptr()) == 1
+        }
+    }
+    /// The value of `PRAGMA <name>` (its first row's first column; `Null` when
+    /// it has none). `name` is an identifier, optionally `schema.name`.
+    pub fn pragma_query(&self, name: &str) -> Result<Value> {
+        check_pragma(name)?
+        let mut stmt = self.prepare(&format("PRAGMA {name}"))?
+        if !stmt.step()? {
+            return Ok(Value::Null)
+        }
+        stmt.column_value(0)
+    }
+    /// `PRAGMA <name> = <value>`: an integer, a real or text (quoted), run
+    /// to completion even when the pragma answers with a row.
+    pub fn pragma_update<V>(&self, name: &str, value: V) -> Result<()> where V: Into<Value> {
+        check_pragma(name)?
+        let literal = match value.into() {
+            Value::Integer(v) => v.to_string()
+            Value::Real(v) => {
+                if !v.is_finite() {
+                    return Err(Error::misuse("a pragma value must be finite"))
+                }
+                format("{v}")
+            }
+            Value::Text(v) => format("'{}'", v.replace("'", "''"))
+            _ => return Err(Error::misuse("a pragma value is an integer, a real or text"))
+        }
+        let mut stmt = self.prepare(&format("PRAGMA {name}={literal}"))?
+        while stmt.step()? {}
+        Ok(())
+    }
+    /// Runs one statement with `params`; the rows it changed.
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<i64> {
+        let mut stmt = self.prepare_inner(sql, true)?
+        stmt.execute(params)
+    }
+    /// The first row of the query through `f`; `Err` with no row.
+    pub fn query_row<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Row) -> Result<T> {
+        let mut stmt = self.prepare_inner(sql, true)?
+        stmt.query_row(params, f)
+    }
+    /// Every row of the query through `f` (deprecated: aborts at the first
+    /// bad row; use [`query_map_rows`]).
+    #[deprecated(note = "query_map aborts the query on the first row error; use query_map_rows, which yields one Result per row like rusqlite")]
+    pub fn query_map<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        let mut stmt = self.prepare_inner(sql, true)?
+        stmt.query_map_abort(params, f)
+    }
+    /// Every row through `f`, one `Err` per bad row (rusqlite's iterator).
+    pub fn query_map_rows<T, F>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        f: F,
+    ) -> Vec<Result<T>> where F: FnMut(&Row) -> Result<T> {
+        match self.prepare_inner(sql, true) {
+            Ok(mut stmt) => stmt.query_map_rows(params, f)
+            Err(e) => vec![Err(e)]
+        }
+    }
+    /// The rowid of the last successful `INSERT`.
+    pub fn last_insert_rowid(&self) -> i64 {
+        unsafe {
+            ffi::sqlite3_last_insert_rowid(self.db)
+        }
+    }
+    /// The rows the last statement changed.
+    pub fn changes(&self) -> i64 {
+        unsafe {
+            ffi::sqlite3_changes(self.db) as i64
+        }
+    }
+    /// Whether no transaction is open.
+    pub fn is_autocommit(&self) -> bool {
+        unsafe {
+            ffi::sqlite3_get_autocommit(self.db) != 0
+        }
+    }
+    /// `BEGIN`, `f`, then `COMMIT`, or `ROLLBACK` when `f` fails.
+    pub fn transaction<T, F>(&self, f: F) -> Result<T> where F: FnOnce(&Connection) -> Result<T> {
+        self.run_transaction("BEGIN", f)
+    }
+    /// As `transaction` with `BEGIN IMMEDIATE`: the write lock is taken up front.
+    pub fn transaction_immediate<T, F>(
+        &self,
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Connection) -> Result<T> {
+        self.run_transaction("BEGIN IMMEDIATE", f)
+    }
+    fn run_transaction<T, F>(
+        &self,
+        begin: &str,
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Connection) -> Result<T> {
+        self.exec(begin)?
+        // Rolls back if `f` unwinds.
+        let mut guard = Rollback {
+            conn: self,
+            armed: true,
+        }
+        let out = match f(self) {
+            Ok(value) => {
+                match self.exec("COMMIT") {
+                    Ok(()) => Ok(value)
+                    Err(e) => {
+                        let _ = self.exec("ROLLBACK")
+                        Err(e)
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = self.exec("ROLLBACK")
+                Err(e)
+            }
+        }
+        guard.armed = false
+        out
+    }
+    /// `PRAGMA journal_mode=<mode>`; the mode now in force (`"wal"`, ...).
+    pub fn set_journal_mode(&self, mode: &str) -> Result<String> {
+        for ch in mode.chars() {
+            if !ch.is_ascii_alphabetic() {
+                return Err(Error::misuse("journal mode must be letters"))
+            }
+        }
+        self.query_row(&format("PRAGMA journal_mode={mode}"), &[], fn(row) { row.text(0) })
+    }
+    /// `PRAGMA user_version`.
+    pub fn user_version(&self) -> Result<i64> {
+        self.query_row("PRAGMA user_version", &[], fn(row) { Ok(row.i64(0)) })
+    }
+    /// `PRAGMA user_version=<version>`.
+    pub fn set_user_version(&self, version: i64) -> Result<()> {
+        self.exec(&format("PRAGMA user_version={version}"))
+    }
+    /// The `PRAGMA compile_options` of the linked library.
+    pub fn compile_options() -> Vec<String> {
+        let mut out = Vec::new()
+        let mut i = 0
+        loop {
+            let p = unsafe {
+                ffi::sqlite3_compileoption_get(i)
+            }
+            if is_null(p) {
+                break
+            }
+            out.push(c_text(p))
+            i += 1
+        }
+        out
+    }
+    /// The linked library's version, like `"3.45.1"`.
+    pub fn version() -> String {
+        c_text(
+            unsafe {
+                ffi::sqlite3_libversion()
+            },
+        )
+    }
+    /// Whether the linked library has FTS5 (tried on a scratch database).
+    pub fn has_fts5() -> bool {
+        let Ok(conn) = Connection::open_in_memory() else {
+            return false
+        }
+        conn.exec("CREATE VIRTUAL TABLE t USING fts5(a)").is_ok()
+    }
+}
+
+/// Rolls the open transaction back on drop while armed.
+struct Rollback<'a> {
+    conn: &'a Connection
+    armed: bool
+}
+
+impl<'a> Drop for Rollback<'a> {
+    fn drop(&mut self) {
+        if self.armed && !self.conn.is_autocommit() {
+            let _ = self.conn.exec("ROLLBACK")
+        }
+    }
+}
+
+/// Whether `rest` holds a statement: anything but whitespace, `;` and comments.
+fn has_more_sql(rest: &[u8]) -> bool {
+    let mut i = 0
+    while i < rest.len() {
+        let c = rest[i]
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 12 || c == b';' {
+            i += 1
+        } else if c == b'-' && i + 1 < rest.len() && rest[i + 1] == b'-' {
+            while i < rest.len() && rest[i] != b'\n' {
+                i += 1
+            }
+        } else if c == b'/' && i + 1 < rest.len() && rest[i + 1] == b'*' {
+            i += 2
+            while i < rest.len() &&
+                !(rest[i] == b'*' && i + 1 < rest.len() && rest[i + 1] == b'/') {
+                i += 1
+            }
+            i += 2
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Finalizes a statement the cache owned.
+fn finalize(raw: *mut ffi::Sqlite3Stmt) {
+    unsafe {
+        ffi::sqlite3_finalize(raw)
+    }
+}
+
+/// `name` or `schema.name`, letters, digits and `_` only (it is spliced into the SQL).
+fn check_pragma(name: &str) -> Result<()> {
+    let mut dots = 0
+    let mut len = 0
+    for ch in name.chars() {
+        if ch == '.' {
+            dots += 1
+            if len == 0 || dots > 1 {
+                return Err(Error::misuse("not a pragma name"))
+            }
+            len = 0
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            len += 1
+        } else {
+            return Err(Error::misuse("not a pragma name"))
+        }
+    }
+    if len == 0 {
+        return Err(Error::misuse("not a pragma name"))
+    }
+    Ok(())
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.flush_statement_cache()
+        unsafe {
+            ffi::sqlite3_close_v2(self.db)
+        }
+    }
+}
+
+/// A compiled statement. Borrows its connection; finalized on drop.
+pub struct Statement<'c> {
+    stmt: *mut ffi::Sqlite3Stmt
+    conn: &'c Connection
+    /// Set when the statement was handed to the connection's cache: no finalize on drop.
+    keep: bool
+}
+
+/// A statement from `Connection::prepare_cached`: used as a `Statement`, and
+/// back in the connection's cache when dropped.
+pub struct CachedStatement<'c> {
+    stmt: Statement<'c>
+    sql: String
+}
+
+impl<'c> Deref for CachedStatement<'c> {
+    type Target = Statement<'c>
+    fn deref(&self) -> &Statement<'c> {
+        &self.stmt
+    }
+}
+
+/// The mutating `Statement` methods, forwarded: no `DerefMut`, so the inner
+/// statement cannot be swapped for another before it goes back to the cache.
+impl<'c> CachedStatement<'c> {
+    pub fn bind_null(&mut self, index: i64) -> Result<()> {
+        self.stmt.bind_null(index)
+    }
+    pub fn bind_i64(&mut self, index: i64, value: i64) -> Result<()> {
+        self.stmt.bind_i64(index, value)
+    }
+    pub fn bind_bool(&mut self, index: i64, value: bool) -> Result<()> {
+        self.stmt.bind_bool(index, value)
+    }
+    pub fn bind_f64(&mut self, index: i64, value: f64) -> Result<()> {
+        self.stmt.bind_f64(index, value)
+    }
+    pub fn bind_text(&mut self, index: i64, value: &str) -> Result<()> {
+        self.stmt.bind_text(index, value)
+    }
+    pub fn bind_blob(&mut self, index: i64, value: &[u8]) -> Result<()> {
+        self.stmt.bind_blob(index, value)
+    }
+    pub fn bind_value(&mut self, index: i64, value: &Value) -> Result<()> {
+        self.stmt.bind_value(index, value)
+    }
+    pub fn bind_all(&mut self, values: &[Value]) -> Result<()> {
+        self.stmt.bind_all(values)
+    }
+    pub fn bind_named(&mut self, name: &str, value: &Value) -> Result<()> {
+        self.stmt.bind_named(name, value)
+    }
+    pub fn step(&mut self) -> Result<bool> {
+        self.stmt.step()
+    }
+    pub fn reset(&mut self) -> Result<()> {
+        self.stmt.reset()
+    }
+    pub fn clear_bindings(&mut self) -> Result<()> {
+        self.stmt.clear_bindings()
+    }
+    pub fn execute(&mut self, params: &[Value]) -> Result<i64> {
+        self.stmt.execute(params)
+    }
+    pub fn query_row<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Row) -> Result<T> {
+        self.stmt.query_row(params, f)
+    }
+    /// The cached [`query_map`] (deprecated: it aborts the query on the
+    /// first bad row; use [`query_map_rows`]).
+    #[deprecated(note = "query_map aborts the query on the first row error; use query_map_rows, which yields one Result per row like rusqlite")]
+    pub fn query_map<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        self.stmt.query_map_abort(params, f)
+    }
+    /// The body of the deprecated [`query_map`]; kept off the deprecated
+    /// name so the package's own wrappers call it without a W0003.
+    fn query_map_abort<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        self.stmt.query_map_abort(params, f)
+    }
+    /// The cached per-row walk: one `Err` per bad row, like [`query_map_rows`].
+    pub fn query_map_rows<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Vec<Result<T>> where F: FnMut(&Row) -> Result<T> {
+        self.stmt.query_map_rows(params, f)
+    }
+}
+
+impl<'c> Drop for CachedStatement<'c> {
+    fn drop(&mut self) {
+        // A statement that will not reset clean is finalized, not cached.
+        let reset = self.stmt.reset().is_ok()
+        let cleared = self.stmt.clear_bindings().is_ok()
+        let clean = reset && cleared
+        self.stmt.keep = true
+        if clean {
+            self.stmt.conn.cache_put(self.sql.clone(), self.stmt.stmt)
+        } else {
+            finalize(self.stmt.stmt)
+        }
+    }
+}
+
+impl<'c> Statement<'c> {
+    fn check(&self, rc: i32) -> Result<()> {
+        if rc != 0 {
+            return Err(self.conn.error(rc))
+        }
+        Ok(())
+    }
+    /// Placeholders in the statement.
+    pub fn parameter_count(&self) -> i64 {
+        unsafe {
+            ffi::sqlite3_bind_parameter_count(self.stmt) as i64
+        }
+    }
+    /// The 1-based index of `:name` (or `@name`, `$name`), written with its prefix.
+    pub fn parameter_index(&self, name: &str) -> Option<i64> {
+        let cname = c_string(name).ok()?
+        let i = unsafe {
+            ffi::sqlite3_bind_parameter_index(self.stmt, cname.as_ptr())
+        }
+        if i == 0 {
+            None
+        } else {
+            Some(i as i64)
+        }
+    }
+    fn index(&self, index: i64) -> Result<i32> {
+        if index < 1 || index > 2147483647 {
+            return Err(
+                Error {
+                    code: SQLITE_RANGE,
+                    extended_code: SQLITE_RANGE,
+                    message: "bind index out of range".to_string(),
+                },
+            )
+        }
+        Ok(i32::saturating_from(index))
+    }
+    pub fn bind_null(&mut self, index: i64) -> Result<()> {
+        let i = self.index(index)?
+        self.check(
+            unsafe {
+                ffi::sqlite3_bind_null(self.stmt, i)
+            },
+        )
+    }
+    pub fn bind_i64(&mut self, index: i64, value: i64) -> Result<()> {
+        let i = self.index(index)?
+        self.check(
+            unsafe {
+                ffi::sqlite3_bind_int64(self.stmt, i, value)
+            },
+        )
+    }
+    pub fn bind_bool(&mut self, index: i64, value: bool) -> Result<()> {
+        self.bind_i64(
+            index,
+            if value {
+                1
+            } else {
+                0
+            },
+        )
+    }
+    pub fn bind_f64(&mut self, index: i64, value: f64) -> Result<()> {
+        let i = self.index(index)?
+        self.check(
+            unsafe {
+                ffi::sqlite3_bind_double(self.stmt, i, value)
+            },
+        )
+    }
+    /// Binds a copy of `value` (length explicit, NULs allowed).
+    pub fn bind_text(&mut self, index: i64, value: &str) -> Result<()> {
+        let i = self.index(index)?
+        let empty = [0u8; 1]
+        let p = if value.len() == 0 {
+            empty.as_ptr()
+        } else {
+            value.as_ptr()
+        }
+        self.check(
+            unsafe {
+                ffi::sqlite3_bind_text64(
+                    self.stmt,
+                    i,
+                    p,
+                    value.len() as u64,
+                    SQLITE_TRANSIENT,
+                    SQLITE_UTF8,
+                )
+            },
+        )
+    }
+    /// Binds a copy of `value`; an empty slice is an empty blob, not NULL.
+    pub fn bind_blob(&mut self, index: i64, value: &[u8]) -> Result<()> {
+        let i = self.index(index)?
+        if value.len() == 0 {
+            return self.check(
+                unsafe {
+                    ffi::sqlite3_bind_zeroblob(self.stmt, i, 0)
+                },
+            )
+        }
+        self.check(
+            unsafe {
+                ffi::sqlite3_bind_blob64(
+                    self.stmt,
+                    i,
+                    value.as_ptr(),
+                    value.len() as u64,
+                    SQLITE_TRANSIENT,
+                )
+            },
+        )
+    }
+    pub fn bind_value(&mut self, index: i64, value: &Value) -> Result<()> {
+        match value {
+            Value::Null => self.bind_null(index)
+            Value::Integer(v) => self.bind_i64(index, *v)
+            Value::Real(v) => self.bind_f64(index, *v)
+            Value::Text(v) => self.bind_text(index, v)
+            Value::Blob(v) => self.bind_blob(index, v)
+        }
+    }
+    /// Binds `values` to parameters 1, 2, ...
+    pub fn bind_all(&mut self, values: &[Value]) -> Result<()> {
+        let mut i = 1
+        for value in values {
+            self.bind_value(i, value)?
+            i += 1
+        }
+        Ok(())
+    }
+    /// Binds to the parameter `name` (with its prefix, `":id"`).
+    pub fn bind_named(&mut self, name: &str, value: &Value) -> Result<()> {
+        let Some(i) = self.parameter_index(name) else {
+            return Err(
+                Error {
+                    code: SQLITE_RANGE,
+                    extended_code: SQLITE_RANGE,
+                    message: format("no parameter {name}"),
+                },
+            )
+        }
+        self.bind_value(i, value)
+    }
+    /// Advances: `true` on a row, `false` when done.
+    pub fn step(&mut self) -> Result<bool> {
+        let rc = unsafe {
+            ffi::sqlite3_step(self.stmt)
+        }
+        if rc == SQLITE_ROW {
+            return Ok(true)
+        }
+        if rc == SQLITE_DONE {
+            return Ok(false)
+        }
+        // Reset so the statement is reusable and the error is the step's.
+        let err = self.conn.error(rc)
+        unsafe {
+            ffi::sqlite3_reset(self.stmt)
+        }
+        Err(err)
+    }
+    /// Rewinds to run again; bindings stay.
+    pub fn reset(&mut self) -> Result<()> {
+        let rc = unsafe {
+            ffi::sqlite3_reset(self.stmt)
+        }
+        self.check(rc)
+    }
+    /// Sets every parameter to NULL.
+    pub fn clear_bindings(&mut self) -> Result<()> {
+        let rc = unsafe {
+            ffi::sqlite3_clear_bindings(self.stmt)
+        }
+        self.check(rc)
+    }
+    pub fn column_count(&self) -> i64 {
+        unsafe {
+            ffi::sqlite3_column_count(self.stmt) as i64
+        }
+    }
+    /// The name of column `index` (0-based), or "" when out of range.
+    pub fn column_name(&self, index: i64) -> String {
+        if index < 0 || index >= self.column_count() {
+            return String::new()
+        }
+        c_text(
+            unsafe {
+                ffi::sqlite3_column_name(self.stmt, i32::saturating_from(index))
+            },
+        )
+    }
+    /// The 0-based index of the column called `name`.
+    pub fn column_index(&self, name: &str) -> Option<i64> {
+        let mut i = 0
+        while i < self.column_count() {
+            if self.column_name(i) == name {
+                return Some(i)
+            }
+            i += 1
+        }
+        None
+    }
+    /// The index of `name`, or the error the `get_*_by_name` reads return.
+    fn named(&self, name: &str) -> Result<i64> {
+        match self.column_index(name) {
+            Some(i) => Ok(i)
+            None => Err(
+                Error {
+                    code: SQLITE_RANGE,
+                    extended_code: SQLITE_RANGE,
+                    message: format("no column {name}"),
+                },
+            )
+        }
+    }
+    /// `column_i64` of the column called `name`; `Err` when there is none.
+    pub fn get_i64_by_name(&self, name: &str) -> Result<i64> {
+        Ok(self.column_i64(self.named(name)?))
+    }
+    pub fn get_f64_by_name(&self, name: &str) -> Result<f64> {
+        Ok(self.column_f64(self.named(name)?))
+    }
+    pub fn get_text_by_name(&self, name: &str) -> Result<String> {
+        self.column_text(self.named(name)?)
+    }
+    pub fn get_text_lossy_by_name(&self, name: &str) -> Result<String> {
+        Ok(self.column_text_lossy(self.named(name)?))
+    }
+    pub fn get_blob_by_name(&self, name: &str) -> Result<Vec<u8>> {
+        Ok(self.column_blob(self.named(name)?))
+    }
+    pub fn get_value_by_name(&self, name: &str) -> Result<Value> {
+        self.column_value(self.named(name)?)
+    }
+    pub fn is_null_by_name(&self, name: &str) -> Result<bool> {
+        Ok(self.column_is_null(self.named(name)?))
+    }
+    /// The storage class of column `index` in the current row (`Null` out of range).
+    pub fn column_type(&self, index: i64) -> ColumnType {
+        if index < 0 || index >= self.column_count() {
+            return ColumnType::Null
+        }
+        match unsafe {
+            ffi::sqlite3_column_type(self.stmt, i32::saturating_from(index))
+        } {
+            1 => ColumnType::Integer
+            2 => ColumnType::Real
+            3 => ColumnType::Text
+            4 => ColumnType::Blob
+            _ => ColumnType::Null
+        }
+    }
+    pub fn column_is_null(&self, index: i64) -> bool {
+        self.column_type(index) == ColumnType::Null
+    }
+    /// The value as an integer (0 for NULL, converted for other classes).
+    pub fn column_i64(&self, index: i64) -> i64 {
+        if self.column_type(index) == ColumnType::Null {
+            return 0
+        }
+        unsafe {
+            ffi::sqlite3_column_int64(self.stmt, i32::saturating_from(index))
+        }
+    }
+    pub fn column_f64(&self, index: i64) -> f64 {
+        if self.column_type(index) == ColumnType::Null {
+            return 0.0
+        }
+        unsafe {
+            ffi::sqlite3_column_double(self.stmt, i32::saturating_from(index))
+        }
+    }
+    /// A copy of the text's bytes ("" for NULL).
+    fn column_bytes(&self, index: i64) -> Vec<u8> {
+        if self.column_type(index) == ColumnType::Null {
+            return Vec::new()
+        }
+        let i = i32::saturating_from(index)
+        let (p, n) = unsafe {
+            let p = ffi::sqlite3_column_text(self.stmt, i)
+            (p, ffi::sqlite3_column_bytes(self.stmt, i))
+        }
+        self.copy(p, n)
+    }
+    fn copy(&self, p: *const u8, n: i32) -> Vec<u8> {
+        let mut out = vec![0u8; usize::saturating_from(n)]
+        if n > 0 && !is_null(p) {
+            unsafe {
+                ptr::copy(p, out.as_mut_ptr(), usize::saturating_from(n))
+            }
+        }
+        out
+    }
+    fn null_error(&self) -> Error {
+        Error::misuse("column is NULL")
+    }
+    /// The text, `Err` when the column is not TEXT, is not valid UTF-8 or
+    /// is NULL (rusqlite's `Row::get::<_, String>` errors on all three,
+    /// where a lossy read does not).
+    pub fn column_text(&self, index: i64) -> Result<String> {
+        if self.column_is_null(index) {
+            return Err(self.null_error())
+        }
+        if self.column_type(index) != ColumnType::Text {
+            return Err(Error::misuse("column is not TEXT"))
+        }
+        match String::from_utf8(self.column_bytes(index)) {
+            Ok(text) => Ok(text)
+            Err(_) => Err(Error::misuse("column text is not valid UTF-8"))
+        }
+    }
+    /// The blob, `Err` when the column is NULL (rusqlite parity, as
+    /// `column_text`), where [`column_blob_or_empty`] stays empty.
+    pub fn column_blob_checked(&self, index: i64) -> Result<Vec<u8>> {
+        if self.column_is_null(index) {
+            return Err(self.null_error())
+        }
+        Ok(self.column_blob(index))
+    }
+    /// The text with invalid UTF-8 replaced by U+FFFD.
+    pub fn column_text_lossy(&self, index: i64) -> String {
+        String::from_utf8_lossy(&self.column_bytes(index))
+    }
+    /// A copy of the blob (empty for NULL).
+    pub fn column_blob(&self, index: i64) -> Vec<u8> {
+        if self.column_type(index) == ColumnType::Null {
+            return Vec::new()
+        }
+        let i = i32::saturating_from(index)
+        let (p, n) = unsafe {
+            let p = ffi::sqlite3_column_blob(self.stmt, i)
+            (p, ffi::sqlite3_column_bytes(self.stmt, i))
+        }
+        self.copy(p, n)
+    }
+    /// Column `index` as a `Value`.
+    pub fn column_value(&self, index: i64) -> Result<Value> {
+        match self.column_type(index) {
+            ColumnType::Null => Ok(Value::Null)
+            ColumnType::Integer => Ok(Value::Integer(self.column_i64(index)))
+            ColumnType::Real => Ok(Value::Real(self.column_f64(index)))
+            ColumnType::Text => Ok(Value::Text(self.column_text(index)?))
+            ColumnType::Blob => Ok(Value::Blob(self.column_blob(index)))
+        }
+    }
+    /// The current row, valid until the next `step`, `reset` or drop.
+    pub fn row(&self) -> Row {
+        Row { stmt: self }
+    }
+    /// Resets, binds `params` and runs to completion; the rows changed.
+    pub fn execute(&mut self, params: &[Value]) -> Result<i64> {
+        self.start(params)?
+        while self.step()? {}
+        let changes = self.conn.changes()
+        self.reset()?
+        Ok(changes)
+    }
+    fn start(&mut self, params: &[Value]) -> Result<()> {
+        let want = self.parameter_count()
+        if params.len() as i64 != want {
+            return Err(
+                Error {
+                    code: SQLITE_RANGE,
+                    extended_code: SQLITE_RANGE,
+                    message: format(
+                        "{} parameters supplied, the statement has {want}",
+                        params.len(),
+                    ),
+                },
+            )
+        }
+        self.reset()?
+        self.clear_bindings()?
+        self.bind_all(params)
+    }
+    /// The first row through `f`; `Err` (code `SQLITE_DONE`) when there is none.
+    pub fn query_row<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Result<T> where F: FnOnce(&Row) -> Result<T> {
+        self.start(params)?
+        if !self.step()? {
+            return Err(
+                Error {
+                    code: SQLITE_DONE,
+                    extended_code: SQLITE_DONE,
+                    message: "query returned no rows".to_string(),
+                },
+            )
+        }
+        let out = f(&self.row())
+        self.reset()?
+        out
+    }
+    /// Every row through `f`. A row whose closure fails aborts the query
+    /// (the historical shape); use [`query_map_rows`] to keep going past a
+    /// bad row, as rusqlite's iterator yields one `Err` per row.
+    #[deprecated(note = "query_map aborts the query on the first row error; use query_map_rows, which yields one Result per row like rusqlite")]
+    pub fn query_map<T, F>(
+        &mut self,
+        params: &[Value],
+        f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        self.query_map_abort(params, f)
+    }
+    /// The body of the deprecated [`query_map`]; kept off the deprecated
+    /// name so the package's own wrappers call it without a W0003.
+    fn query_map_abort<T, F>(
+        &mut self,
+        params: &[Value],
+        mut f: F,
+    ) -> Result<Vec<T>> where F: FnMut(&Row) -> Result<T> {
+        self.start(params)?
+        let mut out = Vec::new()
+        while self.step()? {
+            match f(&self.row()) {
+                Ok(v) => out.push(v)
+                Err(e) => {
+                    let _ = self.reset()
+                    return Err(e)
+                }
+            }
+        }
+        self.reset()?
+        Ok(out)
+    }
+    /// Every row through `f`, one `Err` per bad row and the walk continues
+    /// (rusqlite's `query_map` iterator). A step failure still ends the
+    /// query with that `Err` as the last item.
+    pub fn query_map_rows<T, F>(
+        &mut self,
+        params: &[Value],
+        mut f: F,
+    ) -> Vec<Result<T>> where F: FnMut(&Row) -> Result<T> {
+        let mut out = Vec::new()
+        if let Err(e) = self.start(params) {
+            out.push(Err(e))
+            return out
+        }
+        loop {
+            match self.step() {
+                Ok(true) => out.push(f(&self.row()))
+                Ok(false) => break
+                Err(e) => {
+                    out.push(Err(e))
+                    break
+                }
+            }
+        }
+        let _ = self.reset()
+        out
+    }
+}
+
+impl<'c> Drop for Statement<'c> {
+    fn drop(&mut self) {
+        if !self.keep {
+            finalize(self.stmt)
+        }
+    }
+}
+
+/// The row a statement is on, read-only.
+pub struct Row<'a> { stmt: &'a Statement<'a> }
+
+impl<'a> Row<'a> {
+    pub fn column_count(&self) -> i64 {
+        self.stmt.column_count()
+    }
+    pub fn column_name(&self, index: i64) -> String {
+        self.stmt.column_name(index)
+    }
+    pub fn column_type(&self, index: i64) -> ColumnType {
+        self.stmt.column_type(index)
+    }
+    pub fn column_index(&self, name: &str) -> Option<i64> {
+        self.stmt.column_index(name)
+    }
+    pub fn get_i64_by_name(&self, name: &str) -> Result<i64> {
+        self.stmt.get_i64_by_name(name)
+    }
+    pub fn get_f64_by_name(&self, name: &str) -> Result<f64> {
+        self.stmt.get_f64_by_name(name)
+    }
+    pub fn get_text_by_name(&self, name: &str) -> Result<String> {
+        self.stmt.get_text_by_name(name)
+    }
+    pub fn get_text_lossy_by_name(&self, name: &str) -> Result<String> {
+        self.stmt.get_text_lossy_by_name(name)
+    }
+    pub fn get_blob_by_name(&self, name: &str) -> Result<Vec<u8>> {
+        self.stmt.get_blob_by_name(name)
+    }
+    pub fn get_value_by_name(&self, name: &str) -> Result<Value> {
+        self.stmt.get_value_by_name(name)
+    }
+    pub fn is_null_by_name(&self, name: &str) -> Result<bool> {
+        self.stmt.is_null_by_name(name)
+    }
+    pub fn is_null(&self, index: i64) -> bool {
+        self.stmt.column_is_null(index)
+    }
+    pub fn i64(&self, index: i64) -> i64 {
+        self.stmt.column_i64(index)
+    }
+    pub fn f64(&self, index: i64) -> f64 {
+        self.stmt.column_f64(index)
+    }
+    pub fn text(&self, index: i64) -> Result<String> {
+        self.stmt.column_text(index)
+    }
+    pub fn text_lossy(&self, index: i64) -> String {
+        self.stmt.column_text_lossy(index)
+    }
+    pub fn blob(&self, index: i64) -> Vec<u8> {
+        self.stmt.column_blob(index)
+    }
+    pub fn value(&self, index: i64) -> Result<Value> {
+        self.stmt.column_value(index)
+    }
+}

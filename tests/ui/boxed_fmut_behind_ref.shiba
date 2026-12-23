@@ -1,0 +1,14 @@
+// `FnMut` behind a shared reference needs `&mut`, even when the `FnMut` sits
+// in a box that `&` points at.
+
+struct Ctx {}
+
+fn counter() -> i32 {
+    1
+}
+
+fn main() {
+    let m: Box<dyn FnMut() -> i32> = Box::new(counter)
+    let r = &m
+    println("{}", r()) //~ E0710 13:19
+}

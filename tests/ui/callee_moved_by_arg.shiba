@@ -1,0 +1,16 @@
+// The callee is used after its arguments are evaluated.
+struct Rec { f: Box<dyn Fn(Rec) -> i64> }
+
+struct Ok { f: fn(Ok) -> i64 }
+
+fn one(o: Ok) -> i64 {
+    1
+}
+
+fn main() {
+    let r = Rec { f: Box::new(fn(q) { 1 }) }
+    println("{}", (r.f)(r))
+//~ E0804 12:19
+    let o = Ok { f: one }
+    println("{}", (o.f)(o))
+}

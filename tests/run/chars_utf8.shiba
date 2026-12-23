@@ -1,0 +1,17 @@
+//! stdout:
+//! h
+//! é
+//! 日
+//! 3
+//! 6
+//! exit: 0
+fn main() {
+    let text = "hé日"
+    let mut count = 0
+    for c in text.chars() {
+        println("{c}")
+        count += 1
+    }
+    println("{count}")
+    println("{}", text.len())
+}

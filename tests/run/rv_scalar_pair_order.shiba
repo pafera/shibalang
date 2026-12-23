@@ -1,0 +1,41 @@
+//! stdout:
+//! 1 2 3 4
+//! 6
+//! 14
+//! true false
+//! exit: 0
+use std::intrinsics
+
+struct P {
+    a: u8
+    b: i32
+}
+
+fn mk(a: u8, b: i32) -> P {
+    P { a: a, b: b }
+}
+
+fn tup(t: (u8, i16)) -> (u8, i16) {
+    t
+}
+
+fn apply(f: impl Fn(i32) -> i32) -> i32 {
+    f(1)
+}
+
+fn main() {
+    let p = mk(1, 2)
+    let u = tup((3, 4))
+    println("{} {} {} {}", p.a, p.b, u.0, u.1)
+    let a: u8 = 2
+    let b: i32 = 3
+    println("{}", apply(move fn(x: i32) -> i32 { x + (a as i32) + b }))
+    let c: u8 = 4
+    let d: u16 = 5
+    let g = move fn(x: i32) -> i32 { x + (c as i32) + (d as i32) }
+    let h = g
+    println("{}", h(5))
+    let s = unsafe { intrinsics::needs_drop::<String>() }
+    let n = unsafe { intrinsics::needs_drop::<P>() }
+    println("{s} {n}")
+}

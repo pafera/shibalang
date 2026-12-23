@@ -1,0 +1,5238 @@
+{
+  "cases": [
+    {
+      "bits": "0000000000000000",
+      "debug": "0.0",
+      "expected": "0.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "8000000000000000",
+      "debug": "-0.0",
+      "expected": "-0.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ff0000000000000",
+      "debug": "1.0",
+      "expected": "1.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "bff0000000000000",
+      "debug": "-1.0",
+      "expected": "-1.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fb999999999999a",
+      "debug": "0.1",
+      "expected": "0.1",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fc999999999999a",
+      "debug": "0.2",
+      "expected": "0.2",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fd3333333333333",
+      "debug": "0.3",
+      "expected": "0.3",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fd3333333333334",
+      "debug": "0.30000000000000004",
+      "expected": "0.30000000000000004",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fd5555555555555",
+      "debug": "0.3333333333333333",
+      "expected": "0.3333333333333333",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fe5555555555555",
+      "debug": "0.6666666666666666",
+      "expected": "0.6666666666666666",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fe0000000000000",
+      "debug": "0.5",
+      "expected": "0.5",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ff8000000000000",
+      "debug": "1.5",
+      "expected": "1.5",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4059000000000000",
+      "debug": "100.0",
+      "expected": "100.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4059000000000000",
+      "debug": "100.0",
+      "expected": "100.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "430c6bf526340000",
+      "debug": "1000000000000000.0",
+      "expected": "1000000000000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4341c37937e08000",
+      "debug": "1e16",
+      "expected": "1e+16",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4376345785d8a000",
+      "debug": "1e17",
+      "expected": "1e+17",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4415af1d78b58c40",
+      "debug": "1e20",
+      "expected": "1e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "444b1ae4d6e2ef50",
+      "debug": "1e21",
+      "expected": "1e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4480f0cf064dd592",
+      "debug": "1e22",
+      "expected": "1e+22",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44b52d02c7e14af6",
+      "debug": "1e23",
+      "expected": "1e+23",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fb999999999999a",
+      "debug": "0.1",
+      "expected": "0.1",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f1a36e2eb1c432d",
+      "debug": "0.0001",
+      "expected": "0.0001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ee4f8b588e368f1",
+      "debug": "1e-5",
+      "expected": "0.00001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3eb0c6f7a0b5ed8d",
+      "debug": "1e-6",
+      "expected": "1e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e7ad7f29abcaf48",
+      "debug": "1e-7",
+      "expected": "1e-7",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ddb7cdfd9d7bdbb",
+      "debug": "1e-10",
+      "expected": "1e-10",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "419d6f3454000000",
+      "debug": "123456789.0",
+      "expected": "123456789.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "441ac53a7e04bcda",
+      "debug": "1.2345678901234568e20",
+      "expected": "1.2345678901234568e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43e56a95319d63e1",
+      "debug": "1.2345678901234567e19",
+      "expected": "1.2345678901234567e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4340000000000000",
+      "debug": "9007199254740992.0",
+      "expected": "9007199254740992.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4340000000000000",
+      "debug": "9007199254740992.0",
+      "expected": "9007199254740992.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4340000000000001",
+      "debug": "9007199254740994.0",
+      "expected": "9007199254740994.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43f0000000000000",
+      "debug": "1.8446744073709552e19",
+      "expected": "1.8446744073709552e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43f0000000000000",
+      "debug": "1.8446744073709552e19",
+      "expected": "1.8446744073709552e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41f0000000000000",
+      "debug": "4294967296.0",
+      "expected": "4294967296.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41e0000000000000",
+      "debug": "2147483648.0",
+      "expected": "2147483648.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "c1e0000000200000",
+      "debug": "-2147483649.0",
+      "expected": "-2147483649.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0000000000000001",
+      "debug": "5e-324",
+      "expected": "5e-324",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0010000000000000",
+      "debug": "2.2250738585072014e-308",
+      "expected": "2.2250738585072014e-308",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "000fffffffffffff",
+      "debug": "2.225073858507201e-308",
+      "expected": "2.225073858507201e-308",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7fefffffffffffff",
+      "debug": "1.7976931348623157e308",
+      "expected": "1.7976931348623157e+308",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "ffefffffffffffff",
+      "debug": "-1.7976931348623157e308",
+      "expected": "-1.7976931348623157e+308",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0010000000000000",
+      "debug": "2.2250738585072014e-308",
+      "expected": "2.2250738585072014e-308",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3cb0000000000000",
+      "debug": "2.220446049250313e-16",
+      "expected": "2.220446049250313e-16",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "400921fb54442d18",
+      "debug": "3.141592653589793",
+      "expected": "3.141592653589793",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4005bf0a8b145769",
+      "debug": "2.718281828459045",
+      "expected": "2.718281828459045",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fe6666666666666",
+      "debug": "0.7",
+      "expected": "0.7",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fc999999999999a",
+      "debug": "0.2",
+      "expected": "0.2",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3feccccccccccccd",
+      "debug": "0.9",
+      "expected": "0.9",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "421bf08eb0000000",
+      "debug": "30000000000.0",
+      "expected": "30000000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "54b249ad2594c37d",
+      "debug": "1e100",
+      "expected": "1e+100",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7e41eb2d66005835",
+      "debug": "1.5e300",
+      "expected": "1.5e+300",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "405edd2f1a9fbe77",
+      "debug": "123.456",
+      "expected": "123.456",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4132d68720000000",
+      "debug": "1234567.125",
+      "expected": "1234567.125",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f201f31f46ed246",
+      "debug": "0.000123",
+      "expected": "0.000123",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "01a56e1fc2f8f359",
+      "debug": "1e-300",
+      "expected": "1e-300",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4011666666666666",
+      "debug": "4.35",
+      "expected": "4.35",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4011666666666665",
+      "debug": "4.349999999999999",
+      "expected": "4.349999999999999",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7ff8000000000000",
+      "debug": "NaN",
+      "expected": "null",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": true
+    },
+    {
+      "bits": "7ff0000000000000",
+      "debug": "inf",
+      "expected": "null",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": true
+    },
+    {
+      "bits": "fff0000000000000",
+      "debug": "-inf",
+      "expected": "null",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": true
+    },
+    {
+      "bits": "4415af1d78b58c40",
+      "debug": "1e20",
+      "expected": "1e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4415af1d78b58c3f",
+      "debug": "9.999999999999998e19",
+      "expected": "9.999999999999998e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3fd3333333333334",
+      "debug": "0.30000000000000004",
+      "expected": "0.30000000000000004",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "447c7e83209e90b2",
+      "debug": "8.41e21",
+      "expected": "8.41e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f0a36e2eb1c432d",
+      "debug": "5e-5",
+      "expected": "0.00005",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4039000000000000",
+      "debug": "25.0",
+      "expected": "25.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ee9e3abe16fc70d",
+      "debug": "1.2345e-5",
+      "expected": "0.000012345",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "db4f87bf86b9002e",
+      "debug": "-6.993841085177699e131",
+      "expected": "-6.993841085177699e+131",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "b1b78fc2e8a12057",
+      "debug": "-3.413855948477071e-69",
+      "expected": "-3.413855948477071e-69",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "aa08cbbbd5079088",
+      "debug": "-3.3785494064928387e-106",
+      "expected": "-3.3785494064928387e-106",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "08adbb4e98155432",
+      "debug": "7.203658716422209e-267",
+      "expected": "7.203658716422209e-267",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f46e8ff71fbb35bd",
+      "debug": "-7.002180977753017e252",
+      "expected": "-7.002180977753017e+252",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "64c0f232c723d196",
+      "debug": "2.1459366797118568e177",
+      "expected": "2.1459366797118568e+177",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "c44c2ed2b28d25ef",
+      "debug": "-1.0397655789080358e21",
+      "expected": "-1.0397655789080358e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a700b19138500aca",
+      "debug": "-8.080948261714174e-121",
+      "expected": "-8.080948261714174e-121",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "446dc2ea68855479",
+      "debug": "4.3920058515787397e21",
+      "expected": "4.3920058515787397e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "68e3f85bf04124c7",
+      "debug": "1.8659867974575885e197",
+      "expected": "1.8659867974575885e+197",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f324c09f1eead286",
+      "debug": "-4.5343535712320785e246",
+      "expected": "-4.5343535712320785e+246",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1c73989926237012",
+      "debug": "1.2676864146899468e-171",
+      "expected": "1.2676864146899468e-171",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4adb352849af97c6",
+      "debug": "4.071835562756507e52",
+      "expected": "4.071835562756507e+52",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "c9d9da7c4e5c6a7d",
+      "debug": "-5.903886412487909e47",
+      "expected": "-5.903886412487909e+47",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3b75c612f41f0700",
+      "debug": "2.8817287354688353e-22",
+      "expected": "2.8817287354688353e-22",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "251d56e37f1a6996",
+      "debug": "6.6135286695139336e-130",
+      "expected": "6.6135286695139336e-130",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "ecf688426074952f",
+      "debug": "-7.767507904191323e216",
+      "expected": "-7.767507904191323e+216",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "cc9503a3c672579f",
+      "debug": "-8.442136497607094e60",
+      "expected": "-8.442136497607094e+60",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2d8beac5696cf309",
+      "debug": "2.7409505860112226e-89",
+      "expected": "2.7409505860112226e-89",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a6feacc6ee8a943d",
+      "debug": "-7.424463139371693e-121",
+      "expected": "-7.424463139371693e-121",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "fb127748b4a7d579",
+      "debug": "-6.864796141571826e284",
+      "expected": "-6.864796141571826e+284",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9ced80955b2ad32e",
+      "debug": "-2.4429130838324895e-169",
+      "expected": "-2.4429130838324895e-169",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "8e3713f8dbb88639",
+      "debug": "-3.461002710532592e-240",
+      "expected": "-3.461002710532592e-240",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7946b33cb8ac2b60",
+      "debug": "1.5718629520027144e276",
+      "expected": "1.5718629520027144e+276",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "461cff2ca6f6867e",
+      "debug": "5.743403022750835e29",
+      "expected": "5.743403022750835e+29",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "74ece792a67d6b26",
+      "debug": "1.6953252477835772e255",
+      "expected": "1.6953252477835772e+255",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4b627b0eba8b173b",
+      "debug": "1.416079018421947e55",
+      "expected": "1.416079018421947e+55",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "456ad9db3740ceb0",
+      "debug": "2.5968694924099632e26",
+      "expected": "2.5968694924099632e+26",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "5616e9940e5e68f5",
+      "debug": "5.2549593025466585e106",
+      "expected": "5.2549593025466585e+106",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "366821c6d98ab6d8",
+      "debug": "1.3209394962190073e-46",
+      "expected": "1.3209394962190073e-46",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "b41f1b9c08c1487d",
+      "debug": "-1.2389415909720336e-57",
+      "expected": "-1.2389415909720336e-57",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7f9cc44d89280a8f",
+      "debug": "5.050184905929472e306",
+      "expected": "5.050184905929472e+306",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "49d3199dcbf04231",
+      "debug": "4.361683572047456e47",
+      "expected": "4.361683572047456e+47",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7afb13e89268187d",
+      "debug": "2.5165686337183682e284",
+      "expected": "2.5165686337183682e+284",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0ab704cfe9188641",
+      "debug": "4.790781273753301e-257",
+      "expected": "4.790781273753301e-257",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4ece2757092d484f",
+      "debug": "4.162259885365246e71",
+      "expected": "4.162259885365246e+71",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2267316ae4f224d3",
+      "debug": "5.9436016588922195e-143",
+      "expected": "5.9436016588922195e-143",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f149e5186f4173e8",
+      "debug": "-5.2693967964308425e237",
+      "expected": "-5.2693967964308425e+237",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "87401461a57777c1",
+      "debug": "-9.288585760354803e-274",
+      "expected": "-9.288585760354803e-274",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "5179a3457988ed55",
+      "debug": "3.1128572149128775e84",
+      "expected": "3.1128572149128775e+84",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "caafdf02f30de610",
+      "debug": "-5.962204348628104e51",
+      "expected": "-5.962204348628104e+51",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9769c2bfa7e2990e",
+      "debug": "-6.892410162653274e-196",
+      "expected": "-6.892410162653274e-196",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "349c0b8a44b9b5ac",
+      "debug": "2.8594168191877098e-55",
+      "expected": "2.8594168191877098e-55",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9901e94c9b19532f",
+      "debug": "-3.2160325586520884e-188",
+      "expected": "-3.2160325586520884e-188",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "18c66c5b81cd35da",
+      "debug": "2.51635382483377e-189",
+      "expected": "2.51635382483377e-189",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "30c2428ca049bd32",
+      "debug": "8.074039170708697e-74",
+      "expected": "8.074039170708697e-74",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "6e1d0daee439f3a8",
+      "debug": "2.6255151365513578e222",
+      "expected": "2.6255151365513578e+222",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1371010c697ca212",
+      "debug": "4.93260846242306e-215",
+      "expected": "4.93260846242306e-215",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "79ce18797c241b02",
+      "debug": "5.334934185966021e278",
+      "expected": "5.334934185966021e+278",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2ae59b3f72b650a9",
+      "debug": "4.823415026767754e-102",
+      "expected": "4.823415026767754e-102",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e40cf6317ddbaee4",
+      "debug": "-8.953883848096364e173",
+      "expected": "-8.953883848096364e+173",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "8b7543ebe3705e59",
+      "debug": "-1.8128235884552627e-253",
+      "expected": "-1.8128235884552627e-253",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "47967401f2f1f172",
+      "debug": "7.461340468340225e36",
+      "expected": "7.461340468340225e+36",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "540f5b8327e67baf",
+      "debug": "8.372393682816179e96",
+      "expected": "8.372393682816179e+96",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7ee6c3b9b2f48da1",
+      "debug": "1.9513930976161205e303",
+      "expected": "1.9513930976161205e+303",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "18802c3387dc0996",
+      "debug": "1.1343164872684753e-190",
+      "expected": "1.1343164872684753e-190",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9c65fd394ff3105a",
+      "debug": "-7.112479706617025e-172",
+      "expected": "-7.112479706617025e-172",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "803448226266f9c8",
+      "debug": "-1.1282111652282958e-307",
+      "expected": "-1.1282111652282958e-307",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4abd260ed6797f2a",
+      "debug": "1.090580992657732e52",
+      "expected": "1.090580992657732e+52",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1787c33db73e2fc6",
+      "debug": "2.5431260424673056e-195",
+      "expected": "2.5431260424673056e-195",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a20a9fa4338a3091",
+      "debug": "-1.066053160364366e-144",
+      "expected": "-1.066053160364366e-144",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2e653903be2569b3",
+      "debug": "3.4139106007865475e-85",
+      "expected": "3.4139106007865475e-85",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "09b3ce8365b2ffea",
+      "debug": "6.29007377730895e-262",
+      "expected": "6.29007377730895e-262",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "aec9dd97bf0d2533",
+      "debug": "-2.662892973497077e-83",
+      "expected": "-2.662892973497077e-83",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "ad9f4691486af8ca",
+      "debug": "-6.141404413904032e-89",
+      "expected": "-6.141404413904032e-89",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1ccdc31d0532825e",
+      "debug": "6.16108114099597e-170",
+      "expected": "6.16108114099597e-170",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "fab45567782129d5",
+      "debug": "-1.1811102335105572e283",
+      "expected": "-1.1811102335105572e+283",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7a07556704445d19",
+      "debug": "6.618015753564732e279",
+      "expected": "6.618015753564732e+279",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "259b272e5399a9cb",
+      "debug": "1.5668970996342128e-127",
+      "expected": "1.5668970996342128e-127",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2c6d94268054bcd3",
+      "debug": "1.107823670675261e-94",
+      "expected": "1.107823670675261e-94",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "80c2f2564daa6365",
+      "debug": "-5.396179168202891e-305",
+      "expected": "-5.396179168202891e-305",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d57ccd05e20ae397",
+      "debug": "-6.4506599430758765e103",
+      "expected": "-6.4506599430758765e+103",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "470080ecf782245b",
+      "debug": "1.0711459076538436e34",
+      "expected": "1.0711459076538436e+34",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "65cad8741023df6c",
+      "debug": "2.2279181453539123e182",
+      "expected": "2.2279181453539123e+182",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "8ac6b4dadeec0371",
+      "debug": "-9.451554197686822e-257",
+      "expected": "-9.451554197686822e-257",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "132e0708ef996819",
+      "debug": "2.7220244015757618e-216",
+      "expected": "2.7220244015757618e-216",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "53fa14bea01055c8",
+      "debug": "3.4817968680610387e96",
+      "expected": "3.4817968680610387e+96",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "475a9071e8f1eeb8",
+      "debug": "5.5171764072078476e35",
+      "expected": "5.5171764072078476e+35",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "91a1e9ad3b525b0a",
+      "debug": "-9.678692596630051e-224",
+      "expected": "-9.678692596630051e-224",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "033b84b2d817609e",
+      "debug": "4.3087042418042e-293",
+      "expected": "4.3087042418042e-293",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "18fb225a91b22a18",
+      "debug": "2.4360133070230535e-188",
+      "expected": "2.4360133070230535e-188",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "5cc64c5e047d67dd",
+      "debug": "8.298124748338128e138",
+      "expected": "8.298124748338128e+138",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "32517dedf8c33522",
+      "debug": "2.595244363999139e-66",
+      "expected": "2.595244363999139e-66",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "20ed9f9e3c69fab2",
+      "debug": "4.5248966267831486e-150",
+      "expected": "4.5248966267831486e-150",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4e01d3240eded6ec",
+      "debug": "6.006935254007018e67",
+      "expected": "6.006935254007018e+67",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "638fdce4b6b0b578",
+      "debug": "3.8479761553185713e171",
+      "expected": "3.8479761553185713e+171",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "b9e85a23f5085f0b",
+      "debug": "-9.605214227926788e-30",
+      "expected": "-9.605214227926788e-30",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d3624ede7355a6ca",
+      "debug": "-4.7736603310747125e93",
+      "expected": "-4.7736603310747125e+93",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a3e36ccd105983b1",
+      "debug": "-8.351665307999965e-136",
+      "expected": "-8.351665307999965e-136",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9182e3dd74392d38",
+      "debug": "-2.5516872701439107e-224",
+      "expected": "-2.5516872701439107e-224",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "14f1b036ead74c0f",
+      "debug": "8.608550436038017e-208",
+      "expected": "8.608550436038017e-208",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "01e3694b574a4878",
+      "debug": "1.4492692438973394e-299",
+      "expected": "1.4492692438973394e-299",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "fac10b7a88e02448",
+      "debug": "-1.980153361175815e283",
+      "expected": "-1.980153361175815e+283",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0c1c865eddd72082",
+      "debug": "2.490046854628846e-250",
+      "expected": "2.490046854628846e-250",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4f900fe4288fa9a5",
+      "debug": "1.8162707437495796e75",
+      "expected": "1.8162707437495796e+75",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1f8d38e4d3cd5526",
+      "debug": "1.0642062255531228e-156",
+      "expected": "1.0642062255531228e-156",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e702feedcffe2433",
+      "debug": "-1.653047247585212e188",
+      "expected": "-1.653047247585212e+188",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a96d641cdb1684e2",
+      "debug": "-3.9108117413343693e-109",
+      "expected": "-3.9108117413343693e-109",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "03b5124fe1cd32a0",
+      "debug": "8.446179307028682e-291",
+      "expected": "8.446179307028682e-291",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a70f96ec2a758fb1",
+      "debug": "-1.5291675184620979e-120",
+      "expected": "-1.5291675184620979e-120",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7c20c6cc67047d92",
+      "debug": "8.174640523620502e289",
+      "expected": "8.174640523620502e+289",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3bbfba0ed83694f6",
+      "debug": "6.7184089005898226e-21",
+      "expected": "6.7184089005898226e-21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f9fdeb1a1db12430",
+      "debug": "-4.2428129169713485e279",
+      "expected": "-4.2428129169713485e+279",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1ff278aefb4e00e4",
+      "debug": "8.610384013152866e-155",
+      "expected": "8.610384013152866e-155",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "10f9418bcfa2dbb9",
+      "debug": "6.663287127245023e-227",
+      "expected": "6.663287127245023e-227",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "827133733b33ecd9",
+      "debug": "-6.575327671779393e-297",
+      "expected": "-6.575327671779393e-297",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a76e9b672e57bf02",
+      "debug": "-9.482287032637658e-119",
+      "expected": "-9.482287032637658e-119",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f44a9624cb38920a",
+      "debug": "-1.5228163767308932e252",
+      "expected": "-1.5228163767308932e+252",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "806720234ffd6abe",
+      "debug": "-1.0291206380852549e-306",
+      "expected": "-1.0291206380852549e-306",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9e7d605cbcc13bcb",
+      "debug": "-8.16208545018377e-162",
+      "expected": "-8.16208545018377e-162",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e410e166542f2a6d",
+      "debug": "-1.043763211113559e174",
+      "expected": "-1.043763211113559e+174",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "5592268543eb59b1",
+      "debug": "1.6260968766782574e104",
+      "expected": "1.6260968766782574e+104",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "486ff7eacbe5e629",
+      "debug": "8.702633458013195e40",
+      "expected": "8.702633458013195e+40",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1f711552ed8f9b0c",
+      "debug": "3.110670094774998e-157",
+      "expected": "3.110670094774998e-157",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "14433e035aea3fcc",
+      "debug": "4.572657212540237e-211",
+      "expected": "4.572657212540237e-211",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d0a00fa23ffec2d4",
+      "debug": "-2.380473333028693e80",
+      "expected": "-2.380473333028693e+80",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "aaff56c417978035",
+      "debug": "-1.3992188055485673e-101",
+      "expected": "-1.3992188055485673e-101",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "39512456f80eb1cb",
+      "debug": "1.3205679496583914e-32",
+      "expected": "1.3205679496583914e-32",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d2a59b43f5b43670",
+      "debug": "-1.375413421967575e90",
+      "expected": "-1.375413421967575e+90",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "7fe16bfb64ebcf51",
+      "debug": "9.787205857691833e307",
+      "expected": "9.787205857691833e+307",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "662bcbf2b8e783a6",
+      "debug": "1.4763868784518108e184",
+      "expected": "1.4763868784518108e+184",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f39702665e5b9a3a",
+      "debug": "-6.435188145713555e248",
+      "expected": "-6.435188145713555e+248",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "886b9dd344b83321",
+      "debug": "-4.1819861191640456e-268",
+      "expected": "-4.1819861191640456e-268",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "16d5c679dfdc8347",
+      "debug": "1.1379075023029184e-198",
+      "expected": "1.1379075023029184e-198",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e3e0a951a9fe6e0a",
+      "debug": "-1.2877722909156455e173",
+      "expected": "-1.2877722909156455e+173",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a4b8d43b44ccf594",
+      "debug": "-8.745036974638529e-132",
+      "expected": "-8.745036974638529e-132",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "1f9713b1f8778538",
+      "debug": "1.6808167922756308e-156",
+      "expected": "1.6808167922756308e-156",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "9fd58b2efceb77f4",
+      "debug": "-2.5106273246319416e-155",
+      "expected": "-2.5106273246319416e-155",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d400f3642f5701f9",
+      "debug": "-4.525822100451735e96",
+      "expected": "-4.525822100451735e+96",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "22a5773041790f04",
+      "debug": "8.801459199013176e-142",
+      "expected": "8.801459199013176e-142",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3edb995fed2d64a1",
+      "debug": "6.580142968137419e-6",
+      "expected": "6.580142968137419e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "a9540c9989307466",
+      "debug": "-1.3338869390014397e-109",
+      "expected": "-1.3338869390014397e-109",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "168a0e5cec29eee8",
+      "debug": "4.2550277249297444e-200",
+      "expected": "4.2550277249297444e-200",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "d4b7ba99d5c3cb05",
+      "debug": "-1.2975268809331495e100",
+      "expected": "-1.2975268809331495e+100",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "776322355a5f4920",
+      "debug": "1.2339099481020938e267",
+      "expected": "1.2339099481020938e+267",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2464068860c62986",
+      "debug": "2.204122350019668e-133",
+      "expected": "2.204122350019668e-133",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "58291f094605440f",
+      "debug": "4.949135335430535e116",
+      "expected": "4.949135335430535e+116",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d41dffc6e6f87da",
+      "debug": "1.2700912710757303e-13",
+      "expected": "1.2700912710757303e-13",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "df711b62b6a8ab29",
+      "debug": "-5.599781129007765e151",
+      "expected": "-5.599781129007765e+151",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "50abdc41b8ea3c59",
+      "debug": "4.129294537460963e80",
+      "expected": "4.129294537460963e+80",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "f6c33c02d5a09c78",
+      "debug": "-1.211337801391357e264",
+      "expected": "-1.211337801391357e+264",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "2c3e245d7e2bab5a",
+      "debug": "1.4111533020021426e-95",
+      "expected": "1.4111533020021426e-95",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e53358c60a090f75",
+      "debug": "-3.135926990273013e179",
+      "expected": "-3.135926990273013e+179",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "0e22a2e3127f2926",
+      "debug": "1.39743828805413e-240",
+      "expected": "1.39743828805413e-240",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "100c9950e6e55dfb",
+      "debug": "2.3026213718076304e-231",
+      "expected": "2.3026213718076304e-231",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "e781cf2206369fee",
+      "debug": "-3.967432624329152e190",
+      "expected": "-3.967432624329152e+190",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "cb739d424c2ff3da",
+      "debug": "-3.0058816362345385e55",
+      "expected": "-3.0058816362345385e+55",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4ea384466a706798",
+      "debug": "6.734965459799975e70",
+      "expected": "6.734965459799975e+70",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "6b476feeb5017574",
+      "debug": "6.019680039234179e208",
+      "expected": "6.019680039234179e+208",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "ca9a8331f56eac80",
+      "debug": "-2.479874206609058e51",
+      "expected": "-2.479874206609058e+51",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44992860b3e56e54",
+      "debug": "2.9701e22",
+      "expected": "2.9701e+22",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "423257ad81800000",
+      "debug": "78780400000.0",
+      "expected": "78780400000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3cf6d1616cc66ba8",
+      "debug": "5.066589999999999e-15",
+      "expected": "5.066589999999999e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44130e961fdd9100",
+      "debug": "8.78848e19",
+      "expected": "8.78848e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f800f1571ac3fba",
+      "debug": "0.007841270000000001",
+      "expected": "0.007841270000000001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4179ab6940000000",
+      "debug": "26916500.0",
+      "expected": "26916500.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f086b1c32da8091",
+      "debug": "4.65744e-5",
+      "expected": "0.0000465744",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ecf8659d61d1e17",
+      "debug": "3.75805e-6",
+      "expected": "3.75805e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4035d020c49ba5e4",
+      "debug": "21.813000000000002",
+      "expected": "21.813000000000002",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3cf906e378eec193",
+      "debug": "5.55709e-15",
+      "expected": "5.55709e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4190bc5b50000000",
+      "debug": "70194900.0",
+      "expected": "70194900.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f7fab61423a3734",
+      "debug": "0.0077318000000000005",
+      "expected": "0.0077318000000000005",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3dda8e857af60c10",
+      "debug": "9.66128e-11",
+      "expected": "9.66128e-11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44bdd86d4a9a940a",
+      "debug": "1.40941e23",
+      "expected": "1.40941e+23",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44f351628a3d9cd3",
+      "debug": "1.45962e24",
+      "expected": "1.45962e+24",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f880d72af4a0507",
+      "debug": "0.0117444",
+      "expected": "0.0117444",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4189617600000000",
+      "debug": "53227200.0",
+      "expected": "53227200.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "443ee0a62f2ecebf",
+      "debug": "5.6959e20",
+      "expected": "5.6959e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "415f431600000000",
+      "debug": "8195160.0",
+      "expected": "8195160.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d0168869d9a79fa",
+      "debug": "7.73084e-15",
+      "expected": "7.73084e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3cfe408506018ebd",
+      "debug": "6.7173e-15",
+      "expected": "6.7173e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "422b3f38bd000000",
+      "debug": "58512400000.0",
+      "expected": "58512400000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3dcb499e29bf35e8",
+      "debug": "4.96358e-11",
+      "expected": "4.96358e-11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f4e615483bae011",
+      "debug": "0.0009271300000000001",
+      "expected": "0.0009271300000000001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "400ccbdba0a52696",
+      "debug": "3.59954",
+      "expected": "3.59954",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41c6c7defc000000",
+      "debug": "764395000.0",
+      "expected": "764395000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "409fea28f5c28f5c",
+      "debug": "2042.54",
+      "expected": "2042.54",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ed2b787aa249f7b",
+      "debug": "4.46246e-6",
+      "expected": "4.46246e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d8044a8a1d5e6eb",
+      "debug": "1.8494800000000003e-12",
+      "expected": "1.8494800000000003e-12",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4125f14e00000000",
+      "debug": "719015.0",
+      "expected": "719015.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e715859a81512fe",
+      "debug": "6.46156e-8",
+      "expected": "6.46156e-8",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ef7086d276edb8a",
+      "debug": "2.19659e-5",
+      "expected": "0.0000219659",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "418092cc40000000",
+      "debug": "34757000.0",
+      "expected": "34757000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4439f84776562ddc",
+      "debug": "4.79059e20",
+      "expected": "4.79059e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3dbd4ea18d42f20e",
+      "debug": "2.66547e-11",
+      "expected": "2.66547e-11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "42a025b1a1b80000",
+      "debug": "8877040000000.0",
+      "expected": "8877040000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44350f3aa84002fa",
+      "debug": "3.88479e20",
+      "expected": "3.88479e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40b1cf828f5c28f6",
+      "debug": "4559.51",
+      "expected": "4559.51",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41fe4f0227000000",
+      "debug": "8135910000.0",
+      "expected": "8135910000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f41f14cbc79cbfd",
+      "debug": "0.0005475640000000001",
+      "expected": "0.0005475640000000001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4447f88cb2b4161a",
+      "debug": "8.8437e20",
+      "expected": "8.8437e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "435f471f86411200",
+      "debug": "3.52157e16",
+      "expected": "3.52157e+16",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43280fceba0ab800",
+      "debug": "3386390000000000.0",
+      "expected": "3386390000000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d394d7cdab7c823",
+      "debug": "8.98932e-14",
+      "expected": "8.98932e-14",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d712b7ec6dd0998",
+      "debug": "9.75996e-13",
+      "expected": "9.75996e-13",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "427fcf2fc3000000",
+      "debug": "2185920000000.0",
+      "expected": "2185920000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "42645a1beb080000",
+      "debug": "699289000000.0",
+      "expected": "699289000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ee2e5adeac48f7d",
+      "debug": "9.010879999999999e-6",
+      "expected": "9.010879999999999e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "450cd762069b48c3",
+      "debug": "4.35838e24",
+      "expected": "4.35838e+24",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4473d8900d8b01ad",
+      "debug": "5.85749e21",
+      "expected": "5.85749e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4413bae1c67ca86e",
+      "debug": "9.09886e19",
+      "expected": "9.09886e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44e90cddb9b447fd",
+      "debug": "9.46372e23",
+      "expected": "9.46372e+23",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "425cfd9cdc800000",
+      "debug": "498056000000.0",
+      "expected": "498056000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40f824ce66666667",
+      "debug": "98892.90000000001",
+      "expected": "98892.90000000001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3db30df61acc2186",
+      "debug": "1.733e-11",
+      "expected": "1.733e-11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d32d01d089d953e",
+      "debug": "6.6837e-14",
+      "expected": "6.6837e-14",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4160c58a40000000",
+      "debug": "8793170.0",
+      "expected": "8793170.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4188c15120000000",
+      "debug": "51915300.0",
+      "expected": "51915300.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "42bb6b194e1c0000",
+      "debug": "30146800000000.0",
+      "expected": "30146800000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f107f06ced9caeb",
+      "debug": "6.2928e-5",
+      "expected": "0.000062928",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d885e9c83a652a4",
+      "debug": "2.7705e-12",
+      "expected": "2.7705e-12",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40a1a23851eb851f",
+      "debug": "2257.11",
+      "expected": "2257.11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4457c7bc071708ab",
+      "debug": "1.75467e21",
+      "expected": "1.75467e+21",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4162e02880000000",
+      "debug": "9896260.0",
+      "expected": "9896260.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "450fea3e1da784ad",
+      "debug": "4.82286e24",
+      "expected": "4.82286e+24",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40279cfaacd9e83f",
+      "debug": "11.806600000000001",
+      "expected": "11.806600000000001",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41f89239da000000",
+      "debug": "6595780000.0",
+      "expected": "6595780000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "443e84cac5c07670",
+      "debug": "5.62971e20",
+      "expected": "5.62971e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43dae336c89fb148",
+      "debug": "7.74981e18",
+      "expected": "7.74981e+18",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41cd068ea8000000",
+      "debug": "973938000.0",
+      "expected": "973938000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d222800c79c6c0b",
+      "debug": "3.2252e-14",
+      "expected": "3.2252e-14",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3cd465a0ab21143c",
+      "debug": "1.13226e-15",
+      "expected": "1.13226e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "434013a53a89a000",
+      "debug": "9050400000000000.0",
+      "expected": "9050400000000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4224016f09400000",
+      "debug": "42961700000.0",
+      "expected": "42961700000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "444328a014c64111",
+      "debug": "7.06831e20",
+      "expected": "7.06831e+20",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d6354420e73075c",
+      "debug": "5.49367e-13",
+      "expected": "5.49367e-13",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d049701da6ebe9b",
+      "debug": "9.14374e-15",
+      "expected": "9.14374e-15",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e33ac5b63cb63ba",
+      "debug": "4.58054e-9",
+      "expected": "4.58054e-9",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f112031fb5a10de",
+      "debug": "6.53296e-5",
+      "expected": "0.0000653296",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d9a8f692eac220c",
+      "debug": "6.039090000000001e-12",
+      "expected": "6.039090000000001e-12",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d60511b4ea53d8e",
+      "debug": "4.637520000000001e-13",
+      "expected": "4.637520000000001e-13",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f5a56a324ddaff4",
+      "debug": "0.00160757",
+      "expected": "0.00160757",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3ebd90d95c754764",
+      "debug": "1.7622599999999998e-6",
+      "expected": "1.7622599999999998e-6",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "425dbc683ec00000",
+      "debug": "510860000000.0",
+      "expected": "510860000000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "407e1f74bc6a7efa",
+      "debug": "481.966",
+      "expected": "481.966",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "4352197d2d281600",
+      "debug": "2.03783e16",
+      "expected": "2.03783e+16",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "415e934400000000",
+      "debug": "8015120.0",
+      "expected": "8015120.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43a906df192b2ce0",
+      "debug": "9.01687e17",
+      "expected": "9.01687e+17",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "44ca9334bc8c65ad",
+      "debug": "2.50994e23",
+      "expected": "2.50994e+23",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e8c5eed58d12536",
+      "debug": "2.11379e-7",
+      "expected": "2.11379e-7",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e371a133bf68ce8",
+      "debug": "5.37882e-9",
+      "expected": "5.37882e-9",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e3f49f6d5b7db06",
+      "debug": "7.28502e-9",
+      "expected": "7.28502e-9",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3db18ad94bac3d86",
+      "debug": "1.59547e-11",
+      "expected": "1.59547e-11",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3e43fca078727da0",
+      "debug": "9.30709e-9",
+      "expected": "9.30709e-9",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3f92c1b10fd7e458",
+      "debug": "0.018317",
+      "expected": "0.018317",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40f6080000000000",
+      "debug": "90240.0",
+      "expected": "90240.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "40b62a970a3d70a4",
+      "debug": "5674.59",
+      "expected": "5674.59",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "43e68047f8dab2f0",
+      "debug": "1.2971e19",
+      "expected": "1.2971e+19",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "3d96520837a78740",
+      "debug": "5.07508e-12",
+      "expected": "5.07508e-12",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "bits": "41d1be8aa0000000",
+      "debug": "1190800000.0",
+      "expected": "1190800000.0",
+      "kind": "f64_to_string",
+      "value_from_f64_is_null": false
+    },
+    {
+      "as_f64_via_value": "0.0",
+      "bits": "00000000",
+      "debug": "0.0",
+      "expected": "0.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.0",
+      "bits": "80000000",
+      "debug": "-0.0",
+      "expected": "-0.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.0",
+      "bits": "3f800000",
+      "debug": "1.0",
+      "expected": "1.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.10000000149011612",
+      "bits": "3dcccccd",
+      "debug": "0.1",
+      "expected": "0.1",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.20000000298023224",
+      "bits": "3e4ccccd",
+      "debug": "0.2",
+      "expected": "0.2",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.30000001192092896",
+      "bits": "3e99999a",
+      "debug": "0.3",
+      "expected": "0.3",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.699999988079071",
+      "bits": "3f333333",
+      "debug": "0.7",
+      "expected": "0.7",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.8999999761581421",
+      "bits": "3f666666",
+      "debug": "0.9",
+      "expected": "0.9",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.5",
+      "bits": "3fc00000",
+      "debug": "1.5",
+      "expected": "1.5",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "16777216.0",
+      "bits": "4b800000",
+      "debug": "16777216.0",
+      "expected": "16777216.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "16777216.0",
+      "bits": "4b800000",
+      "debug": "16777216.0",
+      "expected": "16777216.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.4028234663852886e+38",
+      "bits": "7f7fffff",
+      "debug": "3.4028235e38",
+      "expected": "3.4028235e+38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.1754943508222875e-38",
+      "bits": "00800000",
+      "debug": "1.1754944e-38",
+      "expected": "1.1754944e-38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.401298464324817e-45",
+      "bits": "00000001",
+      "debug": "1e-45",
+      "expected": "1e-45",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.401298464324817e-45",
+      "bits": "00000001",
+      "debug": "1e-45",
+      "expected": "1e-45",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "10000000000.0",
+      "bits": "501502f9",
+      "debug": "10000000000.0",
+      "expected": "10000000000.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.000000013351432e-10",
+      "bits": "2edbe6ff",
+      "debug": "1e-10",
+      "expected": "1e-10",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "123456.7890625",
+      "bits": "47f12065",
+      "debug": "123456.79",
+      "expected": "123456.79",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "33554432.0",
+      "bits": "4c000000",
+      "debug": "33554432.0",
+      "expected": "33554432.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.3333333432674408",
+      "bits": "3eaaaaab",
+      "debug": "0.33333334",
+      "expected": "0.33333334",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.1415927410125732",
+      "bits": "40490fdb",
+      "debug": "3.1415927",
+      "expected": "3.1415927",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.1920928955078125e-7",
+      "bits": "34000000",
+      "debug": "1.1920929e-7",
+      "expected": "1.1920929e-7",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.4028234663852886e+38",
+      "bits": "7f7fffff",
+      "debug": "3.4028235e38",
+      "expected": "3.4028235e+38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-3.4028234663852886e+38",
+      "bits": "ff7fffff",
+      "debug": "-3.4028235e38",
+      "expected": "-3.4028235e+38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.1754943508222875e-38",
+      "bits": "00800000",
+      "debug": "1.1754944e-38",
+      "expected": "1.1754944e-38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "null",
+      "bits": "7fc00000",
+      "debug": "NaN",
+      "expected": "null",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "null",
+      "bits": "7f800000",
+      "debug": "inf",
+      "expected": "null",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "null",
+      "bits": "ff800000",
+      "debug": "-inf",
+      "expected": "null",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "10000000.0",
+      "bits": "4b189680",
+      "debug": "10000000.0",
+      "expected": "10000000.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "100000000.0",
+      "bits": "4cbebc20",
+      "debug": "100000000.0",
+      "expected": "100000000.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.0000000272564224e+16",
+      "bits": "5a0e1bca",
+      "debug": "1e16",
+      "expected": "1e+16",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "9.999999747378752e-6",
+      "bits": "3727c5ac",
+      "debug": "1e-5",
+      "expected": "0.00001",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.0000000116860974e-7",
+      "bits": "33d6bf95",
+      "debug": "1e-7",
+      "expected": "1e-7",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "100.0",
+      "bits": "42c80000",
+      "debug": "100.0",
+      "expected": "100.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.0010000000474974513",
+      "bits": "3a83126f",
+      "debug": "0.001",
+      "expected": "0.001",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.1211891069504182e-33",
+      "bits": "093038b4",
+      "debug": "2.1211891e-33",
+      "expected": "2.1211891e-33",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.922800738744627e-8",
+      "bits": "337e61e2",
+      "debug": "5.9228007e-8",
+      "expected": "5.9228007e-8",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4.9628694995823985e-24",
+      "bits": "18bffde1",
+      "debug": "4.9628695e-24",
+      "expected": "4.9628695e-24",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3209.9248046875",
+      "bits": "45489ecc",
+      "debug": "3209.9248",
+      "expected": "3209.9248",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4.0215307268057465e+30",
+      "bits": "724b0911",
+      "debug": "4.0215307e30",
+      "expected": "4.0215307e+30",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "7035457078558720.0",
+      "bits": "59c7f5b0",
+      "debug": "7035457000000000.0",
+      "expected": "7.035457e+15",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1648665340936192.0",
+      "bits": "58bb6e7a",
+      "debug": "1648665300000000.0",
+      "expected": "1.6486653e+15",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-2.096183377229292e+30",
+      "bits": "f1d3a912",
+      "debug": "-2.0961834e30",
+      "expected": "-2.0961834e+30",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-8.05428703102359e+32",
+      "bits": "f61ed7c2",
+      "debug": "-8.054287e32",
+      "expected": "-8.054287e+32",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.00023989145120140165",
+      "bits": "b97b8b5f",
+      "debug": "-0.00023989145",
+      "expected": "-0.00023989145",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.0352401519501728e-23",
+      "bits": "19483e9c",
+      "debug": "1.03524015e-23",
+      "expected": "1.03524015e-23",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-5.5346324258359e+25",
+      "bits": "ea372029",
+      "debug": "-5.5346324e25",
+      "expected": "-5.5346324e+25",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.1855757544250222e+22",
+      "bits": "6420acec",
+      "debug": "1.1855758e22",
+      "expected": "1.1855758e+22",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.4125393077435433e-9",
+      "bits": "30c2234f",
+      "debug": "1.4125393e-9",
+      "expected": "1.4125393e-9",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4534.4033203125",
+      "bits": "458db33a",
+      "debug": "4534.4033",
+      "expected": "4534.4033",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.149190799883442e+31",
+      "bits": "74227ad5",
+      "debug": "5.149191e31",
+      "expected": "5.149191e+31",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "8.778921949117022e+18",
+      "bits": "5ef3a9fe",
+      "debug": "8.778922e18",
+      "expected": "8.778922e+18",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.3701632682845633e-31",
+      "bits": "0c31db7c",
+      "debug": "1.3701633e-31",
+      "expected": "1.3701633e-31",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-2.5987219849448427e-14",
+      "bits": "a8ea1273",
+      "debug": "-2.598722e-14",
+      "expected": "-2.598722e-14",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-64502.203125",
+      "bits": "c77bf634",
+      "debug": "-64502.203",
+      "expected": "-64502.203",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-3.188498470534618e-23",
+      "bits": "9a1a2fb3",
+      "debug": "-3.1884985e-23",
+      "expected": "-3.1884985e-23",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-50708434911232.0",
+      "bits": "d63879e9",
+      "debug": "-50708435000000.0",
+      "expected": "-5.0708435e+13",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.018025574950343e-8",
+      "bits": "322ee53d",
+      "debug": "1.0180256e-8",
+      "expected": "1.0180256e-8",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.6430184162582867e-33",
+      "bits": "095b92c9",
+      "debug": "2.6430184e-33",
+      "expected": "2.6430184e-33",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.2222741852573706e+28",
+      "bits": "6ed03c0e",
+      "debug": "3.2222742e28",
+      "expected": "3.2222742e+28",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.51199486080155e-26",
+      "bits": "1588786b",
+      "debug": "5.511995e-26",
+      "expected": "5.511995e-26",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-6676663500800.0",
+      "bits": "d4c25105",
+      "debug": "-6676663500000.0",
+      "expected": "-6676663500000.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.6193033580691463e-9",
+      "bits": "30de8e2c",
+      "debug": "1.6193034e-9",
+      "expected": "1.6193034e-9",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.688040497995537e-11",
+      "bits": "2e2233a5",
+      "debug": "3.6880405e-11",
+      "expected": "3.6880405e-11",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.03494906425476074",
+      "bits": "bd0f26c0",
+      "debug": "-0.034949064",
+      "expected": "-0.034949064",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2053680.875",
+      "bits": "49fab187",
+      "debug": "2053680.9",
+      "expected": "2053680.9",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-1.0107242665968567e-14",
+      "bits": "a836136e",
+      "debug": "-1.0107243e-14",
+      "expected": "-1.0107243e-14",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.9058162026140468e+38",
+      "bits": "7f5a9bfc",
+      "debug": "2.9058162e38",
+      "expected": "2.9058162e+38",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "504061440.0",
+      "bits": "4df05af0",
+      "debug": "504061440.0",
+      "expected": "504061440.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-3.2298762798309326",
+      "bits": "c04eb64b",
+      "debug": "-3.2298763",
+      "expected": "-3.2298763",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-5.815378189086914",
+      "bits": "c0ba1794",
+      "debug": "-5.815378",
+      "expected": "-5.815378",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-11.86377239227295",
+      "bits": "c13dd203",
+      "debug": "-11.863772",
+      "expected": "-11.863772",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.138313188729288e-31",
+      "bits": "0ccbb02c",
+      "debug": "3.1383132e-31",
+      "expected": "3.1383132e-31",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "7.014615158945147e+33",
+      "bits": "77acec72",
+      "debug": "7.014615e33",
+      "expected": "7.014615e+33",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "7.653747904393521e-25",
+      "bits": "176cdf3d",
+      "debug": "7.653748e-25",
+      "expected": "7.653748e-25",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "6.660996967753258e+33",
+      "bits": "77a434cd",
+      "debug": "6.660997e33",
+      "expected": "6.660997e+33",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.001283326419070363",
+      "bits": "3aa8354a",
+      "debug": "0.0012833264",
+      "expected": "0.0012833264",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-2.952215055809714e-25",
+      "bits": "96b6bbb7",
+      "debug": "-2.952215e-25",
+      "expected": "-2.952215e-25",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-4.0004563511007573e+21",
+      "bits": "e358dd7c",
+      "debug": "-4.0004564e21",
+      "expected": "-4.0004564e+21",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "6.747828830887586e-18",
+      "bits": "22f8f371",
+      "debug": "6.747829e-18",
+      "expected": "6.747829e-18",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.000014477825061476324",
+      "bits": "3772e5c9",
+      "debug": "1.4477825e-5",
+      "expected": "0.000014477825",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-8.61824487570397e-19",
+      "bits": "a17e5d9e",
+      "debug": "-8.618245e-19",
+      "expected": "-8.618245e-19",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.665559438695206e-14",
+      "bits": "297f2774",
+      "debug": "5.6655594e-14",
+      "expected": "5.6655594e-14",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.67463021217507e-32",
+      "bits": "0b935263",
+      "debug": "5.67463e-32",
+      "expected": "5.67463e-32",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.9140088518728165e-16",
+      "bits": "255cab92",
+      "debug": "1.9140089e-16",
+      "expected": "1.9140089e-16",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.5058568458086176e-18",
+      "bits": "22cb2159",
+      "debug": "5.505857e-18",
+      "expected": "5.505857e-18",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.00003384128285688348",
+      "bits": "b80df0cd",
+      "debug": "-3.3841283e-5",
+      "expected": "-0.000033841283",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4.0175049016527798e-25",
+      "bits": "16f8abe8",
+      "debug": "4.017505e-25",
+      "expected": "4.017505e-25",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.2374084204485226e-32",
+      "bits": "0b28188a",
+      "debug": "3.2374084e-32",
+      "expected": "3.2374084e-32",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-3778681893814272.0",
+      "bits": "d956cb0f",
+      "debug": "-3778682000000000.0",
+      "expected": "-3.778682e+15",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-6.705149402288363e-14",
+      "bits": "a996fc8e",
+      "debug": "-6.7051494e-14",
+      "expected": "-6.7051494e-14",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.02446390502154827",
+      "bits": "bcc86887",
+      "debug": "-0.024463905",
+      "expected": "-0.024463905",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.09443462640047073",
+      "bits": "3dc166f1",
+      "debug": "0.09443463",
+      "expected": "0.09443463",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "826.5430297851562",
+      "bits": "444ea2c1",
+      "debug": "826.543",
+      "expected": "826.543",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "970253647478784.0",
+      "bits": "585c9c32",
+      "debug": "970253650000000.0",
+      "expected": "9.7025365e+14",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-41803558420480.0",
+      "bits": "d6181499",
+      "debug": "-41803560000000.0",
+      "expected": "-4.180356e+13",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-275553583104.0",
+      "bits": "d280508c",
+      "debug": "-275553580000.0",
+      "expected": "-275553580000.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-4.8859717031868215e-37",
+      "bits": "832642d1",
+      "debug": "-4.8859717e-37",
+      "expected": "-4.8859717e-37",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "6.21843930368715e+19",
+      "bits": "6057bed6",
+      "debug": "6.2184393e19",
+      "expected": "6.2184393e+19",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-3.055494894977334e+35",
+      "bits": "fa6b6303",
+      "debug": "-3.0554949e35",
+      "expected": "-3.0554949e+35",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.911585680310141e+18",
+      "bits": "5e21a01f",
+      "debug": "2.9115857e18",
+      "expected": "2.9115857e+18",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "8.291236587732205e+37",
+      "bits": "7e79815d",
+      "debug": "8.2912366e37",
+      "expected": "8.2912366e+37",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-4.937753684426118e-16",
+      "bits": "a60e5231",
+      "debug": "-4.9377537e-16",
+      "expected": "-4.9377537e-16",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.62822460591647e+25",
+      "bits": "69f01884",
+      "debug": "3.6282246e25",
+      "expected": "3.6282246e+25",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "3.61060661918667e-21",
+      "bits": "1d8867a5",
+      "debug": "3.6106066e-21",
+      "expected": "3.6106066e-21",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.843374485592436e-32",
+      "bits": "0b13a2ee",
+      "debug": "2.8433745e-32",
+      "expected": "2.8433745e-32",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "649692.625",
+      "bits": "491e9dca",
+      "debug": "649692.6",
+      "expected": "649692.6",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.4583638422662826e-23",
+      "bits": "198d0b57",
+      "debug": "1.4583638e-23",
+      "expected": "1.4583638e-23",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1.2214837794883975e+37",
+      "bits": "7d1307e0",
+      "debug": "1.2214838e37",
+      "expected": "1.2214838e+37",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.3261890113353729",
+      "bits": "bea7023f",
+      "debug": "-0.326189",
+      "expected": "-0.326189",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-1.8232618648368615e-13",
+      "bits": "aa4d47f2",
+      "debug": "-1.8232619e-13",
+      "expected": "-1.8232619e-13",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-0.00002712941750360187",
+      "bits": "b7e393fb",
+      "debug": "-2.7129418e-5",
+      "expected": "-0.000027129418",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-1.4363305779625028e-34",
+      "bits": "873eebcc",
+      "debug": "-1.4363306e-34",
+      "expected": "-1.4363306e-34",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "-1.4157752677942291e+23",
+      "bits": "e5efd777",
+      "debug": "-1.4157753e23",
+      "expected": "-1.4157753e+23",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2.7315261609983074e+37",
+      "bits": "7da465d3",
+      "debug": "2.7315262e37",
+      "expected": "2.7315262e+37",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.5109000205993652",
+      "bits": "3f02ca58",
+      "debug": "0.5109",
+      "expected": "0.5109",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "375.0",
+      "bits": "43bb8000",
+      "debug": "375.0",
+      "expected": "375.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "963.0999755859375",
+      "bits": "4470c666",
+      "debug": "963.1",
+      "expected": "963.1",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2785.0",
+      "bits": "452e1000",
+      "debug": "2785.0",
+      "expected": "2785.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.16169999539852142",
+      "bits": "3e2594af",
+      "debug": "0.1617",
+      "expected": "0.1617",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.20679999887943268",
+      "bits": "3e53c361",
+      "debug": "0.2068",
+      "expected": "0.2068",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "45.630001068115234",
+      "bits": "4236851f",
+      "debug": "45.63",
+      "expected": "45.63",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "1829.0",
+      "bits": "44e4a000",
+      "debug": "1829.0",
+      "expected": "1829.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.08299999684095383",
+      "bits": "3da9fbe7",
+      "debug": "0.083",
+      "expected": "0.083",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.03376999869942665",
+      "bits": "3d0a5269",
+      "debug": "0.03377",
+      "expected": "0.03377",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4866.0",
+      "bits": "45981000",
+      "debug": "4866.0",
+      "expected": "4866.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "575.2000122070312",
+      "bits": "440fcccd",
+      "debug": "575.2",
+      "expected": "575.2",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.0946900025010109",
+      "bits": "3dc1ecd5",
+      "debug": "0.09469",
+      "expected": "0.09469",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.8184999823570251",
+      "bits": "3f518937",
+      "debug": "0.8185",
+      "expected": "0.8185",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.7419999837875366",
+      "bits": "3f3df3b6",
+      "debug": "0.742",
+      "expected": "0.742",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "392.1000061035156",
+      "bits": "43c40ccd",
+      "debug": "392.1",
+      "expected": "392.1",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "93.75",
+      "bits": "42bb8000",
+      "debug": "93.75",
+      "expected": "93.75",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "288.5",
+      "bits": "43904000",
+      "debug": "288.5",
+      "expected": "288.5",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.8495000004768372",
+      "bits": "3f5978d5",
+      "debug": "0.8495",
+      "expected": "0.8495",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "464.79998779296875",
+      "bits": "43e86666",
+      "debug": "464.8",
+      "expected": "464.8",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "2788.0",
+      "bits": "452e4000",
+      "debug": "2788.0",
+      "expected": "2788.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.022849999368190765",
+      "bits": "3cbb2fec",
+      "debug": "0.02285",
+      "expected": "0.02285",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "751.7000122070312",
+      "bits": "443beccd",
+      "debug": "751.7",
+      "expected": "751.7",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.026839999482035637",
+      "bits": "3cdbdf8f",
+      "debug": "0.02684",
+      "expected": "0.02684",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "7928.0",
+      "bits": "45f7c000",
+      "debug": "7928.0",
+      "expected": "7928.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4.61299991607666",
+      "bits": "40939db2",
+      "debug": "4.613",
+      "expected": "4.613",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "637.0",
+      "bits": "441f4000",
+      "debug": "637.0",
+      "expected": "637.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "58.08000183105469",
+      "bits": "426851ec",
+      "debug": "58.08",
+      "expected": "58.08",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "9.413999557495117",
+      "bits": "41169fbe",
+      "debug": "9.414",
+      "expected": "9.414",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "5.199999809265137",
+      "bits": "40a66666",
+      "debug": "5.2",
+      "expected": "5.2",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.39809998869895935",
+      "bits": "3ecbd3c3",
+      "debug": "0.3981",
+      "expected": "0.3981",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "381.1000061035156",
+      "bits": "43be8ccd",
+      "debug": "381.1",
+      "expected": "381.1",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.42239999771118164",
+      "bits": "3ed844d0",
+      "debug": "0.4224",
+      "expected": "0.4224",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "67.5199966430664",
+      "bits": "42870a3d",
+      "debug": "67.52",
+      "expected": "67.52",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "789.2999877929688",
+      "bits": "44455333",
+      "debug": "789.3",
+      "expected": "789.3",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.9990000128746033",
+      "bits": "3f7fbe77",
+      "debug": "0.999",
+      "expected": "0.999",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.036809999495744705",
+      "bits": "3d16c615",
+      "debug": "0.03681",
+      "expected": "0.03681",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "4157.0",
+      "bits": "4581e800",
+      "debug": "4157.0",
+      "expected": "4157.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "6384.0",
+      "bits": "45c78000",
+      "debug": "6384.0",
+      "expected": "6384.0",
+      "kind": "f32_to_string"
+    },
+    {
+      "as_f64_via_value": "0.009089999832212925",
+      "bits": "3c14ee39",
+      "debug": "0.00909",
+      "expected": "0.00909",
+      "kind": "f32_to_string"
+    },
+    {
+      "expected": "0",
+      "input": "0",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "1",
+      "input": "1",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "-1",
+      "input": "-1",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "127",
+      "input": "127",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "128",
+      "input": "128",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "-128",
+      "input": "-128",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "255",
+      "input": "255",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "256",
+      "input": "256",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "2147483647",
+      "input": "2147483647",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "-2147483648",
+      "input": "-2147483648",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "4294967295",
+      "input": "4294967295",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "9007199254740991",
+      "input": "9007199254740991",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "9007199254740992",
+      "input": "9007199254740992",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "9007199254740993",
+      "input": "9007199254740993",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "9223372036854775807",
+      "input": "9223372036854775807",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "-9223372036854775808",
+      "input": "-9223372036854775808",
+      "kind": "i64_to_string"
+    },
+    {
+      "expected": "0",
+      "input": "0",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "1",
+      "input": "1",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "9007199254740993",
+      "input": "9007199254740993",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "9223372036854775807",
+      "input": "9223372036854775807",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "18446744073709551614",
+      "input": "18446744073709551614",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "18446744073709551615",
+      "input": "18446744073709551615",
+      "kind": "u64_to_string"
+    },
+    {
+      "expected": "0",
+      "input": "0",
+      "kind": "i128_to_string"
+    },
+    {
+      "expected": "170141183460469231731687303715884105727",
+      "input": "170141183460469231731687303715884105727",
+      "kind": "i128_to_string"
+    },
+    {
+      "expected": "-170141183460469231731687303715884105728",
+      "input": "-170141183460469231731687303715884105728",
+      "kind": "i128_to_string"
+    },
+    {
+      "expected": "18446744073709551616",
+      "input": "18446744073709551616",
+      "kind": "i128_to_string"
+    },
+    {
+      "expected": "\"\"",
+      "input": "",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"plain\"",
+      "input": "plain",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"quote\\\"here\"",
+      "input": "quote\"here",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"back\\\\slash\"",
+      "input": "back\\slash",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"slash/forward\"",
+      "input": "slash/forward",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"tab\\there\"",
+      "input": "tab\there",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"nl\\nhere\"",
+      "input": "nl\nhere",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"cr\\rhere\"",
+      "input": "cr\rhere",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"bs\\bhere\"",
+      "input": "bs\bhere",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"ff\\fhere\"",
+      "input": "ff\fhere",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"nul\\u0000here\"",
+      "input": "nul\u0000here",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\\u0001\\u0002\\u001f\"",
+      "input": "\u0001\u0002\u001f",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"del\"",
+      "input": "del",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\"",
+      "input": "",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"é\"",
+      "input": "é",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"日本語\"",
+      "input": "日本語",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"😀\"",
+      "input": "😀",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"  \"",
+      "input": "  ",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"﻿bom\"",
+      "input": "﻿bom",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"�\"",
+      "input": "�",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"￿\"",
+      "input": "￿",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"􏿿\"",
+      "input": "􏿿",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"<script>&amp;</script>\"",
+      "input": "<script>&amp;</script>",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"'single'\"",
+      "input": "'single'",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"á\"",
+      "input": "á",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\\u0007bell\"",
+      "input": "\u0007bell",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\\u001b[31mred\\u001b[0m\"",
+      "input": "\u001b[31mred\u001b[0m",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\\\"\\\\/\\b\\f\\n\\r\\t\"",
+      "input": "\"\\/\b\f\n\r\t",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"key with spaces\"",
+      "input": "key with spaces",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"퟿\"",
+      "input": "퟿",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./\"",
+      "input": "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f !\"#$%&'()*+,-./",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0000y\"",
+      "input": "x\u0000y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0001y\"",
+      "input": "x\u0001y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0002y\"",
+      "input": "x\u0002y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0003y\"",
+      "input": "x\u0003y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0004y\"",
+      "input": "x\u0004y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0005y\"",
+      "input": "x\u0005y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0006y\"",
+      "input": "x\u0006y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0007y\"",
+      "input": "x\u0007y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\by\"",
+      "input": "x\by",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\ty\"",
+      "input": "x\ty",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\ny\"",
+      "input": "x\ny",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u000by\"",
+      "input": "x\u000by",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\fy\"",
+      "input": "x\fy",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\ry\"",
+      "input": "x\ry",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u000ey\"",
+      "input": "x\u000ey",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u000fy\"",
+      "input": "x\u000fy",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0010y\"",
+      "input": "x\u0010y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0011y\"",
+      "input": "x\u0011y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0012y\"",
+      "input": "x\u0012y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0013y\"",
+      "input": "x\u0013y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0014y\"",
+      "input": "x\u0014y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0015y\"",
+      "input": "x\u0015y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0016y\"",
+      "input": "x\u0016y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0017y\"",
+      "input": "x\u0017y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0018y\"",
+      "input": "x\u0018y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u0019y\"",
+      "input": "x\u0019y",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001ay\"",
+      "input": "x\u001ay",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001by\"",
+      "input": "x\u001by",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001cy\"",
+      "input": "x\u001cy",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001dy\"",
+      "input": "x\u001dy",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001ey\"",
+      "input": "x\u001ey",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "\"x\\u001fy\"",
+      "input": "x\u001fy",
+      "kind": "string_to_string"
+    },
+    {
+      "expected": "{\"a\\\"b\":1}",
+      "input": "a\"b",
+      "kind": "key_to_string"
+    },
+    {
+      "expected": "{\"line\\nbreak\":1}",
+      "input": "line\nbreak",
+      "kind": "key_to_string"
+    },
+    {
+      "expected": "{\"\\u0000\":1}",
+      "input": "\u0000",
+      "kind": "key_to_string"
+    },
+    {
+      "expected": "{\"é\":1}",
+      "input": "é",
+      "kind": "key_to_string"
+    },
+    {
+      "expected": "{\"\":1}",
+      "input": "",
+      "kind": "key_to_string"
+    },
+    {
+      "expected": {
+        "compact": "null",
+        "pretty": "null",
+        "top_number_kind": null
+      },
+      "input": "null",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "true",
+        "pretty": "true",
+        "top_number_kind": null
+      },
+      "input": "true",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "false",
+        "pretty": "false",
+        "top_number_kind": null
+      },
+      "input": "false",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "0",
+        "pretty": "0",
+        "top_number_kind": "u64"
+      },
+      "input": "0",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "-0.0",
+        "pretty": "-0.0",
+        "top_number_kind": "f64"
+      },
+      "input": "-0",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1",
+        "pretty": "1",
+        "top_number_kind": "u64"
+      },
+      "input": "1",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "-1",
+        "pretty": "-1",
+        "top_number_kind": "i64"
+      },
+      "input": "-1",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.0",
+        "pretty": "1.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1.0",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "-1.0",
+        "pretty": "-1.0",
+        "top_number_kind": "f64"
+      },
+      "input": "-1.0",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "100.0",
+        "pretty": "100.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1e2",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "100.0",
+        "pretty": "100.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1E2",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "100.0",
+        "pretty": "100.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1e+2",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "0.01",
+        "pretty": "0.01",
+        "top_number_kind": "f64"
+      },
+      "input": "1e-2",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1500.0",
+        "pretty": "1500.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1.5e3",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "0.1",
+        "pretty": "0.1",
+        "top_number_kind": "f64"
+      },
+      "input": "0.1",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "invalid number at line 1 column 2"
+      },
+      "input": "00",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "invalid number at line 1 column 2"
+      },
+      "input": "01",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "+1",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": ".5",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 2,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 2"
+      },
+      "input": "5.",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 2,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 2"
+      },
+      "input": "1e",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "trailing characters at line 1 column 2"
+      },
+      "input": "0x10",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "NaN",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "Infinity",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "invalid number at line 1 column 2"
+      },
+      "input": "-Infinity",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "9223372036854775807",
+        "pretty": "9223372036854775807",
+        "top_number_kind": "u64"
+      },
+      "input": "9223372036854775807",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "9223372036854775808",
+        "pretty": "9223372036854775808",
+        "top_number_kind": "u64"
+      },
+      "input": "9223372036854775808",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "-9223372036854775808",
+        "pretty": "-9223372036854775808",
+        "top_number_kind": "i64"
+      },
+      "input": "-9223372036854775808",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "-9.223372036854776e+18",
+        "pretty": "-9.223372036854776e+18",
+        "top_number_kind": "f64"
+      },
+      "input": "-9223372036854775809",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "18446744073709551615",
+        "pretty": "18446744073709551615",
+        "top_number_kind": "u64"
+      },
+      "input": "18446744073709551615",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.8446744073709552e+19",
+        "pretty": "1.8446744073709552e+19",
+        "top_number_kind": "f64"
+      },
+      "input": "18446744073709551616",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "3.402823669209385e+38",
+        "pretty": "3.402823669209385e+38",
+        "top_number_kind": "f64"
+      },
+      "input": "340282366920938463463374607431768211456",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1e+308",
+        "pretty": "1e+308",
+        "top_number_kind": "f64"
+      },
+      "input": "1e308",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 5,
+        "line": 1,
+        "message": "number out of range at line 1 column 5"
+      },
+      "input": "1e309",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 6,
+        "line": 1,
+        "message": "number out of range at line 1 column 6"
+      },
+      "input": "-1e309",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "0.0",
+        "pretty": "0.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1e-400",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "5e-324",
+        "pretty": "5e-324",
+        "top_number_kind": "f64"
+      },
+      "input": "4.9e-324",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "5e-324",
+        "pretty": "5e-324",
+        "top_number_kind": "f64"
+      },
+      "input": "2.5e-324",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "0.30000000000000004",
+        "pretty": "0.30000000000000004",
+        "top_number_kind": "f64"
+      },
+      "input": "0.30000000000000004",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.2345678901234568e+29",
+        "pretty": "1.2345678901234568e+29",
+        "top_number_kind": "f64"
+      },
+      "input": "123456789012345678901234567890",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.7976931348623157e+308",
+        "pretty": "1.7976931348623157e+308",
+        "top_number_kind": "f64"
+      },
+      "input": "1.7976931348623157e308",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.0",
+        "pretty": "1.0",
+        "top_number_kind": "f64"
+      },
+      "input": "0.1e1",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.0",
+        "pretty": "1.0",
+        "top_number_kind": "f64"
+      },
+      "input": "1.0e0",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "1.0",
+        "pretty": "1.0",
+        "top_number_kind": "f64"
+      },
+      "input": "100e-2",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"\"",
+        "pretty": "\"\"",
+        "top_number_kind": null
+      },
+      "input": "\"\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"abc\"",
+        "pretty": "\"abc\"",
+        "top_number_kind": null
+      },
+      "input": "\"abc\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"a\\nb\"",
+        "pretty": "\"a\\nb\"",
+        "top_number_kind": null
+      },
+      "input": "\"a\\nb\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"é\"",
+        "pretty": "\"é\"",
+        "top_number_kind": null
+      },
+      "input": "\"\\u00e9\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"é\"",
+        "pretty": "\"é\"",
+        "top_number_kind": null
+      },
+      "input": "\"\\u00E9\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"😀\"",
+        "pretty": "\"😀\"",
+        "top_number_kind": null
+      },
+      "input": "\"\\ud83d\\ude00\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 8,
+        "line": 1,
+        "message": "unexpected end of hex escape at line 1 column 8"
+      },
+      "input": "\"\\ud83d\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 7,
+        "line": 1,
+        "message": "lone leading surrogate in hex escape at line 1 column 7"
+      },
+      "input": "\"\\ude00\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 8,
+        "line": 1,
+        "message": "unexpected end of hex escape at line 1 column 8"
+      },
+      "input": "\"\\ud83dx\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 13,
+        "line": 1,
+        "message": "lone leading surrogate in hex escape at line 1 column 13"
+      },
+      "input": "\"\\ud83d\\u0041\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "\"\\u0000\"",
+        "pretty": "\"\\u0000\"",
+        "top_number_kind": null
+      },
+      "input": "\"\\u0000\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "\"/\"",
+        "pretty": "\"/\"",
+        "top_number_kind": null
+      },
+      "input": "\"\\/\"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 3,
+        "line": 1,
+        "message": "invalid escape at line 1 column 3"
+      },
+      "input": "\"\\'\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 3,
+        "line": 1,
+        "message": "invalid escape at line 1 column 3"
+      },
+      "input": "\"\\x41\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 6,
+        "line": 1,
+        "message": "EOF while parsing a string at line 1 column 6"
+      },
+      "input": "\"\\u12\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 7,
+        "line": 1,
+        "message": "invalid escape at line 1 column 7"
+      },
+      "input": "\"\\uZZZZ\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 2"
+      },
+      "input": "\"\t\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 0,
+        "line": 2,
+        "message": "control character (\\u0000-\\u001F) found while parsing a string at line 2 column 0"
+      },
+      "input": "\"\n\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 2"
+      },
+      "input": "\"\u0001\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 13,
+        "line": 1,
+        "message": "EOF while parsing a string at line 1 column 13"
+      },
+      "input": "\"unterminated",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "'single'",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 2,
+        "line": 1,
+        "message": "EOF while parsing a string at line 1 column 2"
+      },
+      "input": "\"\\",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 3,
+        "line": 1,
+        "message": "invalid escape at line 1 column 3"
+      },
+      "input": "\"\\q\"",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "[]",
+        "pretty": "[]",
+        "top_number_kind": null
+      },
+      "input": "[]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "[1,2,3]",
+        "pretty": "[\n  1,\n  2,\n  3\n]",
+        "top_number_kind": null
+      },
+      "input": "[1,2,3]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 11,
+        "line": 1,
+        "message": "trailing comma at line 1 column 11"
+      },
+      "input": "[1, 2, 3, ]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "expected value at line 1 column 2"
+      },
+      "input": "[,1]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 4,
+        "line": 1,
+        "message": "expected value at line 1 column 4"
+      },
+      "input": "[1,,2]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 4,
+        "line": 1,
+        "message": "expected `,` or `]` at line 1 column 4"
+      },
+      "input": "[1 2]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "[[[]]]",
+        "pretty": "[\n  [\n    []\n  ]\n]",
+        "top_number_kind": null
+      },
+      "input": "[[[]]]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "[[1],[2,[3]]]",
+        "pretty": "[\n  [\n    1\n  ],\n  [\n    2,\n    [\n      3\n    ]\n  ]\n]",
+        "top_number_kind": null
+      },
+      "input": "[[1],[2,[3]]]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{}",
+        "pretty": "{}",
+        "top_number_kind": null
+      },
+      "input": "{}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":1}",
+        "pretty": "{\n  \"a\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"a\":1}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":2,\"b\":1}",
+        "pretty": "{\n  \"a\": 2,\n  \"b\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"b\":1,\"a\":2}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":2}",
+        "pretty": "{\n  \"a\": 2\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"a\":1,\"a\":2}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 8,
+        "line": 1,
+        "message": "trailing comma at line 1 column 8"
+      },
+      "input": "{\"a\":1,}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 2,
+        "line": 1,
+        "message": "key must be a string at line 1 column 2"
+      },
+      "input": "{a:1}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 6,
+        "line": 1,
+        "message": "expected `:` at line 1 column 6"
+      },
+      "input": "{\"a\" 1}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 6,
+        "line": 1,
+        "message": "expected value at line 1 column 6"
+      },
+      "input": "{\"a\":}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "{\"\":1}",
+        "pretty": "{\n  \"\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"\":1}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"\\u0000\":1}",
+        "pretty": "{\n  \"\\u0000\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"\\u0000\":1}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"a\\u0000b\":1}",
+        "pretty": "{\n  \"a\\u0000b\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"a\\u0000b\":1}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"10\":6,\"9\":7,\"E\":3,\"Z\":5,\"e\":2,\"z\":4,\"é\":1}",
+        "pretty": "{\n  \"10\": 6,\n  \"9\": 7,\n  \"E\": 3,\n  \"Z\": 5,\n  \"e\": 2,\n  \"z\": 4,\n  \"é\": 1\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"é\":1,\"e\":2,\"E\":3,\"z\":4,\"Z\":5,\"10\":6,\"9\":7}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "null",
+        "pretty": "null",
+        "top_number_kind": null
+      },
+      "input": " \n\t\r null \n",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "﻿null",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 6,
+        "line": 1,
+        "message": "trailing characters at line 1 column 6"
+      },
+      "input": "null null",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 3,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 3"
+      },
+      "input": "nul",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 3,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 3"
+      },
+      "input": "tru",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 0,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 0"
+      },
+      "input": "",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 1,
+        "line": 1,
+        "message": "EOF while parsing a value at line 1 column 1"
+      },
+      "input": " ",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 1,
+        "line": 1,
+        "message": "EOF while parsing a list at line 1 column 1"
+      },
+      "input": "[",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Eof",
+        "column": 1,
+        "line": 1,
+        "message": "EOF while parsing an object at line 1 column 1"
+      },
+      "input": "{",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":{\"b\":{\"c\":[1,{\"d\":null}]}}}",
+        "pretty": "{\n  \"a\": {\n    \"b\": {\n      \"c\": [\n        1,\n        {\n          \"d\": null\n        }\n      ]\n    }\n  }\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"a\":{\"b\":{\"c\":[1,{\"d\":null}]}}}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "[1.0,2.5,3.0,-0.0,0.0]",
+        "pretty": "[\n  1.0,\n  2.5,\n  3.0,\n  -0.0,\n  0.0\n]",
+        "top_number_kind": null
+      },
+      "input": "[1.0,2.50,3e0,-0.0,0e0]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "{\"f\":1.5,\"m\":-9223372036854775808,\"n\":18446744073709551615}",
+        "pretty": "{\n  \"f\": 1.5,\n  \"m\": -9223372036854775808,\n  \"n\": 18446744073709551615\n}",
+        "top_number_kind": null
+      },
+      "input": "{\"n\":18446744073709551615,\"m\":-9223372036854775808,\"f\":1.5}",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "/* c */ 1",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input": "// c\n1",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 3,
+        "line": 1,
+        "message": "trailing characters at line 1 column 3"
+      },
+      "input": "1 // c",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "\" \"",
+        "pretty": "\" \"",
+        "top_number_kind": null
+      },
+      "input": "\" \"",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "compact": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "pretty": "[\n  [\n    [\n      [\n        [\n          [\n            [\n              [\n                [\n                  [\n                    [\n                      [\n                        [\n                          [\n                            [\n                              [\n                                [\n                                  [\n                                    [\n                                      [\n                                        [\n                                          [\n                                            [\n                                              [\n                                                [\n                                                  [\n                                                    [\n                                                      [\n                                                        [\n                                                          [\n                                                            [\n                                                              [\n                                                                [\n                                                                  [\n                                                                    [\n                                                                      [\n                                                                        [\n                                                                          [\n                                                                            [\n                                                                              [\n                                                                                [\n                                                                                  [\n                                                                                    [\n                                                                                      [\n                                                                                        [\n                                                                                          [\n                                                                                            [\n                                                                                              [\n                                                                                                [\n                                                                                                  [\n                                                                                                    [\n                                                                                                      [\n                                                                                                        [\n                                                                                                          [\n                                                                                                            [\n                                                                                                              [\n                                                                                                                [\n                                                                                                                  [\n                                                                                                                    [\n                                                                                                                      [\n                                                                                                                        [\n                                                                                                                          [\n                                                                                                                            [\n                                                                                                                              [\n                                                                                                                                [\n                                                                                                                                  [\n                                                                                                                                    [\n                                                                                                                                      [\n                                                                                                                                        [\n                                                                                                                                          [\n                                                                                                                                            [\n                                                                                                                                              [\n                                                                                                                                                [\n                                                                                                                                                  [\n                                                                                                                                                    [\n                                                                                                                                                      [\n                                                                                                                                                        [\n                                                                                                                                                          [\n                                                                                                                                                            [\n                                                                                                                                                              [\n                                                                                                                                                                [\n                                                                                                                                                                  [\n                                                                                                                                                                    [\n                                                                                                                                                                      [\n                                                                                                                                                                        [\n                                                                                                                                                                          [\n                                                                                                                                                                            [\n                                                                                                                                                                              [\n                                                                                                                                                                                [\n                                                                                                                                                                                  [\n                                                                                                                                                                                    [\n                                                                                                                                                                                      [\n                                                                                                                                                                                        [\n                                                                                                                                                                                          [\n                                                                                                                                                                                            [\n                                                                                                                                                                                              [\n                                                                                                                                                                                                [\n                                                                                                                                                                                                  [\n                                                                                                                                                                                                    [\n                                                                                                                                                                                                      [\n                                                                                                                                                                                                        [\n                                                                                                                                                                                                          [\n                                                                                                                                                                                                            [\n                                                                                                                                                                                                              [\n                                                                                                                                                                                                                [\n                                                                                                                                                                                                                  [\n                                                                                                                                                                                                                    [\n                                                                                                                                                                                                                      [\n                                                                                                                                                                                                                        [\n                                                                                                                                                                                                                          [\n                                                                                                                                                                                                                            [\n                                                                                                                                                                                                                              [\n                                                                                                                                                                                                                                [\n                                                                                                                                                                                                                                  [\n                                                                                                                                                                                                                                    [\n                                                                                                                                                                                                                                      [\n                                                                                                                                                                                                                                        [\n                                                                                                                                                                                                                                          [\n                                                                                                                                                                                                                                            [\n                                                                                                                                                                                                                                              [\n                                                                                                                                                                                                                                                [\n                                                                                                                                                                                                                                                  [\n                                                                                                                                                                                                                                                    [\n                                                                                                                                                                                                                                                      [\n                                                                                                                                                                                                                                                        [\n                                                                                                                                                                                                                                                          [\n                                                                                                                                                                                                                                                            [\n                                                                                                                                                                                                                                                              1\n                                                                                                                                                                                                                                                            ]\n                                                                                                                                                                                                                                                          ]\n                                                                                                                                                                                                                                                        ]\n                                                                                                                                                                                                                                                      ]\n                                                                                                                                                                                                                                                    ]\n                                                                                                                                                                                                                                                  ]\n                                                                                                                                                                                                                                                ]\n                                                                                                                                                                                                                                              ]\n                                                                                                                                                                                                                                            ]\n                                                                                                                                                                                                                                          ]\n                                                                                                                                                                                                                                        ]\n                                                                                                                                                                                                                                      ]\n                                                                                                                                                                                                                                    ]\n                                                                                                                                                                                                                                  ]\n                                                                                                                                                                                                                                ]\n                                                                                                                                                                                                                              ]\n                                                                                                                                                                                                                            ]\n                                                                                                                                                                                                                          ]\n                                                                                                                                                                                                                        ]\n                                                                                                                                                                                                                      ]\n                                                                                                                                                                                                                    ]\n                                                                                                                                                                                                                  ]\n                                                                                                                                                                                                                ]\n                                                                                                                                                                                                              ]\n                                                                                                                                                                                                            ]\n                                                                                                                                                                                                          ]\n                                                                                                                                                                                                        ]\n                                                                                                                                                                                                      ]\n                                                                                                                                                                                                    ]\n                                                                                                                                                                                                  ]\n                                                                                                                                                                                                ]\n                                                                                                                                                                                              ]\n                                                                                                                                                                                            ]\n                                                                                                                                                                                          ]\n                                                                                                                                                                                        ]\n                                                                                                                                                                                      ]\n                                                                                                                                                                                    ]\n                                                                                                                                                                                  ]\n                                                                                                                                                                                ]\n                                                                                                                                                                              ]\n                                                                                                                                                                            ]\n                                                                                                                                                                          ]\n                                                                                                                                                                        ]\n                                                                                                                                                                      ]\n                                                                                                                                                                    ]\n                                                                                                                                                                  ]\n                                                                                                                                                                ]\n                                                                                                                                                              ]\n                                                                                                                                                            ]\n                                                                                                                                                          ]\n                                                                                                                                                        ]\n                                                                                                                                                      ]\n                                                                                                                                                    ]\n                                                                                                                                                  ]\n                                                                                                                                                ]\n                                                                                                                                              ]\n                                                                                                                                            ]\n                                                                                                                                          ]\n                                                                                                                                        ]\n                                                                                                                                      ]\n                                                                                                                                    ]\n                                                                                                                                  ]\n                                                                                                                                ]\n                                                                                                                              ]\n                                                                                                                            ]\n                                                                                                                          ]\n                                                                                                                        ]\n                                                                                                                      ]\n                                                                                                                    ]\n                                                                                                                  ]\n                                                                                                                ]\n                                                                                                              ]\n                                                                                                            ]\n                                                                                                          ]\n                                                                                                        ]\n                                                                                                      ]\n                                                                                                    ]\n                                                                                                  ]\n                                                                                                ]\n                                                                                              ]\n                                                                                            ]\n                                                                                          ]\n                                                                                        ]\n                                                                                      ]\n                                                                                    ]\n                                                                                  ]\n                                                                                ]\n                                                                              ]\n                                                                            ]\n                                                                          ]\n                                                                        ]\n                                                                      ]\n                                                                    ]\n                                                                  ]\n                                                                ]\n                                                              ]\n                                                            ]\n                                                          ]\n                                                        ]\n                                                      ]\n                                                    ]\n                                                  ]\n                                                ]\n                                              ]\n                                            ]\n                                          ]\n                                        ]\n                                      ]\n                                    ]\n                                  ]\n                                ]\n                              ]\n                            ]\n                          ]\n                        ]\n                      ]\n                    ]\n                  ]\n                ]\n              ]\n            ]\n          ]\n        ]\n      ]\n    ]\n  ]\n]",
+        "top_number_kind": null
+      },
+      "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "kind": "parse_str",
+      "ok": true
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 128,
+        "line": 1,
+        "message": "recursion limit exceeded at line 1 column 128"
+      },
+      "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 128,
+        "line": 1,
+        "message": "recursion limit exceeded at line 1 column 128"
+      },
+      "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "classify": "Syntax",
+        "column": 636,
+        "line": 1,
+        "message": "recursion limit exceeded at line 1 column 636"
+      },
+      "input": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "kind": "parse_str",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 3,
+        "line": 1,
+        "message": "invalid unicode code point at line 1 column 3"
+      },
+      "input_hex": "22ff22",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 4,
+        "line": 1,
+        "message": "invalid unicode code point at line 1 column 4"
+      },
+      "input_hex": "22c32822",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 4,
+        "line": 1,
+        "message": "invalid unicode code point at line 1 column 4"
+      },
+      "input_hex": "22e28222",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 1,
+        "line": 1,
+        "message": "expected value at line 1 column 1"
+      },
+      "input_hex": "efbbbf31",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 2,
+        "line": 1,
+        "message": "trailing characters at line 1 column 2"
+      },
+      "input_hex": "3100",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 5,
+        "line": 1,
+        "message": "invalid unicode code point at line 1 column 5"
+      },
+      "input_hex": "22eda08022",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "column": 6,
+        "line": 1,
+        "message": "invalid unicode code point at line 1 column 6"
+      },
+      "input_hex": "22f490808022",
+      "kind": "parse_slice",
+      "ok": false
+    },
+    {
+      "expected": {
+        "compact": "\"oké\""
+      },
+      "input_hex": "226f6bc3a922",
+      "kind": "parse_slice",
+      "ok": true
+    },
+    {
+      "expected": "255",
+      "input": "255",
+      "kind": "parse_typed",
+      "ok": true,
+      "type": "u8"
+    },
+    {
+      "expected": "invalid value: integer `256`, expected u8 at line 1 column 3",
+      "input": "256",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "u8"
+    },
+    {
+      "expected": "invalid value: integer `-1`, expected u8 at line 1 column 2",
+      "input": "-1",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "u8"
+    },
+    {
+      "expected": "invalid type: floating point `1.0`, expected u8 at line 1 column 3",
+      "input": "1.0",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "u8"
+    },
+    {
+      "expected": "invalid type: floating point `1.0`, expected i64 at line 1 column 3",
+      "input": "1.0",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "i64"
+    },
+    {
+      "expected": "invalid type: floating point `100.0`, expected i64 at line 1 column 3",
+      "input": "1e2",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "i64"
+    },
+    {
+      "expected": "18446744073709551615",
+      "input": "18446744073709551615",
+      "kind": "parse_typed",
+      "ok": true,
+      "type": "u64"
+    },
+    {
+      "expected": "invalid type: floating point `1.8446744073709552e+19`, expected u64 at line 1 column 20",
+      "input": "18446744073709551616",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "u64"
+    },
+    {
+      "expected": "1.0",
+      "input": "1",
+      "kind": "parse_typed",
+      "ok": true,
+      "type": "f64"
+    },
+    {
+      "expected": "null",
+      "input": "1e39",
+      "kind": "parse_typed",
+      "ok": true,
+      "type": "f32"
+    },
+    {
+      "expected": "0.1",
+      "input": "0.1",
+      "kind": "parse_typed",
+      "ok": true,
+      "type": "f32"
+    },
+    {
+      "expected": "number out of range at line 1 column 5",
+      "input": "1e999",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "f64"
+    },
+    {
+      "expected": "invalid type: integer `1`, expected a boolean at line 1 column 1",
+      "input": "1",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "bool"
+    },
+    {
+      "expected": "invalid type: integer `1`, expected a string at line 1 column 1",
+      "input": "1",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "String"
+    },
+    {
+      "expected": "invalid value: integer `4294967296`, expected u32 at line 1 column 10",
+      "input": "4294967296",
+      "kind": "parse_typed",
+      "ok": false,
+      "type": "u32"
+    },
+    {
+      "expected": {
+        "compact": "{\"apple\":{\"x\":2,\"y\":1},\"mango\":[{\"a\":2,\"b\":1}],\"zebra\":1}",
+        "pretty": "{\n  \"apple\": {\n    \"x\": 2,\n    \"y\": 1\n  },\n  \"mango\": [\n    {\n      \"a\": 2,\n      \"b\": 1\n    }\n  ],\n  \"zebra\": 1\n}",
+        "to_vec_len": 57
+      },
+      "input": "{\"zebra\":1,\"apple\":{\"y\":1,\"x\":2},\"mango\":[{\"b\":1,\"a\":2}]}",
+      "kind": "value_roundtrip"
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":{},\"b\":[]}",
+        "pretty": "{\n  \"a\": {},\n  \"b\": []\n}",
+        "to_vec_len": 15
+      },
+      "input": "{\"b\":[],\"a\":{}}",
+      "kind": "value_roundtrip"
+    },
+    {
+      "expected": {
+        "compact": "[[],{},[{}],[[]]]",
+        "pretty": "[\n  [],\n  {},\n  [\n    {}\n  ],\n  [\n    []\n  ]\n]",
+        "to_vec_len": 17
+      },
+      "input": "[[],{},[{}],[[]]]",
+      "kind": "value_roundtrip"
+    },
+    {
+      "expected": {
+        "compact": "{\"a\":[1,2,{\"b\":[]}],\"c\":\"x\"}",
+        "pretty": "{\n  \"a\": [\n    1,\n    2,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": \"x\"\n}",
+        "to_vec_len": 28
+      },
+      "input": "{\"a\":[1,2,{\"b\":[]}],\"c\":\"x\"}",
+      "kind": "value_roundtrip"
+    },
+    {
+      "expected": {
+        "compact": "[1,[2,[3]]]",
+        "pretty": "[\n  1,\n  [\n    2,\n    [\n      3\n    ]\n  ]\n]",
+        "to_vec_len": 11
+      },
+      "input": "[1,[2,[3]]]",
+      "kind": "value_roundtrip"
+    },
+    {
+      "as_value_compact": "{\"Mango\":null,\"aa\":2,\"apple\":\"é\\n\",\"inner\":{\"a\":2,\"z\":1},\"list\":[{\"a\":4,\"z\":3}],\"yy\":1,\"zebra\":1}",
+      "compact": "{\"zebra\":1,\"apple\":\"é\\n\",\"Mango\":null,\"inner\":{\"z\":1,\"a\":2},\"list\":[{\"z\":3,\"a\":4}],\"aa\":2,\"yy\":1}",
+      "kind": "derive_struct",
+      "label": "Order{zebra,apple,Mango(rename,None),skipped(skip None),inner{z,a},list,flatten extra}",
+      "pretty": "{\n  \"zebra\": 1,\n  \"apple\": \"é\\n\",\n  \"Mango\": null,\n  \"inner\": {\n    \"z\": 1,\n    \"a\": 2\n  },\n  \"list\": [\n    {\n      \"z\": 3,\n      \"a\": 4\n    }\n  ],\n  \"aa\": 2,\n  \"yy\": 1\n}"
+    },
+    {
+      "expected": "{\"kind\":\"alpha\",\"text\":\"x\"}",
+      "kind": "derive_misc",
+      "label": "Tagged::Alpha"
+    },
+    {
+      "expected": "{\"kind\":\"beta_gamma\",\"n\":7,\"flag\":true}",
+      "kind": "derive_misc",
+      "label": "Tagged::BetaGamma"
+    },
+    {
+      "expected": "{\"kind\":\"unit\"}",
+      "kind": "derive_misc",
+      "label": "Tagged::Unit"
+    },
+    {
+      "expected": "\"up\"",
+      "kind": "derive_misc",
+      "label": "Plain::Up"
+    },
+    {
+      "expected": "\"down\"",
+      "kind": "derive_misc",
+      "label": "Plain::Down"
+    },
+    {
+      "expected": "[1,\"a\"]",
+      "kind": "derive_misc",
+      "label": "Tup(1,\"a\")"
+    },
+    {
+      "expected": "[1,\"a\",null]",
+      "kind": "derive_misc",
+      "label": "(1,\"a\",null)"
+    },
+    {
+      "expected": "1",
+      "kind": "derive_misc",
+      "label": "Some(Some(1))"
+    },
+    {
+      "expected": "null",
+      "kind": "derive_misc",
+      "label": "Option<u8>::None"
+    },
+    {
+      "expected": "null",
+      "kind": "derive_misc",
+      "label": "unit ()"
+    },
+    {
+      "expected": "{\"1\":3,\"2\":1,\"10\":2}",
+      "kind": "derive_misc",
+      "label": "HashMap-like BTreeMap<u8,u8>"
+    },
+    {
+      "expected": "[\"a\",\"é\",\"\\\"\",\"\\u0000\"]",
+      "kind": "derive_misc",
+      "label": "Vec<char>"
+    },
+    {
+      "expected": "[0,255]",
+      "kind": "derive_misc",
+      "label": "bytes as Vec<u8>"
+    }
+  ],
+  "count": 719,
+  "family": "serde_json",
+  "host_os": "macos",
+  "notes": "Library-behaviour vectors for P5. f64/f32: input is the IEEE bit pattern (hex), expected is serde_json::to_string (ryu shortest; non-finite -> null). parse_str: expected has compact/pretty re-serialisation or the error message/line/column. Object keys in Value are sorted (no preserve_order). 'expected' strings are exact bytes.",
+  "reference": "shibacode 0.1.375"
+}

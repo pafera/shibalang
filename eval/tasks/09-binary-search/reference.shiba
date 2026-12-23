@@ -1,0 +1,39 @@
+use std::io
+
+fn search(items: &Vec<i64>, query: i64, probes: &mut i64) -> Result<usize, usize> {
+    let mut lo: usize = 0
+    let mut hi = items.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        *probes += 1
+        if items[mid] == query {
+            return Ok(mid)
+        } else if items[mid] < query {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    Err(lo)
+}
+
+fn main() {
+    let mut lines = io::stdin().lines()
+    let first = lines.next().unwrap().unwrap()
+    let items: Vec<i64> = first.split(" ").map(
+        fn(w: &str) -> i64 { w.parse::<i64>().unwrap() },
+    ).collect()
+    let mut probes = 0
+    for line in lines {
+        let query = line.unwrap().trim().parse::<i64>().unwrap()
+        match search(&items, query, &mut probes) {
+            Ok(i) => {
+                println("{query} found at {i}")
+            }
+            Err(i) => {
+                println("{query} not found, insert at {i}")
+            }
+        }
+    }
+    println("probes {probes}")
+}

@@ -1,0 +1,9 @@
+encode aaabccddddde
+encode x
+encode WWWWWWWWWWWWBWWWWWWWWWWWWBBBWWWWWWWWWWWWWWWWWWWWWWWWBWWWWWWWWWWWWWW
+encode abcabc
+encode zzzzzzzzzzzzzzz!
+decode 3a1b2c5d1e
+decode 12W1B12W3B24W1B14W
+decode 1x
+decode 10-2+

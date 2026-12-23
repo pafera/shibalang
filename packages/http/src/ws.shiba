@@ -1,0 +1,808 @@
+//! WebSocket (RFC 6455): the handshake, the frames and the close codes.
+//!
+//! Two halves that share one frame codec. The server half answers through
+//! [`server::Response::upgrade`]: `ws::accept` writes the `101` and hands the
+//! socket, with whatever bytes were already read past the request head, to an
+//! `on_open` callback. The client half is [`connect`], a blocking `ws://`
+//! client for tests and tools that masks every frame it sends.
+//!
+//! What the RFC requires and this module does: the server refuses an unmasked
+//! client frame and masks nothing it sends (close 1002); the client masks
+//! every frame with `std::random`; FIN and continuation frames reassemble one
+//! message; a control frame is never fragmented and never over 125 bytes
+//! (1002); text must be valid UTF-8 (1007); a message past the limit closes
+//! with 1009; a close handshake echoes the code; a ping is answered with a
+//! pong without reaching the caller.
+//!
+//! One worker thread is held for the life of an upgraded connection, so the
+//! server's `Limits.max_connections` counts it until the socket closes.
+use std::boxed::Box
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::io
+use std::io::Read
+use std::net::SocketAddr
+use std::net::TcpStream
+use std::option::Option
+use std::result::Result
+use std::str
+use std::string::String
+use std::sync::Arc
+use std::sync::Mutex
+use std::vec::Vec
+
+use b64::base64::Engine
+use digest::sha1::sha1
+
+use pkg::server::Request
+use pkg::server::Response
+use pkg::url::host_header
+use pkg::url::parse_url
+use pkg::url::resolve
+
+/// The GUID RFC 6455 §1.3 appends to the client's key.
+pub const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// The largest message and frame a connection accepts unless `Limits` says
+/// otherwise: 64 MiB, the GUI host's own ceiling.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024
+
+/// How large a message and a single frame may get.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// The most bytes one message (all its fragments together) may hold.
+    pub max_message_bytes: usize
+    /// The most bytes one frame may hold.
+    pub max_frame_bytes: usize
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_message_bytes: MAX_MESSAGE_BYTES,
+            max_frame_bytes: MAX_MESSAGE_BYTES,
+        }
+    }
+}
+
+/// Why a WebSocket operation failed.
+pub struct WsError {
+    /// What went wrong, for a log or an error page.
+    pub message: String
+    /// The close code this failure closes the connection with, when it does.
+    pub close_code: Option<u16>
+}
+
+impl WsError {
+    /// A failure that does not close the connection itself.
+    pub fn new(message: &str) -> WsError {
+        WsError {
+            message: message.to_string(),
+            close_code: None,
+        }
+    }
+    /// A protocol failure: the connection closes with `code`.
+    fn closing(code: u16, message: &str) -> WsError {
+        WsError {
+            message: message.to_string(),
+            close_code: Some(code),
+        }
+    }
+}
+
+impl Debug for WsError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            &format("WsError {{ message: {:?}, close_code: {:?} }}", self.message, self.close_code),
+        )
+    }
+}
+
+impl std::fmt::Display for WsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WsError {}
+
+/// One message the peer sent.
+#[derive(Debug)]
+pub enum Message {
+    /// A whole text message, already checked as UTF-8.
+    Text(String)
+    /// A whole binary message.
+    Binary(Vec<u8>)
+    /// The peer's close frame, and the code and reason it carried.
+    Close(Option<(u16, String)>)
+}
+
+/// The writing half of a connection: `Send` and `Clone`, so a worker thread
+/// can answer while the reader loop keeps receiving. Every frame goes out
+/// whole, under one mutex, so two writers never interleave a frame.
+#[derive(Clone)]
+pub struct WsWriter {
+    stream: Arc<Mutex<TcpStream>>
+    /// Whether outgoing frames are masked: the client masks, the server does
+    /// not.
+    mask: bool
+    /// Set once a Close frame has gone out, so no clone can send another one or
+    /// a data frame after it (RFC 6455 5.5.1).
+    closed: Arc<Mutex<bool>>
+}
+
+impl WsWriter {
+    /// Send a text message.
+    pub fn send_text(&self, text: &str) -> Result<(), WsError> {
+        self.send(0x1, text.as_bytes())
+    }
+    /// Send a binary message.
+    pub fn send_binary(&self, bytes: &[u8]) -> Result<(), WsError> {
+        self.send(0x2, bytes)
+    }
+    /// Send a close frame carrying `code` and `reason` (at most 123 bytes of
+    /// reason: a control frame is never over 125).
+    pub fn close(&self, code: u16, reason: &str) -> Result<(), WsError> {
+        self.send_close(&close_payload(code, reason))
+    }
+    /// Send a close frame with no code at all, which is what a peer that sent
+    /// a bare close gets back.
+    pub fn close_empty(&self) -> Result<(), WsError> {
+        self.send_close(&Vec::new())
+    }
+    /// Whether a Close frame has already gone out.
+    pub fn is_closed(&self) -> bool {
+        *self.closed.lock()
+    }
+    /// The one place a Close frame is written: the flag and the write are under
+    /// the same lock, so two clones cannot both pass the check.
+    fn send_close(&self, payload: &[u8]) -> Result<(), WsError> {
+        let mut done = self.closed.lock()
+        if *done {
+            return Ok(())
+        }
+        *done = true
+        let frame = encode_frame(0x8, payload, self.mask)
+        let held = self.stream.lock()
+        match held.send_all(frame.as_slice()) {
+            Ok(()) => Ok(())
+            Err(error) => Err(WsError::new(&format("the frame could not be sent: {error}")))
+        }
+    }
+    /// One frame, written whole.
+    fn send(&self, opcode: u8, payload: &[u8]) -> Result<(), WsError> {
+        if *self.closed.lock() {
+            return Err(WsError::new("the connection is closed"))
+        }
+        let frame = encode_frame(opcode, payload, self.mask)
+        let held = self.stream.lock()
+        match held.send_all(frame.as_slice()) {
+            Ok(()) => Ok(())
+            Err(error) => Err(WsError::new(&format("the frame could not be sent: {error}")))
+        }
+    }
+}
+
+/// A connection, from either end.
+pub struct WebSocket {
+    reader: Reader
+    writer: WsWriter
+    limits: Limits
+    /// A server requires every frame it receives to be masked; a client
+    /// requires none to be.
+    expect_mask: bool
+    closed: bool
+}
+
+impl WebSocket {
+    /// A server-side connection over an upgraded socket.
+    pub(package) fn server(stream: TcpStream, leftover: Vec<u8>) -> WebSocket {
+        WebSocket::new(stream, leftover, true)
+    }
+    fn new(stream: TcpStream, leftover: Vec<u8>, expect_mask: bool) -> WebSocket {
+        // The writer's copy is made first: `stream` moves into the reader below,
+        // and the error arm has nothing left to fall back on.
+        let copy = stream.try_clone()
+        let writer = WsWriter {
+            stream: Arc::new(
+                Mutex::new(
+                    match copy {
+                        Ok(copy) => copy
+                        Err(_) => stream.try_clone().unwrap()
+                    },
+                ),
+            ),
+            mask: !expect_mask,
+            closed: Arc::new(Mutex::new(false)),
+        }
+        WebSocket {
+            reader: Reader {
+                stream,
+                buffer: leftover,
+            },
+            writer,
+            limits: Limits::default(),
+            expect_mask,
+            closed: false,
+        }
+    }
+    /// Replace the limits. They are checked as frames arrive, so a caller that
+    /// wants a smaller message sets them before its first `recv`.
+    pub fn limits(mut self, limits: Limits) -> WebSocket {
+        self.limits = limits
+        self
+    }
+    /// The writing half, cloned for another thread.
+    pub fn try_clone(&self) -> WsWriter {
+        self.writer.clone()
+    }
+    /// The writing half as this connection holds it.
+    pub fn writer(&self) -> WsWriter {
+        self.writer.clone()
+    }
+    /// Send a text message.
+    pub fn send_text(&self, text: &str) -> Result<(), WsError> {
+        self.writer.send_text(text)
+    }
+    /// Send a binary message.
+    pub fn send_binary(&self, bytes: &[u8]) -> Result<(), WsError> {
+        self.writer.send_binary(bytes)
+    }
+    /// Send a close frame and remember that this side closed.
+    pub fn close(&mut self, code: u16, reason: &str) -> Result<(), WsError> {
+        self.closed = true
+        self.writer.close(code, reason)
+    }
+    /// The next message, blocking until one arrives, the peer closes, or the
+    /// protocol is broken. A ping is answered with a pong and never returned.
+    pub fn recv(&mut self) -> Result<Message, WsError> {
+        if self.closed {
+            return Err(WsError::new("the connection is closed"))
+        }
+        let mut assembled: Vec<u8> = Vec::new()
+        // 0: no message in progress; 1 or 2: the opcode it started with.
+        let mut kind: u8 = 0
+        loop {
+            let frame = match self.read_frame() {
+                Ok(frame) => frame
+                Err(error) => return Err(self.fail(error))
+            }
+            match frame.opcode {
+                0x0 => {
+                    if kind == 0 {
+                        return Err(
+                            self.fail(
+                                WsError::closing(1002, "a continuation frame with no message"),
+                            ),
+                        )
+                    }
+                    assembled.extend_from_slice(frame.payload.as_slice())
+                    if assembled.len() > self.limits.max_message_bytes {
+                        return Err(self.fail(WsError::closing(1009, "the message is too large")))
+                    }
+                    if frame.fin {
+                        return self.finish_message(kind, assembled)
+                    }
+                }
+                0x1 => {
+                    if kind != 0 {
+                        return Err(
+                            self.fail(WsError::closing(1002, "a new message before the last ended")),
+                        )
+                    }
+                    // The limit is on the whole message, so a single frame -- which
+                    // is a whole message -- is checked here as well as on
+                    // continuations.
+                    if frame.payload.len() > self.limits.max_message_bytes {
+                        return Err(self.fail(WsError::closing(1009, "the message is too large")))
+                    }
+                    if frame.fin {
+                        return self.finish_message(1, frame.payload)
+                    }
+                    kind = 1
+                    assembled = frame.payload
+                }
+                0x2 => {
+                    if kind != 0 {
+                        return Err(
+                            self.fail(WsError::closing(1002, "a new message before the last ended")),
+                        )
+                    }
+                    // The limit is on the whole message, so a single frame -- which
+                    // is a whole message -- is checked here as well as on
+                    // continuations.
+                    if frame.payload.len() > self.limits.max_message_bytes {
+                        return Err(self.fail(WsError::closing(1009, "the message is too large")))
+                    }
+                    if frame.fin {
+                        return self.finish_message(2, frame.payload)
+                    }
+                    kind = 2
+                    assembled = frame.payload
+                }
+                0x8 => return self.peer_closed(frame.payload)
+                // A ping is answered here and never reaches the caller.
+                0x9 => {
+                    if let Err(error) = self.writer.send(0xA, frame.payload.as_slice()) {
+                        return Err(self.fail(error))
+                    }
+                }
+                // A pong needs no answer.
+                0xA => {}
+                _ => {
+                    return Err(self.fail(WsError::closing(1002, "an unknown frame opcode")))
+                }
+            }
+        }
+    }
+    /// A whole message: text is checked as UTF-8.
+    fn finish_message(&mut self, kind: u8, payload: Vec<u8>) -> Result<Message, WsError> {
+        if kind == 2 {
+            return Ok(Message::Binary(payload))
+        }
+        match String::from_utf8(payload) {
+            Ok(text) => Ok(Message::Text(text))
+            Err(_) => Err(self.fail(WsError::closing(1007, "a text message is not UTF-8")))
+        }
+    }
+    /// The peer sent a close: echo its code and report it.
+    fn peer_closed(&mut self, payload: Vec<u8>) -> Result<Message, WsError> {
+        self.closed = true
+        if payload.is_empty() {
+            let _ = self.writer.close_empty()
+            return Ok(Message::Close(None))
+        }
+        if payload.len() == 1 {
+            let _ = self.writer.close(1002, "a close frame of one byte")
+            return Err(WsError::closing(1002, "a close frame of one byte"))
+        }
+        let code = ((payload[0] as u16) << 8) | payload[1] as u16
+        if !valid_close_code(code) {
+            let _ = self.writer.close(1002, "an invalid close code")
+            return Err(WsError::closing(1002, "an invalid close code"))
+        }
+        let rest = payload.slice(2, payload.len())
+        let Ok(text) = str::from_utf8(rest) else {
+            let _ = self.writer.close(1007, "the close reason is not UTF-8")
+            return Err(WsError::closing(1007, "the close reason is not UTF-8"))
+        }
+        let reason = text.to_string()
+        let _ = self.writer.close(code, &reason)
+        Ok(Message::Close(Some((code, reason))))
+    }
+    /// Report `error` to the caller, closing the connection with its code
+    /// first when it names one.
+    fn fail(&mut self, error: WsError) -> WsError {
+        self.closed = true
+        if let Some(code) = error.close_code {
+            let _ = self.writer.close(code, &error.message)
+        }
+        error
+    }
+    /// One frame, header and payload, checked against the RFC.
+    fn read_frame(&mut self) -> Result<Frame, WsError> {
+        self.reader.fill(2)?
+        let head = self.reader.take(2)
+        let first = head[0]
+        let second = head[1]
+        let fin = (first & 0x80) != 0
+        if (first & 0x70) != 0 {
+            return Err(WsError::closing(1002, "a frame set an RSV bit"))
+        }
+        let opcode = first & 0x0f
+        let masked = (second & 0x80) != 0
+        if masked != self.expect_mask {
+            let why = if self.expect_mask {
+                "a client frame was not masked"
+            } else {
+                "the server masked a frame"
+            }
+            return Err(WsError::closing(1002, why))
+        }
+        let mut len = (second & 0x7f) as usize
+        if len == 126 {
+            self.reader.fill(2)?
+            let wide = self.reader.take(2)
+            len = ((wide[0] as usize) << 8) | wide[1] as usize
+            if len < 126 {
+                return Err(
+                    WsError::closing(1002, "a length in the wide form that fits the short one"),
+                )
+            }
+        } else if len == 127 {
+            self.reader.fill(8)?
+            let wide = self.reader.take(8)
+            if (wide[0] & 0x80) != 0 {
+                return Err(WsError::closing(1002, "a frame length with its top bit set"))
+            }
+            // Four bytes of a 64-bit length would be past any limit this
+            // package can hold, and shifting them into a `usize` is not
+            // portable, so they are refused rather than computed.
+            if wide[0] != 0 || wide[1] != 0 || wide[2] != 0 || wide[3] != 0 {
+                return Err(WsError::closing(1009, "the frame is too large"))
+            }
+            len = 0
+            for at in 4..8 {
+                len = (len << 8) | wide[at] as usize
+            }
+            if len < 65536 {
+                return Err(
+                    WsError::closing(1002, "a length in the wide form that fits the short one"),
+                )
+            }
+        }
+        let control = opcode >= 0x8
+        if control {
+            if !fin {
+                return Err(WsError::closing(1002, "a fragmented control frame"))
+            }
+            if len > 125 {
+                return Err(WsError::closing(1002, "a control frame over 125 bytes"))
+            }
+        }
+        if len > self.limits.max_frame_bytes {
+            return Err(WsError::closing(1009, "the frame is too large"))
+        }
+        let mut key = [0u8; 4]
+        if masked {
+            self.reader.fill(4)?
+            let held = self.reader.take(4)
+            key[0] = held[0]
+            key[1] = held[1]
+            key[2] = held[2]
+            key[3] = held[3]
+        }
+        self.reader.fill(len)?
+        let mut payload = self.reader.take(len)
+        if masked {
+            for i in 0..payload.len() {
+                payload[i] = payload[i] ^ key[i % 4]
+            }
+        }
+        Ok(
+            Frame {
+                fin,
+                opcode,
+                payload,
+            },
+        )
+    }
+}
+
+/// One frame as it came off the wire.
+struct Frame {
+    fin: bool
+    opcode: u8
+    payload: Vec<u8>
+}
+
+/// The bytes of a close frame: the code, then at most 123 bytes of reason.
+fn close_payload(code: u16, reason: &str) -> Vec<u8> {
+    let mut payload: Vec<u8> = Vec::new()
+    payload.push(((code >> 8) & 255) as u8)
+    payload.push((code & 255) as u8)
+    // A control frame is never over 125 bytes and the code takes two, so the
+    // reason gets 123. The cut is on a char boundary: half a UTF-8 sequence is
+    // a 1007 from the peer.
+    let mut end = 0
+    for (at, ch) in reason.char_indices() {
+        let next = at + ch.len_utf8()
+        if next > 123 {
+            break
+        }
+        end = next
+    }
+    payload.extend_from_slice(reason.as_bytes().slice(0, end))
+    payload
+}
+
+/// The close codes RFC 6455 §7.4 allows a peer to send.
+fn valid_close_code(code: u16) -> bool {
+    match code {
+        1000 => true
+        1001 => true
+        1002 => true
+        1003 => true
+        1007 => true
+        1008 => true
+        1009 => true
+        1010 => true
+        1011 => true
+        // 1012 (service restart), 1013 (try again later) and 1014 (bad gateway)
+        // are IANA-registered and a peer may send them.
+        1012 => true
+        1013 => true
+        1014 => true
+        _ => code >= 3000 && code <= 4999
+    }
+}
+
+/// One frame as the wire carries it: unmasked for a server, masked for a
+/// client.
+fn encode_frame(opcode: u8, payload: &[u8], mask: bool) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(payload.len() + 14)
+    out.push(0x80 | opcode)
+    let len = payload.len()
+    let flag: u8 = if mask {
+        0x80
+    } else {
+        0
+    }
+    if len < 126 {
+        out.push(flag | len as u8)
+    } else if len < 65536 {
+        out.push(flag | 126)
+        out.push(((len >> 8) & 255) as u8)
+        out.push((len & 255) as u8)
+    } else {
+        out.push(flag | 127)
+        let mut shift = 56
+        while shift > 0 {
+            out.push(((len >> shift) & 255) as u8)
+            shift -= 8
+        }
+        out.push((len & 255) as u8)
+    }
+    if mask {
+        let mut key = [0u8; 4]
+        std::random::fill(&mut key)
+        for byte in key {
+            out.push(byte)
+        }
+        for (i, &item) in payload.iter().enumerate() {
+            out.push(item ^ key[i % 4])
+        }
+    } else {
+        out.extend_from_slice(payload)
+    }
+    out
+}
+
+/// A socket's read buffer, so bytes read past a head or a frame are kept.
+struct Reader {
+    stream: TcpStream
+    buffer: Vec<u8>
+}
+
+impl Reader {
+    /// Read until the buffer holds at least `want` bytes.
+    fn fill(&mut self, want: usize) -> Result<(), WsError> {
+        if self.buffer.len() >= want {
+            return Ok(())
+        }
+        let mut scratch = [0u8; 8192]
+        while self.buffer.len() < want {
+            match self.stream.read(&mut scratch) {
+                Ok(0) => {
+                    return Err(WsError::new("the peer closed the connection"))
+                }
+                Ok(count) => self.buffer.extend_from_slice(&scratch[..count])
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue
+                    }
+                    return Err(WsError::new(&format("the connection failed: {error}")))
+                }
+            }
+        }
+        Ok(())
+    }
+    /// The first `count` buffered bytes, removed.
+    fn take(&mut self, count: usize) -> Vec<u8> {
+        self.buffer.drain(0..count).collect()
+    }
+    /// Everything buffered after the first `count` bytes, removed.
+    fn into_parts(self) -> (TcpStream, Vec<u8>) {
+        let Reader { stream, buffer } = self
+        (stream, buffer)
+    }
+}
+
+/// Whether `request` asks for a WebSocket upgrade (RFC 6455 §4.2.1).
+pub fn is_upgrade(request: &Request) -> bool {
+    if request.method != "GET" {
+        return false
+    }
+    // RFC 6455 4.2.1 asks for HTTP/1.1 or later; an HTTP/1.0 client cannot be
+    // upgraded.
+    if request.version.0 < 1 || (request.version.0 == 1 && request.version.1 < 1) {
+        return false
+    }
+    let Some(value) = request.header("Upgrade") else {
+        return false
+    }
+    if !value.eq_ignore_ascii_case("websocket") {
+        return false
+    }
+    if !request.headers.has_token("Connection", "upgrade") {
+        return false
+    }
+    let Some(value) = request.header("Sec-WebSocket-Version") else {
+        return false
+    }
+    if value.trim() != "13" {
+        return false
+    }
+    match request.header("Sec-WebSocket-Key") {
+        Some(key) => key_is_sixteen_bytes(key)
+        None => false
+    }
+}
+
+/// Whether `key` is base64 for exactly 16 bytes.
+fn key_is_sixteen_bytes(key: &str) -> bool {
+    match Engine::Standard.decode(key.trim()) {
+        Ok(bytes) => bytes.len() == 16
+        Err(_) => false
+    }
+}
+
+/// `base64(SHA-1(key + GUID))`: what the `101` answers with.
+pub fn accept_key(client_key: &str) -> String {
+    let mut text = String::with_capacity(client_key.len() + GUID.len())
+    text.push_str(client_key)
+    text.push_str(GUID)
+    let digest = sha1(text.as_bytes())
+    Engine::Standard.encode(&digest)
+}
+
+/// Answer an upgrade request: `101` plus the accept key, with `on_open` run on
+/// the worker thread once the socket is a WebSocket. A request that is not an
+/// upgrade gets `400`.
+pub fn accept(request: &Request, on_open: Box<dyn FnOnce(WebSocket) + Send>) -> Response {
+    if !is_upgrade(request) {
+        let mut response = Response::text("this endpoint speaks WebSocket (RFC 6455) only")
+        response.status = 400
+        return response
+    }
+    let key = request.header("Sec-WebSocket-Key").unwrap_or("")
+    let mut response = Response::new(101)
+    response.headers.add("Upgrade", "websocket")
+    response.headers.add("Connection", "Upgrade")
+    response.headers.add("Sec-WebSocket-Accept", &accept_key(key))
+    Response::upgrade(
+        response,
+        Box::new(
+            move fn(stream: TcpStream, leftover: Vec<u8>) {
+                // After the upgrade `recv` blocks until data or close, so the
+                // server's idle timeout goes away.
+                let _ = stream.set_read_timeout(None)
+                on_open(WebSocket::server(stream, leftover))
+            },
+        ),
+    )
+}
+
+/// Open a `ws://` connection to `url`, sending `headers` with the handshake.
+pub fn connect(url: &str, headers: &[(&str, &str)]) -> Result<WebSocket, WsError> {
+    let target = parse_url(url).map_err(fn(why) { WsError::new(&why) })?
+    if target.scheme != "ws" {
+        return Err(WsError::new(&format("only ws:// is spoken here, not {}://", target.scheme)))
+    }
+    let addrs = resolve(&target.host, target.port).map_err(fn(why) { WsError::new(&why) })?
+    let mut stream = open_any(&addrs)?
+    let mut key_bytes = [0u8; 16]
+    std::random::fill(&mut key_bytes)
+    let key = Engine::Standard.encode(&key_bytes)
+    let mut request = String::new()
+    request.push_str(&format("GET {} HTTP/1.1\r\n", target.path))
+    request.push_str(&format("Host: {}\r\n", host_header(&target)))
+    request.push_str("Upgrade: websocket\r\n")
+    request.push_str("Connection: Upgrade\r\n")
+    request.push_str(&format("Sec-WebSocket-Key: {key}\r\n"))
+    request.push_str("Sec-WebSocket-Version: 13\r\n")
+    for (name, value) in headers {
+        request.push_str(&format("{name}: {value}\r\n"))
+    }
+    request.push_str("\r\n")
+    if stream.send_all(request.as_bytes()).is_err() {
+        return Err(WsError::new("the handshake could not be sent"))
+    }
+    let mut reader = Reader {
+        stream,
+        buffer: Vec::new(),
+    }
+    let head = read_head(&mut reader)?
+    check_handshake(&head, &key)?
+    let (stream, buffer) = reader.into_parts()
+    Ok(WebSocket::new(stream, buffer, false))
+}
+
+/// The first address that accepts a connection.
+fn open_any(addrs: &[SocketAddr]) -> Result<TcpStream, WsError> {
+    let mut last = String::from("no address to connect to")
+    for addr in addrs {
+        match TcpStream::connect_addr(*addr) {
+            Ok(stream) => return Ok(stream)
+            Err(error) => last = format("the connection failed: {error}")
+        }
+    }
+    Err(WsError::new(&last))
+}
+
+/// The byte offset just past the first `\r\n\r\n` in `buffer`.
+fn head_end(buffer: &[u8]) -> Option<usize> {
+    let mut at = 0
+    while at + 3 < buffer.len() {
+        if &buffer[at..at + 4] == b"\r\n\r\n" {
+            return Some(at + 4)
+        }
+        at += 1
+    }
+    None
+}
+
+/// Read a response head: up to its blank line, and nothing past it.
+///
+/// The search is over the bytes, not over a lossy string: an obs-text header
+/// byte is legal in a head, and `from_utf8_lossy` turns each one into three
+/// bytes, so a string offset would drain past the blank line and eat the first
+/// frame.
+fn read_head(reader: &mut Reader) -> Result<String, WsError> {
+    let mut scratch = [0u8; 4096]
+    loop {
+        if let Some(end) = head_end(reader.buffer.as_slice()) {
+            let head = String::from_utf8_lossy(reader.buffer.slice(0, end - 4))
+            reader.buffer.drain(0..end)
+            return Ok(head)
+        }
+        if reader.buffer.len() > 64 * 1024 {
+            return Err(WsError::new("the handshake answer is too large"))
+        }
+        match reader.stream.read(&mut scratch) {
+            Ok(0) => return Err(WsError::new("the peer closed during the handshake"))
+            Ok(count) => reader.buffer.extend_from_slice(&scratch[..count])
+            Err(error) => {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue
+                }
+                return Err(WsError::new(&format("the handshake answer failed: {error}")))
+            }
+        }
+    }
+}
+
+/// Whether `head` is the `101` answering `key`.
+fn check_handshake(head: &str, key: &str) -> Result<(), WsError> {
+    let mut lines = head.split("\r\n")
+    let Some(status_line) = lines.next() else {
+        return Err(WsError::new("the handshake answer is empty"))
+    }
+    let mut parts = status_line.split(' ')
+    let version = parts.next().unwrap_or("")
+    let code = parts.next().unwrap_or("")
+    if !version.starts_with("HTTP/1.") {
+        return Err(WsError::new(&format("not an HTTP answer: {status_line}")))
+    }
+    if code != "101" {
+        return Err(WsError::new(&format("the server answered {code}, not 101")))
+    }
+    let mut upgrade = String::new()
+    let mut connection = String::new()
+    let mut accept = String::new()
+    for line in lines {
+        let Some(colon) = line.find(':') else {
+            continue
+        }
+        let name = line[..colon].trim()
+        let value = line[colon + 1..].trim()
+        if name.eq_ignore_ascii_case("upgrade") {
+            upgrade = value.to_string()
+        } else if name.eq_ignore_ascii_case("connection") {
+            connection = value.to_string()
+        } else if name.eq_ignore_ascii_case("sec-websocket-accept") {
+            accept = value.to_string()
+        }
+    }
+    if !upgrade.eq_ignore_ascii_case("websocket") {
+        return Err(WsError::new("the 101 does not upgrade to websocket"))
+    }
+    // A client MUST fail the connection when the 101 lacks this (4.1).
+    if !connection.to_lowercase().split(',').any(fn(t) { t.trim() == "upgrade" }) {
+        return Err(WsError::new("the 101 does not say Connection: Upgrade"))
+    }
+    if accept != accept_key(key) {
+        return Err(WsError::new("the 101 carries the wrong Sec-WebSocket-Accept"))
+    }
+    Ok(())
+}

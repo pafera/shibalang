@@ -1,0 +1,47 @@
+
+using namespace System.Management.Automation
+using namespace System.Management.Automation.Language
+
+Register-ArgumentCompleter -Native -CommandName 'tool' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $commandElements = $commandAst.CommandElements
+    $command = @(
+        'tool'
+        for ($i = 1; $i -lt $commandElements.Count; $i++) {
+            $element = $commandElements[$i]
+            if ($element -isnot [StringConstantExpressionAst] -or
+                $element.StringConstantType -ne [StringConstantType]::BareWord -or
+                $element.Value.StartsWith('-') -or
+                $element.Value -eq $wordToComplete) {
+                break
+        }
+        $element.Value
+    }) -join ';'
+
+    $completions = @(switch ($command) {
+        'tool' {
+            [CompletionResult]::new('-a', '-a', [CompletionResultType]::ParameterName, 'Alpha''s [value]: $HOME')
+            [CompletionResult]::new('--alpha', '--alpha', [CompletionResultType]::ParameterName, 'Alpha''s [value]: $HOME')
+            [CompletionResult]::new('--alp', '--alp', [CompletionResultType]::ParameterName, 'Alpha''s [value]: $HOME')
+            [CompletionResult]::new('--delta', '--delta', [CompletionResultType]::ParameterName, 'Delta.')
+            [CompletionResult]::new('--eps', '--eps', [CompletionResultType]::ParameterName, 'Eps.')
+            [CompletionResult]::new('--mode', '--mode', [CompletionResultType]::ParameterName, 'Mode.')
+            [CompletionResult]::new('-b', '-b', [CompletionResultType]::ParameterName, 'Beta flag')
+            [CompletionResult]::new('--beta', '--beta', [CompletionResultType]::ParameterName, 'Beta flag')
+            [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'Count.')
+            [CompletionResult]::new('--ghost', '--ghost', [CompletionResultType]::ParameterName, 'Ghost.')
+            [CompletionResult]::new('--plain', '--plain', [CompletionResultType]::ParameterName, 'plain')
+            [CompletionResult]::new('--vis', '--vis', [CompletionResultType]::ParameterName, 'Vis.')
+            [CompletionResult]::new('--visible', '--visible', [CompletionResultType]::ParameterName, 'Vis.')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('-V', '-V ', [CompletionResultType]::ParameterName, 'Print version')
+            [CompletionResult]::new('--version', '--version', [CompletionResultType]::ParameterName, 'Print version')
+            break
+        }
+    })
+
+    $completions.Where{ $_.CompletionText -like "$wordToComplete*" } |
+        Sort-Object -Property ListItemText
+}

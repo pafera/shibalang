@@ -1,0 +1,427 @@
+//! Variance of a definition's lifetime and type parameters, so a
+//! constraint on `Vec<&'a T>` becomes one on `'a`.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_hir::DefId;
+use shiba_typeck::GlobalCtxt;
+use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyKind};
+
+pub(super) use shiba_typeck::{Var, Variances};
+
+/// What a closure's body needs of the regions its type and signature name,
+/// numbered `0..` as: static, the function's lifetimes, then the rest.
+#[derive(Debug, Clone)]
+pub(crate) struct Summary {
+    pub(super) env: Ty,
+    pub(super) inputs: Vec<Ty>,
+    pub(super) output: Ty,
+    pub(super) named: u32,
+    pub(super) count: u32,
+    /// (long, short).
+    pub(super) needs: Vec<(u32, u32)>,
+    /// (summary var, type parameter index) for every parameter this
+    /// closure's `Build` numbered, so the parent maps them back to its own.
+    pub(super) params: Vec<(u32, u32)>,
+    /// (summary var, erased projection), mapped back the same way.
+    pub(super) projs: Vec<(u32, Ty)>,
+}
+
+pub(crate) type Summaries = FxHashMap<DefId, std::sync::Arc<Summary>>;
+
+/// The variances of the lifetime and type parameters of `def`.
+///
+/// Memoized in `GlobalCtxt`, not a thread-local: a daemon or a test binary
+/// reuses the thread across packages, where `DefId`s collide, and a wrong
+/// variance is unsound.
+pub(crate) fn variances(ctxt: &GlobalCtxt<'_>, def: DefId) -> Variances {
+    if let Some(found) = ctxt.variances(def) {
+        return found;
+    }
+    let mut guess: FxHashMap<DefId, (Vec<Var>, Vec<Var>)> = FxHashMap::default();
+    loop {
+        let before = guess.clone();
+        let mut seen = FxHashSet::default();
+        variance_of(ctxt, def, &mut guess, &mut seen);
+        if guess == before {
+            break;
+        }
+    }
+    ctxt.store_variances(&guess);
+    ctxt.variances(def).unwrap_or_else(|| {
+        let generics = ctxt.generics_of(def);
+        std::sync::Arc::new((
+            vec![Var::Inv; generics.lifetimes.len()],
+            vec![Var::Inv; generics.params.len()],
+        ))
+    })
+}
+
+fn variance_of(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+    guess: &mut FxHashMap<DefId, (Vec<Var>, Vec<Var>)>,
+    seen: &mut FxHashSet<DefId>,
+) {
+    if !seen.insert(def) {
+        return;
+    }
+    let generics = ctxt.generics_of(def);
+    let (lifetimes, params) = (generics.lifetimes.len(), generics.params.len());
+    if shiba_typeck::in_std(ctxt, def) {
+        let all = if shiba_typeck::invariant_std(ctxt, def) {
+            Var::Inv
+        } else {
+            Var::Co
+        };
+        guess.insert(def, (vec![all; lifetimes], vec![all; params]));
+        return;
+    }
+    guess
+        .entry(def)
+        .or_insert_with(|| (vec![Var::Bi; lifetimes], vec![Var::Bi; params]));
+    let Some(adt) = ctxt.adt_def(def) else {
+        return;
+    };
+    for variant in &adt.variants {
+        for field in &variant.fields {
+            let mut uses = (vec![Var::Bi; lifetimes], vec![Var::Bi; params]);
+            variance_in(ctxt, field.ty, Var::Co, &mut uses, guess, seen);
+            let own = guess.get_mut(&def).unwrap_or_else(|| unreachable!());
+            for (a, b) in own.0.iter_mut().zip(uses.0) {
+                *a = a.join(b);
+            }
+            for (a, b) in own.1.iter_mut().zip(uses.1) {
+                *a = a.join(b);
+            }
+        }
+    }
+}
+
+fn variance_in(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    at: Var,
+    uses: &mut (Vec<Var>, Vec<Var>),
+    guess: &mut FxHashMap<DefId, (Vec<Var>, Vec<Var>)>,
+    seen: &mut FxHashSet<DefId>,
+) {
+    let tcx = ctxt.tcx();
+    let region = |region: Region, at: Var, uses: &mut (Vec<Var>, Vec<Var>)| {
+        if let Region::Param(index) = region {
+            if let Some(slot) = uses.0.get_mut(index as usize) {
+                *slot = slot.join(at);
+            }
+        }
+    };
+    match tcx.kind(ty) {
+        TyKind::Param(index, _) => {
+            if let Some(slot) = uses.1.get_mut(index as usize) {
+                *slot = slot.join(at);
+            }
+        }
+        TyKind::Ref(r, m, inner) => {
+            region(r, at, uses);
+            let at = if m.is_mut() { Var::Inv } else { at };
+            variance_in(ctxt, inner, at, uses, guess, seen);
+        }
+        TyKind::Ptr(m, inner) => {
+            let at = if m.is_mut() { Var::Inv } else { at };
+            variance_in(ctxt, inner, at, uses, guess, seen);
+        }
+        TyKind::Adt(id, substs) => {
+            let (regions, tys) = if let Some(found) = ctxt.variances(id) {
+                (*found).clone()
+            } else {
+                variance_of(ctxt, id, guess, seen);
+                guess.get(&id).cloned().unwrap_or_default()
+            };
+            let (mut r, mut t) = (0, 0);
+            for arg in &substs.0 {
+                match arg {
+                    GenericArg::Region(own) => {
+                        region(
+                            *own,
+                            at.then(regions.get(r).copied().unwrap_or(Var::Inv)),
+                            uses,
+                        );
+                        r += 1;
+                    }
+                    GenericArg::Ty(own) => {
+                        let at = at.then(tys.get(t).copied().unwrap_or(Var::Inv));
+                        variance_in(ctxt, *own, at, uses, guess, seen);
+                        t += 1;
+                    }
+                }
+            }
+        }
+        TyKind::Tuple(items) => {
+            for item in items {
+                variance_in(ctxt, item, at, uses, guess, seen);
+            }
+        }
+        TyKind::Array(item, _) | TyKind::Slice(item) => {
+            variance_in(ctxt, item, at, uses, guess, seen);
+        }
+        TyKind::FnPtr(inputs, output) => {
+            for input in inputs {
+                variance_in(ctxt, input, at.then(Var::Contra), uses, guess, seen);
+            }
+            variance_in(ctxt, output, at, uses, guess, seen);
+        }
+        // `dyn Tr<..> + 'r`: covariant in `'r`, invariant in the rest.
+        TyKind::Dyn(_, _, own) => {
+            region(own, at, uses);
+            for part in ty.walk(tcx) {
+                variance_in(ctxt, part, Var::Inv, uses, guess, seen);
+            }
+        }
+        _ => {
+            for part in ty.walk(tcx) {
+                variance_in(ctxt, part, Var::Inv, uses, guess, seen);
+            }
+            let mut found = Vec::new();
+            regions_of(tcx, ty, &mut found);
+            for r in found {
+                region(r, Var::Inv, uses);
+            }
+        }
+    }
+}
+
+/// The regions of `ty` in order, a `fn`'s own excluded.
+pub(super) fn regions_of(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
+    match tcx.kind_ref(ty) {
+        TyKind::Ref(region, _, inner) => {
+            out.push(*region);
+            regions_of(tcx, *inner, out);
+        }
+        TyKind::Adt(_, substs)
+        | TyKind::FnDef(_, substs)
+        | TyKind::Closure(_, substs)
+        | TyKind::Opaque(_, substs)
+        | TyKind::Projection { substs, .. } => {
+            for arg in &substs.0 {
+                match arg {
+                    GenericArg::Region(region) => out.push(*region),
+                    GenericArg::Ty(ty) => regions_of(tcx, *ty, out),
+                }
+            }
+        }
+        TyKind::Dyn(refs, bindings, region) => {
+            for reference in refs {
+                for arg in &reference.substs.0 {
+                    match arg {
+                        GenericArg::Region(region) => out.push(*region),
+                        GenericArg::Ty(ty) => regions_of(tcx, *ty, out),
+                    }
+                }
+            }
+            out.push(*region);
+            for (_, ty) in bindings {
+                regions_of(tcx, *ty, out);
+            }
+        }
+        TyKind::Tuple(items) => items.iter().for_each(|&ty| regions_of(tcx, ty, out)),
+        TyKind::Array(inner, _) | TyKind::Slice(inner) | TyKind::Ptr(_, inner) => {
+            regions_of(tcx, *inner, out);
+        }
+        TyKind::FnPtr(inputs, output) => {
+            for &ty in inputs.iter().chain([output]) {
+                regions_of(tcx, ty, out);
+            }
+        }
+        _ => {}
+    }
+    // Erased regions left are a `fn` type's own.
+    out.retain(|region| {
+        *region != Region::Erased || !matches!(tcx.kind_ref(ty), TyKind::FnPtr(..))
+    });
+}
+
+pub(super) fn vars_of(tcx: &TyCtxt<'_>, ty: Ty) -> Vec<u32> {
+    let mut regions = Vec::new();
+    regions_of(tcx, ty, &mut regions);
+    regions
+        .into_iter()
+        .filter_map(|region| match region {
+            Region::Infer(RegionVar(var)) => Some(var),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn is_fn_trait(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
+    matches!(ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce"))
+}
+
+/// Where a `dyn` with no written region stands.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Site {
+    Plain,
+    /// Behind a reference of this region.
+    Behind(Region),
+}
+
+/// `ty` with each region replaced by `f`; `fn` types keep their elided ones.
+/// A `dyn` and an opaque type get a region argument.
+pub(super) fn map(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    site: Site,
+    bound: bool,
+    f: &mut dyn FnMut(Region) -> Region,
+) -> Ty {
+    let tcx = ctxt.tcx();
+    let map_args = |substs: &Substs, bound: bool, f: &mut dyn FnMut(Region) -> Region| {
+        Substs(
+            substs
+                .0
+                .iter()
+                .map(|arg| match *arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(map(ctxt, ty, Site::Plain, bound, f)),
+                    GenericArg::Region(Region::Erased) if bound => *arg,
+                    GenericArg::Region(region) => GenericArg::Region(f(region)),
+                })
+                .collect(),
+        )
+    };
+    let kind = match tcx.kind(ty) {
+        TyKind::Ref(region, m, inner) => {
+            let region = if bound && region == Region::Erased {
+                region
+            } else {
+                f(region)
+            };
+            TyKind::Ref(region, m, map(ctxt, inner, Site::Behind(region), bound, f))
+        }
+        TyKind::Ptr(m, inner) => TyKind::Ptr(m, map(ctxt, inner, Site::Plain, bound, f)),
+        TyKind::Slice(inner) => TyKind::Slice(map(ctxt, inner, Site::Plain, bound, f)),
+        TyKind::Array(inner, len) => TyKind::Array(map(ctxt, inner, Site::Plain, bound, f), len),
+        TyKind::Tuple(items) => TyKind::Tuple(
+            items
+                .into_iter()
+                .map(|ty| map(ctxt, ty, Site::Plain, bound, f))
+                .collect(),
+        ),
+        TyKind::Adt(id, substs) => {
+            let mut substs = map_args(&substs, bound, f);
+            // Typeck may leave a type's lifetimes out.
+            let want = ctxt.generics_of(id).lifetimes.len();
+            let have = substs
+                .0
+                .iter()
+                .filter(|arg| matches!(arg, GenericArg::Region(_)))
+                .count();
+            for _ in have..want {
+                let region = if bound {
+                    Region::Erased
+                } else {
+                    f(Region::Erased)
+                };
+                substs.0.insert(have, GenericArg::Region(region));
+            }
+            TyKind::Adt(id, substs)
+        }
+        TyKind::FnDef(id, substs) => TyKind::FnDef(id, map_args(&substs, bound, f)),
+        TyKind::Closure(id, substs) => TyKind::Closure(id, map_args(&substs, bound, f)),
+        TyKind::Projection {
+            trait_,
+            substs,
+            name,
+        } => TyKind::Projection {
+            trait_,
+            substs: map_args(&substs, bound, f),
+            name,
+        },
+        TyKind::Opaque(id, substs) => {
+            let own = substs.0.iter().rev().find_map(|arg| match arg {
+                GenericArg::Region(region @ Region::Infer(_)) => Some(*region),
+                _ => None,
+            });
+            let mut args = map_args(
+                &Substs(
+                    substs
+                        .0
+                        .iter()
+                        .filter(|arg| matches!(arg, GenericArg::Ty(_)))
+                        .copied()
+                        .collect(),
+                ),
+                bound,
+                f,
+            );
+            args.0
+                .push(GenericArg::Region(f(own.unwrap_or(Region::Erased))));
+            TyKind::Opaque(id, args)
+        }
+        TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
+            inputs
+                .into_iter()
+                .map(|ty| map(ctxt, ty, Site::Plain, true, f))
+                .collect(),
+            map(ctxt, output, Site::Plain, true, f),
+        ),
+        TyKind::Dyn(refs, bindings, region) => {
+            let calls = refs.iter().any(|r| is_fn_trait(ctxt, r.trait_));
+            let refs: Vec<TraitRef> = refs
+                .into_iter()
+                .map(|mut reference| {
+                    reference.substs = map_args(&reference.substs, bound || calls, f);
+                    reference
+                })
+                .collect();
+            // Behind `&'r`, an unwritten region is `'r` (Rust's default).
+            let region = match (region, site) {
+                (Region::Erased, Site::Behind(outer)) => outer,
+                (Region::Erased, _) if bound => region,
+                _ => f(region),
+            };
+            let bindings = bindings
+                .into_iter()
+                .map(|(def, ty)| (def, map(ctxt, ty, Site::Plain, bound || calls, f)))
+                .collect();
+            TyKind::Dyn(refs, bindings, region)
+        }
+        _ => return ty,
+    };
+    tcx.intern(kind)
+}
+
+/// `ty` as typeck knows it.
+pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
+    /// Inside a `fn` type an erased region reads as elided (bound), so
+    /// a free one there (`'static`, a named one, a variable) erases to
+    /// `'static`: still free, and typeck's selection ignores which.
+    struct Erase(u32);
+    impl shiba_types::Folder for Erase {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let inside = matches!(tcx.kind(ty), TyKind::FnPtr(..));
+            let was_static = matches!(
+                tcx.kind_ref(ty),
+                TyKind::Dyn(.., Region::Static | Region::Infer(RegionVar(0)))
+            );
+            self.0 += u32::from(inside);
+            let ty = shiba_types::fold_ty(self, tcx, ty);
+            self.0 -= u32::from(inside);
+            match tcx.kind(ty) {
+                // The `'static` default stays, as typeck lowered it.
+                TyKind::Dyn(refs, bindings, Region::Erased) if was_static => {
+                    tcx.intern(TyKind::Dyn(refs, bindings, Region::Static))
+                }
+                TyKind::Opaque(id, mut substs) => {
+                    substs.0.retain(|arg| matches!(arg, GenericArg::Ty(_)));
+                    tcx.intern(TyKind::Opaque(id, substs))
+                }
+                _ => ty,
+            }
+        }
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            if self.0 > 0 && region != Region::Erased {
+                Region::Static
+            } else {
+                Region::Erased
+            }
+        }
+    }
+    shiba_types::Folder::fold_ty(&mut Erase(0), tcx, ty)
+}

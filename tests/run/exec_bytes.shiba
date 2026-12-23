@@ -1,0 +1,29 @@
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! ff41
+//! 0
+//! exit: 0
+//! wasm: skip process spawning (arg_os is a P0007 stub on wasm32-wasip1)
+// A child's argument keeps bytes that are not UTF-8: `arg_os` copies them and
+// the runtime hands them to the child unchanged.
+use std::ffi::OsStr
+use std::process::Command
+
+fn main() {
+    let mut raw: Vec<u8> = Vec::new()
+    raw.push(255)
+    raw.push(65)
+    let mut command = Command::new("sh")
+    command.arg("-c")
+    command.arg("printf %s \"$1\" | od -An -tx1 | tr -d ' \\n'; echo")
+    command.arg("sh")
+    command.arg_os(OsStr::from_bytes(raw.as_slice()))
+    match command.status() {
+        Ok(status) => {
+            println("{}", status.code().unwrap_or(-1))
+        }
+        Err(_) => {
+            println("failed")
+        }
+    }
+}

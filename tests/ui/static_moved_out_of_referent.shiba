@@ -1,0 +1,29 @@
+// A closure fed `&mut T` that moves a `T` out of it (`Vec::remove`)
+// returns what `T` holds, not the borrow: a `'static` destination checks
+// the referent's loans, not the reference's.
+use std::sync::Mutex
+
+fn moved_out() -> usize {
+    let script: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(vec![("a", "b")])
+    let next: Option<(&'static str, &'static str)> = script.with_mut(
+        fn(s) {
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.remove(0))
+            }
+        },
+    )
+    next.map_or(0, fn(p) { p.0.len() })
+}
+
+fn moved_out_short() -> usize {
+    let s = format("secret-{}", 42)
+    let m: Mutex<Vec<&str>> = Mutex::new(vec![s.as_str()])
+    let n: Option<&'static str> = m.with_mut(fn(v) { v.pop() }) //~ E0805 23:35
+    n.map_or(0, fn(t) { t.len() })
+}
+
+fn main() {
+    println("{} {}", moved_out(), moved_out_short())
+}

@@ -1,0 +1,33 @@
+//! stdout:
+//! 6
+//! 1 5
+//! 11
+//! 2
+//! 0
+//! exit: 0
+use std::cell::Cell
+use std::cell::RefCell
+use std::ops::Deref
+use std::ops::DerefMut
+
+fn main() {
+    let cell = Cell::new(5)
+    cell.set(cell.get() + 1)
+    println("{}", cell.get())
+    let old = cell.replace(1)
+    println("{} {}", cell.get(), old - 1)
+    let shared = RefCell::new(10)
+    {
+        let mut writer = shared.borrow_mut()
+        *writer.deref_mut() = 11
+    }
+    {
+        let first = shared.borrow()
+        let second = shared.borrow()
+        println("{}", *first.deref())
+        println("{}", *second.deref() - 9)
+    }
+    let mut again = shared.borrow_mut()
+    *again.deref_mut() = 0
+    println("{}", *again.deref())
+}

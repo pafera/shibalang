@@ -1,0 +1,36 @@
+use std::collections::HashMap
+use std::fmt::Display
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+struct E { name: &'static str, n: String }
+fn o1(v: &[E], k: &str) -> &'static str { v.iter().find(fn(e) { e.n == k }).map(fn(e) { e.name }).unwrap_or("none") }
+fn o2(v: &[E], k: &str) -> Option<&'static str> { v.iter().find_map(fn(e) { if e.n == k { Some(e.name) } else { None } }) }
+fn o3(m: &HashMap<String, &'static str>, k: &str) -> &'static str { m.get(k).copied().unwrap_or("d") }
+fn o4(m: &HashMap<String, &'static str>) -> Vec<&'static str> { let mut v = vec!["a"]; v.extend(m.values().copied()); v.sort(); v }
+fn o5(m: &HashMap<&str, &'static str>) -> Vec<&'static str> { m.values().copied().chain(Some("x")).collect() }
+fn o6(s: &str) -> &'static str { let mut x = "a"; for c in s.chars() { if c == 'b' { x = "b" } }; x }
+fn o7(s: &str) -> &'static str { match lookup(s) { Some(x) => x, None => "n" } }
+fn o8<'a>(s: &'a str) -> &'a str { lookup(s).unwrap_or(s) }
+fn o9(s: &str) -> usize { let x = lookup(s).unwrap_or(s); let y = keep("a"); x.len() + y }
+fn o10(s: &str) -> String { let x = if s.is_empty() { "empty" } else { s }; format!("{x}") }
+fn o11(s: &str) -> Box<dyn Display> { let x = if s.is_empty() { "empty" } else { "full" }; Box::new(x) }
+fn o12(s: &str) -> Vec<&'static str> { let mut v = vec!["a"]; if v.contains(&s) { v.push("b") }; v }
+fn o13(v: &mut Vec<&'static str>, s: &str) -> usize { v.retain(fn(x) { *x != s }); v.iter().position(fn(x) { *x == s }).unwrap_or(0) }
+fn o14(s: &str) -> &'static str { let x = if s.is_empty() { "e" } else { s }; if x.len() > 2 { "long" } else { "short" } }
+fn o15(s: &str, m: &HashMap<&'static str, &'static str>) -> &'static str { let k = if s.is_empty() { "e" } else { s }; m.get(k).copied().unwrap_or("z") }
+fn o16(s: &str) -> Vec<&'static str> { let k = lookup(s).unwrap_or(s); ["a", "b"].into_iter().filter(fn(x) { *x == k }).collect() }
+fn o17(s: &str) -> usize { let k = lookup(s).unwrap_or(s); let f = fn(y) { keep("q") + y + k.len() }; f(2) }
+fn o18(s: &str) -> Option<&'static str> { let k = lookup(s).unwrap_or(s); ["a", "b"].iter().copied().find(fn(x) { *x == k }) }
+fn o19(s: &str, t: &[(&'static str, i64)]) -> &'static str { t.iter().find(fn((a, _)) { *a == s }).map(fn((a, _)) { *a }).unwrap_or("none") }
+fn o20(s: &str, t: &[(&'static str, i64)]) -> &'static str { for (a, _) in t { if *a == s { return a } }; "n" }
+fn o21(t: &[(&str, &'static str)], s: &str) -> &'static str { t.iter().find(fn((a, _)) { *a == s }).map(fn((_, b)) { *b }).unwrap_or("none") }
+fn o22(s: &str) -> &'static str { let r = if s.len() > 3 { Ok("a") } else { Err(s) }; match r { Ok(x) => x, Err(e) => "err" } }
+fn o23(s: &str) -> (&'static str, &str) { let p = ("k", s); p }
+fn o24(s: &str) -> &'static str { let p = ("k", s); p.0 }
+fn o25(s: &str) -> &'static str { let mut best = ("k", s); best = ("j", s); best.0 }
+fn o26(s: &str) -> &'static str { ["a", "b"].iter().copied().min_by_key(fn(x) { if *x == s { 0 } else { 1 } }).unwrap() }
+fn o27(s: &str) -> &'static str { let mut m = HashMap::new(); m.insert(s, "v"); m.get(s).copied().unwrap() }
+fn o28(s: &str) -> Vec<(&str, &'static str)> { let mut v = Vec::new(); v.push((s, "v")); v.push((s, lookup(s).unwrap_or("w"))); v }
+fn o29(s: &str) -> Result<&'static str, String> { lookup(s).ok_or_else(fn() { s.to_string() }) }
+fn o30(s: &str) -> &'static str { std::cmp::max("a", lookup(s).unwrap_or("b")) }
+fn main() { println("{}", o1(&[E { name: "q", n: "k".to_string() }], "k")) }

@@ -1,0 +1,27 @@
+//! windows: skip Unix signals (no Windows equivalent)
+//! stdout:
+//! caught Some(User1)
+//! next None
+//! reset true
+//! exit: 0
+//! wasm: skip signals (std::signal is a P0007 stub on wasm32-wasip1)
+// A caught signal arrives once, through the pipe the handler writes to, and
+// `try_next` finds nothing left.
+
+use std::process
+use std::process::Command
+use std::signal
+use std::signal::Signal
+use std::time::Duration
+
+fn main() {
+    let signals = signal::catch(&[Signal::User1]).unwrap()
+    let mut kill = Command::new("kill")
+    kill.arg("-USR1")
+    kill.arg(format("{}", process::id()).as_str())
+    let sent = kill.status().unwrap()
+    println("caught {:?}", signals.wait_timeout(Duration::from_secs(2)))
+    println("next {:?}", signals.try_next())
+    signal::reset(Signal::User1)
+    println("reset {}", sent.success())
+}

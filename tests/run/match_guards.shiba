@@ -1,0 +1,29 @@
+//! stdout:
+//! zero
+//! negative
+//! small
+//! big
+//! exit: 0
+fn classify(n: i32) -> &'static str {
+    match n {
+        0 => {
+            "zero"
+        }
+        x if x < 0 => {
+            "negative"
+        }
+        x if x < 10 => {
+            "small"
+        }
+        _ => {
+            "big"
+        }
+    }
+}
+
+fn main() {
+    println("{}", classify(0))
+    println("{}", classify(-5))
+    println("{}", classify(4))
+    println("{}", classify(40))
+}

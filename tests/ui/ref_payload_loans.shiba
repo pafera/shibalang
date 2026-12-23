@@ -1,0 +1,78 @@
+// `ref n` into an enum payload that holds no borrow carries only the owner's own loan.
+fn ok_ref() {
+    let mut x = 1
+    let e = Some((&x, 1))
+    match e {
+        Some((_, ref n)) => {
+            x = 5
+            show(n)
+        }
+        _ => { x = 0 }
+    }
+}
+
+fn ok_mut_ref() {
+    let mut x = 1
+    let mut e = Some((&x, 1))
+    match e {
+        Some((_, ref mut n)) => {
+            x = 5
+            *n = 2
+        }
+        _ => { x = 0 }
+    }
+}
+
+fn bad_held() {
+    let mut x = 1
+    let e = Some((&x, 1))
+    match e {
+        Some((ref r, _)) => {
+            x = 5
+//~ E0804 31:13
+            show(r)
+        }
+        _ => { x = 0 }
+    }
+}
+
+fn bad_owner() {
+    let mut o = Some(1)
+    match o {
+        Some(ref n) => {
+            o = None
+//~ E0804 43:13
+            show(n)
+        }
+        None => { o = Some(2) }
+    }
+}
+
+fn show(n: &i32) {
+    let _m = n
+}
+
+fn ok_result() {
+    let mut x = 1
+    let e: Result<(&i32, i32), &i32> = Ok((&x, 1))
+    match e {
+        Ok((_, ref n)) => {
+            x = 5
+            show(n)
+        }
+        Err(_) => { x = 0 }
+    }
+}
+
+fn bad_err() {
+    let mut x = 1
+    let e: Result<i32, &i32> = Err(&x)
+    match e {
+        Err(ref r) => {
+            x = 5
+//~ E0804 72:13
+            show(r)
+        }
+        Ok(_) => { x = 0 }
+    }
+}

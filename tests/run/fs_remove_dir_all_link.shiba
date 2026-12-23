@@ -1,0 +1,92 @@
+//! windows: skip creates a symlink, which needs Developer Mode or privilege on Windows (also Unix modes/errnos)
+//! stdout:
+//! link removed true outside kept true
+//! tree gone true outside intact true fifo true
+//! missing NotFound
+//! plain NotADirectory true
+//! exit: 0
+//! wasm: skip dirfd (Dir is Unsupported on wasm32-wasip1)
+// `remove_dir_all` never follows a symbolic link, at any depth, and
+// never resolves a path a second time: the walk opens each directory by name
+// relative to its parent's descriptor.
+
+use std::env
+use std::ffi::OsString
+use std::fs
+use std::process::Command
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let base = env::temp_dir().join(format("shiba_rda_link_{stamp}").as_str())
+    fs::create_dir(base.as_path()).unwrap()
+    let outside = base.join("outside")
+    fs::create_dir(outside.as_path()).unwrap()
+    fs::write(outside.join("keep").as_path(), "keep").unwrap()
+    // A link at the top of the path is removed; what it names is left alone.
+    let root = base.join("root")
+    fs::create_dir(root.as_path()).unwrap()
+    let top_link = root.join("link")
+    fs::symlink(outside.as_path(), top_link.as_path()).unwrap()
+    let removed = fs::remove_dir_all(top_link.as_path()).is_ok()
+    println(
+        "link removed {} outside kept {}",
+        removed && fs::symlink_metadata(top_link.as_path()).is_err(),
+        fs::symlink_metadata(outside.join("keep").as_path()).is_ok(),
+    )
+    // A link a hundred levels down, a FIFO, an empty directory, a name that is
+    // not UTF-8 and a deep chain: all gone, `outside` untouched.
+    let tree = base.join("tree")
+    fs::create_dir(tree.as_path()).unwrap()
+    let mut deep = tree.join("a")
+    let mut level = 0
+    while level < 100 {
+        deep = deep.join(format("d{level}").as_str())
+        level = level + 1
+    }
+    fs::create_dir_all(deep.as_path()).unwrap()
+    fs::write(deep.join("leaf").as_path(), "x").unwrap()
+    fs::symlink(outside.as_path(), deep.join("up").as_path()).unwrap()
+    let empty = tree.join("empty")
+    fs::create_dir(empty.as_path()).unwrap()
+    // A name that is not UTF-8 where the platform accepts one (macOS refuses).
+    let mut odd = OsString::from_bytes(tree.as_str().as_bytes())
+    odd.push(&[111u8, 255u8])
+    if fs::write(&odd, "y").is_err() {
+        fs::write(tree.join("odd").as_path(), "y").unwrap()
+    }
+    // A FIFO is not a directory: it is unlinked, never opened.
+    let pipe = tree.join("pipe")
+    let mut maker = Command::new("mkfifo")
+    maker.arg(pipe.as_str())
+    let made = maker.status().is_ok()
+    let walked = fs::remove_dir_all(tree.as_path())
+    println(
+        "tree gone {} outside intact {} fifo {}",
+        walked.is_ok() && fs::symlink_metadata(tree.as_path()).is_err(),
+        fs::symlink_metadata(outside.join("keep").as_path()).is_ok(),
+        made,
+    )
+    let _ = made
+    // A missing path is still `NotFound`.
+    match fs::remove_dir_all(base.join("gone").as_path()) {
+        Ok(()) => {
+            println("missing removed")
+        }
+        Err(error) => {
+            println("missing {:?}", error.kind())
+        }
+    }
+    // A plain file is left in place, as Rust leaves it.
+    let plain = base.join("plain")
+    fs::write(plain.as_path(), "x").unwrap()
+    match fs::remove_dir_all(plain.as_path()) {
+        Ok(()) => {
+            println("plain removed")
+        }
+        Err(error) => {
+            println("plain {:?} {}", error.kind(), fs::symlink_metadata(plain.as_path()).is_ok())
+        }
+    }
+    fs::remove_dir_all(base.as_path()).unwrap()
+}

@@ -1,0 +1,5 @@
+[package]
+name = "rk_rust_version"
+version = "0.1.0"
+# //~ E1003
+rust-version = "1.70"

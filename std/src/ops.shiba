@@ -1,0 +1,488 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::fmt::Debug
+use std::hash::Hash
+use std::marker::Copy
+use std::option::Option
+
+/// The place of `a += &b` on a primitive: the compiler calls this where Rust
+/// calls `AddAssign::add_assign`, so both borrows are live at one call.
+pub fn assigned_by_ref<'a, T>(place: &'a mut T, _value: &T) -> &'a mut T {
+    place
+}
+
+/// A half-open interval of values.
+pub struct Range<T> {
+    pub start: T
+    pub end: T
+}
+
+/// An interval with both ends included, written `start..=end`.
+pub struct RangeInclusive<T> {
+    pub start: T
+    pub end: T
+    /// Set once iteration has yielded `end`.
+    pub exhausted: bool
+}
+
+/// The values from `start` on, written `start..`.
+pub struct RangeFrom<T> { pub start: T }
+
+/// The values below `end`, written `..end`.
+pub struct RangeTo<T> { pub end: T }
+
+/// The values up to and including `end`, written `..=end`.
+pub struct RangeToInclusive<T> { pub end: T }
+
+/// Every value, written `..`.
+pub struct RangeFull {}
+
+/// One end of a range: kept, left out, or open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bound<T> {
+    Included(T)
+    Excluded(T)
+    Unbounded
+}
+
+/// A range of `T`, whichever of the range types or a pair of `Bound`s.
+pub trait RangeBounds<T> where T: ?Sized {
+    /// The start of the range.
+    fn start_bound(&self) -> Bound<&T>
+    /// The end of the range.
+    fn end_bound(&self) -> Bound<&T>
+    /// Whether `item` is in the range.
+    fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        let after = match self.start_bound() {
+            Bound::Included(start) => {
+                is_le(start.partial_cmp(item))
+            }
+            Bound::Excluded(start) => {
+                is_lt(start.partial_cmp(item))
+            }
+            Bound::Unbounded => {
+                true
+            }
+        }
+        after &&
+            match self.end_bound() {
+                Bound::Included(end) => {
+                    is_le(item.partial_cmp(end))
+                }
+                Bound::Excluded(end) => {
+                    is_lt(item.partial_cmp(end))
+                }
+                Bound::Unbounded => {
+                    true
+                }
+            }
+    }
+}
+
+fn is_lt(order: Option<Ordering>) -> bool {
+    order == Some(Ordering::Less)
+}
+
+fn is_le(order: Option<Ordering>) -> bool {
+    order == Some(Ordering::Less) || order == Some(Ordering::Equal)
+}
+
+impl<T> RangeBounds<T> for Range<T> {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Included(&self.start)
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Excluded(&self.end)
+    }
+}
+
+impl<T> RangeBounds<T> for RangeInclusive<T> {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Included(&self.start)
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Included(&self.end)
+    }
+}
+
+impl<T> RangeBounds<T> for RangeFrom<T> {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Included(&self.start)
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Unbounded
+    }
+}
+
+impl<T> RangeBounds<T> for RangeTo<T> {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Unbounded
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Excluded(&self.end)
+    }
+}
+
+impl<T> RangeBounds<T> for RangeToInclusive<T> {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Unbounded
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Included(&self.end)
+    }
+}
+
+impl<T> RangeBounds<T> for RangeFull where T: ?Sized {
+    fn start_bound(&self) -> Bound<&T> {
+        Bound::Unbounded
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        Bound::Unbounded
+    }
+}
+
+impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
+    fn start_bound(&self) -> Bound<&T> {
+        match &self.0 {
+            Bound::Included(start) => {
+                Bound::Included(start)
+            }
+            Bound::Excluded(start) => {
+                Bound::Excluded(start)
+            }
+            Bound::Unbounded => {
+                Bound::Unbounded
+            }
+        }
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        match &self.1 {
+            Bound::Included(end) => {
+                Bound::Included(end)
+            }
+            Bound::Excluded(end) => {
+                Bound::Excluded(end)
+            }
+            Bound::Unbounded => {
+                Bound::Unbounded
+            }
+        }
+    }
+}
+
+impl<'a, T> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) where T: ?Sized {
+    fn start_bound(&self) -> Bound<&T> {
+        self.0
+    }
+    fn end_bound(&self) -> Bound<&T> {
+        self.1
+    }
+}
+
+impl<T> Range<T> {
+    /// Whether `item` is in the range.
+    pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        RangeBounds::contains(self, item)
+    }
+}
+
+impl<T> RangeInclusive<T> {
+    /// Whether `item` is in the range.
+    pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        RangeBounds::contains(self, item)
+    }
+}
+
+impl<T> RangeFrom<T> {
+    /// Whether `item` is in the range.
+    pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        RangeBounds::contains(self, item)
+    }
+}
+
+impl<T> RangeTo<T> {
+    /// Whether `item` is in the range.
+    pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        RangeBounds::contains(self, item)
+    }
+}
+
+impl<T> RangeToInclusive<T> {
+    /// Whether `item` is in the range.
+    pub fn contains<U>(&self, item: &U) -> bool where T: PartialOrd<U>, U: PartialOrd<T> {
+        RangeBounds::contains(self, item)
+    }
+}
+
+/// A value that runs code when it goes out of scope.
+pub trait Drop {
+    /// Release what `self` owns.
+    fn drop(&mut self)
+}
+
+/// Addition.
+pub trait Add<Rhs> {
+    /// The type `self + rhs` has.
+    type Output
+    /// The sum.
+    fn add(self, rhs: Rhs) -> Self::Output
+}
+
+/// Subtraction.
+pub trait Sub<Rhs> {
+    /// The type `self - rhs` has.
+    type Output
+    /// The difference.
+    fn sub(self, rhs: Rhs) -> Self::Output
+}
+
+/// Multiplication.
+pub trait Mul<Rhs> {
+    /// The type `self * rhs` has.
+    type Output
+    /// The product.
+    fn mul(self, rhs: Rhs) -> Self::Output
+}
+
+/// Division.
+pub trait Div<Rhs> {
+    /// The type `self / rhs` has.
+    type Output
+    /// The quotient.
+    fn div(self, rhs: Rhs) -> Self::Output
+}
+
+/// Remainder.
+pub trait Rem<Rhs> {
+    /// The type `self % rhs` has.
+    type Output
+    /// The remainder.
+    fn rem(self, rhs: Rhs) -> Self::Output
+}
+
+/// Negation.
+pub trait Neg {
+    /// The type `-self` has.
+    type Output
+    /// The negation.
+    fn neg(self) -> Self::Output
+}
+
+/// Bitwise or logical negation.
+pub trait Not {
+    /// The type `!self` has.
+    type Output
+    /// The negation.
+    fn not(self) -> Self::Output
+}
+
+/// Bitwise and, `&`.
+pub trait BitAnd<Rhs> {
+    /// The type `self & rhs` has.
+    type Output
+    /// The result.
+    fn bitand(self, rhs: Rhs) -> Self::Output
+}
+
+/// Bitwise or, `|`.
+pub trait BitOr<Rhs> {
+    /// The type `self | rhs` has.
+    type Output
+    /// The result.
+    fn bitor(self, rhs: Rhs) -> Self::Output
+}
+
+/// Bitwise exclusive or, `^`.
+pub trait BitXor<Rhs> {
+    /// The type `self ^ rhs` has.
+    type Output
+    /// The result.
+    fn bitxor(self, rhs: Rhs) -> Self::Output
+}
+
+/// Left shift, `<<`.
+pub trait Shl<Rhs> {
+    /// The type `self << rhs` has.
+    type Output
+    /// The result.
+    fn shl(self, rhs: Rhs) -> Self::Output
+}
+
+/// Right shift, `>>`.
+pub trait Shr<Rhs> {
+    /// The type `self >> rhs` has.
+    type Output
+    /// The result.
+    fn shr(self, rhs: Rhs) -> Self::Output
+}
+
+/// Compound assignment with `+=`.
+pub trait AddAssign<Rhs> {
+    /// `self += rhs`.
+    fn add_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `-=`.
+pub trait SubAssign<Rhs> {
+    /// `self -= rhs`.
+    fn sub_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `*=`.
+pub trait MulAssign<Rhs> {
+    /// `self *= rhs`.
+    fn mul_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `/=`.
+pub trait DivAssign<Rhs> {
+    /// `self /= rhs`.
+    fn div_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `%=`.
+pub trait RemAssign<Rhs> {
+    /// `self %= rhs`.
+    fn rem_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `&=`.
+pub trait BitAndAssign<Rhs> {
+    /// `self &= rhs`.
+    fn bitand_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `|=`.
+pub trait BitOrAssign<Rhs> {
+    /// `self |= rhs`.
+    fn bitor_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `^=`.
+pub trait BitXorAssign<Rhs> {
+    /// `self ^= rhs`.
+    fn bitxor_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `<<=`.
+pub trait ShlAssign<Rhs> {
+    /// `self <<= rhs`.
+    fn shl_assign(&mut self, rhs: Rhs)
+}
+
+/// Compound assignment with `>>=`.
+pub trait ShrAssign<Rhs> {
+    /// `self >>= rhs`.
+    fn shr_assign(&mut self, rhs: Rhs)
+}
+
+/// Indexing with `[]`.
+pub trait Index<Idx> {
+    /// The type `self[index]` has.
+    type Output: ?Sized
+    /// The element at `index`.
+    fn index(&self, index: Idx) -> &Self::Output
+}
+
+/// Indexing with `[]` into a mutable place.
+pub trait IndexMut<Idx>: Index<Idx> {
+    /// The element at `index`, mutably.
+    fn index_mut(&mut self, index: Idx) -> &mut Self::Output
+}
+
+/// Dereferencing with `*`.
+pub trait Deref {
+    /// The type `*self` has.
+    type Target: ?Sized
+    /// The pointee.
+    fn deref(&self) -> &Self::Target
+}
+
+/// Dereferencing with `*` into a mutable place.
+pub trait DerefMut: Deref {
+    /// The pointee, mutably.
+    fn deref_mut(&mut self) -> &mut Self::Target
+}
+
+/// A value that can be called once, written `FnOnce(A, B) -> R`.
+pub trait FnOnce<Args, Output> {}
+
+/// A value that can be called more than once.
+pub trait FnMut<Args, Output>: FnOnce<Args, Output> {}
+
+/// A value that can be called without being changed.
+pub trait Fn<Args, Output>: FnMut<Args, Output> {}
+
+/// What `?` builds when the function's own type is not `Result`.
+///
+/// `?` on a `Result<T, E>` whose function returns `R` hands the `E` to
+/// `R::from_residual`, so a framework can make its own response type the end
+/// of a fallible chain instead of writing `match … { Err(e) => return … }`.
+pub trait FromResidual<E> {
+    /// The function's value, built from the error `?` caught.
+    fn from_residual(error: E) -> Self
+}
+
+/// An error tagged with a short code, made by `Result::or_code`.
+///
+/// `parse(x).or_code("invalid-request")?` in a function returning `R` hands
+/// the `Coded` to `R::from_residual`, so `R: FromResidual<Coded<E>>` builds
+/// its response from the code and the error.
+pub struct Coded<E> {
+    /// The code `or_code` was given.
+    pub code: &'static str
+    /// The error it tagged.
+    pub error: E
+}
+
+/// Whether an operation should stop early (`Break`) or go on (`Continue`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlFlow<B, C = ()> {
+    /// Go on, with a value.
+    Continue(C)
+    /// Stop now, with a value.
+    Break(B)
+}
+
+impl<B, C> ControlFlow<B, C> {
+    /// Whether this is `Break`.
+    pub fn is_break(&self) -> bool {
+        match self {
+            ControlFlow::Break(_) => {
+                true
+            }
+            ControlFlow::Continue(_) => {
+                false
+            }
+        }
+    }
+    /// Whether this is `Continue`.
+    pub fn is_continue(&self) -> bool {
+        !self.is_break()
+    }
+    /// The `Break` value, if it is one.
+    pub fn break_value(self) -> Option<B> {
+        match self {
+            ControlFlow::Break(value) => {
+                Some(value)
+            }
+            ControlFlow::Continue(_) => {
+                None
+            }
+        }
+    }
+    /// The `Continue` value, if it is one.
+    pub fn continue_value(self) -> Option<C> {
+        match self {
+            ControlFlow::Continue(value) => {
+                Some(value)
+            }
+            ControlFlow::Break(_) => {
+                None
+            }
+        }
+    }
+}

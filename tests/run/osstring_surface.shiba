@@ -1,0 +1,88 @@
+//! stdout:
+//! from &str: "x"
+//! from String: "xy"
+//! from &Path: "/tmp/a"
+//! from PathBuf: "/tmp/b"
+//! OsStr::new(&str): "ls"
+//! from_bytes still bytes: 2
+//! push: "/usr/bin:/bin"
+//! push OsString: "ab"
+//! Path::as_os_str: "/tmp/c"
+//! PathBuf::into_os_string: "/tmp/d"
+//! OsStr::to_os_string: "e"
+//! OsStr::to_owned push: "/tmp/x.db-wal"
+//! OsString::from &OsStr/OsStr: "/tmp/x.db" "e"
+//! eq: true true
+//! ord: Less Greater
+//! hash: true false
+//! lossy: f�g��h
+//! debug: "f\xF0\x90\x80g\xFF\xFEh"
+//! exit: 0
+// The `OsStr`/`OsString`/`Path` surface Rust code uses.
+use std::ffi::AsOsStr
+use std::ffi::OsStr
+use std::ffi::OsString
+use std::path::Path
+use std::path::PathBuf
+
+fn main() {
+    // `From` for the text and path types.
+    let a = OsString::from("x")
+    println("from &str: {a:?}")
+    let b = OsString::from(String::from("xy"))
+    println("from String: {b:?}")
+    let p = Path::new("/tmp/a")
+    println("from &Path: {:?}", OsString::from(p))
+    let q = PathBuf::from("/tmp/b")
+    println("from PathBuf: {:?}", OsString::from(q))
+    // `OsStr::new` takes text, as in Rust; the byte constructor is `from_bytes`.
+    println("OsStr::new(&str): {:?}", OsStr::new("ls"))
+    println("from_bytes still bytes: {}", OsStr::from_bytes(b"ab").len())
+    // `push` appends with nothing between the parts.
+    let mut path = OsString::from("/usr/bin")
+    path.push(":")
+    path.push(&OsString::from("/bin"))
+    println("push: {path:?}")
+    let mut joined = OsString::new()
+    joined.push(OsString::from("a"))
+    joined.push("b")
+    println("push OsString: {joined:?}")
+    // `as_os_str` through the trait on every name and path type.
+    let path = Path::new("/tmp/c")
+    println("Path::as_os_str: {:?}", path.as_os_str())
+    let owned = PathBuf::from("/tmp/d")
+    println("PathBuf::into_os_string: {:?}", owned.into_os_string())
+    println("OsStr::to_os_string: {:?}", OsStr::new("e").to_os_string())
+    // `to_owned` (Rust's `ToOwned for OsStr`) so a suffix can be pushed.
+    let db_path = Path::new("/tmp/x.db")
+    let mut sidecar = db_path.as_os_str().to_owned()
+    sidecar.push("-wal")
+    println("OsStr::to_owned push: {sidecar:?}")
+    let borrowed = db_path.as_os_str()
+    println(
+        "OsString::from &OsStr/OsStr: {:?} {:?}",
+        OsString::from(&borrowed),
+        OsString::from(OsStr::new("e")),
+    )
+    // `PartialEq`, `Ord` and `Hash` over the bytes.
+    println(
+        "eq: {} {}",
+        OsString::from("k") == OsStr::new("k"),
+        OsStr::new("k") == OsString::from("k"),
+    )
+    println(
+        "ord: {:?} {:?}",
+        OsStr::new("a").cmp(&OsStr::new("b")),
+        OsStr::new("b").cmp(&OsStr::new("a")),
+    )
+    let mut set: Vec<OsStr> = Vec::new()
+    set.push(OsStr::new("k"))
+    println("hash: {} {}", set.contains(&OsStr::new("k")), set.contains(&OsStr::new("j")))
+    // Lossy text and Debug of bytes that are not UTF-8.
+    let raw: [u8; 8] = [b'f', 0xF0, 0x90, 0x80, b'g', 0xFF, 0xFE, b'h']
+    let mut owned = Vec::new()
+    owned.extend_from_copy(&raw)
+    let name = OsString::from_vec(owned)
+    println("lossy: {}", name.to_string_lossy())
+    println("debug: {name:?}")
+}

@@ -1,0 +1,69 @@
+//! stdout:
+//! drop 1
+//! after 1
+//! drop 2
+//! after 2
+//! drop 3
+//! after 3
+//! drop 20
+//! drop 21
+//! drop 22
+//! total 33
+//! tail 30
+//! got 4 5 6
+//! end
+//! drop 6
+//! drop 5
+//! drop 4
+//! drop 30
+//! exit: 0
+use std::ops::Drop
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct Holder<'a> {
+    r: &'a N
+}
+
+fn mk(id: i32) -> N {
+    N { id: id }
+}
+
+fn main() {
+    // A temporary dies at the end of its statement.
+    let a = mk(1).id
+    println("after {a}")
+    mk(2)
+    println("after 2")
+    let _ = mk(3)
+    println("after 3")
+    // ...once per iteration in a loop.
+    let mut total: usize = 0
+    let mut i = 0
+    while i < 3 {
+        total += String::from("hello world").len()
+        let id = mk(20 + i).id
+        i += 1
+    }
+    println("total {total}")
+    // A block's value is moved out before the block's locals die.
+    let v = {
+        let z = mk(30)
+        z
+    }
+    println("tail {}", v.id)
+    // A borrowed temporary in a `let` lives to the end of the block.
+    let r = &mk(4)
+    let t = (&mk(5), 0)
+    let h = Holder { r: &mk(6) }
+    println("got {} {} {}", r.id, t.0.id, h.r.id)
+    println("end")
+}

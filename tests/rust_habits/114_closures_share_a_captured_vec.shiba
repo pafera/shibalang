@@ -1,0 +1,102 @@
+//! stdout:
+//! [1, 2, 3, 40, 5, 6, 1001, 1002, 1003, 1004, 1005, -7, -8, -9, 20]
+//! [1, 2, 103, 104, 105, -1, 1, 2, 103, 104, 105, -1]
+//! [1, 2]
+//! [[1, 0], [1, 0, 7]]
+//! [10, 11, 20, 21]
+//! ["a1", "a2"]
+//! [0, 1, 2]
+//! exit: 0
+
+// Closures mutating a captured `Vec`, passed as `&mut dyn FnMut`,
+// `&mut impl FnMut`, `&mut F` and by value, one after another; a closure
+// literal's parameter types come from an expected `&mut dyn FnMut(..)`.
+struct Ctx {
+    items: Vec<i32>,
+}
+
+fn each(items: &[i32], f: &mut dyn FnMut(i32)) {
+    for &i in items {
+        f(i);
+    }
+}
+
+fn each_impl(items: &[i32], f: &mut impl FnMut(i32)) {
+    for &i in items {
+        f(i);
+    }
+}
+
+fn each_gen<F: FnMut(i32)>(items: &[i32], f: &mut F) {
+    for &i in items {
+        f(i);
+    }
+}
+
+fn each_owned<F: FnMut(i32)>(items: &[i32], mut f: F) {
+    for &i in items {
+        f(i);
+    }
+}
+
+fn fill(out: &mut Vec<i32>) {
+    each(&[1, 2], &mut |x| out.push(x));
+    let mut a = |x: i32| out.push(x + 100);
+    each_impl(&[3], &mut a);
+    each_gen(&[4], &mut a);
+    each_owned(&[5], &mut a);
+    out.push(-1);
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    each(&[1, 2, 3], &mut |x| v.push(x));
+    each(&[4], &mut |x| v.push(x * 10));
+    each_impl(&[5], &mut |x| v.push(x));
+    each_gen(&[6], &mut |x| v.push(x));
+    let mut a = |x: i32| v.push(x + 1000);
+    each(&[1], &mut a);
+    each_impl(&[2], &mut a);
+    each_gen(&[3], &mut a);
+    each_owned(&[4], &mut a);
+    a(5);
+    let mut b = |x: i32| v.push(-x);
+    each(&[7, 8], &mut b);
+    let r = &mut b;
+    each_gen(&[9], r);
+    each_owned(&[10], |x| v.push(x * 2));
+    println!("{:?}", v);
+    let mut w = Vec::new();
+    fill(&mut w);
+    fill(&mut w);
+    println!("{:?}", w);
+    let mut ctx = Ctx { items: Vec::new() };
+    each(&[1], &mut |x| ctx.items.push(x));
+    each_impl(&[2], &mut |x| ctx.items.push(x));
+    println!("{:?}", ctx.items);
+    let mut grid = vec![vec![0; 2]; 2];
+    each(&[0, 1], &mut |i| grid[i as usize][0] += 1);
+    each(&[1], &mut |i| grid[i as usize].push(7));
+    println!("{:?}", grid);
+    let mut out = Vec::new();
+    let mut outer = |x: i32| {
+        let mut inner = |y: i32| out.push(y);
+        inner(x);
+        each_impl(&[x + 1], &mut inner);
+    };
+    each(&[10, 20], &mut outer);
+    println!("{:?}", out);
+    let mut log: Vec<String> = Vec::new();
+    {
+        let mut steps: Vec<Box<dyn FnMut(i32) + '_>> = Vec::new();
+        steps.push(Box::new(|x| log.push(format!("a{}", x))));
+        for s in steps.iter_mut() {
+            s(1);
+            each(&[2], &mut **s);
+        }
+    }
+    println!("{:?}", log);
+    let mut lens = Vec::new();
+    each(&[0, 0, 0], &mut |_x| lens.push(lens.len()));
+    println!("{:?}", lens);
+}

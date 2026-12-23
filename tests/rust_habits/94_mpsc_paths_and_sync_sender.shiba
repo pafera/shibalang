@@ -1,0 +1,60 @@
+//! stdout:
+//! [0, 1, 4, 9, 16]
+//! true
+//! full b
+//! Ok("a")
+//! true
+//! timeout
+//! true
+//! true
+//! exit: 0
+
+use std::sync::mpsc::{
+    channel, sync_channel, Receiver, RecvError, RecvTimeoutError, SendError, Sender, SyncSender,
+    TryRecvError, TrySendError,
+};
+use std::thread;
+use std::time::Duration;
+
+fn produce(tx: SyncSender<u32>, n: u32) {
+    for i in 0..n {
+        tx.send(i * i).unwrap();
+    }
+}
+
+fn drain(rx: &Receiver<u32>) -> Vec<u32> {
+    let mut out = Vec::new();
+    while let Ok(v) = rx.recv() {
+        out.push(v);
+    }
+    out
+}
+
+fn main() {
+    let (tx, rx): (SyncSender<u32>, Receiver<u32>) = sync_channel(2);
+    let worker = thread::spawn(move || produce(tx, 5));
+    println!("{:?}", drain(&rx));
+    worker.join().unwrap();
+    let e: Result<u32, RecvError> = rx.recv();
+    println!("{:?}", e.is_err());
+
+    let (small, slot) = sync_channel::<&str>(1);
+    small.try_send("a").unwrap();
+    match small.try_send("b") {
+        Err(TrySendError::Full(v)) => println!("full {}", v),
+        _ => println!("?"),
+    }
+    println!("{:?}", slot.try_recv());
+    println!("{:?}", slot.try_recv() == Err(TryRecvError::Empty));
+    match slot.recv_timeout(Duration::from_millis(20)) {
+        Err(RecvTimeoutError::Timeout) => println!("timeout"),
+        other => println!("{:?}", other),
+    }
+    drop(small);
+    println!("{:?}", slot.recv_timeout(Duration::from_millis(20)) == Err(RecvTimeoutError::Disconnected));
+
+    let (tx2, rx2): (Sender<String>, Receiver<String>) = channel();
+    drop(rx2);
+    let r: Result<(), SendError<String>> = tx2.send("x".to_string());
+    println!("{}", r.is_err());
+}

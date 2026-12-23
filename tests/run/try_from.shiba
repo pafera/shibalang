@@ -1,0 +1,47 @@
+//! stdout:
+//! parsed 4
+//! io: 7
+//! exit: 0
+use std::convert::From
+
+struct IoError {
+    code: i32
+}
+
+enum AppError {
+    Io(i32)
+}
+
+impl From<IoError> for AppError {
+    fn from(value: IoError) -> AppError {
+        AppError::Io(value.code)
+    }
+}
+
+fn read(ok: bool) -> Result<i32, IoError> {
+    if ok {
+        return Ok(4)
+    }
+    Err(IoError { code: 7 })
+}
+
+fn run(ok: bool) -> Result<i32, AppError> {
+    let value = read(ok)?
+    Ok(value)
+}
+
+fn report(result: Result<i32, AppError>) {
+    match result {
+        Ok(value) => {
+            println("parsed {value}")
+        }
+        Err(AppError::Io(code)) => {
+            println("io: {code}")
+        }
+    }
+}
+
+fn main() {
+    report(run(true))
+    report(run(false))
+}

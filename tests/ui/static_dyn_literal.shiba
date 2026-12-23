@@ -1,0 +1,25 @@
+// A literal behind a `dyn` object is `'static`, so boxing it is not a
+// borrow; a shorter one is (rustc E0597/E0521).
+trait Len {
+    fn n(&self) -> usize
+}
+struct W<'a> {
+    x: &'a str
+}
+impl<'a> Len for W<'a> {
+    fn n(&self) -> usize {
+        self.x.len()
+    }
+}
+
+fn k11() -> Box<dyn Len> {
+    Box::new(W { x: "a" })
+}
+
+fn bad(s: &str) -> Box<dyn Len> {
+    Box::new(W { x: s }) //~ E0805 20:5
+}
+
+fn main() {
+    println("{}", k11().n())
+}

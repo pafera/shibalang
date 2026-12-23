@@ -1,0 +1,67 @@
+// A run from `chunks_mut` borrows the slice mutably for as long as it lives;
+// runs of one iterator do not overlap, so they may live together.
+fn runs_together(v: &mut [i32]) -> i32 {
+    let mut runs = v.chunks_mut(2)
+    let first = runs.next().unwrap()
+    let last = runs.next_back().unwrap()
+    first[0] = last[0]
+    last[0] = 5
+    first[0] + last[0]
+}
+
+fn one_after_another(v: &mut Vec<i32>) -> i32 {
+    let first = v.chunks_mut(2).next().unwrap()
+    first[0] = 1
+    let again = v.chunks_exact_mut(2).next().unwrap()
+    again[0]
+}
+
+fn two_iterators(v: &mut [i32]) {
+    let first = v.chunks_mut(2).next().unwrap()
+    let again = v.chunks_mut(2).next().unwrap()
+//~ E0802 21:17
+    first[0] = again[0]
+}
+
+fn two_exact(v: &mut [i32]) {
+    let first = v.chunks_exact_mut(2).next().unwrap()
+    let rest = v.chunks_exact_mut(2).into_remainder()
+//~ E0802 28:16
+    first[0] = rest[0]
+}
+
+fn grown_under_a_run(v: &mut Vec<i32>) {
+    let first = v.chunks_mut(2).next().unwrap()
+    v.push(1)
+//~ E0802 35:5
+    first[0] = 2
+}
+
+fn outlives() -> i32 {
+    let run = {
+        let mut v = vec![1, 2, 3]
+        v.chunks_mut(2).next().unwrap()
+//~ E0805 43:9
+    }
+    run[0]
+}
+
+fn stretched<'a, 'b>(v: &'b mut &'a mut [i32]) -> &'a mut [i32] {
+    v.chunks_mut(2).next().unwrap()
+//~ E0805 50:5
+}
+
+fn shared(v: &[i32]) {
+    let _ = v.chunks_mut(2)
+//~ E0809 55:13
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3, 4, 5]
+    println("{}", runs_together(&mut v) + one_after_another(&mut v) + outlives())
+    two_iterators(&mut v)
+    two_exact(&mut v)
+    grown_under_a_run(&mut v)
+    shared(&v)
+    println("{}", stretched(&mut v.as_mut_slice()).len())
+}

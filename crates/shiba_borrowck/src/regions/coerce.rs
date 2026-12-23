@@ -1,0 +1,448 @@
+//! Coercing one type to another, and the type of a place or an operand.
+
+use shiba_hir::{DefId, DefKind};
+use shiba_sir::{ConstKind, Operand, Place, Proj};
+use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyKind};
+
+use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
+use super::{infer, same_head, split, unsizes, var, Build, STATIC};
+
+impl Build<'_, '_> {
+    /// A closure's signature, what its body needs required.
+    pub(super) fn closure(&mut self, def: DefId, substs: &Substs) -> Option<(Vec<Ty>, Ty)> {
+        // A closure whose *signature* names no region loses no relation when
+        // its summary is missing or numbered against another body; one whose
+        // signature does names one. The `substs` are the captures, not the
+        // signature, so they are the wrong set to ask.
+        let has_regions = self.ctxt.fn_sig(def).is_some_and(|sig| {
+            sig.inputs
+                .iter()
+                .chain([&sig.output])
+                .any(|&ty| self.regions(ty))
+        });
+        let Some(summary) = self.summaries.get(&def).cloned() else {
+            if has_regions {
+                self.gap();
+            }
+            return None;
+        };
+        let named = self.named;
+        if summary.named != named {
+            if has_regions {
+                self.gap();
+            }
+            return None;
+        }
+        let base = self.next;
+        self.next += summary.count;
+        // A parameter the closure's own build numbered maps back to this
+        // body's variable for the same parameter — `T` is the same type inside
+        // the closure, so a `T: 'r` need there is this body's `T: 'r` — rather
+        // than to a fresh variable that nothing reports.
+        let params: Vec<(u32, u32)> = summary
+            .params
+            .iter()
+            .filter_map(|&(var, index)| Some((var, *self.param_vars.get(&index)?)))
+            .chain(
+                (summary.projs.iter())
+                    .filter_map(|&(var, ty)| Some((var, *self.proj_vars.get(&ty)?))),
+            )
+            .collect();
+        let at = |v: u32| {
+            if v <= named {
+                v
+            } else if let Some(&(_, parent)) = params.iter().find(|(var, _)| *var == v) {
+                parent
+            } else {
+                base + v
+            }
+        };
+        let put = |ty: Ty| {
+            map(
+                self.ctxt,
+                ty,
+                Site::Plain,
+                false,
+                &mut |region| match region {
+                    Region::Infer(RegionVar(v)) => infer(at(v)),
+                    other => other,
+                },
+            )
+        };
+        let env = put(summary.env);
+        let inputs: Vec<Ty> = summary.inputs.iter().map(|&ty| put(ty)).collect();
+        let output = put(summary.output);
+        if let Some(have) = substs.ty(0) {
+            self.sub(have, env);
+        }
+        for &(long, short) in &summary.needs {
+            self.outlives(at(long), at(short));
+        }
+        Some((inputs, output))
+    }
+
+    /// `have` implements `refs` with `bindings`, of a `dyn` or (`own`) of the
+    /// body's opaque type.
+    pub(super) fn satisfies(
+        &mut self,
+        have: Ty,
+        refs: &[TraitRef],
+        bindings: &[(DefId, Ty)],
+        own: bool,
+    ) {
+        let tcx = self.tcx();
+        let names: Vec<u32> = (1..=self.named).collect();
+        for reference in refs {
+            if is_fn_trait(self.ctxt, reference.trait_) {
+                if let Some((inputs, output)) = split(tcx, reference) {
+                    let names = if own { &names[..] } else { &[] };
+                    let (wants, out) = self.instantiate(&inputs, output, false, true, names);
+                    self.call(have, &wants, out, false);
+                }
+                continue;
+            }
+            match self.ctxt.lang_name(reference.trait_) {
+                Some("Static") if own => {
+                    for long in vars_of(tcx, have) {
+                        self.outlives(long, STATIC);
+                    }
+                    // `T` may hold a borrow, so `T: 'static` is asked.
+                    for long in self.owed_by(have) {
+                        self.outlives(long, STATIC);
+                    }
+                    continue;
+                }
+                Some("Send" | "Sync" | "Static" | "Sized") => continue,
+                _ => {}
+            }
+            let mut args = Vec::new();
+            for ty in reference.substs.tys() {
+                args.push(if own { self.own(ty) } else { ty });
+            }
+            let mut region_args: Vec<shiba_types::Region> = Vec::new();
+            for arg in &reference.substs.0 {
+                if let shiba_types::GenericArg::Region(region) = arg {
+                    region_args.push(*region);
+                }
+            }
+            if self.regions(have) || !args.is_empty() || !region_args.is_empty() {
+                self.holds(reference.trait_, have, &args, &region_args, 0);
+            }
+            for &(assoc, value) in bindings {
+                let data = self.ctxt.pkg().def(assoc);
+                if data.parent == Some(reference.trait_) {
+                    let value = if own { self.own(value) } else { value };
+                    let mut list = vec![GenericArg::Ty(have)];
+                    list.extend(args.iter().map(|&ty| GenericArg::Ty(ty)));
+                    if let Some(found) = self.project(reference.trait_, &Substs(list), data.name) {
+                        let found = self.normalize(found);
+                        self.eq(found, value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `have` becomes `want` by a coercion.
+    pub(super) fn coerce(&mut self, have: Ty, want: Ty) {
+        let tcx = self.tcx();
+        match (tcx.kind(have), tcx.kind(want)) {
+            (TyKind::Dyn(..), TyKind::Dyn(..)) => self.sub(have, want),
+            (_, TyKind::Dyn(refs, bindings, region)) => {
+                // `T` becomes `dyn Tr + 'r` only if `T: 'r`.
+                if region != Region::Erased {
+                    let short = var(region);
+                    for long in vars_of(tcx, have) {
+                        self.outlives(long, short);
+                    }
+                }
+                // `vars_of` is empty for a parameter, so
+                // `T -> Box<dyn Tr + 'r>` would demand nothing without this.
+                if region != Region::Erased {
+                    let short = var(region);
+                    for long in self.owed_by(have) {
+                        self.outlives(long, short);
+                    }
+                }
+                self.satisfies(have, &refs, &bindings, false);
+            }
+            (TyKind::Ref(x, m, p), TyKind::Ref(y, n, q)) => {
+                self.region(x, y, Var::Co);
+                if unsizes(tcx, p, q) {
+                    self.coerce(p, q);
+                } else {
+                    let at = if m.is_mut() && n.is_mut() {
+                        Var::Inv
+                    } else {
+                        Var::Co
+                    };
+                    self.relate(p, q, at);
+                }
+            }
+            (TyKind::Ref(_, _, p) | TyKind::Ptr(_, p), TyKind::Ptr(_, q)) => {
+                if unsizes(tcx, p, q) {
+                    self.coerce(p, q);
+                } else if same_head(tcx, p, q) {
+                    self.sub(p, q);
+                }
+            }
+            (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => {
+                for (x, y) in xs.tys().zip(ys.tys()) {
+                    if unsizes(tcx, x, y) {
+                        self.coerce(x, y);
+                    } else {
+                        self.sub(x, y);
+                    }
+                }
+            }
+            (_, TyKind::FnPtr(..)) => self.sub(have, want),
+            (_, TyKind::Opaque(..)) => self.sub(have, want),
+            _ => {
+                if same_head(tcx, have, want) {
+                    self.sub(have, want);
+                }
+            }
+        }
+    }
+
+    pub(super) fn place_ty(&mut self, place: &Place) -> Ty {
+        let tcx = self.tcx();
+        let mut ty = self.locals[place.local.index()];
+        let mut variant: Option<u32> = None;
+        for proj in &place.proj {
+            ty = match *proj {
+                Proj::Deref => match tcx.kind(ty) {
+                    TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner) => inner,
+                    TyKind::Adt(_, substs) => match substs.ty(0) {
+                        Some(inner) => inner,
+                        None => self.error_ty(ty),
+                    },
+                    _ => self.error_ty(ty),
+                },
+                Proj::Field(index) => match tcx.kind(ty) {
+                    TyKind::Tuple(items) => match items.get(index as usize) {
+                        Some(&item) => item,
+                        None => self.error_ty(ty),
+                    },
+                    TyKind::Adt(adt, substs) => {
+                        let field = self.ctxt.adt_def(adt).and_then(|def| {
+                            let chosen = match variant.take() {
+                                Some(index) => def.variants.get(index as usize),
+                                None => def.variants.first(),
+                            };
+                            chosen?.fields.get(index as usize).map(|f| f.ty)
+                        });
+                        match field {
+                            Some(field) => {
+                                let field = self.put(field, &substs);
+                                self.normalize(field)
+                            }
+                            None => self.error_ty(ty),
+                        }
+                    }
+                    _ => self.error_ty(ty),
+                },
+                Proj::Index(_) | Proj::ConstIndex(_) => {
+                    let base = match tcx.kind(ty) {
+                        TyKind::Ref(_, _, inner) => inner,
+                        _ => ty,
+                    };
+                    match tcx.kind(base) {
+                        TyKind::Array(inner, _) | TyKind::Slice(inner) => inner,
+                        _ => self.error_ty(base),
+                    }
+                }
+                Proj::Downcast(index) => {
+                    variant = Some(index);
+                    ty
+                }
+            };
+        }
+        ty
+    }
+
+    /// Which written type arguments of `def` at `substs` are pinned:
+    /// their regions must stay as written. A type argument pins when the
+    /// parameter it fills occurs invariantly in `def`'s signature: inputs
+    /// contravariant, output covariant, joined. Flat parameter indices
+    /// already run over the enclosing chain, so an impl's parameter is
+    /// reached through the receiver/`Self` type in the signature (for
+    /// `Vec::new` that is covariant and does not pin). `written` aligns
+    /// from the end of the type arguments, as SIR records it.
+    fn written_keeps(&mut self, def: DefId, substs: &Substs, written: &[bool]) -> Vec<bool> {
+        let total = substs.tys().count();
+        let base = total.saturating_sub(written.len());
+        let mut keeps = vec![false; total];
+        let Some(sig) = self.ctxt.fn_sig(def).cloned() else {
+            return keeps;
+        };
+        let mut uses = vec![Var::Bi; total];
+        for ty in &sig.inputs {
+            self.param_uses(*ty, Var::Contra, &mut uses);
+        }
+        self.param_uses(sig.output, Var::Co, &mut uses);
+        for index in base..total {
+            if written[index - base] && uses[index] == Var::Inv {
+                keeps[index] = true;
+            }
+        }
+        keeps
+    }
+
+    /// Join, into `uses` (flat type-argument positions), the variance of
+    /// each parameter as `ty` uses it, at `at`. A parameter's flat index
+    /// is its position in the enclosing chain, as substs are ordered.
+    fn param_uses(&mut self, ty: Ty, at: Var, uses: &mut [Var]) {
+        let tcx = self.tcx();
+        match tcx.kind(ty) {
+            TyKind::Param(index, _) => {
+                if let Some(use_) = uses.get_mut(index as usize) {
+                    *use_ = use_.join(at);
+                }
+            }
+            TyKind::Ref(_, m, inner) => {
+                let inner_at = if m.is_mut() { Var::Inv } else { at };
+                self.param_uses(inner, inner_at, uses);
+            }
+            TyKind::Ptr(m, inner) => {
+                let inner_at = if m.is_mut() { Var::Inv } else { at };
+                self.param_uses(inner, inner_at, uses);
+            }
+            TyKind::Adt(id, args) => {
+                let variance = variances(self.ctxt, id);
+                let mut t = 0usize;
+                for arg in &args.0 {
+                    match arg {
+                        GenericArg::Region(_) => {}
+                        GenericArg::Ty(inner) => {
+                            let own = variance.1.get(t).copied().unwrap_or(Var::Inv);
+                            t += 1;
+                            self.param_uses(*inner, at.then(own), uses);
+                        }
+                    }
+                }
+            }
+            TyKind::Tuple(items) => {
+                for item in items {
+                    self.param_uses(item, at, uses);
+                }
+            }
+            TyKind::Array(inner, _) | TyKind::Slice(inner) => {
+                self.param_uses(inner, at, uses);
+            }
+            TyKind::FnPtr(inputs, output) => {
+                for input in inputs {
+                    self.param_uses(input, at.then(Var::Contra), uses);
+                }
+                self.param_uses(output, at, uses);
+            }
+            _ => {
+                for part in ty.walk(tcx) {
+                    if let TyKind::Param(index, _) = tcx.kind(part) {
+                        if let Some(use_) = uses.get_mut(index as usize) {
+                            *use_ = use_.join(Var::Inv);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn operand_ty(&mut self, operand: &Operand) -> Ty {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.place_ty(place),
+            Operand::Const(constant) => match &constant.kind {
+                ConstKind::FnItem(def, substs) => {
+                    // A written type argument keeps its regions only
+                    // where its parameter is invariant in the fn's signature
+                    // (through an impl's, for a method); a covariant or
+                    // contravariant written region may shorten, as rustc
+                    // allows `Vec::<&'static str>::new()` to fill short.
+                    if let Some(written) = &constant.written {
+                        let keep = self.written_keeps(*def, substs, written);
+                        let mut out = Vec::with_capacity(substs.0.len());
+                        let mut ty_index = 0usize;
+                        for arg in &substs.0 {
+                            out.push(match *arg {
+                                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                                GenericArg::Ty(ty) => {
+                                    let index = ty_index;
+                                    ty_index += 1;
+                                    if keep.get(index) == Some(&true) {
+                                        GenericArg::Ty(self.own(ty))
+                                    } else {
+                                        GenericArg::Ty(self.renumber(ty))
+                                    }
+                                }
+                            });
+                        }
+                        let kind = if self.ctxt.pkg().def(*def).kind == DefKind::Closure {
+                            TyKind::Closure(*def, Substs(out))
+                        } else {
+                            TyKind::FnDef(*def, Substs(out))
+                        };
+                        return self.tcx().intern(kind);
+                    }
+                    if self.ctxt.pkg().def(*def).kind != DefKind::Closure
+                        && substs.0.iter().any(|a| matches!(a, GenericArg::Region(_)))
+                    {
+                        // `<T as Tr<'a>>::m` names the trait's lifetimes.
+                        let mut out = Vec::new();
+                        for arg in &substs.0 {
+                            out.push(match *arg {
+                                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                                GenericArg::Ty(ty) => GenericArg::Ty(self.renumber(ty)),
+                            });
+                        }
+                        return self.tcx().intern(TyKind::FnDef(*def, Substs(out)));
+                    }
+                    let kind = if self.ctxt.pkg().def(*def).kind == DefKind::Closure {
+                        TyKind::Closure(*def, substs.clone())
+                    } else {
+                        TyKind::FnDef(*def, substs.clone())
+                    };
+                    let ty = self.tcx().intern(kind);
+                    self.renumber(ty)
+                }
+                ConstKind::Static(def) => {
+                    let inner = self.ctxt.type_of(*def).unwrap_or(constant.ty);
+                    let ty = match self.tcx().kind(constant.ty) {
+                        TyKind::Ptr(m, _) => self.tcx().intern(TyKind::Ptr(m, inner)),
+                        _ => constant.ty,
+                    };
+                    map(self.ctxt, ty, Site::Plain, false, &mut |_| infer(STATIC))
+                }
+                ConstKind::AssocConst(def, substs)
+                    if substs.0.iter().any(|a| matches!(a, GenericArg::Region(_))) =>
+                {
+                    // `<T as Tr<'a>>::N` carries the trait's lifetimes.
+                    let Some(declared) = self.ctxt.type_of(*def) else {
+                        return self.renumber(constant.ty);
+                    };
+                    let mut out = Vec::new();
+                    for arg in &substs.0 {
+                        let shown = match *arg {
+                            GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                            // The written `Self` keeps its own regions.
+                            GenericArg::Ty(ty) => GenericArg::Ty(self.own(ty)),
+                        };
+                        out.push(shown);
+                    }
+                    let substs = Substs(out);
+                    // The trait obligation with those lifetimes, as the fn path proves it.
+                    if let Some(trait_) = self.ctxt.pkg().def(*def).parent {
+                        let tcx = self.tcx();
+                        let bound = TraitRef {
+                            trait_,
+                            self_ty: shiba_typeck::trait_self(self.ctxt, trait_),
+                            substs: self.ctxt.generics_of(trait_).identity(tcx),
+                        };
+                        self.prove(&bound, &substs, 0);
+                    }
+                    substs.subst(self.tcx(), declared)
+                }
+                _ => self.renumber(constant.ty),
+            },
+        }
+    }
+}

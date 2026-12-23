@@ -1,0 +1,40 @@
+trait Make {
+    fn make(&self) -> Self
+}
+
+trait Generic {
+    fn pick<T>(&self, value: T) -> T
+}
+
+trait Fine {
+    fn get(&self) -> i32
+}
+
+struct S {
+    x: i32
+}
+
+impl Make for S {
+    fn make(&self) -> S {
+        S { x: self.x }
+    }
+}
+
+impl Generic for S {
+    fn pick<T>(&self, value: T) -> T {
+        value
+    }
+}
+
+impl Fine for S {
+    fn get(&self) -> i32 {
+        self.x
+    }
+}
+
+fn main() {
+    let s = S { x: 1 }
+    let a: &dyn Make = &s //~ E0743 37:24
+    let b: Box<dyn Generic> = Box::new(S { x: 2 }) //~ E0743 38:31
+    let c: &dyn Fine = &s
+}

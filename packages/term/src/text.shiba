@@ -1,0 +1,150 @@
+//! Measuring, wrapping and truncating text by display width.
+//!
+//! Width comes from
+//! `packages/unicode_width`, so a CJK character or an emoji counts as the two
+//! cells it occupies rather than as one `char`.
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::char_width
+use unicode_width::str_width
+
+/// The display width of `text` in cells.
+pub fn measure(text: &str) -> usize {
+    str_width(text)
+}
+
+/// Split `text` into chunks no wider than `max_width` cells, breaking at
+/// whitespace when it can.
+///
+/// A continuation chunk has its leading whitespace stripped. A single word
+/// wider than `max_width` is still split, at exactly `max_width`, so no chunk
+/// overflows. `max_width` 0 returns the text whole: there is no width to
+/// break at, and the caller is expected to have clamped it already.
+pub fn word_wrap(text: &str, max_width: usize) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new()
+    if max_width == 0 {
+        result.push(String::from(text))
+        return result
+    }
+    let chars: Vec<char> = text.chars().collect()
+    let mut widths: Vec<usize> = Vec::with_capacity(chars.len())
+    let mut total_width: usize = 0
+    for character in &chars {
+        let width = char_width(*character).unwrap_or(0)
+        widths.push(width)
+        total_width += width
+    }
+    if total_width <= max_width {
+        result.push(String::from(text))
+        return result
+    }
+    let len = chars.len()
+    let mut pos = 0
+    let mut remaining_width = total_width
+    while pos < len {
+        if !result.is_empty() {
+            while pos < len && chars[pos].is_whitespace() {
+                remaining_width -= widths[pos]
+                pos += 1
+            }
+            if pos >= len {
+                break
+            }
+        }
+        if remaining_width <= max_width {
+            result.push(collect(&chars, pos, len))
+            break
+        }
+        let mut window_end = pos
+        let mut accumulated: usize = 0
+        while window_end < len && accumulated + widths[window_end] <= max_width {
+            accumulated += widths[window_end]
+            window_end += 1
+        }
+        if window_end == pos {
+            window_end = pos + 1
+        }
+        let mut break_at = window_end
+        let mut index = window_end
+        while index > pos {
+            index -= 1
+            if chars[index].is_whitespace() {
+                break_at = index
+                break
+            }
+        }
+        if break_at == pos {
+            break_at = window_end
+        }
+        result.push(collect(&chars, pos, break_at))
+        let mut taken: usize = 0
+        for at in pos..break_at {
+            taken += widths[at]
+        }
+        remaining_width -= taken
+        pos = break_at
+    }
+    result
+}
+
+fn collect(chars: &[char], from: usize, to: usize) -> String {
+    let mut text = String::new()
+    for index in from..to {
+        text.push(chars[index])
+    }
+    text
+}
+
+/// `text` clipped to `width` cells, ending in `…` when it had to be cut.
+///
+/// One cell is reserved for the ellipsis, so the result never exceeds `width`.
+/// A width of 1 or less has no room for both, and returns nothing — the rule
+/// `truncate_to_width` follows.
+pub fn truncate(text: &str, width: usize) -> String {
+    if measure(text) <= width {
+        return String::from(text)
+    }
+    if width <= 1 {
+        return String::new()
+    }
+    let mut out = String::new()
+    let mut cells: usize = 0
+    for character in text.chars() {
+        let cell_width = char_width(character).unwrap_or(0)
+        // The `+ 1` is the ellipsis's cell.
+        if cells + cell_width + 1 > width {
+            break
+        }
+        out.push(character)
+        cells += cell_width
+    }
+    out.push('\u{2026}')
+    out
+}
+
+/// `text` padded with spaces to `width` cells, or clipped by [`truncate`] when
+/// it is already wider.
+pub fn pad(text: &str, width: usize) -> String {
+    let mut out = truncate(text, width)
+    for cells in measure(&out)..width {
+        out.push(' ')
+    }
+    out
+}
+
+/// `text` clipped to `width` cells without an ellipsis: the rule a cell grid
+/// wants, where the overflow simply does not exist.
+pub fn clip(text: &str, width: usize) -> String {
+    let mut out = String::new()
+    let mut cells: usize = 0
+    for character in text.chars() {
+        let cell_width = char_width(character).unwrap_or(0)
+        if cells + cell_width > width {
+            break
+        }
+        out.push(character)
+        cells += cell_width
+    }
+    out
+}

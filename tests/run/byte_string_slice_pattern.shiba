@@ -1,0 +1,48 @@
+//! stdout:
+//! png 1
+//! png 0
+//! gif 0
+//! vec 1
+//! array 1
+//! array 0
+//! whole 1
+//! exit: 0
+fn magic(head: &[u8]) -> i32 {
+    match &head[0..4] {
+        b"\x89PNG" => 1
+        _ => 0
+    }
+}
+
+fn kind(head: &[u8]) -> &str {
+    match head {
+        b"GIF8" => "gif"
+        b"\x89PNG" => "png"
+        _ => "other"
+    }
+}
+
+fn array(head: &[u8; 4]) -> i32 {
+    match head {
+        b"\x89PNG" => 1
+        _ => 0
+    }
+}
+
+fn main() {
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n"
+    println("{} {}", kind(&png[0..4]), magic(png))
+    println("{} {}", kind(&png[0..4]), magic(b"\x89PNx"))
+    println("{} {}", kind(b"GIF8"), magic(b"GIF89a"))
+    let v: Vec<u8> = Vec::from(png)
+    println("vec {}", magic(&v[..]))
+    let a: [u8; 4] = [0x89, 0x50, 0x4e, 0x47]
+    let b: [u8; 4] = [0x89, 0x50, 0x4e, 0x48]
+    println("array {}", array(&a))
+    println("array {}", array(&b))
+    let whole = match &v[..] {
+        b"\x89PNG\r\n\x1a\n" => 1
+        _ => 0
+    }
+    println("whole {whole}")
+}

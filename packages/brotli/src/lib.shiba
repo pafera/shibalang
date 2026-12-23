@@ -1,0 +1,9 @@
+// ! A brotli (RFC 7932) encoder, in pure shiba, so the package works on every
+// ! target including wasm.
+// !
+// ! `compress(data, quality)` is the one-shot form; `Encoder` streams into any
+// ! `io::Write`. Quality 0 writes uncompressed meta-blocks; 1-6 find LZ77
+// ! matches with hash chains, and each meta-block is written compressed, or
+// ! uncompressed when that is smaller.
+pub use pkg::encoder::Encoder
+pub use pkg::encoder::compress

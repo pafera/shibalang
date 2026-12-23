@@ -1,0 +1,73 @@
+use std::io
+use std::io::Read
+
+struct Matrix {
+    rows: usize
+    cols: usize
+    data: Vec<i64>
+}
+
+fn read_matrix(tokens: &Vec<i64>, pos: &mut usize) -> Option<Matrix> {
+    if *pos >= tokens.len() {
+        return None
+    }
+    let rows = tokens[*pos] as usize
+    let cols = tokens[*pos + 1] as usize
+    let mut data: Vec<i64> = Vec::new()
+    for k in 0..rows * cols {
+        data.push(tokens[*pos + 2 + k])
+    }
+    *pos += 2 + rows * cols
+    Some(
+        Matrix {
+            rows,
+            cols,
+            data,
+        },
+    )
+}
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    let mut data: Vec<i64> = Vec::new()
+    for i in 0..a.rows {
+        for j in 0..b.cols {
+            let mut sum: i64 = 0
+            for k in 0..a.cols {
+                sum += a.data[i * a.cols + k] * b.data[k * b.cols + j]
+            }
+            data.push(sum)
+        }
+    }
+    Matrix {
+        rows: a.rows,
+        cols: b.cols,
+        data,
+    }
+}
+
+fn main() {
+    let mut text = String::new()
+    io::stdin().read_to_string(&mut text).unwrap()
+    let tokens: Vec<i64> = text.split_whitespace().map(
+        fn(t: &str) -> i64 { t.parse::<i64>().unwrap() },
+    ).collect()
+    let mut pos: usize = 0
+    loop {
+        let Some(a) = read_matrix(&tokens, &mut pos) else {
+            break
+        }
+        let b = read_matrix(&tokens, &mut pos).unwrap()
+        if a.cols != b.rows {
+            println("mismatch {} x {} * {} x {}", a.rows, a.cols, b.rows, b.cols)
+            continue
+        }
+        let p = multiply(&a, &b)
+        println("{} x {}", p.rows, p.cols)
+        for row in p.data.chunks(p.cols) {
+            let cells: Vec<String> = row.iter().map(
+                fn(v: &i64) -> String { format("{}", *v) },
+            ).collect()
+            println("{}", cells.join(" "))
+        }
+    }
+}

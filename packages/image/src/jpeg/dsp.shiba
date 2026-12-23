@@ -1,0 +1,423 @@
+// ! zune-jpeg 0.5.15's scalar IDCTs (`idct/scalar.rs`), upsamplers
+// ! (`upsampler/scalar.rs`) and per-pixel colour conversion
+// ! (`color_convert/scalar.rs`, `worker.rs`). The crate's neon IDCT, colour
+// ! convert and upsamplers give the same results (see tools/README.md).
+/// `512 + 65536 + (128 << 17)`.
+const SCALE_BITS: i32 = 16843264
+
+#[inline]
+pub fn clamp8(a: i32) -> i16 {
+    if a < 0 {
+        0
+    } else if a > 255 {
+        255
+    } else {
+        a as i16
+    }
+}
+
+/// `idct_int_1x1`: fill the 8x8 block at `out[0..]` (rows `stride` apart);
+/// false where the crate's slicing would panic.
+pub fn idct_1x1(input: &[i32; 64], out: &mut [i16], stride: usize) -> bool {
+    let v = clamp8(input[0].wrapping_add(4).wrapping_add(1024) >> 3)
+    if fits(out.len(), stride) {
+        fill_block(out, stride, v)
+        return true
+    }
+    let mut pos = 0
+    for r in 0..8 {
+        if r > 0 {
+            if stride > out.len() - pos {
+                return false
+            }
+            pos += stride
+        }
+        if pos + 8 > out.len() {
+            return false
+        }
+        let row = &mut out[pos..pos + 8]
+        for x in 0..8 {
+            row[x] = v
+        }
+    }
+    true
+}
+
+/// Whether all 8 rows of a block `stride` apart fit in `n` samples.
+#[inline]
+fn fits(n: usize, stride: usize) -> bool {
+    n >= 8 && stride <= (n - 8) / 7
+}
+
+/// The 8x8 block at `out[0..]` set to `v`; the caller checked `fits`.
+#[inline(always)]
+fn fill_block(out: &mut [i16], stride: usize, v: i16) {
+    let mut pos: usize = 0
+    for _ in 0..8 {
+        let row = &mut out[pos..pos.wrapping_add(8)]
+        for x in 0..8 {
+            row[x] = v
+        }
+        pos = pos.wrapping_add(stride)
+    }
+}
+
+#[inline]
+fn store_row(out: &mut [i16], pos: usize, v: &[i32; 8]) {
+    if out.len() >= 8 && pos <= out.len() - 8 {
+        let row = &mut out[pos..pos + 8]
+        for x in 0..8 {
+            row[x] = clamp8(v[x] >> 17)
+        }
+    }
+}
+
+/// `idct_int`: dequantized coefficients (overwritten) to clamped samples.
+pub fn idct_int(c: &mut [i32; 64], out: &mut [i16], stride: usize) -> bool {
+    let mut zero = true
+    for i in 1..64 {
+        if c[i] != 0 {
+            zero = false
+            break
+        }
+    }
+    if zero {
+        // neon's all-zero shortcut: rows past the end are dropped, not a panic.
+        let v = clamp8(c[0].wrapping_add(4).wrapping_add(1024) >> 3)
+        if fits(out.len(), stride) {
+            fill_block(out, stride, v)
+            return true
+        }
+        let mut pos = 0
+        for _ in 0..8 {
+            if pos + 8 <= out.len() {
+                let row = &mut out[pos..pos + 8]
+                for x in 0..8 {
+                    row[x] = v
+                }
+            }
+            pos += stride
+        }
+        return true
+    }
+    for ptr in 0..8 {
+        let p2 = c[ptr + 16]
+        let p3 = c[ptr + 48]
+        let p1 = p2.wrapping_add(p3).wrapping_mul(2217)
+        let t2 = p1.wrapping_add(p3.wrapping_mul(-7567))
+        let t3 = p1.wrapping_add(p2.wrapping_mul(3135))
+        let p2 = c[ptr]
+        let p3 = c[ptr + 32]
+        let t0 = p2.wrapping_add(p3).wrapping_shl(12)
+        let t1 = p2.wrapping_sub(p3).wrapping_shl(12)
+        let x0 = t0.wrapping_add(t3).wrapping_add(512)
+        let x3 = t0.wrapping_sub(t3).wrapping_add(512)
+        let x1 = t1.wrapping_add(t2).wrapping_add(512)
+        let x2 = t1.wrapping_sub(t2).wrapping_add(512)
+        let mut t0 = c[ptr + 56]
+        let mut t1 = c[ptr + 40]
+        let mut t2 = c[ptr + 24]
+        let mut t3 = c[ptr + 8]
+        let p3 = t0.wrapping_add(t2)
+        let p4 = t1.wrapping_add(t3)
+        let p1 = t0.wrapping_add(t3)
+        let p2 = t1.wrapping_add(t2)
+        let p5 = p3.wrapping_add(p4).wrapping_mul(4816)
+        t0 = t0.wrapping_mul(1223)
+        t1 = t1.wrapping_mul(8410)
+        t2 = t2.wrapping_mul(12586)
+        t3 = t3.wrapping_mul(6149)
+        let p1 = p5.wrapping_add(p1.wrapping_mul(-3685))
+        let p2 = p5.wrapping_add(p2.wrapping_mul(-10497))
+        let p3 = p3.wrapping_mul(-8034)
+        let p4 = p4.wrapping_mul(-1597)
+        t3 = t3.wrapping_add(p1.wrapping_add(p4))
+        t2 = t2.wrapping_add(p2.wrapping_add(p3))
+        t1 = t1.wrapping_add(p2.wrapping_add(p4))
+        t0 = t0.wrapping_add(p1.wrapping_add(p3))
+        c[ptr] = x0.wrapping_add(t3) >> 10
+        c[ptr + 8] = x1.wrapping_add(t2) >> 10
+        c[ptr + 16] = x2.wrapping_add(t1) >> 10
+        c[ptr + 24] = x3.wrapping_add(t0) >> 10
+        c[ptr + 32] = x3.wrapping_sub(t0) >> 10
+        c[ptr + 40] = x2.wrapping_sub(t1) >> 10
+        c[ptr + 48] = x1.wrapping_sub(t2) >> 10
+        c[ptr + 56] = x0.wrapping_sub(t3) >> 10
+    }
+    let mut pos = 0
+    let mut i = 0
+    while i < 64 {
+        let p2 = c[i + 2]
+        let p3 = c[i + 6]
+        let p1 = p2.wrapping_add(p3).wrapping_mul(2217)
+        let t2 = p1.wrapping_add(p3.wrapping_mul(-7567))
+        let t3 = p1.wrapping_add(p2.wrapping_mul(3135))
+        let p2 = c[i]
+        let p3 = c[i + 4]
+        let t0 = p2.wrapping_add(p3).wrapping_shl(12)
+        let t1 = p2.wrapping_sub(p3).wrapping_shl(12)
+        let x0 = t0.wrapping_add(t3).wrapping_add(SCALE_BITS)
+        let x3 = t0.wrapping_sub(t3).wrapping_add(SCALE_BITS)
+        let x1 = t1.wrapping_add(t2).wrapping_add(SCALE_BITS)
+        let x2 = t1.wrapping_sub(t2).wrapping_add(SCALE_BITS)
+        let mut t0 = c[i + 7]
+        let mut t1 = c[i + 5]
+        let mut t2 = c[i + 3]
+        let mut t3 = c[i + 1]
+        let p3 = t0.wrapping_add(t2)
+        let p4 = t1.wrapping_add(t3)
+        let p1 = t0.wrapping_add(t3)
+        let p2 = t1.wrapping_add(t2)
+        let p5 = p3.wrapping_add(p4).wrapping_mul(4816)
+        t0 = t0.wrapping_mul(1223)
+        t1 = t1.wrapping_mul(8410)
+        t2 = t2.wrapping_mul(12586)
+        t3 = t3.wrapping_mul(6149)
+        let p1 = p5.wrapping_add(p1.wrapping_mul(-3685))
+        let p2 = p5.wrapping_add(p2.wrapping_mul(-10497))
+        let p3 = p3.wrapping_mul(-8034)
+        let p4 = p4.wrapping_mul(-1597)
+        t3 = t3.wrapping_add(p1.wrapping_add(p4))
+        t2 = t2.wrapping_add(p2.wrapping_add(p3))
+        t1 = t1.wrapping_add(p2.wrapping_add(p4))
+        t0 = t0.wrapping_add(p1.wrapping_add(p3))
+        let v: [i32; 8] = [
+            x0.wrapping_add(t3),
+            x1.wrapping_add(t2),
+            x2.wrapping_add(t1),
+            x3.wrapping_add(t0),
+            x3.wrapping_sub(t0),
+            x2.wrapping_sub(t1),
+            x1.wrapping_sub(t2),
+            x0.wrapping_sub(t3),
+        ]
+        store_row(out, pos, &v)
+        i += 8
+        pos = pos.wrapping_add(stride)
+    }
+    true
+}
+
+/// `idct4x4`: only `c[0..4]` of rows 0..4 are non-zero; clears what it used.
+pub fn idct_4x4(c: &mut [i32; 64], out: &mut [i16], stride: usize) -> bool {
+    for ptr in 0..4 {
+        let i0 = c[ptr].wrapping_shl(12).wrapping_add(512)
+        let i2 = c[ptr + 16]
+        let p1 = i2.wrapping_mul(2217)
+        let p3 = i2.wrapping_mul(5352)
+        let x0 = i0.wrapping_add(p3)
+        let x1 = i0.wrapping_add(p1)
+        let x2 = i0.wrapping_sub(p1)
+        let x3 = i0.wrapping_sub(p3)
+        let i4 = c[ptr + 24]
+        let i3 = c[ptr + 8]
+        let p5 = i4.wrapping_add(i3).wrapping_mul(4816)
+        let p1 = p5.wrapping_add(i3.wrapping_mul(-3685))
+        let p2 = p5.wrapping_add(i4.wrapping_mul(-10497))
+        let t3 = p5.wrapping_add(i3.wrapping_mul(867))
+        let t2 = p5.wrapping_add(i4.wrapping_mul(-5945))
+        let t1 = p2.wrapping_add(i3.wrapping_mul(-1597))
+        let t0 = p1.wrapping_add(i4.wrapping_mul(-8034))
+        c[ptr] = x0.wrapping_add(t3) >> 10
+        c[ptr + 8] = x1.wrapping_add(t2) >> 10
+        c[ptr + 16] = x2.wrapping_add(t1) >> 10
+        c[ptr + 24] = x3.wrapping_add(t0) >> 10
+        c[ptr + 32] = x3.wrapping_sub(t0) >> 10
+        c[ptr + 40] = x2.wrapping_sub(t1) >> 10
+        c[ptr + 48] = x1.wrapping_sub(t2) >> 10
+        c[ptr + 56] = x0.wrapping_sub(t3) >> 10
+    }
+    let mut pos = 0
+    for r in 0..8 {
+        let i = r * 8
+        let i2 = c[i + 2]
+        let i0 = c[i]
+        let t0 = i0.wrapping_shl(12).wrapping_add(SCALE_BITS)
+        let t2 = i2.wrapping_mul(2217)
+        let t3 = i2.wrapping_mul(5352)
+        let x0 = t0.wrapping_add(t3)
+        let x3 = t0.wrapping_sub(t3)
+        let x1 = t0.wrapping_add(t2)
+        let x2 = t0.wrapping_sub(t2)
+        let i3 = c[i + 3]
+        let i1 = c[i + 1]
+        let p5 = i3.wrapping_add(i1).wrapping_mul(4816)
+        let p1 = p5.wrapping_add(i1.wrapping_mul(-3685))
+        let p2 = p5.wrapping_add(i3.wrapping_mul(-10497))
+        let t3 = p5.wrapping_add(i1.wrapping_mul(867))
+        let t2 = p5.wrapping_add(i3.wrapping_mul(-5945))
+        let t1 = p2.wrapping_add(i1.wrapping_mul(-1597))
+        let t0 = p1.wrapping_add(i3.wrapping_mul(-8034))
+        let v: [i32; 8] = [
+            x0.wrapping_add(t3),
+            x1.wrapping_add(t2),
+            x2.wrapping_add(t1),
+            x3.wrapping_add(t0),
+            x3.wrapping_sub(t0),
+            x2.wrapping_sub(t1),
+            x1.wrapping_sub(t2),
+            x0.wrapping_sub(t3),
+        ]
+        store_row(out, pos, &v)
+        pos = pos.wrapping_add(stride)
+    }
+    for r in 4..8 {
+        for x in 0..4 {
+            c[r * 8 + x] = 0
+        }
+    }
+    true
+}
+
+// ---- upsamplers (`upsampler/scalar.rs`); false where the crate asserts ----
+/// `upsample_horizontal`. Samples are 0..=255, so `wrapping_*` never wraps.
+pub fn up_h(input: &[i16], output: &mut [i16]) -> bool {
+    let n = input.len()
+    if n * 2 != output.len() || output.len() <= 4 || n <= 2 {
+        return false
+    }
+    output[0] = input[0]
+    output[1] = input[0].wrapping_mul(3).wrapping_add(input[1]).wrapping_add(2) >> 2
+    let body = &mut output[2..2 * n - 2]
+    for i in 0..n - 2 {
+        let sample = input[i + 1].wrapping_mul(3).wrapping_add(2)
+        body[2 * i] = sample.wrapping_add(input[i]) >> 2
+        body[2 * i + 1] = sample.wrapping_add(input[i + 2]) >> 2
+    }
+    let o = output.len() - 2
+    output[o] = input[n - 1].wrapping_mul(3).wrapping_add(input[n - 2]).wrapping_add(2) >> 2
+    output[o + 1] = input[n - 1]
+    true
+}
+
+/// `upsample_vertical`.
+pub fn up_v(input: &[i16], near: &[i16], far: &[i16], output: &mut [i16]) -> bool {
+    let n = input.len()
+    if n * 2 != output.len() || near.len() != n || far.len() != n {
+        return false
+    }
+    let (top, bottom) = output.split_at_mut(n)
+    for i in 0..n {
+        let s = input[i].wrapping_mul(3).wrapping_add(2)
+        top[i] = s.wrapping_add(near[i]) >> 2
+        bottom[i] = s.wrapping_add(far[i]) >> 2
+    }
+    true
+}
+
+/// `upsample_hv`: vertical into `scratch`, then each half horizontally.
+pub fn up_hv(
+    input: &[i16],
+    near: &[i16],
+    far: &[i16],
+    scratch: &mut [i16],
+    output: &mut [i16],
+) -> bool {
+    let n = input.len()
+    if n * 4 != output.len() || n * 2 > scratch.len() {
+        return false
+    }
+    let s = &mut scratch[0..n * 2]
+    if !up_v(input, near, far, s) {
+        return false
+    }
+    let half = output.len() / 2
+    let (top, bottom) = output.split_at_mut(half)
+    up_h(&s[0..n], top) && up_h(&s[n..n * 2], bottom)
+}
+
+/// `upsample_generic`: each sample repeated `output.len() / input.len()` times.
+pub fn up_generic(input: &[i16], output: &mut [i16]) {
+    if input.len() == 0 {
+        return
+    }
+    let d = output.len() / input.len()
+    if d > 0 {
+        for (i, &v) in input.iter().enumerate() {
+            let row = &mut output[i * d..i * d + d]
+            for x in 0..d {
+                row[x] = v
+            }
+        }
+    }
+}
+
+// ---- colour conversion, one output row ----
+/// `ycbcr_to_rgb_inner_16_scalar` per pixel, for the first `width` samples.
+pub fn ycbcr_row(y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize) {
+    let y = &y[0..width]
+    let cb = &cb[0..width]
+    let cr = &cr[0..width]
+    let out = &mut out[0..width * 3]
+    let mut o: [u8; 48] = [0; 48]
+    let blocks = width / 16
+    for k in 0..blocks {
+        let at = 16 * k
+        ycbcr16(&y[at..at + 16], &cb[at..at + 16], &cr[at..at + 16], &mut o)
+        out[48 * k..48 * k + 48].copy_from_slice(&o)
+    }
+    for x in blocks * 16..width {
+        let px = ycbcr_px(y[x], cb[x], cr[x])
+        out[3 * x] = px.0
+        out[3 * x + 1] = px.1
+        out[3 * x + 2] = px.2
+    }
+}
+
+/// `ycbcr_row` appended to `out` (`width * 3` bytes).
+pub fn ycbcr_append(y: &[i16], cb: &[i16], cr: &[i16], out: &mut Vec<u8>, width: usize) {
+    let y = &y[0..width]
+    let cb = &cb[0..width]
+    let cr = &cr[0..width]
+    let mut o: [u8; 48] = [0; 48]
+    let blocks = width / 16
+    for k in 0..blocks {
+        let at = 16 * k
+        ycbcr16(&y[at..at + 16], &cb[at..at + 16], &cr[at..at + 16], &mut o)
+        out.extend_from_slice(&o)
+    }
+    for x in blocks * 16..width {
+        let px = ycbcr_px(y[x], cb[x], cr[x])
+        out.extend_from_slice(&[px.0, px.1, px.2])
+    }
+}
+
+/// 16 pixels: planar math (vectorizes), then one interleave.
+#[inline(always)]
+fn ycbcr16(y: &[i16], cb: &[i16], cr: &[i16], o: &mut [u8; 48]) {
+    let y = &y[0..16]
+    let cb = &cb[0..16]
+    let cr = &cr[0..16]
+    let mut r: [u8; 16] = [0; 16]
+    let mut g: [u8; 16] = [0; 16]
+    let mut b: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        let px = ycbcr_px(y[i], cb[i], cr[i])
+        r[i] = px.0
+        g[i] = px.1
+        b[i] = px.2
+    }
+    for i in 0..16 {
+        o[3 * i] = r[i]
+        o[3 * i + 1] = g[i]
+        o[3 * i + 2] = b[i]
+    }
+}
+
+#[inline]
+fn ycbcr_px(y: i16, cb: i16, cr: i16) -> (u8, u8, u8) {
+    let crv = (cr as i32).wrapping_sub(128)
+    let cbv = (cb as i32).wrapping_sub(128)
+    let y0 = (y as i32).wrapping_mul(16384).wrapping_add(8191)
+    let r = y0.wrapping_add(crv.wrapping_mul(22970)) >> 14
+    let g = y0.wrapping_add(crv.wrapping_mul(-11700)).wrapping_add(cbv.wrapping_mul(-5638)) >> 14
+    let b = y0.wrapping_add(cbv.wrapping_mul(29032)) >> 14
+    (r.max(0).min(255) as u8, g.max(0).min(255) as u8, b.max(0).min(255) as u8)
+}
+
+/// `blinn_8x8`.
+#[inline]
+pub fn blinn(v: u8, y: u8) -> u8 {
+    let t = v as i32 * y as i32 + 128
+    (t + (t >> 8) >> 8) as u8
+}

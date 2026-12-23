@@ -1,0 +1,9 @@
+//! stdout:
+//! 127
+//! exit: 134
+fn main() {
+    let x: i8 = -127
+    println("{}", x.abs())
+    let y: i8 = i8::MIN
+    println("{}", y.abs())
+}

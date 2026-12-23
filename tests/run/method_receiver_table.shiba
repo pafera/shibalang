@@ -1,0 +1,1809 @@
+//! stdout:
+//! iv_tv X=1 Ximm=1 B=1
+//! iv_tr X=1 Ximm=1 R=2 Rmut=2 B=1
+//! iv_tm X=1 Ximm=1 M=2 Mmut=2 B=1
+//! iv_rv X=1 Ximm=1 R=2 Rmut=2 B=1
+//! iv_rr X=1 Ximm=1 R=2 Rmut=2 B=1
+//! iv_rm X=1 Ximm=1 Rmut=2 B=1
+//! iv_mv X=1 Ximm=1 M=2 Mmut=2 B=1
+//! iv_mr X=1 Ximm=1 M=2 Mmut=2 B=1
+//! iv_mm X=1 Ximm=1 Mmut=2 B=1
+//! ir_tv X=2 Ximm=2 R=1 Rmut=1 B=2
+//! ir_tr X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! ir_tm X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! ir_rv X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! ir_rr X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! ir_rm X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! ir_mv X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! ir_mr X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! ir_mm X=1 Ximm=1 R=1 Rmut=1 Mmut=2 B=1
+//! im_tv X=2 Ximm=2 M=1 Mmut=1 B=2
+//! im_tr X=2 Ximm=2 R=2 Rmut=2 M=1 Mmut=1 B=2
+//! im_tm X=1 M=1 Mmut=1 B=1
+//! im_rv X=2 Ximm=2 R=2 Rmut=2 M=1 Mmut=1 B=2
+//! im_rr X=1 R=2 Rmut=2 M=1 Mmut=1 B=1
+//! im_rm X=1 Rmut=2 M=1 Mmut=1 B=1
+//! im_mv X=1 M=1 Mmut=1 B=1
+//! im_mr X=1 M=1 Mmut=1 B=1
+//! im_mm X=1 M=1 Mmut=1 B=1
+//! tv_tr X=1 Ximm=1 R=2 Rmut=2 B=1
+//! tv_tm X=1 Ximm=1 M=2 Mmut=2 B=1
+//! tv_rv X=1 Ximm=1 R=2 Rmut=2 B=1
+//! tv_rr X=1 Ximm=1 R=2 Rmut=2 B=1
+//! tv_rm X=1 Ximm=1 Rmut=2 B=1
+//! tv_mv X=1 Ximm=1 M=2 Mmut=2 B=1
+//! tv_mr X=1 Ximm=1 M=2 Mmut=2 B=1
+//! tv_mm X=1 Ximm=1 Mmut=2 B=1
+//! tr_tm X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! tr_rr X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! tr_rm X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! tr_mv X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! tr_mr X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! tr_mm X=1 Ximm=1 R=1 Rmut=1 Mmut=2 B=1
+//! tm_rv X=2 Ximm=2 R=2 Rmut=2 M=1 Mmut=1 B=2
+//! tm_rr X=1 R=2 Rmut=2 M=1 Mmut=1 B=1
+//! tm_rm X=1 Rmut=2 M=1 Mmut=1 B=1
+//! tm_mr X=1 M=1 Mmut=1 B=1
+//! tm_mm X=1 M=1 Mmut=1 B=1
+//! rv_rr X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! rv_rm X=1 Ximm=1 R=1 Rmut=1 M=1 Mmut=1 B=1
+//! rv_mv X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! rv_mr X=1 Ximm=1 R=1 Rmut=1 M=2 Mmut=2 B=1
+//! rv_mm X=1 Ximm=1 R=1 Rmut=1 Mmut=2 B=1
+//! rr_rm R=1 Rmut=1
+//! rr_mv X=2 R=1 Rmut=1 M=2 Mmut=2 B=2
+//! rr_mr R=1 Rmut=1 M=2 Mmut=2
+//! rr_mm R=1 Rmut=1 Mmut=2
+//! rm_mv X=2 Rmut=1 M=2 Mmut=2 B=2
+//! rm_mr Rmut=1 M=2 Mmut=2
+//! rm_mm Rmut=1 Mmut=2
+//! mv_mr X=1 M=1 Mmut=1 B=1
+//! mv_mm X=1 M=1 Mmut=1 B=1
+//! mr_mm M=1 Mmut=1
+//! pv_bv T=1 Timm=1 RT=2 MT=2 BT=2
+//! pv_br T=1 Timm=1 RT=2 MT=2 BT=2
+//! pv_bm T=1 Timm=1 MT=2 BT=2
+//! pv_brv T=1 Timm=1 RT=2 MT=2 BT=2
+//! pv_brr T=1 Timm=1 RT=2 BT=1
+//! pv_bmv T=1 Timm=1 MT=2 BT=2
+//! pv_none T=1 Timm=1 BT=1
+//! pr_bv T=2 Timm=2 RT=1 MT=2 BT=2
+//! pr_br T=1 Timm=1 RT=1 MT=2 BT=2
+//! pr_bm T=1 Timm=1 RT=1 MT=2 BT=2
+//! pr_brv T=1 Timm=1 RT=1 MT=2 BT=2
+//! pr_brr T=1 Timm=1 RT=1 MT=1 BT=1
+//! pr_bmv T=1 Timm=1 RT=1 MT=2 BT=2
+//! pr_none T=1 Timm=1 RT=1 MT=1 BT=1
+//! pm_bv T=2 Timm=2 RT=2 MT=1 BT=2
+//! pm_br T=2 Timm=2 RT=2 MT=1 BT=2
+//! pm_bm T=1 MT=1 BT=2
+//! pm_brv T=2 Timm=2 RT=2 MT=1 BT=2
+//! pm_brr T=1 RT=2 MT=1 BT=1
+//! pm_bmv T=1 MT=1 BT=2
+//! pm_none T=1 MT=1 BT=1
+//! exit: 0
+// The method a call reaches, by receiver and by how two methods of one
+// name take `self`; each value is what rustc's build prints. First letter: `i`
+// inherent, `t`/`r`/`m` a trait on `X`/`&X`/`&mut X`, `p` a parameter's bound,
+// `b` a blanket impl (`br`/`bm` on `&T`/`&mut T`); then `v` `self`, `r`
+// `&self`, `m` `&mut self`.
+mod iv_tv {
+    struct X(i32);
+    impl X { fn go_iv_tv(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_tv(self) -> i32; }
+    impl Gb for X { fn go_iv_tv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_tv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_tv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_tv() }
+}
+
+mod iv_tr {
+    struct X(i32);
+    impl X { fn go_iv_tr(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_tr(&self) -> i32; }
+    impl Gb for X { fn go_iv_tr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_tr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_tr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_iv_tr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_iv_tr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_tr() }
+}
+
+mod iv_tm {
+    struct X(i32);
+    impl X { fn go_iv_tm(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_tm(&mut self) -> i32; }
+    impl Gb for X { fn go_iv_tm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_tm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_tm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_iv_tm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_iv_tm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_tm() }
+}
+
+mod iv_rv {
+    struct X(i32);
+    impl X { fn go_iv_rv(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_rv(self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_iv_rv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_rv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_rv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_iv_rv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_iv_rv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_rv() }
+}
+
+mod iv_rr {
+    struct X(i32);
+    impl X { fn go_iv_rr(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_iv_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_rr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_iv_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_iv_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_rr() }
+}
+
+mod iv_rm {
+    struct X(i32);
+    impl X { fn go_iv_rm(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_iv_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_rm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_iv_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_rm() }
+}
+
+mod iv_mv {
+    struct X(i32);
+    impl X { fn go_iv_mv(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_iv_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_mv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_iv_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_iv_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_mv() }
+}
+
+mod iv_mr {
+    struct X(i32);
+    impl X { fn go_iv_mr(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_iv_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_mr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_iv_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_iv_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_mr() }
+}
+
+mod iv_mm {
+    struct X(i32);
+    impl X { fn go_iv_mm(self) -> i32 { 1 } }
+    trait Gb { fn go_iv_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_iv_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_iv_mm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_iv_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_iv_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_iv_mm() }
+}
+
+mod ir_tv {
+    struct X(i32);
+    impl X { fn go_ir_tv(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_tv(self) -> i32; }
+    impl Gb for X { fn go_ir_tv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_tv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_tv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_tv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_tv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_tv() }
+}
+
+mod ir_tr {
+    struct X(i32);
+    impl X { fn go_ir_tr(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_tr(&self) -> i32; }
+    impl Gb for X { fn go_ir_tr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_tr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_tr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_tr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_tr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_tr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_tr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_tr() }
+}
+
+mod ir_tm {
+    struct X(i32);
+    impl X { fn go_ir_tm(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_tm(&mut self) -> i32; }
+    impl Gb for X { fn go_ir_tm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_tm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_tm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_tm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_tm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_tm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_tm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_tm() }
+}
+
+mod ir_rv {
+    struct X(i32);
+    impl X { fn go_ir_rv(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_rv(self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_ir_rv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_rv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_rv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_rv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_rv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_rv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_rv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_rv() }
+}
+
+mod ir_rr {
+    struct X(i32);
+    impl X { fn go_ir_rr(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_ir_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_rr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_rr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_rr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_rr() }
+}
+
+mod ir_rm {
+    struct X(i32);
+    impl X { fn go_ir_rm(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_ir_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_rm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_rm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_rm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_rm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_rm() }
+}
+
+mod ir_mv {
+    struct X(i32);
+    impl X { fn go_ir_mv(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_ir_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_mv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_mv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_mv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_mv() }
+}
+
+mod ir_mr {
+    struct X(i32);
+    impl X { fn go_ir_mr(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_ir_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_mr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_mr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_mr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_ir_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_mr() }
+}
+
+mod ir_mm {
+    struct X(i32);
+    impl X { fn go_ir_mm(&self) -> i32 { 1 } }
+    trait Gb { fn go_ir_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_ir_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_ir_mm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_ir_mm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_ir_mm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_ir_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_ir_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_ir_mm() }
+}
+
+mod im_tv {
+    struct X(i32);
+    impl X { fn go_im_tv(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_tv(self) -> i32; }
+    impl Gb for X { fn go_im_tv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_tv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_im_tv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_tv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_tv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_tv() }
+}
+
+mod im_tr {
+    struct X(i32);
+    impl X { fn go_im_tr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_tr(&self) -> i32; }
+    impl Gb for X { fn go_im_tr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_tr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_im_tr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_im_tr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_im_tr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_tr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_tr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_tr() }
+}
+
+mod im_tm {
+    struct X(i32);
+    impl X { fn go_im_tm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_tm(&mut self) -> i32; }
+    impl Gb for X { fn go_im_tm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_tm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_tm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_tm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_tm() }
+}
+
+mod im_rv {
+    struct X(i32);
+    impl X { fn go_im_rv(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_rv(self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_im_rv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_rv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_im_rv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_im_rv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_im_rv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_rv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_rv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_rv() }
+}
+
+mod im_rr {
+    struct X(i32);
+    impl X { fn go_im_rr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_im_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_im_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_im_rr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_rr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_rr() }
+}
+
+mod im_rm {
+    struct X(i32);
+    impl X { fn go_im_rm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_im_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_im_rm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_rm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_rm() }
+}
+
+mod im_mv {
+    struct X(i32);
+    impl X { fn go_im_mv(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_im_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_mv() }
+}
+
+mod im_mr {
+    struct X(i32);
+    impl X { fn go_im_mr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_im_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_mr() }
+}
+
+mod im_mm {
+    struct X(i32);
+    impl X { fn go_im_mm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_im_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_im_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_im_mm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_im_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_im_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_im_mm() }
+}
+
+mod tv_tr {
+    struct X(i32);
+    trait Ga { fn go_tv_tr(self) -> i32; }
+    impl Ga for X { fn go_tv_tr(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_tr(&self) -> i32; }
+    impl Gb for X { fn go_tv_tr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_tr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_tr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tv_tr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tv_tr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_tr() }
+}
+
+mod tv_tm {
+    struct X(i32);
+    trait Ga { fn go_tv_tm(self) -> i32; }
+    impl Ga for X { fn go_tv_tm(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_tm(&mut self) -> i32; }
+    impl Gb for X { fn go_tv_tm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_tm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_tm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tv_tm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tv_tm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_tm() }
+}
+
+mod tv_rv {
+    struct X(i32);
+    trait Ga { fn go_tv_rv(self) -> i32; }
+    impl Ga for X { fn go_tv_rv(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_rv(self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tv_rv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_rv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_rv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tv_rv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tv_rv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_rv() }
+}
+
+mod tv_rr {
+    struct X(i32);
+    trait Ga { fn go_tv_rr(self) -> i32; }
+    impl Ga for X { fn go_tv_rr(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tv_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_rr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tv_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tv_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_rr() }
+}
+
+mod tv_rm {
+    struct X(i32);
+    trait Ga { fn go_tv_rm(self) -> i32; }
+    impl Ga for X { fn go_tv_rm(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tv_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_rm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tv_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_rm() }
+}
+
+mod tv_mv {
+    struct X(i32);
+    trait Ga { fn go_tv_mv(self) -> i32; }
+    impl Ga for X { fn go_tv_mv(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tv_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_mv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tv_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tv_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_mv() }
+}
+
+mod tv_mr {
+    struct X(i32);
+    trait Ga { fn go_tv_mr(self) -> i32; }
+    impl Ga for X { fn go_tv_mr(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tv_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_mr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tv_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tv_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_mr() }
+}
+
+mod tv_mm {
+    struct X(i32);
+    trait Ga { fn go_tv_mm(self) -> i32; }
+    impl Ga for X { fn go_tv_mm(self) -> i32 { 1 } }
+    trait Gb { fn go_tv_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tv_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tv_mm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tv_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tv_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tv_mm() }
+}
+
+mod tr_tm {
+    struct X(i32);
+    trait Ga { fn go_tr_tm(&self) -> i32; }
+    impl Ga for X { fn go_tr_tm(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_tm(&mut self) -> i32; }
+    impl Gb for X { fn go_tr_tm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_tm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_tm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_tm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_tm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tr_tm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_tm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_tm() }
+}
+
+mod tr_rr {
+    struct X(i32);
+    trait Ga { fn go_tr_rr(&self) -> i32; }
+    impl Ga for X { fn go_tr_rr(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tr_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_rr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_rr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tr_rr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_rr() }
+}
+
+mod tr_rm {
+    struct X(i32);
+    trait Ga { fn go_tr_rm(&self) -> i32; }
+    impl Ga for X { fn go_tr_rm(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tr_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_rm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_rm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_rm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tr_rm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_rm() }
+}
+
+mod tr_mv {
+    struct X(i32);
+    trait Ga { fn go_tr_mv(&self) -> i32; }
+    impl Ga for X { fn go_tr_mv(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tr_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_mv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_mv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_mv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tr_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_mv() }
+}
+
+mod tr_mr {
+    struct X(i32);
+    trait Ga { fn go_tr_mr(&self) -> i32; }
+    impl Ga for X { fn go_tr_mr(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tr_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_mr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_mr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_mr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tr_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_mr() }
+}
+
+mod tr_mm {
+    struct X(i32);
+    trait Ga { fn go_tr_mm(&self) -> i32; }
+    impl Ga for X { fn go_tr_mm(&self) -> i32 { 1 } }
+    trait Gb { fn go_tr_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tr_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tr_mm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tr_mm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tr_mm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tr_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tr_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tr_mm() }
+}
+
+mod tm_rv {
+    struct X(i32);
+    trait Ga { fn go_tm_rv(&mut self) -> i32; }
+    impl Ga for X { fn go_tm_rv(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_tm_rv(self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tm_rv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tm_rv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_tm_rv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tm_rv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tm_rv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tm_rv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tm_rv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tm_rv() }
+}
+
+mod tm_rr {
+    struct X(i32);
+    trait Ga { fn go_tm_rr(&mut self) -> i32; }
+    impl Ga for X { fn go_tm_rr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_tm_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tm_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tm_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_tm_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tm_rr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tm_rr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tm_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tm_rr() }
+}
+
+mod tm_rm {
+    struct X(i32);
+    trait Ga { fn go_tm_rm(&mut self) -> i32; }
+    impl Ga for X { fn go_tm_rm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_tm_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_tm_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tm_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_tm_rm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tm_rm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tm_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tm_rm() }
+}
+
+mod tm_mr {
+    struct X(i32);
+    trait Ga { fn go_tm_mr(&mut self) -> i32; }
+    impl Ga for X { fn go_tm_mr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_tm_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tm_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tm_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tm_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tm_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tm_mr() }
+}
+
+mod tm_mm {
+    struct X(i32);
+    trait Ga { fn go_tm_mm(&mut self) -> i32; }
+    impl Ga for X { fn go_tm_mm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_tm_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_tm_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_tm_mm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_tm_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_tm_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_tm_mm() }
+}
+
+mod rv_rr {
+    struct X(i32);
+    trait Ga { fn go_rv_rr(self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rv_rr(self) -> i32 { 1 } }
+    trait Gb { fn go_rv_rr(&self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_rv_rr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rv_rr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_rv_rr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rv_rr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rv_rr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rv_rr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rv_rr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rv_rr() }
+}
+
+mod rv_rm {
+    struct X(i32);
+    trait Ga { fn go_rv_rm(self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rv_rm(self) -> i32 { 1 } }
+    trait Gb { fn go_rv_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_rv_rm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rv_rm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_rv_rm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rv_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rv_rm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rv_rm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rv_rm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rv_rm() }
+}
+
+mod rv_mv {
+    struct X(i32);
+    trait Ga { fn go_rv_mv(self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rv_mv(self) -> i32 { 1 } }
+    trait Gb { fn go_rv_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rv_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rv_mv() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_rv_mv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rv_mv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rv_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rv_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rv_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rv_mv() }
+}
+
+mod rv_mr {
+    struct X(i32);
+    trait Ga { fn go_rv_mr(self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rv_mr(self) -> i32 { 1 } }
+    trait Gb { fn go_rv_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rv_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rv_mr() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_rv_mr() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rv_mr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rv_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rv_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rv_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rv_mr() }
+}
+
+mod rv_mm {
+    struct X(i32);
+    trait Ga { fn go_rv_mm(self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rv_mm(self) -> i32 { 1 } }
+    trait Gb { fn go_rv_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rv_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rv_mm() }
+    pub fn ximm() -> i32 { let x = X(0); x.go_rv_mm() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rv_mm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rv_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rv_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rv_mm() }
+}
+
+mod rr_rm {
+    struct X(i32);
+    trait Ga { fn go_rr_rm(&self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rr_rm(&self) -> i32 { 1 } }
+    trait Gb { fn go_rr_rm(&mut self) -> i32; }
+    impl<'a> Gb for &'a X { fn go_rr_rm(&mut self) -> i32 { 2 } }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rr_rm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rr_rm() }
+}
+
+mod rr_mv {
+    struct X(i32);
+    trait Ga { fn go_rr_mv(&self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rr_mv(&self) -> i32 { 1 } }
+    trait Gb { fn go_rr_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rr_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rr_mv() }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rr_mv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rr_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rr_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rr_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rr_mv() }
+}
+
+mod rr_mr {
+    struct X(i32);
+    trait Ga { fn go_rr_mr(&self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rr_mr(&self) -> i32 { 1 } }
+    trait Gb { fn go_rr_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rr_mr(&self) -> i32 { 2 } }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rr_mr() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rr_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rr_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rr_mr() }
+}
+
+mod rr_mm {
+    struct X(i32);
+    trait Ga { fn go_rr_mm(&self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rr_mm(&self) -> i32 { 1 } }
+    trait Gb { fn go_rr_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rr_mm(&mut self) -> i32 { 2 } }
+    pub fn r() -> i32 { let y = X(0); let x = &y; x.go_rr_mm() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rr_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rr_mm() }
+}
+
+mod rm_mv {
+    struct X(i32);
+    trait Ga { fn go_rm_mv(&mut self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rm_mv(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_rm_mv(self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rm_mv(self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_rm_mv() }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rm_mv() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rm_mv() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rm_mv() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_rm_mv() }
+}
+
+mod rm_mr {
+    struct X(i32);
+    trait Ga { fn go_rm_mr(&mut self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rm_mr(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_rm_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rm_mr(&self) -> i32 { 2 } }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rm_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_rm_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rm_mr() }
+}
+
+mod rm_mm {
+    struct X(i32);
+    trait Ga { fn go_rm_mm(&mut self) -> i32; }
+    impl<'a> Ga for &'a X { fn go_rm_mm(&mut self) -> i32 { 1 } }
+    trait Gb { fn go_rm_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_rm_mm(&mut self) -> i32 { 2 } }
+    pub fn rmut() -> i32 { let y = X(0); let mut x = &y; x.go_rm_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_rm_mm() }
+}
+
+mod mv_mr {
+    struct X(i32);
+    trait Ga { fn go_mv_mr(self) -> i32; }
+    impl<'a> Ga for &'a mut X { fn go_mv_mr(self) -> i32 { 1 } }
+    trait Gb { fn go_mv_mr(&self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_mv_mr(&self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_mv_mr() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_mv_mr() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_mv_mr() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_mv_mr() }
+}
+
+mod mv_mm {
+    struct X(i32);
+    trait Ga { fn go_mv_mm(self) -> i32; }
+    impl<'a> Ga for &'a mut X { fn go_mv_mm(self) -> i32 { 1 } }
+    trait Gb { fn go_mv_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_mv_mm(&mut self) -> i32 { 2 } }
+    pub fn x() -> i32 { let mut x = X(0); x.go_mv_mm() }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_mv_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_mv_mm() }
+    pub fn b() -> i32 { let mut x = Box::new(X(0)); x.go_mv_mm() }
+}
+
+mod mr_mm {
+    struct X(i32);
+    trait Ga { fn go_mr_mm(&self) -> i32; }
+    impl<'a> Ga for &'a mut X { fn go_mr_mm(&self) -> i32 { 1 } }
+    trait Gb { fn go_mr_mm(&mut self) -> i32; }
+    impl<'a> Gb for &'a mut X { fn go_mr_mm(&mut self) -> i32 { 2 } }
+    pub fn m() -> i32 { let mut y = X(0); let x = &mut y; x.go_mr_mm() }
+    pub fn mmut() -> i32 { let mut y = X(0); let mut x = &mut y; x.go_mr_mm() }
+}
+
+mod pv_bv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_bv(self) -> i32; }
+    impl P for X { fn go_pv_bv(self) -> i32 { 1 } }
+    trait Q { fn go_pv_bv(self) -> i32; }
+    impl<T> Q for T { fn go_pv_bv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_bv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_bv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pv_bv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pv_bv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_bv() }
+}
+
+mod pv_br {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_br(self) -> i32; }
+    impl P for X { fn go_pv_br(self) -> i32 { 1 } }
+    trait Q { fn go_pv_br(&self) -> i32; }
+    impl<T> Q for T { fn go_pv_br(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_br() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_br() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pv_br() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pv_br() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_br() }
+}
+
+mod pv_bm {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_bm(self) -> i32; }
+    impl P for X { fn go_pv_bm(self) -> i32 { 1 } }
+    trait Q { fn go_pv_bm(&mut self) -> i32; }
+    impl<T> Q for T { fn go_pv_bm(&mut self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_bm() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_bm() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pv_bm() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_bm() }
+}
+
+mod pv_brv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_brv(self) -> i32; }
+    impl P for X { fn go_pv_brv(self) -> i32 { 1 } }
+    trait Q { fn go_pv_brv(self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pv_brv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_brv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_brv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pv_brv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pv_brv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_brv() }
+}
+
+mod pv_brr {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_brr(self) -> i32; }
+    impl P for X { fn go_pv_brr(self) -> i32 { 1 } }
+    trait Q { fn go_pv_brr(&self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pv_brr(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_brr() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_brr() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pv_brr() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_brr() }
+}
+
+mod pv_bmv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_bmv(self) -> i32; }
+    impl P for X { fn go_pv_bmv(self) -> i32 { 1 } }
+    trait Q { fn go_pv_bmv(self) -> i32; }
+    impl<'a, T> Q for &'a mut T { fn go_pv_bmv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_bmv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_bmv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pv_bmv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_bmv() }
+}
+
+mod pv_none {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pv_none(self) -> i32; }
+    impl P for X { fn go_pv_none(self) -> i32 { 1 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pv_none() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pv_none() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pv_none() }
+}
+
+mod pr_bv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_bv(&self) -> i32; }
+    impl P for X { fn go_pr_bv(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_bv(self) -> i32; }
+    impl<T> Q for T { fn go_pr_bv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_bv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_bv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_bv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_bv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_bv() }
+}
+
+mod pr_br {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_br(&self) -> i32; }
+    impl P for X { fn go_pr_br(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_br(&self) -> i32; }
+    impl<T> Q for T { fn go_pr_br(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_br() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_br() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_br() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_br() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_br() }
+}
+
+mod pr_bm {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_bm(&self) -> i32; }
+    impl P for X { fn go_pr_bm(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_bm(&mut self) -> i32; }
+    impl<T> Q for T { fn go_pr_bm(&mut self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_bm() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_bm() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_bm() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_bm() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_bm() }
+}
+
+mod pr_brv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_brv(&self) -> i32; }
+    impl P for X { fn go_pr_brv(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_brv(self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pr_brv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_brv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_brv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_brv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_brv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_brv() }
+}
+
+mod pr_brr {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_brr(&self) -> i32; }
+    impl P for X { fn go_pr_brr(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_brr(&self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pr_brr(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_brr() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_brr() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_brr() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_brr() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_brr() }
+}
+
+mod pr_bmv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_bmv(&self) -> i32; }
+    impl P for X { fn go_pr_bmv(&self) -> i32 { 1 } }
+    trait Q { fn go_pr_bmv(self) -> i32; }
+    impl<'a, T> Q for &'a mut T { fn go_pr_bmv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_bmv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_bmv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_bmv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_bmv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_bmv() }
+}
+
+mod pr_none {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pr_none(&self) -> i32; }
+    impl P for X { fn go_pr_none(&self) -> i32 { 1 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pr_none() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pr_none() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pr_none() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pr_none() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pr_none() }
+}
+
+mod pm_bv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_bv(&mut self) -> i32; }
+    impl P for X { fn go_pm_bv(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_bv(self) -> i32; }
+    impl<T> Q for T { fn go_pm_bv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_bv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pm_bv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pm_bv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_bv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_bv() }
+}
+
+mod pm_br {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_br(&mut self) -> i32; }
+    impl P for X { fn go_pm_br(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_br(&self) -> i32; }
+    impl<T> Q for T { fn go_pm_br(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_br() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pm_br() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pm_br() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_br() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_br() }
+}
+
+mod pm_bm {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_bm(&mut self) -> i32; }
+    impl P for X { fn go_pm_bm(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_bm(&mut self) -> i32; }
+    impl<T> Q for T { fn go_pm_bm(&mut self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_bm() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_bm() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_bm() }
+}
+
+mod pm_brv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_brv(&mut self) -> i32; }
+    impl P for X { fn go_pm_brv(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_brv(self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pm_brv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_brv() }
+    pub fn timm<T: P>(x: T) -> i32 { x.go_pm_brv() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pm_brv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_brv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_brv() }
+}
+
+mod pm_brr {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_brr(&mut self) -> i32; }
+    impl P for X { fn go_pm_brr(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_brr(&self) -> i32; }
+    impl<'a, T> Q for &'a T { fn go_pm_brr(&self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_brr() }
+    pub fn rt<T: P>(x: &T) -> i32 { x.go_pm_brr() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_brr() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_brr() }
+}
+
+mod pm_bmv {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_bmv(&mut self) -> i32; }
+    impl P for X { fn go_pm_bmv(&mut self) -> i32 { 1 } }
+    trait Q { fn go_pm_bmv(self) -> i32; }
+    impl<'a, T> Q for &'a mut T { fn go_pm_bmv(self) -> i32 { 2 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_bmv() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_bmv() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_bmv() }
+}
+
+mod pm_none {
+    #[derive(Clone, Copy)]
+    pub struct X(pub i32);
+    pub trait P { fn go_pm_none(&mut self) -> i32; }
+    impl P for X { fn go_pm_none(&mut self) -> i32 { 1 } }
+    pub fn t<T: P>(mut x: T) -> i32 { x.go_pm_none() }
+    pub fn mt<T: P>(x: &mut T) -> i32 { x.go_pm_none() }
+    pub fn bt<T: P>(mut x: Box<T>) -> i32 { x.go_pm_none() }
+}
+
+fn main() {
+    println(
+        "iv_tv X={} Ximm={} B={}",
+        iv_tv::x(),
+        iv_tv::ximm(),
+        iv_tv::b(),
+    )
+    println(
+        "iv_tr X={} Ximm={} R={} Rmut={} B={}",
+        iv_tr::x(),
+        iv_tr::ximm(),
+        iv_tr::r(),
+        iv_tr::rmut(),
+        iv_tr::b(),
+    )
+    println(
+        "iv_tm X={} Ximm={} M={} Mmut={} B={}",
+        iv_tm::x(),
+        iv_tm::ximm(),
+        iv_tm::m(),
+        iv_tm::mmut(),
+        iv_tm::b(),
+    )
+    println(
+        "iv_rv X={} Ximm={} R={} Rmut={} B={}",
+        iv_rv::x(),
+        iv_rv::ximm(),
+        iv_rv::r(),
+        iv_rv::rmut(),
+        iv_rv::b(),
+    )
+    println(
+        "iv_rr X={} Ximm={} R={} Rmut={} B={}",
+        iv_rr::x(),
+        iv_rr::ximm(),
+        iv_rr::r(),
+        iv_rr::rmut(),
+        iv_rr::b(),
+    )
+    println(
+        "iv_rm X={} Ximm={} Rmut={} B={}",
+        iv_rm::x(),
+        iv_rm::ximm(),
+        iv_rm::rmut(),
+        iv_rm::b(),
+    )
+    println(
+        "iv_mv X={} Ximm={} M={} Mmut={} B={}",
+        iv_mv::x(),
+        iv_mv::ximm(),
+        iv_mv::m(),
+        iv_mv::mmut(),
+        iv_mv::b(),
+    )
+    println(
+        "iv_mr X={} Ximm={} M={} Mmut={} B={}",
+        iv_mr::x(),
+        iv_mr::ximm(),
+        iv_mr::m(),
+        iv_mr::mmut(),
+        iv_mr::b(),
+    )
+    println(
+        "iv_mm X={} Ximm={} Mmut={} B={}",
+        iv_mm::x(),
+        iv_mm::ximm(),
+        iv_mm::mmut(),
+        iv_mm::b(),
+    )
+    println(
+        "ir_tv X={} Ximm={} R={} Rmut={} B={}",
+        ir_tv::x(),
+        ir_tv::ximm(),
+        ir_tv::r(),
+        ir_tv::rmut(),
+        ir_tv::b(),
+    )
+    println(
+        "ir_tr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_tr::x(),
+        ir_tr::ximm(),
+        ir_tr::r(),
+        ir_tr::rmut(),
+        ir_tr::m(),
+        ir_tr::mmut(),
+        ir_tr::b(),
+    )
+    println(
+        "ir_tm X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_tm::x(),
+        ir_tm::ximm(),
+        ir_tm::r(),
+        ir_tm::rmut(),
+        ir_tm::m(),
+        ir_tm::mmut(),
+        ir_tm::b(),
+    )
+    println(
+        "ir_rv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_rv::x(),
+        ir_rv::ximm(),
+        ir_rv::r(),
+        ir_rv::rmut(),
+        ir_rv::m(),
+        ir_rv::mmut(),
+        ir_rv::b(),
+    )
+    println(
+        "ir_rr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_rr::x(),
+        ir_rr::ximm(),
+        ir_rr::r(),
+        ir_rr::rmut(),
+        ir_rr::m(),
+        ir_rr::mmut(),
+        ir_rr::b(),
+    )
+    println(
+        "ir_rm X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_rm::x(),
+        ir_rm::ximm(),
+        ir_rm::r(),
+        ir_rm::rmut(),
+        ir_rm::m(),
+        ir_rm::mmut(),
+        ir_rm::b(),
+    )
+    println(
+        "ir_mv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_mv::x(),
+        ir_mv::ximm(),
+        ir_mv::r(),
+        ir_mv::rmut(),
+        ir_mv::m(),
+        ir_mv::mmut(),
+        ir_mv::b(),
+    )
+    println(
+        "ir_mr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        ir_mr::x(),
+        ir_mr::ximm(),
+        ir_mr::r(),
+        ir_mr::rmut(),
+        ir_mr::m(),
+        ir_mr::mmut(),
+        ir_mr::b(),
+    )
+    println(
+        "ir_mm X={} Ximm={} R={} Rmut={} Mmut={} B={}",
+        ir_mm::x(),
+        ir_mm::ximm(),
+        ir_mm::r(),
+        ir_mm::rmut(),
+        ir_mm::mmut(),
+        ir_mm::b(),
+    )
+    println(
+        "im_tv X={} Ximm={} M={} Mmut={} B={}",
+        im_tv::x(),
+        im_tv::ximm(),
+        im_tv::m(),
+        im_tv::mmut(),
+        im_tv::b(),
+    )
+    println(
+        "im_tr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        im_tr::x(),
+        im_tr::ximm(),
+        im_tr::r(),
+        im_tr::rmut(),
+        im_tr::m(),
+        im_tr::mmut(),
+        im_tr::b(),
+    )
+    println(
+        "im_tm X={} M={} Mmut={} B={}",
+        im_tm::x(),
+        im_tm::m(),
+        im_tm::mmut(),
+        im_tm::b(),
+    )
+    println(
+        "im_rv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        im_rv::x(),
+        im_rv::ximm(),
+        im_rv::r(),
+        im_rv::rmut(),
+        im_rv::m(),
+        im_rv::mmut(),
+        im_rv::b(),
+    )
+    println(
+        "im_rr X={} R={} Rmut={} M={} Mmut={} B={}",
+        im_rr::x(),
+        im_rr::r(),
+        im_rr::rmut(),
+        im_rr::m(),
+        im_rr::mmut(),
+        im_rr::b(),
+    )
+    println(
+        "im_rm X={} Rmut={} M={} Mmut={} B={}",
+        im_rm::x(),
+        im_rm::rmut(),
+        im_rm::m(),
+        im_rm::mmut(),
+        im_rm::b(),
+    )
+    println(
+        "im_mv X={} M={} Mmut={} B={}",
+        im_mv::x(),
+        im_mv::m(),
+        im_mv::mmut(),
+        im_mv::b(),
+    )
+    println(
+        "im_mr X={} M={} Mmut={} B={}",
+        im_mr::x(),
+        im_mr::m(),
+        im_mr::mmut(),
+        im_mr::b(),
+    )
+    println(
+        "im_mm X={} M={} Mmut={} B={}",
+        im_mm::x(),
+        im_mm::m(),
+        im_mm::mmut(),
+        im_mm::b(),
+    )
+    println(
+        "tv_tr X={} Ximm={} R={} Rmut={} B={}",
+        tv_tr::x(),
+        tv_tr::ximm(),
+        tv_tr::r(),
+        tv_tr::rmut(),
+        tv_tr::b(),
+    )
+    println(
+        "tv_tm X={} Ximm={} M={} Mmut={} B={}",
+        tv_tm::x(),
+        tv_tm::ximm(),
+        tv_tm::m(),
+        tv_tm::mmut(),
+        tv_tm::b(),
+    )
+    println(
+        "tv_rv X={} Ximm={} R={} Rmut={} B={}",
+        tv_rv::x(),
+        tv_rv::ximm(),
+        tv_rv::r(),
+        tv_rv::rmut(),
+        tv_rv::b(),
+    )
+    println(
+        "tv_rr X={} Ximm={} R={} Rmut={} B={}",
+        tv_rr::x(),
+        tv_rr::ximm(),
+        tv_rr::r(),
+        tv_rr::rmut(),
+        tv_rr::b(),
+    )
+    println(
+        "tv_rm X={} Ximm={} Rmut={} B={}",
+        tv_rm::x(),
+        tv_rm::ximm(),
+        tv_rm::rmut(),
+        tv_rm::b(),
+    )
+    println(
+        "tv_mv X={} Ximm={} M={} Mmut={} B={}",
+        tv_mv::x(),
+        tv_mv::ximm(),
+        tv_mv::m(),
+        tv_mv::mmut(),
+        tv_mv::b(),
+    )
+    println(
+        "tv_mr X={} Ximm={} M={} Mmut={} B={}",
+        tv_mr::x(),
+        tv_mr::ximm(),
+        tv_mr::m(),
+        tv_mr::mmut(),
+        tv_mr::b(),
+    )
+    println(
+        "tv_mm X={} Ximm={} Mmut={} B={}",
+        tv_mm::x(),
+        tv_mm::ximm(),
+        tv_mm::mmut(),
+        tv_mm::b(),
+    )
+    println(
+        "tr_tm X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tr_tm::x(),
+        tr_tm::ximm(),
+        tr_tm::r(),
+        tr_tm::rmut(),
+        tr_tm::m(),
+        tr_tm::mmut(),
+        tr_tm::b(),
+    )
+    println(
+        "tr_rr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tr_rr::x(),
+        tr_rr::ximm(),
+        tr_rr::r(),
+        tr_rr::rmut(),
+        tr_rr::m(),
+        tr_rr::mmut(),
+        tr_rr::b(),
+    )
+    println(
+        "tr_rm X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tr_rm::x(),
+        tr_rm::ximm(),
+        tr_rm::r(),
+        tr_rm::rmut(),
+        tr_rm::m(),
+        tr_rm::mmut(),
+        tr_rm::b(),
+    )
+    println(
+        "tr_mv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tr_mv::x(),
+        tr_mv::ximm(),
+        tr_mv::r(),
+        tr_mv::rmut(),
+        tr_mv::m(),
+        tr_mv::mmut(),
+        tr_mv::b(),
+    )
+    println(
+        "tr_mr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tr_mr::x(),
+        tr_mr::ximm(),
+        tr_mr::r(),
+        tr_mr::rmut(),
+        tr_mr::m(),
+        tr_mr::mmut(),
+        tr_mr::b(),
+    )
+    println(
+        "tr_mm X={} Ximm={} R={} Rmut={} Mmut={} B={}",
+        tr_mm::x(),
+        tr_mm::ximm(),
+        tr_mm::r(),
+        tr_mm::rmut(),
+        tr_mm::mmut(),
+        tr_mm::b(),
+    )
+    println(
+        "tm_rv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        tm_rv::x(),
+        tm_rv::ximm(),
+        tm_rv::r(),
+        tm_rv::rmut(),
+        tm_rv::m(),
+        tm_rv::mmut(),
+        tm_rv::b(),
+    )
+    println(
+        "tm_rr X={} R={} Rmut={} M={} Mmut={} B={}",
+        tm_rr::x(),
+        tm_rr::r(),
+        tm_rr::rmut(),
+        tm_rr::m(),
+        tm_rr::mmut(),
+        tm_rr::b(),
+    )
+    println(
+        "tm_rm X={} Rmut={} M={} Mmut={} B={}",
+        tm_rm::x(),
+        tm_rm::rmut(),
+        tm_rm::m(),
+        tm_rm::mmut(),
+        tm_rm::b(),
+    )
+    println(
+        "tm_mr X={} M={} Mmut={} B={}",
+        tm_mr::x(),
+        tm_mr::m(),
+        tm_mr::mmut(),
+        tm_mr::b(),
+    )
+    println(
+        "tm_mm X={} M={} Mmut={} B={}",
+        tm_mm::x(),
+        tm_mm::m(),
+        tm_mm::mmut(),
+        tm_mm::b(),
+    )
+    println(
+        "rv_rr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        rv_rr::x(),
+        rv_rr::ximm(),
+        rv_rr::r(),
+        rv_rr::rmut(),
+        rv_rr::m(),
+        rv_rr::mmut(),
+        rv_rr::b(),
+    )
+    println(
+        "rv_rm X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        rv_rm::x(),
+        rv_rm::ximm(),
+        rv_rm::r(),
+        rv_rm::rmut(),
+        rv_rm::m(),
+        rv_rm::mmut(),
+        rv_rm::b(),
+    )
+    println(
+        "rv_mv X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        rv_mv::x(),
+        rv_mv::ximm(),
+        rv_mv::r(),
+        rv_mv::rmut(),
+        rv_mv::m(),
+        rv_mv::mmut(),
+        rv_mv::b(),
+    )
+    println(
+        "rv_mr X={} Ximm={} R={} Rmut={} M={} Mmut={} B={}",
+        rv_mr::x(),
+        rv_mr::ximm(),
+        rv_mr::r(),
+        rv_mr::rmut(),
+        rv_mr::m(),
+        rv_mr::mmut(),
+        rv_mr::b(),
+    )
+    println(
+        "rv_mm X={} Ximm={} R={} Rmut={} Mmut={} B={}",
+        rv_mm::x(),
+        rv_mm::ximm(),
+        rv_mm::r(),
+        rv_mm::rmut(),
+        rv_mm::mmut(),
+        rv_mm::b(),
+    )
+    println(
+        "rr_rm R={} Rmut={}",
+        rr_rm::r(),
+        rr_rm::rmut(),
+    )
+    println(
+        "rr_mv X={} R={} Rmut={} M={} Mmut={} B={}",
+        rr_mv::x(),
+        rr_mv::r(),
+        rr_mv::rmut(),
+        rr_mv::m(),
+        rr_mv::mmut(),
+        rr_mv::b(),
+    )
+    println(
+        "rr_mr R={} Rmut={} M={} Mmut={}",
+        rr_mr::r(),
+        rr_mr::rmut(),
+        rr_mr::m(),
+        rr_mr::mmut(),
+    )
+    println(
+        "rr_mm R={} Rmut={} Mmut={}",
+        rr_mm::r(),
+        rr_mm::rmut(),
+        rr_mm::mmut(),
+    )
+    println(
+        "rm_mv X={} Rmut={} M={} Mmut={} B={}",
+        rm_mv::x(),
+        rm_mv::rmut(),
+        rm_mv::m(),
+        rm_mv::mmut(),
+        rm_mv::b(),
+    )
+    println(
+        "rm_mr Rmut={} M={} Mmut={}",
+        rm_mr::rmut(),
+        rm_mr::m(),
+        rm_mr::mmut(),
+    )
+    println(
+        "rm_mm Rmut={} Mmut={}",
+        rm_mm::rmut(),
+        rm_mm::mmut(),
+    )
+    println(
+        "mv_mr X={} M={} Mmut={} B={}",
+        mv_mr::x(),
+        mv_mr::m(),
+        mv_mr::mmut(),
+        mv_mr::b(),
+    )
+    println(
+        "mv_mm X={} M={} Mmut={} B={}",
+        mv_mm::x(),
+        mv_mm::m(),
+        mv_mm::mmut(),
+        mv_mm::b(),
+    )
+    println(
+        "mr_mm M={} Mmut={}",
+        mr_mm::m(),
+        mr_mm::mmut(),
+    )
+    println(
+        "pv_bv T={} Timm={} RT={} MT={} BT={}",
+        pv_bv::t(pv_bv::X(0)),
+        pv_bv::timm(pv_bv::X(0)),
+        pv_bv::rt(&pv_bv::X(0)),
+        pv_bv::mt(&mut pv_bv::X(0)),
+        pv_bv::bt(Box::new(pv_bv::X(0))),
+    )
+    println(
+        "pv_br T={} Timm={} RT={} MT={} BT={}",
+        pv_br::t(pv_br::X(0)),
+        pv_br::timm(pv_br::X(0)),
+        pv_br::rt(&pv_br::X(0)),
+        pv_br::mt(&mut pv_br::X(0)),
+        pv_br::bt(Box::new(pv_br::X(0))),
+    )
+    println(
+        "pv_bm T={} Timm={} MT={} BT={}",
+        pv_bm::t(pv_bm::X(0)),
+        pv_bm::timm(pv_bm::X(0)),
+        pv_bm::mt(&mut pv_bm::X(0)),
+        pv_bm::bt(Box::new(pv_bm::X(0))),
+    )
+    println(
+        "pv_brv T={} Timm={} RT={} MT={} BT={}",
+        pv_brv::t(pv_brv::X(0)),
+        pv_brv::timm(pv_brv::X(0)),
+        pv_brv::rt(&pv_brv::X(0)),
+        pv_brv::mt(&mut pv_brv::X(0)),
+        pv_brv::bt(Box::new(pv_brv::X(0))),
+    )
+    println(
+        "pv_brr T={} Timm={} RT={} BT={}",
+        pv_brr::t(pv_brr::X(0)),
+        pv_brr::timm(pv_brr::X(0)),
+        pv_brr::rt(&pv_brr::X(0)),
+        pv_brr::bt(Box::new(pv_brr::X(0))),
+    )
+    println(
+        "pv_bmv T={} Timm={} MT={} BT={}",
+        pv_bmv::t(pv_bmv::X(0)),
+        pv_bmv::timm(pv_bmv::X(0)),
+        pv_bmv::mt(&mut pv_bmv::X(0)),
+        pv_bmv::bt(Box::new(pv_bmv::X(0))),
+    )
+    println(
+        "pv_none T={} Timm={} BT={}",
+        pv_none::t(pv_none::X(0)),
+        pv_none::timm(pv_none::X(0)),
+        pv_none::bt(Box::new(pv_none::X(0))),
+    )
+    println(
+        "pr_bv T={} Timm={} RT={} MT={} BT={}",
+        pr_bv::t(pr_bv::X(0)),
+        pr_bv::timm(pr_bv::X(0)),
+        pr_bv::rt(&pr_bv::X(0)),
+        pr_bv::mt(&mut pr_bv::X(0)),
+        pr_bv::bt(Box::new(pr_bv::X(0))),
+    )
+    println(
+        "pr_br T={} Timm={} RT={} MT={} BT={}",
+        pr_br::t(pr_br::X(0)),
+        pr_br::timm(pr_br::X(0)),
+        pr_br::rt(&pr_br::X(0)),
+        pr_br::mt(&mut pr_br::X(0)),
+        pr_br::bt(Box::new(pr_br::X(0))),
+    )
+    println(
+        "pr_bm T={} Timm={} RT={} MT={} BT={}",
+        pr_bm::t(pr_bm::X(0)),
+        pr_bm::timm(pr_bm::X(0)),
+        pr_bm::rt(&pr_bm::X(0)),
+        pr_bm::mt(&mut pr_bm::X(0)),
+        pr_bm::bt(Box::new(pr_bm::X(0))),
+    )
+    println(
+        "pr_brv T={} Timm={} RT={} MT={} BT={}",
+        pr_brv::t(pr_brv::X(0)),
+        pr_brv::timm(pr_brv::X(0)),
+        pr_brv::rt(&pr_brv::X(0)),
+        pr_brv::mt(&mut pr_brv::X(0)),
+        pr_brv::bt(Box::new(pr_brv::X(0))),
+    )
+    println(
+        "pr_brr T={} Timm={} RT={} MT={} BT={}",
+        pr_brr::t(pr_brr::X(0)),
+        pr_brr::timm(pr_brr::X(0)),
+        pr_brr::rt(&pr_brr::X(0)),
+        pr_brr::mt(&mut pr_brr::X(0)),
+        pr_brr::bt(Box::new(pr_brr::X(0))),
+    )
+    println(
+        "pr_bmv T={} Timm={} RT={} MT={} BT={}",
+        pr_bmv::t(pr_bmv::X(0)),
+        pr_bmv::timm(pr_bmv::X(0)),
+        pr_bmv::rt(&pr_bmv::X(0)),
+        pr_bmv::mt(&mut pr_bmv::X(0)),
+        pr_bmv::bt(Box::new(pr_bmv::X(0))),
+    )
+    println(
+        "pr_none T={} Timm={} RT={} MT={} BT={}",
+        pr_none::t(pr_none::X(0)),
+        pr_none::timm(pr_none::X(0)),
+        pr_none::rt(&pr_none::X(0)),
+        pr_none::mt(&mut pr_none::X(0)),
+        pr_none::bt(Box::new(pr_none::X(0))),
+    )
+    println(
+        "pm_bv T={} Timm={} RT={} MT={} BT={}",
+        pm_bv::t(pm_bv::X(0)),
+        pm_bv::timm(pm_bv::X(0)),
+        pm_bv::rt(&pm_bv::X(0)),
+        pm_bv::mt(&mut pm_bv::X(0)),
+        pm_bv::bt(Box::new(pm_bv::X(0))),
+    )
+    println(
+        "pm_br T={} Timm={} RT={} MT={} BT={}",
+        pm_br::t(pm_br::X(0)),
+        pm_br::timm(pm_br::X(0)),
+        pm_br::rt(&pm_br::X(0)),
+        pm_br::mt(&mut pm_br::X(0)),
+        pm_br::bt(Box::new(pm_br::X(0))),
+    )
+    println(
+        "pm_bm T={} MT={} BT={}",
+        pm_bm::t(pm_bm::X(0)),
+        pm_bm::mt(&mut pm_bm::X(0)),
+        pm_bm::bt(Box::new(pm_bm::X(0))),
+    )
+    println(
+        "pm_brv T={} Timm={} RT={} MT={} BT={}",
+        pm_brv::t(pm_brv::X(0)),
+        pm_brv::timm(pm_brv::X(0)),
+        pm_brv::rt(&pm_brv::X(0)),
+        pm_brv::mt(&mut pm_brv::X(0)),
+        pm_brv::bt(Box::new(pm_brv::X(0))),
+    )
+    println(
+        "pm_brr T={} RT={} MT={} BT={}",
+        pm_brr::t(pm_brr::X(0)),
+        pm_brr::rt(&pm_brr::X(0)),
+        pm_brr::mt(&mut pm_brr::X(0)),
+        pm_brr::bt(Box::new(pm_brr::X(0))),
+    )
+    println(
+        "pm_bmv T={} MT={} BT={}",
+        pm_bmv::t(pm_bmv::X(0)),
+        pm_bmv::mt(&mut pm_bmv::X(0)),
+        pm_bmv::bt(Box::new(pm_bmv::X(0))),
+    )
+    println(
+        "pm_none T={} MT={} BT={}",
+        pm_none::t(pm_none::X(0)),
+        pm_none::mt(&mut pm_none::X(0)),
+        pm_none::bt(Box::new(pm_none::X(0))),
+    )
+}

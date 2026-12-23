@@ -1,0 +1,58 @@
+//! stdout:
+//! 8 threads saw 24
+//! builds 1
+//! true
+//! Ok(()) Err("late")
+//! first first
+//! 5 5 1
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `static LazyLock` builds its value once, on first use from any
+// thread; a `OnceLock` takes one `set`.
+use std::sync::LazyLock
+use std::sync::OnceLock
+use std::sync::atomic::AtomicU64
+use std::thread
+
+static BUILDS: AtomicU64 = AtomicU64::new(0)
+static TABLE: LazyLock<Map<String, u32>> = LazyLock::new(build)
+static NAME: OnceLock<String> = OnceLock::new()
+
+fn build() -> Map<String, u32> {
+    let _ = BUILDS.fetch_add(1)
+    let mut map = Map::new()
+    map.insert(String::from("one"), 1)
+    map.insert(String::from("two"), 2)
+    map
+}
+
+fn main() {
+    let mut handles = Vec::new()
+    for _ in 0..8 {
+        handles.push(thread::spawn(fn() -> u32 {
+            *TABLE.get(&String::from("one")).unwrap() + *TABLE.get(&String::from("two")).unwrap()
+        }))
+    }
+    let mut total = 0u32
+    for handle in handles {
+        total += handle.join().unwrap()
+    }
+    println("{} threads saw {total}", 8)
+    println("builds {}", BUILDS.load())
+    println("{}", NAME.get().is_none())
+    let first = NAME.set(String::from("first"))
+    let second = NAME.set(String::from("late"))
+    println("{first:?} {second:?}")
+    println("{} {}", NAME.get().unwrap(), NAME.get_or_init(fn() -> String { String::from("never") }))
+    let calls = AtomicU64::new(0)
+    let local: OnceLock<i32> = OnceLock::new()
+    let a = *local.get_or_init(fn() -> i32 {
+        let _ = calls.fetch_add(1)
+        5
+    })
+    let b = *local.get_or_init(fn() -> i32 {
+        let _ = calls.fetch_add(1)
+        6
+    })
+    println("{a} {b} {}", calls.load())
+}

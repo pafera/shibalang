@@ -1,0 +1,818 @@
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::FromStr
+use std::convert::Infallible
+pub use std::convert::ToString
+use std::default::Default
+use std::fmt
+use std::fmt::Display
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::iter::Drain
+use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::ops::Add
+use std::ops::AddAssign
+use std::ops::Deref
+use std::ops::FnMut
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::Range
+use std::ops::RangeFrom
+use std::ops::RangeFull
+use std::ops::RangeInclusive
+use std::ops::RangeTo
+use std::ops::RangeToInclusive
+use std::option::Option
+use std::panic::panic_with
+use std::result::Result
+use std::slice::SliceRange
+use std::str::Bytes
+use std::str::CharIndices
+use std::str::Chars
+use std::str::Lines
+use std::str::Pattern
+use std::str::RSplit
+use std::str::RSplitN
+use std::str::Split
+use std::str::SplitN
+use std::str::SplitWhitespace
+use std::vec::Vec
+
+extern "c" {
+    /// Whether the `length` bytes at `bytes` are well-formed UTF-8.
+    fn shiba_rt_utf8_valid(bytes: *const u8, length: usize) -> i32
+    /// The length of the longest well-formed prefix.
+    fn shiba_rt_utf8_valid_up_to(bytes: *const u8, length: usize) -> usize
+    /// The length of the maximal invalid subpart at `bytes`.
+    fn shiba_rt_utf8_error_len(bytes: *const u8, length: usize) -> usize
+}
+
+/// Bytes that `String::from_utf8` refused.
+pub struct FromUtf8Error { bytes: Vec<u8> }
+
+impl FromUtf8Error {
+    /// The bytes, given back.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl std::fmt::Display for FromUtf8Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if let Err(error) = str::from_utf8(&self.bytes) {
+            Display::fmt(&error, formatter)
+        }
+    }
+}
+
+impl std::fmt::Debug for FromUtf8Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if let Err(error) = str::from_utf8(&self.bytes) {
+            formatter.debug_struct("FromUtf8Error").field("bytes", &self.bytes).field(
+                "error",
+                &error,
+            ).finish()
+        }
+    }
+}
+
+impl std::error::Error for FromUtf8Error {}
+
+/// A growable UTF-8 string.
+pub struct String { bytes: Vec<u8> }
+
+impl String {
+    /// An empty string.
+    pub const fn new() -> String {
+        String { bytes: Vec::new() }
+    }
+    /// An empty string with room for `capacity` bytes.
+    #[track_caller]
+    pub fn with_capacity(capacity: usize) -> String {
+        String { bytes: Vec::with_capacity(capacity) }
+    }
+    /// A copy of `text`, or `text` itself when it is already a `String`.
+    ///
+    /// This is `From`'s method, not an inherent one: an inherent `from(&str)`
+    /// would win method resolution over the trait and refuse a `String`
+    /// argument (E0710).
+    pub fn from<T>(text: T) -> String where T: std::convert::Into<String> {
+        text.into()
+    }
+    /// The string `bytes` holds, or an error holding `bytes` when it is not
+    /// valid UTF-8.
+    pub fn from_utf8(bytes: Vec<u8>) -> Result<String, FromUtf8Error> {
+        let valid = unsafe {
+            shiba_rt_utf8_valid(bytes.as_ptr(), bytes.len())
+        }
+        if valid == 0 {
+            return Err(FromUtf8Error { bytes })
+        }
+        Ok(String { bytes })
+    }
+    /// The text `bytes` spells when it is valid UTF-8, borrowed: `Some` is a
+    /// view of `bytes`, not a copy.
+    ///
+    /// [`from_utf8_lossy`] allocates even when nothing is lost, which costs a
+    /// lot on a hot path.
+    /// A caller that can take a borrow asks this first.
+    pub fn from_utf8_lossy_ref(bytes: &[u8]) -> Option<&str> {
+        let length = bytes.len()
+        let valid = unsafe {
+            shiba_rt_utf8_valid_up_to(bytes.as_ptr(), length)
+        }
+        if valid != length {
+            return None
+        }
+        Some(
+            unsafe {
+                intrinsics::str_from_utf8_unchecked(bytes)
+            },
+        )
+    }
+    /// The text `bytes` spells, with one U+FFFD for each maximal invalid
+    /// subsequence (the WHATWG rule).
+    pub fn from_utf8_lossy(bytes: &[u8]) -> String {
+        let length = bytes.len()
+        let mut index = unsafe {
+            shiba_rt_utf8_valid_up_to(bytes.as_ptr(), length)
+        }
+        if index == length {
+            // Valid (Rust's `Cow::Borrowed`): one exact-size copy.
+            return String { bytes: Vec::from_copy(bytes) }
+        }
+        let mut out = String::new()
+        out.bytes.extend_from_copy(bytes.slice(0, index))
+        while index < length {
+            out.push('\u{FFFD}')
+            let bad = bytes.slice(index, length)
+            index += unsafe {
+                shiba_rt_utf8_error_len(bad.as_ptr(), bad.len())
+            }
+            let rest = bytes.slice(index, length)
+            let run = unsafe {
+                shiba_rt_utf8_valid_up_to(rest.as_ptr(), rest.len())
+            }
+            out.bytes.extend_from_copy(rest.slice(0, run))
+            index += run
+        }
+        out
+    }
+    /// The number of bytes.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    /// Whether the string is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+    /// How many bytes fit before the string grows.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+    /// Make room for `additional` more bytes.
+    #[inline]
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        self.bytes.reserve(additional)
+    }
+    /// Append `text`.
+    #[inline]
+    pub fn push_str(&mut self, text: &str) {
+        self.bytes.extend_from_copy(text.as_bytes())
+    }
+    /// Append `character`, encoded as UTF-8.
+    pub fn push(&mut self, character: char) {
+        let code = character as u32
+        if code < 128 {
+            self.bytes.push(code as u8)
+        } else {
+            self.push_wide(code)
+        }
+    }
+    /// [`String::push`] of a code point of two to four bytes.
+    #[cold]
+    fn push_wide(&mut self, code: u32) {
+        if code < 2048 {
+            self.bytes.push((192 + code / 64) as u8)
+            self.bytes.push((128 + code % 64) as u8)
+        } else if code < 65536 {
+            self.bytes.push((224 + code / 4096) as u8)
+            self.bytes.push((128 + code / 64 % 64) as u8)
+            self.bytes.push((128 + code % 64) as u8)
+        } else {
+            self.bytes.push((240 + code / 262144) as u8)
+            self.bytes.push((128 + code / 4096 % 64) as u8)
+            self.bytes.push((128 + code / 64 % 64) as u8)
+            self.bytes.push((128 + code % 64) as u8)
+        }
+    }
+    /// Remove every byte, keeping the allocation.
+    pub fn clear(&mut self) {
+        self.bytes.clear()
+    }
+    /// Keep the first `length` bytes; `length` must be on a character boundary.
+    #[track_caller]
+    pub fn truncate(&mut self, length: usize) {
+        if length >= self.len() {
+            return
+        }
+        if !self.as_str().is_char_boundary(length) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        self.bytes.truncate(length)
+    }
+    /// Remove and return the last character.
+    pub fn pop(&mut self) -> Option<char> {
+        if self.is_empty() {
+            return None
+        }
+        let mut at = self.len() - 1
+        while at > 0 && !self.as_str().is_char_boundary(at) {
+            at -= 1
+        }
+        let mut chars = self.as_str().slice_from(at).chars()
+        let last = chars.next().unwrap()
+        self.bytes.truncate(at)
+        Some(last)
+    }
+    /// Insert `text` at byte `index`, which must be on a character boundary.
+    #[track_caller]
+    pub fn insert_str(&mut self, index: usize, text: &str) {
+        if index > self.len() || !self.as_str().is_char_boundary(index) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        let mut tail = self.bytes.split_off(index)
+        self.bytes.extend_from_copy(text.as_bytes())
+        self.bytes.append(&mut tail)
+    }
+    /// Insert `character` at byte `index`, which must be on a character boundary.
+    #[track_caller]
+    pub fn insert(&mut self, index: usize, character: char) {
+        let mut encoded = String::new()
+        encoded.push(character)
+        self.insert_str(index, &encoded)
+    }
+    /// Remove and return the character at byte `index`.
+    #[track_caller]
+    pub fn remove(&mut self, index: usize) -> char {
+        if index >= self.len() || !self.as_str().is_char_boundary(index) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        let mut chars = self.as_str().slice_from(index).chars()
+        let c = chars.next().unwrap()
+        let mut width = c.len_utf8()
+        while width > 0 {
+            self.bytes.remove(index)
+            width -= 1
+        }
+        c
+    }
+    /// The contents as a string slice.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        unsafe {
+            intrinsics::str_from_utf8_unchecked(self.bytes.as_slice())
+        }
+    }
+    /// The contents as a mutable string slice.
+    #[inline]
+    pub fn as_mut_str(&mut self) -> &mut str {
+        unsafe {
+            intrinsics::transmute::<&mut [u8], &mut str>(self.bytes.as_mut_slice())
+        }
+    }
+    /// The bytes of the string.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+    /// The bytes of the string, by value.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+    /// The string itself (Rust's `Cow::into_owned`; `from_utf8_lossy` is already a `String`).
+    pub fn into_owned(self) -> String {
+        self
+    }
+    /// The characters of the string.
+    pub fn chars(&self) -> Chars {
+        self.as_str().chars()
+    }
+    /// Whether `pattern` appears anywhere in the string.
+    pub fn contains<P>(&self, pattern: P) -> bool where P: Pattern {
+        self.as_str().contains(pattern)
+    }
+    /// Whether the string starts with `pattern`.
+    pub fn starts_with<P>(&self, pattern: P) -> bool where P: Pattern {
+        self.as_str().starts_with(pattern)
+    }
+    /// Whether the string ends with `pattern`.
+    pub fn ends_with<P>(&self, pattern: P) -> bool where P: Pattern {
+        self.as_str().ends_with(pattern)
+    }
+    /// The byte index of the first match of `pattern`.
+    pub fn find<P>(&self, pattern: P) -> Option<usize> where P: Pattern {
+        self.as_str().find(pattern)
+    }
+    /// The byte index of the last match of `pattern`.
+    pub fn rfind<P>(&self, pattern: P) -> Option<usize> where P: Pattern {
+        self.as_str().rfind(pattern)
+    }
+    /// The pieces of the string between matches of `pattern`.
+    pub fn split<P>(&self, pattern: P) -> Split<P> where P: Pattern {
+        self.as_str().split(pattern)
+    }
+    /// At most `count` pieces; the last one keeps the rest of the string.
+    pub fn splitn<P>(&self, count: usize, pattern: P) -> SplitN<P> where P: Pattern {
+        self.as_str().splitn(count, pattern)
+    }
+    /// The pieces of the string between matches of `pattern`, last first.
+    pub fn rsplit<P>(&self, pattern: P) -> RSplit<P> where P: Pattern {
+        self.as_str().rsplit(pattern)
+    }
+    /// At most `count` pieces from the back; the last one keeps the rest of the string.
+    pub fn rsplitn<P>(&self, count: usize, pattern: P) -> RSplitN<P> where P: Pattern {
+        self.as_str().rsplitn(count, pattern)
+    }
+    /// The text before and after the first match of `pattern`.
+    pub fn split_once<P>(&self, pattern: P) -> Option<(&str, &str)> where P: Pattern {
+        self.as_str().split_once(pattern)
+    }
+    /// The text before and after the last match of `pattern`.
+    pub fn rsplit_once<P>(&self, pattern: P) -> Option<(&str, &str)> where P: Pattern {
+        self.as_str().rsplit_once(pattern)
+    }
+    /// The words between runs of white space.
+    pub fn split_whitespace(&self) -> SplitWhitespace {
+        self.as_str().split_whitespace()
+    }
+    /// The lines of the string.
+    pub fn lines(&self) -> Lines {
+        self.as_str().lines()
+    }
+    /// The string without leading and trailing white space.
+    pub fn trim(&self) -> &str {
+        self.as_str().trim()
+    }
+    /// The string without leading white space.
+    pub fn trim_start(&self) -> &str {
+        self.as_str().trim_start()
+    }
+    /// The string without trailing white space.
+    pub fn trim_end(&self) -> &str {
+        self.as_str().trim_end()
+    }
+    /// The string without leading copies of `pattern`.
+    pub fn trim_start_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        self.as_str().trim_start_matches(pattern)
+    }
+    /// The string without trailing copies of `pattern`.
+    pub fn trim_end_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        self.as_str().trim_end_matches(pattern)
+    }
+    /// The string without leading or trailing copies of `pattern`.
+    pub fn trim_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        self.as_str().trim_matches(pattern)
+    }
+    /// The string after `prefix`, when it starts with it.
+    pub fn strip_prefix<P>(&self, prefix: P) -> Option<&str> where P: Pattern {
+        self.as_str().strip_prefix(prefix)
+    }
+    /// The string before `suffix`, when it ends with it.
+    pub fn strip_suffix<P>(&self, suffix: P) -> Option<&str> where P: Pattern {
+        self.as_str().strip_suffix(suffix)
+    }
+    /// The string with every match of `from` replaced by `to`.
+    pub fn replace<P>(&self, from: P, to: &str) -> String where P: Pattern {
+        self.as_str().replace(from, to)
+    }
+    /// The string in lower case.
+    pub fn to_lowercase(&self) -> String {
+        self.as_str().to_lowercase()
+    }
+    /// The string in upper case.
+    pub fn to_uppercase(&self) -> String {
+        self.as_str().to_uppercase()
+    }
+    /// The string with ASCII letters in lower case.
+    pub fn to_ascii_lowercase(&self) -> String {
+        self.as_str().to_ascii_lowercase()
+    }
+    /// The string with ASCII letters in upper case.
+    pub fn to_ascii_uppercase(&self) -> String {
+        self.as_str().to_ascii_uppercase()
+    }
+    /// Whether the two strings are equal when ASCII case is ignored.
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+    /// `count` copies of the string, one after the other.
+    pub fn repeat(&self, count: usize) -> String {
+        self.as_str().repeat(count)
+    }
+    /// The string parsed as an `F`.
+    pub fn parse<F>(&self) -> Result<F, F::Err> where F: FromStr {
+        F::from_str(self)
+    }
+    /// Every byte offset with the character that starts there.
+    pub fn char_indices(&self) -> CharIndices {
+        self.as_str().char_indices()
+    }
+    /// The bytes of the string.
+    pub fn bytes(&self) -> Bytes {
+        self.as_str().bytes()
+    }
+    /// The string split in two at byte `middle`.
+    #[track_caller]
+    pub fn split_at(&self, middle: usize) -> (&str, &str) {
+        self.as_str().split_at(middle)
+    }
+    /// Whether byte `index` starts a character (or is the end).
+    pub fn is_char_boundary(&self, index: usize) -> bool {
+        self.as_str().is_char_boundary(index)
+    }
+    /// The part of the string starting at byte `start`.
+    #[track_caller]
+    pub fn slice_from(&self, start: usize) -> &str {
+        self.as_str().slice_from(start)
+    }
+    /// The bytes between `start` and `end`.
+    #[track_caller]
+    pub fn slice_range(&self, start: usize, end: usize) -> &str {
+        self.as_str().slice_range(start, end)
+    }
+}
+
+impl PartialEq<&str> for String {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for &str {
+    fn eq(&self, other: &String) -> bool {
+        *self == other.as_str()
+    }
+}
+
+fn compare_bytes(left: &[u8], right: &[u8]) -> Ordering {
+    let mut index = 0
+    while index < left.len() && index < right.len() {
+        if left[index] < right[index] {
+            return Ordering::Less
+        }
+        if left[index] > right[index] {
+            return Ordering::Greater
+        }
+        index += 1
+    }
+    if left.len() < right.len() {
+        return Ordering::Less
+    }
+    if left.len() > right.len() {
+        return Ordering::Greater
+    }
+    Ordering::Equal
+}
+
+impl PartialOrd<String> for String {
+    fn partial_cmp(&self, other: &String) -> Option<Ordering> {
+        Some(compare_bytes(self.as_bytes(), other.as_bytes()))
+    }
+}
+
+impl PartialOrd<str> for str {
+    fn partial_cmp(&self, other: &str) -> Option<Ordering> {
+        Some(compare_bytes(self.as_bytes(), other.as_bytes()))
+    }
+}
+
+impl Ord for String {
+    fn cmp(&self, other: &String) -> Ordering {
+        compare_bytes(self.as_bytes(), other.as_bytes())
+    }
+}
+
+impl Ord for str {
+    fn cmp(&self, other: &str) -> Ordering {
+        compare_bytes(self.as_bytes(), other.as_bytes())
+    }
+}
+
+impl Default for String {
+    fn default() -> String {
+        String::new()
+    }
+}
+
+impl Default for &str {
+    fn default() -> &'static str {
+        ""
+    }
+}
+
+impl fmt::Write for String {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push_str(text)
+        Ok(())
+    }
+    fn write_char(&mut self, ch: char) -> fmt::Result {
+        self.push(ch)
+        Ok(())
+    }
+}
+
+impl FromStr for String {
+    type Err = Infallible
+    fn from_str(text: &str) -> Result<String, Infallible> {
+        Ok(String::from(text))
+    }
+}
+
+impl Deref for String {
+    type Target = str
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Index<Range<usize>> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: Range<usize>) -> &str {
+        &self.as_str()[range]
+    }
+}
+
+impl IndexMut<Range<usize>> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: Range<usize>) -> &mut str {
+        &mut self.as_mut_str()[range]
+    }
+}
+
+impl IndexMut<RangeFrom<usize>> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut str {
+        &mut self.as_mut_str()[range]
+    }
+}
+
+impl IndexMut<RangeTo<usize>> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeTo<usize>) -> &mut str {
+        &mut self.as_mut_str()[range]
+    }
+}
+
+impl IndexMut<RangeInclusive<usize>> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut str {
+        &mut self.as_mut_str()[range]
+    }
+}
+
+impl IndexMut<RangeToInclusive<usize>> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut str {
+        &mut self.as_mut_str()[range]
+    }
+}
+
+impl IndexMut<RangeFull> for String {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, _range: RangeFull) -> &mut str {
+        self.as_mut_str()
+    }
+}
+
+impl Index<RangeFrom<usize>> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeFrom<usize>) -> &str {
+        &self.as_str()[range]
+    }
+}
+
+impl Index<RangeTo<usize>> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeTo<usize>) -> &str {
+        &self.as_str()[range]
+    }
+}
+
+impl Index<RangeInclusive<usize>> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeInclusive<usize>) -> &str {
+        &self.as_str()[range]
+    }
+}
+
+impl Index<RangeToInclusive<usize>> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeToInclusive<usize>) -> &str {
+        &self.as_str()[range]
+    }
+}
+
+impl Index<RangeFull> for String {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, _range: RangeFull) -> &str {
+        &self.as_str()[..]
+    }
+}
+
+impl Add<&str> for String {
+    type Output = String
+    /// A new string: this one followed by `rhs`.
+    fn add(self, rhs: &str) -> String {
+        let mut joined = self
+        joined.push_str(rhs)
+        joined
+    }
+}
+
+impl AddAssign<&str> for String {
+    fn add_assign(&mut self, rhs: &str) {
+        self.push_str(rhs)
+    }
+}
+
+impl AddAssign<&String> for String {
+    fn add_assign(&mut self, rhs: &String) {
+        self.push_str(rhs)
+    }
+}
+
+impl Add<&String> for String {
+    type Output = String
+    /// A new string: this one followed by `rhs`.
+    fn add(self, rhs: &String) -> String {
+        self.add(rhs.as_str())
+    }
+}
+
+impl std::convert::From<&str> for String {
+    fn from(text: &str) -> String {
+        let mut string = String::new()
+        string.push_str(text)
+        string
+    }
+}
+
+impl std::convert::From<&String> for String {
+    fn from(text: &String) -> String {
+        text.clone()
+    }
+}
+
+impl std::convert::From<char> for String {
+    fn from(value: char) -> String {
+        let mut string = String::new()
+        string.push(value)
+        string
+    }
+}
+
+/// Whether `left` holds the text `right`. A string-literal pattern tests a
+/// `String` with this.
+pub fn string_equal_str(left: &String, right: &str) -> bool {
+    std::slice::str_equal(left, right)
+}
+
+impl PartialEq<str> for &str {
+    fn eq(&self, other: &str) -> bool {
+        std::slice::str_equal(*self, other)
+    }
+}
+
+impl PartialOrd<str> for &str {
+    fn partial_cmp(&self, other: &str) -> Option<Ordering> {
+        Some(compare_bytes((*self).as_bytes(), other.as_bytes()))
+    }
+}
+
+impl PartialOrd<str> for String {
+    fn partial_cmp(&self, other: &str) -> Option<Ordering> {
+        Some(compare_bytes(self.as_bytes(), other.as_bytes()))
+    }
+}
+
+impl String {
+    /// Keep the characters for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(char) -> bool {
+        let mut kept = String::with_capacity(self.len())
+        for c in self.as_str().chars() {
+            if keep(c) {
+                kept.push(c)
+            }
+        }
+        *self = kept
+    }
+    /// Remove the bytes in `range`, which must lie on character boundaries,
+    /// and give their characters back.
+    #[track_caller]
+    pub fn drain<'a, R>(&'a mut self, range: R) -> Drain<'a, char> where R: SliceRange {
+        let (start, end) = range.bounds(self.len())
+        let text = self.as_str()
+        if start > end || end > text.len() || !text.is_char_boundary(start) ||
+            !text.is_char_boundary(end) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        let mut removed: Vec<char> = Vec::new()
+        for c in text.slice_range(start, end).chars() {
+            removed.push(c)
+        }
+        let taken = self.bytes.drain(start..end).into_vec()
+        Drain::new(removed.into_iter())
+    }
+    /// Replace the bytes in `range`, which must lie on character boundaries,
+    /// with `text`.
+    #[track_caller]
+    pub fn replace_range<R>(&mut self, range: R, text: &str) where R: SliceRange {
+        let (start, end) = range.bounds(self.len())
+        // `into_vec` ends the `Drain`'s borrow before `insert_str` takes
+        // `self` again.
+        let removed = self.drain(start..end).into_vec()
+        self.insert_str(start, text)
+    }
+    /// Split off the bytes from `at` on, which must be a character boundary.
+    #[track_caller]
+    pub fn split_off(&mut self, at: usize) -> String {
+        if at > self.len() || !self.as_str().is_char_boundary(at) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        String { bytes: self.bytes.split_off(at) }
+    }
+    /// Append every item of `items`: `char`s, `&char`s, `&str`s or `String`s.
+    pub fn extend<A, I, K>(
+        &mut self,
+        items: I,
+    ) where I: IntoIterator<IntoIter = K>, K: Iterator<Item = A>, A: StringPart {
+        let mut iter: K = items.into_iter()
+        loop {
+            match iter.next() {
+                Some(item) => {
+                    item.push_onto(self)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// Items `String::extend` accepts.
+pub trait StringPart {
+    fn push_onto(self, out: &mut String)
+}
+
+impl StringPart for char {
+    fn push_onto(self, out: &mut String) {
+        out.push(self)
+    }
+}
+
+impl StringPart for &char {
+    fn push_onto(self, out: &mut String) {
+        out.push(*self)
+    }
+}
+
+impl StringPart for &str {
+    fn push_onto(self, out: &mut String) {
+        out.push_str(self)
+    }
+}
+
+impl StringPart for String {
+    fn push_onto(self, out: &mut String) {
+        out.push_str(&self)
+    }
+}

@@ -1,0 +1,14 @@
+fn value() -> i32 {
+    let number = 1
+    return number
+//~ W0006 3:5
+//~ fix:
+//~ fix-ok
+}
+
+fn main() {
+    println("{}", value())
+    return
+//~ W0006 11:5
+//~ fix:
+}

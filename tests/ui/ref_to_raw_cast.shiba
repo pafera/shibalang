@@ -1,0 +1,92 @@
+// `&T` casts to `*const T`, `&mut T` to `*mut T` or `*const T`.
+fn ok(r: &mut i32, s: &i32) {
+    let _p = r as *mut i32
+    let _q = s as *const i32
+    let _c = r as *const i32
+}
+
+fn ok_array(a: &[i32; 3], b: &mut [i32; 3]) {
+    let _p = a as *const i32
+    let _q = b as *mut i32
+    let _s = a as *const [i32]
+}
+
+fn p01(r: &mut i32) {
+    let _p = r as *mut u8
+//~ E0718 15:14
+}
+
+fn p23(r: &i32) {
+    let _p: *mut i32 = r as *mut i32
+//~ E0718 20:24
+}
+
+fn p45(r: &i32) {
+    let _p = r as *const u8
+//~ E0718 25:14
+}
+
+fn ok_closure_array() {
+    let c = fn(r: &_) -> *const u8 { r as *const u8 }
+    let a = [1u8, 2, 3]
+    let _p = c(&a)
+}
+
+// An unsizing cast to `*const dyn Tr` owes `T: Tr`.
+trait Tr { fn m(&self) }
+impl Tr for i64 { fn m(&self) {} }
+
+fn ok_dyn(r: &i64, s: &mut i64, p: *const i64, b: Box<i64>) {
+    let _a = r as *const dyn Tr
+    let _b = s as *mut dyn Tr
+    let _c = s as *const dyn Tr
+    let _d = p as *const dyn Tr
+    let _e = b as Box<dyn Tr>
+}
+
+fn d01(r: &u8) {
+    let _p = r as *const dyn Tr
+//~ E0744 48:14
+}
+
+fn d02(r: &mut u8) {
+    let _p = r as *mut dyn Tr
+//~ E0744 53:14
+}
+
+fn d03(p: *const u8) {
+    let _p = p as *const dyn Tr
+//~ E0744 58:14
+}
+
+fn d04(r: &i64) {
+    let _p = r as *mut dyn Tr
+//~ E0718 63:14
+}
+
+fn ok_chain(p: *const i64, r: &i64) {
+    let _a = p as *const _ as *const dyn Tr
+    let _b = r as *const _ as *const dyn Tr
+}
+
+fn d05(p: *const u8) {
+    let _p = p as *const _ as *const dyn Tr
+//~ E0744 73:14
+}
+
+fn d06(p: *const i64) {
+    let _p = p as *mut dyn Tr
+//~ E0718 78:14
+}
+
+impl Tr for [u8] { fn m(&self) {} }
+
+fn d07(r: &[u8]) {
+    let _p = r as *const dyn Tr
+//~ E0718 85:14
+}
+
+fn d08(x: usize) {
+    let _p = x as *const dyn Tr
+//~ E0718 90:14
+}

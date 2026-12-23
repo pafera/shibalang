@@ -1,0 +1,38 @@
+//! stdout:
+//! Some(2) ["a", "b"] 12
+//! add 7
+//! mul 12
+//! exit: 0
+
+// A non-capturing closure in a `static` or `const` initializer is a plain
+// function item: `LazyLock::new(|| ..)`, a `fn` constant, a table of them.
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+static TABLE: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| {
+    let mut m = HashMap::new();
+    m.insert("one", 1);
+    m.insert("two", 2);
+    m
+});
+
+static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| vec!["a".to_string(), "b".to_string()]);
+
+const TRIPLE: fn(i32) -> i32 = |x| x * 3;
+
+struct Op {
+    name: &'static str,
+    run: fn(i32, i32) -> i32,
+}
+
+static OPS: [Op; 2] = [
+    Op { name: "add", run: |a, b| a + b },
+    Op { name: "mul", run: |a, b| a * b },
+];
+
+fn main() {
+    println!("{:?} {:?} {}", TABLE.get("two"), *WORDS, TRIPLE(4));
+    for op in OPS.iter() {
+        println!("{} {}", op.name, (op.run)(3, 4));
+    }
+}

@@ -1,0 +1,19 @@
+import cpp "shapes.hpp" as shapes
+
+fn main() {
+    let sum = unsafe { shapes::add(2, 3) }
+    println("add {sum}")
+    let scaled = unsafe { shapes::scale(2.0, 1.5) }
+    println("scale {scaled}")
+    let kind = unsafe { shapes::kind_of(4) }
+    println("kind {kind}")
+    let doubled = unsafe { shapes::twice(4) }
+    println("twice {doubled}")
+    let mut counter = shapes::Counter::new(10)
+    let total = counter.add(5)
+    println("counter {total}")
+    let kept = counter.get()
+    println("get {kept}")
+    let twice_kept = counter.doubled()
+    println("doubled {twice_kept}")
+}

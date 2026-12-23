@@ -1,0 +1,5 @@
+// `'b: 'static` is a requirement at each use, by call or by `fn` pointer.
+fn long<'b>(x: &'b str) -> usize where 'b: 'static { x.len() }
+fn called(s: &str) -> usize { long(s) } //~ E0805 3:31
+fn pointer(s: &str) -> usize { let f: fn(&str) -> usize = long; f(s) } //~ E0805 4:59
+fn main() {}

@@ -1,0 +1,34 @@
+//! stdout:
+//! 2 ["a", "bb", "ccc"] 3
+//! ["a", "bb", "ccc"]
+//! ["bb", "ccc"] 6
+//! 0
+//! exit: 0
+
+use std::cell::RefCell;
+
+fn collect_long<'a>(words: &'a [String], out: &mut Vec<&'a String>) {
+    words.iter().filter(|w| w.len() > 1).for_each(|w| out.push(w));
+}
+
+fn main() {
+    let v = vec![String::from("a"), String::from("bb"), String::from("ccc")];
+    let mut out: Vec<&String> = Vec::new();
+    let n = v.iter().filter(|x| {
+        out.push(x);
+        x.len() > 1
+    }).count();
+    println!("{} {:?} {}", n, out, v.len());
+    let seen: RefCell<Vec<&String>> = RefCell::new(Vec::new());
+    v.iter().for_each(|x| seen.borrow_mut().push(x));
+    println!("{:?}", seen.borrow());
+    let mut long = Vec::new();
+    collect_long(&v, &mut long);
+    let mut count = 0;
+    let mut tally = |s: &String| count += s.len();
+    v.iter().for_each(&mut tally);
+    println!("{:?} {}", long, count);
+    let mut owned = v;
+    owned.clear();
+    println!("{}", owned.len());
+}

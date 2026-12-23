@@ -1,0 +1,31 @@
+// The value `HashMap::entry(..).or_*` gives back borrows the map.
+use std::collections::HashMap
+
+fn value_outlives_map() -> usize {
+    let mut m: HashMap<i64, String> = HashMap::new()
+    let w = m.entry(1).or_insert("x")
+    drop(m) //~ E0804 7:5
+    w.push_str("y")
+    w.len()
+}
+
+fn value_across_growth() -> usize {
+    let mut m: HashMap<i64, String> = HashMap::new()
+    let w = m.entry(1).or_default()
+    for i in 0..100 {
+        m.insert(i + 2, "z") //~ E0802 16:9
+    }
+    w.push_str("y")
+    w.len()
+}
+
+fn with_outlives_map() -> usize {
+    let mut m: HashMap<i64, String> = HashMap::new()
+    let w = m.entry(1).and_modify(fn(v) { v.push_str("a") }).or_insert_with(fn() { "x".to_string() })
+    m.clear() //~ E0802 25:5
+    w.len()
+}
+
+fn main() {
+    println("{}", value_outlives_map() + value_across_growth() + with_outlives_map())
+}

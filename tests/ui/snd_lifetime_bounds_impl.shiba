@@ -1,0 +1,54 @@
+// An impl method may not declare a lifetime bound its trait method
+// lacks; one that matches (by position) ties callers through the trait.
+
+trait Pick {
+    fn pick<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str
+}
+
+struct Long
+
+impl Pick for Long {
+    fn pick<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str where 'b: 'a { //~ E0805 11:5
+        if x.len() > y.len() { x } else { y }
+    }
+}
+
+trait Store {
+    fn store<'a, 'b>(&self, v: &mut Vec<&'a str>, s: &'b str)
+}
+
+impl Store for Long {
+    fn store<'a, 'b: 'a>(&self, v: &mut Vec<&'a str>, s: &'b str) { //~ E0805 21:5
+        v.push(s)
+    }
+}
+
+trait Ok {
+    fn pick<'a, 'b: 'a>(&self, x: &'a str, y: &'b str) -> &'a str
+}
+
+impl Ok for Long {
+    fn pick<'x, 'y: 'x>(&self, x: &'x str, y: &'y str) -> &'x str {
+        if x.len() > y.len() { x } else { y }
+    }
+}
+
+fn through(p: &dyn Ok) -> usize {
+    let x: String = "a"
+    let mut r: &str = ""
+    {
+        let y: String = "bb"
+        r = p.pick(&x, &y) //~ E0805 41:24
+    }
+    r.len()
+}
+
+fn main() {
+    let mut r: &str = ""
+    let x: String = "a"
+    {
+        let y: String = "bbb"
+        r = Pick::pick(&Long, &x, &y)
+    }
+    println("{r} {}", through(&Long))
+}

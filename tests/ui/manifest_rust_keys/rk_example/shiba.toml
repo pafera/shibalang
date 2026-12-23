@@ -1,0 +1,7 @@
+[package]
+name = "rk_example"
+version = "0.1.0"
+
+# //~ E1003
+[[example]]
+name = "demo"

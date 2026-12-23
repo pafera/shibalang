@@ -1,0 +1,250 @@
+// A `Drain` holds the container's borrow, as Rust's does, so the
+// container cannot be used again while one is alive. The values themselves are
+// taken eagerly, so nothing here is memory-unsafe; these are the shapes rustc
+// rejects (E0499/E0502), mapped to this compiler's codes.
+use std::collections::BinaryHeap
+use std::collections::VecDeque
+
+fn push_while_draining() {
+    let mut v = vec![1, 2, 3]
+    let mut d = v.drain(..)
+    v.push(4) //~ E0802 11:5
+    println("{:?}", d.next())
+}
+
+fn push_in_loop() {
+    let mut v = vec![1, 2, 3]
+    for x in v.drain(..) {
+        v.push(x) //~ E0802 18:9
+    }
+}
+
+fn len_while_draining() {
+    let mut v = vec![1, 2, 3]
+    let mut d = v.drain(..)
+    println("{}", v.len()) //~ E0803 25:19
+    println("{}", d.count())
+}
+
+fn string_drain() {
+    let mut s = "abc".to_string()
+    let d = s.drain(..)
+    s.push('d') //~ E0802 32:5
+    println("{:?}", d.into_vec())
+}
+
+fn deque_drain() {
+    let mut q: VecDeque<i32> = VecDeque::new()
+    q.push_back(1)
+    let d = q.drain(..)
+    q.push_back(2) //~ E0802 40:5
+    println("{:?}", d.into_vec())
+}
+
+fn heap_drain() {
+    let mut h: BinaryHeap<i32> = BinaryHeap::new()
+    h.push(1)
+    let d = h.drain()
+    h.push(2) //~ E0802 48:5
+    println("{:?}", d.into_vec())
+}
+
+// Accepted: the `Drain` is consumed by `count`, so its borrow ends before the
+// `push` (rustc accepts both).
+fn drained_then_push() {
+    let mut v = vec![1, 2, 3]
+    let mut d = v.drain(..)
+    d.count()
+    v.push(4)
+    println("{v:?}")
+}
+
+fn count_then_push() {
+    let mut v = vec![1, 2, 3]
+    v.drain(..).count()
+    v.push(4)
+    println("{v:?}")
+}
+
+fn main() {
+    drained_then_push()
+    count_then_push()
+}
+
+// Accepted: the elements are `Box<dyn FnOnce()>` ('static), so the collected
+// `Vec` holds nothing of the drained container's borrow (rustc accepts).
+fn drain_boxed(v: &mut Vec<Box<dyn FnOnce()>>) -> Vec<Box<dyn FnOnce()>> {
+    let t: Vec<Box<dyn FnOnce()>> = v.drain(..).collect()
+    t
+}
+
+// Rejected (rustc: lifetime may not live long enough): the elements are
+// borrows, so the collected `Vec` does hold what `v` holds.
+fn drain_refs(v: &mut Vec<&i32>) -> Vec<&'static i32> {
+    v.drain(..).collect() //~ E0805 84:5
+}
+
+fn iter_refs(v: &mut Vec<i32>) -> Vec<&'static i32> {
+    v.iter().collect() //~ E0805 88:5
+}
+
+// Accepted: adapters over a `Drain` of `'static` elements hold no borrow either.
+fn drain_rev_filter(v: &mut Vec<Box<dyn FnOnce()>>) -> Vec<Box<dyn FnOnce()>> {
+    let t: Vec<Box<dyn FnOnce()>> =
+        v.drain(..).rev().filter(fn(_f) { true }).collect()
+    t
+}
+
+// Rejected (rustc: lifetime may not live long enough): the closure's results
+// capture `x`, so they do hold a borrow.
+fn drain_map_captured(v: &mut Vec<i32>, x: &i32) -> Vec<Box<dyn Fn() -> i32>> {
+    v.drain(..).map(fn(_a) -> Box<dyn Fn() -> i32> { Box::new(move fn() -> i32 { *x }) }).collect() //~ E0805 101:5
+}
+
+// Rejected (rustc E0502 / E0505 / E0515): `iter()` lends, so the boxed closures
+// hold the container's borrow; only a drain's owned elements do not.
+fn iter_boxed_then_clear(v: &mut Vec<Box<dyn Fn() -> i32>>) -> usize {
+    let t: Vec<Box<dyn Fn() -> i32>> = v.iter().map(fn(b) -> Box<dyn Fn() -> i32> { Box::new(move fn() -> i32 { b() }) }).collect()
+    v.clear() //~ E0802 108:5
+    t.len()
+}
+
+fn iter_boxed_then_drop(v: Vec<Box<dyn Fn() -> i32>>) -> usize {
+    let t: Vec<Box<dyn Fn() -> i32>> = v.iter().map(fn(b) -> Box<dyn Fn() -> i32> { Box::new(move fn() -> i32 { b() }) }).collect()
+    drop(v) //~ E0804 114:5
+    t.len()
+}
+
+fn iter_boxed_returned(v: Vec<Box<dyn Fn() -> i32>>) -> Vec<Box<dyn Fn() -> i32>> {
+    let t: Vec<Box<dyn Fn() -> i32>> = v.iter().map(fn(b) -> Box<dyn Fn() -> i32> { Box::new(move fn() -> i32 { b() }) }).collect()
+    t //~ E0805 120:5
+}
+
+// Accepted (rustc accepts): the drain's borrow of `v` ends at `collect`; what
+// the boxes hold is not `v`'s borrow.
+fn collect_then_push() {
+    let mut v: Vec<Box<dyn FnOnce()>> = vec![Box::new(fn() { println("a") })]
+    let t: Vec<Box<dyn FnOnce()>> = v.drain(..).collect()
+    v.push(Box::new(fn() { println("b") }))
+    println("{}", t.len())
+}
+
+fn peekable_then_push() {
+    let mut v: Vec<Box<dyn FnOnce()>> = vec![Box::new(fn() { println("a") })]
+    let t: Vec<Box<dyn FnOnce()>> = v.drain(..).peekable().collect()
+    v.push(Box::new(fn() { println("b") }))
+    println("{}", t.len())
+}
+
+fn deque_then_push() {
+    let mut q: VecDeque<Box<dyn FnOnce() -> i32>> = VecDeque::new()
+    q.push_back(Box::new(fn() -> i32 { 1 }))
+    let t: Vec<Box<dyn FnOnce() -> i32>> = q.drain(..).collect()
+    q.push_back(Box::new(fn() -> i32 { 2 }))
+    println("{}", t.len())
+}
+
+// Rejected (rustc E0505): the boxed closure borrows `s`, and `collect` hands
+// that borrow on; only the drain's borrow of `v` ends.
+fn collected_borrow_then_drop() {
+    let s = "x".to_string()
+    let b: Box<dyn Fn() -> usize> = Box::new(fn() -> usize { s.len() })
+    let mut v: Vec<Box<dyn Fn() -> usize>> = vec![b]
+    let t: Vec<Box<dyn Fn() -> usize>> = v.drain(..).collect()
+    drop(s) //~ E0804 154:5
+    println("{}", t[0]())
+}
+
+// Rejected (rustc E0499): `a`'s drain is collected, but `b`'s is still alive.
+fn two_drains_one_collected() {
+    let mut a: Vec<Box<dyn FnOnce()>> = Vec::new()
+    let mut b: Vec<Box<dyn FnOnce()>> = Vec::new()
+    let d = b.drain(..)
+    let t: Vec<Box<dyn FnOnce()>> = a.drain(..).collect()
+    b.push(Box::new(fn() { println("x") })) //~ E0802 164:5
+    println("{} {}", d.count(), t.len())
+}
+
+// Rejected (rustc E0499): the items are `&'a i32`, so `PhantomData<&'a i32>`
+// does not make the iterator a lender of owned items.
+use std::marker::PhantomData
+static ZERO: i32 = 0
+struct Lend<'a> {
+    n: usize
+    m: PhantomData<&'a i32>
+}
+impl<'a> Iterator for Lend<'a> {
+    type Item = &'a i32
+    fn next(&mut self) -> Option<&'a i32> {
+        if self.n == 0 { return None }
+        self.n -= 1
+        Some(&ZERO)
+    }
+}
+fn lend<'a>(v: &'a mut Vec<i32>) -> Lend<'a> {
+    Lend { n: v.len(), m: PhantomData }
+}
+fn phantom_items_are_borrowed() {
+    let mut v = vec![1]
+    let t: Vec<&i32> = lend(&mut v).collect()
+    v.push(2) //~ E0802 190:5
+    println("{}", t.len())
+}
+
+// Rejected (rustc E0499): the lending argument is the second one.
+fn pick<'a>(w: &mut Vec<i32>, v: &'a mut Vec<Box<dyn FnOnce()>>) -> std::iter::Drain<'a, Box<dyn FnOnce()>> {
+    w.push(1)
+    v.drain(..)
+}
+fn lender_is_second_argument() {
+    let mut w: Vec<i32> = Vec::new()
+    let mut v: Vec<Box<dyn FnOnce()>> = Vec::new()
+    let d = pick(&mut w, &mut v)
+    v.push(Box::new(fn() { println("x") })) //~ E0802 203:5
+    println("{}", d.count())
+}
+
+// Rejected (rustc E0505): `+ '_` elements capturing `s`, collected.
+fn written_object_lifetime_then_drop() {
+    let s = "x".to_string()
+    let mut v: Vec<Box<dyn Fn() -> usize + '_>> = Vec::new()
+    v.push(Box::new(fn() -> usize { s.len() }))
+    let t: Vec<Box<dyn Fn() -> usize + '_>> = v.drain(..).collect()
+    drop(s) //~ E0804 213:5
+    println("{}", t[0]())
+}
+
+// Rejected (rustc E0502): the drained items borrow `v` through a holder built
+// from `&v`; the chain does not follow a call returning a lifetime-carrying type.
+struct Holder<'a> { refs: Vec<&'a i32> }
+fn wrap<'a>(v: &'a Vec<i32>) -> Holder<'a> { Holder { refs: v.iter().collect() } }
+impl<'a> Holder<'a> {
+    fn vec(&mut self) -> &mut Vec<&'a i32> { &mut self.refs }
+}
+fn shared_holder_items_borrow_source() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let t: Vec<&i32> = wrap(&v).vec().drain(..).collect()
+    v.push(4)
+//~ E0802 227:5
+    println("{}", t.len())
+}
+// Accepted (rustc accepts): the push is after the last use.
+fn shared_holder_push_after_use() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let t: Vec<&i32> = wrap(&v).vec().drain(..).collect()
+    println("{}", t.len())
+    v.push(4)
+}
+
+// Rejected (rustc E0502): `&mut s` is not a borrow of `v`; `&v` stays lent.
+struct Src<'a> { out: Vec<&'a i32> }
+fn src<'a>(v: &'a Vec<i32>) -> Src<'a> { Src { out: vec![&v[0]] } }
+fn struct_field_items_borrow_source() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let mut s = src(&v)
+    let o = &mut s
+    let t: Vec<&i32> = o.out.drain(..).collect()
+    v.push(4)
+//~ E0802 247:5
+    println("{}", t.len())
+}

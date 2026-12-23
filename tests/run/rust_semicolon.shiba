@@ -1,0 +1,23 @@
+//! stdout:
+//! 1 2 3 4
+//! exit: 0
+
+const X: i64 = 1;
+struct U;
+
+trait Four {
+    fn four(&self) -> i64;
+}
+
+impl Four for U {
+    fn four(&self) -> i64 {
+        4
+    }
+}
+
+fn main() {
+    let a = X;;
+    let b = 2; let c = 3;
+    let u = U;
+    println("{a} {b} {c} {}", u.four());
+}

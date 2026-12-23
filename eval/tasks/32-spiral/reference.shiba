@@ -1,0 +1,52 @@
+use std::io
+
+fn main() {
+    let mut text: Vec<String> = Vec::new()
+    for line in io::stdin().lines() {
+        text.push(line.unwrap())
+    }
+    let header: Vec<&str> = text[0].split_whitespace().collect()
+    let rows = header[0].parse::<usize>().unwrap()
+    let cols = header[1].parse::<usize>().unwrap()
+    let mut grid: Vec<Vec<i64>> = Vec::new()
+    for r in 1..rows + 1 {
+        let fields: Vec<&str> = text[r].split_whitespace().collect()
+        let mut row: Vec<i64> = Vec::new()
+        for c in 0..cols {
+            row.push(fields[c].parse::<i64>().unwrap())
+        }
+        grid.push(row)
+    }
+    let mut top = 0
+    let mut bottom = rows
+    let mut left = 0
+    let mut right = cols
+    let mut out: Vec<String> = Vec::new()
+    while top < bottom && left < right {
+        for c in left..right {
+            out.push(format("{}", grid[top][c]))
+        }
+        top += 1
+        for r in top..bottom {
+            out.push(format("{}", grid[r][right - 1]))
+        }
+        right -= 1
+        if top < bottom {
+            let mut c = right
+            while c > left {
+                c -= 1
+                out.push(format("{}", grid[bottom - 1][c]))
+            }
+            bottom -= 1
+        }
+        if left < right {
+            let mut r = bottom
+            while r > top {
+                r -= 1
+                out.push(format("{}", grid[r][left]))
+            }
+            left += 1
+        }
+    }
+    println("{}", out.join(" "))
+}

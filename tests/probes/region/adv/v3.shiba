@@ -1,0 +1,44 @@
+struct W<'a> { x: &'a str }
+fn k1<'a>(x: &'a mut &'a mut i32) -> i32 { **x }
+fn k2<'a>(x: &'a mut &'a mut i32) -> &'a mut i32 { &mut **x }
+fn k3<'a>(x: &'a mut &'a mut i32) -> &'a mut i32 { let y = &mut **x; y }
+fn r4<'a>(x: &'a mut &'a mut i32) -> &'static mut i32 { &mut **x }
+fn r5<'a>(x: &'a mut &'a mut i32) -> i32 { let y = &mut **x; **x + *y }
+fn k6(x: &&mut i32) -> i32 { **x }
+fn k7<'a>(x: &'a mut &'a mut &'a mut i32) -> i32 { ***x }
+fn r8(v: &mut Vec<&mut i32>) -> i32 { let a = &mut v[0]; let b = &mut v[0]; **a + **b }
+fn r9(v: &mut Vec<i32>) -> i32 { let a = &mut v[0]; let b = &mut v[1]; *a + *b }
+fn k10(v: &mut Vec<i32>) -> i32 { let (a, b) = v.split_at_mut(1); a[0] + b[0] }
+fn r11<'a>(x: &'a mut i32) -> i32 { let a = &mut *x; let b = &mut *x; *a + *b }
+fn r12<'a>(x: &'a mut &'a mut i32) -> &'a mut i32 { let y = &mut **x; let z = &mut **y; z }
+fn k13(w: &mut W<'static>) -> &'static str { w.x }
+fn k14<'a>(w: &'a mut W<'a>) -> &'a str { w.x }
+fn k15(v: &mut Vec<i32>) -> usize { let n = v.len(); v.push(1); n }
+fn r16(v: &mut Vec<i32>) -> &mut i32 { match v.first_mut() { Some(a) => a, None => &mut v[0] } }
+fn k17(v: &mut Vec<i32>) -> &mut i32 { match v.first_mut() { Some(a) => a, None => panic!("e") } }
+fn k18(v: &[i32]) -> i32 { match v { [] => 0, [a, ..] => *a } }
+fn k19(s: &str) -> &str { match s.len() { 0 => "z", c => s } }
+fn k20(s: &str) -> usize { match s { t if t.len() > 1 => 1, _ => 0 } }
+fn k21(v: &mut Vec<i32>) -> i32 { match v.len() { 0 => 0, n => v[n - 1] } }
+fn k22(v: &mut [i32]) -> &mut i32 { match v { [] => panic!("e"), [a, ..] => a } }
+fn k23(x: Option<&mut i32>) -> i32 { match x { Some(a) => *a, None => 0 } }
+fn k24(v: &mut Vec<i32>) -> &mut i32 { match v.as_mut_slice() { [a, ..] => a, [] => panic!("e") } }
+fn k25(v: &mut Vec<i32>) -> usize { let mut n = 0; for x in v.iter() { n += 1 }; n }
+fn k26(v: &mut Vec<i32>) -> usize { let mut i = 0; while i < v.len() { v.push(1); i += 1 }; v.len() }
+fn r27(v: &mut Vec<i32>) -> i32 { for x in v.iter() { v.push(*x) }; 0 }
+fn r28(v: &mut Vec<i32>) -> i32 { let mut last = &mut v[0]; for x in v.iter_mut() { last = x }; *last }
+fn k29(v: &[String]) -> Option<&str> { let mut o = None; for s in v { o = Some(s.as_str()) }; o }
+fn k30() -> Option<&'static str> { let mut o = None; for s in ["a", "b"] { o = Some(s) }; o }
+fn k31() -> usize { let mut n = 0; while n < 3 { let r = &mut n; *r += 1 }; n }
+fn r32() -> usize { let mut n = 0; let r = &mut n; while n < 3 { n += 1 }; *r }
+fn k33(v: &mut Vec<i32>) -> i32 { let mut s = 0; loop { if v.is_empty() { break; } else { s += v.pop().unwrap() } }; s }
+fn k34(s: &str) -> &str { let mut r = ""; for c in s.chars() { r = s }; r }
+fn r35(v: &mut Vec<i32>) -> &mut i32 { match v.first_mut() { Some(a) => a, None => { v.push(1); v.last_mut().unwrap() } } }
+fn k36(v: &mut Vec<i32>) -> i32 { while let Some(x) = v.pop() { v.push(x) }; 0 }
+fn k37(v: &mut Vec<i32>) -> usize { let mut n = 0; for x in v.iter() { if *x > 0 { n += 1 } }; n }
+fn k38(v: &mut Vec<i32>) -> i32 { while let Some(x) = v.first() { v.push(*x); }; 0 }
+fn k39(v: &mut Vec<i32>) -> i32 { if let Some(x) = v.first() { v.push(*x); }; 0 }
+fn k40(v: &mut Vec<i32>) -> i32 { match v.len() { n if { v.push(1); true } => 0, _ => 1 } }
+fn k41(v: &mut Vec<i32>) -> &mut i32 { v.push(v.len() as i32); &mut v[0] }
+fn k42(v: &mut Vec<i32>) -> i32 { match v.first_mut() { Some(a) => { *a += 1; *a }, None => 0 } }
+fn main() {}

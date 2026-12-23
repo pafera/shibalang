@@ -1,0 +1,287 @@
+//! `shibac test --changed` (SPEC §13): only the tests an edit can reach.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const MAIN: &str = r#"fn helper(x: i32) -> i32 {
+    return x + 1
+}
+
+fn leaf_a(x: i32) -> i32 {
+    return helper(x) * 2
+}
+
+fn leaf_b(x: i32) -> i32 {
+    return helper(x) * 3
+}
+
+fn alone() -> i32 {
+    return 7
+}
+
+fn spare(x: i32) -> i32 {
+    return x
+}
+
+fn text() -> &'static str {
+    return include_str("note.txt")
+}
+
+fn main() {
+    println("{}", leaf_a(1) + leaf_b(1) + alone() + spare(0))
+}
+
+#[test]
+fn a() {
+    assert_eq(leaf_a(1), 4)
+}
+
+#[test]
+fn b() {
+    assert_eq(leaf_b(1), 6)
+}
+
+#[test]
+fn c() {
+    assert_eq(alone(), 7)
+}
+
+#[test]
+fn reads() {
+    assert(text().len() > 0, "empty")
+}
+"#;
+
+/// A package with four tests, built and passed once.
+fn package() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("shiba.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::write(dir.path().join("src/main.shiba"), MAIN).expect("main");
+    fs::write(dir.path().join("src/note.txt"), "one\n").expect("note");
+    let (code, ran, skipped) = test(dir.path(), &[]);
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+    dir
+}
+
+/// Run `shibac test --json`: the exit code, the tests that ran and the
+/// skipped count.
+fn test(dir: &Path, flags: &[&str]) -> (i32, Vec<String>, u64) {
+    test_with(crate::shibac_cmd(), dir, flags)
+}
+
+/// [`test`] run by `command`.
+fn test_with(mut command: Command, dir: &Path, flags: &[&str]) -> (i32, Vec<String>, u64) {
+    let output = command
+        .current_dir(dir)
+        .args(["test", "--json", "--no-daemon"])
+        .args(flags)
+        .output()
+        .expect("run shibac");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|why| panic!("{why}: {stdout}{}", String::from_utf8_lossy(&output.stderr)));
+    let data = &value["data"];
+    let ran: Vec<String> = data["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event["status"] != "running")
+        .map(|event| event["name"].as_str().expect("name").to_string())
+        .collect();
+    assert_eq!(
+        data["selected"].as_u64(),
+        Some(ran.len() as u64),
+        "{stdout}"
+    );
+    let skipped = data["skipped"].as_u64().expect("skipped");
+    (output.status.code().expect("exit"), ran, skipped)
+}
+
+fn edit(dir: &Path, from: &str, to: &str) {
+    let path = dir.join("src/main.shiba");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains(from), "{from}");
+    fs::write(path, text.replacen(from, to, 1)).expect("write");
+}
+
+#[test]
+fn nothing_changed_selects_nothing_and_no_flag_runs_everything() {
+    let dir = package();
+    assert_eq!(test(dir.path(), &["--changed"]), (0, vec![], 4));
+    let (code, ran, skipped) = test(dir.path(), &[]);
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+}
+
+/// A symlink to the same `shibac`, with a timings variable, is the
+/// same compiler: nothing is rebuilt or run again.
+#[test]
+#[cfg(unix)] // a symlink needs Developer Mode on Windows
+fn a_symlinked_compiler_with_timings_selects_nothing() {
+    let dir = package();
+    let bin = tempfile::tempdir().expect("tempdir");
+    let link = bin.path().join("shibac");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_shibac"), &link).expect("symlink");
+    for var in ["SHIBA_TIMINGS", "SHIBA_TIME_PASSES", "SHIBA_POOL_TIMES"] {
+        let mut command = Command::new(&link);
+        command.env(var, "1");
+        assert_eq!(
+            test_with(command, dir.path(), &["--changed"]),
+            (0, vec![], 4),
+            "{var}"
+        );
+    }
+}
+
+/// A run with nothing changed replays the test build's record, what
+/// each test reached included, instead of compiling.
+#[test]
+fn nothing_changed_replays_the_test_build() {
+    let dir = package();
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["test", "--changed", "--no-daemon"])
+        .env("SHIBA_TIMINGS", "1")
+        .output()
+        .expect("run shibac");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The line carries how many files the replay re-read and how
+    // many it read only to render a diagnostic, so it is a prefix, not a word.
+    assert!(
+        stderr.lines().any(|line| line.starts_with("replay")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("\nmono "), "{stderr}");
+    assert_eq!(test(dir.path(), &["--changed"]), (0, vec![], 4));
+    edit(dir.path(), "return 7", "return 3 + 4");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    assert_eq!((code, ran, skipped), (0, vec!["app::c".to_string()], 3));
+}
+
+#[test]
+fn an_edit_one_test_reaches_selects_that_test() {
+    let dir = package();
+    edit(dir.path(), "return 7", "return 3 + 4");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    assert_eq!((code, ran, skipped), (0, vec!["app::c".to_string()], 3));
+    // It passed, so the next run has nothing to do.
+    assert_eq!(test(dir.path(), &["--changed"]), (0, vec![], 4));
+}
+
+#[test]
+fn an_edit_to_a_shared_helper_selects_its_users() {
+    let dir = package();
+    edit(dir.path(), "return x + 1", "return x + 2 - 1");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    let users = vec!["app::a".to_string(), "app::b".to_string()];
+    assert_eq!((code, ran, skipped), (0, users, 2));
+}
+
+#[test]
+fn a_signature_change_selects_everything() {
+    let dir = package();
+    // No test reaches `spare`.
+    edit(
+        dir.path(),
+        "fn spare(x: i32) -> i32",
+        "fn spare(x: i64) -> i64",
+    );
+    edit(dir.path(), "spare(0)", "spare(0) as i32");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+}
+
+#[test]
+fn a_failing_test_stays_selected_until_it_passes() {
+    let dir = package();
+    edit(dir.path(), "return 7", "return 8");
+    let failed = (1, vec!["app::c".to_string()], 3);
+    assert_eq!(test(dir.path(), &["--changed"]), failed);
+    // Nothing changed, and it is run again.
+    assert_eq!(test(dir.path(), &["--changed"]), failed);
+    // An edit elsewhere does not drop it.
+    edit(dir.path(), "return x + 1", "return x + 2 - 1");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    assert_eq!((code, ran.len(), skipped), (1, 3, 1));
+    edit(dir.path(), "return 8", "return 7");
+    assert_eq!(
+        test(dir.path(), &["--changed"]),
+        (0, vec!["app::c".to_string()], 3)
+    );
+    assert_eq!(test(dir.path(), &["--changed"]), (0, vec![], 4));
+}
+
+#[test]
+fn an_included_file_selects_the_test_that_reads_it() {
+    let dir = package();
+    fs::write(dir.path().join("src/note.txt"), "two\n").expect("note");
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    // `include_str` is keyed per file, so every body of the file is new.
+    assert_eq!(code, 0);
+    assert!(ran.contains(&"app::reads".to_string()), "{ran:?}");
+    assert_eq!(ran.len() as u64 + skipped, 4);
+}
+
+#[test]
+fn a_filtered_run_keeps_the_other_tests_records() {
+    let dir = package();
+    edit(dir.path(), "return x + 1", "return x + 2 - 1");
+    let (code, ran, _) = test(dir.path(), &["--changed", "app::a"]);
+    assert_eq!((code, ran), (0, vec!["app::a".to_string()]));
+    // `b` was filtered out, not passed.
+    let (code, ran, skipped) = test(dir.path(), &["--changed"]);
+    assert_eq!((code, ran, skipped), (0, vec!["app::b".to_string()], 3));
+}
+
+/// The skipped note sits on the result line, not on `slowest:`.
+#[test]
+fn the_skipped_note_stays_on_the_result_line() {
+    let dir = package();
+    edit(
+        dir.path(),
+        "    assert_eq(leaf_a(1), 4)",
+        "    std::thread::sleep(std::time::Duration::from_millis(1050))\n    assert_eq(leaf_a(1), 4)",
+    );
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["test", "--no-daemon", "--changed"])
+        .output()
+        .expect("run shibac");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let line = |prefix: &str| {
+        stdout
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix}: {stdout}"))
+            .to_string()
+    };
+    assert!(
+        line("test result: ").ends_with("; 3 skipped (unchanged)"),
+        "{stdout}"
+    );
+    assert!(!line("slowest: ").contains("skipped"), "{stdout}");
+}
+
+/// Tests are found under the `cfg` they are built with: a test build unwinds
+/// in either profile.
+#[test]
+fn a_test_under_cfg_panic_is_found_as_it_is_built() {
+    let dir = package();
+    let main = "#[cfg(panic = \"abort\")]\n#[test]\nfn aborts() {}\n\n#[cfg(panic = \"unwind\")]\n#[test]\nfn unwinds() {}\n\nfn main() {}\n";
+    fs::write(dir.path().join("src/main.shiba"), main).expect("main");
+    let release = "\n[profile.release]\nbackend = \"cranelift\"\n";
+    let manifest = dir.path().join("shiba.toml");
+    let text = fs::read_to_string(&manifest).expect("manifest");
+    fs::write(&manifest, text + release).expect("manifest");
+    for flags in [&[][..], &["--release"]] {
+        let (code, ran, _) = test(dir.path(), flags);
+        assert_eq!(code, 0, "{flags:?}");
+        assert!(ran.len() == 1 && ran[0].ends_with("unwinds"), "{ran:?}");
+    }
+}

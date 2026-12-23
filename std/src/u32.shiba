@@ -1,0 +1,6 @@
+// `std::u32`: Rust's deprecated constant module; `u32::MAX` is the spelling to prefer.
+/// The smallest `u32`.
+pub const MIN: u32 = u32::MIN
+
+/// The largest `u32`.
+pub const MAX: u32 = u32::MAX

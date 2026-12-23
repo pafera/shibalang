@@ -1,0 +1,94 @@
+# Std items equal to Rust's (or to the crate's a Rust program would use:
+# tempfile, serde_json, wait-timeout) once the surface header's global rules
+# apply: the primer lists them by name only, `Type: a, b`. Same format as
+# `primer_as_rust.txt`; an item that differs beyond those rules keeps its
+# signature and does not belong here.
+[prim]
+fn i64::from_str_radix
+[str]
+fn str::parse
+fn str::to_str
+[string]
+fn String::into_owned
+[fmt]
+fn format
+fn println
+fn dbg
+[io]
+fn Stdin::read_line
+fn Stdin::lock
+fn BufReader<R>::new
+fn BufReader<R>::lines
+fn BufReader<R>::read_line
+[env]
+fn var
+fn set_current_dir
+[fs]
+fn OpenOptions::open
+fn File::open
+fn File::create
+fn read
+fn read_to_string
+fn write
+fn metadata
+fn read_dir
+fn create_dir
+fn create_dir_all
+fn remove_file
+fn remove_dir
+fn remove_dir_all
+fn rename
+fn copy
+fn canonicalize
+fn read_link
+fn symlink
+fn Metadata::modified
+fn TempDir::new
+fn TempDir::with_prefix
+fn TempDir::new_in
+fn TempDir::path
+fn TempDir::keep
+fn NamedTempFile::new
+fn NamedTempFile::new_in
+fn NamedTempFile::path
+fn NamedTempFile::persist
+[process]
+fn Child::wait_timeout
+fn Command::output_timeout
+[json]
+fn Value::is_null
+fn Value::is_bool
+fn Value::is_number
+fn Value::is_string
+fn Value::is_array
+fn Value::is_object
+fn Value::as_bool
+fn Value::as_number
+fn Value::as_f64
+fn Value::as_i64
+fn Value::as_str
+fn Value::as_array
+fn Value::as_object
+fn Value::get
+fn Value::take
+fn Number::as_i64
+fn Object::new
+fn Object::len
+fn Object::is_empty
+fn Object::get
+fn Object::get_mut
+fn Object::contains_key
+fn Object::insert
+fn Object::remove
+fn Object::iter
+fn Object::keys
+fn Object::values
+fn JsonError::line
+fn from_str
+fn from_value
+[sync]
+fn Mutex<T>::lock
+fn Mutex<T>::into_inner
+fn RwLock<T>::read
+fn RwLock<T>::write
+fn LazyLock<T, F>::force

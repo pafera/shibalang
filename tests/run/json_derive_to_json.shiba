@@ -1,0 +1,57 @@
+//! stdout:
+//! {"name":"a","bytes":3,"note":"n"} true
+//! {"name":"b","bytes":0} true
+//! {"name":"p","size":1} true
+//! exit: 0
+// What `W0008` `json_derive`'s building fixes make of a hand-built object
+// serializes as the hand build did.
+use std::json
+
+#[derive(Serialize)]
+struct Entry {
+    name: String
+    #[json(rename = "bytes")] size: i64
+    #[json(skip_if_none)] note: Option<String>
+}
+
+fn entry(entry: &Entry) -> json::Value {
+    entry.to_json()
+}
+
+fn by_hand(entry: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+    object.insert("name", entry.name.to_json())
+    object.insert("bytes", json::Value::from(entry.size))
+    if let Some(note) = &entry.note {
+        object.insert("note", note.to_json())
+    }
+    json::Value::Object(object)
+}
+
+// `Pair { size, name }` built name-first: the fix also reorders its fields.
+#[derive(Serialize)]
+struct Pair {
+    name: String
+    size: i64
+}
+
+fn pair_by_hand(pair: &Pair) -> json::Value {
+    let mut object = json::Object::new()
+    object.insert("name", pair.name.to_json())
+    object.insert("size", pair.size.to_json())
+    json::Value::Object(object)
+}
+
+fn main() {
+    let entries = [
+        Entry { name: "a".to_string(), size: 3, note: Some("n".to_string()) },
+        Entry { name: "b".to_string(), size: 0, note: None },
+    ]
+    for item in &entries {
+        let built = entry(item)
+        println("{} {}", json::to_string(&built), json::to_string(&built) == json::to_string(&by_hand(item)))
+    }
+    let pair = Pair { size: 1, name: "p".to_string() }
+    let text = json::to_string(&pair.to_json())
+    println("{text} {}", text == json::to_string(&pair_by_hand(&pair)))
+}

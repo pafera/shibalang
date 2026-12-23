@@ -1,0 +1,14 @@
+use std::sync::Arc
+struct W<'a> { x: &'a str }
+fn only<T: 'static>(t: T) -> usize { 1 }
+fn r1<'a>(g: Box<dyn Fn() -> W<'a> + 'static>) -> usize { only(g) }
+fn r2<'a>(g: Arc<dyn Fn() -> W<'a> + 'static>) -> usize { only(g) }
+fn r3<'a>(g: Box<dyn Fn(W<'a>) -> usize + 'static>) -> usize { only(g) }
+fn r4<'a>(g: Box<dyn Fn() -> &'a str + 'static>) -> usize { only(g) }
+fn r5<'a>(g: Box<dyn Iterator<Item = W<'a>> + 'static>) -> usize { only(g) }
+fn k1(g: Box<dyn Fn() -> W<'static> + 'static>) -> usize { only(g) }
+fn k2(g: Arc<dyn Fn() -> W<'static> + 'static>) -> usize { only(g) }
+fn k3(g: Box<dyn Fn(W<'static>) -> usize + 'static>) -> usize { only(g) }
+fn k4(g: Box<dyn Fn() -> String + 'static>) -> usize { only(g) }
+fn k5(g: Box<dyn Iterator<Item = W<'static>> + 'static>) -> usize { only(g) }
+fn main() {}

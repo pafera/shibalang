@@ -1,0 +1,82 @@
+//! stdout:
+//! 1.4142135623730951 true
+//! 2 3 -3
+//! 3 -3 2
+//! 2 -2
+//! 3.5 3.5
+//! 1 5
+//! 1 1
+//! true true true
+//! 1024 0.25
+//! 1.4142135623730951 3
+//! inf -inf
+//! true
+//! Ok(3.25) Ok(-1000.0)
+//! Err(ParseFloatError { kind: Invalid }) Err(ParseFloatError { kind: Empty })
+//! Err(ParseFloatError { kind: Invalid })
+//! Ok(7.0)
+//! true true true
+//! false false true
+//! true false true
+//! true true false
+//! true true false
+//! true false
+//! true true
+//! 'A' 'Z' '1'
+//! 'q' 'É' 'ж'
+//! 'Σ' 'σ'
+//! Some(7) Some(15) None
+//! Some(35) None
+//! Some('b') None
+//! Some('A') None
+//! 1 2 3
+//! true false
+//! exit: 0
+fn main() {
+    let two: f64 = 2.0
+    println("{} {}", two.sqrt(), (-1.0f64).sqrt().is_nan())
+    println("{} {} {}", 2.5f64.floor(), 2.5f64.ceil(), (-2.5f64).floor())
+    println("{} {} {}", 2.5f64.round(), (-2.5f64).round(), 2.4f64.round())
+    println("{} {}", 2.9f64.trunc(), (-2.9f64).trunc())
+    println("{} {}", (-3.5f64).abs(), 3.5f32.abs())
+    println("{} {}", two.min(1.0), two.max(5.0))
+    let nan = f64::NAN
+    println("{} {}", nan.min(1.0), nan.max(1.0))
+    println("{} {} {}", nan.is_nan(), f64::INFINITY.is_infinite(), two.is_finite())
+    println("{} {}", two.powi(10), two.powi(-2))
+    println("{} {}", two.powf(0.5), 9.0f64.powf(0.5))
+    println("{} {}", f64::INFINITY, f64::NEG_INFINITY)
+    println("{}", f64::EPSILON > 0.0)
+    println("{:?} {:?}", "3.25".parse::<f64>(), "-1e3".parse::<f64>())
+    println("{:?} {:?}", "abc".parse::<f64>(), "".parse::<f64>())
+    println("{:?}", " 1".parse::<f64>())
+    println("{:?}", "7".parse::<f32>())
+    // chars
+    println("{} {} {}", 'a'.is_alphabetic(), 'é'.is_alphabetic(), '中'.is_alphabetic())
+    println("{} {} {}", '1'.is_alphabetic(), '_'.is_alphabetic(), 'Ж'.is_alphabetic())
+    println("{} {} {}", '7'.is_numeric(), 'x'.is_numeric(), '²'.is_numeric())
+    println("{} {} {}", 'a'.is_alphanumeric(), '9'.is_alphanumeric(), '-'.is_alphanumeric())
+    println("{} {} {}", ' '.is_whitespace(), '\n'.is_whitespace(), 'a'.is_whitespace())
+    println("{} {}", 'A'.is_uppercase(), 'a'.is_uppercase())
+    println("{} {}", 'É'.is_uppercase(), 'é'.is_lowercase())
+    println("{:?} {:?} {:?}", upper('a'), upper('z'), upper('1'))
+    println("{:?} {:?} {:?}", lower('Q'), upper('é'), lower('Ж'))
+    println("{:?} {:?}", upper('σ'), lower('Σ'))
+    println("{:?} {:?} {:?}", '7'.to_digit(10), 'f'.to_digit(16), 'g'.to_digit(16))
+    println("{:?} {:?}", 'z'.to_digit(36), '8'.to_digit(8))
+    println("{:?} {:?}", char::from_digit(11, 16), char::from_digit(3, 2))
+    println("{:?} {:?}", char::from_u32(65), char::from_u32(55296))
+    println("{} {} {}", 'a'.len_utf8(), 'é'.len_utf8(), '中'.len_utf8())
+    println("{} {}", 'a'.is_ascii(), 'é'.is_ascii())
+}
+
+/// The first character of a case mapping, which is all these checks want.
+fn upper(c: char) -> char {
+    let mut mapped = c.to_uppercase()
+    mapped.next().unwrap()
+}
+
+fn lower(c: char) -> char {
+    let mut mapped = c.to_lowercase()
+    mapped.next().unwrap()
+}

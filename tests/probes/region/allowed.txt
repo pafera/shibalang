@@ -1,0 +1,29 @@
+# Rows whose probe verdict disagrees with their label, each with its reason.
+#
+# `scripts/probes.sh` reads this file: a disagreeing row that is NOT here fails
+# the gate, and a row that IS here but now agrees fails too, so the list stays
+# exact. Add a row by hand; never bless a new hole
+# in (a count cannot tell a fixed row from a new one).
+#
+# `<program>\t<label>\t<reason>`; `<label>` is `unsound` or `sound`.
+# An `unsound` row is accepted today but rustc rejects it.
+# A `sound` row is rejected today but rustc accepts it; every one of them was
+# already rejected before the region check (RESULTS.tsv column `main`).
+
+# Unsound, accepted.
+# Sound, rejected.
+adv/p10:k12	sound	pre-regions
+adv/p10:k31	sound	pre-regions
+adv/p10:k32	sound	pre-regions
+adv/q1:k9	sound	pre-regions
+adv/q1:k18	sound	pre-regions
+adv/q2:k4	sound	pre-regions
+misc/iter_copied:a	sound	pre-regions
+misc/iter_copied:b	sound	pre-regions
+misc/iter_copied:c	sound	pre-regions
+misc/iter_copied:d	sound	pre-regions
+misc/ok1:o4	sound	pre-regions
+misc/okc:k9	sound	pre-regions
+misc/okc:m4	sound	pre-regions
+
+# adv/v1 to adv/v4 hold 144 one-line adversarial programs; none disagrees.

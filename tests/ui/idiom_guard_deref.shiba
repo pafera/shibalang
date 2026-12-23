@@ -1,0 +1,106 @@
+// `W0008` `guard_deref`: a lock guard is used through `*`, not `.value()`.
+use std::json::Value
+use std::sync::Mutex
+use std::sync::MutexGuard
+use std::sync::RwLock
+
+struct Stats {
+    hits: i32
+    names: Vec<String>
+}
+
+impl Stats {
+    fn total(&self) -> i32 {
+        self.hits
+    }
+    fn bump(&mut self) {
+        self.hits += 1
+    }
+    // Shares a name with the guard's own method.
+    fn value(&self) -> i32 {
+        self.hits * 10
+    }
+}
+
+static LOG: Mutex<Vec<i32>> = Mutex::new(Vec::new())
+
+fn count(stats: &Stats) -> i32 {
+    stats.hits
+}
+
+fn reset(stats: &mut Stats) {
+    stats.hits = 0
+}
+
+fn shapes(lock: &Mutex<Stats>, list: &RwLock<Vec<i32>>) {
+    let mut guard = lock.lock()
+    let hits = guard.value().hits
+    let total = guard.value().total()
+    guard.value_mut().bump()
+    guard.value_mut().hits = 3
+    let named = guard.value().names.len()
+    let seen = count(guard.value())
+    reset(guard.value_mut())
+    let read = list.read()
+    let first = read.value()[0]
+    let size = list.read().value().len()
+    let mut cell = LOG.lock()
+    *cell.value_mut() = vec![first]
+    let pair = Mutex::new((1, 2))
+    let left = pair.lock().value().0
+    println("{hits} {total} {named} {seen} {size} {left} {}", cell.value().len())
+}
+
+fn deref(lock: &Mutex<i32>) {
+    let held = *lock.lock().value()
+    let reader = fn() -> usize { LOG.lock().value().len() }
+    println("{held} {}", reader())
+}
+
+// Not rewritten: the guard's own `value`, a guard behind a reference for
+// `*`, `json::Value`'s methods and a user type's `value()`.
+fn kept(lock: &Mutex<Stats>, guard: &MutexGuard<i32>, doc: &Value, stats: &Stats) {
+    let own = lock.lock().value().value()
+    let mine = stats.value()
+    let through = *guard.value()
+    let text = doc.as_str().map_or(0, fn(s) { s.len() })
+    println("{own} {mine} {through} {text}")
+}
+
+fn main() {
+    let lock = Mutex::new(Stats { hits: 1, names: vec!["a".to_string()] })
+    let list = RwLock::new(vec![4, 5])
+    shapes(&lock, &list)
+    deref(&Mutex::new(7))
+    let other = Mutex::new(2)
+    let stats = Stats { hits: 4, names: Vec::new() }
+    kept(&lock, &other.lock(), &Value::Null, &stats)
+}
+//~ W0008 37:16
+//~ fix:
+//~ W0008 38:17
+//~ fix:
+//~ W0008 39:5
+//~ fix:
+//~ W0008 40:5
+//~ fix:
+//~ W0008 41:17
+//~ fix:
+//~ W0008 42:22
+//~ fix: &*guard
+//~ W0008 43:11
+//~ fix: &mut *guard
+//~ W0008 45:17
+//~ fix: (*read)
+//~ W0008 46:16
+//~ fix:
+//~ W0008 48:6
+//~ fix:
+//~ W0008 50:16
+//~ fix:
+//~ W0008 51:63
+//~ fix:
+//~ W0008 55:17
+//~ fix:
+//~ W0008 56:34
+//~ fix:

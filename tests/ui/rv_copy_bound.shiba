@@ -1,0 +1,23 @@
+//! Only a `Copy` bound lets a type parameter be used after a move.
+
+trait Pod: Copy {}
+
+fn copied<T>(x: T) -> (T, T) where T: Pod { (x, x) }
+
+fn cloned<T>(x: T) -> (T, T) where T: Clone {
+    (x, x) //~ E0801 8:5
+}
+
+struct W<T> { v: T }
+impl<T> Copy for W<T> where T: Copy {}
+impl<T> Clone for W<T> where T: Copy {
+    fn clone(&self) -> W<T> { W { v: self.v } }
+}
+
+fn wrapped<T>(w: W<T>) -> (W<T>, W<T>) {
+    (w, w) //~ E0801 18:5
+}
+
+fn main() {
+    let s = copied(String::from("a")) //~ E0744 22:13
+}

@@ -1,0 +1,15 @@
+// `json!({..})` prints as written, in JSON syntax; `json!{..}` becomes it.
+fn main() {
+    let e = 1
+    let a = json!({"k": e, "n": [1, 2], "o": {"x": null},})
+    let b = json!{"z": [], "q": {}}
+    let c = json!({"a": e + 1, "b": -1, "long_key_number_one": "some long string value here", "another": [1, 2, 3]})
+    let d = json!({
+        // lead
+        "a": 1, // trail
+        "b": (e).to_string()
+    })
+    let f = json!(e).to_string()
+    let g = json!(null)
+    println("{} {} {} {} {} {}", a.to_string(), b.to_string(), c.to_string(), d.to_string(), f, g.to_string())
+}

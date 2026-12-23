@@ -1,0 +1,20 @@
+# One edit per line: <file> <name> <sed-expression>. The expression is a sed
+# script; `#` is its delimiter so a pattern may hold `/` and `|`. The edits are
+# applied in order to one copy of the sources, so a later line sees the
+# earlier ones and a revert is its own line. `<file>` is relative to
+# packages/findlite; `-` as the expression is a `touch` with no change.
+
+src/main.shiba body-same-length /^fn parent_of_text(path: &str) -> String {/,/^}/ s#^            "\."$#            ","#
+src/main.shiba body-same-length-revert /^fn parent_of_text(path: &str) -> String {/,/^}/ s#^            ","$#            "."#
+src/main.shiba body-length-change-near-top s#^fn find_flag(name: &str, is_short: bool) -> Option<&'static Flag> {$#fn find_flag(name: \&str, is_short: bool) -> Option<\&'static Flag> {\n    // a longer body, from the incremental harness#
+src/main.shiba comment-between-items s#^struct Options {#// A comment between items, which no body owns.\nstruct Options {#
+src/main.shiba signature-add-parameter s#^fn hex_digit(value: u8) -> char {$#fn hex_digit(value: u8, _extra: bool) -> char {#; s#out.push(hex_digit(byte / 16))#out.push(hex_digit(byte / 16, true))#; s#out.push(hex_digit(byte % 16))#out.push(hex_digit(byte % 16, true))#
+src/main.shiba struct-field s#^    exact: bool$#    exact: bool\n    /// A field the incremental harness adds.\n    extra: bool#; s#^        exact: false,$#        exact: false,\n        extra: false,#
+src/main.shiba type-error s#^        return (48 + value) as char$#        return (48 + value) as i64#
+src/main.shiba type-error-revert s#^        return (48 + value) as i64$#        return (48 + value) as char#
+src/main.shiba warning-unused-let s#^fn hex_digit(value: u8, _extra: bool) -> char {$#fn hex_digit(value: u8, _extra: bool) -> char {\n    let unused = 0#
+src/main.shiba warning-kept-for-a-second-build - 
+src/main.shiba warning-revert s#^    let unused = 0$##
+src/main.shiba touch-only - 
+../shibalang/packages/regex/src/engine.shiba dependency-body s#^fn empty_class() -> Vec<u8> {$#fn empty_class() -> Vec<u8> {\n    // a longer body, from the incremental harness#
+src/main.shiba new-flag s#static FLAGS: \[Flag; 72\] = \[#static FLAGS: [Flag; 73] = [#; s#^        name: "version",#        name: "harness-flag",\n        long: "--harness-flag",\n        short: "",\n        takes_value: false,\n    },\n    Flag {\n        name: "version",#; s#Colour the output (auto|always|never)#Colour the output (auto|always|never)\\n        --harness-flag                  A flag the harness adds#

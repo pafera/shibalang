@@ -1,0 +1,6 @@
+// The element type is never constrained, so the `Send` bound cannot be
+// decided: the coercion leaves an unconstrained variable behind instead.
+fn main() {
+    let v = Vec::new() //~ E0722 4:13
+    let r: &dyn Send = &v
+}

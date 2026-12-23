@@ -1,0 +1,66 @@
+//! stdout:
+//! tick
+//! tick
+//! woof
+//! meow
+//! woof
+//! 7
+//! true
+//! 3
+//! 3
+//! 3
+//! v
+//! exit: 0
+use std::boxed::Box
+use std::rc::Rc
+
+trait Speak {
+    fn say(&self) -> String
+}
+
+struct Dog {}
+struct Cat {}
+
+impl Speak for Dog {
+    fn say(&self) -> String {
+        "woof"
+    }
+}
+
+impl Speak for Cat {
+    fn say(&self) -> String {
+        "meow"
+    }
+}
+
+fn speak(s: Box<dyn Speak>) -> String {
+    s.say()
+}
+
+fn main() {
+    let mut f = Box::new(fn() { println("tick") }) as Box<dyn FnMut()>
+    f()
+    let mut g = (Box::new(fn() { println("tick") }) as Box<dyn FnMut()>)
+    g()
+    let d = Box::new(Dog {}) as Box<dyn Speak>
+    println("{}", d.say())
+    let mut zoo: Vec<Box<dyn Speak>> = Vec::new()
+    zoo.push(Box::new(Cat {}) as Box<dyn Speak>)
+    println("{}", zoo[0].say())
+    println("{}", speak(Box::new(Dog {}) as Box<dyn Speak>))
+    let id = d as Box<dyn Speak>
+    let r = Rc::new(Cat {}) as Rc<dyn Speak>
+    let n = 7 as u64
+    println("{}", n)
+    println("{}", id.say() == "woof" && r.say() == "meow")
+    // `Box<F>` is `F` behind `dyn Fn`.
+    let h = Box::new(Box::new(fn(x: i32) -> i32 { x + 1 })) as Box<dyn Fn(i32) -> i32>
+    println("{}", h(2))
+    let i: Box<dyn Fn(i32) -> i32> = Box::new(Box::new(fn(x: i32) -> i32 { x + 1 }))
+    println("{}", i(2))
+    let mut j = Box::new(Box::new(fn(x: i32) -> i32 { x + 1 })) as Box<dyn FnMut(i32) -> i32>
+    println("{}", j(2))
+    // An aggregate return puts the data pointer after the return buffer.
+    let k = Box::new(Box::new(fn(x: i32) -> String { "v" })) as Box<dyn Fn(i32) -> String>
+    println("{}", k(2))
+}

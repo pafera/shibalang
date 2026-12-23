@@ -1,0 +1,292 @@
+//! Borders and the `Block` widget.
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Buffer
+use pkg::layout::Rect
+use pkg::style::Alignment
+use pkg::style::Style
+use pkg::text_span::Line
+use pkg::widget::Widget
+
+/// Which sides of a block draw a border.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Borders { pub bits: u8 }
+
+impl Borders {
+    /// No sides.
+    pub const NONE: Borders = Borders { bits: 0 }
+    /// The top side.
+    pub const TOP: Borders = Borders { bits: 0b0001 }
+    /// The right side.
+    pub const RIGHT: Borders = Borders { bits: 0b0010 }
+    /// The bottom side.
+    pub const BOTTOM: Borders = Borders { bits: 0b0100 }
+    /// The left side.
+    pub const LEFT: Borders = Borders { bits: 0b1000 }
+    /// Every side.
+    pub const ALL: Borders = Borders { bits: 0b1111 }
+    /// No sides.
+    pub fn empty() -> Borders {
+        Borders { bits: 0 }
+    }
+    /// Every side.
+    pub fn all() -> Borders {
+        Borders { bits: 0b1111 }
+    }
+    /// Whether no side is set.
+    pub fn is_empty(&self) -> bool {
+        self.bits == 0
+    }
+    /// Whether every side of `other` is set here.
+    pub fn contains(&self, other: Borders) -> bool {
+        (self.bits & other.bits) == other.bits
+    }
+    /// Whether any side of `other` is set here.
+    pub fn intersects(&self, other: Borders) -> bool {
+        (self.bits & other.bits) != 0
+    }
+    /// The sides of either.
+    pub fn union(&self, other: Borders) -> Borders {
+        Borders { bits: self.bits | other.bits }
+    }
+}
+
+/// The glyphs a plain border is drawn with.
+struct BorderSet {
+    top_left: String
+    top_right: String
+    bottom_left: String
+    bottom_right: String
+    vertical: String
+    horizontal: String
+}
+
+impl BorderSet {
+    fn plain() -> BorderSet {
+        BorderSet {
+            top_left: "\u{250c}",
+            top_right: "\u{2510}",
+            bottom_left: "\u{2514}",
+            bottom_right: "\u{2518}",
+            vertical: "\u{2502}",
+            horizontal: "\u{2500}",
+        }
+    }
+}
+
+/// Which edge a title sits on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TitlePosition {
+    Top
+    Bottom
+}
+
+/// A titled frame around an area.
+#[derive(Clone, Debug)]
+pub struct Block {
+    borders: Borders
+    border_style: Style
+    style: Style
+    /// Titles in draw order, each with the edge it sits on.
+    titles: Vec<(TitlePosition, Line)>
+    title_alignment: Alignment
+}
+
+impl Block {
+    /// A block with no borders and no title.
+    pub fn new() -> Block {
+        Block {
+            borders: Borders::NONE,
+            border_style: Style::new(),
+            style: Style::new(),
+            titles: Vec::new(),
+            title_alignment: Alignment::Left,
+        }
+    }
+    /// A block with every border drawn.
+    pub fn bordered() -> Block {
+        Block::new().borders(Borders::ALL)
+    }
+    /// The same block drawing `borders`.
+    pub fn borders(mut self, borders: Borders) -> Block {
+        self.borders = borders
+        self
+    }
+    /// The same block drawing its border in `style`.
+    pub fn border_style(mut self, style: Style) -> Block {
+        self.border_style = style
+        self
+    }
+    /// The same block filling its area in `style`.
+    pub fn style(mut self, style: Style) -> Block {
+        self.style = style
+        self
+    }
+    /// The same block with `title` on the top edge.
+    pub fn title<T>(mut self, title: T) -> Block where T: Into<Line> {
+        self.titles.push((TitlePosition::Top, title.into()))
+        self
+    }
+    /// The same block with `title` on the bottom edge.
+    pub fn title_bottom<T>(mut self, title: T) -> Block where T: Into<Line> {
+        self.titles.push((TitlePosition::Bottom, title.into()))
+        self
+    }
+    /// The same block placing its titles as `alignment` asks.
+    pub fn title_alignment(mut self, alignment: Alignment) -> Block {
+        self.title_alignment = alignment
+        self
+    }
+    /// Whether a title sits on `position`.
+    fn has_title_at(&self, position: TitlePosition) -> bool {
+        for title in &self.titles {
+            if title.0 == position {
+                return true
+            }
+        }
+        false
+    }
+    /// The area a bordered block leaves for its contents.
+    ///
+    /// A title costs the same row as a border on its edge: a title needs a row
+    /// to sit in, so a `Block` with a top title but no top border still gives
+    /// up that row — ratatui's rule, and the reason a titled block never
+    /// overlaps its own text.
+    pub fn inner(&self, area: Rect) -> Rect {
+        let mut inner = area
+        if self.borders.intersects(Borders::LEFT) {
+            inner.x = inner.x.saturating_add(1).min(inner.right())
+            inner.width = inner.width.saturating_sub(1)
+        }
+        if self.borders.intersects(Borders::TOP) || self.has_title_at(TitlePosition::Top) {
+            inner.y = inner.y.saturating_add(1).min(inner.bottom())
+            inner.height = inner.height.saturating_sub(1)
+        }
+        if self.borders.intersects(Borders::RIGHT) {
+            inner.width = inner.width.saturating_sub(1)
+        }
+        if self.borders.intersects(Borders::BOTTOM) || self.has_title_at(TitlePosition::Bottom) {
+            inner.height = inner.height.saturating_sub(1)
+        }
+        inner
+    }
+}
+
+impl Default for Block {
+    fn default() -> Block {
+        Block::new()
+    }
+}
+
+impl Widget for Block {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let area = area.intersection(buf.area)
+        if area.is_empty() {
+            return
+        }
+        buf.set_style(area, self.style)
+        let set = BorderSet::plain()
+        let left = area.left()
+        let right = area.right().saturating_sub(1)
+        let top = area.top()
+        let bottom = area.bottom().saturating_sub(1)
+        if self.borders.intersects(Borders::TOP) {
+            let mut x = left
+            while x <= right {
+                buf.get_mut(x, top).set_symbol(&set.horizontal).set_style(self.border_style)
+                x += 1
+            }
+        }
+        if self.borders.intersects(Borders::BOTTOM) && area.height > 1 {
+            let mut x = left
+            while x <= right {
+                buf.get_mut(x, bottom).set_symbol(&set.horizontal).set_style(self.border_style)
+                x += 1
+            }
+        }
+        if self.borders.intersects(Borders::LEFT) {
+            let mut y = top
+            while y <= bottom {
+                buf.get_mut(left, y).set_symbol(&set.vertical).set_style(self.border_style)
+                y += 1
+            }
+        }
+        if self.borders.intersects(Borders::RIGHT) && area.width > 1 {
+            let mut y = top
+            while y <= bottom {
+                buf.get_mut(right, y).set_symbol(&set.vertical).set_style(self.border_style)
+                y += 1
+            }
+        }
+        // Corners last, so they overwrite the edges that meet there.
+        if self.borders.contains(Borders::LEFT.union(Borders::TOP)) {
+            buf.get_mut(left, top).set_symbol(&set.top_left).set_style(self.border_style)
+        }
+        if self.borders.contains(Borders::RIGHT.union(Borders::TOP)) && area.width > 1 {
+            buf.get_mut(right, top).set_symbol(&set.top_right).set_style(self.border_style)
+        }
+        if self.borders.contains(Borders::LEFT.union(Borders::BOTTOM)) && area.height > 1 {
+            buf.get_mut(left, bottom).set_symbol(&set.bottom_left).set_style(self.border_style)
+        }
+        if self.borders.contains(Borders::ALL) && area.width > 1 && area.height > 1 {
+            buf.get_mut(right, bottom).set_symbol(&set.bottom_right).set_style(self.border_style)
+        }
+        self.render_titles(area, buf)
+    }
+}
+
+impl Block {
+    fn render_titles(&self, area: Rect, buf: &mut Buffer) {
+        let mut index = 0
+        while index < self.titles.len() {
+            let (position, line) = &self.titles[index]
+            let y = match position {
+                TitlePosition::Top => area.top()
+                TitlePosition::Bottom => area.bottom().saturating_sub(1)
+            }
+            // A title sits inside the corners, so it never overwrites them.
+            let mut start = area.left()
+            let mut width = area.width
+            if self.borders.intersects(Borders::LEFT) && width > 0 {
+                start = start.saturating_add(1)
+                width = width.saturating_sub(1)
+            }
+            if self.borders.intersects(Borders::RIGHT) && width > 0 {
+                width = width.saturating_sub(1)
+            }
+            if width == 0 {
+                index += 1
+                continue
+            }
+            let title_width = u16::saturating_from(line.width())
+            let usable = if title_width < width {
+                title_width
+            } else {
+                width
+            }
+            let offset = match self.title_alignment {
+                Alignment::Left => 0
+                Alignment::Center => width.saturating_sub(usable) / 2
+                Alignment::Right => width.saturating_sub(usable)
+            }
+            let at = Rect::new(start.saturating_add(offset), y, usable, 1)
+            let mut x = at.left()
+            let mut span_index = 0
+            while span_index < line.spans.len() && x < at.right() {
+                let span = &line.spans[span_index]
+                let style = line.style.patch(span.style)
+                let (next, _) = buf.set_stringn(
+                    x,
+                    y,
+                    &span.content,
+                    at.right().saturating_sub(x),
+                    style,
+                )
+                x = next
+                span_index += 1
+            }
+            index += 1
+        }
+    }
+}

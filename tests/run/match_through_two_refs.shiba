@@ -1,0 +1,55 @@
+//! stdout:
+//! 7
+//! 5
+//! 42
+//! 7
+
+// A payload pattern peels every reference layer, as Rust's default binding
+// modes do: `&&V` and `&mut &mut V` both match the enum inside.
+
+enum V {
+    Num(i64)
+    Txt(String)
+}
+
+// `&mut doc` reborrows the binding, which therefore has to be `mut`.
+fn g(mut doc: &mut V) {
+    match &mut doc {
+        V::Num(n) => { *n = 7 }
+        _ => {}
+    }
+}
+
+fn main() {
+    let mut v = V::Num(1)
+    g(&mut v)
+    let r = &v
+    match &r {
+        V::Num(n) => println("{n}")
+        _ => {}
+    }
+    let t = V::Txt(String::from("hello"))
+    let rt = &t
+    match &rt {
+        V::Txt(s) => println("{}", s.len())
+        _ => {}
+    }
+    let o = Some(V::Num(42))
+    let ro = &o
+    match &ro {
+        Some(V::Num(n)) => println("{n}")
+        _ => {}
+    }
+    // Through a `&mut &mut`: the payload is writable.
+    let mut w = V::Num(0)
+    let rw = &mut w
+    let mut rrw = rw
+    match &mut rrw {
+        V::Num(n) => { *n = 7 }
+        _ => {}
+    }
+    match w {
+        V::Num(n) => println("{n}")
+        _ => {}
+    }
+}

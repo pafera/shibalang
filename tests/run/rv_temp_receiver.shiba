@@ -1,0 +1,50 @@
+//! stdout:
+//! 1
+//! drop 1
+//! a
+//! 2
+//! drop 2
+//! b
+//! 3
+//! drop 3
+//! c
+//! 4 1
+//! drop 40
+//! drop 4
+//! d
+//! 5
+//! drop 5
+//! e
+//! drop 11
+//! 11
+//! end
+//! exit: 0
+// A temporary method receiver is dropped when its statement ends.
+use std::rc::Rc
+use std::ops::Deref
+trait Tr { fn go(&self) -> i32 }
+struct S { x: i32 }
+impl Drop for S { fn drop(&mut self) { println("drop {}", self.x) } }
+impl Tr for S { fn go(&self) -> i32 { self.x } }
+impl S { fn val(&self) -> i32 { self.x } }
+struct W<T> { v: T }
+impl<T> W<T> { fn peek(&self) -> i32 { 5 } }
+fn mk(x: i32) -> Box<dyn Tr> { Box::new(S { x: x }) }
+fn mkb(x: i32) -> Box<S> { Box::new(S { x: x }) }
+fn mkr(x: i32) -> Rc<S> { Rc::new(S { x: x }) }
+fn mkw(x: i32) -> Box<W<S>> { Box::new(W { v: S { x: x } }) }
+fn main() {
+    println("{}", mk(1).go())
+    println("a")
+    println("{}", mkb(2).val())
+    println("b")
+    println("{}", mkb(3).go())
+    println("c")
+    println("{} {}", mkr(4).deref().val(), Rc::strong_count(&mkr(40)))
+    println("d")
+    println("{}", mkw(5).peek())
+    println("e")
+    let q = mk(11).go()
+    println("{q}")
+    println("end")
+}

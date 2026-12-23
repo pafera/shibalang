@@ -1,0 +1,15 @@
+//! stdout:
+//! 3
+//! exit: 0
+fn main() {
+    let mut i = 0
+    let mut total = 0
+    while i < 6 {
+        i = i + 1
+        if i % 2 == 0 {
+            continue
+        }
+        total = total + 1
+    }
+    println("{total}")
+}

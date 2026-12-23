@@ -1,0 +1,22 @@
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn a1() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); drop(s); x.len() }
+fn a2() -> usize { let s = String::from("zz"); let x = lookup("q").or(Some(s.as_str())).unwrap(); drop(s); x.len() }
+fn a3(id: &str) -> &'static str { lookup(id).unwrap_or(id) }
+fn a4() -> usize { let s = String::from("zz"); let mut v = Vec::new(); v.push("lit"); v.push(s.as_str()); let x = v[1]; drop(s); x.len() }
+fn a5() -> usize { let s = String::from("zz"); let mut x = "lit"; if s.len() > 1 { x = s.as_str() }; drop(s); x.len() }
+fn a6() -> usize { let s = String::from("zz"); let x = if s.len() > 9 { "lit" } else { s.as_str() }; drop(s); x.len() }
+fn a7() -> usize { let s = String::from("zz"); let x = ["lit", s.as_str()]; let y = x[1]; drop(s); y.len() }
+fn a8() -> usize { let s = String::from("zz"); let x = std::cmp::max("lit", s.as_str()); drop(s); x.len() }
+fn a9() -> usize { let s = String::from("zz"); let x = lookup("q").xor(Some(s.as_str())); drop(s); x.unwrap().len() }
+fn a10() -> usize { let s = String::from("zz"); let mut o = lookup("q"); let x = *o.get_or_insert(s.as_str()); drop(s); x.len() }
+fn a11() -> usize { let s = String::from("zz"); let mut o = lookup("q"); o.insert(s.as_str()); drop(s); o.unwrap().len() }
+fn a12() -> usize { let s = String::from("zz"); let mut o = lookup("q"); o.replace(s.as_str()); let x = o.unwrap(); drop(s); x.len() }
+fn a13() -> usize { let s = String::from("zz"); let mut o = "lit"; let old = std::mem::replace(&mut o, s.as_str()); drop(s); old.len() + o.len() }
+fn pick<T>(a: T, b: T, c: bool) -> T { if c { a } else { b } }
+fn a14() -> usize { let s = String::from("zz"); let x = pick("lit", s.as_str(), false); drop(s); x.len() }
+fn a15() -> usize { let s = String::from("zz"); let (x, _) = pick(("lit", 1), (s.as_str(), 2), false); drop(s); x.len() }
+fn a16() -> usize { let s = String::from("zz"); let x = lookup("q").map_or(s.as_str(), fn(x) { x }); drop(s); x.len() }
+fn a17() -> usize { let s = String::from("zz"); let x = match lookup("q") { Some(x) => x, None => s.as_str() }; drop(s); x.len() }
+fn a18() -> usize { let s = String::from("zz"); let x = lookup("q").ok_or(s.as_str()); drop(s); match x { Ok(a) => a.len(), Err(a) => a.len() } }
+fn a19() -> usize { let s = String::from("zz"); let x = lookup("q").into_iter().chain(Some(s.as_str())).last().unwrap(); drop(s); x.len() }
+fn main() {}

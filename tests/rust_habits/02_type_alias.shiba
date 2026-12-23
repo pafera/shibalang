@@ -1,0 +1,9 @@
+//! stdout:
+//! 0
+//! exit: 0
+
+type Pairs = Vec<(String, i32)>;
+fn main() {
+    let p: Pairs = Vec::new();
+    println!("{}", p.len());
+}

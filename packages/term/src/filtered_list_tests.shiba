@@ -1,0 +1,286 @@
+//! `FilteredList`, `fuzzy_match`, `fuzzy_score`.
+use std::string::String
+use std::vec::Vec
+
+use pkg::FilteredList
+use pkg::fuzzy_match
+use pkg::fuzzy_score
+
+// `matches` is a `fn` pointer, so the predicates are named fns, not closures.
+fn contains(s: &String, q: &str) -> bool {
+    s.contains(q)
+}
+
+fn always_str(_s: &String, _q: &str) -> bool {
+    true
+}
+
+fn always_int(_n: &i32, _q: &str) -> bool {
+    true
+}
+
+fn num_contains(n: &i32, q: &str) -> bool {
+    n.to_string().contains(q)
+}
+
+fn texts(items: &[&'static str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    for s in items {
+        out.push(String::from(*s))
+    }
+    out
+}
+
+#[test]
+fn move_down_clamps_at_last_visible() {
+    let mut fl: FilteredList<String> = FilteredList::new(texts(&["a", "b", "c"]), contains)
+    fl.move_down(2)
+    fl.move_down(2)
+    fl.move_down(2)
+    assert_eq(fl.selected(), 2)
+}
+
+#[test]
+fn filter_invalidates_cache_and_clamps_selected() {
+    let mut fl: FilteredList<String> = FilteredList::new(
+        texts(&["alpha", "beta", "gamma"]),
+        contains,
+    )
+    fl.move_down(10)
+    fl.move_down(10)
+    assert_eq(fl.selected(), 2)
+    fl.set_filter("alp")
+    assert_eq(fl.visible_count(), 1)
+    assert_eq(fl.selected(), 0)
+}
+
+#[test]
+fn cache_is_stable_across_pure_reads() {
+    let fl: FilteredList<i32> = FilteredList::new(vec![1, 2, 3], num_contains)
+    let before = fl.visible_count()
+    for i in 0..1000 {
+        assert_eq(fl.visible_count(), before)
+    }
+}
+
+#[test]
+fn set_items_invalidates_cache_and_resets_cursor() {
+    let mut fl: FilteredList<i32> = FilteredList::new(vec![1, 2, 3, 4, 5], always_int)
+    fl.move_down(10)
+    fl.move_down(10)
+    assert_eq(fl.selected(), 2)
+    fl.set_items(vec![10, 20])
+    assert_eq(fl.visible_count(), 2)
+    assert_eq(fl.selected(), 0)
+    assert_eq(fl.scroll(), 0)
+}
+
+#[test]
+fn selected_item_is_none_when_items_empty() {
+    let fl: FilteredList<i32> = FilteredList::new(Vec::new(), always_int)
+    assert_eq(fl.visible_count(), 0)
+    assert(fl.selected_item().is_none(), "no row to select")
+}
+
+#[test]
+fn fuzzy_match_subsequence() {
+    assert(fuzzy_match("gpt-4", "gpt4"), "gaps allowed")
+    assert(fuzzy_match("anthropic/claude-3-haiku", "claude"), "prefix of a segment")
+    assert(fuzzy_match("anthropic/claude-3-haiku", "haiku"), "suffix")
+    assert(!fuzzy_match("foo", "bar"), "not a subsequence")
+}
+
+#[test]
+fn fuzzy_match_case_insensitive() {
+    assert(fuzzy_match("GPT-4", "gpt4"), "case folded")
+}
+
+#[test]
+fn fuzzy_match_empty_query() {
+    assert(fuzzy_match("anything", ""), "empty query shows everything")
+}
+
+#[test]
+fn fuzzy_match_query_longer_than_haystack() {
+    assert(!fuzzy_match("ab", "abc"), "cannot be a subsequence")
+}
+
+#[test]
+fn remove_at_drops_item_and_clamps_selection() {
+    let mut fl: FilteredList<String> = FilteredList::new(texts(&["a", "b", "c"]), contains)
+    fl.move_down(3)
+    fl.move_down(3)
+    assert_eq(fl.selected(), 2)
+    let removed = fl.remove_at(2)
+    assert_eq(removed, Some(String::from("c")))
+    assert_eq(fl.items().len(), 2)
+    assert_eq(fl.selected(), 1)
+    assert_eq(fl.selected_item(), Some(&String::from("b")))
+}
+
+#[test]
+fn remove_at_out_of_range_is_noop() {
+    let mut fl: FilteredList<i32> = FilteredList::new(vec![1, 2], always_int)
+    assert(fl.remove_at(99).is_none(), "out of range")
+    assert_eq(fl.items().len(), 2)
+}
+
+#[test]
+fn fuzzy_score_no_match_is_none() {
+    assert_eq(fuzzy_score("models", "xyz"), None)
+}
+
+#[test]
+fn fuzzy_score_empty_needle_matches_with_zero_score() {
+    assert_eq(fuzzy_score("anything", ""), Some(0))
+}
+
+#[test]
+fn fuzzy_score_prefix_beats_mid_word_match() {
+    // "mod" hits the start of "models" vs. buried mid-word in "submodel".
+    let prefix = fuzzy_score("models", "mod").unwrap()
+    let mid_word = fuzzy_score("submodel", "mod").unwrap()
+    assert(
+        prefix > mid_word,
+        format("prefix={prefix} mid_word={mid_word}: prefix must rank higher"),
+    )
+}
+
+#[test]
+fn fuzzy_score_word_boundary_beats_no_boundary() {
+    // "model" starts right after '/' in "/models" (boundary hit) vs. buried with no preceding
+    // boundary character in "/submodel".
+    let boundary = fuzzy_score("/models", "model").unwrap()
+    let no_boundary = fuzzy_score("/submodel", "model").unwrap()
+    assert(boundary > no_boundary, format("boundary={boundary} no_boundary={no_boundary}"))
+}
+
+#[test]
+fn fuzzy_score_contiguous_run_beats_scattered_hits() {
+    let contiguous = fuzzy_score("difference", "dif").unwrap()
+    let scattered = fuzzy_score("dogs in fields", "dif").unwrap()
+    assert(contiguous > scattered, format("contiguous={contiguous} scattered={scattered}"))
+}
+
+#[test]
+fn fuzzy_score_is_case_insensitive() {
+    assert_eq(fuzzy_score("Models", "MOD"), fuzzy_score("models", "mod"))
+}
+
+#[test]
+fn fuzzy_score_tighter_span_beats_looser_span_same_hits() {
+    // Both are prefix, boundary, contiguous matches of "ab" — the only difference is how far the
+    // 'b' sits from the 'a'.
+    let tight = fuzzy_score("ab", "ab").unwrap()
+    let loose = fuzzy_score("axxxxb", "ab").unwrap()
+    assert(tight > loose, format("tight={tight} loose={loose}"))
+}
+
+// ---- more behaviours that pickers rely on ----------------
+#[test]
+fn select_item_index_takes_an_items_index_not_a_row() {
+    // Rust's `select_item_index` is what "open on the active branch" needs: the caller knows the
+    // item's index, not where the filter happens to have put it.
+    let mut fl: FilteredList<String> = FilteredList::new(
+        texts(&["alpha", "beta", "gamma", "delta"]),
+        contains,
+    )
+    fl.set_filter("a")
+    // "a" leaves alpha, beta, gamma, delta — all contain 'a'.
+    assert(fl.select_item_index(2), "gamma is visible at some row")
+    assert_eq(fl.selected_item(), Some(&String::from("gamma")))
+    // Filtered out: the cursor must stay put rather than jump to a neighbour.
+    let before = fl.selected()
+    fl.set_filter("zzz")
+    assert(!fl.select_item_index(2), "gamma is not visible")
+    assert_eq(fl.selected(), 0, "the clamp put it at the top of the empty-then-refilled view")
+    let _ = before
+}
+
+#[test]
+fn select_item_index_is_a_noop_when_the_item_is_hidden() {
+    let mut fl: FilteredList<String> = FilteredList::new(texts(&["alpha", "beta"]), contains)
+    fl.move_down(5)
+    assert_eq(fl.selected(), 1)
+    fl.set_filter("alph")
+    assert_eq(fl.selected(), 0)
+    assert(!fl.select_item_index(1), "beta is filtered out")
+    assert_eq(fl.selected(), 0, "the cursor did not move")
+}
+
+#[test]
+fn an_unchanged_filter_does_not_reset_the_cursor() {
+    // A repaint that re-sets the same filter must not throw the cursor away — this is the
+    // difference between `set_filter` and `push_filter_char`.
+    let mut fl: FilteredList<String> = FilteredList::new(texts(&["a", "b", "c"]), always_str)
+    // `move_down` walks one row; `page_size` only decides when the window slides.
+    fl.move_down(10)
+    fl.move_down(10)
+    assert_eq(fl.selected(), 2)
+    fl.set_filter("")
+    assert_eq(fl.selected(), 2, "the empty filter was already in place")
+}
+
+#[test]
+fn push_and_pop_filter_char_track_the_string() {
+    let mut fl: FilteredList<String> = FilteredList::new(texts(&["alpha", "beta"]), contains)
+    fl.push_filter_char('a')
+    fl.push_filter_char('l')
+    assert_eq(fl.filter(), "al")
+    assert_eq(fl.visible_count(), 1)
+    fl.pop_filter_char()
+    assert_eq(fl.filter(), "a")
+    assert_eq(fl.visible_count(), 2)
+    // Popping an empty filter is a no-op.
+    fl.pop_filter_char()
+    fl.pop_filter_char()
+    assert_eq(fl.filter(), "")
+    fl.pop_filter_char()
+    assert_eq(fl.filter(), "")
+}
+
+#[test]
+fn paging_moves_by_the_page_size_and_clamps() {
+    let mut fl: FilteredList<i32> = FilteredList::new(vec![1, 2, 3, 4, 5, 6, 7], always_int)
+    fl.page_down(3)
+    assert_eq(fl.selected(), 3)
+    fl.page_down(3)
+    assert_eq(fl.selected(), 6, "clamped to the last row")
+    fl.page_up(3)
+    assert_eq(fl.selected(), 3)
+    fl.page_up(10)
+    assert_eq(fl.selected(), 0, "clamped at the top")
+    // A page size of zero still moves one row rather than dividing by it.
+    fl.page_down(0)
+    assert_eq(fl.selected(), 1)
+}
+
+#[test]
+fn scroll_follows_the_cursor_one_page_at_a_time() {
+    let mut fl: FilteredList<i32> = FilteredList::new(vec![1, 2, 3, 4, 5, 6], always_int)
+    assert_eq(fl.scroll(), 0)
+    fl.move_down(3)
+    fl.move_down(3)
+    fl.move_down(3)
+    assert_eq(fl.selected(), 3)
+    assert_eq(fl.scroll(), 1, "the window slid by one to keep the cursor in view")
+    // Walking back up brings the window with it.
+    fl.move_up(3)
+    fl.move_up(3)
+    fl.move_up(3)
+    assert_eq(fl.selected(), 0)
+    assert_eq(fl.scroll(), 0)
+}
+
+#[test]
+fn visible_indices_are_the_underlying_ones() {
+    let mut fl: FilteredList<String> = FilteredList::new(
+        texts(&["alpha", "beta", "gamma"]),
+        contains,
+    )
+    fl.set_filter("a")
+    assert_eq(fl.visible_indices(), &vec![0usize, 1, 2])
+    fl.set_filter("et")
+    assert_eq(fl.visible_indices(), &vec![1usize], "only beta")
+    assert_eq(fl.selected_item_index(), Some(1), "the underlying index, not the row")
+}

@@ -1,0 +1,535 @@
+// ! The `Regex` type: matching, iteration, captures and replacement.
+use std::fmt::Formatter
+use std::intrinsics
+
+use pkg::Captures
+use pkg::Error
+use pkg::Match
+use pkg::engine::Cache
+use pkg::engine::Program
+use pkg::engine::search
+
+/// A compiled regular expression.
+pub struct Regex { program: Program }
+
+impl Debug for Regex {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("Regex({:?})", self.program.pattern))
+    }
+}
+
+/// Compile options: limits on the compiled size and on group nesting.
+pub struct RegexBuilder {
+    pattern: String
+    size_limit: usize
+    nest_limit: u32
+}
+
+impl RegexBuilder {
+    /// A builder for `pattern` with the default limits: 10 MiB of program and
+    /// groups 250 deep, as the `regex` crate.
+    pub fn new(pattern: &str) -> RegexBuilder {
+        RegexBuilder {
+            pattern: pattern.to_string(),
+            size_limit: 10485760,
+            nest_limit: 250,
+        }
+    }
+    /// Refuse a pattern whose compiled program would be above `bytes`.
+    pub fn size_limit(self, bytes: usize) -> RegexBuilder {
+        RegexBuilder {
+            pattern: self.pattern,
+            size_limit: bytes,
+            nest_limit: self.nest_limit,
+        }
+    }
+    /// Refuse a pattern whose groups nest deeper than `depth`.
+    pub fn nest_limit(self, depth: u32) -> RegexBuilder {
+        RegexBuilder {
+            pattern: self.pattern,
+            size_limit: self.size_limit,
+            nest_limit: depth,
+        }
+    }
+    /// Compile the pattern.
+    pub fn build(&self) -> Result<Regex, Error> {
+        let program = Program::new(&self.pattern, self.size_limit, self.nest_limit)?
+        Ok(Regex { program })
+    }
+}
+
+impl Regex {
+    /// Compile `pattern` with [`RegexBuilder`]'s default limits.
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        RegexBuilder::new(pattern).build()
+    }
+    /// The pattern, as written.
+    pub fn as_str(&self) -> &str {
+        &self.program.pattern
+    }
+    /// How many capture groups the pattern has, group 0 included.
+    pub fn captures_len(&self) -> usize {
+        self.program.groups as usize
+    }
+    /// The group names, in the order they appear.
+    pub fn group_names(&self) -> Vec<String> {
+        self.program.names.clone()
+    }
+    /// The number of the group called `name`.
+    pub fn group_index(&self, name: &str) -> Option<usize> {
+        for (i, item) in self.program.names.iter().enumerate() {
+            if *item == name {
+                return Some(self.program.names_at[i] as usize)
+            }
+        }
+        None
+    }
+    /// Whether the pattern matches anywhere in `text`.
+    pub fn is_match(&self, text: &str) -> bool {
+        match self.find(text) {
+            Some(_) => {
+                true
+            }
+            None => {
+                false
+            }
+        }
+    }
+    /// The leftmost match in `text`.
+    pub fn find(&self, text: &str) -> Option<Match> {
+        self.find_from(text, 0)
+    }
+    /// The leftmost match at or after `start`.
+    pub fn find_from(&self, text: &str, start: usize) -> Option<Match> {
+        let mut cache = Cache::new(&self.program, 1)
+        self.find_with(text, start, &mut cache)
+    }
+    fn find_with(&self, text: &str, start: usize, cache: &mut Cache) -> Option<Match> {
+        if search(&self.program, cache, text.as_bytes(), start) {
+            return Some(cache.span())
+        }
+        None
+    }
+    /// Whether the pattern matches anywhere in `bytes`. The bytes need not be
+    /// UTF-8: the match is found over the raw bytes, which is what a file
+    /// name the system allows and the language cannot spell is.
+    pub fn is_match_bytes(&self, bytes: &[u8]) -> bool {
+        let mut cache = Cache::new(&self.program, 1)
+        search(&self.program, &mut cache, bytes, 0)
+    }
+    /// The leftmost match in `bytes`.
+    pub fn find_bytes(&self, bytes: &[u8]) -> Option<Match> {
+        self.find_from_bytes(bytes, 0)
+    }
+    /// The leftmost match in `bytes` at or after `start`.
+    pub fn find_from_bytes(&self, bytes: &[u8], start: usize) -> Option<Match> {
+        let mut cache = Cache::new(&self.program, 1)
+        if search(&self.program, &mut cache, bytes, start) {
+            return Some(cache.span())
+        }
+        None
+    }
+    /// A search cache for this pattern, for a caller that searches many
+    /// buffers: the `…_with` methods take it instead of building one per call.
+    /// Building one allocates four vectors, so a grep that tests every line
+    /// allocates nothing per line once it holds one of these. One per thread.
+    pub fn cache(&self) -> Cache {
+        Cache::new(&self.program, 1)
+    }
+    /// A cache for `captures_from_bytes_with`, which tracks every group.
+    pub fn captures_cache(&self) -> Cache {
+        Cache::new(&self.program, self.program.groups)
+    }
+    /// Whether the pattern matches anywhere in `bytes`, reusing `cache`.
+    pub fn is_match_bytes_with(&self, bytes: &[u8], cache: &mut Cache) -> bool {
+        search(&self.program, cache, bytes, 0)
+    }
+    /// The leftmost match in `bytes` at or after `start`, reusing `cache`.
+    pub fn find_from_bytes_with(
+        &self,
+        bytes: &[u8],
+        start: usize,
+        cache: &mut Cache,
+    ) -> Option<Match> {
+        if search(&self.program, cache, bytes, start) {
+            return Some(cache.span())
+        }
+        None
+    }
+    /// The leftmost match in `bytes` at or after `start` with its groups,
+    /// reusing a cache from [`Regex::captures_cache`].
+    pub fn captures_from_bytes_with(
+        &self,
+        bytes: &[u8],
+        start: usize,
+        cache: &mut Cache,
+    ) -> Option<Captures> {
+        if search(&self.program, cache, bytes, start) {
+            return Some(cache.captures())
+        }
+        None
+    }
+    /// The leftmost match in `text` with its groups.
+    pub fn captures(&self, text: &str) -> Option<Captures> {
+        self.captures_from(text, 0)
+    }
+    /// The leftmost match at or after `start` with its groups.
+    pub fn captures_from(&self, text: &str, start: usize) -> Option<Captures> {
+        let mut cache = Cache::new(&self.program, self.program.groups)
+        self.captures_with(text, start, &mut cache)
+    }
+    fn captures_with(&self, text: &str, start: usize, cache: &mut Cache) -> Option<Captures> {
+        if search(&self.program, cache, text.as_bytes(), start) {
+            return Some(cache.captures())
+        }
+        None
+    }
+    /// Every non-overlapping match, left to right.
+    pub fn find_iter(&self, text: &str) -> Vec<Match> {
+        let mut cache = Cache::new(&self.program, 1)
+        let mut found = Vec::new()
+        let mut at = 0
+        loop {
+            let Some(matched) = self.find_with(text, at, &mut cache) else {
+                break
+            }
+            let mut next = matched.end
+            if next == matched.start {
+                next = next_char(text, next)
+            }
+            found.push(matched)
+            if next > text.len() {
+                break
+            }
+            at = next
+        }
+        found
+    }
+    /// Every non-overlapping match with its groups, left to right.
+    pub fn captures_iter(&self, text: &str) -> Vec<Captures> {
+        let mut cache = Cache::new(&self.program, self.program.groups)
+        let mut found = Vec::new()
+        let mut at = 0
+        loop {
+            let Some(matched) = self.captures_with(text, at, &mut cache) else {
+                break
+            }
+            let start = matched.starts[0] as usize
+            let end = matched.ends[0] as usize
+            let mut next = end
+            if next == start {
+                next = next_char(text, next)
+            }
+            found.push(matched)
+            if next > text.len() {
+                break
+            }
+            at = next
+        }
+        found
+    }
+    /// Replace the first match, expanding `$1`, `${1}`, `$name`, `${name}` and
+    /// `$$` in `template`.
+    pub fn replace(&self, text: &str, template: &str) -> String {
+        self.replace_with(text, template, false)
+    }
+    /// Replace every match.
+    pub fn replace_all(&self, text: &str, template: &str) -> String {
+        self.replace_with(text, template, true)
+    }
+    fn replace_with(&self, text: &str, template: &str, all: bool) -> String {
+        let mut cache = Cache::new(&self.program, self.program.groups)
+        let mut out = String::new()
+        let mut at = 0
+        loop {
+            let Some(matched) = self.captures_with(text, at, &mut cache) else {
+                break
+            }
+            let start = matched.starts[0] as usize
+            let end = matched.ends[0] as usize
+            if start > at {
+                out.push_str(text.slice_range(at, start))
+            }
+            self.expand(&mut out, template, &matched, text)
+            if end == start {
+                // Step over one whole char, so an empty match never splits one.
+                let next = next_char(text, end)
+                if end < text.len() {
+                    out.push_str(text.slice_range(end, next))
+                }
+                at = next
+            } else {
+                at = end
+            }
+            if !all || at > text.len() {
+                break
+            }
+        }
+        if at < text.len() {
+            out.push_str(text.slice_range(at, text.len()))
+        }
+        out
+    }
+    fn expand(&self, out: &mut String, template: &str, matched: &Captures, text: &str) {
+        let bytes = template.as_bytes()
+        let mut i = 0
+        while i < bytes.len() {
+            if bytes[i] != b'$' {
+                // Copy up to the next `$`, which is ASCII, so this is whole chars.
+                let from = i
+                while i < bytes.len() && bytes[i] != b'$' {
+                    i += 1
+                }
+                out.push_str(template.slice_range(from, i))
+                continue
+            }
+            i += 1
+            if i < bytes.len() && bytes[i] == b'$' {
+                out.push('$')
+                i += 1
+                continue
+            }
+            let mut braced = false
+            if i < bytes.len() && bytes[i] == b'{' {
+                braced = true
+                i += 1
+            }
+            let start = i
+            let mut digits = 0
+            while i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9' {
+                i += 1
+                digits += 1
+            }
+            if digits > 0 {
+                let mut index: usize = 0
+                for j in start..i {
+                    // No group is numbered this high; stop before overflowing.
+                    if index < 100000000 {
+                        index = index * 10 + (bytes[j] - 48) as usize
+                    }
+                }
+                if braced {
+                    if i < bytes.len() && bytes[i] == b'}' {
+                        i += 1
+                    }
+                }
+                self.push_group(out, matched, text, index)
+                continue
+            }
+            let name_start = i
+            while i < bytes.len() && is_name_byte(bytes[i]) {
+                i += 1
+            }
+            if i > name_start {
+                let name = template.slice_range(name_start, i)
+                if braced {
+                    if i < bytes.len() && bytes[i] == b'}' {
+                        i += 1
+                    }
+                }
+                if let Some(index) = self.group_index(name) {
+                    self.push_group(out, matched, text, index)
+                }
+                continue
+            }
+            out.push('$')
+        }
+    }
+    fn push_group(&self, out: &mut String, matched: &Captures, text: &str, index: usize) {
+        let Some(start) = matched.start(index) else {
+            return
+        }
+        let Some(end) = matched.end(index) else {
+            return
+        }
+        if end <= text.len() && start <= end {
+            out.push_str(text.slice_range(start, end))
+        }
+    }
+    /// The pieces of `text` between matches.
+    pub fn split(&self, text: &str) -> Vec<String> {
+        let mut cache = Cache::new(&self.program, 1)
+        let mut parts = Vec::new()
+        // `last` is where the next part starts; `at` is where to search.
+        let mut last = 0
+        let mut at = 0
+        loop {
+            let Some(matched) = self.find_with(text, at, &mut cache) else {
+                break
+            }
+            if matched.end == matched.start {
+                if matched.start >= text.len() {
+                    break
+                }
+                at = next_char(text, matched.start)
+                continue
+            }
+            parts.push(text.slice_range(last, matched.start).to_string())
+            last = matched.end
+            at = matched.end
+        }
+        parts.push(text.slice_range(last, text.len()).to_string())
+        parts
+    }
+}
+
+/// The next char boundary after `at`, or `at + 1` past the end.
+fn next_char(text: &str, at: usize) -> usize {
+    let mut next = at + 1
+    while next < text.len() && !text.is_char_boundary(next) {
+        next += 1
+    }
+    next
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    if byte >= b'0' && byte <= b'9' {
+        return true
+    }
+    if byte >= b'a' && byte <= b'z' {
+        return true
+    }
+    if byte >= b'A' && byte <= b'Z' {
+        return true
+    }
+    byte == b'_'
+}
+
+/// `text` with every character the pattern language gives a meaning quoted.
+/// `Regex::new(escape(text))` matches `text` and nothing else.
+pub fn escape(text: &str) -> String {
+    let mut out = String::new()
+    for c in text.chars() {
+        if is_meta(c) {
+            out.push('\\')
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// Whether the pattern language gives `c` a meaning of its own.
+fn is_meta(c: char) -> bool {
+    match c {
+        '\\' => true
+        '.' => true
+        '+' => true
+        '*' => true
+        '?' => true
+        '(' => true
+        ')' => true
+        '|' => true
+        '[' => true
+        ']' => true
+        '{' => true
+        '}' => true
+        '^' => true
+        '$' => true
+        '#' => true
+        '&' => true
+        '-' => true
+        '~' => true
+        _ => false
+    }
+}
+
+/// Whether the pattern spells an upper-case letter that case folding does not
+/// cover. This is what `--ignore-case` asks before it decides to fold: a
+/// pattern that already says `(?i)` or `\W` is not a reason to.
+/// The index after the escape at `index`, which is a `\`. A `\p{…}` name is
+/// skipped whole: a property name is not a literal, so `\p{Lu}` is not an
+/// uppercase literal and smart case folds it, as fd's regex-syntax walk does.
+fn after_escape(chars: &Vec<char>, index: usize) -> usize {
+    let mut at = index + 1
+    if at >= chars.len() {
+        return at
+    }
+    let kind = chars[at]
+    at += 1
+    if (kind == 'p' || kind == 'P') && at < chars.len() && chars[at] == '{' {
+        while at < chars.len() && chars[at] != '}' {
+            at += 1
+        }
+        if at < chars.len() {
+            at += 1
+        }
+    }
+    at
+}
+
+pub fn has_uppercase_literal(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect()
+    let mut index = 0
+    let mut depth = 0
+    let mut folded_at = 0
+    while index < chars.len() {
+        let c = chars[index]
+        if c == '\\' {
+            index = after_escape(&chars, index)
+            continue
+        }
+        if c == '[' {
+            index += 1
+            let mut first = true
+            while index < chars.len() {
+                let inner = chars[index]
+                if inner == ']' && !first {
+                    index += 1
+                    break
+                }
+                if inner == '\\' {
+                    index = after_escape(&chars, index)
+                    continue
+                }
+                if folded_at == 0 && inner.is_uppercase() {
+                    return true
+                }
+                first = false
+                index += 1
+            }
+            continue
+        }
+        if c == '(' {
+            depth += 1
+            if index + 1 < chars.len() && chars[index + 1] == '?' {
+                let mut at = index + 2
+                let mut saw_i = false
+                while at < chars.len() && is_flag(chars[at]) {
+                    if chars[at] == 'i' {
+                        saw_i = true
+                    }
+                    at += 1
+                }
+                if at < chars.len() && chars[at] == ')' {
+                    if saw_i && folded_at == 0 {
+                        folded_at = depth
+                    }
+                    index = at + 1
+                    continue
+                }
+            }
+            index += 1
+            continue
+        }
+        if c == ')' {
+            if folded_at == depth {
+                folded_at = 0
+            }
+            if depth > 0 {
+                depth -= 1
+            }
+            index += 1
+            continue
+        }
+        if folded_at == 0 && c.is_uppercase() {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+/// Whether `c` is one of the flags an inline group may set.
+fn is_flag(c: char) -> bool {
+    c == 'i' || c == 'm' || c == 's' || c == 'x' || c == 'U' || c == '-'
+}

@@ -1,0 +1,22 @@
+//! stdout:
+//! 2
+//! true
+//! 2
+//! exit: 0
+use std::vec::Vec
+
+fn main() {
+    let mut values: Vec<i32> = Vec::new()
+    values.push(1)
+    values.push(2)
+    println("{}", values.len())
+    println("{}", values.get(0).is_some())
+    match values.pop() {
+        Some(value) => {
+            println("{value}")
+        }
+        None => {
+            println("{}", 0)
+        }
+    }
+}

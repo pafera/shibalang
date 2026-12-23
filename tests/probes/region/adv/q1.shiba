@@ -1,0 +1,37 @@
+struct S<'a> { x: &'a str }
+fn k1<'a>(v: &[&'a str]) -> &'a str { v.iter().copied().max().unwrap() }
+fn k2<'a>(v: &[&'a str]) -> &'a str { v.iter().copied().min().unwrap() }
+fn k3<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().max_by_key(fn(s) { s.len() }) }
+fn k4<'a>(v: &[&'a str]) -> &'a str { v.iter().copied().next().unwrap() }
+fn k5<'a>(v: &[&'a str]) -> &'a str { let mut b = v[0]; for s in v.iter().copied() { if s > b { b = s } }; b }
+fn k6<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().find(fn(s) { s.len() > 1 }) }
+fn k7<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().last() }
+fn k8<'a>(v: &[&'a str]) -> Vec<&'a str> { v.iter().copied().collect() }
+fn k9<'a>(v: &[&'a str]) -> &'a str { v.iter().copied().fold("", fn(a, b) { if a > b { a } else { b } }) }
+fn k10<'a>(v: &[&'a str]) -> &'a str { std::cmp::max(v[0], v[1]) }
+fn k11<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().reduce(fn(a, b) { if a > b { a } else { b } }) }
+fn k12<'a>(v: &Vec<&'a str>) -> &'a str { v.iter().copied().max().unwrap() }
+fn k13<'a>(v: &[&'a str]) -> &'a str { v.iter().cloned().max().unwrap() }
+fn k14<'a>(v: &[&'a str]) -> &'a str { v.iter().max().unwrap() }
+fn k15<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().rev().max_by(fn(a, b) { a.cmp(b) }) }
+fn k16<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().filter(fn(s) { s.len() > 1 }).max() }
+fn k17<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().nth(1) }
+fn k18<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().map(fn(s) { *s }).max() }
+fn k19() -> Option<&'static str> { ["a", "b"].iter().copied().max() }
+fn k20(s: &str) -> Option<&'static str> { ["a", "b"].iter().copied().find(fn(x) { *x == s }) }
+fn k21<'a>(v: &[(&'a str, i64)]) -> Option<&'a str> { v.iter().copied().max_by_key(fn(p) { p.1 }).map(fn(p) { p.0 }) }
+fn k22<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().min_by_key(fn(s) { s.len() }) }
+fn k23<'a>(v: &[&'a str]) -> Option<&'a str> { let mut i = v.iter().copied(); i.next_back() }
+fn k24<'a>(v: &[&'a String]) -> Option<&'a String> { v.iter().copied().max() }
+fn k25<'a>(v: &[&'a str]) -> Option<&'a str> { v.first().copied() }
+fn k26<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().copied().skip(1).step_by(2).max() }
+fn r1(v: &[String]) -> Option<&'static str> { v.iter().map(fn(s) { s.as_str() }).max() }
+fn r2<'a>(v: &'a [String], w: &str) -> Option<&'a str> { let t = vec![w]; t.iter().copied().max() }
+fn r3<'a>(v: &[&'a str]) -> Option<&'a &'a str> { v.iter().max() }
+fn r4<'a>() -> Option<&'a str> { let s = String::from("a"); let v = vec![s.as_str()]; v.iter().copied().max() }
+fn r5<'a>(v: &[S<'a>]) -> Option<&'a S<'a>> { v.iter().max_by_key(fn(s) { s.x.len() }) }
+fn r6(v: &[&str]) -> Option<&'static str> { v.iter().copied().max() }
+fn r7<'a>(v: &'a [&str]) -> Option<&'a str> { let mut m = v.iter().copied().max(); m }
+fn r8() -> usize { let m; { let s = String::from("a"); let v = vec![s.as_str()]; m = v.iter().copied().max() }; m.unwrap().len() }
+fn r9<'a>(v: &[&'a [String]]) -> Option<&'a str> { let o: Vec<String> = v[0].to_vec(); o.iter().map(fn(s) { s.as_str() }).max() }
+fn main() {}

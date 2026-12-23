@@ -1,0 +1,9 @@
+//! A local `cfg` takes `cfg(test)`; `test` is no module to import, so no
+//! certain `use std::test` (which would only trade E0409 for E0710).
+fn main() {
+    let cfg = 3
+    let x = if cfg(test) { 1 } else { 2 } //~ E0409 5:20
+    //~ note: shadows the builtin
+    //~ E0710 5:16
+    println("{cfg} {x}")
+}

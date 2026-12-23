@@ -1,0 +1,112 @@
+// `W0008` `json_derive`, building: an `Object` filled from two or more fields
+// of one struct value by literal key is what `#[derive(Serialize)]` writes
+// (likely fixes, only when every field is written once and nothing else).
+use std::json
+
+struct Entry {
+    name: String
+    size: i64
+    note: Option<String>
+}
+
+// A renamed key, and an `Option` field written only when `Some`.
+fn entry(entry: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+//~ W0008 14:5
+    object.insert("name", entry.name.to_json())
+    object.insert("bytes", json::Value::from(entry.size))
+    if let Some(note) = &entry.note {
+        object.insert("note", note.to_json())
+    }
+    json::Value::Object(object)
+}
+
+// The pairs form.
+fn pairs(entry: &Entry) -> json::Value {
+    json::Value::Object( //~ W0008 26:5
+//~ fix: json!({"name": entry.name, "size": entry.size})
+        json::Object::from([("name", entry.name.to_json()), ("size", entry.size.to_json())]),
+//~ W0008 28:9
+    )
+}
+
+// Flagged, with no fix: the computed key is not a field.
+fn sized(entry: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+//~ W0008 35:5
+    object.insert("name", entry.name.to_json())
+    object.insert("size", entry.size.to_json())
+    object.insert("double", (entry.size * 2).to_json())
+    json::Value::Object(object) //~ W0008 40:5
+//~ fix: json!({"name": entry.name, "size": entry.size, "double": (entry.size * 2)})
+}
+
+// No `json_derive`: one field, the rest computed (`json_literal` only).
+fn computed(entry: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+    object.insert("name", entry.name.to_json())
+    object.insert("upper", entry.name.to_uppercase().to_json())
+    object.insert("size", entry.size.to_string().to_json())
+    json::Value::Object(object) //~ W0008 50:5
+//~ fix: json!({"name": entry.name, "upper": entry.name.to_uppercase(), "size": entry.size.to_string()})
+}
+
+// No `json_derive`: the fields of two values.
+fn two(left: &Entry, right: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+    object.insert("left", left.name.to_json())
+    object.insert("right", right.name.to_json())
+    json::Value::Object(object) //~ W0008 59:5
+//~ fix: json!({"left": left.name, "right": right.name})
+}
+
+// `Value::text` and `Value::object`.
+fn text(entry: &Entry) -> json::Value {
+    let mut object = json::Object::new()
+//~ W0008 65:5
+    object.insert("name", json::Value::text(&entry.name))
+    object.insert("size", entry.size.to_json())
+    if let Some(note) = &entry.note {
+        object.insert("note", json::Value::text(note))
+    }
+    json::Value::object(object)
+}
+
+// Every field once, in another order: the derive writes declaration order,
+// so the likely fixes also reorder `Pair`'s fields.
+struct Pair {
+    size: i64
+    name: String
+}
+
+fn pair(pair: &Pair) -> json::Value {
+    let mut object = json::Object::new()
+//~ W0008 83:5
+    object.insert("name", pair.name.to_json())
+    object.insert("size", pair.size.to_json())
+    json::Value::Object(object) //~ W0008 87:5
+//~ fix: json!({"name": pair.name, "size": pair.size})
+}
+
+// Hint only: `Ord` compares in declaration order, so the fields keep it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Ranked {
+    rank: i64
+    name: String
+}
+
+fn ranked(ranked: &Ranked) -> json::Value {
+    json!({"name": ranked.name, "rank": ranked.rank}) //~ W0008 99:11
+}
+
+fn main() {
+    let e = Entry { name: "a".to_string(), size: 3, note: Some("n".to_string()) }
+    println("{}", json::to_string(&entry(&e)))
+    println("{}", json::to_string(&pairs(&e)))
+    println("{}", json::to_string(&sized(&e)))
+    println("{}", json::to_string(&computed(&e)))
+    println("{}", json::to_string(&two(&e, &e)))
+    println("{}", json::to_string(&text(&e)))
+    println("{}", json::to_string(&pair(&Pair { size: 1, name: "p".to_string() })))
+    println("{}", json::to_string(&ranked(&Ranked { rank: 2, name: "r".to_string() })))
+}

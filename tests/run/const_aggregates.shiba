@@ -1,0 +1,117 @@
+//! stdout:
+//! html text/html css text/css
+//! 3 4 7 8
+//! 1 2 9 3
+//! b c(1, 2) d(5) none some(7)
+//! 6 3 a,b,c 2 9
+//! 10 12 13
+//! 1 2 11 2 x
+//! 5 3 100
+//! 5 2
+
+// `const` and `static` tuples, structs, enum variants, `&[T]` and fn items
+// are read-only globals.
+
+struct P {
+    x: i64
+    y: i64
+}
+
+struct Pair(i32, i32)
+
+struct Wrap<T> {
+    inner: T
+}
+
+struct Tagged {
+    tags: &'static [i32]
+}
+
+enum Mode {
+    A
+    B
+    C(i32, i32)
+    D { n: u8 }
+}
+
+const MIME: [(&str, &str); 2] = [("html", "text/html"), ("css", "text/css")]
+const ORIGIN: P = P { y: 4, x: 3 }
+const FAR: P = P { x: 7, y: 8 }
+const PAIR: Pair = Pair(1, 2)
+const WRAP: Wrap<(u8, i64)> = Wrap { inner: (9, 3) }
+const MODES: [Mode; 4] = [Mode::B, Mode::C(1, 2), Mode::D { n: 5 }, Mode::A]
+const NONE: Option<i64> = None
+const SOME: Option<i64> = Some(7)
+const NUMS: &[i32] = &[1, 2, 3]
+const WORDS: &[&str] = &["a", "b", "c"]
+const BYTES: &[u8] = &[2, 9]
+const TABLE: [u64; 3] = [10, 12, 13]
+const FROM_TABLE: &[u64] = &TABLE
+const DOUBLE: fn(i64) -> i64 = double
+const OPS: [(&str, fn(i64) -> i64); 2] = [("double", double), ("inc", inc)]
+const SAME: P = ORIGIN
+const NESTED: (P, Pair) = (FAR, PAIR)
+const PICK: Mode = MODES[1]
+const TAGGED: Tagged = Tagged { tags: &[4, 5] }
+
+static S_ORIGIN: P = P { x: 1, y: 2 }
+static mut S_COUNT: (i64, &str) = (10, "x")
+static S_OPS: [fn(i64) -> i64; 2] = [double, inc]
+static S_NUMS: &[i64] = &[5, 3, 100]
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+fn inc(n: i64) -> i64 {
+    n + 1
+}
+
+fn show(mode: Mode) -> String {
+    match mode {
+        Mode::A => { "a".to_string() }
+        Mode::B => { "b".to_string() }
+        Mode::C(a, b) => { format("c({a}, {b})") }
+        Mode::D { n: n } => { format("d({n})") }
+    }
+}
+
+fn opt(value: Option<i64>) -> String {
+    match value {
+        Some(n) => { format("some({n})") }
+        None => { "none".to_string() }
+    }
+}
+
+fn main() {
+    println("{} {} {} {}", MIME[0].0, MIME[0].1, MIME[1].0, MIME[1].1)
+    let mut p = ORIGIN
+    println("{} {} {} {}", p.x, ORIGIN.y, FAR.x, FAR.y)
+    p.x = 100
+    println("{} {} {} {}", PAIR.0, PAIR.1, WRAP.inner.0, WRAP.inner.1)
+    println(
+        "{} {} {} {} {}",
+        show(MODES[0]),
+        show(PICK),
+        show(MODES[2]),
+        opt(NONE),
+        opt(SOME)
+    )
+    let joined = WORDS.join(",")
+    println("{} {} {joined} {} {}", NUMS.len() * 2, NUMS[2], BYTES[0], BYTES[1])
+    println("{} {} {}", FROM_TABLE[0], FROM_TABLE[1], FROM_TABLE[2])
+    let f = OPS[1].1
+    unsafe {
+        S_COUNT.0 = S_COUNT.0 + 1
+        println(
+            "{} {} {} {} {}",
+            S_ORIGIN.x,
+            S_ORIGIN.y,
+            S_COUNT.0,
+            S_OPS[0](f(0)),
+            S_COUNT.1
+        )
+    }
+    println("{} {} {}", S_NUMS[0], SAME.x + NESTED.0.x - DOUBLE(3) - 1, S_NUMS[2])
+    println("{} {}", TAGGED.tags[1], TAGGED.tags.len())
+}

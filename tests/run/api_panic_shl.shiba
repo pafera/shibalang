@@ -1,0 +1,8 @@
+//! stdout:
+//! 128
+//! exit: 134
+fn main() {
+    let x: u8 = 1
+    println("{}", x.shl(7))
+    println("{}", x.shl(8))
+}

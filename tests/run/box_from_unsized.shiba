@@ -1,0 +1,23 @@
+//! stdout:
+//! 3 3 6 héllo 2
+//! 0
+//! drop 1
+//! drop 2
+//! exit: 0
+// `Box<[T]>` and `Box<str>` from std's `From` impls drop their elements.
+struct D {
+    n: u8
+}
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+fn main() {
+    let b: Box<[u8]> = Box::from([1, 2, 3])
+    let c: Box<str> = Box::from("héllo")
+    let d: Box<[D]> = Box::from([D { n: 1 }, D { n: 2 }])
+    let e: Box<[u8]> = Box::from([0u8; 0])
+    println("{} {} {} {} {}", b.len(), (*b)[2], c.len(), &*c, d.len())
+    println("{}", e.len())
+}

@@ -1,0 +1,23 @@
+//! stdout:
+//! 3 [4, 6] 10 true 8 true
+// Arithmetic and comparison read through a reference to a primitive
+// (`W0006` `operator_deref`): the forms an iterator closure writes.
+fn add(a: &i32, b: &i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let v = vec![1, 2, 3]
+    let doubled: Vec<i32> = v.iter().map(fn(x) { x * 2 }).filter(fn(x) { x > 2 }).collect()
+    let pairs = Vec::from(&[(1, 2), (3, 4)])
+    let mut total = 0
+    for (a, b) in pairs.iter() {
+        total = total + a + b
+    }
+    let f = 1.5
+    let r = &f
+    let big = r * 2.0 > 2.5
+    let n: &u8 = &7
+    let wide = n + 1
+    println("{} {doubled:?} {total} {big} {wide} {}", add(&1, &2), *n == 7)
+}

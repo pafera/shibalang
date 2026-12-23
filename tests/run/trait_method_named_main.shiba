@@ -1,0 +1,31 @@
+//! stdout:
+//! outer
+//! 3
+//! 7
+//! exit: 0
+// Only a free `fn main` is the entry point. A trait method named `main` is an
+// ordinary function — and may have no body at all, which
+// codegen must accept.
+trait Len {
+    fn main(s: String) -> usize
+}
+
+impl Len for String {
+    fn main(s: String) -> usize {
+        s.len()
+    }
+}
+
+struct Counter
+
+impl Counter {
+    fn main() -> i32 {
+        7
+    }
+}
+
+fn main() {
+    println("outer")
+    println("{}", String::main(String::from("abc")))
+    println("{}", Counter::main())
+}

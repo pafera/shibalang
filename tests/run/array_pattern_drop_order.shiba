@@ -1,0 +1,40 @@
+//! stdout:
+//! 11
+//! 9
+//! end 10
+//! 10
+//! 11
+//! end 9
+//! 9
+//! 10
+//! end 11
+//! 11
+//! 9
+//! end 10
+//! 10
+//! 11
+//! 9
+//! 10
+//! exit: 0
+// An array pattern's unbound elements drop as maximal ascending runs
+// of consecutive survivors, the rightmost run first — rustc's order, which is
+// neither plain index order nor plain reverse. The four patterns below print
+// `11 9`, `10 11`, `9 10` and `11 9` before their `end` line.
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("{}", self.0)
+    }
+}
+
+fn main() {
+    let [_, a, ..] = [D(9), D(10), D(11)]
+    println("end {}", a.0)
+    let [b, _, _] = [D(9), D(10), D(11)]
+    println("end {}", b.0)
+    let [.., c] = [D(9), D(10), D(11)]
+    println("end {}", c.0)
+    let [_, d, _] = [D(9), D(10), D(11)]
+    println("end {}", d.0)
+}

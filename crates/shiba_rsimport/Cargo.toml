@@ -1,0 +1,26 @@
+[package]
+name = "shiba_rsimport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+serde.workspace = true
+serde_json.workspace = true
+shiba_ast.workspace = true
+shiba_diag.workspace = true
+shiba_fmt.workspace = true
+shiba_lexer.workspace = true
+shiba_parser.workspace = true
+shiba_pkg.workspace = true
+shiba_span.workspace = true
+syn = { version = "3", features = ["full", "visit"] }
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

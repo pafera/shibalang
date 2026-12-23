@@ -1,0 +1,1268 @@
+// ! GIF decoding as `gif` 0.14.2 wrapped by `image` 0.25.10 (`codecs/gif.rs`):
+// ! `ColorOutput::RGBA`, the first frame only, placed into the logical screen.
+// !
+// ! `StreamingDecoder::next_state` is ported state for state (including which
+// ! byte each state needs), reading through 8 KiB chunks like the crate's
+// ! `BufReader`, and `weezl`'s LSB `advance` is ported with its code bursts:
+// ! whether a bad code right after the last pixel is seen depends on them.
+use pkg::DynamicImage
+use pkg::ImageError
+use pkg::ImageFormat
+use pkg::Limits
+use pkg::dynimage::Img8
+use pkg::error::LimitKind
+use pkg::png::grow_zeroed
+
+const CHUNK: usize = 8192
+
+const MAX_ENTRIES: usize = 4096
+
+// Decoded events (`Decoded`), reduced to what the callers look at.
+const EV_NOTHING: u8 = 0
+
+const EV_HEADER_END: u8 = 1
+
+const EV_TRAILER: u8 = 2
+
+const EV_FRAME: u8 = 3
+
+const EV_BYTES: u8 = 4
+
+const EV_DATA_END: u8 = 5
+
+const EV_OTHER: u8 = 6
+
+// States of `StreamingDecoder`.
+const S_MAGIC: u8 = 0
+
+const S_SCREEN: u8 = 1
+
+const S_IMAGE_START: u8 = 2
+
+const S_GLOBAL_PAL: u8 = 3
+
+const S_BLOCK_START: u8 = 4
+
+const S_BLOCK_END: u8 = 5
+
+const S_EXT_START: u8 = 6
+
+const S_EXT_SUB_START: u8 = 7
+
+const S_EXT_SUB: u8 = 8
+
+const S_EXT_END: u8 = 9
+
+const S_LOCAL_PAL: u8 = 10
+
+const S_LZW_INIT: u8 = 11
+
+const S_DECODE_SUB: u8 = 12
+
+const S_FRAME_DECODED: u8 = 13
+
+const S_TRAILER: u8 = 14
+
+// weezl statuses.
+const L_OK: u8 = 0
+
+const L_NO_PROGRESS: u8 = 1
+
+const L_DONE: u8 = 2
+
+const L_INVALID: u8 = 3
+
+fn gif_err(text: &str) -> ImageError {
+    ImageError::decoding(ImageFormat::Gif, text)
+}
+
+fn eof() -> ImageError {
+    gif_err("Unexpected End of File")
+}
+
+/// What `Decoder::advance` did.
+struct Adv {
+    cin: usize
+    cout: usize
+    status: u8
+}
+
+/// What `advance` hands to `fast` and takes back.
+struct StepState {
+    op: usize
+    dcode: usize
+    dfirst: u8
+    ld_at: usize
+    ld_len: usize
+    has_ld: bool
+}
+
+/// weezl's LSB decoder with a minimum code size.
+struct Lzw {
+    min_size: u32
+    prev: Vec<u16>
+    byte: Vec<u8>
+    first: Vec<u8>
+    depth: Vec<u16>
+    tlen: usize
+    next_code: usize
+    clear_code: usize
+    end_code: usize
+    has_ended: bool
+    bit_buffer: u64
+    bits: u32
+    code_size: u32
+    code_mask: usize
+    buf: Vec<u8>
+    read_mark: usize
+    write_mark: usize
+    has_last: bool
+    last_code: usize
+    last_first: u8
+}
+
+impl Lzw {
+    fn new(min_size: u32) -> Lzw {
+        let mut buf: Vec<u8> = Vec::with_capacity(MAX_ENTRIES + 8)
+        grow_zeroed(&mut buf, MAX_ENTRIES + 8)
+        let mut prev: Vec<u16> = Vec::with_capacity(MAX_ENTRIES + 8)
+        let mut byte: Vec<u8> = Vec::with_capacity(MAX_ENTRIES + 8)
+        let mut first: Vec<u8> = Vec::with_capacity(MAX_ENTRIES + 8)
+        let mut depth: Vec<u16> = Vec::with_capacity(MAX_ENTRIES + 8)
+        for _ in 0..MAX_ENTRIES + 8 {
+            prev.push(0)
+            byte.push(0)
+            first.push(0)
+            depth.push(0)
+        }
+        Lzw {
+            min_size,
+            prev,
+            byte,
+            first,
+            depth,
+            tlen: 0,
+            next_code: (1usize << min_size) + 2,
+            clear_code: 1usize << min_size,
+            end_code: (1usize << min_size) + 1,
+            has_ended: false,
+            bit_buffer: 0,
+            bits: 0,
+            code_size: min_size + 1,
+            code_mask: (1usize << min_size + 1) - 1,
+            buf,
+            read_mark: 0,
+            write_mark: 0,
+            has_last: false,
+            last_code: 0,
+            last_first: 0,
+        }
+    }
+    /// `Table::init`.
+    fn init_table(&mut self) {
+        let n = 1usize << self.min_size
+        for i in 0..n {
+            self.prev[i] = 0
+            self.byte[i] = i as u8
+            self.first[i] = i as u8
+            self.depth[i] = 1
+        }
+        for i in n..n + 2 {
+            self.prev[i] = 0
+            self.byte[i] = 0
+            self.first[i] = 0
+            self.depth[i] = 0
+        }
+        self.tlen = n + 2
+    }
+    fn reset_bits(&mut self) {
+        self.code_size = self.min_size + 1
+        self.code_mask = (1usize << self.code_size) - 1
+    }
+    /// `init_tables`.
+    fn init_tables(&mut self) {
+        self.reset_bits()
+        self.next_code = (1usize << self.min_size) + 2
+        self.init_table()
+    }
+    /// `reset_tables`: the table keeps only the static entries.
+    fn reset_tables(&mut self) {
+        self.reset_bits()
+        self.next_code = (1usize << self.min_size) + 2
+        self.tlen = (1usize << self.min_size) + 2
+    }
+    fn refill_bits(&mut self, inp: &[u8], ip: &mut usize) {
+        let wish = ((64 - self.bits) / 8) as usize
+        if wish == 0 {
+            return
+        }
+        let avail = inp.len() - *ip
+        let take = if avail < wish {
+            avail
+        } else {
+            wish
+        }
+        let mut v: u64 = 0
+        for i in 0..take {
+            v |= (inp[*ip + i] as u64) << 8 * i as u32
+        }
+        self.bit_buffer |= v << self.bits
+        self.bits += (take * 8) as u32
+        *ip += take
+    }
+    /// `next_symbol`: a code, or `None` without enough bits.
+    fn next_symbol(&mut self, inp: &[u8], ip: &mut usize) -> Option<usize> {
+        if self.bits < self.code_size {
+            self.refill_bits(inp, ip)
+        }
+        if self.bits < self.code_size {
+            return None
+        }
+        let code = (self.bit_buffer & self.code_mask as u64) as usize
+        self.bit_buffer = self.bit_buffer >> self.code_size
+        self.bits -= self.code_size
+        Some(code)
+    }
+    /// `reconstruct`: write the word of `code` (`depth` bytes) at `out[at..]`; its first byte.
+    fn reconstruct(&self, code: usize, out: &mut [u8], at: usize, len: usize) -> u8 {
+        let mut ci = code
+        let mut i = len
+        while i > 0 {
+            i -= 1
+            out[at + i] = self.byte[ci]
+            let p = self.prev[ci] as usize
+            ci = if p < code {
+                p
+            } else {
+                code
+            }
+        }
+        self.first[code]
+    }
+    /// `Buffer::fill_reconstruct`.
+    fn fill_reconstruct(&mut self, code: usize) -> u8 {
+        self.write_mark = 0
+        self.read_mark = 0
+        let depth = self.depth[code] as usize
+        let mut ci = code
+        let mut i = depth
+        while i > 0 {
+            i -= 1
+            self.buf[i] = self.byte[ci]
+            let p = self.prev[ci] as usize
+            ci = if p < code {
+                p
+            } else {
+                code
+            }
+        }
+        self.write_mark = depth
+        self.first[code]
+    }
+    /// `Buffer::fill_cscsc`.
+    fn fill_cscsc(&mut self) -> u8 {
+        let wm = self.write_mark
+        let c = self.buf[0]
+        self.buf[wm] = c
+        self.write_mark += 1
+        self.read_mark = 0
+        c
+    }
+    /// Plain codes and `KwKwK` while the output has room: the same state after each code
+    /// as `advance`'s bursts; anything else (specials, bad codes, a full output) is left
+    /// to the caller.
+    fn fast(&mut self, inp: &[u8], ip: &mut usize, out: &mut [u8], at: &mut StepState) {
+        let out_len = out.len()
+        let mut o = at.op
+        let mut dc = at.dcode
+        let mut df = at.dfirst
+        let mut last_at = at.ld_at
+        let mut last_len = at.ld_len
+        let mut have_last = at.has_ld
+        let mut next = self.next_code
+        let mut size = self.code_size
+        let mut mask = self.code_mask
+        let mut tl = self.tlen
+        let clear = self.clear_code
+        let end = self.end_code
+        let mut bb = self.bit_buffer
+        let mut nbits = self.bits
+        loop {
+            if nbits < size {
+                self.bit_buffer = bb
+                self.bits = nbits
+                self.refill_bits(inp, ip)
+                bb = self.bit_buffer
+                nbits = self.bits
+                if nbits < size {
+                    break
+                }
+            }
+            let c = (bb & mask as u64) as usize
+            if c == clear || c == end || c > next {
+                break
+            }
+            let room = out_len - o
+            let mut len: usize = 0
+            let mut cha: u8 = 0
+            if c < next {
+                len = self.depth[c] as usize
+                if room <= len {
+                    break
+                }
+                let mut ci = c
+                let mut i = len
+                while i > 0 {
+                    i -= 1
+                    out[o + i] = self.byte[ci]
+                    let p = self.prev[ci] as usize
+                    ci = if p < c {
+                        p
+                    } else {
+                        c
+                    }
+                }
+                cha = self.first[c]
+            } else {
+                if !have_last {
+                    break
+                }
+                len = last_len + 1
+                if room <= len {
+                    break
+                }
+                cha = out[last_at]
+                for i in 0..last_len {
+                    out[o + i] = out[last_at + i]
+                }
+                out[o + last_len] = cha
+            }
+            bb = bb >> size
+            nbits -= size
+            if tl < MAX_ENTRIES {
+                self.prev[tl] = dc as u16
+                self.byte[tl] = cha
+                self.first[tl] = df
+                self.depth[tl] = self.depth[dc] + 1
+                tl += 1
+                if next >= mask && size < 12 {
+                    size += 1
+                    mask = (mask << 1) | 1
+                }
+                next += 1
+            }
+            dc = c
+            df = cha
+            last_at = o
+            last_len = len
+            have_last = true
+            o += len
+        }
+        self.bit_buffer = bb
+        self.bits = nbits
+        self.next_code = next
+        self.code_size = size
+        self.code_mask = mask
+        self.tlen = tl
+        at.op = o
+        at.dcode = dc
+        at.dfirst = df
+        at.ld_at = last_at
+        at.ld_len = last_len
+        at.has_ld = have_last
+    }
+    /// `Stateful::advance` of `DecodeState<LsbBuffer, NoYield>`.
+    fn advance(&mut self, inp: &[u8], out: &mut [u8]) -> Adv {
+        if self.has_ended {
+            return Adv { cin: 0, cout: 0, status: L_DONE }
+        }
+        let out_len = out.len()
+        let mut ip: usize = 0
+        let mut op: usize = 0
+        let mut status = L_OK
+        let mut have_link = false
+        let mut dcode: usize = 0
+        let mut dfirst: u8 = 0
+        if self.has_last {
+            have_link = true
+            dcode = self.last_code
+            dfirst = self.last_first
+            self.has_last = false
+        } else {
+            match self.next_symbol(inp, &mut ip) {
+                None => status = L_NO_PROGRESS
+                Some(code) => {
+                    if code >= self.next_code {
+                        status = L_INVALID
+                    } else if code == self.clear_code {
+                        self.init_tables()
+                    } else if code == self.end_code {
+                        self.has_ended = true
+                        status = L_DONE
+                    } else {
+                        if self.tlen == 0 {
+                            self.init_tables()
+                        }
+                        self.fill_reconstruct(code)
+                        have_link = true
+                        dcode = code
+                        dfirst = self.first[code]
+                    }
+                }
+            }
+        }
+        let mut have_yet = false
+        if have_link {
+            let remain = self.write_mark - self.read_mark
+            if remain > out_len - op {
+                if out_len - op == 0 {
+                    status = L_NO_PROGRESS
+                } else {
+                    let n = out_len - op
+                    for i in 0..n {
+                        out[op + i] = self.buf[self.read_mark + i]
+                    }
+                    self.read_mark += n
+                    op = out_len
+                }
+            } else if remain == 0 {
+                status = L_NO_PROGRESS
+                have_yet = true
+            } else {
+                for i in 0..remain {
+                    out[op + i] = self.buf[self.read_mark + i]
+                }
+                self.read_mark += remain
+                op += remain
+            }
+        }
+        let mut has_ld = false
+        let mut ld_at: usize = 0
+        let mut ld_len: usize = 0
+        if self.write_mark == self.read_mark {
+            let mut burst: [usize; 6] = [0; 6]
+            let mut blen: [usize; 6] = [0; 6]
+            let mut toff: [usize; 6] = [0; 6]
+            let mut bbyte: [u8; 6] = [0; 6]
+            loop {
+                if !have_link {
+                    break
+                }
+                {
+                    let mut st = StepState { op, dcode, dfirst, ld_at, ld_len, has_ld }
+                    self.fast(inp, &mut ip, out, &mut st)
+                    if st.op > op {
+                        have_yet = false
+                    }
+                    op = st.op
+                    dcode = st.dcode
+                    dfirst = st.dfirst
+                    ld_at = st.ld_at
+                    ld_len = st.ld_len
+                    has_ld = st.has_ld
+                }
+                have_link = false
+                self.refill_bits(inp, &mut ip)
+                // peek_bits
+                let mut cnt = 0usize
+                {
+                    let mut bb = self.bit_buffer
+                    let mut consumed = 0u32
+                    while cnt < 6 {
+                        if consumed + self.code_size > self.bits {
+                            break
+                        }
+                        consumed += self.code_size
+                        burst[cnt] = (bb & self.code_mask as u64) as usize
+                        bb = bb >> self.code_size
+                        cnt += 1
+                    }
+                }
+                if cnt == 0 {
+                    if have_yet {
+                        status = L_NO_PROGRESS
+                    }
+                    have_link = true
+                    break
+                }
+                let mut burst_size = 0usize
+                let left = if self.code_mask > self.next_code {
+                    self.code_mask - self.next_code
+                } else {
+                    0
+                }
+                for i in 0..cnt {
+                    if burst_size > 0 {
+                        let len = blen[burst_size - 1]
+                        toff[burst_size - 1] = op
+                        op += len
+                    }
+                    burst_size += 1
+                    if burst_size > left {
+                        break
+                    }
+                    let rc = burst[i]
+                    if rc == self.clear_code || rc == self.end_code || rc >= self.next_code {
+                        break
+                    }
+                    let len = self.depth[rc] as usize
+                    if out_len - op < len {
+                        break
+                    }
+                    blen[burst_size - 1] = len
+                }
+                // consume_bits
+                let cbits = self.code_size * burst_size as u32
+                if cbits >= self.bits {
+                    self.bit_buffer = 0
+                } else {
+                    self.bit_buffer = self.bit_buffer >> cbits
+                }
+                self.bits -= cbits
+                have_yet = false
+                let new_code = burst[burst_size - 1]
+                let nb = burst_size - 1
+                if self.tlen < MAX_ENTRIES {
+                    self.next_code += nb
+                }
+                for i in 0..nb {
+                    bbyte[i] = self.reconstruct(burst[i], out, toff[i], blen[i])
+                }
+                // derive_burst
+                {
+                    let mut depth_of = dcode
+                    for i in 0..nb {
+                        self.depth[self.tlen + i] = self.depth[depth_of] + 1
+                        depth_of = burst[i]
+                    }
+                    let mut cc = dcode
+                    let mut cf = dfirst
+                    for i in 0..nb {
+                        self.prev[self.tlen + i] = cc as u16
+                        self.byte[self.tlen + i] = bbyte[i]
+                        self.first[self.tlen + i] = cf
+                        cc = burst[i]
+                        cf = bbyte[i]
+                    }
+                    self.tlen += nb
+                    dcode = cc
+                    dfirst = cf
+                }
+                if new_code == self.clear_code {
+                    self.reset_tables()
+                    has_ld = false
+                    break
+                }
+                if new_code == self.end_code {
+                    self.has_ended = true
+                    status = L_DONE
+                    has_ld = false
+                    break
+                }
+                if new_code > self.next_code {
+                    status = L_INVALID
+                    has_ld = false
+                    break
+                }
+                let have_next = new_code == self.next_code
+                let required = if have_next {
+                    self.depth[dcode] as usize + 1
+                } else {
+                    self.depth[new_code] as usize
+                }
+                if have_next && nb > 0 {
+                    has_ld = true
+                    ld_at = toff[nb - 1]
+                    ld_len = blen[nb - 1]
+                }
+                let mut cha: u8 = 0
+                let in_buffer = required > out_len - op
+                if in_buffer {
+                    if have_next {
+                        if has_ld {
+                            for i in 0..ld_len {
+                                self.buf[i] = out[ld_at + i]
+                            }
+                            self.write_mark = ld_len
+                            self.read_mark = ld_len
+                            has_ld = false
+                        }
+                        cha = self.fill_cscsc()
+                    } else {
+                        has_ld = false
+                        cha = self.fill_reconstruct(new_code)
+                    }
+                } else {
+                    let t = op
+                    op += required
+                    if have_next {
+                        if has_ld {
+                            cha = out[ld_at]
+                            for i in 0..ld_len {
+                                out[t + i] = out[ld_at + i]
+                            }
+                            out[t + ld_len] = cha
+                        } else {
+                            cha = self.buf[0]
+                            for i in 0..self.write_mark {
+                                out[t + i] = self.buf[i]
+                            }
+                            out[t + self.write_mark] = cha
+                        }
+                    } else {
+                        cha = self.reconstruct(new_code, out, t, required)
+                    }
+                    has_ld = true
+                    ld_at = t
+                    ld_len = required
+                }
+                if self.tlen < MAX_ENTRIES {
+                    self.prev[self.tlen] = dcode as u16
+                    self.byte[self.tlen] = cha
+                    self.first[self.tlen] = dfirst
+                    self.depth[self.tlen] = self.depth[dcode] + 1
+                    self.tlen += 1
+                    if self.next_code >= self.code_mask && self.code_size < 12 {
+                        self.code_size += 1
+                        self.code_mask = (self.code_mask << 1) | 1
+                    }
+                    self.next_code += 1
+                }
+                have_link = true
+                dcode = new_code
+                dfirst = cha
+                if in_buffer || op == out_len {
+                    break
+                }
+            }
+        }
+        if has_ld {
+            for i in 0..ld_len {
+                self.buf[i] = out[ld_at + i]
+            }
+            self.write_mark = ld_len
+            self.read_mark = ld_len
+        }
+        if ip > 0 && status == L_NO_PROGRESS {
+            status = L_OK
+        }
+        self.has_last = have_link
+        self.last_code = dcode
+        self.last_first = dfirst
+        Adv { cin: ip, cout: op, status }
+    }
+}
+
+/// The first frame's descriptor and decoding colors.
+struct Frame {
+    left: u32
+    top: u32
+    width: u32
+    height: u32
+    interlaced: bool
+    transparent: Option<u8>
+    palette: Option<Vec<u8>>
+}
+
+impl Frame {
+    fn new() -> Frame {
+        Frame {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+            interlaced: false,
+            transparent: None,
+            palette: None,
+        }
+    }
+}
+
+fn le16(d: &[u8], at: usize) -> u32 {
+    d[at] as u32 | ((d[at + 1] as u32) << 8)
+}
+
+/// `InterlaceIterator`: the rows of a `len`-row frame in stream order.
+pub fn interlace_rows(len: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new()
+    if len == 0 {
+        return out
+    }
+    let steps: [usize; 4] = [8, 8, 4, 2]
+    let starts: [usize; 4] = [4, 2, 1, 0]
+    let mut next = 0usize
+    let mut pass = 0usize
+    loop {
+        if pass >= 4 {
+            break
+        }
+        let mut nx = next + steps[pass]
+        let mut done = false
+        while nx >= len {
+            if pass >= 4 {
+                done = true
+                break
+            }
+            nx = starts[pass]
+            pass += 1
+        }
+        if done {
+            break
+        }
+        out.push(next)
+        next = nx
+    }
+    out
+}
+
+/// `StreamingDecoder` + `Decoder` reading an in-memory GIF.
+struct Gif {
+    data: Vec<u8>
+    pos: usize
+    state: u8
+    n: usize
+    at_eof: bool
+    header_end: bool
+    width: u32
+    height: u32
+    global: Vec<u8>
+    ext_id: u8
+    ext_data: Vec<u8>
+    current: Option<Frame>
+    lzw: Option<Lzw>
+    ev_n: usize
+    tmp: Vec<u8>
+    rgba: Vec<u32>
+}
+
+impl Gif {
+    fn new(data: &[u8]) -> Gif {
+        Gif {
+            data: data.to_vec(),
+            pos: 0,
+            state: S_MAGIC,
+            n: 0,
+            at_eof: false,
+            header_end: false,
+            width: 0,
+            height: 0,
+            global: Vec::new(),
+            ext_id: 0,
+            ext_data: Vec::new(),
+            current: None,
+            lzw: None,
+            ev_n: 0,
+            tmp: Vec::new(),
+            rgba: Vec::new(),
+        }
+    }
+    /// Bytes left in the current 8 KiB chunk of the `BufReader`.
+    fn avail(&self) -> usize {
+        let end = (self.pos / CHUNK + 1) * CHUNK
+        let end = if end < self.data.len() {
+            end
+        } else {
+            self.data.len()
+        }
+        end - self.pos
+    }
+    /// `ensure_min_length_buffer`: `k` bytes at `pos`, or end of file.
+    fn need(&self, k: usize) -> Result<(), ImageError> {
+        if self.data.len() - self.pos < k {
+            return Err(eof())
+        }
+        Ok(())
+    }
+    fn read_control(&mut self) -> Result<(), ImageError> {
+        if self.ext_data.len() != 4 {
+            return Err(gif_err("control extension has wrong length"))
+        }
+        let flags = self.ext_data[0]
+        let t = self.ext_data[3]
+        if self.current.is_none() {
+            self.current = Some(Frame::new())
+        }
+        let fr = self.current.as_mut().unwrap()
+        fr.transparent = if (flags & 1) != 0 {
+            Some(t)
+        } else {
+            None
+        }
+        Ok(())
+    }
+    /// `next_state`: bytes consumed and the event.
+    fn next_state(&mut self, out: &mut [u8], has_out: bool) -> Result<(usize, u8), ImageError> {
+        if self.pos >= self.data.len() {
+            return Err(eof())
+        }
+        let b = self.data[self.pos]
+        let avail = self.avail()
+        let st = self.state
+        if st == S_MAGIC {
+            self.need(6)?
+            let ok = self.data[self.pos..self.pos + 6] == b"GIF87a"[..] ||
+                self.data[self.pos..self.pos + 6] == b"GIF89a"[..]
+            if !ok {
+                return Err(gif_err("malformed GIF header"))
+            }
+            self.state = S_SCREEN
+            return Ok((6, EV_NOTHING))
+        }
+        if st == S_SCREEN {
+            self.need(7)?
+            let p = self.pos
+            self.width = le16(&self.data, p)
+            self.height = le16(&self.data, p + 2)
+            let flags = self.data[p + 4]
+            let table = if (flags & 0x80) != 0 {
+                3 * (1usize << ((flags & 7) + 1) as usize)
+            } else {
+                0
+            }
+            self.state = S_GLOBAL_PAL
+            self.n = table
+            return Ok((7, EV_OTHER))
+        }
+        if st == S_IMAGE_START {
+            self.need(9)?
+            let p = self.pos
+            if self.current.is_none() {
+                return Err(gif_err("bad state"))
+            }
+            let flags = self.data[p + 8]
+            let left = le16(&self.data, p)
+            let top = le16(&self.data, p + 2)
+            let w = le16(&self.data, p + 4)
+            let h = le16(&self.data, p + 6)
+            let fr = self.current.as_mut().unwrap()
+            fr.left = left
+            fr.top = top
+            fr.width = w
+            fr.height = h
+            fr.interlaced = (flags & 0x40) != 0
+            if (flags & 0x80) != 0 {
+                if fr.palette.is_none() {
+                    fr.palette = Some(Vec::new())
+                }
+                self.n = 3 * (1usize << ((flags & 7) + 1) as usize)
+            } else {
+                self.n = 0
+            }
+            self.state = S_LOCAL_PAL
+            return Ok((9, EV_NOTHING))
+        }
+        if st == S_GLOBAL_PAL {
+            let left = self.n
+            if left > 0 {
+                let k = if left < avail {
+                    left
+                } else {
+                    avail
+                }
+                let p = self.pos
+                self.global.extend_from_slice(&self.data[p..p + k])
+                self.n = left - k
+                return Ok((k, EV_NOTHING))
+            }
+            self.state = S_BLOCK_START
+            self.n = b as usize
+            return Ok((1, EV_OTHER))
+        }
+        if st == S_BLOCK_START {
+            let ty = self.n as u8
+            if !self.header_end && ty != 0x21 {
+                self.header_end = true
+                return Ok((0, EV_HEADER_END))
+            }
+            if ty == 0x2C {
+                if self.current.is_none() {
+                    self.current = Some(Frame::new())
+                }
+                self.state = S_IMAGE_START
+                return Ok((0, EV_OTHER))
+            }
+            if ty == 0x21 {
+                self.ext_id = b
+                if b != 0x01 && b != 0xF9 && b != 0xFE && b != 0xFF {
+                    return Err(gif_err("unknown extension block encountered"))
+                }
+                self.state = S_EXT_START
+                return Ok((1, EV_NOTHING))
+            }
+            if ty == 0x3B {
+                self.state = S_TRAILER
+                return Ok((1, EV_TRAILER))
+            }
+            return Err(gif_err("unknown block type encountered"))
+        }
+        if st == S_EXT_START {
+            self.state = S_EXT_SUB_START
+            self.n = b as usize
+            return Ok((1, EV_OTHER))
+        }
+        if st == S_EXT_END {
+            self.ext_data.clear()
+            self.state = S_BLOCK_END
+            return Ok((0, EV_NOTHING))
+        }
+        if st == S_BLOCK_END {
+            self.state = S_BLOCK_START
+            self.n = b as usize
+            if b == 0x3B {
+                return Ok((0, EV_NOTHING))
+            }
+            return Ok((1, EV_NOTHING))
+        }
+        if st == S_EXT_SUB_START {
+            self.ext_data.clear()
+            if self.n == 0 {
+                if self.ext_id == 0xF9 {
+                    self.read_control()?
+                }
+                self.state = S_EXT_END
+                return Ok((0, EV_OTHER))
+            }
+            self.state = S_EXT_SUB
+            return Ok((0, EV_NOTHING))
+        }
+        if st == S_EXT_SUB {
+            let left = self.n
+            if left > 0 {
+                let k = if left < avail {
+                    left
+                } else {
+                    avail
+                }
+                let p = self.pos
+                self.ext_data.extend_from_slice(&self.data[p..p + k])
+                self.n = left - k
+                return Ok((k, EV_NOTHING))
+            }
+            if b == 0 {
+                if self.ext_id == 0xF9 {
+                    self.read_control()?
+                }
+                self.state = S_EXT_END
+                return Ok((1, EV_OTHER))
+            }
+            self.state = S_EXT_SUB_START
+            self.n = b as usize
+            return Ok((1, EV_OTHER))
+        }
+        if st == S_LOCAL_PAL {
+            let left = self.n
+            if left > 0 {
+                let k = if left < avail {
+                    left
+                } else {
+                    avail
+                }
+                let p = self.pos
+                let fr = self.current.as_mut()
+                let Some(f) = fr else {
+                    return Err(gif_err("bad state"))
+                }
+                if let Some(pal) = f.palette.as_mut() {
+                    pal.extend_from_slice(&self.data[p..p + k])
+                }
+                self.n = left - k
+                return Ok((k, EV_NOTHING))
+            }
+            self.state = S_LZW_INIT
+            self.n = b as usize
+            return Ok((1, EV_NOTHING))
+        }
+        if st == S_LZW_INIT {
+            let min = self.n
+            if min > 11 || min < 1 {
+                return Err(gif_err("invalid minimal code size"))
+            }
+            self.lzw = Some(Lzw::new(min as u32))
+            self.state = S_DECODE_SUB
+            self.n = b as usize
+            return Ok((1, EV_FRAME))
+        }
+        if st == S_DECODE_SUB {
+            let left = self.n
+            if left > 0 {
+                let k = if left < avail {
+                    left
+                } else {
+                    avail
+                }
+                let p = self.pos
+                let lz = self.lzw.as_mut().unwrap()
+                if lz.has_ended || !has_out {
+                    self.n = left - k
+                    return Ok((k, EV_NOTHING))
+                }
+                let r = lz.advance(&self.data[p..p + k], out)
+                if r.status == L_INVALID {
+                    return Err(gif_err("invalid code in LZW stream"))
+                }
+                let consumed = if r.status == L_NO_PROGRESS {
+                    k
+                } else {
+                    r.cin
+                }
+                self.n = left - consumed
+                if r.cout > 0 {
+                    self.ev_n = r.cout
+                    return Ok((consumed, EV_BYTES))
+                }
+                return Ok((consumed, EV_NOTHING))
+            }
+            if b != 0 {
+                self.n = b as usize
+                return Ok((1, EV_NOTHING))
+            }
+            let lz = self.lzw.as_mut().unwrap()
+            let r = lz.advance(&self.data[0..0], out)
+            if r.status == L_INVALID {
+                return Err(gif_err("invalid code in LZW stream"))
+            }
+            if r.cout > 0 {
+                self.ev_n = r.cout
+                return Ok((0, EV_BYTES))
+            }
+            if r.status == L_OK {
+                return Ok((0, EV_NOTHING))
+            }
+            self.state = S_FRAME_DECODED
+            return Ok((0, EV_NOTHING))
+        }
+        if st == S_FRAME_DECODED {
+            self.current = None
+            self.state = S_BLOCK_END
+            return Ok((1, EV_DATA_END))
+        }
+        Ok((0, EV_NOTHING))
+    }
+    /// `StreamingDecoder::update` over the current chunk.
+    fn update(&mut self, out: &mut [u8], has_out: bool) -> Result<u8, ImageError> {
+        while self.avail() > 0 {
+            let (used, ev) = self.next_state(out, has_out)?
+            self.pos += used
+            if ev != EV_NOTHING {
+                return Ok(ev)
+            }
+        }
+        Ok(EV_NOTHING)
+    }
+    /// `ReadDecoder::decode_next`: `None` after the trailer.
+    fn decode_next(&mut self, out: &mut [u8], has_out: bool) -> Result<Option<u8>, ImageError> {
+        while !self.at_eof {
+            if self.pos >= self.data.len() {
+                return Err(eof())
+            }
+            let ev = self.update(out, has_out)?
+            if ev == EV_NOTHING {
+                continue
+            }
+            if ev == EV_TRAILER {
+                self.at_eof = true
+                continue
+            }
+            return Ok(Some(ev))
+        }
+        Ok(None)
+    }
+    /// `Decoder::init`: up to the end of the header.
+    fn init(&mut self) -> Result<(), ImageError> {
+        let mut none: Vec<u8> = Vec::new()
+        loop {
+            let Some(ev) = self.decode_next(&mut none, false)? else {
+                return Err(gif_err("file does not contain any image data"))
+            }
+            if ev == EV_HEADER_END {
+                break
+            }
+        }
+        Ok(())
+    }
+    /// `next_frame_info`: the first frame's descriptor, or `None` at the trailer.
+    fn next_frame_info(&mut self) -> Result<Option<Frame>, ImageError> {
+        let mut none: Vec<u8> = Vec::new()
+        loop {
+            let Some(ev) = self.decode_next(&mut none, false)? else {
+                return Ok(None)
+            }
+            if ev == EV_FRAME {
+                let fr = self.current.take().unwrap()
+                self.current = Some(Frame::new())
+                if fr.palette.is_none() && self.global.is_empty() {
+                    return Err(gif_err("no color table available for current frame"))
+                }
+                return Ok(Some(fr))
+            }
+        }
+    }
+    /// `decode_next_bytes` into `tmp[..cap]`.
+    fn decode_bytes(&mut self, cap: usize) -> Result<usize, ImageError> {
+        let mut tmp = std::mem::take(&mut self.tmp)
+        let r = self.decode_next(&mut tmp[0..cap], true)
+        self.tmp = tmp
+        match r? {
+            Some(ev) => {
+                if ev == EV_BYTES {
+                    Ok(self.ev_n)
+                } else if ev == EV_DATA_END {
+                    Ok(0)
+                } else {
+                    Err(gif_err("unexpected data"))
+                }
+            }
+            None => Err(gif_err("unexpected data"))
+        }
+    }
+    /// `PixelConverter::fill_buffer` (RGBA) on `dest[base..base + len]`.
+    fn fill_buffer(&mut self, fr: &Frame, dest: &mut Vec<u8>, base: usize, len: usize) -> Result<
+        bool,
+        ImageError,
+    > {
+        let mut at = base
+        let end = base + len
+        loop {
+            let cap = (end - at) / 4
+            if cap == 0 {
+                return Err(gif_err("odd-sized buffer"))
+            }
+            if self.tmp.len() < cap {
+                let k = cap - self.tmp.len()
+                grow_zeroed(&mut self.tmp, cap)
+                let _ = k
+            }
+            let n = self.decode_bytes(cap)?
+            if n == 0 {
+                return Ok(false)
+            }
+            let tab = self.rgba.as_slice()
+            let src = self.tmp.slice(0, n)
+            let dst = &mut dest[at..at + 4 * n]
+            for i in 0..n {
+                let w = tab[src[i] as usize]
+                let d = &mut dst[4 * i..4 * i + 4]
+                d[3] = (w >> 24) as u8
+                d[2] = (w >> 16) as u8
+                d[1] = (w >> 8) as u8
+                d[0] = w as u8
+            }
+            at += 4 * n
+            if at == end {
+                return Ok(true)
+            }
+        }
+    }
+    /// The index -> RGBA table of the frame (indices past the palette stay 0,0,0,0).
+    fn build_table(&mut self, fr: &Frame) {
+        let pal: &Vec<u8> = match &fr.palette {
+            Some(p) => p
+            None => &self.global
+        }
+        let mut tab: Vec<u32> = Vec::with_capacity(256)
+        for idx in 0..256usize {
+            if 3 * idx + 3 <= pal.len() {
+                let a: u32 = match fr.transparent {
+                    Some(t) => if t as usize == idx {
+                        0
+                    } else {
+                        255
+                    }
+                    None => 255
+                }
+                tab.push(
+                    pal[3 * idx] as u32 | ((pal[3 * idx + 1] as u32) << 8) |
+                        ((pal[3 * idx + 2] as u32) << 16) |
+                        (a << 24),
+                )
+            } else {
+                tab.push(0)
+            }
+        }
+        self.rgba = tab
+    }
+    /// `PixelConverter::read_into_buffer`: deinterlaces.
+    fn read_into_buffer(
+        &mut self,
+        fr: &Frame,
+        dest: &mut Vec<u8>,
+        base: usize,
+        len: usize,
+    ) -> Result<(), ImageError> {
+        self.build_table(fr)
+        if fr.interlaced {
+            let width = fr.width as usize * 4
+            for row in interlace_rows(fr.height as usize) {
+                if row * width + width > len {
+                    return Err(gif_err("buffer too small"))
+                }
+                if !self.fill_buffer(fr, dest, base + row * width, width)? {
+                    return Err(gif_err("image truncated"))
+                }
+            }
+        } else if !self.fill_buffer(fr, dest, base, len)? {
+            return Err(gif_err("image truncated"))
+        }
+        Ok(())
+    }
+}
+
+/// Decode the first frame as `image::load_from_memory` does, under `limits`.
+pub fn decode(data: &[u8], limits: &Limits) -> Result<DynamicImage, ImageError> {
+    let mut g = Gif::new(data)
+    g.init()?
+    let w = g.width
+    let h = g.height
+    let total = w as u64 * h as u64 * 4
+    let left = limits.reserve_total(w, h, total)?
+    if total > 4294967296 {
+        return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+    }
+    let mut buf: Vec<u8> = Vec::with_capacity(total as usize)
+    grow_zeroed(&mut buf, total as usize)
+    let fr = match g.next_frame_info()? {
+        Some(f) => f
+        None => return Err(ImageError::NoMoreData)
+    }
+    if fr.left == 0 && fr.width == w && fr.top as u64 + fr.height as u64 <= h as u64 {
+        let line = w as usize * 4
+        let top = line * fr.top as usize
+        g.read_into_buffer(&fr, &mut buf, top, line * fr.height as usize)?
+    } else {
+        let fsize = fr.width as u64 * fr.height as u64 * 4
+        if let Some(l) = left {
+            if l < fsize {
+                return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+            }
+        }
+        if fsize > 4294967296 {
+            return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+        }
+        let mut fb: Vec<u8> = Vec::with_capacity(fsize as usize)
+        grow_zeroed(&mut fb, fsize as usize)
+        g.read_into_buffer(&fr, &mut fb, 0, fsize as usize)?
+        let fw = fr.width as usize
+        let y_end = if fr.top as u64 + fr.height as u64 > h as u64 {
+            h as usize
+        } else {
+            (fr.top + fr.height) as usize
+        }
+        let x_end = if fr.left as u64 + fr.width as u64 > w as u64 {
+            w as usize
+        } else {
+            (fr.left + fr.width) as usize
+        }
+        for y in fr.top as usize..y_end {
+            let mut x = fr.left as usize
+            if x < x_end {
+                let src = (y - fr.top as usize) * fw * 4
+                let dst = (y * w as usize + x) * 4
+                let n = (x_end - x) * 4
+                for i in 0..n {
+                    buf[dst + i] = fb[src + i]
+                }
+            }
+        }
+    }
+    Ok(DynamicImage::Rgba8(Img8 { width: w, height: h, data: buf }))
+}

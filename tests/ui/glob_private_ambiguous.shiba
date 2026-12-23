@@ -1,0 +1,79 @@
+// A name two globs give, one through a parent's private glob, is an
+// error where it is used (rustc E0659), and a private glob's names stay
+// inside its module (rustc E0425).
+mod p {
+    pub struct T {
+        pub x: i64
+    }
+
+    pub fn f() -> i64 {
+        1
+    }
+}
+
+mod q {
+    pub struct T {
+        pub y: i64
+    }
+
+    pub fn f() -> i64 {
+        2
+    }
+}
+
+mod a {
+    use pkg::p::*
+
+    pub mod b {
+        use pkg::q::*
+        use pkg::a::*
+
+        pub fn go() -> i64 {
+            f()
+//~ E0404 32:13
+        }
+
+        pub fn ty(t: &T) {
+//~ E0404 36:23
+        }
+
+        pub mod c {
+            use pkg::a::b::*
+
+            pub fn go() -> i64 {
+                f()
+//~ E0404 44:17
+            }
+        }
+
+        pub mod one {
+            use pkg::a::*
+
+            pub fn go() -> i64 {
+                f()
+            }
+        }
+    }
+
+    pub mod re {
+        pub use pkg::a::*
+    }
+}
+
+mod outside {
+    use pkg::a::*
+
+    pub fn go() -> i64 {
+        f()
+//~ E0409 67:9
+    }
+}
+
+mod outside_re {
+    use pkg::a::re::*
+
+    pub fn go() -> i64 {
+        f()
+//~ E0409 76:9
+    }
+}

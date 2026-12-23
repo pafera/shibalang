@@ -1,0 +1,153 @@
+//! stdout:
+//! {"userName":"ada","id":7,"email":"ada@example.com","level":3,"role":"admin"}
+//! {"userName":"ada","id":7,"email":"ada@example.com","level":3,"role":"admin","note":"hi"}
+//! 0 admin true true
+//! field `inner.count`: invalid type: string "x", expected an integer
+//! unknown field `nope`
+//! true
+//! {"name":"bo","street":"1 Main","city":"Springfield"}
+//! bo 1 Main
+//! {"kind":"clicked","x":1,"y":2}
+//! {"kind":"Ping"}
+//! {"kind":"clicked","x":3,"y":4}
+//! null
+//! [1,2]
+//! {"name":"n"}
+//! Points(5, 6)
+//! Named { name: "n" }
+//! Nothing
+//! exit: 0
+// `#[json(...)]` renames and reshapes what a derived impl reads and writes:
+// `rename`, `alias`, `default`, `skip`, `skip_if_none`, `flatten`,
+// `deny_unknown_fields` with `allow`, `rename_all`, `tag` and `untagged`.
+// A missing member for an `Option` field is `None` without any attribute, and
+// an error names the field it came from, nested ones joined by a dot.
+use std::json
+
+fn default_role() -> String {
+    String::from("admin")
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(rename_all = "camelCase", deny_unknown_fields, allow = "csrf_token")]
+pub struct Account {
+    user_name: String
+    #[json(rename = "id")]
+    account_id: i64
+    #[json(alias = "mail")]
+    email: String
+    #[json(default)]
+    level: i64
+    #[json(default = "default_role")]
+    role: String
+    #[json(skip)]
+    secret: String
+    #[json(skip_if_none)]
+    note: Option<String>
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Inner {
+    count: i64
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Outer {
+    inner: Inner
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Address {
+    street: String
+    city: String
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Person {
+    name: String
+    #[json(flatten)]
+    address: Address
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(tag = "kind")]
+pub enum Event {
+    Ping
+    #[json(rename = "clicked")]
+    Click {
+        x: i64
+        y: i64
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(untagged)]
+pub enum Shape {
+    Nothing
+    Points(i64, i64)
+    Named {
+        name: String
+    }
+}
+
+fn account() -> Account {
+    Account {
+        user_name: String::from("ada"),
+        account_id: 7,
+        email: String::from("ada@example.com"),
+        level: 3,
+        role: String::from("admin"),
+        secret: String::from("hunter2"),
+        note: None,
+    }
+}
+
+fn main() {
+    println("{}", json::to_string(&account()))
+    let mut noted = account()
+    noted.note = Some(String::from("hi"))
+    println("{}", json::to_string(&noted))
+    // An alias is accepted on input, `default` covers a missing member, a
+    // skipped one is `Default::default()`, and `allow` tolerates a name.
+    let text = "{\"userName\": \"ada\", \"id\": 7, \"mail\": \"ada@example.com\", \"csrf_token\": \"t\"}"
+    let back: Account = json::from_str(text).unwrap()
+    println("{} {} {} {}", back.level, back.role, back.note.is_none(), back.secret.is_empty())
+    // An error names the field path it came from.
+    let nested: Result<Outer, json::JsonError> = json::from_str("{\"inner\": {\"count\": \"x\"}}")
+    println("{}", nested.unwrap_err().message())
+    let unknown: Result<Account, json::JsonError> =
+        json::from_str("{\"userName\": \"a\", \"id\": 1, \"email\": \"e\", \"nope\": 1}")
+    println("{}", unknown.unwrap_err().message())
+    let allowed: Result<Account, json::JsonError> =
+        json::from_str("{\"userName\": \"a\", \"id\": 1, \"email\": \"e\", \"csrf_token\": \"t\"}")
+    println("{}", allowed.is_ok())
+    // A flattened field writes its members into the parent object and reads
+    // them from it.
+    let person = Person {
+        name: String::from("bo"),
+        address: Address {
+            street: String::from("1 Main"),
+            city: String::from("Springfield"),
+        },
+    }
+    let flat = json::to_string(&person)
+    println("{flat}")
+    let unpacked: Person = json::from_str(flat.as_str()).unwrap()
+    println("{} {}", unpacked.name, unpacked.address.street)
+    // An internally tagged enum carries the variant in a member.
+    let click = Event::Click { x: 1, y: 2 }
+    println("{}", json::to_string(&click))
+    println("{}", json::to_string(&Event::Ping))
+    let read: Event = json::from_str("{\"kind\": \"clicked\", \"x\": 3, \"y\": 4}").unwrap()
+    println("{}", json::to_string(&read))
+    // An untagged enum is written as the payload alone and tried in order.
+    println("{}", json::to_string(&Shape::Nothing))
+    println("{}", json::to_string(&Shape::Points(1, 2)))
+    println("{}", json::to_string(&Shape::Named { name: String::from("n") }))
+    let points: Shape = json::from_str("[5, 6]").unwrap()
+    println("{points:?}")
+    let named: Shape = json::from_str("{\"name\": \"n\"}").unwrap()
+    println("{named:?}")
+    let nothing: Shape = json::from_str("null").unwrap()
+    println("{nothing:?}")
+}

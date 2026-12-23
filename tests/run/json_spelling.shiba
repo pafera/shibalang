@@ -1,0 +1,18 @@
+//! stdout:
+//! {"k":7,"n":[1,2],"o":{"x":null},"s":"hi","t":true}
+//! {"k":7,"n":[1,2],"o":{"x":null},"s":"hi","t":true}
+//! [] {}
+//! exit: 0
+use std::json::{Object, Value}
+
+fn main() {
+    let e = 7
+    let a = json!({"k": e, "n": [1, 2], "o": {"x": null}, "s": "hi", "t": true,})
+    let b = Value::Object(Object::from([("k", e.to_json()), ("n", Value::Array(vec![1.to_json(), 2.to_json()])), ("o", Value::Object(Object::from([("x", Value::Null)]))), ("s", "hi".to_json()), ("t", true.to_json())]))
+    println("{}", std::json::to_string(&a))
+    println("{}", std::json::to_string(&b))
+    assert(std::json::to_string(&a) == std::json::to_string(&b), "same")
+    let c = json!([])
+    let d = json!({})
+    println("{} {}", std::json::to_string(&c), std::json::to_string(&d))
+}

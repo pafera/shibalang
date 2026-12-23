@@ -1,0 +1,24 @@
+// `'static` bounds reject what `Static` rejects.
+fn run<F>(f: F) where F: Send + 'static {}
+
+fn only<F>(f: F) where F: 'static {}
+
+fn unbounded<F>(f: F) where F: Fn() -> i64 {
+    only(f)
+//~ E0748 7:5
+}
+
+fn named<'a, F>(f: F, s: &'a str) -> F where F: Send + 'a {
+    f
+}
+
+fn main() {
+    let s = "a".to_string()
+    let n = 3
+    run(s.as_str())
+//~ E0748 18:5
+    run(fn() { n })
+//~ E0748 20:5
+    only(&n)
+//~ E0748 22:5
+}

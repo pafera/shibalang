@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+//! exit: 0
+
+use std::sync::{Arc, Mutex};
+fn main() {
+    let c = Arc::new(Mutex::new(0));
+    *c.lock().unwrap() += 1;
+    println!("{}", *c.lock().unwrap());
+}

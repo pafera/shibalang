@@ -1,0 +1,16 @@
+// `Peekable` holds an item, so its drop may read what the item borrows.
+struct Noisy<'a> { text: &'a String }
+
+impl<'a> Drop for Noisy<'a> {
+    fn drop(&mut self) {
+        println("drop {}", self.text)
+    }
+}
+
+fn main() {
+    let mut items
+    let text = String::from("short")
+    items = (0..3).map(fn(i) { Noisy { text: &text } }).peekable()
+//~ E0805 13:24
+    println("{}", items.peek().is_some())
+}

@@ -1,0 +1,55 @@
+//! stdout:
+//! 1
+//! 2
+//! 111
+//! owned 1
+//! owned 2
+//! drop owned
+//! exit: 0
+use std::ops::Drop
+
+struct Owned {
+    name: String
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        println("drop {}", self.name.as_str())
+    }
+}
+
+fn twice<F>(f: F) -> i32 where F: FnMut() -> i32 {
+    let mut f = f
+    let first = f()
+    let second = f()
+    first * 10 + second
+}
+
+fn main() {
+    // A `move` closure owns its environment, so a write persists: `FnMut`.
+    let mut n = 0
+    let mut f = move fn() -> i32 {
+        n += 1
+        n
+    }
+    println("{}", f())
+    println("{}", f())
+    // The same closure through a generic `FnMut` parameter.
+    let mut m = 9
+    let g = move fn() -> i32 {
+        m += 1
+        m
+    }
+    println("{}", twice(g))
+    // An owned capture is written and stays alive between calls.
+    let owned = Owned { name: String::from("owned") }
+    let mut k = 0
+    let mut h = move fn() -> i32 {
+        k += 1
+        println("{} {k}", owned.name.as_str())
+        k
+    }
+    h()
+    h()
+    return
+}

@@ -1,0 +1,627 @@
+// ! Argon2 (RFC 9106), version 0x13, in pure shiba: the password hash, its PHC
+// ! string, and a verifier.
+// !
+// ! The three variants are here — Argon2d, Argon2i and the hybrid Argon2id that
+// ! `hash_encoded` uses. Lanes are computed one after another, so `p > 1` is
+// ! correct but not parallel.
+use std::intrinsics
+
+use pkg::base64
+use pkg::blake2b::blake2b
+use pkg::blake2b::variable_hash
+
+/// The variant of Argon2.
+pub enum Variant {
+    /// Data-dependent addressing: fastest, for a trusted machine.
+    D
+    /// Data-independent addressing: what a side channel cannot read.
+    I
+    /// The hybrid: independent for the first half pass, then dependent.
+    Id
+}
+
+/// The cost parameters.
+pub struct Params {
+    /// Memory in KiB.
+    pub m_cost: u32
+    /// Passes over the memory.
+    pub t_cost: u32
+    /// Lanes (1 to 2^24-1).
+    pub p_cost: u32
+    /// The tag length in bytes.
+    pub output_len: usize
+    /// The optional secret key, which RFC 9106's test vectors use.
+    pub secret: Vec<u8>
+    /// The optional associated data.
+    pub ad: Vec<u8>
+}
+
+impl Params {
+    /// 19 MiB, two passes, one lane, a 32-byte tag: the `argon2` crate's
+    /// defaults, and what OWASP recommends for Argon2id.
+    pub fn defaults() -> Params {
+        Params {
+            m_cost: 19456,
+            t_cost: 2,
+            p_cost: 1,
+            output_len: 32,
+            secret: Vec::new(),
+            ad: Vec::new(),
+        }
+    }
+    /// The same costs with a chosen tag length.
+    pub fn new(m_cost: u32, t_cost: u32, p_cost: u32, output_len: usize) -> Params {
+        Params {
+            m_cost,
+            t_cost,
+            p_cost,
+            output_len,
+            secret: Vec::new(),
+            ad: Vec::new(),
+        }
+    }
+}
+
+/// Why a PHC string could not be read.
+#[derive(Debug)]
+pub struct Error {
+    /// What was wrong.
+    pub message: String
+}
+
+impl Error {
+    /// An error with `message`.
+    pub fn new(message: &str) -> Error {
+        Error { message: message.to_string() }
+    }
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The tag of `password` salted with `salt`, as bytes. Panics when the costs,
+/// the salt (at least 8 bytes) or the tag length (at least 4) break RFC 9106.
+pub fn hash_raw(variant: Variant, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> {
+    let kind = match variant {
+        Variant::D => {
+            0
+        }
+        Variant::I => {
+            1
+        }
+        Variant::Id => {
+            2
+        }
+    }
+    compute(kind, password, salt, params)
+}
+
+/// The PHC string of the Argon2id hash of `password`. Panics as [`hash_raw`] does.
+pub fn hash_encoded(password: &[u8], salt: &[u8], params: &Params) -> String {
+    let tag = compute(2, password, salt, params)
+    let mut text = "$argon2id$v=19$m=".to_string()
+    text.push_str(&params.m_cost.to_string())
+    text.push_str(",t=")
+    text.push_str(&params.t_cost.to_string())
+    text.push_str(",p=")
+    text.push_str(&params.p_cost.to_string())
+    text.push('$')
+    text.push_str(&base64::encode(salt))
+    text.push('$')
+    text.push_str(&base64::encode(tag.as_slice()))
+    text
+}
+
+/// The memory cost [`verify_encoded`] accepts at most: 4 GiB, in KiB.
+pub const MAX_MEMORY_KIB: u32 = 4194304
+
+/// The pass count [`verify_encoded`] accepts at most; RFC 9106 and OWASP use 1 to 5.
+pub const MAX_PASSES: u32 = 16
+
+/// The lane count [`verify_encoded`] accepts at most; RFC 9106 and OWASP use 1 to 4.
+pub const MAX_LANES: u32 = 64
+
+/// The costs a verifier accepts at most.
+pub struct Limits {
+    /// Memory in KiB.
+    pub max_memory_kib: u32
+    /// Passes.
+    pub max_passes: u32
+    /// Lanes.
+    pub max_lanes: u32
+}
+
+impl Limits {
+    /// [`MAX_MEMORY_KIB`], [`MAX_PASSES`] and [`MAX_LANES`].
+    pub fn defaults() -> Limits {
+        Limits { max_memory_kib: MAX_MEMORY_KIB, max_passes: MAX_PASSES, max_lanes: MAX_LANES }
+    }
+}
+
+/// Whether `password` is the one `encoded` was made from. A string whose
+/// costs are above the default [`Limits`] is an error, so a hostile `m` or `t`
+/// cannot make the verifier allocate 4 TiB or run for hours. `m`, `t` and `p`
+/// must each appear exactly once.
+pub fn verify_encoded(encoded: &str, password: &[u8]) -> Result<bool, Error> {
+    verify_encoded_with(encoded, password, &Limits::defaults())
+}
+
+/// [`verify_encoded`], refusing a memory cost above `max_memory_kib`.
+pub fn verify_encoded_limited(encoded: &str, password: &[u8], max_memory_kib: u32) -> Result<
+    bool,
+    Error,
+> {
+    let mut limits = Limits::defaults()
+    limits.max_memory_kib = max_memory_kib
+    verify_encoded_with(encoded, password, &limits)
+}
+
+/// [`verify_encoded`], refusing costs above `limits`.
+pub fn verify_encoded_with(encoded: &str, password: &[u8], limits: &Limits) -> Result<bool, Error> {
+    if !encoded.starts_with("$argon2") {
+        return Err(Error::new("not an Argon2 PHC string"))
+    }
+    let mut parts = Vec::new()
+    for part in encoded.split("$") {
+        if !part.is_empty() {
+            parts.push(part)
+        }
+    }
+    if parts.len() != 5 {
+        return Err(Error::new("an Argon2 PHC string has five fields"))
+    }
+    let kind = if parts[0] == "argon2d" {
+        0
+    } else if parts[0] == "argon2i" {
+        1
+    } else if parts[0] == "argon2id" {
+        2
+    } else {
+        return Err(Error::new("an unknown Argon2 variant"))
+    }
+    if parts[1] != "v=19" {
+        return Err(Error::new("only version 19 is supported"))
+    }
+    let mut params = Params::defaults()
+    let mut seen = 0
+    for field in parts[2].split(",") {
+        let Some(pair) = field.split_once("=") else {
+            return Err(Error::new("a cost is missing its value"))
+        }
+        let value = parse_u32(pair.1).ok_or_else(fn() { Error::new("a cost is not a number") })?
+        let bit = if pair.0 == "m" {
+            params.m_cost = value
+            1
+        } else if pair.0 == "t" {
+            params.t_cost = value
+            2
+        } else if pair.0 == "p" {
+            params.p_cost = value
+            4
+        } else {
+            return Err(Error::new("an unknown cost"))
+        }
+        if (seen & bit) != 0 {
+            return Err(Error::new("a cost is repeated"))
+        }
+        seen |= bit
+    }
+    if seen != 7 {
+        return Err(Error::new("a cost is missing"))
+    }
+    let salt = base64::decode(parts[3]).ok_or_else(fn() { Error::new("the salt is not base64") })?
+    let expected = base64::decode(parts[4]).ok_or_else(
+        fn() { Error::new("the tag is not base64") },
+    )?
+    params.output_len = expected.len()
+    if let Some(why) = check(&params, salt.len()) {
+        return Err(Error::new(why))
+    }
+    if params.m_cost > limits.max_memory_kib {
+        return Err(Error::new("the memory cost is above the limit"))
+    }
+    if params.t_cost > limits.max_passes {
+        return Err(Error::new("the pass count is above the limit"))
+    }
+    if params.p_cost > limits.max_lanes {
+        return Err(Error::new("the lane count is above the limit"))
+    }
+    let found = compute(kind, password, salt.as_slice(), &params)
+    Ok(equal(found.as_slice(), expected.as_slice()))
+}
+
+/// Why `params` break RFC 9106 §3.1, or `None`.
+fn check(params: &Params, salt_len: usize) -> Option<&str> {
+    if params.p_cost < 1 || params.p_cost > 16777215 {
+        return Some("the lane count is not in 1..2^24")
+    }
+    if params.t_cost < 1 {
+        return Some("the pass count is zero")
+    }
+    if (params.m_cost as u64) < 8 * params.p_cost as u64 {
+        return Some("the memory cost is below 8 KiB a lane")
+    }
+    if salt_len < 8 {
+        return Some("the salt is shorter than 8 bytes")
+    }
+    if params.output_len < 4 || params.output_len > 4294967295 {
+        return Some("the tag is not 4 bytes to 4 GiB")
+    }
+    None
+}
+
+/// A decimal number that fits in a `u32`, or `None`.
+fn parse_u32(text: &str) -> Option<u32> {
+    if text.is_empty() {
+        return None
+    }
+    let bytes = text.as_bytes()
+    let mut value: u64 = 0
+    for &byte in bytes {
+        if byte < b'0' || byte > b'9' {
+            return None
+        }
+        value = value * 10 + (byte - 48) as u64
+        if value > 4294967295 {
+            return None
+        }
+    }
+    Some(value as u32)
+}
+
+/// Compare two byte strings without leaking where they differ.
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut difference: u8 = 0
+    for (i, &item) in a.iter().enumerate() {
+        difference |= item ^ b[i]
+    }
+    difference == 0
+}
+
+/// The whole algorithm: `kind` is 0 for d, 1 for i, 2 for id.
+fn compute(kind: u32, password: &[u8], salt: &[u8], params: &Params) -> Vec<u8> {
+    if let Some(why) = check(params, salt.len()) {
+        panic(why)
+    }
+    let lanes = params.p_cost as usize
+    let mut blocks = params.m_cost as usize
+    if blocks < 8 * lanes {
+        blocks = 8 * lanes
+    }
+    blocks = blocks / (4 * lanes) * 4 * lanes
+    let lane_length = blocks / lanes
+    let segment = lane_length / 4
+    let mut initial = Vec::new()
+    push32(&mut initial, params.p_cost)
+    push32(&mut initial, params.output_len as u32)
+    push32(&mut initial, params.m_cost)
+    push32(&mut initial, params.t_cost)
+    push32(&mut initial, 19)
+    push32(&mut initial, kind)
+    push32(&mut initial, password.len() as u32)
+    initial.extend_from_slice(password)
+    push32(&mut initial, salt.len() as u32)
+    initial.extend_from_slice(salt)
+    push32(&mut initial, params.secret.len() as u32)
+    initial.extend_from_slice(params.secret.as_slice())
+    push32(&mut initial, params.ad.len() as u32)
+    initial.extend_from_slice(params.ad.as_slice())
+    let h0 = blake2b(64, initial.as_slice())
+    let mut memory = Vec::new()
+    let mut i = 0
+    while i < blocks * 128 {
+        memory.push(0u64)
+        i += 1
+    }
+    for lane in 0..lanes {
+        let mut first = h0.clone()
+        push32(&mut first, 0)
+        push32(&mut first, lane as u32)
+        store(&mut memory, lane * lane_length, variable_hash(1024, first.as_slice()).as_slice())
+        let mut second = h0.clone()
+        push32(&mut second, 1)
+        push32(&mut second, lane as u32)
+        store(
+            &mut memory,
+            lane * lane_length + 1,
+            variable_hash(1024, second.as_slice()).as_slice(),
+        )
+    }
+    let mut pass = 0
+    while pass < params.t_cost as usize {
+        for slice in 0..4 {
+            for lane in 0..lanes {
+                fill_segment(
+                    &mut memory,
+                    pass,
+                    slice,
+                    lane,
+                    blocks,
+                    lane_length,
+                    segment,
+                    lanes,
+                    params.t_cost as usize,
+                    kind,
+                )
+            }
+        }
+        pass += 1
+    }
+    let mut last: [u64; 128] = [0; 128]
+    for last_lane in 0..lanes {
+        let at = last_lane * lane_length + lane_length - 1
+        for k in 0..128 {
+            last[k] = last[k] ^ memory[at * 128 + k]
+        }
+    }
+    let mut bytes = Vec::new()
+    for k in 0..128 {
+        let word = last[k]
+        for b in 0..8 {
+            bytes.push((word >> (b * 8) as u32) as u8)
+        }
+    }
+    variable_hash(params.output_len, bytes.as_slice())
+}
+
+/// Fill one lane's segment of the memory.
+fn fill_segment(
+    memory: &mut Vec<u64>,
+    pass: usize,
+    slice: usize,
+    lane: usize,
+    blocks: usize,
+    lane_length: usize,
+    segment: usize,
+    lanes: usize,
+    passes: usize,
+    kind: u32,
+) {
+    let independent = kind == 1 || (kind == 2 && pass == 0 && slice < 2)
+    let mut address: [u64; 128] = [0; 128]
+    let mut input: [u64; 128] = [0; 128]
+    let mut zero: [u64; 128] = [0; 128]
+    input[0] = pass as u64
+    input[1] = lane as u64
+    input[2] = slice as u64
+    input[3] = blocks as u64
+    input[4] = passes as u64
+    input[5] = kind as u64
+    let mut index = 0
+    if pass == 0 && slice == 0 {
+        index = 2
+        // The first two blocks are already filled, so the loop's own
+        // `index % 128 == 0` never fires for this segment. The reference
+        // generates its first address block before the loop instead.
+        if independent {
+            input[6] += 1
+            next_addresses(&mut address, &input, &zero)
+        }
+    }
+    while index < segment {
+        if independent {
+            if index % 128 == 0 {
+                input[6] += 1
+                next_addresses(&mut address, &input, &zero)
+            }
+        }
+        let current = lane * lane_length + slice * segment + index
+        let previous = if current % lane_length == 0 {
+            current + lane_length - 1
+        } else {
+            current - 1
+        }
+        let pseudo = if independent {
+            address[index % 128]
+        } else {
+            memory[previous * 128]
+        }
+        let j1 = pseudo & 4294967295
+        let j2 = pseudo >> 32
+        let reference_lane = if pass == 0 && slice == 0 {
+            lane
+        } else {
+            (j2 % lanes as u64) as usize
+        }
+        let area = reference_area(pass, slice, index, segment, lane_length, lane, reference_lane)
+        let mut relative = intrinsics::int_wrapping_mul(j1, j1) >> 32
+        relative = area as u64 - 1 - (intrinsics::int_wrapping_mul(area as u64, relative) >> 32)
+        let start = if pass == 0 || slice == 3 {
+            0
+        } else {
+            (slice + 1) * segment
+        }
+        let absolute = (start as u64 + relative) % lane_length as u64
+        let reference = reference_lane * lane_length + absolute as usize
+        fill_block(memory, previous, reference, current, pass > 0)
+        index += 1
+    }
+}
+
+/// How many blocks a reference may reach back to.
+fn reference_area(
+    pass: usize,
+    slice: usize,
+    index: usize,
+    segment: usize,
+    lane_length: usize,
+    lane: usize,
+    reference_lane: usize,
+) -> usize {
+    let same = lane == reference_lane
+    let mut area = 0
+    if pass == 0 {
+        if slice == 0 {
+            area = index - 1
+        } else if same {
+            area = slice * segment + index - 1
+        } else {
+            area = slice * segment
+            if index == 0 {
+                area -= 1
+            }
+        }
+    } else if same {
+        area = lane_length - segment + index - 1
+    } else {
+        area = lane_length - segment
+        if index == 0 {
+            area -= 1
+        }
+    }
+    area
+}
+
+/// `next = G(zero, G(zero, input))`, the data-independent address block.
+fn next_addresses(address: &mut [u64; 128], input: &[u64; 128], zero: &[u64; 128]) {
+    let mut middle: [u64; 128] = [0; 128]
+    mix(zero, input, &mut middle, false)
+    mix(zero, &middle, address, false)
+}
+
+/// One block of `memory[prev]` and `memory[reference]` mixed into `memory[next]`.
+fn fill_block(memory: &mut Vec<u64>, prev: usize, reference: usize, next: usize, with_xor: bool) {
+    let mut r: [u64; 128] = [0; 128]
+    let mut i = 0
+    while i < 128 {
+        r[i] = memory[prev * 128 + i] ^ memory[reference * 128 + i]
+        i += 1
+    }
+    let mut tmp = r
+    permute(&mut tmp)
+    i = 0
+    while i < 128 {
+        let value = tmp[i] ^ r[i]
+        if with_xor {
+            memory[next * 128 + i] = memory[next * 128 + i] ^ value
+        } else {
+            memory[next * 128 + i] = value
+        }
+        i += 1
+    }
+}
+
+/// [`fill_block`] over local blocks.
+fn mix(prev: &[u64; 128], reference: &[u64; 128], next: &mut [u64; 128], with_xor: bool) {
+    let mut r: [u64; 128] = [0; 128]
+    let mut i = 0
+    while i < 128 {
+        r[i] = prev[i] ^ reference[i]
+        i += 1
+    }
+    let mut tmp = r
+    permute(&mut tmp)
+    i = 0
+    while i < 128 {
+        let value = tmp[i] ^ r[i]
+        if with_xor {
+            next[i] ^= value
+        } else {
+            next[i] = value
+        }
+        i += 1
+    }
+}
+
+/// The Argon2 permutation `P`: eight rows, then eight columns of the block.
+fn permute(block: &mut [u64; 128]) {
+    let mut i = 0
+    while i < 8 {
+        let mut v: [u64; 16] = [0; 16]
+        let mut j = 0
+        while j < 16 {
+            v[j] = block[i * 16 + j]
+            j += 1
+        }
+        round(&mut v)
+        j = 0
+        while j < 16 {
+            block[i * 16 + j] = v[j]
+            j += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < 8 {
+        let mut v: [u64; 16] = [0; 16]
+        let mut j = 0
+        while j < 16 {
+            v[j] = block[2 * i + 16 * (j / 2) + j % 2]
+            j += 1
+        }
+        round(&mut v)
+        j = 0
+        while j < 16 {
+            block[2 * i + 16 * (j / 2) + j % 2] = v[j]
+            j += 1
+        }
+        i += 1
+    }
+}
+
+/// One BLAKE2b round of sixteen words, with Argon2's multiplication.
+fn round(v: &mut [u64; 16]) {
+    gb(v, 0, 4, 8, 12)
+    gb(v, 1, 5, 9, 13)
+    gb(v, 2, 6, 10, 14)
+    gb(v, 3, 7, 11, 15)
+    gb(v, 0, 5, 10, 15)
+    gb(v, 1, 6, 11, 12)
+    gb(v, 2, 7, 8, 13)
+    gb(v, 3, 4, 9, 14)
+}
+
+/// The BlaMka step: `a + b + 2 * low32(a) * low32(b)`.
+fn gb(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize) {
+    v[a] = fbla(v[a], v[b])
+    v[d] = rotr(v[d] ^ v[a], 32)
+    v[c] = fbla(v[c], v[d])
+    v[b] = rotr(v[b] ^ v[c], 24)
+    v[a] = fbla(v[a], v[b])
+    v[d] = rotr(v[d] ^ v[a], 16)
+    v[c] = fbla(v[c], v[d])
+    v[b] = rotr(v[b] ^ v[c], 63)
+}
+
+fn fbla(x: u64, y: u64) -> u64 {
+    let low_x = x & 4294967295
+    let low_y = y & 4294967295
+    let product = intrinsics::int_wrapping_mul(intrinsics::int_wrapping_mul(2, low_x), low_y)
+    intrinsics::int_wrapping_add(intrinsics::int_wrapping_add(x, y), product)
+}
+
+fn rotr(word: u64, count: u32) -> u64 {
+    let low = word >> count
+    let high = word << intrinsics::int_wrapping_sub(64, count)
+    low | high
+}
+
+/// Store 1024 bytes as one block.
+fn store(memory: &mut Vec<u64>, block: usize, bytes: &[u8]) {
+    for i in 0..128 {
+        let mut word: u64 = 0
+        for b in 0..8 {
+            word |= (bytes[i * 8 + b] as u64) << (b * 8) as u32
+        }
+        memory[block * 128 + i] = word
+    }
+}
+
+fn push32(out: &mut Vec<u8>, value: u32) {
+    out.push((value & 255) as u8)
+    out.push(((value >> 8) & 255) as u8)
+    out.push(((value >> 16) & 255) as u8)
+    out.push(((value >> 24) & 255) as u8)
+}

@@ -1,0 +1,32 @@
+// A `dyn`'s own region (`+ 'a`) and rustc's variance: the
+// object region is covariant, a trait's arguments invariant.
+use std::marker::Static
+struct W<'a> { x: &'a str }
+struct SW<'a> { x: &'a str }
+trait Tr { fn n(&self) -> usize }
+impl Tr for SW<'_> { fn n(&self) -> usize { self.x.len() } }
+struct H<'a> { f: Box<dyn Tr + 'a> }
+fn only<T>(_t: T) -> usize where T: Static { 1 }
+fn hr<'a>(g: Box<dyn Fn(W<'a>) -> usize + 'static>) -> usize { only(g) } //~ E0805 10:64
+fn inv<'a>(x: Box<dyn Fn(&'a str)>) -> Box<dyn Fn(&'static str)> { x } //~ E0805 11:68
+fn grow<'a>(x: Box<dyn Tr + 'a>) -> Box<dyn Tr + 'static> { x } //~ E0805 12:61
+fn esc(s: &str) -> Box<dyn Tr> { Box::new(SW { x: s }) }
+//~ E0805 13:34
+fn named<'a, 'b>(s: &'a str) -> Box<dyn Tr + 'b> { Box::new(SW { x: s }) } //~ E0805 15:52
+fn mv<'a>(x: &mut Box<dyn Tr + 'static>, y: Box<dyn Tr + 'a>) { *x = y } //~ E0805 16:65
+fn held<'a>(h: H<'a>) -> H<'static> { h } //~ E0805 17:39
+fn unhr<'a>(x: Box<dyn Fn(&'a str) -> usize>) -> Box<dyn Fn(&str) -> usize> { x } //~ E0805 18:79
+// In a body an unwritten object lifetime is inferred, so these fail
+// at the borrow (rustc E0373, E0503), not at the coercion.
+fn bad_return() -> Box<dyn FnMut()> {
+    let mut n = 0
+    let g: Box<dyn FnMut()> = Box::new(fn() { n += 1 }) //~ E0805 23:40
+    g
+}
+fn bad_use_while_live() -> i64 {
+    let mut n = 0
+    let mut f: Box<dyn FnMut()> = Box::new(fn() { n += 1 })
+    f() //~ E0803 29:5
+    n
+}
+fn main() {}

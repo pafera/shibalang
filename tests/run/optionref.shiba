@@ -1,0 +1,19 @@
+//! stdout:
+//! exit: 42
+use std::process
+
+fn main() {
+    let number = 1
+    let value: Option<&i32> = Some(&number)
+    match value {
+        Some(inner) => {
+            if *inner == 1 {
+                process::exit(42)
+            }
+            process::exit(2)
+        }
+        None => {
+            process::exit(6)
+        }
+    }
+}

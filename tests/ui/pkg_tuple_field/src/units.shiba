@@ -1,0 +1,5 @@
+pub struct Meters(i32)
+
+pub fn meters() -> Meters {
+    Meters(1)
+}

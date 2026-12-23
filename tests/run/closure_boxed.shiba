@@ -1,0 +1,27 @@
+//! stdout:
+//! 10
+//! 15
+//! 2
+//! hi
+//! exit: 0
+use std::boxed::Box
+
+fn call_twice(f: Box<dyn FnMut() + '_>) {
+    let mut f = f
+    f()
+    f()
+}
+
+fn main() {
+    let factor = 5
+    let scale: Box<dyn Fn(i32) -> i32 + '_> = Box::new(fn(x: i32) -> i32 { x * factor })
+    println("{}", scale(2))
+    println("{}", scale(3))
+    let mut count = 0
+    call_twice(Box::new(fn() { count += 1 }))
+    println("{count}")
+    let text = String::from("hi")
+    let take: Box<dyn FnOnce() -> String> = Box::new(move fn() -> String { text })
+    let taken = take()
+    println("{}", taken.as_str())
+}

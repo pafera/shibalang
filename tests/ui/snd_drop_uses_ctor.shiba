@@ -1,0 +1,87 @@
+// A Drop value holding a borrow, however built (tuple constructor,
+// literal, generic, in Option/Vec/Box<dyn>, closure capture), is used at its
+// drop: its referent must outlive it.
+
+struct G<'a>(&'a String)
+
+impl Drop for G<'_> {
+    fn drop(&mut self) { println("{}", self.0) }
+}
+
+struct L<'a> { r: &'a String }
+
+impl Drop for L<'_> {
+    fn drop(&mut self) { println("{}", self.r) }
+}
+
+struct W<T>(T)
+
+impl<T> Drop for W<T> {
+    fn drop(&mut self) {}
+}
+
+struct C<F> { f: F }
+
+impl<F> Drop for C<F> where F: Fn() {
+    fn drop(&mut self) { (self.f)() }
+}
+
+fn ctor(o: &String) {
+    let mut g = G(o)
+    {
+        let s: String = "a"
+        g = G(&s) //~ E0805 33:15
+    }
+}
+
+fn literal(o: &String) {
+    let mut g = L { r: o }
+    {
+        let s: String = "a"
+        g = L { r: &s } //~ E0805 41:20
+    }
+}
+
+fn generic(o: &String) {
+    let mut g = W(o)
+    {
+        let s: String = "a"
+        g = W(&s) //~ E0805 49:15
+    }
+}
+
+fn in_option(o: &String) {
+    let mut g = Some(G(o))
+    {
+        let s: String = "a"
+        g = Some(G(&s)) //~ E0805 57:20
+    }
+}
+
+fn in_vec() {
+    let mut v = Vec::new()
+    {
+        let s: String = "a"
+        v.push(G(&s)) //~ E0805 65:18
+    }
+}
+
+fn in_dyn<'a>(o: &'a String) {
+    // The closure borrows `o` itself, a local (rustc E0597).
+    let mut g: Box<dyn Fn() + 'a> = Box::new(fn() { println("{o}") }) //~ E0805 71:46
+    {
+        let s: String = "a"
+        g = Box::new(fn() { println("{s}") }) //~ E0805 74:22
+    }
+}
+
+fn closure() {
+    let mut v = Vec::new()
+    {
+        let s: String = "a"
+        v.push(C { f: fn() { println("{}", s.len()) } }) //~ E0805 82:23
+    }
+}
+
+fn main() {
+}

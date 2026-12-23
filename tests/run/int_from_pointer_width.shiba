@@ -1,0 +1,22 @@
+//! stdout:
+//! 3 7 -5 4294967295 -2147483648
+//! 7 -9 8 -11
+//! exit: 0
+// `From` between `usize`/`isize` and the fixed widths, lossless on 32- and 64-bit targets.
+
+fn main() {
+    let n: usize = [1, 2, 3].len()
+    let a: u64 = n.into()
+    let b: u64 = u64::from(7usize)
+    let c: isize = (-5i32).into()
+    let d: usize = u32::MAX.into()
+    let e: i64 = i64::from(isize::from(i32::MIN))
+    println("{a} {b} {c} {d} {e}")
+    let f: i128 = i128::from(7usize)
+    let g: i64 = (-9isize).into()
+    let h: u128 = u128::from(8usize)
+    // `isize` → `i128` is the third of the 128-bit impls; rustc
+    // has no such `From`.
+    let i: i128 = i128::from(-11isize)
+    println("{f} {g} {h} {i}")
+}

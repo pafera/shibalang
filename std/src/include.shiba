@@ -1,0 +1,16 @@
+/// The bytes of `path`, relative to the directory of the file that calls it,
+/// read at compile time.
+///
+/// The compiler replaces the call with a byte-string literal, so the path
+/// must be a literal and the file is part of the program. An absolute path is
+/// used as it is; the package directory is not a sandbox.
+pub fn include_bytes(path: &'static str) -> &'static [u8] {
+    panic("include_bytes is expanded by the compiler")
+}
+
+/// The text of `path`, read at compile time; it must be UTF-8.
+///
+/// The compiler replaces the call with a string literal.
+pub fn include_str(path: &'static str) -> &'static str {
+    panic("include_str is expanded by the compiler")
+}

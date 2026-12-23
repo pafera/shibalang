@@ -1,0 +1,304 @@
+//! The std::fmt grammar and the Debug builders; output is rustc's.
+//! stdout:
+//! a0007
+//! [   7]
+//! [   s]
+//! [7   ]
+//! [0007]
+//! [xxx7]
+//! [-007]
+//! [+007]
+//! [0x0007]
+//! [a     ]
+//! [000002]
+//! [     6]
+//! [1.23]
+//! [  1.23]
+//! [ab]
+//! [   5]
+//! [   5]
+//! [0005]
+//! [1.23]
+//! [1.23]
+//! [   1.234]
+//! [1.2 9]
+//! [3.142]
+//! [ff]
+//! [1]
+//! [FF]
+//! [0b11111111]
+//! [377]
+//! [[1, 255]] [[1, ff]] [[1, FF]]
+//! [[01, ff]]
+//! [[
+//!     0x1,
+//!     0xff,
+//! ]]
+//! [[
+//!     0x01,
+//!     0xFF,
+//! ]]
+//! [(ff, a, 2.5, true, 'z', "s")]
+//! [[    1,     2]]
+//! [[-0001, 00002]]
+//! [(+1, +2.0)]
+//! [("abc", 1.2, 7)]
+//! [("abc", 'c', true , ()   )]
+//! [[A, B(    1)]]
+//! [R { a:    1, b: "q", c: 'c', d: Some(   2), e:  1.5 }]
+//! [R {
+//!     a: 0x01,
+//!     b: "q",
+//!     c: 'c',
+//!     d: Some(
+//!         0x02,
+//!     ),
+//!     e: 01.5,
+//! }]
+//! [p3]
+//! [     3,     4]
+//! [-00003,000004] [ff]
+//! [1]
+//! [    1]
+//! [2]
+//! [   -1]
+//! [1] [2]
+//! [1.5e3] [   2.50e-4]
+//! [ab   ] [00NaN] [-01.0]
+//! [   5] [1.50]
+//! [  1.500]
+//! [S]
+//! [S]
+//! N { x: 1, y: R { a: 1, b: "q", c: 'c', d: None, e: 0.5 }, .. }
+//! N {
+//!     x: 1,
+//!     y: R {
+//!         a: 1,
+//!         b: "q",
+//!         c: 'c',
+//!         d: None,
+//!         e: 0.5,
+//!     },
+//!     ..
+//! }
+//! M { .. }TT(..)T(1, 2)T(1, ..)(1,)(1, 2)
+//! M { .. }TT(..)T(
+//!     1,
+//!     2,
+//! )T(
+//!     1,
+//!     ..
+//! )(
+//!     1,
+//! )(
+//!     1,
+//!     2,
+//! )
+//! [1, 2]{1, 2}["z", ..][][..]{}{}{1, 2, ..}
+//! [
+//!     1,
+//!     2,
+//! ]{
+//!     1,
+//!     2,
+//! }[
+//!     "z",
+//!     ..
+//! ][][..]{}{}{
+//!     1,
+//!     2,
+//!     ..
+//! }
+//! {"a": 1, "b": 2, "c": 3}{1: 2, ..}
+//! {
+//!     "a": 1,
+//!     "b": 2,
+//!     "c": 3,
+//! }{
+//!     1: 2,
+//!     ..
+//! }
+//! [000a]{000a}["z", ..][][..]{}{}{0001, 0002, ..}
+//! 01ff [01, ff]
+//! [1, 2] [1, 2]
+//! A { x: 1 }
+//! A {
+//!     x: 2,
+//! }
+//! [       /a] [  1.2.3.4] [timed out waiting on channel]
+//! [provided string was not `true` or `false`]
+//! [     c] [    ()] [  true] ["s"] ['c']
+//! [     1.5s] [       3s]
+//!       1      2
+//!       1     26
+//! [0001.50] [  2.50]
+//! [      3] [1.23] [    7]
+use std::fmt;
+struct P(i32);
+impl fmt::Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("p")?;
+        write!(f, "{}", self.0)?;
+        Ok(())
+    }
+}
+struct Q(i32, u8);
+impl fmt::Display for Q {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)?;
+        f.write_str(",")?;
+        fmt::Display::fmt(&self.1, f)
+    }
+}
+#[derive(Debug)]
+struct R { a: u8, b: &'static str, c: char, d: Option<i32>, e: f64 }
+#[derive(Debug)]
+enum U { A, B(u8) }
+struct S;
+impl fmt::Debug for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S").finish()
+    }
+}
+struct N;
+impl fmt::Debug for N {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("N").field("x", &1).field("y", &R { a: 1, b: "q", c: 'c', d: None, e: 0.5 }).finish_non_exhaustive()
+    }
+}
+struct M;
+impl fmt::Debug for M {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("M").finish_non_exhaustive()?;
+        f.debug_tuple("T").finish()?;
+        f.debug_tuple("T").finish_non_exhaustive()?;
+        f.debug_tuple("T").field(&1).field(&2u8).finish()?;
+        f.debug_tuple("T").field(&1).finish_non_exhaustive()?;
+        f.debug_tuple("").field(&1).finish()?;
+        f.debug_tuple("").field(&1).field(&2).finish()
+    }
+}
+struct L(Vec<u8>);
+impl fmt::Debug for L {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.0).finish()?;
+        f.debug_set().entries(self.0.iter()).finish()?;
+        f.debug_list().entry(&"z").finish_non_exhaustive()?;
+        f.debug_list().finish()?;
+        f.debug_list().finish_non_exhaustive()?;
+        f.debug_set().finish()?;
+        f.debug_map().finish()?;
+        f.debug_set().entry(&1).entry(&2).finish_non_exhaustive()
+    }
+}
+struct Mp;
+impl fmt::Debug for Mp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entry(&"a", &1u8).key(&"b").value(&2u8).entries(vec![("c", 3u8)]).finish()?;
+        f.debug_map().entry(&1, &2).finish_non_exhaustive()
+    }
+}
+struct A {
+    x: i32,
+}
+impl fmt::Debug for A {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("A").field("x", &self.x).finish()
+    }
+}
+fn main() {
+    let width = 4;
+    let p = 2;
+    let w = 6;
+    let stem = "a";
+    let b = [1u8, 255];
+    let x = &b[1];
+    let xx = &&b[0];
+    println!("{}{:0width$}", stem, 7);
+    println!("[{:width$}]", 7);
+    println!("[{:>width$}]", "s");
+    println!("[{:<width$}]", 7);
+    println!("[{:^0width$}]", 7);
+    println!("[{:x>width$}]", 7);
+    println!("[{:x>0width$}]", -7);
+    println!("[{:+0width$x}]", 7);
+    println!("[{:#0w$x}]", 7);
+    println!("[{stem:w$}]");
+    println!("[{p:0w$}]");
+    println!("[{w:w$}]");
+    println!("[{:.p$}]", 1.23456);
+    println!("[{:w$.p$}]", 1.23456);
+    println!("[{:.p$}]", "abcdef");
+    println!("[{0:>1$}]", 5, 4);
+    println!("[{:>1$}]", 5, 4);
+    println!("[{:01$}]", 5, 4);
+    println!("[{1:.0$}]", 2, 1.2345);
+    println!("[{:.*}]", 2, 1.2345);
+    println!("[{:8.*}]", 3, 1.2345);
+    println!("[{:.*} {}]", 1, 1.25, 9);
+    let pi = 3.14159;
+    println!("[{pi:.*}]", 3);
+    println!("[{:02x}]", x);
+    println!("[{:x}]", xx);
+    println!("[{x:02X}]");
+    println!("[{:#010b}]", x);
+    println!("[{:o}]", x);
+    println!("[{:?}] [{:x?}] [{:X?}]", b, b, b);
+    println!("[{:02x?}]", b);
+    println!("[{:#x?}]", b);
+    println!("[{:#04X?}]", &b[..]);
+    println!("[{:x?}]", (-1i8, 10u64, 2.5, true, 'z', "s"));
+    println!("[{:5?}]", [1u8, 2]);
+    println!("[{:05?}]", vec![-1, 2]);
+    println!("[{:+?}]", (1, 2.0));
+    println!("[{:.1?}]", ("abc", 1.25, 7));
+    println!("[{:5?}]", ("abc", 'c', true, ()));
+    println!("[{:5?}]", [U::A, U::B(1)]);
+    println!("[{:4?}]", R { a: 1, b: "q", c: 'c', d: Some(2), e: 1.5 });
+    println!("[{:#04x?}]", R { a: 1, b: "q", c: 'c', d: Some(2), e: 1.5 });
+    println!("[{:6}]", P(3));
+    println!("[{:>6}]", Q(3, 4));
+    println!("[{:06}] [{:x}]", Q(-3, 4), 255);
+    println!("[{ }]", 1);
+    println!("[{:5 }]", 1);
+    println!("[{p }]");
+    println!("[{:-5}]", -1);
+    println!("[{:<}] [{:>}]", 1, 2);
+    println!("[{:e}] [{:10.2e}]", 1500, 0.00025);
+    println!("[{:05}] [{:05}] [{:05.1}]", "ab", f64::NAN, -1.0);
+    println!("[{:>w$}] [{:.p$}]", 5, 1.5, w = 4, p = 2);
+    println!("[{v:w$.p$}]", v = 1.5, w = 7, p = 3);
+    println!("[{:?}]", S);
+    println!("[{:#?}]", S);
+    println!("{:?}", N);
+    println!("{:#?}", N);
+    println!("{:?}", M);
+    println!("{:#?}", M);
+    println!("{:?}", L(vec![1, 2]));
+    println!("{:#?}", L(vec![1, 2]));
+    println!("{:?}", Mp);
+    println!("{:#?}", Mp);
+    println!("{:04x?}", L(vec![10]));
+    // The port's programs (width_dollar, hex_ref, tail_macro_tuple).
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    println!("{} {:02x?}", h, b);
+    let v = [1u8, 2];
+    println!("{:?} {:x?}", v, v);
+    println!("{:?}", A { x: 1 });
+    println!("{:#?}", A { x: 2 });
+    // std types that pad, and some that do not.
+    println!("[{:>9}] [{:>9}] [{:>9}]", std::path::Path::new("/a").display(), std::net::Ipv4Addr::new(1, 2, 3, 4), std::sync::mpsc::RecvTimeoutError::Timeout);
+    println!("[{:>20}]", "x".parse::<bool>().unwrap_err());
+    println!("[{:>6}] [{:>6?}] [{:>6?}] [{:>6?}] [{:>6?}]", 'c', (), true, "s", 'c');
+    println!("[{:>9?}] [{:>9?}]", std::time::Duration::from_millis(1500), std::time::Duration::from_secs(3));
+    {
+        // Captured and named `width$` together.
+        let w = 7
+        let p = 2
+        let n = 26
+        println!("{:w$} {:x$}", 1, 2, x = 6)
+        println!("{:w$} {n:x$}", 1, x = 6)
+        println!("[{:0w$.p$}] [{v:>x$.p$}]", 1.5, v = 2.5, x = 6)
+        println!("[{y:w$}] [{:.*}] [{w:x$}]", 2, 1.2345, y = 3, x = 5)
+    }
+}

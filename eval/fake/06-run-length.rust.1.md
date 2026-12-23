@@ -1,0 +1,1 @@
+Run-length encoding walks the string, counting each run of a repeated character and writing the count before the character; decoding reads digits into a count and repeats the next character that many times.

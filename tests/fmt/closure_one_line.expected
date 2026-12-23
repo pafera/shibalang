@@ -1,0 +1,15 @@
+fn main() {
+    let v = vec![1, 2, 3]
+    let a: Vec<i32> = v.iter().map(fn(x) { *x * 2 }).collect()
+    let f = fn(x: i32) -> i32 {
+        // kept: a comment breaks the body
+        x + 1
+    }
+    let g = fn(x: i32) -> i32 {
+        let y = x
+        y
+    }
+    let u = fn() {}
+    println("{} {} {}", a.len(), f(1), g(1))
+    u()
+}

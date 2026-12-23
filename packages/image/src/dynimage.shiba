@@ -1,0 +1,469 @@
+// ! `DynamicImage` for the variants the decoders make, `to_rgba8` and the
+// ! `Triangle` resize of `image` 0.25.10 (`images/dynimage.rs`,
+// ! `imageops/sample.rs`, `metadata/cicp.rs` cast paths), bit for bit.
+/// An 8-bit image: `channels` interleaved samples per pixel.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Img8 {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+}
+
+/// A 16-bit image, samples in native order.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Img16 {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u16>
+}
+
+/// `RgbaImage`: `width * height * 4` bytes.
+pub type RgbaImage = Img8
+
+/// The color types the codecs produce (`image::ColorType`, no float ones).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorType {
+    L8
+    La8
+    Rgb8
+    Rgba8
+    L16
+    La16
+    Rgb16
+    Rgba16
+}
+
+impl ColorType {
+    /// `bytes_per_pixel()`.
+    pub fn bytes_per_pixel(&self) -> u64 {
+        match self {
+            ColorType::L8 => 1
+            ColorType::L16 => 2
+            ColorType::La8 => 2
+            ColorType::Rgb8 => 3
+            ColorType::Rgba8 => 4
+            ColorType::La16 => 4
+            ColorType::Rgb16 => 6
+            ColorType::Rgba16 => 8
+        }
+    }
+    /// `channel_count()`.
+    pub fn channels(&self) -> usize {
+        match self {
+            ColorType::L8 => 1
+            ColorType::L16 => 1
+            ColorType::La8 => 2
+            ColorType::La16 => 2
+            ColorType::Rgb8 => 3
+            ColorType::Rgb16 => 3
+            ColorType::Rgba8 => 4
+            ColorType::Rgba16 => 4
+        }
+    }
+}
+
+/// The only resize filter ported.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FilterType {
+    Triangle
+}
+
+/// An image of one of the color types.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DynamicImage {
+    L8(Img8)
+    La8(Img8)
+    Rgb8(Img8)
+    Rgba8(Img8)
+    L16(Img16)
+    La16(Img16)
+    Rgb16(Img16)
+    Rgba16(Img16)
+}
+
+impl DynamicImage {
+    pub fn width(&self) -> u32 {
+        match self {
+            DynamicImage::L8(i) => i.width
+            DynamicImage::La8(i) => i.width
+            DynamicImage::Rgb8(i) => i.width
+            DynamicImage::Rgba8(i) => i.width
+            DynamicImage::L16(i) => i.width
+            DynamicImage::La16(i) => i.width
+            DynamicImage::Rgb16(i) => i.width
+            DynamicImage::Rgba16(i) => i.width
+        }
+    }
+    pub fn height(&self) -> u32 {
+        match self {
+            DynamicImage::L8(i) => i.height
+            DynamicImage::La8(i) => i.height
+            DynamicImage::Rgb8(i) => i.height
+            DynamicImage::Rgba8(i) => i.height
+            DynamicImage::L16(i) => i.height
+            DynamicImage::La16(i) => i.height
+            DynamicImage::Rgb16(i) => i.height
+            DynamicImage::Rgba16(i) => i.height
+        }
+    }
+    pub fn color_type(&self) -> ColorType {
+        match self {
+            DynamicImage::L8(_) => ColorType::L8
+            DynamicImage::La8(_) => ColorType::La8
+            DynamicImage::Rgb8(_) => ColorType::Rgb8
+            DynamicImage::Rgba8(_) => ColorType::Rgba8
+            DynamicImage::L16(_) => ColorType::L16
+            DynamicImage::La16(_) => ColorType::La16
+            DynamicImage::Rgb16(_) => ColorType::Rgb16
+            DynamicImage::Rgba16(_) => ColorType::Rgba16
+        }
+    }
+    /// The samples as bytes (16-bit samples big-endian), for hashing.
+    pub fn sample_bytes(&self) -> Vec<u8> {
+        match self {
+            DynamicImage::L8(i) => i.data.clone()
+            DynamicImage::La8(i) => i.data.clone()
+            DynamicImage::Rgb8(i) => i.data.clone()
+            DynamicImage::Rgba8(i) => i.data.clone()
+            DynamicImage::L16(i) => be_bytes(&i.data)
+            DynamicImage::La16(i) => be_bytes(&i.data)
+            DynamicImage::Rgb16(i) => be_bytes(&i.data)
+            DynamicImage::Rgba16(i) => be_bytes(&i.data)
+        }
+    }
+    /// `to_rgba8()`: 8-bit RGBA, alpha 255 where the source has none.
+    pub fn to_rgba8(&self) -> RgbaImage {
+        match self {
+            DynamicImage::Rgba8(i) => i.clone()
+            DynamicImage::Rgb8(i) => rgb8_to_rgba8(i)
+            DynamicImage::L8(i) => via_f32_8(i, 1)
+            DynamicImage::La8(i) => via_f32_8(i, 2)
+            DynamicImage::Rgb16(i) => {
+                let n = i.width as usize * i.height as usize
+                let mut out = Vec::with_capacity(n * 4)
+                for p in 0..n {
+                    out.push(u16_to_u8(i.data[p * 3]))
+                    out.push(u16_to_u8(i.data[p * 3 + 1]))
+                    out.push(u16_to_u8(i.data[p * 3 + 2]))
+                    out.push(255)
+                }
+                Img8 { width: i.width, height: i.height, data: out }
+            }
+            DynamicImage::Rgba16(i) => {
+                let mut out = Vec::with_capacity(i.data.len())
+                for &s in &i.data {
+                    out.push(u16_to_u8(s))
+                }
+                Img8 { width: i.width, height: i.height, data: out }
+            }
+            DynamicImage::L16(i) => via_f32_16(i, 1)
+            DynamicImage::La16(i) => via_f32_16(i, 2)
+        }
+    }
+    /// `resize(nwidth, nheight, filter)`: keeps the aspect ratio.
+    pub fn resize(&self, nwidth: u32, nheight: u32, filter: FilterType) -> DynamicImage {
+        if nwidth == self.width() && nheight == self.height() {
+            return self.clone()
+        }
+        let (w2, h2) = resize_dimensions(self.width(), self.height(), nwidth, nheight, false)
+        self.resize_exact(w2, h2, filter)
+    }
+    /// `resize_exact(nwidth, nheight, filter)`.
+    pub fn resize_exact(&self, nwidth: u32, nheight: u32, filter: FilterType) -> DynamicImage {
+        let same = nwidth == self.width() && nheight == self.height()
+        match self {
+            DynamicImage::L8(i) => DynamicImage::L8(resize8(i, 1, nwidth, nheight, same))
+            DynamicImage::La8(i) => DynamicImage::La8(resize8(i, 2, nwidth, nheight, same))
+            DynamicImage::Rgb8(i) => DynamicImage::Rgb8(resize8(i, 3, nwidth, nheight, same))
+            DynamicImage::Rgba8(i) => DynamicImage::Rgba8(resize8(i, 4, nwidth, nheight, same))
+            DynamicImage::L16(i) => DynamicImage::L16(resize16(i, 1, nwidth, nheight, same))
+            DynamicImage::La16(i) => DynamicImage::La16(resize16(i, 2, nwidth, nheight, same))
+            DynamicImage::Rgb16(i) => DynamicImage::Rgb16(resize16(i, 3, nwidth, nheight, same))
+            DynamicImage::Rgba16(i) => DynamicImage::Rgba16(resize16(i, 4, nwidth, nheight, same))
+        }
+    }
+}
+
+fn be_bytes(data: &Vec<u16>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() * 2)
+    for &s in data {
+        out.push((s >> 8) as u8)
+        out.push((s & 255) as u8)
+    }
+    out
+}
+
+/// `FromPrimitive<u16> for u8`: `round(c * 255 / 65535)`.
+fn u16_to_u8(c: u16) -> u8 {
+    ((c as u32 + 128) / 257) as u8
+}
+
+fn rgb8_to_rgba8(i: &Img8) -> Img8 {
+    let n = i.width as usize * i.height as usize
+    let mut out = Vec::with_capacity(n * 4)
+    for p in 0..n {
+        out.push(i.data[p * 3])
+        out.push(i.data[p * 3 + 1])
+        out.push(i.data[p * 3 + 2])
+        out.push(255)
+    }
+    Img8 { width: i.width, height: i.height, data: out }
+}
+
+/// `ColorComponentForCicp for u8`: `expand_to_f32` then `clamp_from_f32`.
+fn u8_via_f32(x: u8) -> u8 {
+    let r: f32 = 1.0 / 255.0
+    let v = x as f32 * r
+    (v * 255.0).round() as u8
+}
+
+/// Luma / luma-alpha 8-bit to RGBA8 through f32 (`cast_pixels_by_fallback`).
+fn via_f32_8(i: &Img8, channels: usize) -> Img8 {
+    let mut lut: Vec<u8> = Vec::with_capacity(256)
+    for x in 0..256 {
+        lut.push(u8_via_f32(x as u8))
+    }
+    let n = i.width as usize * i.height as usize
+    let mut out = Vec::with_capacity(n * 4)
+    for p in 0..n {
+        let l = lut[i.data[p * channels] as usize]
+        out.push(l)
+        out.push(l)
+        out.push(l)
+        if channels == 2 {
+            out.push(lut[i.data[p * 2 + 1] as usize])
+        } else {
+            out.push(255)
+        }
+    }
+    Img8 { width: i.width, height: i.height, data: out }
+}
+
+fn u16_via_f32(x: u16) -> u8 {
+    let r: f32 = 1.0 / 65535.0
+    let v = x as f32 * r
+    (v * 255.0).round() as u8
+}
+
+fn via_f32_16(i: &Img16, channels: usize) -> Img8 {
+    let n = i.width as usize * i.height as usize
+    let mut out = Vec::with_capacity(n * 4)
+    for p in 0..n {
+        let l = u16_via_f32(i.data[p * channels])
+        out.push(l)
+        out.push(l)
+        out.push(l)
+        if channels == 2 {
+            out.push(u16_via_f32(i.data[p * 2 + 1]))
+        } else {
+            out.push(255)
+        }
+    }
+    Img8 { width: i.width, height: i.height, data: out }
+}
+
+/// `resize_dimensions` (`math/utils.rs`): fit inside `nwidth` x `nheight`.
+pub fn resize_dimensions(width: u32, height: u32, nwidth: u32, nheight: u32, fill: bool) -> (
+    u32,
+    u32,
+) {
+    let wratio = nwidth as f64 / width as f64
+    let hratio = nheight as f64 / height as f64
+    let ratio = if fill {
+        if wratio > hratio {
+            wratio
+        } else {
+            hratio
+        }
+    } else {
+        if wratio < hratio {
+            wratio
+        } else {
+            hratio
+        }
+    }
+    let mut nw = (width as f64 * ratio).round() as u64
+    if nw < 1 {
+        nw = 1
+    }
+    let mut nh = (height as f64 * ratio).round() as u64
+    if nh < 1 {
+        nh = 1
+    }
+    let max = 4294967295 as u64
+    if nw > max {
+        let ratio = max as f64 / width as f64
+        let mut h = (height as f64 * ratio).round() as u32
+        if h < 1 {
+            h = 1
+        }
+        (4294967295, h)
+    } else if nh > max {
+        let ratio = max as f64 / height as f64
+        let mut w = (width as f64 * ratio).round() as u32
+        if w < 1 {
+            w = 1
+        }
+        (w, 4294967295)
+    } else {
+        (u32::saturating_from(nw), u32::saturating_from(nh))
+    }
+}
+
+fn triangle_kernel(x: f32) -> f32 {
+    let a = x.abs()
+    if a < 1.0 {
+        1.0 - a
+    } else {
+        0.0
+    }
+}
+
+/// Source span and normalised weights of output index `out` (`vertical_sample`
+/// / `horizontal_sample`, support 1).
+fn weights(out: u32, ratio: f32, sratio: f32, len: u32, ws: &mut Vec<f32>) -> u32 {
+    let support = 1.0 * sratio
+    let input = (out as f32 + 0.5) * ratio
+    let mut left = (input - support).floor() as i64
+    if left < 0 {
+        left = 0
+    } else if left > len as i64 - 1 {
+        left = len as i64 - 1
+    }
+    let mut right = (input + support).ceil() as i64
+    if right < left + 1 {
+        right = left + 1
+    } else if right > len as i64 {
+        right = len as i64
+    }
+    let input = input - 0.5
+    ws.clear()
+    let mut sum: f32 = 0.0
+    for i in left..right {
+        let w = triangle_kernel((i as f32 - input) / sratio)
+        ws.push(w)
+        sum += w
+    }
+    for w in ws.iter_mut() {
+        *w /= sum
+    }
+    u32::saturating_from(left)
+}
+
+/// Vertical pass over 8-bit samples into f32 (`channels` per pixel).
+fn vertical8(i: &Img8, c: usize, new_h: u32) -> Vec<f32> {
+    let w = i.width as usize
+    let ratio = i.height as f32 / new_h as f32
+    let sratio = if ratio < 1.0 {
+        1.0
+    } else {
+        ratio
+    }
+    let mut out: Vec<f32> = Vec::with_capacity(w * new_h as usize * c)
+    let mut ws: Vec<f32> = Vec::new()
+    let mut acc: Vec<f32> = vec![0.0; w * c]
+    for outy in 0..new_h {
+        let left = weights(outy, ratio, sratio, i.height, &mut ws) as usize
+        for v in acc.iter_mut() {
+            *v = 0.0
+        }
+        for (k, &wt) in ws.iter().enumerate() {
+            let base = (left + k) * w * c
+            let row = &i.data[base..base + w * c]
+            for j in 0..w * c {
+                acc[j] += row[j] as f32 * wt
+            }
+        }
+        out.extend_from_slice(&acc)
+    }
+    out
+}
+
+fn vertical16(i: &Img16, c: usize, new_h: u32) -> Vec<f32> {
+    let w = i.width as usize
+    let ratio = i.height as f32 / new_h as f32
+    let sratio = if ratio < 1.0 {
+        1.0
+    } else {
+        ratio
+    }
+    let mut out: Vec<f32> = Vec::with_capacity(w * new_h as usize * c)
+    let mut ws: Vec<f32> = Vec::new()
+    let mut acc: Vec<f32> = vec![0.0; w * c]
+    for outy in 0..new_h {
+        let left = weights(outy, ratio, sratio, i.height, &mut ws) as usize
+        for v in acc.iter_mut() {
+            *v = 0.0
+        }
+        for (k, &wt) in ws.iter().enumerate() {
+            let base = (left + k) * w * c
+            let row = &i.data[base..base + w * c]
+            for j in 0..w * c {
+                acc[j] += row[j] as f32 * wt
+            }
+        }
+        out.extend_from_slice(&acc)
+    }
+    out
+}
+
+/// Horizontal pass: f32 rows of width `w` to rows of `new_w`, clamped to
+/// `[0, max]` and rounded half away from zero (`FloatNearest`) as f32.
+fn horizontal(tmp: &Vec<f32>, w: u32, h: u32, c: usize, new_w: u32, max: f32) -> Vec<f32> {
+    let ratio = w as f32 / new_w as f32
+    let sratio = if ratio < 1.0 {
+        1.0
+    } else {
+        ratio
+    }
+    let mut out: Vec<f32> = vec![0.0; new_w as usize * h as usize * c]
+    let mut ws: Vec<f32> = Vec::new()
+    let wu = w as usize
+    let nwu = new_w as usize
+    for outx in 0..new_w {
+        let left = weights(outx, ratio, sratio, w, &mut ws) as usize
+        for y in 0..h as usize {
+            for ch in 0..c {
+                let mut t: f32 = 0.0
+                for (k, &wt) in ws.iter().enumerate() {
+                    t += tmp[(y * wu + left + k) * c + ch] * wt
+                }
+                let v = if t < 0.0 {
+                    0.0
+                } else if t > max {
+                    max
+                } else {
+                    t
+                }
+                out[(y * nwu + outx as usize) * c + ch] = v.round()
+            }
+        }
+    }
+    out
+}
+
+fn resize8(i: &Img8, c: usize, nw: u32, nh: u32, same: bool) -> Img8 {
+    if same {
+        return i.clone()
+    }
+    let tmp = vertical8(i, c, nh)
+    let out = horizontal(&tmp, i.width, nh, c, nw, 255.0)
+    let mut data: Vec<u8> = Vec::with_capacity(out.len())
+    for &v in &out {
+        data.push(v as u8)
+    }
+    Img8 { width: nw, height: nh, data }
+}
+
+fn resize16(i: &Img16, c: usize, nw: u32, nh: u32, same: bool) -> Img16 {
+    if same {
+        return i.clone()
+    }
+    let tmp = vertical16(i, c, nh)
+    let out = horizontal(&tmp, i.width, nh, c, nw, 65535.0)
+    let mut data: Vec<u16> = Vec::with_capacity(out.len())
+    for &v in &out {
+        data.push(v as u16)
+    }
+    Img16 { width: nw, height: nh, data }
+}

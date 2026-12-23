@@ -1,0 +1,361 @@
+//! Natural ordering: a port of `lexical_sort::natural_lexical_cmp`.
+//!
+//! Order is decided over a FOLDED form of each name — lowercased ASCII,
+//! Latin diacritics transliterated to ASCII, combining marks dropped — with
+//! digit runs compared as numbers (`z9` before `z10`), and two names that fold
+//! identically falling back to the byte order of the originals.
+//!
+//! The transliteration table is Latin-1 plus the Extended-A letters European
+//! filenames use. `any_ascii`, which `lexical_sort` uses, knows every script;
+//! here a name in any other script sorts by its raw code points.
+use std::cmp::Ordering
+use std::string::String
+
+/// `Less` when `a` sorts before `b`, `Equal` when they agree, `Greater` after.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    let left = fold(a)
+    let right = fold(b)
+    let mut i = 0
+    let mut j = 0
+    loop {
+        if i >= left.len() {
+            if j >= right.len() {
+                // The folded forms agree, so the raw bytes decide. This is
+                // what makes the order stable for names differing only in
+                // case or accent.
+                return bytes_compare(a, b)
+            }
+            return Ordering::Less
+        }
+        if j >= right.len() {
+            return Ordering::Greater
+        }
+        let lhs = left[i]
+        let rhs = right[j]
+        if lhs.is_ascii_digit() && rhs.is_ascii_digit() {
+            if let Some(order) = compare_digits(&left, &right, &mut i, &mut j) {
+                return order
+            }
+        } else {
+            if lhs != rhs {
+                return char_order(lhs, rhs)
+            }
+            i += 1
+            j += 1
+        }
+    }
+}
+
+/// Compares two digit runs starting at `*i` and `*j`, advancing both past them.
+///
+/// `None` means the runs hold the same number — `01` and `1` — so the caller
+/// resumes at the first non-digit of each, which are not necessarily at the
+/// same offset. `Some` is the final answer.
+fn compare_digits(
+    left: &Vec<char>,
+    right: &Vec<char>,
+    i: &mut usize,
+    j: &mut usize,
+) -> Option<Ordering> {
+    // Wrapping, because `lexical_sort` builds this in a `u64` and a run of 20
+    // digits overflows it; a release build wraps and this must agree.
+    let mut first: u64 = digit_value(left[*i])
+    let mut second: u64 = digit_value(right[*j])
+    *i += 1
+    *j += 1
+    loop {
+        let more_left = if *i < left.len() && left[*i].is_ascii_digit() {
+            Some(left[*i])
+        } else {
+            None
+        }
+        let more_right = if *j < right.len() && right[*j].is_ascii_digit() {
+            Some(right[*j])
+        } else {
+            None
+        }
+        match (more_left, more_right) {
+            (Some(lhs), Some(rhs)) => {
+                first = first.wrapping_mul(10).wrapping_add(digit_value(lhs))
+                second = second.wrapping_mul(10).wrapping_add(digit_value(rhs))
+                *i += 1
+                *j += 1
+            }
+            (Some(_), None) => {
+                return Some(Ordering::Greater)
+            }
+            (None, Some(_)) => {
+                return Some(Ordering::Less)
+            }
+            (None, None) => {
+                if first != second {
+                    if first > second {
+                        return Some(Ordering::Greater)
+                    }
+                    return Some(Ordering::Less)
+                }
+                return None
+            }
+        }
+    }
+}
+
+/// The value of an ASCII digit `char`.
+fn digit_value(digit: char) -> u64 {
+    (digit as u32 - 48) as u64
+}
+
+/// The order of two differing folded characters.
+///
+/// An alphanumeric sorts after a punctuation character, which is why `" a"`
+/// precedes `"a"`: `lexical_sort`'s rule, not ASCII's.
+fn char_order(lhs: char, rhs: char) -> Ordering {
+    let left_alnum = lhs.is_alphanumeric()
+    let right_alnum = rhs.is_alphanumeric()
+    if left_alnum == right_alnum {
+        if lhs < rhs {
+            return Ordering::Less
+        }
+        return Ordering::Greater
+    }
+    if left_alnum {
+        return Ordering::Greater
+    }
+    Ordering::Less
+}
+
+/// The byte order of two strings, the final tie-break.
+fn bytes_compare(a: &str, b: &str) -> Ordering {
+    let left = a.as_bytes()
+    let right = b.as_bytes()
+    let mut index = 0
+    loop {
+        if index >= left.len() {
+            if index >= right.len() {
+                return Ordering::Equal
+            }
+            return Ordering::Less
+        }
+        if index >= right.len() {
+            return Ordering::Greater
+        }
+        if left[index] != right[index] {
+            if left[index] < right[index] {
+                return Ordering::Less
+            }
+            return Ordering::Greater
+        }
+        index += 1
+    }
+}
+
+/// `text` as `lexical_sort` folds it: ASCII lowercased, accented Latin
+/// transliterated, combining marks dropped, everything else as it stands.
+pub fn fold(text: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::with_capacity(text.len())
+    for character in text.chars() {
+        if character.is_ascii() {
+            out.push(character.to_ascii_lowercase())
+        } else if character.is_alphanumeric() {
+            let replacement = transliterate(character)
+            if replacement.is_empty() {
+                // `any_ascii` leaves a script it does not know alone, and it
+                // does NOT lowercase it — folding is only for what it maps.
+                out.push(character)
+            } else {
+                for piece in replacement.chars() {
+                    // `lexical_sort`'s iterator lowercases each byte of a
+                    // transliteration (`any_ascii` itself keeps the case), so
+                    // `Ŧ` and `T` fold alike.
+                    out.push(piece.to_ascii_lowercase())
+                }
+            }
+        } else if is_combining(character) {
+            continue
+        } else {
+            out.push(character)
+        }
+    }
+    out
+}
+
+/// Whether `character` is a combining diacritical mark, which is dropped.
+fn is_combining(character: char) -> bool {
+    let code = character as u32
+    code >= 0x300 && code <= 0x36F
+}
+
+/// The ASCII spelling of an accented Latin letter, or `""` for one this table
+/// does not know.
+fn transliterate(character: char) -> &'static str {
+    let key = character.to_string()
+    for &(from, to) in &ACCENTS {
+        if from == key {
+            return to
+        }
+    }
+    ""
+}
+
+/// Latin-1 Supplement and the Extended-A letters that appear in European
+/// names. Uppercase maps to uppercase, as `any_ascii` does; [`fold`] lowercases
+/// the result, which is what `lexical_sort`'s iterator does with it.
+const ACCENTS: [(&'static str, &'static str); 116] = [
+    ("À", "A"),
+    ("Á", "A"),
+    ("Â", "A"),
+    ("Ã", "A"),
+    ("Ä", "A"),
+    ("Å", "A"),
+    ("Æ", "AE"),
+    ("Ç", "C"),
+    ("È", "E"),
+    ("É", "E"),
+    ("Ê", "E"),
+    ("Ë", "E"),
+    ("Ì", "I"),
+    ("Í", "I"),
+    ("Î", "I"),
+    ("Ï", "I"),
+    ("Ð", "D"),
+    ("Ñ", "N"),
+    ("Ò", "O"),
+    ("Ó", "O"),
+    ("Ô", "O"),
+    ("Õ", "O"),
+    ("Ö", "O"),
+    ("Ø", "O"),
+    ("Ù", "U"),
+    ("Ú", "U"),
+    ("Û", "U"),
+    ("Ü", "U"),
+    ("Ý", "Y"),
+    ("Þ", "Th"),
+    ("ß", "ss"),
+    ("à", "a"),
+    ("á", "a"),
+    ("â", "a"),
+    ("ã", "a"),
+    ("ä", "a"),
+    ("å", "a"),
+    ("æ", "ae"),
+    ("ç", "c"),
+    ("è", "e"),
+    ("é", "e"),
+    ("ê", "e"),
+    ("ë", "e"),
+    ("ì", "i"),
+    ("í", "i"),
+    ("î", "i"),
+    ("ï", "i"),
+    ("ð", "d"),
+    ("ñ", "n"),
+    ("ò", "o"),
+    ("ó", "o"),
+    ("ô", "o"),
+    ("õ", "o"),
+    ("ö", "o"),
+    ("ø", "o"),
+    ("ù", "u"),
+    ("ú", "u"),
+    ("û", "u"),
+    ("ü", "u"),
+    ("ý", "y"),
+    ("þ", "th"),
+    ("ÿ", "y"),
+    ("Ā", "A"),
+    ("ā", "a"),
+    ("Ą", "A"),
+    ("ą", "a"),
+    ("Ć", "C"),
+    ("ć", "c"),
+    ("Č", "C"),
+    ("č", "c"),
+    ("Ď", "D"),
+    ("ď", "d"),
+    ("Đ", "D"),
+    ("đ", "d"),
+    ("Ē", "E"),
+    ("ē", "e"),
+    ("Ę", "E"),
+    ("ę", "e"),
+    ("Ě", "E"),
+    ("ě", "e"),
+    ("Ğ", "G"),
+    ("ğ", "g"),
+    ("Ī", "I"),
+    ("ī", "i"),
+    ("Į", "I"),
+    ("į", "i"),
+    ("Ł", "L"),
+    ("ł", "l"),
+    ("Ń", "N"),
+    ("ń", "n"),
+    ("Ň", "N"),
+    ("ň", "n"),
+    ("Ō", "O"),
+    ("ō", "o"),
+    ("Ő", "O"),
+    ("ő", "o"),
+    ("Œ", "OE"),
+    ("œ", "oe"),
+    ("Ř", "R"),
+    ("ř", "r"),
+    ("Ś", "S"),
+    ("ś", "s"),
+    ("Ŧ", "T"),
+    ("ŧ", "t"),
+    ("Ħ", "H"),
+    ("ħ", "h"),
+    ("Ĳ", "IJ"),
+    ("ĳ", "ij"),
+    ("Ŋ", "N"),
+    ("ŋ", "n"),
+    ("ſ", "s"),
+    ("ĸ", "k"),
+    ("Ť", "T"),
+    ("ť", "t"),
+    ("Ů", "U"),
+    ("ů", "u"),
+]
+
+#[test]
+fn digit_runs_compare_as_numbers() {
+    assert(compare("z9", "z10") == Ordering::Less, "z9 sorts before z10")
+    assert(compare("z10", "z9") == Ordering::Greater, "and the reverse")
+    assert(compare("1", "10") == Ordering::Less, "1 before 10")
+    assert(compare("150", "220") == Ordering::Less, "150 before 220")
+    assert(compare("334", "335") == Ordering::Less, "334 before 335")
+    assert(compare("z01", "z1") == Ordering::Greater, "a longer digit run is larger while it lasts")
+    assert(compare("01", "01") == Ordering::Equal, "the same digits are equal")
+}
+
+#[test]
+fn the_reference_test_vectors_hold() {
+    // lexical-sort's own `test_natural_lexical` vectors.
+    assert(compare("T-1", "T-5") == Ordering::Less, "T-1 before T-5")
+    assert(compare("T-5", "T-27") == Ordering::Less, "T-5 before T-27")
+    assert(compare("T-27a", "T-27b") == Ordering::Less, "and the letters decide")
+    assert(compare("Ŧ-5", "T-27") == Ordering::Less, "Ŧ folds to T, then 5 before 27")
+    assert(compare("T-5", "Ŧ-27") == Ordering::Less, "and the same the other way round")
+    assert(compare("T-5", "Ŧ-5") == Ordering::Less, "equal folds fall back to bytes")
+    assert(compare("aaa", "aaaa") == Ordering::Less, "a prefix sorts first")
+    assert(compare("aaa", "AAb") == Ordering::Less, "case is folded away")
+    assert(compare("433", "533") == Ordering::Less, "and a plain digit decides")
+}
+
+#[test]
+fn folding_is_the_reference_folding() {
+    assert(fold("Hello, world!").len() == 13, "punctuation and spaces survive")
+    assert(fold("Ünïcode")[0] == 'u', "Ü folds to u, as any_ascii plus lowercasing does")
+    assert(fold("ß")[0] == 's' && fold("ß")[1] == 's', "ß is two letters")
+    assert(fold("æ")[1] == 'e', "æ is two letters")
+    let combining = fold("a\u{300}")
+    assert(combining.len() == 1, "a combining mark is dropped")
+}
+
+#[test]
+fn punctuation_sorts_before_letters() {
+    assert(compare(" a", "a") == Ordering::Less, "the reference puts a space first")
+    assert(compare("_ad", "_æ") == Ordering::Less, "an accent folds, then bytes decide")
+}

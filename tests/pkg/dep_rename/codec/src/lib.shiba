@@ -1,0 +1,3 @@
+pub fn shift() -> i32 {
+    3
+}

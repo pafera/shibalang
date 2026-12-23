@@ -1,0 +1,800 @@
+// ! Tree goldens from html2text 0.16.7's parse (html5ever 0.38.0): fixtures/tree.json
+// ! and fixtures/bench/, written by tools/gen_tree.rs.
+use std::fs
+use std::json
+use std::time::Instant
+
+use pkg::Dom
+use pkg::QuirksMode
+use pkg::dump_html5lib
+use pkg::dump_tree
+use pkg::parse_document
+use pkg::parse_document_bytes
+
+fn fnv(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325
+    for b in s.as_bytes() {
+        h ^= *b as u64
+        h = h.wrapping_mul(0x100000001b3)
+    }
+    format("{h:016x}")
+}
+
+/// The generator's hash: quirks mode, then the dump with attributes in DOM order.
+fn tree_hash(dom: &Dom) -> String {
+    let q = match dom.quirks_mode {
+        QuirksMode::NoQuirks => 0
+        QuirksMode::LimitedQuirks => 1
+        QuirksMode::Quirks => 2
+    }
+    fnv(&format("q{q}\n{}", dump_tree(dom, false)))
+}
+
+fn fixture() -> json::Value {
+    json::parse(include_str("../fixtures/tree.json")).unwrap()
+}
+
+fn strings(v: &json::Value, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    for x in v.get_array(key).unwrap() {
+        out.push(x.as_str().unwrap().to_string())
+    }
+    out
+}
+
+/// Each input against its hash; the first mismatch fails with the input and our dump.
+fn check_hashes(what: &str, inputs: &Vec<String>, hashes: &Vec<String>) {
+    assert(
+        inputs.len() == hashes.len(),
+        &format("{what}: {} inputs, {} hashes", inputs.len(), hashes.len()),
+    )
+    for (i, input) in inputs.iter().enumerate() {
+        let dom = parse_document(input)
+        if tree_hash(&dom) != hashes[i] {
+            panic(&format("{what} {i}: {input:?}\n{}", dump_html5lib(&dom)))
+        }
+    }
+}
+
+struct Lcg(u64)
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        self.0 >> 33
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+const VOCAB: [&'static str; _] = [
+    "<",
+    ">",
+    "/",
+    "!",
+    "--",
+    "?",
+    "=",
+    "\"",
+    "'",
+    "&",
+    "&amp;",
+    "&amp",
+    "&#",
+    "&#x",
+    "&#65;",
+    "&#x41",
+    "&not",
+    "&notin;",
+    "&copy",
+    "&lt;",
+    "x",
+    "a",
+    "b",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\r",
+    "\r\n",
+    "\0",
+    "é",
+    "😀",
+    "div",
+    "script",
+    "style",
+    "title",
+    "textarea",
+    "a",
+    "p",
+    "br",
+    "<div",
+    "</div>",
+    "<script>",
+    "</script>",
+    "<style>",
+    "</style>",
+    "<title>",
+    "</title>",
+    "<textarea>",
+    "</textarea>",
+    "<!--",
+    "-->",
+    "--!>",
+    "<!--<script>",
+    "<![CDATA[",
+    "]]>",
+    "]",
+    "[",
+    "<!DOCTYPE ",
+    "doctype",
+    "public",
+    "system",
+    "PUBLIC",
+    "html",
+    "-",
+    "<a ",
+    "href=",
+    "class=\"x\"",
+    "id='y'",
+    "0",
+    "1",
+    "9",
+    "\u{feff}",
+    "\\",
+    ";",
+    "`",
+    "<!",
+    "<?",
+    "</",
+    "/>",
+]
+
+const TREE_VOCAB: [&'static str; _] = [
+    "<b>",
+    "</b>",
+    "<i>",
+    "</i>",
+    "<a href=x>",
+    "</a>",
+    "<p>",
+    "</p>",
+    "<div>",
+    "</div>",
+    "<table>",
+    "</table>",
+    "<tr>",
+    "</tr>",
+    "<td>",
+    "</td>",
+    "<th>",
+    "<tbody>",
+    "</tbody>",
+    "<thead>",
+    "<tfoot>",
+    "<caption>",
+    "</caption>",
+    "<col>",
+    "<colgroup>",
+    "<select>",
+    "</select>",
+    "<option>",
+    "</option>",
+    "<optgroup>",
+    "<li>",
+    "</li>",
+    "<ul>",
+    "</ul>",
+    "<ol>",
+    "<dl>",
+    "<dd>",
+    "<dt>",
+    "<form>",
+    "</form>",
+    "<input>",
+    "<input type=hidden>",
+    "<button>",
+    "</button>",
+    "<template>",
+    "</template>",
+    "<svg>",
+    "</svg>",
+    "<math>",
+    "</math>",
+    "<mi>",
+    "<mtext>",
+    "<foreignObject>",
+    "</foreignObject>",
+    "<desc>",
+    "<annotation-xml encoding=text/html>",
+    "<annotation-xml>",
+    "<path/>",
+    "<g>",
+    "</g>",
+    "<frameset>",
+    "<frame>",
+    "</frameset>",
+    "<noframes>",
+    "<noscript>",
+    "</noscript>",
+    "<script>",
+    "</script>",
+    "<style>",
+    "</style>",
+    "<title>",
+    "</title>",
+    "<textarea>",
+    "</textarea>",
+    "<pre>",
+    "</pre>",
+    "<listing>",
+    "<plaintext>",
+    "<xmp>",
+    "<iframe>",
+    "<noembed>",
+    "<head>",
+    "</head>",
+    "<body>",
+    "</body>",
+    "<html>",
+    "</html>",
+    "<!DOCTYPE html>",
+    "<!-- c -->",
+    "<br>",
+    "</br>",
+    "<hr>",
+    "<img>",
+    "<image>",
+    "<isindex>",
+    "<nobr>",
+    "</nobr>",
+    "<font color=red>",
+    "<font>",
+    "</font>",
+    "<h1>",
+    "</h1>",
+    "<h2>",
+    "</h3>",
+    "<em>",
+    "<strong>",
+    "</em>",
+    "<code>",
+    "<s>",
+    "<u>",
+    "</u>",
+    "<applet>",
+    "</applet>",
+    "<marquee>",
+    "<object>",
+    "</object>",
+    "<ruby>",
+    "<rb>",
+    "<rt>",
+    "<rp>",
+    "<rtc>",
+    "<span>",
+    "</span>",
+    "<meta charset=utf-8>",
+    "<link>",
+    "<base>",
+    "<x>",
+    "</x>",
+    "<main>",
+    "<center>",
+    "<menu>",
+    "<details>",
+    "<summary>",
+    "<dialog>",
+    "<search>",
+    "<address>",
+    "<keygen>",
+    "<wbr>",
+    "<embed>",
+    "<param>",
+    "<source>",
+    "<track>",
+    "<area>",
+    "<sub>",
+    "<var>",
+    "x",
+    " ",
+    "\n",
+    "yz",
+    "\0",
+    "\r\n",
+    "&amp;",
+    "\u{feff}",
+    "é",
+    "<![CDATA[x]]>",
+    "<b class=a>",
+    "<a>",
+    "<table border=1>",
+    "<td colspan=2>",
+    "<svg viewbox=0>",
+    "<math definitionurl=u>",
+    "<svg xlink:href=h>",
+    "<p id=1>",
+    "<body bgcolor=x>",
+    "<html lang=en>",
+]
+
+/// The random tag soup of the token tests (seed 0x5EED, the same draws).
+fn token_soup() -> Vec<String> {
+    let mut rng = Lcg(0x5EED)
+    let mut out: Vec<String> = Vec::new()
+    for _ in 0..2000 {
+        let n = 1 + rng.below(60)
+        let mut s = String::new()
+        for _ in 0..n {
+            let piece = VOCAB[rng.below(VOCAB.len())]
+            if s.len() + piece.len() > 400 {
+                break
+            }
+            s.push_str(piece)
+        }
+        if rng.below(4) == 0 {
+            rng.below(5)
+        }
+        rng.below(4)
+        out.push(s)
+    }
+    out
+}
+
+/// Random tree-building tags (seed 0x5EED + 1).
+fn tree_soup() -> Vec<String> {
+    let mut rng = Lcg(0x5EED + 1)
+    let mut out: Vec<String> = Vec::new()
+    for _ in 0..3000 {
+        let n = 1 + rng.below(80)
+        let mut s = String::new()
+        for _ in 0..n {
+            let piece = TREE_VOCAB[rng.below(TREE_VOCAB.len())]
+            if s.len() + piece.len() > 600 {
+                break
+            }
+            s.push_str(piece)
+        }
+        out.push(s)
+    }
+    out
+}
+
+/// Inputs over 4 KiB (the generator's `long_cases`): a BOM at a 4,096-byte block start is dropped.
+fn long_cases() -> Vec<String> {
+    let mut v: Vec<String> = Vec::new()
+    for pad in [4093, 4094, 4095, 4096] {
+        v.push(format("{}\u{feff}b", "a".repeat(pad)))
+        v.push(format("<p>{}\u{feff}b", "a".repeat(pad - 3)))
+    }
+    v.push(format("{}é\u{feff}b", "a".repeat(4095)))
+    v.push(format("{}😀\u{feff}b", "a".repeat(4094)))
+    v.push(format("<pre>{}\u{feff}\nb", "a".repeat(4091)))
+    v.push(format("{}\u{feff}{}\u{feff}c", "a".repeat(4096), "b".repeat(4093)))
+    v.push(format("<table>{}\u{feff}<tr>", " ".repeat(4089)))
+    v.push(format("{}éx\u{feff}b", "a".repeat(4095)))
+    v.push(format("{}€\u{feff}b", "a".repeat(4094)))
+    v.push(format("{}😀xy\u{feff}b", "a".repeat(4093)))
+    v
+}
+
+fn cat(parts: &[&[u8]]) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new()
+    for p in parts {
+        v.extend_from_slice(p)
+    }
+    v
+}
+
+/// Ill-formed UTF-8 (the generator's `byte_cases`).
+fn byte_cases() -> Vec<Vec<u8>> {
+    let a4094 = vec![b'a'; 4094]
+    let a4095 = vec![b'a'; 4095]
+    let a4096 = vec![b'a'; 4096]
+    let bom: &[u8] = &[0xEF, 0xBB, 0xBF]
+    let mut v: Vec<Vec<u8>> = vec![
+        cat(&[b"a", &[0xFF], bom, b"b"]),
+        cat(&[&[0xC3], bom, b"x"]),
+        cat(&[b"<p>", &[0xE2, 0x82], b"<b>"]),
+        cat(&[&a4095, &[0xE2, 0x82, 0xAC], bom, b"b"]),
+        cat(&[&a4095, &[0xE2, 0x41], bom, b"b"]),
+        cat(&[&a4096, &[0xBF], bom, b"b"]),
+        cat(&[b"abc", &[0xE2, 0x82]]),
+        cat(&[&a4094, &[0xF0, 0x9F, 0x98, 0x80], b"x", bom, b"b"]),
+        cat(&[&a4095, &[0xF0, 0x9F, 0x98], bom]),
+        cat(&[&a4096, &[0x80, 0x80], bom, b"<p>"]),
+        cat(&[&a4095, &[0xED, 0xA0, 0x80], bom]),
+        cat(&[b"<table>", &[0xFF], b"<tr>"]),
+    ]
+    let set: [u8; 21] = [
+        0x80, 0xBF, 0xC0, 0xC3, 0xE0, 0xE2, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF, 0xA0, 0x9F, 0x82,
+        0xBB, b'<', b'a', b'>', b'/', b'p',
+    ]
+    let mut rng = Lcg(7)
+    for _ in 0..200 {
+        let n = 1 + rng.below(40)
+        let mut b: Vec<u8> = Vec::new()
+        for _ in 0..n {
+            b.push(set[rng.below(set.len())])
+        }
+        v.push(b)
+    }
+    v
+}
+
+#[test]
+fn replay_ill_formed_utf8() {
+    let want = strings(&fixture(), "bytes")
+    let cases = byte_cases()
+    assert(cases.len() == want.len(), "byte case count")
+    for (i, b) in cases.iter().enumerate() {
+        let dom = parse_document_bytes(b)
+        if tree_hash(&dom) != want[i] {
+            panic(&format("bytes {i} {b:?}\n{}", dump_html5lib(&dom)))
+        }
+    }
+}
+
+#[test]
+fn replay_hand_cases() {
+    let f = fixture()
+    let hand = f.get_array("hand").unwrap()
+    assert(hand.len() >= 400, "hand case count")
+    for (i, c) in hand.iter().enumerate() {
+        let input = c.get_str("in").unwrap()
+        let dom = parse_document(input)
+        let got = dump_html5lib(&dom)
+        let want = c.get_str("dump").unwrap()
+        if got != want {
+            panic(&format("hand {i} {input:?}:\ngot\n{got}want\n{want}"))
+        }
+        if tree_hash(&dom) != c.get_str("h").unwrap() {
+            panic(&format("hand {i} {input:?}: attribute order or quirks mode differ"))
+        }
+    }
+}
+
+#[test]
+fn replay_mode_by_token_grid() {
+    let f = fixture()
+    let ctx = strings(&f, "ctx")
+    let probe = strings(&f, "probe")
+    let mut inputs: Vec<String> = Vec::new()
+    for c in &ctx {
+        for p in &probe {
+            inputs.push(format("{c}{p}y"))
+        }
+    }
+    check_hashes("combo", &inputs, &strings(&f, "combo"))
+}
+
+#[test]
+fn replay_soups_and_long_inputs() {
+    let f = fixture()
+    check_hashes("soup_tok", &token_soup(), &strings(&f, "soup_tok"))
+    check_hashes("soup_tree", &tree_soup(), &strings(&f, "soup_tree"))
+    check_hashes("long", &long_cases(), &strings(&f, "long"))
+}
+
+fn bench_pages() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("lipsum-zh.html", include_str("../fixtures/bench/lipsum-zh.html")),
+        ("lipsum.html", include_str("../fixtures/bench/lipsum.html")),
+        ("medium-fragment.html", include_str("../fixtures/bench/medium-fragment.html")),
+        ("small-fragment.html", include_str("../fixtures/bench/small-fragment.html")),
+        ("strong.html", include_str("../fixtures/bench/strong.html")),
+        ("tiny-fragment.html", include_str("../fixtures/bench/tiny-fragment.html")),
+    ]
+}
+
+#[test]
+fn replay_bench_pages() {
+    let f = fixture()
+    let want = f.get_array("bench").unwrap()
+    for (i, (name, page)) in bench_pages().iter().enumerate() {
+        assert(want[i].get_str("name").unwrap() == *name, "bench order")
+        let dom = parse_document(page)
+        assert(
+            tree_hash(&dom) == want[i].get_str("h").unwrap(),
+            &format("bench {name}:\n{}", dump_html5lib(&dom)),
+        )
+    }
+}
+
+/// 2,000 rustdoc pages: set `SHIBA_HTML_CORPUS` to the directory holding the
+/// generator's `index.tsv` (path, hash per line).
+#[test]
+fn corpus_pages() {
+    let Ok(dir) = std::env::var("SHIBA_HTML_CORPUS") else {
+        return
+    }
+    let index = fs::read_to_string(&format("{dir}/index.tsv")).unwrap()
+    let mut pass = 0
+    let mut fail: Vec<String> = Vec::new()
+    let mut bytes = 0
+    let t = Instant::now()
+    for line in index.lines() {
+        let Some((path, want)) = line.split_once('\t') else {
+            continue
+        }
+        let text = fs::read_to_string(path).unwrap()
+        bytes += text.len()
+        if tree_hash(&parse_document(&text)) == want {
+            pass += 1
+        } else {
+            fail.push(path.to_string())
+        }
+    }
+    let secs = t.elapsed().as_secs_f64()
+    println(
+        "html corpus: {pass}/{} pass, {} MB/s",
+        pass + fail.len(),
+        bytes as f64 / 1048576.0 / secs,
+    )
+    for p in &fail {
+        println("FAIL {p}")
+    }
+    assert(fail.is_empty(), &format("{} corpus pages differ", fail.len()))
+}
+
+const MODES: [&'static str; 22] = [
+    "Initial",
+    "BeforeHtml",
+    "BeforeHead",
+    "InHead",
+    "InHeadNoscript",
+    "AfterHead",
+    "InBody",
+    "Text",
+    "InTable",
+    "InTableText",
+    "InCaption",
+    "InColumnGroup",
+    "InTableBody",
+    "InRow",
+    "InCell",
+    "InTemplate",
+    "AfterBody",
+    "InFrameset",
+    "AfterFrameset",
+    "AfterAfterBody",
+    "AfterAfterFrameset",
+    "foreign content",
+]
+
+/// Every insertion mode (and foreign content) is reached by the committed fixtures.
+#[test]
+fn every_mode_is_covered() {
+    let f = fixture()
+    let mut inputs: Vec<String> = Vec::new()
+    for c in f.get_array("hand").unwrap() {
+        inputs.push(c.get_str("in").unwrap().to_string())
+    }
+    let mut hits = vec![0; 22]
+    for input in &inputs {
+        let tb = pkg::parse_to_builder(input)
+        for i in 0..22 {
+            hits[i] += tb.mode_hits[i]
+        }
+    }
+    let mut line = String::new()
+    for i in 0..22 {
+        line.push_str(&format("{} {}, ", MODES[i], hits[i]))
+    }
+    println("html mode steps over hand cases: {line}")
+    for i in 0..22 {
+        assert(hits[i] > 0, &format("{} not covered", MODES[i]))
+    }
+}
+
+struct Xor(u64)
+
+impl Xor {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+fn mutate(src: &str, rng: &mut Xor) -> String {
+    let mut b: Vec<u8> = src.as_bytes().to_vec()
+    let specials = "<>&/!-=\"'\r\n\0;#x ]".as_bytes()
+    let tags = [
+        "<b>",
+        "</b>",
+        "<table>",
+        "<td>",
+        "</p>",
+        "<svg>",
+        "<math>",
+        "<template>",
+        "</template>",
+        "<select>",
+        "<a>",
+        "</a>",
+        "<tr>",
+        "<frameset>",
+        "<li>",
+        "<p>",
+    ]
+    let rounds = 1 + rng.below(4)
+    for _ in 0..rounds {
+        if b.is_empty() {
+            b.push(specials[rng.below(specials.len())])
+            continue
+        }
+        let at = rng.below(b.len())
+        match rng.below(7) {
+            0 => b[at] ^= 1 << u32::saturating_from(rng.below(8))
+            1 => b.truncate(at)
+            2 => b.insert(at, specials[rng.below(specials.len())])
+            3 => {
+                b.remove(at)
+            }
+            4 => {
+                let mut end = at + 1 + rng.below(16)
+                if end > b.len() {
+                    end = b.len()
+                }
+                let piece: Vec<u8> = b[at..end].to_vec()
+                for &item in &piece {
+                    b.insert(at, item)
+                }
+            }
+            5 => {
+                let t = tags[rng.below(tags.len())].as_bytes()
+                for &item in t.iter().rev() {
+                    b.insert(at, item)
+                }
+            }
+            _ => b[at] = specials[rng.below(specials.len())]
+        }
+    }
+    String::from_utf8_lossy(&b)
+}
+
+#[test]
+fn fuzz_never_panics() {
+    let f = fixture()
+    let mut seeds: Vec<String> = Vec::new()
+    for c in f.get_array("hand").unwrap() {
+        seeds.push(c.get_str("in").unwrap().to_string())
+    }
+    for s in tree_soup() {
+        seeds.push(s)
+    }
+    let mut rng = Xor(0x9E3779B97F4A7C15)
+    for _ in 0..20000 {
+        let input = mutate(&seeds[rng.below(seeds.len())], &mut rng)
+        let dom = parse_document(&input)
+        // Every node is reachable at most once and the dump terminates.
+        let d = dump_tree(&dom, false)
+        assert(d.len() < 64 * (input.len() + 64) * (input.len() + 64), "dump size")
+    }
+}
+
+fn depth(dom: &Dom) -> usize {
+    let mut best = 0
+    let mut stack = vec![(dom.document(), 0)]
+    while let Some((id, d)) = stack.pop() {
+        if d > best {
+            best = d
+        }
+        for &c in dom.children(id) {
+            stack.push((c, d + 1))
+        }
+    }
+    best
+}
+
+/// 200,000 nested elements parse, walk and drop without recursion (also run under `ulimit -s 1024`).
+#[test]
+fn deep_nesting_without_recursion() {
+    let n = 200000
+    for open in ["<div>", "<b>"] {
+        let input = open.repeat(n) + "x"
+        let t = Instant::now()
+        let dom = parse_document(&input)
+        let d = depth(&dom)
+        println("html {open} x {n}: depth {d}, {} s", t.elapsed().as_secs_f64())
+        if open == "<div>" {
+            assert(d == n + 3, &format("div depth {d}"))
+        } else {
+            assert(d >= n, &format("b depth {d}"))
+        }
+    }
+}
+
+/// `<b>` x 5,000 then text, and the same closed by `</p>`-forced reconstruction.
+#[test]
+fn adoption_agency_worst_case() {
+    let mut s = "<b>".repeat(5000)
+    s.push_str("x")
+    let t = Instant::now()
+    let dom = parse_document(&s)
+    let a = t.elapsed().as_secs_f64()
+    let mut s2 = String::new()
+    for i in 0..5000 {
+        s2.push_str(&format("<b id={i}>"))
+    }
+    s2.push_str("<p>x</b>y</p>z")
+    let t2 = Instant::now()
+    let dom2 = parse_document(&s2)
+    let b = t2.elapsed().as_secs_f64()
+    println(
+        "html adoption: <b> x 5,000 + text {a} s ({} nodes); distinct <b id> x 5,000 + </b> {b} s ({} nodes)",
+        dom.len(),
+        dom2.len(),
+    )
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(a <= 1.0 && b <= 1.0, &format("{a} s, {b} s"))
+    }
+}
+
+#[test]
+fn throughput() {
+    let mut page = String::new()
+    for (_, p) in bench_pages() {
+        page.push_str(p)
+    }
+    let input = page.repeat(200)
+    let t = Instant::now()
+    let dom = parse_document(&input)
+    let secs = t.elapsed().as_secs_f64()
+    let mb = input.len() as f64 / 1048576.0
+    println(
+        "html tokenize + build (bench pages x 200, {mb} MB): {} MB/s, {} nodes",
+        mb / secs,
+        dom.len(),
+    )
+    let doc = "<div class=\"a b\" id=x><p>Hello &amp; welcome, <a href=\"https://example.com/?a=1&b=2\">link</a> &copy; 2026</p><!-- c --></div>\n"
+    let input2 = format(
+        "<!DOCTYPE html><html><head><title>t</title></head><body>{}</body></html>",
+        doc.repeat(40000),
+    )
+    let t2 = Instant::now()
+    let dom2 = parse_document(&input2)
+    let secs2 = t2.elapsed().as_secs_f64()
+    let mb2 = input2.len() as f64 / 1048576.0
+    println(
+        "html tokenize + build (markup x 40,000, {mb2} MB): {} MB/s, {} nodes",
+        mb2 / secs2,
+        dom2.len(),
+    )
+}
+
+/// html5ever's own cases for the meta-element charset; a value ending in
+/// `charset` makes html5ever index past the end and panic, here it is no encoding.
+#[test]
+fn meta_charset_extraction() {
+    let ex = pkg::tree_builder::extract_meta_encoding
+    assert(ex("foobar").is_none(), "none")
+    assert(ex("cHarSet=utf8") == Some("utf8".to_string()), "case")
+    assert(ex("charset utf8").is_none(), "no equals")
+    assert(ex("charset \t=\tutf8") == Some("utf8".to_string()), "spaces")
+    assert(ex("charset='utf8'") == Some("utf8".to_string()), "single")
+    assert(ex("charset=\"utf8\"") == Some("utf8".to_string()), "double")
+    assert(ex("charset='utf8").is_none(), "unterminated single")
+    assert(ex("charset=\"utf8").is_none(), "unterminated double")
+    assert(ex("charset=utf8 foo") == Some("utf8".to_string()), "space ends")
+    assert(ex("charset=utf8;foo") == Some("utf8".to_string()), "semicolon ends")
+    assert(ex("charset x charset=y") == Some("y".to_string()), "second charset")
+    assert(ex("text/html; charset").is_none(), "charset at the end")
+    assert(ex("charset  ").is_none(), "spaces at the end")
+    assert(ex("charset=").is_none(), "equals at the end")
+    let dom = parse_document("<head><meta http-equiv=Content-Type content=\"text/html; charset\">x")
+    let d = dump_html5lib(&dom)
+    assert(
+        d.contains("|     <meta>\n|       content=\"text/html; charset\"\n") &&
+            d.contains("|     \"x\"\n"),
+        &d,
+    )
+}

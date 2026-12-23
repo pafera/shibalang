@@ -1,0 +1,17 @@
+// A function item's bounds hold wherever it is instantiated: reified
+// to a `fn` pointer or passed as a value, not only when called.
+fn make<T>() -> T where T: From<&str> {
+    let s = format("secret-{}", 42)
+    T::from(s.as_str())
+}
+
+fn call<R>(f: fn() -> R) -> R {
+    f()
+}
+
+fn main() {
+    let g: fn() -> &'static str = make //~ E0805 13:35
+    let q = g()
+    let r: &str = call(make) //~ E0805 15:24
+    println("{r} {q}")
+}

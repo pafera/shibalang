@@ -1,0 +1,15 @@
+//! stdout:
+//! 15478890022754671759
+//! exit: 0
+//! env: SHIBA_HASH_SEED=1
+//! repeat: 2
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+// `SHIBA_HASH_SEED` pins the per-process seed, so the hash of a value is the
+// same in every run of the program.
+fn main() {
+    let mut state = KeyedHasher::new()
+    state.write_u64(42)
+    println("{}", state.finish())
+}

@@ -1,0 +1,191 @@
+// A tail led by `-`, `*` or `&` under a value: Rust continues the line.
+fn minus(a: i32, b: i32) -> i32 {
+    a
+        - b
+    //~ E0313 4:9
+}
+
+fn star(a: i32, b: &i32) -> i32 {
+    a
+        *b
+    //~ E0313 10:9
+}
+
+fn amp(a: i32, b: &'static i32) -> &'static i32 {
+    a + 1
+    &*b
+    //~ E0313 16:5
+}
+
+fn call(a: i32) -> i32 {
+    minus(a, 1)
+        - 1 + a
+    //~ E0313 22:9
+}
+
+fn closure(a: i32) -> i32 {
+    let f = fn(b: i32) -> i32 {
+        b
+            - 1
+        //~ E0313 29:13
+    }
+    f(a)
+}
+
+fn arm(a: i32) -> i32 {
+    match a {
+        0 => {
+            a
+                - 1
+            //~ E0313 39:17
+        }
+        _ => a,
+//~ W0006 42:15
+//~ fix: 
+    }
+}
+
+fn inferred(a: i32) -> i32 {
+    let v = Vec::new()
+    v.len()
+    if a > 0 {
+        a
+        - 2
+        //~ E0313 53:9
+    } else {
+        v[0]
+    }
+}
+
+fn grouped(a: i32) -> i32 {
+    (if a > 0 { a } else { 1 })
+    - 1
+    //~ E0313 62:5
+}
+
+// Nor does a blank or comment line, a jump or a `let` end it.
+fn blank(a: i32, b: i32) -> i32 {
+    a
+
+    // c
+    - b
+//~ E0313 71:5
+}
+
+fn returned(a: i32, b: i32) -> i32 {
+    if a > 0 {
+        return a
+            - b
+//~ E0313 78:13
+    }
+    0
+}
+
+fn broken(a: i32, b: i32) -> i32 {
+    loop {
+        break a
+
+            * b
+//~ E0313 88:13
+    }
+}
+
+fn bound(a: i32, b: i32) -> i32 {
+    let r = a
+        - b
+//~ E0313 95:9
+}
+
+fn index(v: [i32; 3]) -> i32 {
+    let r = v
+        [1]
+//~ E0313 101:9
+    r
+}
+
+fn index_tail(v: [i32; 3]) -> [i32; 1] {
+    v
+        [1]
+//~ E0313 108:9
+}
+
+// The nearest sound programs.
+fn uses_let(b: i32) -> i32 {
+    let a = minus(b, 1)
+    -a
+}
+
+fn guard(b: i32) -> [i32; 1] {
+    let _a = minus(b, 1)
+    [b]
+}
+
+fn two(b: i32) -> [i32; 2] {
+    minus(b, 1)
+    [b, b]
+}
+
+fn after_brace(b: i32) -> &'static &'static i32 {
+    if b > 0 {
+        unit()
+    }
+    &&7
+}
+
+fn unit() {}
+
+fn after_let(b: i32) -> i32 {
+    let _a = 1
+    -b
+}
+
+fn after_assignment(b: &i32) -> i32 {
+    let mut c = 0
+    c += 1
+    *b
+}
+
+fn after_unit(b: i32) -> i32 {
+    unit()
+    -b
+}
+
+fn after_semi(b: i32) -> i32 {
+    minus(b, 1);
+//~ W0006 161:16
+//~ fix: (
+    -b
+}
+
+fn after_semi_same_line(b: i32) -> i32 {
+    minus(b, 1); -b
+//~ W0006 154:16
+//~ fix: 
+}
+
+fn parenthesised(b: i32) -> i32 {
+    minus(b, 1)
+    (-b)
+}
+
+fn after_block(a: i32, b: i32) -> i32 {
+    if a > 0 {
+        unit()
+    }
+    -b
+}
+
+fn assigns(c: &mut i32) {
+    minus(1, 2)
+    *c += 1
+}
+
+fn moved_up(a: i32, b: i32) -> i32 {
+    a -
+        b
+}
+
+fn main() {
+    let mut c = 1
+    assigns(&mut c)
+}

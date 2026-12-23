@@ -1,0 +1,22 @@
+//! stdout:
+//! distinct 2000
+//! exit: 0
+// No chosen word zeroes the state: `(i, C, C)` with `C` the old unkeyed mask
+// hashed to 0 for every `i`.
+use std::collections::Set
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+fn main() {
+    let mut seen: Set<u64> = Set::new()
+    let mut i: u64 = 0
+    while i < 2000 {
+        let mut hasher = KeyedHasher::new()
+        hasher.write_u64(i)
+        hasher.write_u64(16646288086500911323)
+        hasher.write_u64(16646288086500911323)
+        seen.insert(hasher.finish())
+        i += 1
+    }
+    println("distinct {}", seen.len())
+}

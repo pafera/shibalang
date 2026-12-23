@@ -1,0 +1,67 @@
+// What must stay rejected. rustc's codes are E0502/E0507/E0499; shibac
+// reports its own (E0802 a conflicting borrow, E0803 an overloaded index, E0806
+// a move out of a borrow).
+use std::ops::{Index, IndexMut}
+
+struct W {
+    v: Vec<i32>
+}
+
+impl Index<usize> for W {
+    type Output = i32
+    fn index(&self, i: usize) -> &i32 {
+        &self.v[i]
+    }
+}
+
+impl IndexMut<usize> for W {
+    fn index_mut(&mut self, i: usize) -> &mut i32 {
+        &mut self.v[i]
+    }
+}
+
+// A loan taken before the assignment is still live after it.
+fn loan_before() {
+    let mut v = vec![1, 2]
+    let r = &v[1]
+    v[0] = 3 //~ E0802 27:5
+    println("{}", *r)
+}
+
+// A non-`Copy` element cannot be moved out of the index.
+fn move_out() {
+    let mut v = vec!["a".to_string(), "b".to_string()]
+    v[0] = v[1] //~ E0806 34:5
+    println("{}", v[0])
+}
+
+// The left side's `&mut` is taken first, so the right side's read conflicts.
+fn index_of_index() {
+    let mut v = vec![1usize, 2]
+    v[v[0]] = 5 //~ E0803 41:7
+}
+
+fn two_mutable() {
+    let mut v = vec![1, 2]
+    let x = &mut v[0]
+    v[1] = v[0] //~ E0802 47:5
+    //~ E0803 47:12
+    *x = 1
+}
+
+fn live_mutable() {
+    let mut v = vec![1, 2]
+    let r = &mut v[1]
+    v[0] = *r //~ E0802 55:5
+    println("{}", *r)
+}
+
+// A user `IndexMut`: the `[]` operator is not two-phase either.
+fn user_index() {
+    let mut w = W { v: vec![1, 2] }
+    let r = &w.v[1]
+    w[0] = 3 //~ E0802 63:5
+    println("{}", *r)
+}
+
+fn main() {}

@@ -1,0 +1,37 @@
+//! stdout:
+//! i8 -128 127
+//! i16 -32768 32767
+//! i32 -2147483648 2147483647
+//! i64 -9223372036854775808 9223372036854775807
+//! i128 -170141183460469231731687303715884105728 170141183460469231731687303715884105727
+//! isize -9223372036854775808 9223372036854775807
+//! u8 0 255
+//! u16 0 65535
+//! u32 0 4294967295
+//! u64 0 18446744073709551615
+//! u128 0 340282366920938463463374607431768211455
+//! usize 0 18446744073709551615
+//! 340282366920938463463374607431768211454 -170141183460469231731687303715884105727
+//! true true
+//! exit: 0
+//! wasm: skip prints values that depend on pointer width
+const NEAR: u128 = u128::MAX - 1
+const LOW: i128 = i128::MIN + 1
+
+fn main() {
+    println("i8 {} {}", i8::MIN, i8::MAX)
+    println("i16 {} {}", i16::MIN, i16::MAX)
+    println("i32 {} {}", i32::MIN, i32::MAX)
+    println("i64 {} {}", i64::MIN, i64::MAX)
+    println("i128 {} {}", i128::MIN, i128::MAX)
+    println("isize {} {}", isize::MIN, isize::MAX)
+    println("u8 {} {}", u8::MIN, u8::MAX)
+    println("u16 {} {}", u16::MIN, u16::MAX)
+    println("u32 {} {}", u32::MIN, u32::MAX)
+    println("u64 {} {}", u64::MIN, u64::MAX)
+    println("u128 {} {}", u128::MIN, u128::MAX)
+    println("usize {} {}", usize::MIN, usize::MAX)
+    println("{NEAR} {LOW}")
+    let x: u128 = 1
+    println("{} {}", u128::MAX > x, i128::MIN < 0)
+}

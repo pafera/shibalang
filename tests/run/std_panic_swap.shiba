@@ -1,0 +1,11 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let mut v = Vec::new()
+    v.push(1)
+    v.push(2)
+    let mut far: usize = 1000000
+    far = far + 0
+    v.as_mut_slice().swap(0, far) //~ P0001
+    println("unreachable")
+}

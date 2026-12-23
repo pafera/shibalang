@@ -1,0 +1,58 @@
+//! stdout:
+//! true false
+//! 2 4
+//! 7 [3, 4, 5]
+//! exit: 0
+use std::iter_ext::IterExt
+use std::ops::Range
+
+// A closure in a trait's default method sees the trait's parameters.
+trait Pick<T> {
+    fn get(&self) -> T
+    fn below(&self, other: T) -> bool where T: Ord {
+        let less = fn(a: &T, b: &T) -> bool {
+            a.cmp(b) == Ordering::Less
+        }
+        let mine = self.get()
+        less(&mine, &other)
+    }
+}
+
+struct Three {}
+
+impl Pick<i32> for Three {
+    fn get(&self) -> i32 {
+        3
+    }
+}
+
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+struct Holder<F> {
+    f: F
+}
+
+// A named function stored in or passed as a generic callable is called.
+fn call<F>(f: F) -> i32 where F: Fn(i32) -> i32 {
+    f(1)
+}
+
+fn call_field<F>(holder: &Holder<F>) -> i32 where F: Fn(i32) -> i32 {
+    (holder.f)(2)
+}
+
+// A range passed for a type parameter keeps its range type.
+fn same<R>(value: R) -> R {
+    value
+}
+
+fn main() {
+    let three = Three {}
+    println("{} {}", three.below(5), three.below(1))
+    let holder = Holder { f: double }
+    println("{} {}", call(double), call_field(&holder))
+    let r: Range<i64> = same(3..7)
+    println("{} {:?}", same(3i64..7).end, r.take(3).collect::<Vec<i64>>())
+}

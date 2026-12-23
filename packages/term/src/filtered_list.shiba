@@ -1,0 +1,353 @@
+//! A list with a filter and a cursor.
+//!
+//! For pickers: an unfiltered `Vec<T>`, the
+//! filter string, a cached list of visible indices, and `selected`/`scroll`
+//! cursor state. The cache is rebuilt only when the filter or the items
+//! change, so a read on a 10 Hz repaint costs nothing.
+//!
+//! `matches` is a plain `fn` pointer, not a closure: a picker's predicate is
+//! fixed at construction and never captures anything, and a `fn` keeps the
+//! struct free of a lifetime parameter.
+use std::char
+use std::string::String
+use std::vec::Vec
+
+/// One list plus its filter and cursor.
+///
+/// `Clone`, so a program can keep a snapshot to decide what to redraw.
+#[derive(Clone)]
+pub struct FilteredList<T> {
+    items: Vec<T>
+    filter: String
+    selected: usize
+    scroll: usize
+    cached_indices: Vec<usize>
+    matches: fn(&T, &str) -> bool
+}
+
+impl<T> FilteredList<T> {
+    /// A list over `items` whose visible rows are the ones `matches` accepts.
+    pub fn new(items: Vec<T>, matches: fn(&T, &str) -> bool) -> FilteredList<T> {
+        let mut me = FilteredList {
+            items,
+            filter: String::new(),
+            selected: 0,
+            scroll: 0,
+            cached_indices: Vec::new(),
+            matches,
+        }
+        me.recompute()
+        me
+    }
+    /// Every item, filtered or not.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+    /// The items, mutably — for a picker that toggles a row in place.
+    pub fn items_mut(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+    /// The current filter string.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+    /// The cursor's row among the visible ones.
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+    /// The first visible row on screen.
+    pub fn scroll(&self) -> usize {
+        self.scroll
+    }
+    /// Underlying indices of the visible rows, in item order.
+    pub fn visible_indices(&self) -> &[usize] {
+        &self.cached_indices
+    }
+    /// How many rows are visible.
+    pub fn visible_count(&self) -> usize {
+        self.cached_indices.len()
+    }
+    /// Put the cursor and the scroll at the top.
+    ///
+    /// For a caller that wants the first visible row anchored after a filter
+    /// change — "show the newest match first" semantics.
+    pub fn reset_cursor(&mut self) {
+        self.selected = 0
+        self.scroll = 0
+    }
+    /// Replace the filter. An unchanged filter is a no-op, so a repaint that
+    /// re-sets the same string does not throw the cursor away.
+    pub fn set_filter(&mut self, filter: String) {
+        if filter == self.filter {
+            return
+        }
+        self.filter = filter
+        self.recompute()
+        self.clamp()
+    }
+    /// Append one character to the filter.
+    pub fn push_filter_char(&mut self, c: char) {
+        self.filter.push(c)
+        self.recompute()
+        self.clamp()
+    }
+    /// Drop the filter's last character; a no-op on an empty filter.
+    pub fn pop_filter_char(&mut self) {
+        if self.filter.pop().is_some() {
+            self.recompute()
+            self.clamp()
+        }
+    }
+    /// Replace every item and put the cursor back at the top.
+    pub fn set_items(&mut self, items: Vec<T>) {
+        self.items = items
+        self.selected = 0
+        self.scroll = 0
+        self.recompute()
+    }
+    /// Remove the item at underlying index `item_index`, then recompute and
+    /// clamp. An out-of-range index is a no-op, so a caller may pass a
+    /// `selected_item_index()` result without re-checking.
+    pub fn remove_at(&mut self, item_index: usize) -> Option<T> {
+        if item_index >= self.items.len() {
+            return None
+        }
+        let removed = self.items.remove(item_index)
+        self.recompute()
+        self.clamp()
+        Some(removed)
+    }
+    /// Move the cursor up one row, keeping it on screen.
+    pub fn move_up(&mut self, page_size: usize) {
+        if self.cached_indices.is_empty() {
+            self.selected = 0
+            self.scroll = 0
+            return
+        }
+        if self.selected > 0 {
+            self.selected -= 1
+        }
+        self.adjust_scroll(page_size)
+    }
+    /// Move the cursor down one row, keeping it on screen.
+    pub fn move_down(&mut self, page_size: usize) {
+        let n = self.cached_indices.len()
+        if n == 0 {
+            self.selected = 0
+            self.scroll = 0
+            return
+        }
+        self.selected = if self.selected + 1 < n {
+            self.selected + 1
+        } else {
+            n - 1
+        }
+        self.adjust_scroll(page_size)
+    }
+    /// Move the cursor up by a page.
+    pub fn page_up(&mut self, page_size: usize) {
+        let page = if page_size < 1 {
+            1
+        } else {
+            page_size
+        }
+        self.selected = if self.selected > page {
+            self.selected - page
+        } else {
+            0
+        }
+        self.adjust_scroll(page_size)
+    }
+    /// Move the cursor down by a page.
+    pub fn page_down(&mut self, page_size: usize) {
+        let n = self.cached_indices.len()
+        if n == 0 {
+            return
+        }
+        let page = if page_size < 1 {
+            1
+        } else {
+            page_size
+        }
+        let next = self.selected + page
+        self.selected = if next < n {
+            next
+        } else {
+            n - 1
+        }
+        self.adjust_scroll(page_size)
+    }
+    /// The item under the cursor.
+    pub fn selected_item(&self) -> Option<&T> {
+        match self.cached_indices.get(self.selected) {
+            Some(i) => self.items.get(*i)
+            None => None
+        }
+    }
+    /// The *underlying* index of the row under the cursor. Pair with
+    /// `remove_at` to drop the highlighted item.
+    pub fn selected_item_index(&self) -> Option<usize> {
+        match self.cached_indices.get(self.selected) {
+            Some(i) => Some(*i)
+            None => None
+        }
+    }
+    /// Move the cursor to the row showing `items[item_index]`.
+    ///
+    /// Takes an *items* index, not a visible-row index, so a caller can say
+    /// "select the active branch" without knowing what the filter has hidden.
+    /// A no-op when that item is filtered out: leaving the cursor where it is
+    /// beats silently selecting an unrelated neighbour. Returns whether the
+    /// cursor moved.
+    pub fn select_item_index(&mut self, item_index: usize) -> bool {
+        let mut found: Option<usize> = None
+        for (row, i) in self.cached_indices.iter().enumerate() {
+            if *i == item_index {
+                found = Some(row)
+                break
+            }
+        }
+        match found {
+            Some(row) => {
+                self.selected = row
+                true
+            }
+            None => false
+        }
+    }
+    fn recompute(&mut self) {
+        let mut out: Vec<usize> = Vec::new()
+        for (i, item) in self.items.iter().enumerate() {
+            if self.filter.is_empty() || (self.matches)(item, &self.filter) {
+                out.push(i)
+            }
+        }
+        self.cached_indices = out
+    }
+    fn clamp(&mut self) {
+        let n = self.cached_indices.len()
+        if n == 0 {
+            self.selected = 0
+            self.scroll = 0
+            return
+        }
+        if self.selected >= n {
+            self.selected = n - 1
+        }
+        if self.scroll > self.selected {
+            self.scroll = self.selected
+        }
+    }
+    fn adjust_scroll(&mut self, page_size: usize) {
+        let page = if page_size < 1 {
+            1
+        } else {
+            page_size
+        }
+        if self.selected < self.scroll {
+            self.scroll = self.selected
+        } else if self.selected >= self.scroll + page {
+            self.scroll = self.selected + 1 - page
+        }
+    }
+}
+
+/// Case-insensitive subsequence match: every character of `query` must appear
+/// in `haystack` in order, with gaps allowed.
+///
+/// Lowercasing is ASCII-only, so a non-ASCII character compares verbatim.
+/// An empty `query` matches everything, which is the "empty filter shows
+/// everything" rule the cache loop already relies on.
+pub fn fuzzy_match(haystack: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true
+    }
+    let mut q_iter = query.chars()
+    let Some(c) = q_iter.next() else {
+        return true
+    }
+    let mut needle = c.to_ascii_lowercase()
+    for h in haystack.chars() {
+        if h.to_ascii_lowercase() == needle {
+            let Some(next) = q_iter.next() else {
+                return true
+            }
+            needle = next.to_ascii_lowercase()
+        }
+    }
+    false
+}
+
+/// Score a fuzzy subsequence match of `needle` in `haystack`; `None` when it
+/// is not a subsequence, higher is better.
+///
+/// Ranks matches (a ~60-command palette) instead of leaving them alphabetical.
+/// `fuzzy_match` only gates visibility; this also orders by best match.
+///
+/// Rewards: a longer unbroken run of hits, a hit right after `/`, `-`, `_` or
+/// a space (a word boundary), and a hit at `haystack[0]`. Penalizes the span
+/// between the first and last hit, weighted to dominate the boundary bonus, so
+/// a tight cluster outranks scattered hits even on word boundaries.
+pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<i32> {
+    if needle.is_empty() {
+        return Some(0)
+    }
+    let hay: Vec<char> = haystack.chars().collect()
+    let mut needle_lower: Vec<char> = Vec::new()
+    for c in needle.chars() {
+        needle_lower.push(c.to_ascii_lowercase())
+    }
+    let mut score: i32 = 0
+    let mut ni = 0
+    let mut run: i32 = 0
+    let mut first_match: Option<usize> = None
+    let mut last_match: usize = 0
+    for (hi, ch) in hay.iter().enumerate() {
+        if ni >= needle_lower.len() {
+            break
+        }
+        if ch.to_ascii_lowercase() == needle_lower[ni] {
+            if first_match.is_none() {
+                first_match = Some(hi)
+            }
+            run += 1
+            let capped = if run < 5 {
+                run
+            } else {
+                5
+            }
+            score += 10 + capped * 4
+            let boundary = if hi == 0 {
+                true
+            } else {
+                match hay[hi - 1] {
+                    '/' => true
+                    '-' => true
+                    '_' => true
+                    ' ' => true
+                    _ => false
+                }
+            }
+            if boundary {
+                score += 8
+            }
+            last_match = hi
+            ni += 1
+        } else {
+            run = 0
+        }
+    }
+    if ni < needle_lower.len() {
+        return None
+    }
+    let first = match first_match {
+        Some(i) => i
+        None => 0
+    }
+    if first == 0 {
+        score += 30
+    }
+    let span = i32::saturating_from(last_match) - i32::saturating_from(first)
+    score -= span * 3
+    Some(score)
+}

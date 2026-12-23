@@ -1,0 +1,9 @@
+{
+  "shiba": {
+    "command": "shibac",
+    "args": ["lsp"],
+    "extensionToLanguage": {
+      ".shiba": "shiba"
+    }
+  }
+}

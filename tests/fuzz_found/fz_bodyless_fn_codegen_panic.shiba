@@ -1,0 +1,3 @@
+// fz_mutation seed 3928 (SHIBA_FUZZ_SEED=3928): `check` passes, `build` panics
+// in shiba_hir/src/lib.rs:382 (body: no entry found for key). A body-less `fn main()`.
+fn main() 

@@ -1,0 +1,159 @@
+//! html2text's `TextDecorator` (`render/text_renderer.rs:845-958`) without annotations (both
+//! decorators use `()`), and the two decorators `parse`/`plain` use.
+pub trait TextDecorator {
+    fn decorate_link_start(&mut self, url: &str) -> String
+    fn decorate_link_end(&mut self) -> String
+    fn decorate_em_start(&self) -> String
+    fn decorate_em_end(&self) -> String
+    fn decorate_strong_start(&self) -> String
+    fn decorate_strong_end(&self) -> String
+    fn decorate_strikeout_start(&self) -> String
+    fn decorate_strikeout_end(&self) -> String
+    fn decorate_code_start(&self) -> String
+    fn decorate_code_end(&self) -> String
+    fn decorate_image(&mut self, src: &str, title: &str) -> String
+    fn header_prefix(&self, level: usize) -> String
+    fn quote_prefix(&self) -> String
+    fn unordered_item_prefix(&self) -> String
+    fn ordered_item_prefix(&self, i: i64) -> String
+    /// A decorator for sub blocks.
+    fn make_subblock_decorator(&self) -> Self
+    fn decorate_superscript_start(&self) -> String {
+        "^{"
+    }
+    fn decorate_superscript_end(&self) -> String {
+        "}"
+    }
+    /// The lines added after the text: `[n]: url` per link.
+    fn finalise(&mut self, urls: Vec<String>) -> Vec<String> {
+        let mut out = Vec::new()
+        for (idx, s) in urls.iter().enumerate() {
+            out.push(format("[{}]: {s}", idx + 1))
+        }
+        out
+    }
+}
+
+/// `PlainDecorator`: `# ` headers, `> ` quotes, `* ` and `1. ` items.
+#[derive(Clone, Debug)]
+pub struct PlainDecorator {}
+
+impl PlainDecorator {
+    pub fn new() -> PlainDecorator {
+        PlainDecorator {}
+    }
+}
+
+impl TextDecorator for PlainDecorator {
+    fn decorate_link_start(&mut self, _url: &str) -> String {
+        "["
+    }
+    fn decorate_link_end(&mut self) -> String {
+        "]"
+    }
+    fn decorate_em_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_em_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_image(&mut self, _src: &str, title: &str) -> String {
+        format("[{title}]")
+    }
+    fn make_subblock_decorator(&self) -> PlainDecorator {
+        self.clone()
+    }
+    fn header_prefix(&self, level: usize) -> String {
+        let mut s = "#".repeat(level)
+        s.push(' ')
+        s
+    }
+    fn quote_prefix(&self) -> String {
+        "> "
+    }
+    fn unordered_item_prefix(&self) -> String {
+        "* "
+    }
+    fn ordered_item_prefix(&self, i: i64) -> String {
+        format("{i}. ")
+    }
+}
+
+/// `TrivialDecorator`: no prefixes at all.
+#[derive(Clone, Debug)]
+pub struct TrivialDecorator {}
+
+impl TrivialDecorator {
+    pub fn new() -> TrivialDecorator {
+        TrivialDecorator {}
+    }
+}
+
+impl TextDecorator for TrivialDecorator {
+    fn decorate_link_start(&mut self, _url: &str) -> String {
+        String::new()
+    }
+    fn decorate_link_end(&mut self) -> String {
+        String::new()
+    }
+    fn decorate_em_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_em_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strong_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_strikeout_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_start(&self) -> String {
+        String::new()
+    }
+    fn decorate_code_end(&self) -> String {
+        String::new()
+    }
+    fn decorate_image(&mut self, _src: &str, title: &str) -> String {
+        title.to_string()
+    }
+    fn make_subblock_decorator(&self) -> TrivialDecorator {
+        TrivialDecorator::new()
+    }
+    fn header_prefix(&self, _level: usize) -> String {
+        String::new()
+    }
+    fn quote_prefix(&self) -> String {
+        String::new()
+    }
+    fn unordered_item_prefix(&self) -> String {
+        String::new()
+    }
+    fn ordered_item_prefix(&self, _i: i64) -> String {
+        String::new()
+    }
+}

@@ -1,0 +1,144 @@
+//! stdout:
+//! [5, 3, 9, 1, 3] 5 false
+//! [1, 3, 3, 5, 9]
+//! [1, 3, 5, 9]
+//! [9, 5, 3, 1] Some(9) Some(1)
+//! [-1, 9, 5, 100, 3, 1, 7]
+//! -1 7
+//! [9, 5, 100, 3, 1]
+//! [9, 5, 3, 1]
+//! [9, 5]
+//! [9, 5, 8, 8, 4, 9, 5, 8, 8, 4]
+//! true false
+//! Some(2) None
+//! [9, 9, 8, 8, 8, 8, 5, 5, 4, 4]
+//! [5, 8, 4, 9]
+//! Err(4) Ok(2)
+//! Ok(2) Err(2) Err(0)
+//! Err(4)
+//! [] true None None
+//! 20 [10, 40, 30]
+//! [[1, 2], [2, 3], [3, 4], [4, 5]]
+//! [[1, 2], [3, 4], [5]]
+//! []
+//! []
+//! 3 Some(4) Some(8)
+//! [2, 4, 8] [4, 2, 8]
+//! x, y, z [] xyz
+//! a+b ab
+//! adcb
+//! true 4
+//! 11 false
+//! ["Apple", "fig", "pear"]
+//! [] [1]
+//! true 200
+//! exit: 0
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    name: String
+    weight: i32
+}
+
+fn item(name: &str, weight: i32) -> Item {
+    Item { name: String::from(name), weight: weight }
+}
+
+fn main() {
+    let mut v: Vec<i32> = vec![5, 3, 9, 1, 3]
+    println("{v:?} {} {}", v.len(), v.is_empty())
+    v.sort()
+    println("{v:?}")
+    v.dedup()
+    println("{v:?}")
+    v.reverse()
+    println("{v:?} {:?} {:?}", v.first(), v.last())
+    v.insert(2, 100)
+    v.insert(0, -1)
+    v.insert(v.len(), 7)
+    println("{v:?}")
+    println("{} {}", v.remove(0), v.remove(v.len() - 1))
+    println("{v:?}")
+    v.retain(fn(x: &i32) -> bool { *x != 100 })
+    println("{v:?}")
+    v.truncate(2)
+    println("{v:?}")
+    let more: Vec<i32> = vec![8, 8, 4]
+    v.extend(more)
+    v.extend(v.clone())
+    println("{v:?}")
+    println("{} {}", v.contains(&4), v.contains(&99))
+    println("{:?} {:?}", v.position(&8), v.position(&99))
+    v.sort_by(fn(a: &i32, b: &i32) -> Ordering { b.cmp(a) })
+    println("{v:?}")
+    v.dedup()
+    v.sort_by_key(fn(x: &i32) -> i32 { (*x - 6).abs() })
+    println("{v:?}")
+    println("{:?} {:?}", v.binary_search(&99), vec![1, 3, 5, 7].binary_search(&5))
+    let sorted = vec![1, 3, 5, 7]
+    println("{:?} {:?} {:?}", sorted.binary_search(&5), sorted.binary_search(&4), sorted.binary_search(&0))
+    println("{:?}", sorted.binary_search(&8))
+    v.clear()
+    print("{v:?} {} {:?} ", v.is_empty(), v.first())
+    println("{:?}", v.pop())
+    let mut sw = vec![10, 20, 30, 40]
+    println("{} {sw:?}", sw.swap_remove(1))
+    // windows, chunks
+    let w: Vec<i32> = vec![1, 2, 3, 4, 5]
+    println("{:?}", w.windows(2).collect::<Vec<&[i32]>>())
+    println("{:?}", w.chunks(2).collect::<Vec<&[i32]>>())
+    println("{:?}", w.windows(9).collect::<Vec<&[i32]>>())
+    let none_at_all: Vec<i32> = Vec::new()
+    println("{:?}", none_at_all.chunks(3).collect::<Vec<&[i32]>>())
+    // slices and arrays
+    let arr = [4, 2, 8]
+    println("{} {:?} {:?}", arr.len(), arr.first(), arr.last())
+    let mut copy = arr.to_vec()
+    copy.sort()
+    println("{copy:?} {arr:?}")
+    // strings: join / concat
+    let words = Vec::from(&[String::from("x"), String::from("y"), String::from("z")])
+    let no_words: Vec<String> = Vec::new()
+    println("{} [{}] {}", words.join(", "), no_words.join(","), words.concat())
+    let strs = vec!["a", "b"]
+    println("{} {}", strs.join("+"), strs.concat())
+    // structs, sort stability, Clone and ==
+    let mut items = Vec::new()
+    items.push(item("c", 2))
+    items.push(item("a", 1))
+    items.push(item("b", 2))
+    items.push(item("d", 1))
+    items.sort_by_key(fn(i: &Item) -> i32 { i.weight })
+    let names: Vec<String> = items.iter().map(fn(i: &Item) -> String { i.name.clone() }).collect()
+    println("{}", names.join(""))
+    let again = items.clone()
+    println("{} {}", again == items, again.len())
+    for it in items.iter_mut() {
+        it.weight += 10
+    }
+    println("{} {}", items.first().unwrap().weight, again == items)
+    // sorting strings, empty and single
+    let mut strings = Vec::from(&[String::from("pear"), String::from("Apple"), String::from("fig")])
+    strings.sort()
+    println("{strings:?}")
+    let mut none: Vec<i32> = Vec::new()
+    none.sort()
+    let mut one = vec![1]
+    one.sort()
+    println("{none:?} {one:?}")
+    let mut big: Vec<i64> = Vec::new()
+    let mut k: i64 = 0
+    while k < 200 {
+        big.push((k * 7919) % 211)
+        k += 1
+    }
+    big.sort()
+    let mut ordered = true
+    let mut i = 1
+    while i < big.len() {
+        if *big.get(i - 1).unwrap() > *big.get(i).unwrap() {
+            ordered = false
+        }
+        i += 1
+    }
+    println("{ordered} {}", big.len())
+}

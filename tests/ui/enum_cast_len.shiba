@@ -1,0 +1,37 @@
+// An array length reads only a discriminant that `as` may (rustc's E0605
+// on each marked line, and its refusal of an enum with a `Drop` impl).
+enum Data {
+    A(i32)
+    B
+}
+
+#[repr(u8)]
+enum Unitlike {
+    A() = 3
+    B = 4
+}
+
+enum Dropped {
+    A = 1
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {}
+}
+
+enum Sound {
+    A = 1
+}
+
+static ONE: [u8; Data::B as usize] = [0; 1]
+//~ E0703 26:18
+
+static TWO: [u8; Unitlike::B as usize] = [0; 4]
+//~ E0703 29:18
+
+static THREE: [u8; Dropped::A as usize] = [0; 1]
+//~ E0703 32:20
+
+static FOUR: [u8; Sound::A as usize] = [0; 1]
+
+fn main() {}

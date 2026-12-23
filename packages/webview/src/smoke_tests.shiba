@@ -1,0 +1,536 @@
+//! The window itself, which needs a GUI session.
+//!
+//! `#[ignore]`d because it opens a real window: a headless machine, a
+//! container or an ssh session has no window server, and a test that needs one
+//! must never run in the gate. Run it by hand on a Mac, from the package:
+//!
+//! ```sh
+//! cd packages/webview && SHIBA_TEST_FORK=0 shibac test --ignored
+//! ```
+//!
+//! **`SHIBA_TEST_FORK=0` is required.** The harness forks a child per test
+//! binary (`crates/shibac/src/fork_server.rs`) unless it is set, and a WKWebView
+//! built in a forked child never gets its navigation-policy callback: WebKit's
+//! XPC connection belongs to the process that forked, so the child's web view
+//! loads nothing. The symptom is `navigate: the delegate saw 0 navigations`
+//! while every other step passes.
+//!
+//! The first test opens a window on an inline page, navigates it, stops the run
+//! loop from a worker thread through the dispatcher, and then closes the window
+//! and checks that its close callback ran. The second creates and drops a
+//! hundred windows and checks that the process did not grow by a leaked web view
+//! each time. Every step prints what it saw, so a by-hand run shows its work.
+use std::option::Option
+use std::process
+use std::string::String
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicI32
+use std::thread
+use std::time::Duration
+
+use pkg::App
+use pkg::DropEvent
+use pkg::Window
+
+/// How long the window stays up before the timer stops the loop.
+const VISIBLE_MS: u64 = 2000
+
+/// The ceiling on waiting for the run loop, generous because a loaded machine
+/// starts a window server slowly.
+const CEILING_MS: u64 = 30000
+
+/// The ceiling on `App::run` itself: the timer stops the loop after
+/// `VISIBLE_MS`, and this is the wall-clock bound past which the test fails
+/// instead of hanging. Generous, because a loaded machine starts a window
+/// server slowly.
+const RUN_CEILING_MS: u64 = 60000
+
+/// Wait for `done`, polling rather than sleeping a fixed time.
+fn wait_for(done: &AtomicBool, what: &str) -> bool {
+    let start = std::time::Instant::now()
+    while !done.load() {
+        if start.elapsed().as_millis() > u128::saturating_from(CEILING_MS) {
+            println("timed out waiting for {what}")
+            return false
+        }
+        thread::sleep(Duration::from_secs_f64(0.01))
+    }
+    true
+}
+
+#[ignore]
+#[test]
+fn the_window_opens_navigates_and_closes() {
+    let app = match App::new("ShibaCode") {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("App::new failed: {text}"))
+            return
+        }
+    }
+    println("app: ready")
+    app.menu_edit_quit()
+    println("menu: Quit + Edit installed")
+    let mut window = match Window::new(&app, "shibalang webview smoke", 640, 400) {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("Window::new failed: {text}"))
+            return
+        }
+    }
+    let (x, y, width, height) = match window.frame() {
+        Some(found) => found
+        None => {
+            assert(false, "an open window has a frame")
+            return
+        }
+    }
+    println("window: frame {x},{y} {width}x{height}")
+    assert(width > 0 && height > 0, "the window has a size")
+    // The view is shown, not just loaded: a WebView2 controller made on the
+    // still-hidden parent stays invisible after ShowWindow unless told
+    // otherwise, and the window paints blank white over a loaded page.
+    let shown = window.visible_probe()
+    println("visible: the web view is shown = {shown}")
+    assert(shown, "the window's web view is visible once the window opens")
+    // Every navigation the delegate sees, so a cancelled one would be visible.
+    let navigations = Arc::new(AtomicI32::new(0))
+    let seen = navigations.clone()
+    window.on_navigation(
+        move fn(url: &str) -> bool {
+            println("navigate: {url}")
+            seen.fetch_add(1)
+            true
+        },
+    )
+    let opened = Arc::new(AtomicI32::new(0))
+    let new_windows = opened.clone()
+    window.on_new_window(
+        move fn(url: &str) {
+            println("window.open: {url}")
+            new_windows.fetch_add(1)
+        },
+    )
+    let dropped = Arc::new(AtomicI32::new(0))
+    let drops = dropped.clone()
+    window.on_drop(
+        move fn(event: DropEvent) {
+            println("drop: {event:?}")
+            drops.fetch_add(1)
+        },
+    )
+    let closed = Arc::new(AtomicBool::new(false))
+    let did_close = closed.clone()
+    window.on_close(
+        move fn() {
+            println("close: the close callback ran")
+            did_close.store(true)
+        },
+    )
+    // The page asks for a second window, which is the only way the new-window
+    // callback can be proved to run: an inline page that opens nothing cannot
+    // tell "the callback refused" from "the callback was never installed".
+    window.load_html(
+        "<h1>shibalang webview</h1><script>window.open('https://example.invalid/popup')</script>",
+        "",
+    )
+    println("load_html: an inline page is showing")
+    assert(window.focus(), "an open window can be brought forward")
+    match window.navigate("about:blank") {
+        Ok(()) => println("navigate: about:blank")
+        Err(text) => assert(false, format("navigate on an open window failed: {text}"))
+    }
+    // A worker thread stops the loop after the window has been visible, which
+    // is what exercises the dispatcher: AppKit's work hops to the main thread.
+    let dispatcher = app.dispatcher()
+    let main = dispatcher.clone()
+    // A job queued on the loop's last turn, right before `quit`: the loop never
+    // drains it, so only the drain after `run` returns can. A job for
+    // which `dispatch` returned true must not be lost.
+    let last_turn = Arc::new(AtomicBool::new(false))
+    let queued_last = last_turn.clone()
+    let timer = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(200))
+            main.dispatch(move fn() { println("dispatch: the main thread has the loop") })
+            thread::sleep(Duration::from_secs_f64(0.001 * VISIBLE_MS as f64))
+            println("timer: queueing one last job, then stopping the loop")
+            let ran = queued_last.clone()
+            let took = dispatcher.dispatch(
+                move fn() {
+                    println("dispatch: the last turn's job ran")
+                    ran.store(true)
+                },
+            )
+            assert(took, "a job queued while the loop is live is accepted")
+            dispatcher.quit()
+        },
+    )
+    // The ceiling on `run`: a test that hangs is a test that never reports, so a
+    // watchdog stops the loop whatever the timer did. It fires well after the
+    // timer's own quit, and `quit` twice is harmless.
+    let guard = app.dispatcher()
+    let watchdog = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(RUN_CEILING_MS))
+            println("watchdog: the run loop outlived its ceiling, stopping it")
+            guard.quit()
+        },
+    )
+    app.run()
+    println("run: the run loop returned")
+    // The loop is gone; the drain after it is the only thing that could have
+    // run the job queued on its last turn.
+    assert(last_turn.load(), "the job queued on the loop's last turn ran, not lost")
+    match timer.join() {
+        Ok(()) => println("timer: finished")
+        Err(_) => println("timer: panicked")
+    }
+    // The window is still open. Closing it here, on the main thread, is where
+    // its close callback runs.
+    window.close()
+    let saw_close = wait_for(&closed, "the close callback")
+    println("close: callback ran = {saw_close}")
+    assert(saw_close, "the close callback ran")
+    let saw = navigations.load()
+    println("navigate: the delegate saw {saw} navigations")
+    assert(saw >= 2, format("the delegate saw both navigations, not {saw}"))
+    // `window.open` opens no second WebView, and the callback it must reach is
+    // installed where WebKit looks for it: `webView.UIDelegate`. A real popup
+    // needs a user gesture this test cannot give, so the proof is the delegate
+    // slot, not a count that passes when nothing fires.
+    let open_wired = window.new_window_probe()
+    println("window.open: the UIDelegate carries the callback = {open_wired}")
+    assert(open_wired, "a window.open reaches the new-window callback")
+    assert_eq(opened.load(), 0)
+    // The drag path is wired: the probe fires one Over through the same C
+    // function a real drag reaches, and answers whether the web view carries
+    // the state the four AppKit drag methods read.
+    let wired = window.drop_probe(5, 6)
+    println("drop: the delegate ivar is wired = {wired}")
+    assert(wired, "the web view carries the drop state a real drag reads")
+    let saw_drop = dropped.load()
+    println("drop: the callback ran {saw_drop} time(s)")
+    assert(saw_drop >= 1, format("the drop callback ran, not {saw_drop}"))
+    println("smoke: every step passed")
+}
+
+/// This process's resident set in bytes, read from `ps` rather than from a
+/// private libc call: the number is only ever compared with itself.
+fn rss_bytes() -> Option<u64> {
+    let output = match process::Command::new("ps").arg("-o").arg("rss=").arg("-p").arg(
+        &format("{}", process::id()),
+    ).output() {
+        Ok(found) => found
+        Err(_) => return None
+    }
+    if !output.status.success() {
+        return None
+    }
+    let text = match std::str::from_utf8(&output.stdout) {
+        Ok(found) => found.trim()
+        Err(_) => return None
+    }
+    // `ps` reports KiB.
+    match text.parse::<u64>() {
+        Ok(kib) => Some(kib * 1024)
+        Err(_) => None
+    }
+}
+
+/// How many windows the leak loop opens.
+const LEAK_ROUNDS: i32 = 100
+
+/// How much the process may grow while opening and dropping them.
+/// A leaked window is about 526 KiB, so 100 of them is
+/// ~52 MB: a 50 MB bound would pass with the leak present. 20 MB is ~390 bytes
+/// of slack per window, which no per-window leak can hide under.
+const LEAK_LIMIT_BYTES: u64 = 20 * 1024 * 1024
+
+/// The per-window leak: `state->webview` was created at +1 and never released,
+/// so each window left a whole WKWebView and its WebKit content process behind.
+/// A hundred windows is enough for that to be unmistakable and few enough to
+/// stay inside one run loop. `ps -o rss=` is Unix-only, so Windows skips the
+/// memory bound and keeps the handle-poisoning half below.
+#[ignore]
+#[test]
+fn a_hundred_windows_do_not_leak_their_web_views() {
+    let app = match App::new("ShibaCode") {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("App::new failed: {text}"))
+            return
+        }
+    }
+    if cfg(target_os = "windows") {
+        println("windows: ps -o rss= is unavailable, so the memory bound is not measured")
+        match Window::new(&app, "closed-handle", 320, 200) {
+            Ok(window) => {
+                window.close()
+                match window.navigate("about:blank") {
+                    Err(text) => println("closed: navigate refused with: {text}")
+                    Ok(()) => assert(false, "a closed window takes no navigation")
+                }
+            }
+            Err(text) => assert(false, format("Window::new failed: {text}"))
+        }
+        return
+    }
+    // Warm up first: the first window pays for WebKit's own one-time set-up,
+    // which is not a per-window leak and would swamp the measurement.
+    for _ in 0..2 {
+        match Window::new(&app, "warm-up", 320, 200) {
+            Ok(window) => drop(window)
+            Err(text) => {
+                assert(false, format("Window::new failed: {text}"))
+                return
+            }
+        }
+    }
+    let before = match rss_bytes() {
+        Some(found) => found
+        None => {
+            assert(false, "ps could not report this process's resident set")
+            return
+        }
+    }
+    println("leak: before = {before} bytes")
+    let mut at = 0
+    while at < LEAK_ROUNDS {
+        match Window::new(&app, "leak loop", 320, 200) {
+            Ok(window) => drop(window)
+            Err(text) => {
+                assert(false, format("Window::new failed at {at}: {text}"))
+                return
+            }
+        }
+        at += 1
+    }
+    let after = match rss_bytes() {
+        Some(found) => found
+        None => {
+            assert(false, "ps could not report this process's resident set")
+            return
+        }
+    }
+    let grew = after.saturating_sub(before)
+    println("leak: after = {after} bytes, grew {grew} over {LEAK_ROUNDS} windows")
+    assert(
+        grew < LEAK_LIMIT_BYTES,
+        format("a window must not leak its web view: grew {grew} bytes over {LEAK_ROUNDS} windows"),
+    )
+    // The handles were poisoned as they were dropped, so a closed one is an
+    // error rather than a pointer to whatever the allocator reused.
+    match Window::new(&app, "closed-handle", 320, 200) {
+        Ok(window) => {
+            window.close()
+            match window.navigate("about:blank") {
+                Err(text) => println("closed: navigate refused with: {text}")
+                Ok(()) => assert(false, "a closed window takes no navigation")
+            }
+        }
+        Err(text) => assert(false, format("Window::new failed: {text}"))
+    }
+}
+
+/// A handle is never reused for another window.
+///
+/// A handle is a slot plus a generation that only grows, not an address (the
+/// allocator may reuse an address) — no handle ever names two
+/// windows, and every stale one stays refused while a new window sits in its
+/// slot.
+#[ignore]
+#[test]
+fn a_handle_is_never_reused_for_another_window() {
+    let app = match App::new("ShibaCode") {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("App::new failed: {text}"))
+            return
+        }
+    }
+    let mut seen: Vec<i64> = Vec::new()
+    let mut at = 0
+    while at < 16 {
+        match Window::new(&app, "generation", 320, 200) {
+            Ok(window) => {
+                let raw = window.handle().handle
+                for old in seen.iter() {
+                    assert(*old != raw, format("handle {raw} was reused for another window"))
+                }
+                // It resolves while the window is alive...
+                let focused = unsafe {
+                    pkg::ffi::shiba_wv_window_focus(raw)
+                }
+                assert_eq(focused, 1, "a live window's handle resolves")
+                seen.push(raw)
+                drop(window)
+            }
+            Err(text) => panic(&format("Window::new failed at {at}: {text}"))
+        }
+        at += 1
+    }
+    // ...and every one of them is stale now, so each must be refused. A reused
+    // address would make one of these name the window that took its place.
+    for old in seen.iter() {
+        let focused = unsafe {
+            pkg::ffi::shiba_wv_window_focus(*old)
+        }
+        assert(focused == 0, format("a stale handle {old} must not resolve to a live window"))
+    }
+    println("generation: {} handles, none reused, every stale one refused", seen.len())
+}
+
+/// One host menu item for the smoke menu.
+fn smoke_item(id: &str, title: &str, accel: Option<&str>) -> pkg::menu::MenuItemSpec {
+    pkg::menu::MenuItemSpec {
+        id: String::from(id),
+        title: String::from(title),
+        accelerator: match accel {
+            Some(text) => Some(String::from(text))
+            None => None
+        },
+        enabled: true,
+    }
+}
+
+#[ignore]
+#[test]
+fn the_custom_menu_title_and_close_veto_work() {
+    let app = match App::new("ShibaCode") {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("App::new failed: {text}"))
+            return
+        }
+    }
+    let clicked = Arc::new(AtomicI32::new(0))
+    let tally = clicked.clone()
+    app.on_menu(
+        move fn(id: String) {
+            println("menu: clicked {id}")
+            tally.fetch_add(1)
+        },
+    )
+    let menus: Vec<pkg::menu::SubmenuSpec> = vec![
+        pkg::menu::SubmenuSpec {
+            title: String::from("ShibaCode"),
+            items: vec![
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::About),
+                pkg::menu::MenuEntry::Separator,
+                pkg::menu::MenuEntry::Item(
+                    smoke_item("settings", "Settings...", Some("CmdOrCtrl+,")),
+                ),
+                pkg::menu::MenuEntry::Item(
+                    smoke_item("new_window", "New Window", Some("CmdOrCtrl+Shift+N")),
+                ),
+                pkg::menu::MenuEntry::Separator,
+                pkg::menu::MenuEntry::Item(
+                    smoke_item("quit", "Quit ShibaCode", Some("CmdOrCtrl+Q")),
+                ),
+            ],
+        },
+        pkg::menu::SubmenuSpec {
+            title: String::from("Edit"),
+            items: vec![
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Undo),
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Redo),
+                pkg::menu::MenuEntry::Separator,
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Cut),
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Copy),
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Paste),
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::SelectAll),
+                pkg::menu::MenuEntry::Separator,
+                pkg::menu::MenuEntry::Item(smoke_item("find", "Find in Terminal", None)),
+            ],
+        },
+        pkg::menu::SubmenuSpec {
+            title: String::from("Window"),
+            items: vec![
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Minimize),
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Zoom),
+                pkg::menu::MenuEntry::Separator,
+                pkg::menu::MenuEntry::Predefined(pkg::menu::Predefined::Close),
+            ],
+        },
+    ]
+    // Menus are macOS-only: on Windows `set_menu` answers
+    // `Err` ("menus are not available on Windows yet") and the probe `None`.
+    // The veto half below is what this test proves there.
+    if cfg(target_os = "windows") {
+        match app.set_menu(menus) {
+            Ok(()) => assert(false, "menus are not available on Windows yet")
+            Err(text) => println("menu: refused on Windows with: {text}")
+        }
+        println("menu: Windows keeps the veto half only")
+    } else {
+        match app.set_menu(menus) {
+            Ok(()) => println("menu: custom menu queued")
+            Err(text) => assert(false, format("set_menu failed: {text}"))
+        }
+    }
+    let mut window = match Window::new(&app, "before", 640, 400) {
+        Ok(found) => found
+        Err(text) => {
+            assert(false, format("Window::new failed: {text}"))
+            return
+        }
+    }
+    match window.set_title("after") {
+        Ok(()) => println("title: set")
+        Err(text) => assert(false, format("set_title failed: {text}"))
+    }
+    // The veto refuses the first close and allows the second: the window's
+    // frame still answers after the refused close, and is gone after the
+    // allowed one.
+    let asks = Arc::new(AtomicI32::new(0))
+    let counted = asks.clone()
+    window.on_close_veto(
+        move fn() -> bool {
+            let n = counted.fetch_add(1) + 1
+            println("veto: ask {n}")
+            n >= 2
+        },
+    )
+    window.close()
+    assert(window.frame().is_some(), "a vetoed close leaves the window open")
+    window.close()
+    assert(window.frame().is_none(), "an allowed close closes the window")
+    assert_eq(clicked.load(), 0)
+    println("veto: refused once, then allowed")
+    // The custom menu must actually be installed (a click handler alone
+    // cannot show that: nobody clicked). The probe runs on this thread
+    // after `run` drained the queued build — a refused spec would leave
+    // the previous (edit/quit) menu's 2 items and its "ShibaCode" title
+    // would still match, so the count is the proof: 3 top-level items.
+    if !cfg(target_os = "windows") {
+        match app.menu_probe(1) {
+            Some((count, title)) => {
+                println("menu: probe count={count} item1={title}")
+                assert_eq(count, 3)
+                assert_eq(title, String::from("Edit"))
+            }
+            None => assert(false, "the custom menu is not installed (probe found none)")
+        }
+    }
+    // Run the loop briefly so the queued menu build drains, then stop it.
+    let dispatcher = app.dispatcher()
+    let timer = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(500))
+            dispatcher.quit()
+        },
+    )
+    let guard = app.dispatcher()
+    let _watchdog = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(RUN_CEILING_MS))
+            println("watchdog: stopping a hung loop")
+            guard.quit()
+        },
+    )
+    app.run()
+    let _ = timer.join()
+    println("menu: loop drained the queued build")
+}

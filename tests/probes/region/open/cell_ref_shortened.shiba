@@ -1,0 +1,3 @@
+use std::cell::Cell
+fn r25<'a>(c: &Cell<&'static str>, s: &'a str) { let d: &Cell<&'a str> = c; d.set(s) }
+fn main() { let c = Cell::new("a"); { let s = String::from("zz"); r25(&c, s.as_str()) }; println("{}", c.get()) }

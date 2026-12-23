@@ -1,0 +1,62 @@
+//! stdout:
+//! 3
+//! 7
+//! 42
+//! 9
+//! exit: 0
+// `Arc::get`/`Rc::get` take no argument in Rust, so `s.get("v")` on an
+// `Arc<Settings>` reaches `Settings::get` through the deref. The port's
+// `Arc::get(&self) -> &T` matches the outer type first, so without the pointer
+// rule the call is `E0713 expected 0 argument(s), found 1` and the message never
+// names `Arc`.
+
+use std::rc::Rc
+use std::sync::Arc
+
+struct Settings {
+    v: i32
+}
+
+impl Settings {
+    fn get(&self, key: &str) -> Option<i32> {
+        if key == "v" {
+            Some(self.v)
+        } else {
+            None
+        }
+    }
+}
+
+// A pointee with a `get` that takes a key, reached through each pointer.
+fn via_arc(s: &Arc<Settings>) -> i32 {
+    s.get("v").unwrap_or(-1)
+}
+
+fn via_rc(s: &Rc<Settings>) -> i32 {
+    s.get("v").unwrap_or(-1)
+}
+
+fn via_box(s: &std::boxed::Box<Settings>) -> i32 {
+    s.get("v").unwrap_or(-1)
+}
+
+// The pointer's own `get` still works where the pointee has no such method:
+// `Arc::get(&self) -> &T` is not in Rust, and a caller that means it
+// gets it.
+struct Plain {
+    n: i32
+}
+
+fn own_get(p: &Arc<Plain>) -> i32 {
+    p.get().n
+}
+
+fn main() {
+    let arc = Arc::new(Settings { v: 3 })
+    let rc = Rc::new(Settings { v: 7 })
+    let boxed = std::boxed::Box::new(Settings { v: 42 })
+    println("{}", via_arc(&arc))
+    println("{}", via_rc(&rc))
+    println("{}", via_box(&boxed))
+    println("{}", own_get(&Arc::new(Plain { n: 9 })))
+}

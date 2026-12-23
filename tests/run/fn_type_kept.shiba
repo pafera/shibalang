@@ -1,0 +1,104 @@
+//! stdout:
+//! l y p n n 3 a 2 3
+//! k l t f l
+//! 3 6 Some("m") c n
+// `fn` types their callables meet.
+fn lit(x: &str) -> &'static str {
+    "l"
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn two<'a>(x: &'a str, y: &str) -> &'a str {
+    x
+}
+
+fn out<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {
+    y
+}
+
+struct K { n: String }
+
+impl K {
+    fn name(&self) -> &str {
+        &self.n
+    }
+    fn pick(&self, o: &str) -> &str {
+        &self.n
+    }
+}
+
+struct T {
+    f: fn(&str) -> &str
+    g: Option<fn(&K) -> &str>
+}
+
+const G: fn(&str) -> &str = lit
+
+const TS: [(&str, fn(&str) -> &str); 2] = [("a", id), ("b", lit)]
+
+static ST: T = T { f: id, g: Some(K::name) }
+
+fn ap(f: fn(&str) -> &str, s: &str) -> usize {
+    f(s).len()
+}
+
+fn keep(f: fn(&'static str) -> usize) -> usize {
+    f("abc")
+}
+
+fn gen<X>(x: &X) -> X where X: Clone {
+    x.clone()
+}
+
+fn mapk(o: Option<&str>) -> Option<&str> {
+    o.map(id)
+}
+
+fn choose(c: bool) -> fn(&str) -> &str {
+    let f: fn(&str) -> &str = id
+    f
+}
+
+fn named<'a>(s: &'a str) -> &'a str {
+    let f: fn(&'a str) -> &'a str = id
+    f(s)
+}
+
+fn main() {
+    let a: fn(&str) -> &str = lit
+    let b: fn(&'static str) -> &'static str = id
+    let c: fn(&str, &str) -> &str = two
+    let d: fn(&K) -> &str = K::name
+    let e: fn(&K, &str) -> &str = K::pick
+    let g: fn(&i64) -> i64 = gen
+    let h: fn(&str) -> &str = fn(x) { x.trim() }
+    let i: fn(&str) -> usize = fn(x) { x.len() }
+    let j: fn(&'static str) -> usize = fn(x) { x.len() }
+    let k: Box<fn(&str) -> &str> = Box::new(id)
+    let l: fn(&str) -> &'static str = lit
+    let k1 = K { n: "n".to_string() }
+    println(
+        "{} {} {} {} {} {} {} {} {}",
+        a("x"),
+        b("y"),
+        c("p", "q"),
+        d(&k1),
+        e(&k1, "z"),
+        g(&3),
+        h(" a "),
+        i("ab"),
+        j("abc"),
+    )
+    println("{} {} {} {} {}", (*k)("k"), G("z"), TS[0].1("t"), (ST.f)("f"), l("m"))
+    println(
+        "{} {} {:?} {} {}",
+        ap(id, "aa") + ap(a, "b"),
+        keep(fn(x) { x.len() }) + keep(i),
+        mapk(Some("m")),
+        choose(true)("c"),
+        named("n"),
+    )
+}

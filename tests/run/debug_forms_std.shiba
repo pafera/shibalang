@@ -1,0 +1,44 @@
+//! stdout:
+//! SystemTime { tv_sec: 5, tv_nsec: 7 }
+//! SystemTime {
+//!     tv_sec: 5,
+//!     tv_nsec: 7,
+//! }
+//! Some(SystemTime { tv_sec: 0, tv_nsec: 0 })
+//! Permissions(FilePermissions { mode: 0o000644 })
+//! Permissions(FilePermissions { mode: 0o100644 (-rw-r--r--) })
+//! Permissions(FilePermissions { mode: 0o040755 (drwxr-xr-x) })
+//! Permissions(FilePermissions { mode: 0o004755 })
+//! Permissions(FilePermissions { mode: 0o120777 (lrwxrwxrwx) })
+//! Permissions(FilePermissions { mode: 0o020666 (crw-rw-rw-) })
+//! Permissions(FilePermissions { mode: 0o010600 (prw-------) })
+//! Permissions(FilePermissions { mode: 0o140700 })
+//! Permissions(FilePermissions { mode: 0o060660 (brw-rw----) })
+//! Permissions(FilePermissions { mode: 0o104755 (-rwsr-xr-x) })
+//! Permissions(FilePermissions { mode: 0o102745 (-rwxr-Sr-x) })
+//! Permissions(FilePermissions { mode: 0o041777 (drwxrwxrwt) })
+//! Permissions(FilePermissions { mode: 0o041776 (drwxrwxrwT) })
+//! Permissions(FilePermissions { mode: 0o101644 (-rw-r--r--) })
+//! Permissions(
+//!     FilePermissions {
+//!         mode: 0o100644 (-rw-r--r--),
+//!     },
+//! )
+//! exit: 0
+// What rustc 1.95 prints for these.
+use std::fs
+use std::time::{Duration, SystemTime}
+
+fn main() {
+    let t = SystemTime::from_epoch(Duration::new(5, 7))
+    println("{t:?}")
+    println("{t:#?}")
+    println("{:?}", Some(SystemTime::UNIX_EPOCH))
+    for mode in [
+        0o644u32, 0o100644, 0o40755, 0o4755, 0o120777, 0o20666, 0o10600, 0o140700, 0o60660,
+        0o104755, 0o102745, 0o41777, 0o41776, 0o101644,
+    ] {
+        println("{:?}", fs::Permissions::from_mode(mode))
+    }
+    println("{:#?}", fs::Permissions::from_mode(0o100644))
+}

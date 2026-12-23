@@ -1,0 +1,61 @@
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! pid ok
+//! Some(0)
+//! Some(3)
+//! hello arg
+//! missing
+//! exit: 0
+//! wasm: skip process spawning (process::run is a P0007 stub on wasm32-wasip1)
+use std::process
+use std::process::Command
+
+fn main() {
+    if process::id() > 0 {
+        println("pid ok")
+    }
+    let mut ok = Command::new("sh")
+    ok.arg("-c")
+    ok.arg("exit 0")
+    match ok.status() {
+        Ok(status) => {
+            println("{:?}", status.code())
+        }
+        Err(_) => {
+            println("failed")
+        }
+    }
+    let mut three = Command::new("sh")
+    three.arg("-c")
+    three.arg("exit 3")
+    match three.status() {
+        Ok(status) => {
+            println("{:?}", status.code())
+        }
+        Err(_) => {
+            println("failed")
+        }
+    }
+    // Every argument must still be alive when the child starts.
+    let mut echo = Command::new("sh")
+    echo.arg("-c")
+    echo.arg("test \"$1 $2\" = \"hello arg\" && echo hello arg")
+    echo.arg("sh")
+    echo.arg("hello")
+    echo.arg("arg")
+    match echo.status() {
+        Ok(_) => {}
+        Err(_) => {
+            println("failed")
+        }
+    }
+    let mut nothing = Command::new("/nonexistent-shiba-program")
+    match nothing.status() {
+        Ok(_) => {
+            println("ran")
+        }
+        Err(_) => {
+            println("missing")
+        }
+    }
+}

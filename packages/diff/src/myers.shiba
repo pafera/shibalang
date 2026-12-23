@@ -1,0 +1,529 @@
+//! Myers' diff over integer ids, a port of `similar` 2.7's `algorithms::myers`
+//! (divide and conquer, linear space, common prefix/suffix trimming, deadline
+//! fallback), `Compact` (shift edits to merge neighbours) and `Replace`.
+use std::time::{Duration, Instant}
+
+/// What an edit does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tag {
+    Equal
+    Delete
+    Insert
+    Replace
+}
+
+/// One edit: `old[old_index..old_index+old_len]` becomes
+/// `new[new_index..new_index+new_len]`. `Equal` has equal lengths, `Delete` a
+/// zero `new_len`, `Insert` a zero `old_len`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Op {
+    pub tag: Tag
+    pub old_index: usize
+    pub old_len: usize
+    pub new_index: usize
+    pub new_len: usize
+}
+
+impl Op {
+    /// One past the last old index.
+    pub fn old_end(&self) -> usize {
+        self.old_index + self.old_len
+    }
+    /// One past the last new index.
+    pub fn new_end(&self) -> usize {
+        self.new_index + self.new_len
+    }
+    fn is_empty(&self) -> bool {
+        self.old_len == 0 && self.new_len == 0
+    }
+    fn add_len(&mut self, n: usize) {
+        match self.tag {
+            Tag::Equal | Tag::Replace => {
+                self.old_len += n
+                self.new_len += n
+            }
+            Tag::Delete => self.old_len += n
+            Tag::Insert => self.new_len += n
+        }
+    }
+    fn sub_len(&mut self, n: usize) {
+        match self.tag {
+            Tag::Equal | Tag::Replace => {
+                self.old_len -= n
+                self.new_len -= n
+            }
+            Tag::Delete => self.old_len -= n
+            Tag::Insert => self.new_len -= n
+        }
+    }
+    fn shift_left(&mut self, n: usize) {
+        self.old_index -= n
+        self.new_index -= n
+    }
+    fn shift_right(&mut self, n: usize) {
+        self.old_index += n
+        self.new_index += n
+    }
+    fn grow_left(&mut self, n: usize) {
+        self.shift_left(n)
+        self.add_len(n)
+    }
+    fn grow_right(&mut self, n: usize) {
+        self.add_len(n)
+    }
+    fn shrink_left(&mut self, n: usize) {
+        self.sub_len(n)
+    }
+    fn shrink_right(&mut self, n: usize) {
+        self.shift_right(n)
+        self.sub_len(n)
+    }
+}
+
+fn equal(old_index: usize, new_index: usize, len: usize) -> Op {
+    Op {
+        tag: Tag::Equal,
+        old_index,
+        old_len: len,
+        new_index,
+        new_len: len,
+    }
+}
+
+fn delete(old_index: usize, old_len: usize, new_index: usize) -> Op {
+    Op {
+        tag: Tag::Delete,
+        old_index,
+        old_len,
+        new_index,
+        new_len: 0,
+    }
+}
+
+fn insert(old_index: usize, new_index: usize, new_len: usize) -> Op {
+    Op {
+        tag: Tag::Insert,
+        old_index,
+        old_len: 0,
+        new_index,
+        new_len,
+    }
+}
+
+/// A time limit: past it the search stops and the rest is a plain replace.
+pub struct Deadline {
+    start: Instant
+    limit: Duration
+}
+
+fn expired(deadline: &Option<Deadline>) -> bool {
+    match deadline {
+        Some(d) => d.start.elapsed() > d.limit
+        None => false
+    }
+}
+
+fn prefix_len(old: &Vec<u32>, os: usize, oe: usize, new: &Vec<u32>, ns: usize, ne: usize) -> usize {
+    let mut n = 0
+    while os + n < oe && ns + n < ne && old[os + n] == new[ns + n] {
+        n += 1
+    }
+    n
+}
+
+fn suffix_len(old: &Vec<u32>, os: usize, oe: usize, new: &Vec<u32>, ns: usize, ne: usize) -> usize {
+    let mut n = 0
+    while oe - n > os && ne - n > ns && old[oe - n - 1] == new[ne - n - 1] {
+        n += 1
+    }
+    n
+}
+
+fn max_d(len1: usize, len2: usize) -> usize {
+    (len1 + len2 + 1) / 2 + 1
+}
+
+/// The furthest-reaching endpoints per diagonal, indexed from `-offset`.
+struct V {
+    offset: i64
+    v: Vec<i64>
+}
+
+impl V {
+    fn new(max_d: usize) -> V {
+        V {
+            offset: max_d as i64,
+            v: vec![0; 2 * max_d],
+        }
+    }
+    fn get(&self, k: i64) -> i64 {
+        self.v[(k + self.offset) as usize]
+    }
+    fn set(&mut self, k: i64, x: i64) {
+        let at = (k + self.offset) as usize
+        self.v[at] = x
+    }
+}
+
+struct Search<'a> {
+    old: &'a Vec<u32>
+    new: &'a Vec<u32>
+    vf: V
+    vb: V
+    deadline: Option<Deadline>
+    out: Vec<Op>
+}
+
+fn find_middle_snake(s: &mut Search, os: usize, oe: usize, ns: usize, ne: usize) -> Option<(
+    usize,
+    usize,
+)> {
+    let n = (oe - os) as i64
+    let m = (ne - ns) as i64
+    let delta = n - m
+    let odd = (delta & 1) == 1
+    s.vf.set(1, 0)
+    s.vb.set(1, 0)
+    let d_max = max_d(n as usize, m as usize) as i64
+    for d in 0..d_max {
+        if expired(&s.deadline) {
+            break
+        }
+        let mut k = d
+        while k >= -d {
+            let mut x = if k == -d || (k != d && s.vf.get(k - 1) < s.vf.get(k + 1)) {
+                s.vf.get(k + 1)
+            } else {
+                s.vf.get(k - 1) + 1
+            }
+            let y = x - k
+            let x0 = x
+            let y0 = y
+            if x < n && y >= 0 && y < m {
+                x += prefix_len(s.old, os + x as usize, oe, s.new, ns + y as usize, ne) as i64
+            }
+            s.vf.set(k, x)
+            if odd && (k - delta).abs() <= d - 1 {
+                if s.vf.get(k) + s.vb.get(-(k - delta)) >= n {
+                    return Some((x0 as usize + os, y0 as usize + ns))
+                }
+            }
+            k -= 2
+        }
+        let mut k = d
+        while k >= -d {
+            let mut x = if k == -d || (k != d && s.vb.get(k - 1) < s.vb.get(k + 1)) {
+                s.vb.get(k + 1)
+            } else {
+                s.vb.get(k - 1) + 1
+            }
+            let mut y = x - k
+            if x < n && y >= 0 && y < m {
+                let adv = suffix_len(
+                    s.old,
+                    os,
+                    os + (n - x) as usize,
+                    s.new,
+                    ns,
+                    ns + (m - y) as usize,
+                ) as i64
+                x += adv
+                y += adv
+            }
+            s.vb.set(k, x)
+            if !odd && (k - delta).abs() <= d {
+                if s.vb.get(k) + s.vf.get(-(k - delta)) >= n {
+                    return Some(((n - x) as usize + os, (m - y) as usize + ns))
+                }
+            }
+            k -= 2
+        }
+    }
+    None
+}
+
+fn conquer(s: &mut Search, os0: usize, oe0: usize, ns0: usize, ne0: usize) {
+    let mut os = os0
+    let mut oe = oe0
+    let mut ns = ns0
+    let mut ne = ne0
+    let pre = prefix_len(s.old, os, oe, s.new, ns, ne)
+    if pre > 0 {
+        s.out.push(equal(os, ns, pre))
+    }
+    os += pre
+    ns += pre
+    let suf = suffix_len(s.old, os, oe, s.new, ns, ne)
+    let suf_old = oe - suf
+    let suf_new = ne - suf
+    oe -= suf
+    ne -= suf
+    if os >= oe && ns >= ne {} else if ns >= ne {
+        s.out.push(delete(os, oe - os, ns))
+    } else if os >= oe {
+        s.out.push(insert(os, ns, ne - ns))
+    } else if let Some((x, y)) = find_middle_snake(s, os, oe, ns, ne) {
+        conquer(s, os, x, ns, y)
+        conquer(s, x, oe, y, ne)
+    } else {
+        s.out.push(delete(os, oe - os, ns))
+        s.out.push(insert(os, ns, ne - ns))
+    }
+    if suf > 0 {
+        s.out.push(equal(suf_old, suf_new, suf))
+    }
+}
+
+/// Raw Myers edits (`Equal`/`Delete`/`Insert` only).
+fn myers(old: &Vec<u32>, new: &Vec<u32>, timeout: Option<Duration>) -> Vec<Op> {
+    let deadline = match timeout {
+        Some(limit) => Some(
+            Deadline {
+                start: Instant::now(),
+                limit,
+            },
+        )
+        None => None
+    }
+    let md = max_d(old.len(), new.len())
+    let mut s = Search {
+        old,
+        new,
+        vf: V::new(md),
+        vb: V::new(md),
+        deadline,
+        out: Vec::new(),
+    }
+    conquer(&mut s, 0, old.len(), 0, new.len())
+    s.out
+}
+
+fn shift_up(ops: &mut Vec<Op>, old: &Vec<u32>, new: &Vec<u32>, start: usize) -> usize {
+    let mut p = start
+    while p > 0 {
+        let prev = ops[p - 1]
+        let this = ops[p]
+        match (this.tag, prev.tag) {
+            (Tag::Insert, Tag::Equal) => {
+                let suf = suffix_len(
+                    old,
+                    prev.old_index,
+                    prev.old_end(),
+                    new,
+                    this.new_index,
+                    this.new_end(),
+                )
+                if suf > 0 {
+                    if p + 1 < ops.len() && ops[p + 1].tag == Tag::Equal {
+                        ops[p + 1].grow_left(suf)
+                    } else {
+                        ops.insert(p + 1, equal(prev.old_end() - suf, this.new_end() - suf, suf))
+                    }
+                    ops[p].shift_left(suf)
+                    ops[p - 1].shrink_left(suf)
+                    if ops[p - 1].is_empty() {
+                        ops.remove(p - 1)
+                        p -= 1
+                    }
+                } else if ops[p - 1].is_empty() {
+                    ops.remove(p - 1)
+                    p -= 1
+                } else {
+                    break
+                }
+            }
+            (Tag::Delete, Tag::Equal) => {
+                let suf = suffix_len(
+                    old,
+                    prev.old_index,
+                    prev.old_end(),
+                    new,
+                    this.new_index,
+                    this.new_end(),
+                )
+                if suf != 0 {
+                    if p + 1 < ops.len() && ops[p + 1].tag == Tag::Equal {
+                        ops[p + 1].grow_left(suf)
+                    } else {
+                        // `similar` sizes this one `old_range.len() - suf`
+                        ops.insert(
+                            p + 1,
+                            equal(prev.old_end() - suf, this.new_end() - suf, prev.old_len - suf),
+                        )
+                    }
+                    ops[p].shift_left(suf)
+                    ops[p - 1].shrink_left(suf)
+                    if ops[p - 1].is_empty() {
+                        ops.remove(p - 1)
+                        p -= 1
+                    }
+                } else if ops[p - 1].is_empty() {
+                    ops.remove(p - 1)
+                    p -= 1
+                } else {
+                    break
+                }
+            }
+            (Tag::Insert, Tag::Delete) | (Tag::Delete, Tag::Insert) => {
+                ops.swap(p - 1, p)
+                p -= 1
+            }
+            (Tag::Insert, Tag::Insert) => {
+                ops[p - 1].grow_right(this.new_len)
+                ops.remove(p)
+                p -= 1
+            }
+            (Tag::Delete, Tag::Delete) => {
+                ops[p - 1].grow_right(this.old_len)
+                ops.remove(p)
+                p -= 1
+            }
+            _ => panic("unexpected tag")
+        }
+    }
+    p
+}
+
+fn shift_down(ops: &mut Vec<Op>, old: &Vec<u32>, new: &Vec<u32>, start: usize) -> usize {
+    let mut p = start
+    while p + 1 < ops.len() {
+        let next = ops[p + 1]
+        let this = ops[p]
+        match (this.tag, next.tag) {
+            (Tag::Insert, Tag::Equal) | (Tag::Delete, Tag::Equal) => {
+                let pre = prefix_len(
+                    old,
+                    next.old_index,
+                    next.old_end(),
+                    new,
+                    this.new_index,
+                    this.new_end(),
+                )
+                if pre > 0 {
+                    if p > 0 && ops[p - 1].tag == Tag::Equal {
+                        ops[p - 1].grow_right(pre)
+                    } else {
+                        ops.insert(p, equal(next.old_index, this.new_index, pre))
+                        p += 1
+                    }
+                    ops[p].shift_right(pre)
+                    ops[p + 1].shrink_right(pre)
+                    if ops[p + 1].is_empty() {
+                        ops.remove(p + 1)
+                    }
+                } else if ops[p + 1].is_empty() {
+                    ops.remove(p + 1)
+                } else {
+                    break
+                }
+            }
+            (Tag::Insert, Tag::Delete) | (Tag::Delete, Tag::Insert) => {
+                ops.swap(p, p + 1)
+                p += 1
+            }
+            (Tag::Insert, Tag::Insert) => {
+                ops[p].grow_right(next.new_len)
+                ops.remove(p + 1)
+            }
+            (Tag::Delete, Tag::Delete) => {
+                ops[p].grow_right(next.old_len)
+                ops.remove(p + 1)
+            }
+            _ => panic("unexpected tag")
+        }
+    }
+    p
+}
+
+/// `Compact`: slide each delete, then each insert, to merge with its neighbours.
+fn compact(ops: &mut Vec<Op>, old: &Vec<u32>, new: &Vec<u32>) {
+    let mut p = 0
+    while p < ops.len() {
+        if ops[p].tag == Tag::Delete {
+            p = shift_up(ops, old, new, p)
+            p = shift_down(ops, old, new, p)
+        }
+        p += 1
+    }
+    let mut p = 0
+    while p < ops.len() {
+        if ops[p].tag == Tag::Insert {
+            p = shift_up(ops, old, new, p)
+            p = shift_down(ops, old, new, p)
+        }
+        p += 1
+    }
+}
+
+/// `Replace`: merge runs of equals, and a delete beside an insert into a replace.
+fn replace(ops: &Vec<Op>) -> Vec<Op> {
+    let mut out: Vec<Op> = Vec::new()
+    let mut eq: Option<Op> = None
+    let mut del: Option<Op> = None
+    let mut ins: Option<Op> = None
+    for &op in ops {
+        match op.tag {
+            Tag::Equal => {
+                flush_del_ins(&mut out, &mut del, &mut ins)
+                eq = match eq {
+                    Some(e) => Some(equal(e.old_index, e.new_index, e.old_len + op.old_len))
+                    None => Some(op)
+                }
+            }
+            Tag::Delete => {
+                flush_eq(&mut out, &mut eq)
+                del = match del {
+                    Some(d) => Some(delete(d.old_index, d.old_len + op.old_len, d.new_index))
+                    None => Some(op)
+                }
+            }
+            Tag::Insert => {
+                flush_eq(&mut out, &mut eq)
+                ins = match ins {
+                    Some(i) => Some(insert(i.old_index, i.new_index, i.new_len + op.new_len))
+                    None => Some(op)
+                }
+            }
+            Tag::Replace => {
+                flush_eq(&mut out, &mut eq)
+                out.push(op)
+            }
+        }
+    }
+    flush_eq(&mut out, &mut eq)
+    flush_del_ins(&mut out, &mut del, &mut ins)
+    out
+}
+
+fn flush_eq(out: &mut Vec<Op>, eq: &mut Option<Op>) {
+    if let Some(e) = eq.take() {
+        out.push(e)
+    }
+}
+
+fn flush_del_ins(out: &mut Vec<Op>, del: &mut Option<Op>, ins: &mut Option<Op>) {
+    if let Some(d) = del.take() {
+        if let Some(i) = ins.take() {
+            out.push(
+                Op {
+                    tag: Tag::Replace,
+                    old_index: d.old_index,
+                    old_len: d.old_len,
+                    new_index: i.new_index,
+                    new_len: i.new_len,
+                },
+            )
+        } else {
+            out.push(d)
+        }
+    } else if let Some(i) = ins.take() {
+        out.push(i)
+    }
+}
+
+/// The edit script turning `old` into `new`, as `similar` captures it.
+pub fn diff_ids(old: &Vec<u32>, new: &Vec<u32>, timeout: Option<Duration>) -> Vec<Op> {
+    let mut ops = myers(old, new, timeout)
+    compact(&mut ops, old, new)
+    replace(&ops)
+}

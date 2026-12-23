@@ -1,0 +1,32 @@
+//! The random-edit gate's package (`random_edits.py`): the shapes of a real program in
+//! a few hundred lines — a table of boxed handlers, work boxed onto a thread,
+//! generic helpers, trait objects and drop glue.
+use std::sync::Arc
+
+use pkg::http::context::Context
+use pkg::http::request::Request
+use pkg::http::router::Router
+use pkg::store::Store
+
+fn main() {
+    let store = Arc::new(Store::new())
+    let context = Context::new(store.clone(), "srv")
+    let router = Router::with_routes()
+    let paths = [
+        "/health",
+        "/put/a/1",
+        "/put/b/22",
+        "/get/a",
+        "/list",
+        "/shell",
+        "/zip",
+        "/sum",
+        "/missing",
+    ]
+    for path in paths {
+        let mut request = Request::new("GET", path)
+        let response = router.dispatch(&context, &mut request)
+        println("{path} {} {}", response.status, response.text())
+    }
+    println("{}", pkg::util::stats::summary(&store.values()))
+}

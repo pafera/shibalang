@@ -1,0 +1,23 @@
+//! stdout:
+//! P0007 true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::thread
+use std::thread::Scope
+
+// A scope inside a spawned thread re-raises a scoped thread's panic with a
+// heap-owned code; the unwind must copy it before the frames drop.
+fn main() {
+    let outer = thread::spawn(move fn() -> i32 {
+        thread::scope(fn(scope: &Scope) {
+            scope.spawn(move fn() -> i32 {
+                panic("scoped boom")
+                0
+            })
+            return
+        })
+        1
+    })
+    let err = outer.join().unwrap_err()
+    println("{} {}", err.code(), err.message().len() > 0)
+}

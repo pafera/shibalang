@@ -1,0 +1,746 @@
+// ! The syntax, the API and the cases a backtracking engine dies on.
+use std::intrinsics
+use std::time::Instant
+
+use pkg::literal::required_class
+use pkg::literal::required_literal
+use pkg::regex::Regex
+use pkg::regex::RegexBuilder
+use pkg::regex::has_uppercase_literal
+
+/// Whether `pattern` matches anywhere in `text`.
+fn matched(pattern: &str, text: &str) -> bool {
+    let regex = Regex::new(pattern).unwrap()
+    regex.is_match(text)
+}
+
+/// The text `pattern` matches in `text`, or `<none>`.
+fn found(pattern: &str, text: &str) -> String {
+    let regex = Regex::new(pattern).unwrap()
+    match regex.find(text) {
+        Some(matched) => {
+            text.slice_range(matched.start, matched.end).to_string()
+        }
+        None => {
+            "<none>"
+        }
+    }
+}
+
+#[test]
+fn literals_and_the_dot() {
+    assert(matched("abc", "xabcx"), "literal")
+    assert(!matched("abc", "ab"), "literal missing")
+    assert(found("a.c", "xabcx") == "abc", "dot")
+    assert(!matched("a.c", "a\nc"), "dot does not cross a newline")
+    assert(matched("(?s)a.c", "a\nc"), "with `s` it does")
+    assert(found("a\\.c", "xa.cx") == "a.c", "escaped dot")
+    assert(matched("a\\*b", "a*b"), "escaped star")
+}
+
+#[test]
+fn classes() {
+    assert(matched("[abc]", "zzbzz"), "class")
+    assert(!matched("[abc]", "zzz"), "class misses")
+    assert(matched("[^abc]", "zzz"), "negated class")
+    assert(!matched("[^abc]", "abc"), "negated class misses")
+    assert(matched("[a-z]+", "abc"), "range")
+    assert(matched("[0-9a-f]+", "cafe"), "two ranges")
+    assert(matched("[\\d-]+", "1-2"), "escape inside a class")
+    assert(matched("\\x41", "A"), "hex escape")
+    assert(matched("[[:alpha:]]", "a") == false, "POSIX classes are not accepted as a match")
+}
+
+#[test]
+fn named_classes_and_negations() {
+    assert(matched("\\d+", "123"), "digit")
+    assert(!matched("\\d", "a"), "not a digit")
+    assert(matched("\\D", "a"), "not a digit")
+    assert(matched("\\w+", "a_1"), "word")
+    assert(!matched("\\w", "-"), "not word")
+    assert(matched("\\s", " "), "space")
+    assert(matched("\\S", "x"), "not space")
+    assert(matched("\\W", "-"), "not word")
+}
+
+#[test]
+fn anchors_and_boundaries() {
+    assert(matched("^abc$", "abc"), "start and end")
+    assert(!matched("^abc$", "xabc"), "start fails")
+    assert(matched("(?m)^b$", "a\nb\nc"), "multiline")
+    assert(matched("\\Aabc\\z", "abc"), "text anchors")
+    assert(matched("\\bfoo\\b", "a foo b"), "word boundary")
+    assert(!matched("\\bfoo\\b", "afoob"), "no boundary inside a word")
+    assert(matched("\\Bfoo", "afoo"), "not a boundary")
+}
+
+#[test]
+fn groups_and_alternation() {
+    assert(found("(a|b)+", "xxababxx") == "abab", "alternation under a plus")
+    assert(found("(?:ab)+", "xababx") == "abab", "non-capturing group")
+    let regex = Regex::new("(\\d{4})-(\\d{2})").unwrap()
+    let captures = regex.captures("on 2024-11").unwrap()
+    assert(captures.group(0, "on 2024-11").unwrap() == "2024-11", "group 0")
+    assert(captures.group(1, "on 2024-11").unwrap() == "2024", "group 1")
+    assert(captures.group(2, "on 2024-11").unwrap() == "11", "group 2")
+    assert(regex.captures_len() == 3, "three groups")
+}
+
+#[test]
+fn an_optional_group_that_did_not_take_part() {
+    let regex = Regex::new("(a)(b)?").unwrap()
+    let captures = regex.captures("a").unwrap()
+    assert(captures.group(1, "a").unwrap() == "a", "group 1")
+    if let Some(_) = captures.group(2, "a") {
+        assert(false, "group 2 did not take part")
+    }
+}
+
+#[test]
+fn named_groups() {
+    let regex = Regex::new("(?P<year>\\d{4})-(?<month>\\d{2})").unwrap()
+    let captures = regex.captures("2024-11").unwrap()
+    let year = regex.group_index("year").unwrap()
+    let month = regex.group_index("month").unwrap()
+    assert(year == 1, "year is group 1")
+    assert(month == 2, "month is group 2")
+    assert(captures.group(year, "2024-11").unwrap() == "2024", "year")
+    assert(captures.group(month, "2024-11").unwrap() == "11", "month")
+    assert(regex.group_names().len() == 2, "two names")
+}
+
+#[test]
+fn repetition_greedy_and_lazy() {
+    assert(found("a*", "aaa") == "aaa", "star")
+    assert(found("a+", "baaa") == "aaa", "plus")
+    assert(found("a?", "b") == "", "question mark matches nothing")
+    assert(found("a{3}", "aaaa") == "aaa", "count")
+    assert(found("a{2,4}", "aaaaa") == "aaaa", "count range")
+    assert(found("a{2,}", "aaaaa") == "aaaaa", "count to the end")
+    assert(found("a+?", "aaa") == "a", "lazy plus")
+    assert(found("<.+?>", "<a><b>") == "<a>", "lazy dot")
+    assert(found("<.+>", "<a><b>") == "<a><b>", "greedy dot")
+}
+
+#[test]
+fn flags_inline_and_scoped() {
+    assert(matched("(?i)abc", "ABC"), "inline case folding")
+    assert(matched("(?i:abc)def", "ABCdef"), "scoped case folding")
+    assert(!matched("(?i:abc)def", "ABC DEF"), "scoped folding ends")
+    assert(matched("(?x) a b c", "abc"), "extended mode ignores spaces")
+    assert(matched("(?i)[a-c]+", "ABC"), "folding inside a class")
+}
+
+#[test]
+fn unicode_case_folding() {
+    assert(matched("(?i)é", "É"), "a non-ASCII literal folds")
+    assert(matched("(?i)É", "é"), "and the other way round")
+    assert(!matched("é", "É"), "without `i` it does not")
+    assert(matched("(?i)[é-ü]", "É"), "a class range folds")
+    // Greek sigma, final sigma and capital sigma are one class.
+    assert(matched("(?i)σ", "Σ"), "a class's capital")
+    assert(matched("(?i)σ", "ς"), "a class's final form")
+    assert(matched("(?i)[σ]", "Σ"), "and inside a class")
+    // ſ U+017F is the long s: it folds to `s`, not the other way round.
+    assert(matched("(?i)s", "ſ"), "a long s folds to s")
+    assert(matched("(?i)[a-z]", "ſ"), "and is inside a folded range")
+    // U+212A KELVIN SIGN folds to `k`.
+    assert(matched("(?i)k", "K"), "the Kelvin sign folds to k")
+    assert(matched("(?i)ǅ", "ǆ"), "a title-case digraph")
+    assert(!matched("(?i)[^é]", "É"), "a negated class folds too")
+    assert(matched("(?i)[^é]", "a"), "and still matches the rest")
+    assert(!matched("(?i)ß", "ss"), "simple folding only: ß is not ss")
+}
+
+#[test]
+fn find_iter_walks_every_match() {
+    let regex = Regex::new("\\d+").unwrap()
+    let all = regex.find_iter("a1 b22 c333")
+    assert(all.len() == 3, "three matches")
+    assert(all[0].start == 1 && all[0].end == 2, "first")
+    assert(all[2].start == 8 && all[2].end == 11, "last")
+    let captures = regex.captures_iter("a1 b22")
+    assert(captures.len() == 2, "two capture sets")
+}
+
+#[test]
+fn replace_and_replace_all() {
+    let regex = Regex::new("(\\w+)@(\\w+)").unwrap()
+    assert(regex.replace("mail a@b and c@d", "$2:$1") == "mail b:a and c@d", "the first match only")
+    assert(regex.replace_all("mail a@b and c@d", "$2:$1") == "mail b:a and d:c", "every match")
+    assert(regex.replace_all("mail a@b", "${1}-${2}") == "mail a-b", "braced numbers")
+    assert(regex.replace_all("mail a@b", "$$1") == "mail $1", "a literal dollar")
+    let named = Regex::new("(?P<word>\\w+)").unwrap()
+    assert(named.replace_all("one two", "<$word>") == "<one> <two>", "named group")
+}
+
+#[test]
+fn split_cuts_at_each_match() {
+    let regex = Regex::new(",\\s*").unwrap()
+    let parts = regex.split("a, b,c")
+    assert(parts.len() == 3, "three parts")
+    assert(parts[0] == "a", "first")
+    assert(parts[1] == "b", "second")
+    assert(parts[2] == "c", "third")
+    let empty = Regex::new("x").unwrap()
+    let one = empty.split("abc")
+    assert(one.len() == 1 && one[0] == "abc", "no match, one part")
+}
+
+#[test]
+fn as_str_keeps_the_pattern() {
+    let regex = Regex::new("a+b").unwrap()
+    assert(regex.as_str() == "a+b", "as_str")
+}
+
+#[test]
+fn bad_patterns_are_refused() {
+    let cases = ["(", "[a", "a{2,1}", "\\p{", "\\p{Nope}", "\\p", "*a", "(?Q)a", "a)"]
+    for &case in &cases {
+        if let Ok(_) = Regex::new(case) {
+            assert(false, "a bad pattern was accepted")
+        }
+    }
+}
+
+#[test]
+fn unicode_properties() {
+    assert(matched("\\p{L}", "é"), "a letter")
+    assert(matched("\\p{Lu}", "É"), "an upper-case letter")
+    assert(!matched("\\p{Lu}", "é"), "a lower-case letter is not Lu")
+    assert(matched("\\p{Greek}", "α"), "a Greek letter")
+    assert(!matched("\\p{Greek}", "a"), "Latin a is not Greek")
+    assert(matched("\\p{sc=Greek}", "α"), "the script namespace")
+    assert(matched("\\p{Script:Han}", "漢"), "a script by its long key")
+    assert(matched("\\p{gc=Nd}", "٣"), "a digit above ASCII")
+    assert(!matched("\\p{Nd}", "a"), "a letter is not a digit")
+    assert(matched("\\p{Decimal_Number}", "٣"), "the long name")
+    assert(matched("\\P{L}", "3"), "the negation takes what the class does not")
+    assert(!matched("\\P{L}", "a"), "and not what it does")
+    assert(matched("\\p{^L}", "3"), "a leading ^ negates too")
+    assert(matched("\\p{Alphabetic}", "a"), "a binary property")
+    assert(matched("\\p{white space}", " "), "case and separators do not matter")
+    assert(matched("\\p{ any }", "x"), "spaces neither")
+    assert(matched("\\p{Latin}", "a"), "a Latin letter")
+    assert(matched("(?i)\\p{Lu}", "é"), "(?i) folds the class")
+    assert(matched("[\\p{L}\\d]", "5"), "a property inside a class")
+    assert(!matched("[\\p{L}]", "5"), "and it narrows the class")
+    assert(matched("\\p{Any}", "\u{10FFFF}"), "Any is everything")
+    assert(matched("\\p{Uppercase}", "A"), "a binary property from the UCD")
+    assert(!matched("\\p{Uppercase}", "a"), "and its complement")
+    assert(matched("\\p{Upper}", "A"), "the short alias")
+    assert(matched("\\p{Alpha}", "é"), "Alphabetic includes non-ASCII letters")
+    assert(matched("\\p{Emoji}", "😀"), "an emoji")
+    assert(!matched("\\p{Emoji}", "A"), "a letter is not an emoji")
+    assert(matched("\\p{Grapheme_Base}", "a"), "a derived property")
+    assert(matched("\\p{XID_Start}", "a"), "an identifier start")
+    assert(!matched("\\p{XID_Start}", "0"), "a digit does not start one")
+    assert(matched("\\p{Dash}", "-"), "a punctuation property")
+    assert(matched("\\p{Hex_Digit}", "f"), "Hex_Digit")
+    assert(!matched("\\p{Hex_Digit}", "g"), "and not g")
+}
+
+#[test]
+// Every `\p{…}` spelling this package accepts, against the code points
+// `regex` 1.12.4 puts in that class (`fixtures/properties.txt`, written by
+// `tools/gen_properties.rs`).
+fn every_property_matches_the_crate() {
+    let text = include_str("../fixtures/properties.txt")
+    let mut checked = 0
+    let mut failures = 0
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect()
+        if parts.len() != 2 {
+            continue
+        }
+        let pattern = parts[0]
+        let Ok(regex) = Regex::new(pattern) else {
+            failures += 1
+            continue
+        }
+        for hex in parts[1].split(',') {
+            let Ok(code) = u32::from_str_radix(hex, 16) else {
+                continue
+            }
+            let Some(found) = char::from_u32(code) else {
+                continue
+            }
+            let mut one = String::new()
+            one.push(found)
+            if !regex.is_match(&one) {
+                failures += 1
+            }
+            checked += 1
+        }
+    }
+    assert(checked > 4000, "the fixture is replayed")
+    assert(failures == 0, "every property holds what the crate puts in it")
+}
+
+#[test]
+fn a_property_name_is_not_an_uppercase_literal() {
+    assert(!has_uppercase_literal("\\p{Lu}"), "a property name is not a literal")
+    assert(!has_uppercase_literal("[\\p{Lu}]"), "nor inside a class")
+    assert(has_uppercase_literal("\\p{Lu}A"), "a literal A still is")
+    assert(has_uppercase_literal("[A]"), "a class member is")
+    assert(has_uppercase_literal("foo.EXE"), "a name is")
+}
+
+#[test]
+fn a_pathological_pattern_stays_linear() {
+    // Doubling the input must not quadruple the time. The floor is 20 ms
+    // because a required-literal pattern answers in microseconds, and a
+    // quadratic engine on 20 kB would take far longer than that. The
+    // runs alternate short and long so load hits both, and only three
+    // failing attempts in a row fail (a backtracking engine is exponential
+    // here and fails every attempt).
+    let cases = ["(a*)*b", "(a|a)*b", "(a+)+b"]
+    let short_text = repeated_a(10000)
+    let long_text = repeated_a(20000)
+    for &case in &cases {
+        let regex = Regex::new(case).unwrap()
+        let mut linear = false
+        for attempt in 0..3 {
+            let (short, long) = fastest_no_match(&regex, &short_text, &long_text)
+            if long < short * 4 + 20000 {
+                linear = true
+                break
+            }
+        }
+        assert(linear, "a Pike VM does not backtrack")
+    }
+}
+
+fn repeated_a(n: usize) -> String {
+    let mut text = String::new()
+    for i in 0..n {
+        text.push('a')
+    }
+    text
+}
+
+// Fastest of 5 alternating runs over each text, in microseconds.
+fn fastest_no_match(regex: &Regex, short_text: &str, long_text: &str) -> (u64, u64) {
+    let mut short = u64::MAX
+    let mut long = u64::MAX
+    for run in 0..5 {
+        short = short.min(time_no_match(regex, short_text))
+        long = long.min(time_no_match(regex, long_text))
+    }
+    (short, long)
+}
+
+fn time_no_match(regex: &Regex, text: &str) -> u64 {
+    let started = Instant::now()
+    let result = regex.is_match(text)
+    let elapsed = started.elapsed().as_micros_u64()
+    assert(!result, "no match")
+    elapsed
+}
+
+#[test]
+fn empty_matches_advance() {
+    let regex = Regex::new("").unwrap()
+    let all = regex.find_iter("abc")
+    assert(all.len() == 4, "one before each byte and one at the end")
+    let star = Regex::new("b*").unwrap()
+    let every = star.find_iter("abba")
+    assert(every.len() >= 3, "the empty matches advance")
+}
+
+fn refused(pattern: &str) -> bool {
+    Regex::new(pattern).is_err()
+}
+
+#[test]
+fn deep_empty_loops_do_not_overflow_the_stack() {
+    // 100 000 optional atoms in a row: `add_thread` once recursed through each.
+    let regex = Regex::new("(?:(?:a?){1000}){50}").unwrap()
+    assert(regex.is_match("aaa"), "matches")
+    assert(found("(?:(?:a?){1000}){50}b", "xaab") == "aab", "and finds")
+}
+
+#[test]
+fn the_builder_limits_size_and_nesting() {
+    let mut deep = String::new()
+    let mut i = 0
+    while i < 251 {
+        deep.push('(')
+        i += 1
+    }
+    deep.push('a')
+    i = 0
+    while i < 251 {
+        deep.push(')')
+        i += 1
+    }
+    assert(refused(&deep), "251 groups deep")
+    assert(RegexBuilder::new(&deep).nest_limit(300).build().is_ok(), "a raised limit")
+    let mut deeper = String::new()
+    i = 0
+    while i < 100000 {
+        deeper.push('(')
+        i += 1
+    }
+    assert(refused(&deeper), "100 000 groups deep")
+    assert(refused("(?:(?:(?:a{1000}){1000}){1000})"), "a billion instructions")
+    assert(refused("(?:a{1000}){1000}"), "a million instructions")
+    assert(RegexBuilder::new("a{1000}").size_limit(100).build().is_err(), "a small limit")
+    assert(RegexBuilder::new("a{10}").size_limit(100000).build().is_ok(), "within the limit")
+}
+
+// The accounting matches regex 1.12.4 on the cases its 10 MiB limit
+// decides, which is the NFA builder's own byte count (`fixtures/size_limit.txt`
+// replays the whole table).
+#[test]
+fn the_size_limit_rejects_what_rust_rejects() {
+    assert(RegexBuilder::new("\\w{1000}").build().is_err(), "a word class a thousand times")
+    assert(RegexBuilder::new("\\p{L}{1000}").build().is_err(), "letters a thousand times")
+    assert(RegexBuilder::new("a{1000}{1000}").build().is_err(), "nested counts")
+    assert(RegexBuilder::new("[\\p{Greek}\\p{Latin}]{500}").build().is_ok(), "two scripts")
+    assert(RegexBuilder::new("a{1000}").build().is_ok(), "a thousand literals")
+    assert(RegexBuilder::new(".{1000}").build().is_ok(), "any, a thousand times")
+    assert(RegexBuilder::new("\\d{1000}").build().is_ok(), "digits, a thousand times")
+    // `\w` costs 49 940 bytes a copy, so 209 fit and 210 do not, as in Rust.
+    assert(RegexBuilder::new("\\w{200}").build().is_ok(), "a word class two hundred times")
+    assert(RegexBuilder::new("\\w{209}").build().is_ok(), "two hundred and nine")
+    assert(RegexBuilder::new("\\w{210}").build().is_err(), "two hundred and ten is above")
+    let error = RegexBuilder::new("\\w{300}").build().unwrap_err()
+    assert_eq(error.message(), "Compiled regex exceeds size limit of 10485760 bytes.".to_string())
+    let raised = RegexBuilder::new("\\w{300}").size_limit(1000000).build().unwrap_err()
+    assert_eq(raised.message(), "Compiled regex exceeds size limit of 1000000 bytes.".to_string())
+    assert(
+        RegexBuilder::new("\\w{1000}").size_limit(1073741824).build().is_ok(),
+        "a raised limit accepts it",
+    )
+}
+
+// The limit accepts and refuses exactly what `regex` 1.12.4 does, with its
+// message (`fixtures/size_limit.txt`, written by `tools/gen_size_limit.rs`).
+#[test]
+fn the_size_limit_matches_the_crate() {
+    let text = include_str("../fixtures/size_limit.txt")
+    let mut checked = 0
+    let mut failures = 0
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect()
+        if parts.len() < 2 {
+            continue
+        }
+        let pattern = parts[0]
+        checked += 1
+        let built = Regex::new(pattern)
+        if parts[1] == "ok" {
+            if built.is_err() {
+                failures += 1
+            }
+        } else if let Err(error) = built {
+            if error.message() != parts[2] {
+                failures += 1
+            }
+        } else {
+            failures += 1
+        }
+    }
+    assert(checked > 80, "the fixture is replayed")
+    assert(failures == 0, "the size limit is the crate's")
+}
+
+// A counted repetition may follow a repetition, as Rust parses it.
+#[test]
+fn a_counted_repetition_may_repeat() {
+    let six = Regex::new("a{2}{3}").unwrap()
+    assert(six.is_match("aaaaaa"), "six a")
+    assert(!six.is_match("aa"), "not two")
+    assert(matched("a{2}{3}", "xaaaaaax"), "six in the middle")
+}
+
+#[test]
+fn repetition_counts_are_capped() {
+    assert(refused("a{4294967296}"), "a count that wraps to 0")
+    assert(refused("a{4294967297}"), "a count that wraps to 1")
+    assert(refused("a{1001}"), "above 1000")
+    assert(refused("a{0,1001}"), "an upper bound above 1000")
+    assert(!refused("a{1000}"), "1000")
+    assert(found("a{x}", "a{x}") == "a{x}", "a brace that is not a count")
+}
+
+#[test]
+fn an_empty_match_never_splits_a_char() {
+    let empty = Regex::new("").unwrap()
+    assert(empty.replace_all("é", "-") == "-é-", "replace_all")
+    assert(empty.replace("é", "-") == "-é", "the first only")
+    let all = empty.find_iter("aé")
+    assert(all.len() == 3, "before a, before é, at the end")
+    assert(all[2].start == 3, "the end")
+    let parts = Regex::new("x*").unwrap().split("éxé")
+    assert(parts.len() == 2 && parts[0] == "é" && parts[1] == "é", "split")
+    let kept = Regex::new("x*").unwrap().split("axb")
+    assert(kept.len() == 2 && kept[0] == "a" && kept[1] == "b", "split keeps the text")
+    assert(Regex::new("x*").unwrap().captures_iter("日本").len() == 3, "captures_iter")
+}
+
+#[test]
+fn an_inline_flag_reaches_past_alternation() {
+    assert(matched("(?i)a|b", "B"), "after `|`")
+    assert(matched("x(?i)a|b", "B"), "a flag after an atom")
+    assert(!matched("(?:(?i)a)|b", "B"), "scoped to its group")
+    assert(matched("(?:(?i)a|b)", "B"), "to the end of its group")
+    assert(!matched("(?i)a|(?-i)b", "B"), "and turned off again")
+}
+
+#[test]
+fn templates_keep_non_ascii_text() {
+    let regex = Regex::new("(\\w+)").unwrap()
+    assert(regex.replace("abc", "«$1» é") == "«abc» é", "copied by char")
+    assert(regex.replace("abc", "$99999999999999999999999") == "", "a huge group number")
+}
+
+#[test]
+fn named_classes_are_unicode() {
+    assert(matched("\\d", "٣"), "an Arabic-Indic digit is a digit")
+    assert(!matched("\\d", "a"), "a letter is not a digit")
+    assert(matched("\\w", "é"), "a non-ASCII letter is a word char")
+    assert(matched("\\w", "٣"), "a digit is a word char")
+    assert(!matched("\\W", "é"), "a non-ASCII letter is not \\W")
+    assert(matched("\\s", "\u{00a0}"), "a no-break space is space")
+    assert(!matched("\\s", "1"), "a digit is not space")
+    assert(matched("\\bé", "é"), "a word boundary before a non-ASCII word")
+    assert(!matched("\\bé", "aé"), "no boundary inside a word")
+}
+
+#[test]
+fn a_named_class_in_brackets_is_the_class_it_names() {
+    assert(matched("^[\\d]$", "1"), "a digit")
+    assert(!matched("^[\\d]$", "a"), "not a letter")
+    assert(matched("^[\\s]$", " "), "a space")
+    assert(!matched("^[\\s]$", "1"), "not a digit")
+    assert(matched("^[\\w]$", "a"), "a word char")
+    assert(!matched("^[\\w]$", " "), "not a space")
+    assert(matched("^[\\d]$", "٣"), "a non-ASCII digit in a class")
+    assert(!matched("^[\\D]$", "1"), "a negated digit class")
+}
+
+#[test]
+fn classes_and_the_dot_match_whole_chars() {
+    assert(found("[^a]", "é") == "é", "a negated class")
+    assert(found(".", "日") == "日", "the dot")
+    assert(found(".", "😀") == "😀", "a four-byte char")
+    assert(found("[^a]+", "aé日b") == "é日b", "a run")
+    assert(!matched("\\W", "é"), "a non-ASCII letter is a word char")
+    assert(found("\\W", " ") == " ", "a negated named class")
+    assert(found("[é-ü]+", "aéüb") == "éü", "a non-ASCII range")
+    assert(found("[é]", "xé") == "é", "a non-ASCII char in a class")
+    assert(!matched("[^é]", "é"), "negating a non-ASCII char")
+    assert(found("é+", "ééx") == "éé", "a repeated char")
+    assert(found("(?i)é", "é") == "é", "a folded non-ASCII literal")
+    assert(found("\\xE9", "é") == "é", "a hex escape is a char")
+    let not_a = Regex::new("[^a]").unwrap()
+    assert(not_a.replace_all("aéb", "-") == "a--", "replace_all")
+    let parts = not_a.split("aéa")
+    assert(parts.len() == 2 && parts[0] == "a" && parts[1] == "a", "split")
+    let dots = Regex::new(".").unwrap().find_iter("é日")
+    assert(dots.len() == 2 && dots[1].start == 2 && dots[1].end == 5, "find_iter")
+    // `é` is a word char, so the only non-boundary is between `a` and `é`;
+    // the byte in the middle of `é` is not a place a match may start.
+    assert(Regex::new("\\B").unwrap().replace_all("aé", "-") == "a-é", "no empty match mid-char")
+}
+
+#[test]
+fn searches_that_share_a_cache_stay_apart() {
+    let regex = Regex::new("(a)|b").unwrap()
+    let all = regex.captures_iter("ab")
+    assert(all.len() == 2, "two matches")
+    assert(all[1].start(1).is_none(), "the second match has no group 1")
+    let skip = Regex::new("x(\\d)").unwrap()
+    let found = skip.captures_iter("   x1 yyx2 x")
+    assert(found.len() == 2 && found[1].start(1).unwrap() == 9, "a skip to the first byte")
+    assert(Regex::new("\\bx").unwrap().find_iter("ax x").len() == 1, "an assertion after a skip")
+}
+
+/// A xorshift64 step.
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    *state = x
+    x
+}
+
+/// Run `pattern` over a few texts; refusing it is fine, panicking is not.
+fn exercise(pattern: &str) {
+    if let Ok(regex) = Regex::new(pattern) {
+        let texts = ["", "ab", "aB(b)|aa{2}", "xyz 123_ab\n"]
+        for &text in &texts {
+            let _ = regex.find_iter(text)
+            let _ = regex.replace_all(text, "<$1$name>")
+            let _ = regex.split(text)
+        }
+        let _ = regex.find_iter("é日本")
+    }
+}
+
+#[test]
+fn hostile_patterns_never_panic() {
+    let alphabet = "ab()|*+?{}[]^$.\\0123,-:?iPmsx<>dwsBbAzn ".as_bytes()
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 16) as usize
+        let mut bytes = Vec::new()
+        for i in 0..length {
+            bytes.push(alphabet[(next(&mut state) % alphabet.len() as u64) as usize])
+        }
+        exercise(&String::from_utf8(bytes).unwrap())
+        round += 1
+    }
+    let valid = "(?P<name>a+|[b-d]{2,3})(?i:x)?\\b$".as_bytes()
+    round = 0
+    while round < 3000 {
+        let mut bytes = valid.to_vec()
+        let at = (next(&mut state) % bytes.len() as u64) as usize
+        bytes[at] = alphabet[(next(&mut state) % alphabet.len() as u64) as usize]
+        exercise(&String::from_utf8(bytes).unwrap())
+        round += 1
+    }
+}
+
+/// About 0.9 MB of text: words, a date and an address per line.
+fn haystack() -> String {
+    let mut text = String::new()
+    for i in 0..20000 {
+        text.push_str("lorem ipsum dolor sit amet 2026-11-06 x@y.zz ")
+    }
+    text
+}
+
+#[bench]
+pub fn no_match_0_9_mb(b: &mut Bencher) {
+    let regex = Regex::new("[a-z]+@[a-z]+\\.com").unwrap()
+    let text = haystack()
+    b.iter(fn() -> i64 { black_box(regex.find_iter(&text).len() as i64) })
+}
+
+#[bench]
+pub fn four_groups_0_9_mb(b: &mut Bencher) {
+    let regex = Regex::new("([a-z]+) (\\d{4})-(\\d{2})-(\\d{2})").unwrap()
+    let text = haystack()
+    b.iter(fn() -> i64 { black_box(regex.captures_iter(&text).len() as i64) })
+}
+
+#[test]
+fn escape_quotes_the_meta_characters() {
+    let pattern = pkg::regex::escape("a.b*c")
+    let regex = Regex::new(&pattern).unwrap()
+    assert(regex.is_match("a.b*c"), "the text as written")
+    assert(!regex.is_match("axbxc"), "not a wildcard")
+}
+
+#[test]
+fn has_uppercase_literal_sees_case() {
+    assert(pkg::regex::has_uppercase_literal("Foo"), "an upper-case literal")
+    assert(!pkg::regex::has_uppercase_literal("foo"), "no case")
+    assert(!pkg::regex::has_uppercase_literal("(?i)Foo"), "folding is not a literal")
+    assert(!pkg::regex::has_uppercase_literal("\\W"), "an escape is not a literal")
+    assert(pkg::regex::has_uppercase_literal("[A-Z]"), "a range names upper case")
+}
+
+#[test]
+fn bytes_that_are_not_utf8_still_match() {
+    let regex = Regex::new("ab.*").unwrap()
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.push(97)
+    bytes.push(98)
+    bytes.push(255)
+    assert(regex.is_match_bytes(bytes.as_slice()), "a stray byte is just a byte")
+}
+
+// ---- the literal prefilter ------------------------------------------------
+/// Whether two byte slices hold the same bytes.
+fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    for (at, &item) in left.iter().enumerate() {
+        if item != right[at] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn a_required_literal_is_what_every_match_holds() {
+    assert(same(required_literal(b"\\w+@\\w+").as_slice(), b"@"), "an at sign")
+    assert(same(required_literal(b"abc").as_slice(), b"abc"), "the whole run")
+    assert(same(required_literal(b"ab*c").as_slice(), b"c"), "past a star")
+    assert(same(required_literal(b"[0-9]+abc").as_slice(), b"abc"), "past a class")
+    assert(same(required_literal(b"a.c").as_slice(), b"a"), "before a dot")
+    assert(same(required_literal(b"^prefix$").as_slice(), b"prefix"), "anchored")
+    assert(same(required_literal(b"fn\\s+main").as_slice(), b"main"), "past \\s")
+}
+
+#[test]
+fn a_literal_that_is_not_required_is_empty() {
+    // An alternation, an optional run, a case-insensitive group, a property:
+    // none of these may be searched for.
+    assert(required_literal(b"a|b").is_empty(), "alternation")
+    assert(required_literal(b"ab?").is_empty(), "optional")
+    assert(required_literal(b"(?:abc)*").is_empty(), "zero or more")
+    assert(same(required_literal(b"a{0,3}b").as_slice(), b"b"), "past a count")
+    assert(required_literal(b"(?i)abc").is_empty(), "case-insensitive")
+    assert(required_literal(b"(?x) a b").is_empty(), "extended")
+    assert(required_literal(b"\\p{L}").is_empty(), "a property")
+    assert(required_literal(b"\\x41").is_empty(), "a hex escape")
+}
+
+#[test]
+fn the_prefilter_does_not_change_what_matches() {
+    // Every one of these has a required literal, and the match is past the
+    // first occurrence of it in the haystack.
+    let hay = "xx@yy then zz@ww"
+    assert(found("\\w+@\\w+", hay) == "xx@yy", "the first email")
+    let regex = Regex::new("\\w+@\\w+").unwrap()
+    let from = regex.find_from(hay, 3).unwrap()
+    assert_eq(from.start, 11)
+    assert(!regex.is_match("no at sign here"), "no match without the literal")
+    assert(!regex.is_match(""), "no match in nothing")
+}
+
+#[test]
+fn a_reused_cache_answers_the_same_as_a_fresh_one() {
+    let regex = Regex::new("(\\w+)@(\\w+)").unwrap()
+    let mut cache = regex.cache()
+    assert(regex.is_match_bytes_with(b"xx@yy", &mut cache), "a match")
+    assert(!regex.is_match_bytes_with(b"no at sign", &mut cache), "no match")
+    assert(regex.is_match_bytes_with(b"xx@yy", &mut cache), "the same cache again")
+    let from = regex.find_from_bytes_with(b"xx@yy zz@ww", 3, &mut cache).unwrap()
+    assert_eq(from.start, 6)
+    assert_eq(from.end, 11)
+    // A captures cache tracks every group; the match cache tracks only group 0.
+    let mut captures_cache = regex.captures_cache()
+    let captures = regex.captures_from_bytes_with(b"xx@yy", 0, &mut captures_cache).unwrap()
+    assert_eq(captures.start(1).unwrap(), 0)
+    assert_eq(captures.end(2).unwrap(), 5)
+    assert(captures.start(3).is_none(), "no third group")
+}
+
+#[test]
+fn a_class_every_match_eats_one_byte_of() {
+    assert(same(required_class(b"^[0-9]+$").as_slice(), b"0123456789"), "digits")
+    assert(same(required_class(b"[abc]x").as_slice(), b"abc"), "three letters")
+    // A Unicode class has no ASCII member every match must hold.
+    assert(required_class(b"\\d+").is_empty(), "Unicode digits")
+    assert(required_class(b"[^0-9]").is_empty(), "negated")
+    assert(required_class(b"[0-9]*x").is_empty(), "optional")
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn compile() -> Result<Regex, Error> {
+        Ok(Regex::new("a(")?)
+    }
+    let shown = Regex::new("a(").err().unwrap().message
+    assert_eq(compile().err().unwrap().to_string(), shown)
+}

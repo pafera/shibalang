@@ -1,0 +1,6 @@
+// The only way a diagnostic's type differs from `Ty::display`: an unconstrained
+// literal is `{integer}` or `{float}`, never `_` (`check.rs::show`).
+fn main() {
+    let x = 1
+    let y: bool = x //~ E0710 5:19
+}

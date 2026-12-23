@@ -1,0 +1,49 @@
+//! stdout:
+//! 7
+//! [hi]
+//! 0 1 0
+//! drop 4
+//! 2 4 3
+//! 1 0
+//! 9
+//! drop 4
+//! exit: 0
+// The counts that accept a non-`Copy` operand, and a `const` path.
+struct D {
+    n: i32
+}
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn copy_param<T: Copy>(x: T) -> [T; 2] {
+    [x; 2]
+}
+
+fn main() {
+    let a = [Box::new(7); 1]
+    println("{}", a[0])
+    let s = [String::from("hi"); 1]
+    println("[{}]", s[0])
+    // A `const` path is copied, not moved.
+    let mut c = [E; 3]
+    c[1].push(5)
+    println("{} {} {}", c[0].len(), c[1].len(), c[2].len())
+    // A count of 0 drops its operand at once; a count of 1 drops it once.
+    let _zero = [D { n: 4 }; 0]
+    println("{} {} {}", copy_param(4).len(), [0u8; 4].len(), [(1, 2.0); 3].len())
+    let mut n = [None; 3]
+    n[0] = Some(1)
+    let f = [Default::default(); 3]
+    let b: f64 = f[0]
+    println("{} {}", n[0].unwrap(), b)
+    let cl = fn(x: i32) -> i32 { x + 1 }
+    let arr = [cl; 3]
+    println("{}", arr[0](4) + arr[1](5) + arr[2](6) - 9)
+    let _one = [D { n: 4 }; 1]
+}
+
+const E: Vec<i32> = Vec::new()

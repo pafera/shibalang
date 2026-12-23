@@ -1,0 +1,22 @@
+//! A derive that cannot hold is refused at its argument.
+
+//~ E0504 4:21
+#[derive(PartialEq, Eq)]
+struct Measured {
+    weight: f64
+}
+
+//~ E0504 10:21
+#[derive(PartialEq, Ord, Eq)]
+struct Ranked {
+    rank: i32
+}
+
+//~ E0504 16:10
+#[derive(Eq)]
+enum Level {
+    Low
+}
+
+fn main() {
+}

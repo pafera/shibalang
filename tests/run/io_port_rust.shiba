@@ -1,0 +1,75 @@
+//! `BufWriter`/`BufReader` methods and `io::Error::from(ErrorKind)`; output is rustc's.
+//! stdout:
+//! 0 4
+//! 2 [99, 100, 101]
+//! 15
+//! 16
+//! 1
+//! "a\n" 2 2
+//! operation would block | Kind(WouldBlock) | true
+//! entity not found
+//! permission denied
+//! unexpected end of file
+//! entity already exists
+//! invalid data
+//! other error
+//! connection refused
+//! connection reset
+//! connection aborted
+//! not connected
+//! address in use
+//! address not available
+//! broken pipe
+//! invalid input parameter
+//! timed out
+//! operation interrupted
+//! not a directory
+//! is a directory
+//! directory not empty
+//! read-only filesystem or storage medium
+//! write zero
+//! unsupported
+//! out of memory
+//! "hello" 0
+//! "ab\ncd\n" 6
+//! "y\n" 2
+use std::io::{self, BufRead, BufReader, BufWriter, Cursor, ErrorKind, Read, Write};
+fn main() {
+    let mut o = BufWriter::with_capacity(4, Vec::new());
+    o.write_all(b"ab").unwrap();
+    println!("{} {}", o.get_ref().len(), o.capacity());
+    o.write_all(b"cde").unwrap();
+    println!("{} {:?}", o.get_ref().len(), o.buffer());
+    o.write_all(b"0123456789").unwrap();
+    println!("{}", o.get_mut().len());
+    o.write_all(b"z").unwrap();
+    println!("{}", o.into_inner().unwrap().len());
+    let mut b = BufReader::new(Cursor::new(vec![1u8, 2, 3]));
+    b.get_mut().set_position(1);
+    println!("{}", b.get_ref().position());
+    let mut r = BufReader::with_capacity(2, Cursor::new(b"a\nb".to_vec()));
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    println!("{:?} {} {}", line, r.capacity(), r.get_ref().position());
+    let e = io::Error::from(ErrorKind::WouldBlock);
+    println!("{} | {:?} | {}", e, e, matches!(e.kind(), ErrorKind::WouldBlock));
+    for k in [ErrorKind::NotFound, ErrorKind::PermissionDenied, ErrorKind::UnexpectedEof, ErrorKind::AlreadyExists, ErrorKind::InvalidData, ErrorKind::Other, ErrorKind::ConnectionRefused, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted, ErrorKind::NotConnected, ErrorKind::AddrInUse, ErrorKind::AddrNotAvailable, ErrorKind::BrokenPipe, ErrorKind::InvalidInput, ErrorKind::TimedOut, ErrorKind::Interrupted, ErrorKind::NotADirectory, ErrorKind::IsADirectory, ErrorKind::DirectoryNotEmpty, ErrorKind::ReadOnlyFilesystem, ErrorKind::WriteZero, ErrorKind::Unsupported, ErrorKind::OutOfMemory] {
+        println!("{}", io::Error::from(k));
+    }
+    let mut none = BufReader::with_capacity(0, Cursor::new(b"hello".to_vec()));
+    let mut all = String::new();
+    let mut bytes = Vec::new();
+    none.read_to_end(&mut bytes).unwrap();
+    all.push_str(&String::from_utf8_lossy(&bytes));
+    println!("{all:?} {}", none.capacity());
+    let mut zero = BufReader::with_capacity(0, Cursor::new(b"ab\ncd\n".to_vec()));
+    let mut text = String::new();
+    let n = zero.read_to_string(&mut text).unwrap();
+    println!("{text:?} {n}");
+    let mut some = BufReader::new(Cursor::new(b"x\ny\n".to_vec()));
+    let mut head = String::new();
+    some.read_line(&mut head).unwrap();
+    let mut rest = String::new();
+    let n = some.read_to_string(&mut rest).unwrap();
+    println!("{rest:?} {n}");
+}

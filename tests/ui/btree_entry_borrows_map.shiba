@@ -1,0 +1,23 @@
+// `BTreeMap::entry` borrows the map mutably for as long as the entry
+// and the value it gives back live.
+use std::collections::BTreeMap
+
+fn entry_then_clear() -> usize {
+    let mut b: BTreeMap<i64, String> = BTreeMap::new()
+    let e = b.entry(1)
+    b.clear() //~ E0802 8:5
+    let w = e.or_insert("x")
+    w.len()
+}
+
+fn value_outlives_map() -> usize {
+    let mut b: BTreeMap<i64, String> = BTreeMap::new()
+    let w = b.entry(1).or_insert("x")
+    drop(b) //~ E0804 16:5
+    w.push_str("y")
+    w.len()
+}
+
+fn main() {
+    println("{}", entry_then_clear() + value_outlives_map())
+}

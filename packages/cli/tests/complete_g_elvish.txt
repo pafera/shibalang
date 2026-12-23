@@ -1,0 +1,41 @@
+
+use builtin;
+use str;
+
+set edit:completion:arg-completer[tool] = {|@words|
+    fn spaces {|n|
+        builtin:repeat $n ' ' | str:join ''
+    }
+    fn cand {|text desc|
+        edit:complex-candidate $text &display=$text' '(spaces (- 14 (wcswidth $text)))$desc
+    }
+    var command = 'tool'
+    for word $words[1..-1] {
+        if (str:has-prefix $word '-') {
+            break
+        }
+        set command = $command';'$word
+    }
+    var completions = [
+        &'tool'= {
+            cand -a 'Alpha''s [value]: $HOME'
+            cand --alpha 'Alpha''s [value]: $HOME'
+            cand --alp 'Alpha''s [value]: $HOME'
+            cand --delta 'Delta.'
+            cand --eps 'Eps.'
+            cand --mode 'Mode.'
+            cand -b 'Beta flag'
+            cand --beta 'Beta flag'
+            cand -c 'Count.'
+            cand --ghost 'Ghost.'
+            cand --plain 'plain'
+            cand --vis 'Vis.'
+            cand --visible 'Vis.'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
+            cand -V 'Print version'
+            cand --version 'Print version'
+        }
+    ]
+    $completions[$command]
+}

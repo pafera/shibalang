@@ -1,0 +1,1346 @@
+use pkg::diag::key_error
+use pkg::diag::scalar_error
+use pkg::diag::string_end
+use pkg::diag::string_error
+// ! The scanner: TOML 1.1 text to the lossless tree. Decor and reprs are
+// ! kept only when `keep` is set.
+use pkg::tree::Arr
+use pkg::tree::Decor
+use pkg::tree::Entry
+use pkg::tree::Item
+use pkg::tree::Key
+use pkg::tree::Kind
+use pkg::tree::Node
+use pkg::tree::Tab
+use pkg::tree::descend
+use pkg::tree::insert_kv
+use pkg::tree::take_tab
+use pkg::value::Datetime
+use pkg::value::TomlError
+use pkg::value::line_col
+
+/// toml 1.x's limit: nested arrays and inline tables share it, and so does
+/// the number of parts in one key path.
+const MAX_DEPTH: usize = 80
+
+const NO_VALUE: &'static str = "string values must be quoted, expected literal string"
+
+/// A table header waiting for its body.
+struct Header {
+    path: Vec<Key>
+    key: Key
+    aot: bool
+    /// Byte range of the whole `[header]` (brackets included).
+    span: (usize, usize)
+}
+
+/// A parsed document: the root and the text after its last item.
+pub struct Parsed {
+    pub root: Tab
+    pub trailing: Option<String>
+}
+
+struct Parser<'a> {
+    text: &'a str
+    b: &'a [u8]
+    pos: usize
+    keep: bool
+    /// Where the text since the last item starts.
+    trail: usize
+    /// Where the last key token ended.
+    key_end: usize
+    root: Tab
+    cur: Tab
+    hdr: Option<Header>
+    position: i64
+    /// Whether the last value was a bare scalar (for one error position).
+    bare: bool
+    /// A read-time error (an integer too big), raised only if the text parses.
+    deferred: Option<TomlError>
+    /// The first scalar that did not decode: raised when the structure is sound.
+    decoded: Option<TomlError>
+    /// Whether the last key read was an empty one at a terminator.
+    fake_last: bool
+}
+
+/// Read `text`; `keep` records decor and reprs.
+pub fn parse_tree(text: &str, keep: bool) -> Result<Parsed, TomlError> {
+    let mut p = Parser {
+        text,
+        b: text.as_bytes(),
+        pos: 0,
+        keep,
+        trail: 0,
+        key_end: 0,
+        root: Tab::new(),
+        cur: Tab::new(),
+        hdr: None,
+        position: 0,
+        bare: false,
+        deferred: None,
+        decoded: None,
+        fake_last: false,
+    }
+    p.document()
+}
+
+fn is_bare(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' ||
+        c == b'_'
+}
+
+/// A byte that ends an unquoted key or scalar for the lexer.
+fn is_token_start(c: u8) -> bool {
+    c == b'.' || c == b'=' || c == b',' || c == b'[' || c == b']' || c == b'{' || c == b'}' ||
+        c == b' ' ||
+        c == b'\t' ||
+        c == b'#' ||
+        c == b'\r' ||
+        c == b'\n'
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= b'0' && c <= b'9'
+}
+
+fn is_delim(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == b',' || c == b']' || c == b'}' ||
+        c == b'#'
+}
+
+fn hex_value(c: u8) -> Option<u32> {
+    if c >= b'0' && c <= b'9' {
+        return Some((c - b'0') as u32)
+    }
+    if c >= b'a' && c <= b'f' {
+        return Some((c - b'a') as u32 + 10)
+    }
+    if c >= b'A' && c <= b'F' {
+        return Some((c - b'A') as u32 + 10)
+    }
+    None
+}
+
+impl<'a> Parser<'a> {
+    fn err(&self, at: usize, message: &str) -> TomlError {
+        TomlError::spanned(self.text, at, at, message)
+    }
+    fn fail<T>(&self, at: usize, message: &str) -> Result<T, TomlError> {
+        Err(self.err(at, message))
+    }
+    /// An error over the bytes `at..end`.
+    fn fail_to<T>(&self, at: usize, end: usize, message: &str) -> Result<T, TomlError> {
+        Err(TomlError::spanned(self.text, at, end, message))
+    }
+    fn tree_err(&mut self, e: (usize, usize, String)) -> TomlError {
+        if let Some(early) = self.decoded.take() {
+            return early
+        }
+        TomlError::spanned(self.text, e.0, e.1, e.2.as_str())
+    }
+    /// The text `a..b` as decor, with CRLF as LF; `None` when not keeping.
+    fn region(&self, a: usize, b: usize) -> Option<String> {
+        if !self.keep {
+            return None
+        }
+        let raw = &self.text[a..b]
+        if raw.contains('\r') {
+            return Some(raw.replace("\r\n", "\n"))
+        }
+        Some(String::from(raw))
+    }
+    fn skip_ws(&mut self) {
+        let n = self.b.len()
+        while self.pos < n && (self.b[self.pos] == b' ' || self.b[self.pos] == b'\t') {
+            self.pos += 1
+        }
+    }
+    /// At `#`: leave the cursor at the end of the comment.
+    fn comment(&mut self) -> Result<(), TomlError> {
+        let n = self.b.len()
+        let mut i = self.pos
+        while i < n && self.b[i] != b'\n' && self.b[i] != b'\r' {
+            let c = self.b[i]
+            if !(c == 9 || (c >= 0x20 && c <= 0x7E) || c >= 0x80) {
+                self.defer(i, i, "invalid comment character, expected printable characters")
+            }
+            i += 1
+        }
+        self.pos = i
+        Ok(())
+    }
+    /// Note a read error `toml` reports once the whole text parsed (the first one wins).
+    fn defer(&mut self, at: usize, end: usize, message: &str) {
+        if self.decoded.is_none() {
+            self.decoded = Some(TomlError::spanned(self.text, at, end, message))
+        }
+    }
+    /// Consume one line ending (a lone CR ends a line, with a read error).
+    fn newline(&mut self) -> Result<(), TomlError> {
+        let n = self.b.len()
+        if self.b[self.pos] == b'\n' {
+            self.pos += 1
+            return Ok(())
+        }
+        if self.pos + 1 < n && self.b[self.pos] == b'\r' && self.b[self.pos + 1] == b'\n' {
+            self.pos += 2
+            return Ok(())
+        }
+        self.defer(
+            self.pos + 1,
+            self.pos + 1,
+            "carriage return must be followed by newline, expected newline",
+        )
+        self.pos += 1
+        Ok(())
+    }
+    /// Spaces, line endings and comments, inside an array or inline table.
+    fn trivia(&mut self) -> Result<(), TomlError> {
+        let n = self.b.len()
+        loop {
+            self.skip_ws()
+            if self.pos >= n {
+                return Ok(())
+            }
+            let c = self.b[self.pos]
+            if c == b'#' {
+                self.comment()?
+            } else if c == b'\n' || c == b'\r' {
+                self.newline()?
+            } else {
+                return Ok(())
+            }
+        }
+    }
+    /// After an item: spaces, a comment and the line ending. The decor is the
+    /// text before the line ending.
+    fn end_of_line(&mut self) -> Result<Option<String>, TomlError> {
+        let n = self.b.len()
+        let s = self.pos
+        self.skip_ws()
+        if self.pos < n && self.b[self.pos] == b'#' {
+            self.comment()?
+        }
+        let suf = self.region(s, self.pos)
+        if self.pos >= n {
+            return Ok(suf)
+        }
+        let c = self.b[self.pos]
+        if c == b'\n' || c == b'\r' {
+            self.newline()?
+        } else {
+            return self.fail(self.pos, "unexpected key or value, expected newline, `#`")
+        }
+        Ok(suf)
+    }
+    fn document(&mut self) -> Result<Parsed, TomlError> {
+        let n = self.b.len()
+        if n >= 3 && self.b[0] == 0xEF && self.b[1] == 0xBB && self.b[2] == 0xBF {
+            self.pos = 3
+            self.trail = 3
+        }
+        loop {
+            self.skip_ws()
+            if self.pos >= n {
+                break
+            }
+            let c = self.b[self.pos]
+            if c == b'\n' || c == b'\r' {
+                self.newline()?
+            } else if c == b'#' {
+                self.comment()?
+            } else if c == b'[' {
+                self.header()?
+            } else if c == b']' {
+                return self.fail(self.pos, "missing table open, expected `[`")
+            } else if c == b',' || c == b'{' || c == b'}' {
+                return self.fail(self.pos, "invalid key-value pair, expected key")
+            } else {
+                self.keyval()?
+            }
+        }
+        self.finish()?
+        if let Some(bad) = self.decoded.take() {
+            return Err(bad)
+        }
+        if let Some(late) = self.deferred.take() {
+            return Err(late)
+        }
+        let trailing = self.region(self.trail, n)
+        let root = take_tab(&mut self.root)
+        Ok(
+            Parsed {
+                root,
+                trailing,
+            },
+        )
+    }
+    fn keyval(&mut self) -> Result<(), TomlError> {
+        let n = self.b.len()
+        let pre = self.region(self.trail, self.pos)
+        let mut keys = self.key_path()?
+        let mut key = keys.pop().unwrap()
+        key.leaf = Decor {
+            pre,
+            suf: key.dotted.suf.take(),
+        }
+        if self.pos >= n || self.b[self.pos] != b'=' {
+            return self.fail(self.pos, "key with no value, expected `=`")
+        }
+        self.pos += 1
+        let v0 = self.pos
+        self.skip_ws()
+        let vstart = self.pos
+        let mut node = self.value(keys.len())?
+        node.decor.pre = self.region(v0, vstart)
+        node.decor.suf = self.end_of_line()?
+        self.trail = self.pos
+        match insert_kv(&mut self.cur, keys.as_slice(), key, node) {
+            Ok(_) => Ok(())
+            Err(e) => Err(self.tree_err(e))
+        }
+    }
+    fn header(&mut self) -> Result<(), TomlError> {
+        let n = self.b.len()
+        let pre = self.region(self.trail, self.pos)
+        self.finish()?
+        let hdr_start = self.pos
+        let aot = self.pos + 1 < n && self.b[self.pos + 1] == b'['
+        self.pos += if aot {
+            2
+        } else {
+            1
+        }
+        let inner = self.pos
+        self.skip_ws()
+        let leaf_pre = self.region(inner, self.pos)
+        let mut keys = self.key_path()?
+        let mut key = keys.pop().unwrap()
+        key.leaf = Decor {
+            pre: leaf_pre,
+            suf: key.dotted.suf.take(),
+        }
+        if self.pos >= n || self.b[self.pos] != b']' {
+            if self.fake_last {
+                // no key to close: `toml` skips the line
+                self.skip_line()
+                return Ok(())
+            }
+            if aot {
+                return self.fail(self.key_end, "unclosed array table, expected `]]`")
+            }
+            return self.fail(self.key_end, "unclosed table, expected `]`")
+        }
+        let close = self.pos
+        self.pos += 1
+        if aot {
+            if self.pos >= n || self.b[self.pos] != b']' {
+                return self.fail(self.pos, "unclosed array table, expected `]`")
+            }
+            self.pos += 1
+        }
+        let raw = self.region(inner, close)
+        let suf = self.end_of_line()?
+        self.trail = self.pos
+        self.position += 1
+        // A `[table]` is validated now, so its duplicate is reported at its
+        // header. An `[[array]]` is validated when it finishes, as
+        // `toml_edit` does, so a duplicate inside its body is reported first.
+        let mut cur = Tab::new()
+        {
+            let parent = match descend(&mut self.root, keys.as_slice(), false) {
+                Ok(t) => t
+                Err(e) => return Err(self.tree_err(e))
+            }
+            let mut dup = false
+            if !aot {
+                match parent.entries.get_mut(key.name.as_str()) {
+                    Some(entry) => match &mut entry.item {
+                        Item::Tab(t) => {
+                            if t.implicit && !t.dotted {
+                                cur = take_tab(t)
+                            } else {
+                                dup = true
+                            }
+                        }
+                        _ => dup = true
+                    }
+                    None => {}
+                }
+            }
+            if dup {
+                return Err(TomlError::spanned(self.text, key.at, key.end, "duplicate key"))
+            }
+        }
+        cur.hdr_span = (hdr_start, self.pos)
+        cur.decor = Decor {
+            pre,
+            suf,
+        }
+        cur.hdr = None
+        cur.implicit = false
+        cur.dotted = false
+        cur.position = Some(self.position)
+        self.cur = cur
+        self.hdr = Some(
+            Header {
+                path: keys,
+                key,
+                aot,
+                span: (hdr_start, self.pos),
+            },
+        )
+        Ok(())
+    }
+    /// Skip to just after the next line ending.
+    fn skip_line(&mut self) {
+        let n = self.b.len()
+        while self.pos < n && self.b[self.pos] != b'\n' {
+            self.pos += 1
+        }
+        if self.pos < n {
+            self.pos += 1
+        }
+        self.trail = self.pos
+    }
+    /// Put the table being read where its header says.
+    fn finish(&mut self) -> Result<(), TomlError> {
+        let cur = take_tab(&mut self.cur)
+        match self.hdr.take() {
+            None => {
+                self.root = cur
+            }
+            Some(h) => {
+                let parent = match descend(&mut self.root, h.path.as_slice(), false) {
+                    Ok(t) => t
+                    Err(e) => return Err(self.tree_err(e))
+                }
+                if h.aot {
+                    let cur = {
+                        let mut c = cur
+                        c.hdr_span = h.span
+                        c
+                    }
+                    let name = h.key.name.clone()
+                    let mut dup = false
+                    if let Some(entry) = parent.entries.get_mut(name.as_str()) {
+                        if let Item::Aot(list) = &mut entry.item {
+                            list.push(cur)
+                            return Ok(())
+                        }
+                        dup = true
+                    }
+                    if dup {
+                        return Err(
+                            TomlError::spanned(self.text, h.key.at, h.key.end, "duplicate key"),
+                        )
+                    }
+                    parent.entries.insert(
+                        name,
+                        Entry {
+                            key: h.key,
+                            item: Item::Aot(vec![cur]),
+                        },
+                    )
+                } else {
+                    parent.entries.insert(
+                        h.key.name.clone(),
+                        Entry {
+                            key: h.key,
+                            item: Item::Tab(cur),
+                        },
+                    )
+                }
+            }
+        }
+        Ok(())
+    }
+    /// A key, dotted or not; the cursor is at its first character. Each key's
+    /// `dotted` decor holds the space around it.
+    fn key_path(&mut self) -> Result<Vec<Key>, TomlError> {
+        let n = self.b.len()
+        let mut keys: Vec<Key> = Vec::new()
+        let mut pre: Option<String> = None
+        loop {
+            let mut key = self.simple_key()?
+            let ws = self.pos
+            self.skip_ws()
+            key.dotted = Decor {
+                pre: pre.take(),
+                suf: self.region(ws, self.pos),
+            }
+            if keys.len() >= MAX_DEPTH {
+                return self.fail(key.at, "recursion limit exceeded")
+            }
+            keys.push(key)
+            if self.pos < n && self.b[self.pos] == b'.' {
+                self.pos += 1
+                let a = self.pos
+                self.skip_ws()
+                pre = self.region(a, self.pos)
+            } else {
+                break
+            }
+        }
+        Ok(keys)
+    }
+    fn simple_key(&mut self) -> Result<Key, TomlError> {
+        let n = self.b.len()
+        let start = self.pos
+        let mut key = Key::new("")
+        key.at = start
+        self.fake_last = false
+        let first = if start < n {
+            self.b[start]
+        } else {
+            0
+        }
+        if start < n && (first == b'"' || first == b'\'') {
+            let end = string_end(self.b, start)
+            let text = self.text
+            let raw = &text[start..end]
+            let ml = raw.starts_with("\"\"\"") || raw.starts_with("'''")
+            if ml {
+                let kind = if first == b'"' {
+                    "basic"
+                } else {
+                    "literal"
+                }
+                self.defer(
+                    start,
+                    end,
+                    &format(
+                        "keys cannot be multi-line {kind} strings, expected basic string, literal string",
+                    ),
+                )
+            }
+            match string_error(raw) {
+                Some((a, z, m)) => {
+                    self.defer(start + a, start + z, m.as_str())
+                    key.name = String::from(raw)
+                }
+                None => {
+                    self.pos = start +
+                        if ml {
+                            3
+                        } else {
+                            1
+                        }
+                    key.name = if first == b'"' {
+                        self.basic_string(ml)?
+                    } else {
+                        self.literal_string(ml)?
+                    }
+                }
+            }
+            self.pos = end
+            key.repr = self.region(start, end)
+            key.end = end
+            self.key_end = end
+            return Ok(key)
+        }
+        let mut i = start
+        while i < n && !is_token_start(self.b[i]) {
+            i += 1
+        }
+        if i == start {
+            self.defer(
+                start,
+                start,
+                "unquoted keys cannot be empty, expected letters, numbers, `-`, `_`",
+            )
+            self.fake_last = first != b'.'
+            key.end = start
+            return Ok(key)
+        }
+        let text = self.text
+        let raw = &text[start..i]
+        if let Some((a, z, m)) = key_error(raw) {
+            self.defer(start + a, start + z, m.as_str())
+        }
+        key.name = String::from(raw)
+        self.pos = i
+        key.end = i
+        self.key_end = i
+        Ok(key)
+    }
+    /// A basic string after its opening quote(s).
+    fn basic_string(&mut self, ml: bool) -> Result<String, TomlError> {
+        let n = self.b.len()
+        let mut out = String::new()
+        let mut i = self.pos
+        if ml {
+            if i < n && self.b[i] == b'\n' {
+                i += 1
+            } else if i + 1 < n && self.b[i] == b'\r' && self.b[i + 1] == b'\n' {
+                i += 2
+            }
+        }
+        let mut seg = i
+        loop {
+            while i < n {
+                let c = self.b[i]
+                if c == b'"' || c == b'\\' || c == 0x7f || (c < 0x20 && c != b'\t') {
+                    break
+                }
+                i += 1
+            }
+            if i >= n {
+                return self.fail(
+                    n,
+                    if ml {
+                        "invalid multi-line basic string, expected `\"`"
+                    } else {
+                        "invalid basic string, expected `\"`"
+                    },
+                )
+            }
+            let c = self.b[i]
+            if c == b'"' {
+                if !ml {
+                    out.push_str(&self.text[seg..i])
+                    self.pos = i + 1
+                    return Ok(out)
+                }
+                let mut q = 0
+                while i + q < n && self.b[i + q] == b'"' {
+                    q += 1
+                }
+                if q >= 3 {
+                    if q > 5 {
+                        q = 5
+                    }
+                    out.push_str(&self.text[seg..i + q - 3])
+                    self.pos = i + q
+                    return Ok(out)
+                }
+                i += q
+                continue
+            } else if c == b'\\' {
+                out.push_str(&self.text[seg..i])
+                i += 1
+                if i >= n {
+                    return self.fail(
+                        n,
+                        if ml {
+                            "invalid multi-line basic string, expected `\"`"
+                        } else {
+                            "invalid basic string, expected `\"`"
+                        },
+                    )
+                }
+                let e = self.b[i]
+                let mut push: Option<char> = None
+                if e == b'b' {
+                    push = Some('\u{8}')
+                } else if e == b't' {
+                    push = Some('\t')
+                } else if e == b'n' {
+                    push = Some('\n')
+                } else if e == b'f' {
+                    push = Some('\u{c}')
+                } else if e == b'r' {
+                    push = Some('\r')
+                } else if e == b'e' {
+                    push = Some('\u{1b}')
+                } else if e == b'"' {
+                    push = Some('"')
+                } else if e == b'\\' {
+                    push = Some('\\')
+                }
+                if let Some(ch) = push {
+                    out.push(ch)
+                    i += 1
+                } else if e == b'x' || e == b'u' || e == b'U' {
+                    let count = if e == b'x' {
+                        2
+                    } else if e == b'u' {
+                        4
+                    } else {
+                        8
+                    }
+                    let mut code: u32 = 0
+                    let mut k = 0
+                    while k < count {
+                        let h = if i + 1 + k < n {
+                            hex_value(self.b[i + 1 + k])
+                        } else {
+                            None
+                        }
+                        match h {
+                            Some(d) => code = code * 16 + d
+                            None => {
+                                return self.fail(
+                                    i + 1,
+                                    "too few unicode value digits, expected unicode hexadecimal value",
+                                )
+                            }
+                        }
+                        k += 1
+                    }
+                    match char::from_u32(code) {
+                        Some(ch) => out.push(ch)
+                        None => {
+                            return self.fail(
+                                i + 1,
+                                "invalid value, expected unicode hexadecimal value",
+                            )
+                        }
+                    }
+                    i += 1 + count
+                } else if ml && (e == b' ' || e == b'\t' || e == b'\n' || e == b'\r') {
+                    // a line-ending backslash drops the whitespace after it
+                    let mut j = i
+                    while j < n && (self.b[j] == b' ' || self.b[j] == b'\t') {
+                        j += 1
+                    }
+                    let ends = j < n &&
+                        (self.b[j] == b'\n' ||
+                            (self.b[j] == b'\r' && j + 1 < n && self.b[j + 1] == b'\n'))
+                    if !ends {
+                        return self.fail(
+                            i,
+                            "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`",
+                        )
+                    }
+                    while j < n {
+                        let w = self.b[j]
+                        if w == b' ' || w == b'\t' || w == b'\n' {
+                            j += 1
+                        } else if w == b'\r' && j + 1 < n && self.b[j + 1] == b'\n' {
+                            j += 2
+                        } else {
+                            break
+                        }
+                    }
+                    i = j
+                } else {
+                    return self.fail(
+                        i,
+                        "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`",
+                    )
+                }
+                seg = i
+            } else if ml && (c == b'\n' || (c == b'\r' && i + 1 < n && self.b[i + 1] == b'\n')) {
+                i += 1
+                continue
+            } else if !ml && (c == b'\n' || c == b'\r') {
+                return self.fail(i, "invalid basic string, expected `\"`")
+            } else {
+                return self.fail(
+                    i,
+                    if ml {
+                        "invalid multi-line basic string, expected non-double-quote visible characters, `\\`"
+                    } else {
+                        "invalid basic string, expected non-double-quote visible characters, `\\`"
+                    },
+                )
+            }
+        }
+    }
+    /// A literal string after its opening quote(s).
+    fn literal_string(&mut self, ml: bool) -> Result<String, TomlError> {
+        let n = self.b.len()
+        let mut i = self.pos
+        if ml {
+            if i < n && self.b[i] == b'\n' {
+                i += 1
+            } else if i + 1 < n && self.b[i] == b'\r' && self.b[i + 1] == b'\n' {
+                i += 2
+            }
+        }
+        let seg = i
+        loop {
+            while i < n {
+                let c = self.b[i]
+                if c == b'\'' || c == 0x7f || (c < 0x20 && c != b'\t') {
+                    break
+                }
+                i += 1
+            }
+            if i >= n {
+                return self.fail(
+                    n,
+                    if ml {
+                        "invalid multi-line literal string, expected `'`"
+                    } else {
+                        "invalid literal string, expected `'`"
+                    },
+                )
+            }
+            let c = self.b[i]
+            if c == b'\'' {
+                if !ml {
+                    self.pos = i + 1
+                    return Ok(String::from(&self.text[seg..i]))
+                }
+                let mut q = 0
+                while i + q < n && self.b[i + q] == b'\'' {
+                    q += 1
+                }
+                if q >= 3 {
+                    if q > 5 {
+                        return self.fail(i + 5, "invalid multi-line literal string, expected `'`")
+                    }
+                    self.pos = i + q
+                    return Ok(String::from(&self.text[seg..i + q - 3]))
+                }
+                i += q
+            } else if ml && (c == b'\n' || (c == b'\r' && i + 1 < n && self.b[i + 1] == b'\n')) {
+                i += 1
+            } else if c == b'\n' || c == b'\r' {
+                return self.fail(i, "invalid literal string, expected `'`")
+            } else {
+                return self.fail(
+                    i,
+                    if ml {
+                        "invalid multi-line literal string, expected non-single-quote visible characters"
+                    } else {
+                        "invalid literal string, expected non-single-quote visible characters"
+                    },
+                )
+            }
+        }
+    }
+    /// A missing value: `toml` decodes an empty scalar there, after parsing the rest.
+    fn no_value(&mut self, at: usize) -> Result<Node, TomlError> {
+        if self.decoded.is_none() {
+            self.decoded = Some(self.err(at, NO_VALUE))
+        }
+        Ok(Node::new(Kind::Int(0)))
+    }
+    fn value(&mut self, depth: usize) -> Result<Node, TomlError> {
+        let start0 = self.pos
+        let mut node = self.value_at(depth)?
+        if node.span == (0, 0) {
+            node.span = (start0, self.pos)
+        }
+        Ok(node)
+    }
+    fn value_at(&mut self, depth: usize) -> Result<Node, TomlError> {
+        let n = self.b.len()
+        let start = self.pos
+        if start >= n {
+            return self.no_value(start)
+        }
+        let c = self.b[start]
+        self.bare = false
+        if c == b'=' {
+            return self.fail_to(start, start + 1, "extra `=`, expected nothing")
+        }
+        if c == b'}' {
+            return self.fail(start, "missing inline table opening, expected `{`")
+        }
+        if c == b']' {
+            return self.fail(start, "missing array opening, expected `[`")
+        }
+        if c == b',' || c == b'#' || c == b'\n' || c == b'\r' {
+            return self.no_value(start)
+        }
+        let kind = if c == b'"' || c == b'\'' {
+            let end = string_end(self.b, start)
+            let text = self.text
+            let raw = &text[start..end]
+            match string_error(raw) {
+                Some((a, z, m)) => {
+                    self.defer(start + a, start + z, m.as_str())
+                    self.pos = end
+                    Kind::Str(String::new())
+                }
+                None => {
+                    let ml = raw.starts_with("\"\"\"") || raw.starts_with("'''")
+                    self.pos += if ml {
+                        3
+                    } else {
+                        1
+                    }
+                    if c == b'"' {
+                        Kind::Str(self.basic_string(ml)?)
+                    } else if ml {
+                        // up to two extra quotes may close it: the text is just the inside
+                        let inner = &raw[3..raw.len() - 3]
+                        let inner = if inner.starts_with("\r\n") {
+                            &inner[2..]
+                        } else if inner.starts_with('\n') {
+                            &inner[1..]
+                        } else {
+                            inner
+                        }
+                        self.pos = end
+                        Kind::Str(String::from(inner))
+                    } else {
+                        Kind::Str(self.literal_string(ml)?)
+                    }
+                }
+            }
+        } else if c == b'[' {
+            return Ok(Node::new(self.array(depth)?))
+        } else if c == b'{' {
+            return Ok(Node::new(self.inline_table(depth)?))
+        } else {
+            self.bare = true
+            self.scalar()?
+        }
+        let mut node = Node::new(kind)
+        node.span = (start, self.pos)
+        // A string's own text keeps its CRLFs: they are part of the value.
+        node.repr = if self.keep {
+            Some(String::from(&self.text[start..self.pos]))
+        } else {
+            None
+        }
+        Ok(node)
+    }
+    fn array(&mut self, depth: usize) -> Result<Kind, TomlError> {
+        let n = self.b.len()
+        if depth >= MAX_DEPTH {
+            return self.fail(self.pos, "recursion limit exceeded")
+        }
+        self.pos += 1
+        let mut arr = Arr {
+            items: Vec::new(),
+            comma: false,
+            trailing: None,
+        }
+        let mut last_end = self.pos
+        let mut after_comma = false
+        loop {
+            let a = self.pos
+            self.trivia()?
+            if self.pos >= n {
+                return self.fail(last_end, "unclosed array, expected `]`")
+            }
+            let c = self.b[self.pos]
+            if c == b']' {
+                if arr.items.is_empty() || after_comma {
+                    arr.trailing = self.region(a, self.pos)
+                }
+                arr.comma = !arr.items.is_empty() && after_comma
+                self.pos += 1
+                return Ok(Kind::Arr(arr))
+            }
+            if c == b',' {
+                return self.fail_to(self.pos, self.pos + 1, "extra comma in array, expected value")
+            }
+            let vstart = self.pos
+            let mut node = self.value(depth + 1)?
+            node.decor.pre = self.region(a, vstart)
+            let s = self.pos
+            self.trivia()?
+            node.decor.suf = self.region(s, self.pos)
+            last_end = s
+            after_comma = false
+            arr.items.push(node)
+            if self.pos >= n {
+                return self.fail(last_end, "unclosed array, expected `]`")
+            }
+            let d = self.b[self.pos]
+            if d == b',' {
+                self.pos += 1
+                last_end = self.pos
+                after_comma = true
+            } else if d == b']' {
+                self.pos += 1
+                return Ok(Kind::Arr(arr))
+            } else {
+                return self.fail(self.pos, "missing comma between array elements, expected `,`")
+            }
+        }
+    }
+    fn inline_table(&mut self, depth: usize) -> Result<Kind, TomlError> {
+        let n = self.b.len()
+        if depth >= MAX_DEPTH {
+            return self.fail(self.pos, "recursion limit exceeded")
+        }
+        self.pos += 1
+        let mut tab = Tab::new()
+        let mut last_end = self.pos
+        let mut after_comma = false
+        loop {
+            let a = self.pos
+            self.trivia()?
+            if self.pos >= n {
+                return self.fail(last_end, "unclosed inline table, expected `}`")
+            }
+            let c = self.b[self.pos]
+            if c == b'}' {
+                if tab.entries.is_empty() || after_comma {
+                    tab.trailing = self.region(a, self.pos)
+                }
+                tab.comma = !tab.entries.is_empty() && after_comma
+                self.pos += 1
+                return Ok(Kind::Inline(tab))
+            }
+            if c == b',' {
+                return self.fail(self.pos, "extra comma in inline table, expected key")
+            }
+            if c == b'[' {
+                return self.fail(self.pos, "missing key for inline table element, expected key")
+            }
+            let kpre = self.region(a, self.pos)
+            let mut keys = self.key_path()?
+            let mut key = keys.pop().unwrap()
+            let k0 = self.pos
+            self.trivia()?
+            let mut ksuf = key.dotted.suf.take()
+            if self.pos > k0 {
+                let more = self.region(k0, self.pos)
+                ksuf = match (ksuf, more) {
+                    (Some(a), Some(b)) => Some(format("{a}{b}"))
+                    (a, None) => a
+                    (None, b) => b
+                }
+            }
+            key.leaf = Decor {
+                pre: kpre,
+                suf: ksuf,
+            }
+            if self.pos >= n || self.b[self.pos] != b'=' {
+                return self.fail(self.pos, "key with no value, expected `=`")
+            }
+            self.pos += 1
+            let v0 = self.pos
+            self.trivia()?
+            let vstart = self.pos
+            let mut node = self.value(depth + 1 + keys.len())?
+            node.decor.pre = self.region(v0, vstart)
+            let s = self.pos
+            self.trivia()?
+            node.decor.suf = self.region(s, self.pos)
+            last_end = s
+            after_comma = false
+            match insert_kv(&mut tab, keys.as_slice(), key, node) {
+                Ok(_) => {}
+                Err(mut e) => {
+                    if e.2.starts_with("cannot extend value of type inline table") {
+                        e.2 = String::from("duplicate key")
+                    }
+                    return Err(self.tree_err(e))
+                }
+            }
+            if self.pos >= n {
+                return self.fail(last_end, "unclosed inline table, expected `}`")
+            }
+            let d = self.b[self.pos]
+            if d == b',' {
+                self.pos += 1
+                last_end = self.pos
+                after_comma = true
+            } else if d == b'}' {
+                self.pos += 1
+                return Ok(Kind::Inline(tab))
+            } else {
+                if d == b'=' {
+                    return self.fail(
+                        self.pos,
+                        "extra assignment between key-value pairs, expected `,`",
+                    )
+                }
+                return self.fail(self.pos, "missing comma between key-value pairs, expected `,`")
+            }
+        }
+    }
+    /// The end of the scalar starting at `start`, as `toml_parser` joins tokens: atoms and
+    /// dots, and a space between two atoms.
+    fn scalar_end(&self, start: usize) -> usize {
+        let n = self.b.len()
+        let is_atom = fn(c: u8) -> bool {
+            !(c == b'.' || c == b'=' || c == b',' || c == b'[' || c == b']' || c == b'{' ||
+                c == b'}' ||
+                c == b' ' ||
+                c == b'\t' ||
+                c == b'#' ||
+                c == b'\r' ||
+                c == b'\n')
+        }
+        let atom_start = fn(c: u8) -> bool { is_atom(c) && c != b'"' && c != b'\'' }
+        let mut i = start
+        loop {
+            if i >= n {
+                return i
+            }
+            let c = self.b[i]
+            if c == b'.' {
+                i += 1
+            } else if atom_start(c) || (i == start && is_atom(c)) {
+                while i < n && is_atom(self.b[i]) {
+                    i += 1
+                }
+            } else if c == b' ' || c == b'\t' {
+                let mut j = i
+                while j < n && (self.b[j] == b' ' || self.b[j] == b'\t') {
+                    j += 1
+                }
+                if j < n && atom_start(self.b[j]) {
+                    i = j
+                } else {
+                    return i
+                }
+            } else {
+                return i
+            }
+        }
+    }
+    /// A number, boolean or datetime.
+    fn scalar(&mut self) -> Result<Kind, TomlError> {
+        let start = self.pos
+        let i = self.scalar_end(start)
+        self.pos = i
+        if let Some((a, z, message)) = scalar_error(&self.text[start..i]) {
+            // `toml` decodes after it has parsed the whole text: a structure error beats this one.
+            if self.decoded.is_none() {
+                self.decoded = Some(
+                    TomlError::spanned(self.text, start + a, start + z, message.as_str()),
+                )
+            }
+            return Ok(Kind::Int(0))
+        }
+        match self.scalar_value(start, i) {
+            Ok(kind) => Ok(kind)
+            Err(e) => {
+                let late = e.message == "integer number overflowed" ||
+                    e.message == "u64 value was too large" ||
+                    e.message == "floating-point number overflowed" ||
+                    e.message.starts_with("invalid type: integer")
+                let failure = TomlError::spanned(self.text, start, i, e.message.as_str())
+                if !late {
+                    if self.decoded.is_none() {
+                        self.decoded = Some(failure)
+                    }
+                    return Ok(Kind::Int(0))
+                }
+                {
+                    if self.deferred.is_none() {
+                        self.deferred = Some(failure)
+                    }
+                    Ok(Kind::Int(0))
+                }
+            }
+        }
+    }
+    fn scalar_value(&mut self, start: usize, i: usize) -> Result<Kind, TomlError> {
+        let n = self.b.len()
+        let tok = &self.text[start..i]
+        let t = tok.as_bytes()
+        let c0 = t[0]
+        if c0 == b't' || c0 == b'f' {
+            if tok == "true" {
+                return Ok(Kind::Bool(true))
+            }
+            if tok == "false" {
+                return Ok(Kind::Bool(false))
+            }
+            return self.fail(start, "invalid boolean, expected `true` or `false`")
+        }
+        let signed = c0 == b'+' || c0 == b'-'
+        let s = if signed {
+            1
+        } else {
+            0
+        }
+        if s < t.len() && (t[s] == b'i' || t[s] == b'n') {
+            let rest = &tok[s..]
+            if rest == "inf" {
+                return Ok(
+                    Kind::Float(
+                        if c0 == b'-' {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        },
+                    ),
+                )
+            }
+            if rest == "nan" {
+                return Ok(Kind::Float(f64::NAN))
+            }
+            return self.fail(start, "invalid float, expected `inf` or `nan`")
+        }
+        if s < t.len() && t[s] == b'0' && s + 1 < t.len() &&
+            (t[s + 1] == b'x' || t[s + 1] == b'o' || t[s + 1] == b'b') {
+            if signed {
+                return self.fail(start, "integers with a radix cannot be signed, expected nothing")
+            }
+            return self.radix(tok, start)
+        }
+        if !signed && is_digit(c0) {
+            let mut d = 0
+            while d < t.len() && is_digit(t[d]) {
+                d += 1
+            }
+            if d < t.len() && (t[d] == b'-' || t[d] == b':') {
+                return match Datetime::parse(tok) {
+                    Ok(dt) => Ok(Kind::Dt(dt))
+                    Err(message) => self.fail(start, message.as_str())
+                }
+            }
+        }
+        if s >= t.len() || !(is_digit(t[s]) || t[s] == b'_' || t[s] == b'.') {
+            return self.fail(start, NO_VALUE)
+        }
+        self.number(tok, start)
+    }
+    /// `0x`, `0o` and `0b` integers (the token is already known to be well formed).
+    fn radix(&self, tok: &str, start: usize) -> Result<Kind, TomlError> {
+        let t = tok.as_bytes()
+        let base: u128 = match t[1] {
+            b'x' => 16
+            b'o' => 8
+            _ => 2
+        }
+        let mut mag: u128 = 0
+        let mut overflow = false
+        let mut digits = 0
+        for &c in &t[2..] {
+            if c == b'_' {
+                continue
+            }
+            let d = hex_value(c).unwrap_or(0) as u128
+            digits += 1
+            if mag > (u128::MAX - d) / base {
+                overflow = true
+            } else {
+                mag = mag * base + d
+            }
+        }
+        if digits == 0 {
+            overflow = true
+        }
+        self.int_result(start, false, mag, overflow)
+    }
+    /// An integer of magnitude `mag` as `toml` reads it: an `i64`, or the error its
+    /// `Table` deserialization gives for one that is not.
+    fn int_result(&self, start: usize, neg: bool, mag: u128, overflow: bool) -> Result<
+        Kind,
+        TomlError,
+    > {
+        let message = if overflow {
+            "integer number overflowed".to_string()
+        } else if neg {
+            if mag <= 9223372036854775808 {
+                return Ok(
+                    Kind::Int(
+                        if mag == 9223372036854775808 {
+                            i64::MIN
+                        } else {
+                            -(mag as i64)
+                        },
+                    ),
+                )
+            }
+            if mag <= 170141183460469231731687303715884105728 {
+                format("invalid type: integer `-{mag}` as i128, expected any valid TOML value")
+            } else {
+                "integer number overflowed".to_string()
+            }
+        } else if mag <= 9223372036854775807 {
+            return Ok(Kind::Int(mag as i64))
+        } else if mag <= 18446744073709551615 {
+            "u64 value was too large".to_string()
+        } else if mag <= 170141183460469231731687303715884105727 {
+            format("invalid type: integer `{mag}` as i128, expected any valid TOML value")
+        } else {
+            format("invalid type: integer `{mag}` as u128, expected any valid TOML value")
+        }
+        self.fail(start, message.as_str())
+    }
+    /// A decimal integer or float.
+    fn number(&self, tok: &str, start: usize) -> Result<Kind, TomlError> {
+        let t = tok.as_bytes()
+        let n = t.len()
+        let mut i = 0
+        let mut neg = false
+        if t[0] == b'+' || t[0] == b'-' {
+            neg = t[0] == b'-'
+            i = 1
+        }
+        if t[i] == b'.' {
+            return self.fail(start + i, "invalid mantissa, expected digits")
+        }
+        let int_start = i
+        i = self.digit_run(t, i, start)?
+        if t[int_start] == b'0' && i - int_start > 1 {
+            return self.fail(start + int_start, "unexpected leading zero, expected nothing")
+        }
+        let int_end = i
+        let mut is_float = false
+        if i < n && t[i] == b'.' {
+            is_float = true
+            i += 1
+            if i >= n || !is_digit(t[i]) {
+                return self.fail(start + i, "invalid fraction, expected digits")
+            }
+            i = self.digit_run(t, i, start)?
+        }
+        if i < n && (t[i] == b'e' || t[i] == b'E') {
+            is_float = true
+            i += 1
+            if i < n && (t[i] == b'+' || t[i] == b'-') {
+                i += 1
+            }
+            if i >= n || !is_digit(t[i]) {
+                return self.fail(start + i, "invalid exponent, expected digits")
+            }
+            i = self.digit_run(t, i, start)?
+        }
+        if i < n {
+            return self.fail(start + i, "invalid number, expected digits")
+        }
+        if is_float {
+            let mut clean = String::with_capacity(n)
+            let mut k = 0
+            while k < n {
+                if t[k] != b'_' {
+                    clean.push(t[k] as char)
+                }
+                k += 1
+            }
+            return match clean.parse::<f64>() {
+                Ok(f) => {
+                    if f.is_infinite() {
+                        self.fail(start, "floating-point number overflowed")
+                    } else {
+                        Ok(Kind::Float(f))
+                    }
+                }
+                Err(_) => self.fail(start, "invalid float")
+            }
+        }
+        let mut mag: u128 = 0
+        let mut overflow = false
+        let mut k = int_start
+        while k < int_end {
+            if t[k] != b'_' {
+                let d = (t[k] - b'0') as u128
+                if mag > (u128::MAX - d) / 10 {
+                    overflow = true
+                } else {
+                    mag = mag * 10 + d
+                }
+            }
+            k += 1
+        }
+        self.int_result(start, neg, mag, overflow)
+    }
+    /// The end of the digits (and single underscores between them) at `i`.
+    fn digit_run(&self, t: &[u8], from: usize, start: usize) -> Result<usize, TomlError> {
+        let n = t.len()
+        let mut i = from
+        let mut prev_digit = false
+        while i < n {
+            let c = t[i]
+            if is_digit(c) {
+                prev_digit = true
+            } else if c == b'_' {
+                if !prev_digit || i + 1 >= n || !is_digit(t[i + 1]) {
+                    return self.fail(start + i, "`_` may only go between digits, expected nothing")
+                }
+                prev_digit = false
+            } else {
+                break
+            }
+            i += 1
+        }
+        Ok(i)
+    }
+}

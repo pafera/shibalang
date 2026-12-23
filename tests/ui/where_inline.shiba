@@ -1,0 +1,25 @@
+fn id<T: Copy>(value: T) -> T { //~ W0006 1:8
+    //~ fix:
+    value
+}
+
+struct Bound<T: Ord> { //~ W0006 6:15
+    //~ fix:
+    value: T
+}
+
+struct Plain<T> {
+    value: T
+}
+
+impl<T: Ord> Plain<T> { //~ W0006 15:7
+    //~ fix:
+    fn bigger(&self, other: &Plain<T>) -> bool {
+        self.value > other.value
+    }
+}
+
+fn main() {
+    let a = id(1)
+    let p = Plain { value: a }
+}

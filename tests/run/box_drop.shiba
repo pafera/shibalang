@@ -1,0 +1,45 @@
+//! stdout:
+//! start
+//! drop inner
+//! after scope
+//! moved out
+//! drop shape
+//! drop moved
+//! drop second
+//! drop first
+//! exit: 0
+use std::boxed::Box
+use std::ops::Drop
+
+struct Noisy {
+    name: &'static str
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("{}", self.name)
+    }
+}
+
+trait Named {
+    fn name(&self) -> &'static str
+}
+
+impl Named for Noisy {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+fn main() {
+    let first = Box::new(Noisy { name: "drop first" })
+    let second = Box::new(Box::new(Noisy { name: "drop second" }))
+    println("start")
+    {
+        let inner = Box::new(Noisy { name: "drop inner" })
+    }
+    println("after scope")
+    let moved = Box::new(Noisy { name: "drop moved" }).into_inner()
+    println("moved out")
+    let shape: Box<dyn Named> = Box::new(Noisy { name: "drop shape" })
+}

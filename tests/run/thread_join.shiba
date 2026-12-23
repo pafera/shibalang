@@ -1,0 +1,145 @@
+//! stdout:
+//! 42
+//! hello from a thread
+//! 8000 8000
+//! 0 1 2 3 4 5 6 7 8 9
+//! sum 45
+//! bounded 0 1 2
+//! disconnected
+//! read 3 write 4
+//! ready
+//! once 1 true
+//! distinct ids true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::ops::DerefMut
+use std::sync::Condvar
+use std::sync::Mutex
+use std::sync::Once
+use std::sync::RwLock
+use std::sync::TryRecvError
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::sync::channel
+use std::sync::sync_channel
+use std::thread
+use std::time::Duration
+
+fn main() {
+    // A result comes back through `join`.
+    let answer = thread::spawn(move fn() -> i32 { 40 + 2 })
+    println("{}", answer.join().unwrap())
+    // A moved `String` comes back too.
+    let text = String::from("hello from a thread")
+    println("{}", thread::spawn(move fn() -> String { text }).join().unwrap())
+    // Eight threads count under a lock and with an atomic.
+    let counter = Arc::new(Mutex::new(0))
+    let hits = Arc::new(AtomicUsize::new(0))
+    let mut handles = Vec::new()
+    for i in 0..8 {
+        let counter = counter.clone()
+        let hits = hits.clone()
+        handles.push(thread::spawn(move fn() {
+            for k in 0..1000 {
+                let mut guard = counter.get().lock()
+                *guard.value_mut() += 1
+                hits.get().fetch_add(1)
+            }
+        }))
+    }
+    for handle in handles {
+        handle.join().unwrap()
+    }
+    println("{} {}", *counter.get().lock().value(), hits.get().load())
+    // An unbounded channel keeps each sender's order.
+    let (tx, rx) = channel::<i32>()
+    let producer = thread::spawn(move fn() {
+        for i in 0..10 {
+            tx.send(i as i32).unwrap()
+        }
+    })
+    let mut line = String::new()
+    let mut sum: i32 = 0
+    for i in 0..10 {
+        let value = rx.recv().unwrap()
+        if i > 0 {
+            line.push_str(" ")
+        }
+        line.push_str(format("{value}").as_str())
+        sum += value
+    }
+    producer.join().unwrap()
+    println("{line}")
+    println("sum {sum}")
+    // A bounded channel blocks the sender until there is room.
+    let (small_tx, small_rx) = sync_channel::<i32>(1)
+    let sender = thread::spawn(move fn() {
+        for i in 0..3 {
+            small_tx.send(i as i32).unwrap()
+        }
+    })
+    let a = small_rx.recv().unwrap()
+    let b = small_rx.recv().unwrap()
+    let c = small_rx.recv().unwrap()
+    sender.join().unwrap()
+    println("bounded {a} {b} {c}")
+    // Every sender gone: `recv` fails instead of waiting.
+    assert(small_rx.recv().is_err(), "recv after the senders left")
+    assert(small_rx.try_recv() == Err(TryRecvError::Disconnected), "try_recv")
+    println("disconnected")
+    // Readers share an `RwLock`; a writer has it alone.
+    let table = Arc::new(RwLock::new(3))
+    let reader = table.clone()
+    let seen = thread::spawn(move fn() -> i32 { *reader.get().read().value() }).join().unwrap()
+    {
+        let mut writer = table.get().write()
+        *writer.value_mut() += 1
+    }
+    println("read {seen} write {}", *table.get().read().value())
+    // A condition variable hands a flag from one thread to another.
+    let pair = Arc::new((Mutex::new(false), Condvar::new()))
+    let other = pair.clone()
+    let notifier = thread::spawn(move fn() {
+        thread::sleep(Duration::from_millis(10))
+        let shared = other.get()
+        let mut ready = shared.0.lock()
+        *ready.value_mut() = true
+        shared.1.notify_all()
+    })
+    {
+        let shared = pair.get()
+        let mut ready = shared.0.lock()
+        while !*ready.value() {
+            shared.1.wait(&mut ready)
+        }
+    }
+    notifier.join().unwrap()
+    println("ready")
+    // `Once` runs its closure a single time across threads.
+    let once = Arc::new(Once::new())
+    let runs = Arc::new(AtomicUsize::new(0))
+    let mut racers = Vec::new()
+    for i in 0..4 {
+        let once = once.clone()
+        let runs = runs.clone()
+        racers.push(thread::spawn(move fn() {
+            let runs = runs.clone()
+            once.get().call_once(move fn() {
+                let before = runs.get().fetch_add(1)
+            })
+        }))
+    }
+    for racer in racers {
+        racer.join().unwrap()
+    }
+    println("once {} {}", runs.get().load(), once.get().is_completed())
+    // Threads have ids of their own.
+    let main_id = thread::current().id()
+    let flag = Arc::new(AtomicBool::new(false))
+    let theirs = flag.clone()
+    let other_id = thread::spawn(move fn() -> u64 {
+        theirs.get().store(true)
+        thread::current().id()
+    }).join().unwrap()
+    println("distinct ids {}", main_id != other_id && flag.get().load())
+}

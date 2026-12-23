@@ -1,0 +1,68 @@
+//! stdout:
+//! {"name":"first","points":[{"x":1,"y":2},{"x":3,"y":4}],"shape":{"Rect":{"w":2.0,"h":3.0}},"label":null}
+//! first
+//! {"Rect":{"w":2.0,"h":3.0}}
+//! "Empty"
+//! {"Circle":1.5}
+//! missing field `y`
+//! field `y`: invalid type: string "two", expected an integer
+//! unknown variant
+//! {"Circle":2.5}
+//! exit: 0
+// `Serialize`/`Deserialize` are derived: a struct is an object keyed by field
+// name, and an enum is externally tagged — a unit variant is a bare string and
+// a payload variant a one-member object. Every document below that does not
+// hold the type is an `Err` with a message, never a panic.
+
+use std::json
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Point {
+    x: i64
+    y: i64
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Shape {
+    Empty
+    Circle(f64)
+    Rect {
+        w: f64
+        h: f64
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Scene {
+    name: String
+    points: Vec<Point>
+    shape: Shape
+    label: Option<String>
+}
+
+fn main() {
+    let mut points: Vec<Point> = Vec::new()
+    points.push(Point { x: 1, y: 2 })
+    points.push(Point { x: 3, y: 4 })
+    let scene = Scene {
+        name: String::from("first"),
+        points: points,
+        shape: Shape::Rect { w: 2.0, h: 3.0 },
+        label: None
+    }
+    let text = json::to_string(&scene)
+    println("{text}")
+    let back: Scene = json::from_str(text.as_str()).unwrap()
+    println("{}", back.name)
+    println("{}", json::to_string(&back.shape))
+    println("{}", json::to_string(&Shape::Empty))
+    println("{}", json::to_string(&Shape::Circle(1.5)))
+    let short: Result<Point, json::JsonError> = json::from_str("{\"x\": 1}")
+    println("{}", short.unwrap_err().message())
+    let wrong: Result<Point, json::JsonError> = json::from_str("{\"x\": 1, \"y\": \"two\"}")
+    println("{}", wrong.unwrap_err().message())
+    let unknown: Result<Shape, json::JsonError> = json::from_str("\"Triangle\"")
+    println("{}", unknown.unwrap_err().message())
+    let round: Shape = json::from_str("{\"Circle\": 2.5}").unwrap()
+    println("{}", json::to_string(&round))
+}

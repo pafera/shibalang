@@ -1,0 +1,153 @@
+// rustc's E0599: no step of the receiver has the method. The names are
+// those of `run/method_receiver_table`.
+mod rr_rm {
+    struct X(i32)
+    trait Ga {
+        fn go_rr_rm(&self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rr_rm(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rr_rm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_rr_rm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_rr_rm()
+//~ E0715 23:11
+    }
+}
+
+mod rr_mr {
+    struct X(i32)
+    trait Ga {
+        fn go_rr_mr(&self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rr_mr(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rr_mr(&self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rr_mr(&self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_rr_mr()
+//~ E0715 48:11
+    }
+}
+
+mod rr_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_rr_mm(&self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rr_mm(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rr_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rr_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_rr_mm()
+//~ E0715 73:11
+    }
+}
+
+mod rm_mr {
+    struct X(i32)
+    trait Ga {
+        fn go_rm_mr(&mut self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rm_mr(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rm_mr(&self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rm_mr(&self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_rm_mr()
+//~ E0715 98:11
+    }
+}
+
+mod rm_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_rm_mm(&mut self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rm_mm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rm_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rm_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_rm_mm()
+//~ E0715 123:11
+    }
+}
+
+mod mr_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_mr_mm(&self) -> i32
+    }
+    impl<'a> Ga for &'a mut X {
+        fn go_mr_mm(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_mr_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_mr_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_mr_mm()
+//~ E0715 148:11
+    }
+}
+
+fn main() {}

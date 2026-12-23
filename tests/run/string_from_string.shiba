@@ -1,0 +1,13 @@
+//! `String::from` takes an owned `String` as well as a `&str`, as Rust's does.
+//!
+//! stdout:
+//! x
+//! x
+//! x
+fn main() {
+    let a = String::from("x")
+    let b = String::from(a)
+    println("{b}")
+    println("{}", String::from(b))
+    println("{}", String::from("x"))
+}

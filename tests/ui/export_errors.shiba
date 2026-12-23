@@ -1,0 +1,11 @@
+struct Plain {
+    x: i32
+}
+
+#[export(name = "plain")] //~ E0601 5:1
+fn plain(p: Plain) -> i32 {
+    p.x
+}
+
+fn main() {
+}

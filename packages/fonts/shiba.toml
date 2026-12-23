@@ -1,0 +1,11 @@
+[package]
+name = "fonts"
+version = "0.1.0"
+description = "Installed font families and monospace families on macOS (AppKit NSFontManager), dlopen'ed lazily"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c]
+shiba_fonts = { header = "csrc/shiba_fonts.h", sources = ["csrc/shiba_fonts.c"], include = ["csrc"], link = "dl" }
+
+[profile.debug]
+panic = "unwind"

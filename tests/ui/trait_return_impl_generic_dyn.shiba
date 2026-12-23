@@ -1,0 +1,18 @@
+// A generic trait method returning `impl Trait` is in no vtable, so
+// the trait is no `dyn` (rustc: not dyn compatible).
+trait Make {
+    fn make<T>(&self, t: T) -> impl Iterator<Item = T>
+}
+
+struct Once
+
+impl Make for Once {
+    fn make<T>(&self, t: T) -> impl Iterator<Item = T> {
+        vec![t].into_iter()
+    }
+}
+
+fn main() {
+    let o = Once
+    let d: &dyn Make = &o //~ E0743 17:24
+}

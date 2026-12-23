@@ -1,0 +1,60 @@
+//! A statement that is a prefix operation, its value unused, is
+//! `W0009`: a line starting with `-` does not continue the previous one.
+
+fn sub(a: i64) -> i64 {
+    let x = a
+        - 2 //~ W0009 6:9
+    x
+}
+
+fn neg(a: i64) -> i64 {
+    let y = a
+    -y
+}
+
+fn not(flag: bool) -> bool {
+    !flag
+}
+
+fn store(p: &mut i64) {
+    *p = 1
+    let v = -*p
+    println("{v}")
+}
+
+fn branches(a: i64, flag: bool) {
+    if flag {
+        let y = a
+        -y //~ W0009 28:9
+    }
+    for i in 0..2 {
+        !flag //~ W0009 31:9
+        &i //~ W0009 32:9
+    }
+}
+
+fn main() {
+    let mut n = 3
+    store(&mut n)
+    println("{} {} {}", sub(n), neg(n), not(true))
+    branches(n, true)
+    println("{}", sub_product(1, 2))
+    guarded(&true)
+}
+
+// `- b * 2` is led by one too.
+fn sub_product(a: i64, b: i64) -> i64 {
+    let mut x = a
+        - b * 2 //~ W0009 48:9
+    for i in 0..2 {
+        x = x
+            - i as i64 //~ W0009 51:13
+    }
+    x
+}
+
+// `&&` runs its right side.
+fn guarded(p: &bool) {
+    *p && !not(true)
+    println("g")
+}

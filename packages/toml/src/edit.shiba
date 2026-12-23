@@ -1,0 +1,646 @@
+// ! The lossless document: comments, spacing, key order, quoting and unknown
+// ! keys survive an edit. The layout rules are toml_edit's.
+use std::collections::Map
+use std::fmt::Display
+use std::fmt::Formatter
+
+use pkg::scan::parse_tree
+use pkg::tree::Arr
+use pkg::tree::Decor
+use pkg::tree::Entry
+use pkg::tree::Item
+use pkg::tree::Key
+use pkg::tree::Kind
+use pkg::tree::Node
+use pkg::tree::Tab
+use pkg::value::TomlError
+use pkg::value::Value
+use pkg::write::float_text
+use pkg::write::key_text
+use pkg::write::string_text
+
+/// A TOML document that prints back as it was read, except where edited.
+#[derive(Clone)]
+pub struct Document {
+    root: Tab
+    trailing: Option<String>
+}
+
+impl Document {
+    /// An empty document.
+    pub fn new() -> Document {
+        Document {
+            root: Tab::new(),
+            trailing: None,
+        }
+    }
+    /// Read `text`, keeping every comment and space. CRLF line ends print as
+    /// LF and a missing final newline is added, as toml_edit does.
+    pub fn parse(text: &str) -> Result<Document, TomlError> {
+        let parsed = parse_tree(text, true)?
+        Ok(
+            Document {
+                root: parsed.root,
+                trailing: parsed.trailing,
+            },
+        )
+    }
+    /// The whole document as a plain value.
+    pub fn to_value(&self) -> Value {
+        Value::Table(self.root.clone().into_table())
+    }
+    /// The value at `path` (keys, and an index after an array of tables).
+    pub fn get(&self, path: &[&str]) -> Option<Value> {
+        if path.is_empty() {
+            return Some(self.to_value())
+        }
+        let table = find_table(&self.root, &path[..path.len() - 1])?
+        let entry = table.entries.get(path[path.len() - 1])?
+        Some(entry.item.to_value())
+    }
+    /// Whether `path` names something.
+    pub fn contains(&self, path: &[&str]) -> bool {
+        self.get(path).is_some()
+    }
+    /// The keys of the table at `path` in document order.
+    pub fn keys(&self, path: &[&str]) -> Option<Vec<String>> {
+        let table = find_table(&self.root, path)?
+        Some(table.entries.keys().map(fn(k) { k.clone() }).collect())
+    }
+    /// Set `path` to `value`, as toml_edit's `table[key] = Item::Value(..)`:
+    /// an existing key keeps its decor, the old value (comment included) is
+    /// replaced, a new key is appended, a table value becomes an inline table,
+    /// and missing parent tables are created as `[header]` tables.
+    pub fn set(&mut self, path: &[&str], value: Value) -> Result<(), TomlError> {
+        self.put(path, Item::Val(node_from(&value)), false)
+    }
+    /// [`set`](Self::set) keeping the old value's spacing and trailing comment.
+    pub fn set_keeping_comment(&mut self, path: &[&str], value: Value) -> Result<(), TomlError> {
+        self.put(path, Item::Val(node_from(&value)), true)
+    }
+    /// [`set`](Self::set) for a top-level key.
+    pub fn set_top(&mut self, key: &str, value: Value) {
+        let _ = self.set(&[key], value)
+    }
+    /// Set `path` to a `[table]` (nested tables and arrays of tables become
+    /// headers too), as in a freshly written document.
+    pub fn set_table(&mut self, path: &[&str], value: Value) -> Result<(), TomlError> {
+        self.put(path, item_from(&value), false)
+    }
+    /// Remove `path`, returning what it held.
+    pub fn remove(&mut self, path: &[&str]) -> Option<Value> {
+        if path.is_empty() {
+            return None
+        }
+        let (table, _) = nav(&mut self.root, &path[..path.len() - 1], false).ok()?
+        let entry = table.entries.remove(path[path.len() - 1])?
+        Some(entry.item.into_value())
+    }
+    /// Remove a top-level key.
+    pub fn remove_top(&mut self, key: &str) -> Option<Value> {
+        self.remove(&[key])
+    }
+    /// Replace each top-level item of `self` by the one `fresh` has under the
+    /// same key, or append it (the config writer's merge): an existing key
+    /// keeps its decor, everything inside the new item is `fresh`'s.
+    pub fn merge_top_from(&mut self, fresh: &Document) {
+        for (name, entry) in fresh.root.entries.iter() {
+            let mut item = entry.item.clone()
+            clear_headers(&mut item)
+            if let Some(existing) = self.root.entries.get_mut(name.as_str()) {
+                existing.item = item
+            } else {
+                self.root.entries.insert(
+                    name.clone(),
+                    Entry {
+                        key: Key::new(name.as_str()),
+                        item,
+                    },
+                )
+            }
+        }
+    }
+    fn put(&mut self, path: &[&str], item: Item, keep: bool) -> Result<(), TomlError> {
+        if path.is_empty() {
+            return Err(TomlError::new("an empty path names the whole document"))
+        }
+        let last = path[path.len() - 1]
+        let (table, inline) = nav(&mut self.root, &path[..path.len() - 1], true)?
+        // Inside an inline table everything is inline.
+        let mut item = if inline {
+            flatten(item)
+        } else {
+            item
+        }
+        if let Some(existing) = table.entries.get_mut(last) {
+            if keep {
+                if let (Item::Val(old), Item::Val(new)) = (&existing.item, &mut item) {
+                    new.decor = old.decor.clone()
+                }
+            }
+            existing.item = item
+            return Ok(())
+        }
+        table.entries.insert(
+            String::from(last),
+            Entry {
+                key: Key::new(last),
+                item,
+            },
+        )
+        Ok(())
+    }
+}
+
+impl Display for Document {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&encode(self))
+    }
+}
+
+/// The table at `path` for reading.
+fn find_table<'t>(start: &'t Tab, path: &[&str]) -> Option<&'t Tab> {
+    let mut table = start
+    let mut i = 0
+    while i < path.len() {
+        let entry = table.entries.get(path[i])?
+        table = match &entry.item {
+            Item::Tab(t) => t
+            Item::Val(node) => match &node.kind {
+                Kind::Inline(t) => t
+                _ => return None
+            }
+            Item::Aot(list) => {
+                i += 1
+                let index = path.get(i)?.parse::<usize>().ok()?
+                list.get(index)?
+            }
+        }
+        i += 1
+    }
+    Some(table)
+}
+
+/// The table at `path` for writing, and whether it is inside an inline table;
+/// `create` makes missing ones (inline tables inside an inline table).
+fn nav<'t>(start: &'t mut Tab, path: &[&str], create: bool) -> Result<
+    (&'t mut Tab, bool),
+    TomlError,
+> {
+    let mut table = start
+    let mut inline = false
+    let mut i = 0
+    while i < path.len() {
+        if !table.entries.contains_key(path[i]) {
+            if !create {
+                return Err(TomlError::new(&format("no table `{}`", path[i])))
+            }
+            let made = if inline {
+                Item::Val(Node::new(Kind::Inline(Tab::new())))
+            } else {
+                Item::Tab(Tab::new())
+            }
+            table.entries.insert(
+                String::from(path[i]),
+                Entry {
+                    key: Key::new(path[i]),
+                    item: made,
+                },
+            )
+        }
+        let entry = table.entries.get_mut(path[i]).unwrap()
+        table = match &mut entry.item {
+            Item::Tab(t) => t
+            Item::Val(node) => {
+                let kind = node.type_name()
+                match &mut node.kind {
+                    Kind::Inline(t) => {
+                        inline = true
+                        t
+                    }
+                    _ => return Err(
+                        TomlError::new(&format("`{}` is a {kind}, not a table", path[i])),
+                    )
+                }
+            }
+            Item::Aot(list) => {
+                i += 1
+                let Some(index) = path.get(i).and_then(fn(s) { s.parse::<usize>().ok() }) else {
+                    return Err(
+                        TomlError::new(
+                            &format(
+                                "`{}` is an array of tables: name an element index",
+                                path[i - 1],
+                            ),
+                        ),
+                    )
+                }
+                if index >= list.len() {
+                    return Err(TomlError::new(&format("`{}` has no element {index}", path[i - 1])))
+                }
+                &mut list[index]
+            }
+        }
+        i += 1
+    }
+    Ok((table, inline))
+}
+
+/// `item` as a value: a table becomes an inline table, an array of tables an
+/// array of inline tables.
+fn flatten(item: Item) -> Item {
+    match item {
+        Item::Tab(t) => Item::Val(Node::new(Kind::Inline(inline_tab(t))))
+        Item::Aot(list) => {
+            let mut arr = Arr {
+                items: Vec::new(),
+                comma: false,
+                trailing: None,
+            }
+            for t in list {
+                arr.items.push(Node::new(Kind::Inline(inline_tab(t))))
+            }
+            Item::Val(Node::new(Kind::Arr(arr)))
+        }
+        value => value
+    }
+}
+
+fn inline_tab(mut tab: Tab) -> Tab {
+    for (_, entry) in tab.entries.iter_mut() {
+        let item = std::mem::replace(&mut entry.item, Item::Aot(Vec::new()))
+        entry.item = flatten(item)
+    }
+    tab
+}
+
+/// A value with default decor, as `toml_edit::Value::from` makes it.
+fn node_from(value: &Value) -> Node {
+    match value {
+        Value::String(s) => Node::new(Kind::Str(s.clone()))
+        Value::Integer(n) => Node::new(Kind::Int(*n))
+        Value::Float(f) => Node::new(Kind::Float(*f))
+        Value::Boolean(b) => Node::new(Kind::Bool(*b))
+        Value::Datetime(d) => Node::new(Kind::Dt(d.clone()))
+        Value::Array(items) => {
+            let mut arr = Arr {
+                items: Vec::new(),
+                comma: false,
+                trailing: None,
+            }
+            for item in items {
+                arr.items.push(node_from(item))
+            }
+            Node::new(Kind::Arr(arr))
+        }
+        Value::Table(members) => {
+            let mut tab = Tab::new()
+            for (name, member) in members.iter() {
+                tab.entries.insert(
+                    name.clone(),
+                    Entry {
+                        key: Key::new(name.as_str()),
+                        item: Item::Val(node_from(member)),
+                    },
+                )
+            }
+            Node::new(Kind::Inline(tab))
+        }
+    }
+}
+
+/// A value as a `[table]` item when it is a table, an array of tables when it
+/// is a non-empty array of tables, else as `node_from`.
+fn item_from(value: &Value) -> Item {
+    match value {
+        Value::Table(members) => {
+            let mut tab = Tab::new()
+            for (name, member) in members.iter() {
+                tab.entries.insert(
+                    name.clone(),
+                    Entry {
+                        key: Key::new(name.as_str()),
+                        item: item_from(member),
+                    },
+                )
+            }
+            Item::Tab(tab)
+        }
+        Value::Array(items) => {
+            let mut all = !items.is_empty()
+            for item in items {
+                if item.as_table().is_none() {
+                    all = false
+                }
+            }
+            if !all {
+                return Item::Val(node_from(value))
+            }
+            let mut list = Vec::new()
+            for item in items {
+                if let Item::Tab(t) = item_from(item) {
+                    list.push(t)
+                }
+            }
+            Item::Aot(list)
+        }
+        _ => Item::Val(node_from(value))
+    }
+}
+
+/// Forget the header text of every table in `item`, so its keys print from
+/// the entries they now sit under.
+fn clear_headers(item: &mut Item) {
+    match item {
+        Item::Tab(t) => clear_tab(t)
+        Item::Aot(list) => {
+            for t in list.iter_mut() {
+                clear_tab(t)
+            }
+        }
+        Item::Val(_) => {}
+    }
+}
+
+fn clear_tab(tab: &mut Tab) {
+    tab.hdr = None
+    for (_, entry) in tab.entries.iter_mut() {
+        clear_headers(&mut entry.item)
+    }
+}
+
+// ---- printing --------------------------------------------------------------
+struct TabRef<'a> {
+    pos: i64
+    tab: &'a Tab
+    path: Vec<&'a Key>
+    aot: bool
+    index: usize
+}
+
+struct Collector<'a> {
+    tables: Vec<TabRef<'a>>
+    last: i64
+}
+
+impl<'a> Collector<'a> {
+    fn visit(&mut self, tab: &'a Tab, path: Vec<&'a Key>, aot: bool) {
+        if !tab.dotted {
+            if let Some(p) = tab.position {
+                self.last = p
+            }
+            let index = self.tables.len()
+            self.tables.push(
+                TabRef {
+                    pos: self.last,
+                    tab,
+                    path: path.clone(),
+                    aot,
+                    index,
+                },
+            )
+        }
+        for (_, entry) in tab.entries.iter() {
+            match &entry.item {
+                Item::Tab(t) => {
+                    let mut inner = path.clone()
+                    inner.push(&entry.key)
+                    self.visit(t, inner, false)
+                }
+                Item::Aot(list) => {
+                    for t in list {
+                        let mut inner = path.clone()
+                        inner.push(&entry.key)
+                        self.visit(t, inner, true)
+                    }
+                }
+                Item::Val(_) => {}
+            }
+        }
+    }
+}
+
+/// The key/value pairs of a table, dotted tables flattened into key paths.
+fn values<'a>(tab: &'a Tab, prefix: Vec<&'a Key>) -> Vec<(Vec<&'a Key>, &'a Node)> {
+    let mut out = Vec::new()
+    for (_, entry) in tab.entries.iter() {
+        let mut path = prefix.clone()
+        path.push(&entry.key)
+        match &entry.item {
+            Item::Tab(t) => {
+                if t.dotted {
+                    out.extend(values(t, path))
+                }
+            }
+            Item::Val(node) => out.push((path, node))
+            Item::Aot(_) => {}
+        }
+    }
+    out
+}
+
+fn pre_of<'a>(decor: &'a Decor, default: &'a str) -> &'a str {
+    match &decor.pre {
+        Some(s) => s.as_str()
+        None => default
+    }
+}
+
+fn suf_of<'a>(decor: &'a Decor, default: &'a str) -> &'a str {
+    match &decor.suf {
+        Some(s) => s.as_str()
+        None => default
+    }
+}
+
+fn key_repr(key: &Key) -> String {
+    match &key.repr {
+        Some(r) => r.clone()
+        None => key_text(key.name.as_str())
+    }
+}
+
+fn encode_path(out: &mut String, path: &[&Key], default: (&str, &str), leaf: &Decor) {
+    let n = path.len()
+    for (i, key) in path.iter().enumerate() {
+        if i == 0 {
+            out.push_str(pre_of(leaf, default.0))
+        } else {
+            out.push('.')
+            out.push_str(pre_of(&key.dotted, ""))
+        }
+        out.push_str(&key_repr(key))
+        if i + 1 == n {
+            out.push_str(suf_of(leaf, default.1))
+        } else {
+            out.push_str(suf_of(&key.dotted, ""))
+        }
+    }
+}
+
+fn default_repr(kind: &Kind) -> String {
+    match kind {
+        Kind::Str(s) => string_text(s.as_str())
+        Kind::Int(n) => n.to_string()
+        Kind::Float(f) => float_text(*f)
+        Kind::Bool(b) => String::from(
+            if *b {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        Kind::Dt(d) => d.canonical()
+        _ => String::new()
+    }
+}
+
+fn encode_node(out: &mut String, node: &Node, default: (&str, &str)) {
+    out.push_str(pre_of(&node.decor, default.0))
+    match &node.kind {
+        Kind::Arr(arr) => {
+            out.push('[')
+            for (i, item) in arr.items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',')
+                }
+                encode_node(
+                    out,
+                    item,
+                    if i == 0 {
+                        ("", "")
+                    } else {
+                        (" ", "")
+                    },
+                )
+            }
+            if arr.comma && !arr.items.is_empty() {
+                out.push(',')
+            }
+            if let Some(t) = &arr.trailing {
+                out.push_str(t.as_str())
+            }
+            out.push(']')
+        }
+        Kind::Inline(tab) => {
+            out.push('{')
+            let children = values(tab, Vec::new())
+            let len = children.len()
+            for (i, (path, child)) in children.iter().enumerate() {
+                if i != 0 {
+                    out.push(',')
+                }
+                let inner = if i + 1 == len {
+                    (" ", " ")
+                } else {
+                    (" ", "")
+                }
+                encode_path(out, path.as_slice(), (" ", " "), &path[path.len() - 1].leaf)
+                out.push('=')
+                encode_node(out, child, inner)
+            }
+            if tab.comma && len > 0 {
+                out.push(',')
+            }
+            if let Some(t) = &tab.trailing {
+                out.push_str(t.as_str())
+            }
+            out.push('}')
+        }
+        other => {
+            match &node.repr {
+                Some(r) => out.push_str(r.as_str())
+                None => out.push_str(&default_repr(other))
+            }
+        }
+    }
+    out.push_str(suf_of(&node.decor, default.1))
+}
+
+fn encode_table(out: &mut String, t: &TabRef, first: &mut bool) {
+    let children = values(t.tab, Vec::new())
+    let visible = !(t.tab.implicit && children.is_empty())
+    if t.path.is_empty() {
+        if !children.is_empty() {
+            *first = false
+        }
+    } else if t.aot || visible {
+        let default_pre = if *first {
+            ""
+        } else {
+            "\n"
+        }
+        *first = false
+        let open = if t.aot {
+            "[["
+        } else {
+            "["
+        }
+        let close = if t.aot {
+            "]]"
+        } else {
+            "]"
+        }
+        match &t.tab.hdr {
+            Some(raw) => {
+                out.push_str(pre_of(&t.tab.decor, default_pre))
+                out.push_str(open)
+                out.push_str(raw.as_str())
+                out.push_str(close)
+                out.push_str(suf_of(&t.tab.decor, ""))
+            }
+            None => {
+                let last = t.path[t.path.len() - 1]
+                // a leaf prefix with a line break (a comment) goes before the bracket
+                let extract = match &last.leaf.pre {
+                    Some(p) => p.contains('\n')
+                    None => false
+                }
+                let empty = Decor::none()
+                if extract {
+                    out.push_str(pre_of(&last.leaf, ""))
+                }
+                out.push_str(pre_of(&t.tab.decor, default_pre))
+                out.push_str(open)
+                encode_path(
+                    out,
+                    t.path.as_slice(),
+                    ("", ""),
+                    if extract {
+                        &empty
+                    } else {
+                        &last.leaf
+                    },
+                )
+                out.push_str(close)
+                out.push_str(suf_of(&t.tab.decor, ""))
+            }
+        }
+        out.push('\n')
+    }
+    for (path, node) in children.iter() {
+        encode_path(out, path.as_slice(), ("", " "), &path[path.len() - 1].leaf)
+        out.push('=')
+        encode_node(out, node, (" ", ""))
+        out.push('\n')
+    }
+}
+
+fn encode(doc: &Document) -> String {
+    let mut collector = Collector {
+        tables: Vec::new(),
+        last: 0,
+    }
+    collector.visit(&doc.root, Vec::new(), false)
+    let mut tables = collector.tables
+    tables.sort_by_key(fn(t) { (!t.path.is_empty() as i64, t.pos, t.index) })
+    let mut out = String::new()
+    let mut first = true
+    for t in &tables {
+        encode_table(&mut out, t, &mut first)
+    }
+    if let Some(t) = &doc.trailing {
+        out.push_str(t.as_str())
+    }
+    out
+}

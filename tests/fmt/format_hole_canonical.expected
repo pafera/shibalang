@@ -1,0 +1,25 @@
+// A plain name passed to a format hole prints in it.
+const LIMIT: i32 = 9
+
+fn main() {
+    let a = 1
+    let b = "x"
+    let v = vec![1, 2]
+    let w = 4
+    println("{a} {b:?}")
+    let s = format("{a} {}", v.len())
+    eprintln("{:>8.2} {a}", 1.5f64)
+    print("\u{1b}[1m{LIMIT}\t")
+    println("{b} {a}")
+    println("{a} {b}")
+    println("{0} {}", a)
+    println("{:1$}", a, w)
+    println("{:1$}", a, w)
+    println("{:.*}", 2, 1.5f64)
+    println(
+        "{}",
+        // kept
+        a,
+    )
+    println("{} {}", s.len(), v[0])
+}

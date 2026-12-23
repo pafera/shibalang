@@ -1,0 +1,15 @@
+[package]
+name = "shiba_types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+shiba_ast.workspace = true
+shiba_diag.workspace = true
+shiba_hir.workspace = true
+shiba_span.workspace = true

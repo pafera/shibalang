@@ -1,0 +1,49 @@
+//! stdout:
+//! 1.5s 1 500 1500
+//! 5s 2.5ms 42ns
+//! 1µs 0ns
+//! 3s 2.25s
+//! 1.5 1500
+//! 2.2s 700ms
+//! None Some(3.7s)
+//! true true false
+//! 1s
+//! true true
+//! 0ns
+//! true
+//! true
+//! true
+//! true
+//! exit: 0
+use std::time::Duration
+use std::time::Instant
+use std::time::SystemTime
+
+fn main() {
+    let d = Duration::from_millis(1500)
+    println("{d:?} {} {} {}", d.as_secs(), d.subsec_millis(), d.as_millis_u64())
+    println("{:?} {:?} {:?}", Duration::from_secs(5), Duration::from_micros(2500), Duration::from_nanos(42))
+    println("{:?} {:?}", Duration::from_nanos(1000), Duration::zero())
+    println("{:?} {:?}", Duration::new(1, 2000000000), Duration::from_secs_f64(2.25))
+    println("{} {}", d.as_secs_f64(), Duration::from_micros(1500).as_micros_u64())
+    let sum = d + Duration::from_millis(700)
+    println("{sum:?} {:?}", sum - d)
+    println("{:?} {:?}", d.checked_sub(sum), d.checked_add(sum))
+    println("{} {} {}", d < sum, d == Duration::from_micros(1500000), d.is_zero())
+    println("{:?}", Duration::from_millis(999) + Duration::from_millis(1))
+    // clocks are monotonic
+    let start = Instant::now()
+    let mut spin = 0
+    while spin < 1000 {
+        spin += 1
+    }
+    let later = Instant::now()
+    let elapsed = start.elapsed()
+    println("{} {}", later >= start, elapsed.as_secs() < 60)
+    println("{:?}", start.duration_since(later))
+    println("{}", (later - start).as_secs() < 60)
+    let now = SystemTime::now()
+    println("{}", now.duration_since_epoch().as_secs() > 1600000000)
+    println("{:?}", SystemTime::unix_epoch().duration_since(now).is_none())
+    println("{}", now.duration_since(SystemTime::unix_epoch()).is_some())
+}

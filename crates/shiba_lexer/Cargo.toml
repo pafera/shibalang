@@ -1,0 +1,12 @@
+[package]
+name = "shiba_lexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+shiba_diag.workspace = true
+shiba_span.workspace = true

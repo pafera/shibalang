@@ -1,0 +1,22 @@
+// An import may not take a name an item of the same module already
+// has (rustc E0255).
+mod m {
+    pub fn helper() -> i32 {
+        1
+    }
+    pub struct S {}
+}
+use m::helper //~ E0404 9:1
+fn helper() -> i32 {
+    2
+}
+
+use m::S //~ E0404 14:1
+struct S {}
+
+// Renaming an import is the repair rustc suggests.
+use m::helper as h
+
+fn main() {
+    println("{}", h() + helper())
+}

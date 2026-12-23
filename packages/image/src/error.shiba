@@ -1,0 +1,125 @@
+use std::error::Error
+// ! `ImageError` and its Display text, as `image` 0.25.10's `error.rs`.
+use std::fmt::Formatter
+
+/// An image format the `image` crate knows (Debug text = variant name).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImageFormat {
+    Png
+    Jpeg
+    Gif
+    WebP
+    Pnm
+    Tiff
+    Tga
+    Dds
+    Bmp
+    Ico
+    Hdr
+    OpenExr
+    Farbfeld
+    Avif
+    Qoi
+}
+
+impl ImageFormat {
+    /// The `{:?}` name, which is also the Display text of an exact format hint.
+    pub fn name(&self) -> String {
+        format("{:?}", self)
+    }
+}
+
+/// Why a limit check failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LimitKind {
+    /// "Memory limit exceeded".
+    InsufficientMemory
+    /// "Image size exceeds limit".
+    Dimension
+}
+
+/// Why an image could not be read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ImageError {
+    /// An `io::Error`; the text is its Display.
+    Io(String)
+    /// "Format error decoding {format}[: {underlying}]"; `format` is the hint text.
+    Decoding {
+        format: String
+        underlying: Option<String>
+    }
+    /// "The image format could not be determined".
+    UnknownFormat
+    /// "The image format {hint} is not supported".
+    UnsupportedFormat(String)
+    /// "The encoder or decoder for {format} does not support the color type `{color}`".
+    UnsupportedColor {
+        format: String
+        color: String
+    }
+    /// "The parameter is malformed: {0}".
+    Parameter(String)
+    /// A limit check.
+    Limits(LimitKind)
+    /// "The Image's dimensions are either too small or too large".
+    DimensionMismatch
+    /// "The end of the image has been reached".
+    NoMoreData
+    /// "The decoder for {format} does not support the format features {message}".
+    UnsupportedFeature {
+        format: String
+        message: String
+    }
+}
+
+impl ImageError {
+    /// A decoding error of `format` with an underlying message.
+    pub fn decoding(format: ImageFormat, underlying: &str) -> ImageError {
+        ImageError::Decoding { format: format.name(), underlying: Some(underlying.to_string()) }
+    }
+}
+
+impl Display for ImageError {
+    fn fmt(&self, f: &mut Formatter) {
+        match self {
+            ImageError::Io(text) => f.write_str(text)
+            ImageError::Decoding { format, underlying } => {
+                match underlying {
+                    Some(why) => f.write_str(&format("Format error decoding {format}: {why}"))
+                    None => f.write_str(&format("Format error decoding {format}"))
+                }
+            }
+            ImageError::UnknownFormat => f.write_str("The image format could not be determined")
+            ImageError::UnsupportedFormat(hint) => {
+                f.write_str(&format("The image format {hint} is not supported"))
+            }
+            ImageError::UnsupportedColor { format, color } => {
+                f.write_str(
+                    &format(
+                        "The encoder or decoder for {format} does not support the color type `{color}`",
+                    ),
+                )
+            }
+            ImageError::Parameter(text) => f.write_str(
+                &format("The parameter is malformed: {text}"),
+            )
+            ImageError::Limits(LimitKind::InsufficientMemory) => f.write_str(
+                "Memory limit exceeded",
+            )
+            ImageError::Limits(LimitKind::Dimension) => f.write_str("Image size exceeds limit")
+            ImageError::DimensionMismatch => {
+                f.write_str("The Image's dimensions are either too small or too large")
+            }
+            ImageError::NoMoreData => f.write_str("The end of the image has been reached")
+            ImageError::UnsupportedFeature { format, message } => {
+                f.write_str(
+                    &format(
+                        "The decoder for {format} does not support the format features {message}",
+                    ),
+                )
+            }
+        }
+    }
+}
+
+impl Error for ImageError {}

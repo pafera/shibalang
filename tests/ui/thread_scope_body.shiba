@@ -1,0 +1,40 @@
+// A spawned thread's borrows hold for the rest of the scope closure.
+use std::thread
+
+fn add_in_both() {
+    let mut x: i64 = 0
+    thread::scope(fn(s) {
+        s.spawn(fn() { for _ in 0..1000 { x += 1 } })
+        for _ in 0..1000 { x += 1 }
+//~ E0803 8:28
+//~ E0804 8:28
+    })
+    println("{x}")
+}
+
+fn push_while_iterating() {
+    let mut v: Vec<i64> = Vec::new()
+    thread::scope(fn(s) {
+        s.spawn(fn() {
+            let mut sum = 0
+            for x in v.iter() { sum += *x }
+            println("sum {sum}")
+        })
+        v.push(1)
+//~ E0802 23:9
+    })
+}
+
+fn read_in_both() {
+    let v: Vec<i64> = vec![1, 2]
+    thread::scope(fn(s) {
+        s.spawn(fn() { println("{}", v.len()) })
+        println("{}", v.len())
+    })
+}
+
+fn main() {
+    add_in_both()
+    push_while_iterating()
+    read_in_both()
+}

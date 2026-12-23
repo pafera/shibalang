@@ -1,0 +1,15 @@
+//! stdout:
+//! 1 7
+//! 2 8
+//! exit: 0
+// The iterator of a `for` that is known only after the loop (a closure's
+// parameter) still decides the loop's item: `y` is the `u8`, not an error.
+fn main() {
+    let b = vec![1, 2]
+    let f = fn(w) {
+        for (x, y) in b.iter().zip(w) {
+            println("{x} {y}")
+        }
+    }
+    f(vec![7_u8, 8])
+}

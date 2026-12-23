@@ -1,0 +1,28 @@
+//! stdout:
+//! true
+//! false
+//! { literal } 3
+// `panic`, `assert`, `assert_eq` and `assert_ne` take println's
+// format shapes; a failed one reports both sides
+// (stderr, checked by hand: `assertion `left == right` failed: …`).
+
+fn check(n: i32) -> bool {
+    let a = vec![1, 2]
+    let b = vec![1, 2]
+    assert_eq(a, b, "vectors {} differ at {n}", a.len())
+    assert_ne(n, 7, "n was {}", n)
+    assert(n > 0, "n {} must be positive", n)
+    assert(n > 0, "n {n} must be positive")
+    true
+}
+
+fn main() {
+    let x = 3
+    println("{}", check(x))
+    let bad = x > 5
+    if bad {
+        panic("bad {x} {}", x + 1)
+    }
+    println("{}", bad)
+    println("{{ literal }} {x}")
+}

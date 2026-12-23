@@ -1,0 +1,4 @@
+import c "zlib.h" as zlib { std = "c++17" } //~ E0412 1:29
+
+fn main() {
+}

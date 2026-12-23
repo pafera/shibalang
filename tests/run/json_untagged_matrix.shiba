@@ -1,0 +1,168 @@
+//! stdout:
+//! {"A":1}
+//! Ok(A(3))
+//! {"B":[1,2]}
+//! id 5 -> Int(5) -> 5
+//! id "two" -> Text("two") -> "two"
+//! id true -> error: data did not match any variant of untagged enum Id
+//! id [1] -> error: data did not match any variant of untagged enum Id
+//! content "hi" -> Text("hi") -> "hi"
+//! content [{"type":"text","text":"a"},{"type":"image"}] -> Parts([Part { kind: "text", text: "a" }, Part { kind: "image", text: "" }]) -> [{"type":"text","text":"a"},{"type":"image","text":""}]
+//! content [{"text":"a"}] -> error: data did not match any variant of untagged enum Content
+//! args "{}" -> Raw("{}") -> "{}"
+//! args {"name":"f"} -> Call(Call { name: "f", id: None }) -> {"name":"f","id":null}
+//! args {"name":"f","id":"x","extra":1} -> Call(Call { name: "f", id: Some("x") }) -> {"name":"f","id":"x"}
+//! args {"nam":"f"} -> error: data did not match any variant of untagged enum Args
+//! args [1,2] -> List([1, 2]) -> [1,2]
+//! num 5 -> F(5.0) -> 5.0
+//! num 5.5 -> F(5.5) -> 5.5
+//! num2 5 -> I(5) -> 5
+//! num2 5.5 -> F(5.5) -> 5.5
+//! opt null -> A(None) -> null
+//! opt 3 -> A(Some(3)) -> 3
+//! opt "x" -> B("x") -> "x"
+//! unit null -> Nil -> null
+//! unit 4 -> Some(Some(4)) -> 4
+//! unit false -> Flag(false) -> false
+//! outer "s" -> Id(Text("s")) -> "s"
+//! outer 7 -> Id(Int(7)) -> 7
+//! outer true -> Flag(true) -> true
+//! mixed [1,2] -> Pair(1, 2) -> [1,2]
+//! mixed [1,2,3] -> error: data did not match any variant of untagged enum Mixed
+//! mixed {"name":"n"} -> Named { name: "n", size: 0 } -> {"name":"n","size":0}
+//! mixed {"role":"r","a":1} -> Msg(Msg { role: "r", extra: Extra { a: 1 }, n: 0 }) -> {"role":"r","a":1,"n":0}
+//! mixed {"role":"r"} -> error: data did not match any variant of untagged enum Mixed
+//! mixed "w" -> Word("w") -> "w"
+//! mixed null -> Nothing -> null
+//! mixed 1.5 -> error: data did not match any variant of untagged enum Mixed
+//! vec [1,"a",2] -> [Int(1), Text("a"), Int(2)] -> [1,"a",2]
+//! vec [1,null] -> error: data did not match any variant of untagged enum Id
+//! option null -> None -> null
+//! option "a" -> Some(Text("a")) -> "a"
+//! map {"x":1,"y":"b"} -> {"x": Int(1), "y": Text("b")} -> {"x":1,"y":"b"}
+//! exit: 0
+// An untagged enum reads as serde: each variant in order, the first
+// that deserializes wins; a newtype variant is its payload's JSON.
+use std::json;
+use std::json::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Id { Int(i64), Text(String) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Part {
+    #[json(rename = "type")]
+    kind: String,
+    #[json(default)]
+    text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Content { Text(String), Parts(Vec<Part>) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Call { name: String, #[json(default)] id: Option<String> }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Args { Raw(String), Call(Call), List(Vec<i64>) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Num { F(f64), I(i64) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Num2 { I(i64), F(f64) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Opt { A(Option<i64>), B(String) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Unit { Nil, Some(Option<i64>), Flag(bool) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Outer { Id(Id), Flag(bool) }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Extra { a: i64 }
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Msg {
+    role: String,
+    #[json(flatten)]
+    extra: Extra,
+    #[json(default)]
+    n: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[json(untagged)]
+enum Mixed {
+    Pair(i64, i64),
+    Named { name: String, #[json(default)] size: i64 },
+    Msg(Msg),
+    Word(String),
+    Nothing,
+}
+
+fn show<T: Deserialize + Serialize + std::fmt::Debug>(label: &str, text: &str) {
+    match json::from_str::<T>(text) {
+        Ok(v) => println("{label} {text} -> {v:?} -> {}", json::to_string(&v)),
+        Err(e) => println("{label} {text} -> error: {e}"),
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+enum External { A(i64), B(i64, i64), C }
+
+fn main() {
+    // An externally tagged newtype is `{"A": 1}`, as serde.
+    println("{}", json::to_string(&External::A(1)));
+    println("{:?}", json::from_str::<External>("{\"A\":3}"));
+    println("{}", json::to_string(&External::B(1, 2)));
+    show::<Id>("id", "5");
+    show::<Id>("id", "\"two\"");
+    show::<Id>("id", "true");
+    show::<Id>("id", "[1]");
+    show::<Content>("content", "\"hi\"");
+    show::<Content>("content", "[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image\"}]");
+    show::<Content>("content", "[{\"text\":\"a\"}]");
+    show::<Args>("args", "\"{}\"");
+    show::<Args>("args", "{\"name\":\"f\"}");
+    show::<Args>("args", "{\"name\":\"f\",\"id\":\"x\",\"extra\":1}");
+    show::<Args>("args", "{\"nam\":\"f\"}");
+    show::<Args>("args", "[1,2]");
+    show::<Num>("num", "5");
+    show::<Num>("num", "5.5");
+    show::<Num2>("num2", "5");
+    show::<Num2>("num2", "5.5");
+    show::<Opt>("opt", "null");
+    show::<Opt>("opt", "3");
+    show::<Opt>("opt", "\"x\"");
+    show::<Unit>("unit", "null");
+    show::<Unit>("unit", "4");
+    show::<Unit>("unit", "false");
+    show::<Outer>("outer", "\"s\"");
+    show::<Outer>("outer", "7");
+    show::<Outer>("outer", "true");
+    show::<Mixed>("mixed", "[1,2]");
+    show::<Mixed>("mixed", "[1,2,3]");
+    show::<Mixed>("mixed", "{\"name\":\"n\"}");
+    show::<Mixed>("mixed", "{\"role\":\"r\",\"a\":1}");
+    show::<Mixed>("mixed", "{\"role\":\"r\"}");
+    show::<Mixed>("mixed", "\"w\"");
+    show::<Mixed>("mixed", "null");
+    show::<Mixed>("mixed", "1.5");
+    show::<Vec<Id>>("vec", "[1,\"a\",2]");
+    show::<Vec<Id>>("vec", "[1,null]");
+    show::<Option<Id>>("option", "null");
+    show::<Option<Id>>("option", "\"a\"");
+    show::<BTreeMap<String, Id>>("map", "{\"x\":1,\"y\":\"b\"}");
+}

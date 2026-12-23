@@ -1,0 +1,53 @@
+// rustc's E0034: two traits' methods at one step. The names are
+// those of `run/method_receiver_table`.
+mod tr_rv {
+    struct X(i32)
+    trait Ga {
+        fn go_tr_rv(&self) -> i32
+    }
+    impl Ga for X {
+        fn go_tr_rv(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tr_rv(self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_tr_rv(self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_tr_rv()
+//~ E0714 23:11
+    }
+}
+
+mod tm_mv {
+    struct X(i32)
+    trait Ga {
+        fn go_tm_mv(&mut self) -> i32
+    }
+    impl Ga for X {
+        fn go_tm_mv(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tm_mv(self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_tm_mv(self) -> i32 {
+            2
+        }
+    }
+    fn x() -> i32 {
+        let mut x = X(0)
+        x.go_tm_mv()
+//~ E0714 48:11
+    }
+}
+
+fn main() {}

@@ -1,0 +1,36 @@
+trait Len { fn sl(&self) -> &'static str }
+struct W<'a> { x: &'a str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn it<I: Iterator<Item = &'static str>>(mut i: I) -> &'static str { i.next().unwrap() }
+fn r1(s: &str) -> Option<&'static str> { Some(W { x: s }).map(usel) }
+fn r2(s: &str) -> &'static str { let f: fn(W) -> &'static str = usel; f(W { x: s }) }
+fn r3(s: &str) -> usize { let mut i = vec![s].into_iter(); let d: &mut dyn Iterator<Item = &'static str> = &mut i; d.next().unwrap().len() }
+fn r4(s: String) -> &'static str { let w = W { x: s.as_str() }; w.sl() }
+fn r5(s: String) -> &'static str { it(vec![s.as_str()].into_iter()) }
+fn r6(s: &str) -> &'static str { let v = vec![W { x: s }]; v[0].sl() }
+fn r7(v: &[W]) -> &'static str { v[0].sl() }
+fn r8(v: Vec<W>) -> &'static str { let mut o = "x"; for w in v { o = w.sl() }; o }
+fn r9<'a>(v: &'a [W<'a>]) -> Vec<&'static str> { v.iter().map(fn(w) { w.sl() }).collect() }
+fn r10<'a>(v: &'a [W<'a>]) -> Vec<&'static str> { v.iter().map(Len::sl).collect() }
+fn r11<'a>(w: &'a W<'a>) -> Box<dyn Len + 'a> { Box::new(W { x: w.x }) }
+fn r12<'a>(w: W<'a>) -> &'static str { let f = move fn() { w.sl() }; f() }
+struct H<L> { l: L }
+impl<L: Len> H<L> { fn h(&self) -> &'static str { self.l.sl() } }
+fn r13(s: &str) -> &'static str { let h = H { l: W { x: s } }; h.h() }
+fn r14(s: &str) -> &'static str { let o = Some(W { x: s }); match o { Some(w) => w.sl(), None => "n" } }
+fn r15(s: &str) -> &'static str { let o = Some(W { x: s }); o.map(fn(w) { w.sl() }).unwrap_or("z") }
+fn r16(s: &str) -> &'static str { if let Some(w) = Some(W { x: s }).as_ref() { w.sl() } else { "z" } }
+fn k1() -> Option<&'static str> { Some(W { x: "a" }).map(usel) }
+fn k2(v: &[W<'static>]) -> Vec<&'static str> { v.iter().map(Len::sl).collect() }
+fn k3(v: &[W<'static>]) -> Vec<&'static str> { v.iter().map(fn(w) { w.sl() }).collect() }
+fn k4() -> &'static str { let h = H { l: W { x: "q" } }; h.h() }
+fn k5() -> &'static str { let o = Some(W { x: "s" }); o.map(fn(w) { w.sl() }).unwrap_or("z") }
+fn k6() -> &'static str { let v = vec![W { x: "s" }]; v[0].sl() }
+fn k7() -> &'static str { let o = Some(W { x: "s" }); match o { Some(w) => w.sl(), None => "n" } }
+fn k8() -> &'static str { let v = vec![W { x: "s" }]; let mut o = "x"; for w in v.iter() { o = w.sl() }; o }
+fn k9() -> impl Len { W { x: "a" } }
+fn k10() -> impl Iterator<Item = &'static str> { vec!["a"].into_iter() }
+fn k11() -> Box<dyn Len> { Box::new(W { x: "a" }) }
+fn k12<'a>(w: &'a W<'static>) -> &'a dyn Len { w }
+fn main() {}

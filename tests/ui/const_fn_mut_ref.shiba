@@ -1,0 +1,20 @@
+// A `const fn` takes `&mut` only of a local (E0752).
+
+const fn first() -> i64 {
+    let xs = &mut [1, 2, 3] //~ E0752 4:14
+    xs[0]
+}
+
+const fn bump(x: &mut i64) {
+    *x += 1
+}
+
+const fn local() -> i64 {
+    let mut x = 1
+    bump(&mut x)
+    x
+}
+
+fn main() {
+    println("{} {}", first(), local())
+}

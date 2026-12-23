@@ -1,0 +1,440 @@
+// rustc's E0596: `&mut self` found first, on a place that is not `mut`. The names are
+// those of `run/method_receiver_table`.
+mod iv_rm {
+    struct X(i32)
+    impl X {
+        fn go_iv_rm(self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_iv_rm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_iv_rm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn r() -> i32 {
+        let y = X(0)
+        let x = &y
+        x.go_iv_rm()
+//~ E0809 21:9
+//~ fix: mut
+    }
+}
+
+mod iv_mm {
+    struct X(i32)
+    impl X {
+        fn go_iv_mm(self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_iv_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_iv_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn m() -> i32 {
+        let mut y = X(0)
+        let x = &mut y
+        x.go_iv_mm()
+//~ E0809 45:9
+//~ fix: mut
+    }
+}
+
+mod ir_mm {
+    struct X(i32)
+    impl X {
+        fn go_ir_mm(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_ir_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_ir_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn m() -> i32 {
+        let mut y = X(0)
+        let x = &mut y
+        x.go_ir_mm()
+//~ E0809 69:9
+//~ fix: mut
+    }
+}
+
+mod im_tm {
+    struct X(i32)
+    impl X {
+        fn go_im_tm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_tm(&mut self) -> i32
+    }
+    impl Gb for X {
+        fn go_im_tm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_tm()
+//~ E0809 92:9
+    }
+}
+
+mod im_rr {
+    struct X(i32)
+    impl X {
+        fn go_im_rr(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_rr(&self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_im_rr(&self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_rr()
+//~ E0809 114:9
+    }
+}
+
+mod im_rm {
+    struct X(i32)
+    impl X {
+        fn go_im_rm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_rm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_im_rm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_rm()
+//~ E0809 136:9
+    }
+}
+
+mod im_mv {
+    struct X(i32)
+    impl X {
+        fn go_im_mv(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_mv(self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_im_mv(self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_mv()
+//~ E0809 158:9
+    }
+}
+
+mod im_mr {
+    struct X(i32)
+    impl X {
+        fn go_im_mr(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_mr(&self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_im_mr(&self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_mr()
+//~ E0809 180:9
+    }
+}
+
+mod im_mm {
+    struct X(i32)
+    impl X {
+        fn go_im_mm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_im_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_im_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_im_mm()
+//~ E0809 202:9
+    }
+}
+
+mod tv_rm {
+    struct X(i32)
+    trait Ga {
+        fn go_tv_rm(self) -> i32
+    }
+    impl Ga for X {
+        fn go_tv_rm(self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tv_rm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_tv_rm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn r() -> i32 {
+        let y = X(0)
+        let x = &y
+        x.go_tv_rm()
+//~ E0809 228:9
+//~ fix: mut
+    }
+}
+
+mod tv_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_tv_mm(self) -> i32
+    }
+    impl Ga for X {
+        fn go_tv_mm(self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tv_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_tv_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn m() -> i32 {
+        let mut y = X(0)
+        let x = &mut y
+        x.go_tv_mm()
+//~ E0809 255:9
+//~ fix: mut
+    }
+}
+
+mod tr_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_tr_mm(&self) -> i32
+    }
+    impl Ga for X {
+        fn go_tr_mm(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tr_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_tr_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn m() -> i32 {
+        let mut y = X(0)
+        let x = &mut y
+        x.go_tr_mm()
+//~ E0809 282:9
+//~ fix: mut
+    }
+}
+
+mod tm_rr {
+    struct X(i32)
+    trait Ga {
+        fn go_tm_rr(&mut self) -> i32
+    }
+    impl Ga for X {
+        fn go_tm_rr(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tm_rr(&self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_tm_rr(&self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_tm_rr()
+//~ E0809 308:9
+    }
+}
+
+mod tm_rm {
+    struct X(i32)
+    trait Ga {
+        fn go_tm_rm(&mut self) -> i32
+    }
+    impl Ga for X {
+        fn go_tm_rm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tm_rm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a X {
+        fn go_tm_rm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_tm_rm()
+//~ E0809 333:9
+    }
+}
+
+mod tm_mr {
+    struct X(i32)
+    trait Ga {
+        fn go_tm_mr(&mut self) -> i32
+    }
+    impl Ga for X {
+        fn go_tm_mr(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tm_mr(&self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_tm_mr(&self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_tm_mr()
+//~ E0809 358:9
+    }
+}
+
+mod tm_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_tm_mm(&mut self) -> i32
+    }
+    impl Ga for X {
+        fn go_tm_mm(&mut self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_tm_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_tm_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_tm_mm()
+//~ E0809 383:9
+    }
+}
+
+mod rv_mm {
+    struct X(i32)
+    trait Ga {
+        fn go_rv_mm(self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rv_mm(self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rv_mm(&mut self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rv_mm(&mut self) -> i32 {
+            2
+        }
+    }
+    fn m() -> i32 {
+        let mut y = X(0)
+        let x = &mut y
+        x.go_rv_mm()
+//~ E0809 409:9
+//~ fix: mut
+    }
+}
+
+mod rr_mv {
+    struct X(i32)
+    trait Ga {
+        fn go_rr_mv(&self) -> i32
+    }
+    impl<'a> Ga for &'a X {
+        fn go_rr_mv(&self) -> i32 {
+            1
+        }
+    }
+    trait Gb {
+        fn go_rr_mv(self) -> i32
+    }
+    impl<'a> Gb for &'a mut X {
+        fn go_rr_mv(self) -> i32 {
+            2
+        }
+    }
+    fn ximm() -> i32 {
+        let x = X(0)
+        x.go_rr_mv()
+//~ E0809 435:9
+    }
+}
+
+fn main() {}

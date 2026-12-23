@@ -1,0 +1,32 @@
+//! stdout:
+//! 9 21 12
+//! 5 15
+//! 3 18
+//! exit: 0
+// closures capturing or-pattern bindings, closures in guards.
+fn apply(f: impl Fn(i32) -> i32, x: i32) -> i32 {
+    f(x)
+}
+
+fn orb(r: Result<i32, i32>) -> i32 {
+    match r {
+        Ok(n) | Err(n) => {
+            let f = |x| x + n
+            let g = |x| x * n
+            f(g(1)) + apply(|x| x - n, n)
+        }
+    }
+}
+
+fn guarded(t: (Option<i32>, Option<i32>), k: i32) -> i32 {
+    match t {
+        (Some(n), _) | (_, Some(n)) if apply(|x| x + n, k) > 6 => n + apply(|x| x * k, 2)
+        _ => k
+    }
+}
+
+fn main() {
+    println("{} {} {}", orb(Ok(3)) + 3, orb(Err(7)) + 7, guarded((None, Some(4)), 4))
+    println("{} {}", guarded((Some(1), None), 5), guarded((Some(5), None), 5))
+    println("{} {}", guarded((None, None), 3), guarded((Some(2), Some(9)), 3) + 3)
+}

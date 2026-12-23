@@ -1,0 +1,530 @@
+//! `shibac import` (docs/design/importer.md §3, §5.1-§5.3).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+pub fn shibac(dir: &Path, args: &[&str]) -> (i32, Value, String) {
+    let output = crate::shibac_cmd()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let json = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+    let all = text + &String::from_utf8_lossy(&output.stderr);
+    (output.status.code().unwrap_or(-1), json, all)
+}
+
+/// A directory holding `files`, each a path and its text.
+pub fn tree(files: &[(&str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+    dir
+}
+
+/// Every file under `dir` with its bytes.
+fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut queue = vec![dir.to_path_buf()];
+    while let Some(at) = queue.pop() {
+        for entry in fs::read_dir(at).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                queue.push(path);
+            } else {
+                let name = path.strip_prefix(dir).expect("under dir");
+                let name = name.to_string_lossy().replace('\\', "/");
+                out.insert(name, fs::read(&path).expect("read"));
+            }
+        }
+    }
+    out
+}
+
+/// Import `rs` into `out`; the source must not change.
+pub fn import(dir: &TempDir) -> (Value, BTreeMap<String, String>) {
+    let before = contents(&dir.path().join("rs"));
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(before, contents(&dir.path().join("rs")), "the source moved");
+    let files = contents(&dir.path().join("out"))
+        .into_iter()
+        .map(|(name, bytes)| (name, String::from_utf8(bytes).expect("UTF-8")))
+        .collect();
+    (json["data"].clone(), files)
+}
+
+pub fn findings(data: &Value) -> Vec<String> {
+    data["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| {
+            format!(
+                "{}:{} {}",
+                f["file"].as_str().expect("file"),
+                f["line"],
+                f["text"].as_str().expect("text")
+            )
+        })
+        .collect()
+}
+
+#[track_caller]
+pub fn has(findings: &[String], wanted: &str) {
+    assert!(
+        findings.iter().any(|found| found.contains(wanted)),
+        "no `{wanted}` in {findings:#?}"
+    );
+}
+
+const HELLO: (&str, &str) = ("rs/src/main.rs", "fn main() {\n    println!(\"hi\");\n}\n");
+const APP: (&str, &str) = (
+    "rs/Cargo.toml",
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+);
+
+#[test]
+fn import_refuses_what_it_cannot_write_or_read() {
+    let dir = tree(&[APP, HELLO, ("full/x.txt", "keep"), ("bare/x.txt", "")]);
+    fs::create_dir(dir.path().join("empty")).expect("mkdir");
+    let before = contents(dir.path());
+    for (args, why) in [
+        (&["import", "rs", "full"][..], "is not empty"),
+        (&["import", "rs", "full/x.txt"], "x.txt"),
+        (&["import", "rs", "rs/out"], "inside the other"),
+        (&["import", "rs", "empty/../rs/out"], "inside the other"),
+        (&["import", "rs/src/..", "rs"], "is not empty"),
+        (&["import", "rs", "no/such/out"], "no/such"),
+        (&["import", "bare", "out"], "no `Cargo.toml`"),
+        (&["import", "nowhere", "out"], "nowhere"),
+        (
+            &["import", "rs", "out", "--member", "other"],
+            "no member is called `other`; there are: app",
+        ),
+    ] {
+        let (code, _, all) = shibac(dir.path(), args);
+        assert_eq!(code, 2, "{args:?}: {all}");
+        assert!(all.contains(why), "{args:?}: {all}");
+    }
+    assert_eq!(before, contents(dir.path()), "a refusal wrote something");
+
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "empty"]);
+    assert_eq!(code, 0, "{all}");
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .expect("read_dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .filter(|name| name.contains("import"))
+        .collect();
+    assert!(names.is_empty(), "left behind: {names:?}");
+}
+
+/// The source inside the destination, through a link and not.
+#[cfg(unix)]
+#[test]
+fn import_refuses_a_destination_that_links_into_the_source() {
+    let dir = tree(&[APP, HELLO, ("rs/empty/.keep", "")]);
+    fs::remove_file(dir.path().join("rs/empty/.keep")).expect("rm");
+    std::os::unix::fs::symlink("rs/empty", dir.path().join("link")).expect("link");
+    std::os::unix::fs::symlink("gone", dir.path().join("dangling")).expect("link");
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "link"]);
+    assert_eq!(code, 2, "{all}");
+    assert!(all.contains("inside the other"), "{all}");
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "dangling"]);
+    assert_eq!(code, 2, "{all}");
+}
+
+/// A library and programs become two packages, and the programs run.
+#[test]
+fn import_splits_a_library_from_its_programs() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/old\"]\n\
+             [workspace.package]\nversion = \"1.2.3\"\n\
+             [workspace.dependencies]\nbase-lib = { path = \"crates/base\" }\nserde = \"1\"\n\
+             [profile.release]\nopt-level = 3\nlto = true\ncodegen-units = 1\n",
+        ),
+        (
+            "rs/crates/app/Cargo.toml",
+            "[package]\nname = \"my-app\"\nversion.workspace = true\n\
+             description = \"an \\\"app\\\"\"\n[lib]\nname = \"app_core\"\n\
+             [dependencies]\nbase-lib = { workspace = true, features = [\"loud\"] }\n\
+             serde.workspace = true\n[target.'cfg(windows)'.dependencies]\nwinreg = \"1\"\n\
+             [dev-dependencies]\ntempfile = \"3\"\n",
+        ),
+        ("rs/crates/app/src/lib.rs", "pub mod deep;\n"),
+        ("rs/crates/app/src/deep/mod.rs", "pub mod er;\n"),
+        (
+            "rs/crates/app/src/deep/er.rs",
+            "pub fn two() -> i32 {\n    base_lib::one() + 1\n}\n",
+        ),
+        (
+            "rs/crates/app/src/main.rs",
+            "fn main() {\n    println!(\"{}\", app_core::deep::er::two());\n}\n",
+        ),
+        (
+            "rs/crates/app/src/bin/side-tool.rs",
+            "fn main() {\n    println!(\"side {}\", base_lib::one());\n}\n",
+        ),
+        (
+            "rs/crates/base/Cargo.toml",
+            "[package]\nname = \"base-lib\"\nversion = \"0.1.0\"\n[features]\nloud = []\n",
+        ),
+        (
+            "rs/crates/base/src/lib.rs",
+            "pub fn one() -> i32 {\n    1\n}\n",
+        ),
+        ("rs/crates/old/Cargo.toml", "not toml"),
+    ]);
+    let (data, files) = import(&dir);
+    let packages: Vec<(&str, &str)> = data["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .map(|p| {
+            (
+                p["name"].as_str().expect("name"),
+                p["path"].as_str().expect("path"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        packages,
+        [
+            ("app_core", "crates/app"),
+            ("base_lib", "crates/base"),
+            ("my_app", "crates/app-bin"),
+        ]
+    );
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "crates/app-bin/shiba.lock",
+            "crates/app-bin/shiba.toml",
+            "crates/app-bin/src/bin/my-app.shiba",
+            "crates/app-bin/src/bin/side-tool.shiba",
+            "crates/app/shiba.lock",
+            "crates/app/shiba.toml",
+            "crates/app/src/deep/er.shiba",
+            "crates/app/src/deep/mod.shiba",
+            "crates/app/src/lib.shiba",
+            "crates/base/shiba.toml",
+            "crates/base/src/lib.shiba",
+        ]
+    );
+    let library = &files["crates/app/shiba.toml"];
+    assert!(library.contains("version = \"1.2.3\""), "{library}");
+    assert!(
+        library.contains("base_lib = { path = \"../base\", features = [\"loud\"] }"),
+        "{library}"
+    );
+    assert!(!library.contains("[profile"), "{library}");
+    let program = &files["crates/app-bin/shiba.toml"];
+    assert!(
+        program.contains("app_core = { path = \"../app\" }"),
+        "{program}"
+    );
+    // Cargo unwinds unless told not to.
+    assert_eq!(
+        program.matches("panic = \"unwind\"").count(),
+        2,
+        "{program}"
+    );
+    assert!(program.contains("opt = 3\n"), "{program}");
+    assert!(program.contains("lto = \"fat\""), "{program}");
+    has(&findings(&data), "`codegen-units = 1`");
+    let port = &files["PORT.md"];
+    assert!(
+        port.contains("not named in the code: `serde`, `tempfile`, `winreg`"),
+        "{port}"
+    );
+
+    let bin = dir.path().join("out/crates/app-bin");
+    for (name, wanted) in [("my-app", "2\n"), ("side-tool", "side 1\n")] {
+        let (code, _, all) = shibac(&bin, &["run", "--bin", name]);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(wanted), "{all}");
+    }
+
+    let (code, json, all) = shibac(
+        dir.path(),
+        &["import", "rs", "one", "--member", "base-lib", "--json"],
+    );
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["packages"].as_array().expect("list").len(), 1);
+}
+
+/// Only reachable files and named assets are copied, and the paths of those
+/// assets still lead to them.
+#[test]
+fn import_copies_only_reachable_files() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nfar = { path = \"../far\" }\n",
+        ),
+        (
+            "rs/src/lib.rs",
+            "\u{feff}#[path = \"odd/place.rs\"]\npub mod named;\nmod gone;\nmod bad;\n\
+             pub mod inner {\n    pub mod leaf;\n}\n\
+             pub const A: &str = include_str!(\"../data/a.txt\");\n\
+             pub const B: &str = include_str!(\"../../secret.txt\");\n\
+             pub const C: &str = include_str!(concat!(\"a\", \"b\"));\n\
+             pub const D: &str = include_str!(\"named.rs\");\n\
+             pub const E: &str = \"include_str!(\\\"../data/b.txt\\\")\";\n\
+             pub const F: &str = include_str!(\"inner/leaf.rs\");\n",
+        ),
+        ("rs/src/odd/place.rs", "pub fn f() -> i32 {\n    1\n}\n"),
+        ("rs/src/inner/leaf.rs", "pub fn g() -> i32 {\n    2\n}\n"),
+        ("rs/src/bad.rs", "fn broken( {\n"),
+        ("rs/src/unused.rs", "fn u() {}\n"),
+        ("rs/src/main.rs", "fn main() {\n    print!(\"{}{}\", app::A, app::named::f());\n}\n"),
+        ("rs/data/a.txt", "asset\n"),
+        ("rs/data/b.txt", "no"),
+        ("rs/.env", "KEY=1"),
+        ("rs/build.rs", "fn main() {}\n"),
+        ("rs/examples/ex.rs", "fn main() {}\n"),
+        ("secret.txt", "no"),
+        ("far/Cargo.toml", "[package]\nname = \"far\"\nversion = \"0.1.0\"\n"),
+        ("far/src/lib.rs", ""),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "app-bin/shiba.lock",
+            "app-bin/shiba.toml",
+            "app-bin/src/bin/app.shiba",
+            "app/shiba.toml",
+            "app/src/bad.shiba",
+            "app/src/lib.shiba",
+            "app/src/named.shiba",
+            "data/a.txt",
+        ]
+    );
+    let library = &files["app/src/lib.shiba"];
+    assert!(
+        library.contains("A: &str = include_str(\"../../data/a.txt\")"),
+        "{library}"
+    );
+    assert!(
+        library.contains("F: &str = include_str(\"lib.shiba\")"),
+        "{library}"
+    );
+    assert_eq!(files["app/src/bad.shiba"], "fn broken( {\n");
+    let found = findings(&data);
+    has(&found, "src/lib.rs:3 `mod gone;` names no file");
+    has(&found, "src/bad.rs:1 does not parse as Rust");
+    has(&found, "`../../secret.txt`, outside the project");
+    has(&found, "does not name its file with one literal");
+    has(&found, "`named.rs`, which is missing");
+    has(&found, "`inner/leaf.rs`, now shiba source");
+    has(&found, "`far` is at `../far`, outside the project");
+    has(&found, "build.rs:0 build script, 1 lines");
+    has(&found, "examples/ex.rs:0 example");
+}
+
+#[cfg(unix)]
+#[test]
+fn import_follows_no_link_out_of_the_project() {
+    let dir = tree(&[
+        APP,
+        (
+            "rs/src/main.rs",
+            "mod away;\nconst K: &str = include_str!(\"key.txt\");\nfn main() {}\n",
+        ),
+        ("away.rs", "fn x() {}\n"),
+        ("key.txt", "KEY"),
+    ]);
+    for name in ["away.rs", "key.txt"] {
+        let link = dir.path().join("rs/src").join(name);
+        std::os::unix::fs::symlink(dir.path().join(name), link).expect("link");
+    }
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(names, ["PORT.md", "shiba.toml", "src/main.shiba"]);
+    let found = findings(&data);
+    has(&found, "`mod away;` leads outside the project");
+    has(&found, "`key.txt`, outside the project");
+}
+
+/// An integration test is a crate in Rust and a module of the library here.
+#[test]
+fn import_moves_integration_tests_into_the_library() {
+    let dir = tree(&[
+        APP,
+        ("rs/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+        (
+            "rs/tests/api.rs",
+            "mod common;\nuse app::one;\n#[test]\nfn it_works() {\n    \
+             assert_eq!(one() + app::one(), crate::common::two());\n    \
+             assert_eq!(include_str!(\"data/x.txt\"), \"x\");\n}\n",
+        ),
+        (
+            "rs/tests/common/mod.rs",
+            "pub fn two() -> i32 {\n    2\n}\n",
+        ),
+        ("rs/tests/data/x.txt", "x"),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "shiba.toml",
+            "src/api_tests.shiba",
+            "src/api_tests/common/mod.shiba",
+            "src/lib.shiba",
+            "tests/data/x.txt",
+        ]
+    );
+    assert_eq!(data["packages"][0]["tests"], 1);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.contains("1 passed"), "{all}");
+}
+
+/// A name from the manifest never leads the output elsewhere, and a file that
+/// is its own module ends the walk.
+#[test]
+fn import_survives_hostile_projects() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"../../up\"\nversion = \"0.1.0\"\n",
+        ),
+        ("rs/src/lib.rs", ""),
+        (
+            "loop/Cargo.toml",
+            "[package]\nname = \"looped\"\nversion = \"0.1.0\"\n\
+             [[bin]]\nname = \"../x\"\npath = \"src/x.rs\"\n",
+        ),
+        ("loop/src/lib.rs", "#[path = \"lib.rs\"]\nmod again;\n"),
+        ("loop/src/x.rs", "fn main() {}\n"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out"]);
+    assert_eq!(code, 2, "{all}");
+    assert!(all.contains("is not a package name"), "{all}");
+
+    let (code, json, all) = shibac(dir.path(), &["import", "loop", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "`mod again;` leads back to a file that holds it");
+    has(&found, "the program `../x` is called `___x`");
+    assert!(dir
+        .path()
+        .join("out/looped-bin/src/bin/___x.shiba")
+        .is_file());
+}
+
+/// `autotests = false` leaves only the listed test targets.
+#[test]
+fn import_moves_only_cargos_test_targets() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nautotests = false\n\
+             autoexamples = false\n[[test]]\nname = \"real\"\n\
+             [[test]]\nname = \"other\"\npath = \"tests/sub/o.rs\"\n",
+        ),
+        ("rs/src/lib.rs", ""),
+        ("rs/tests/real.rs", "#[test]\nfn t() {}\n"),
+        ("rs/tests/sub/o.rs", "#[test]\nfn t() {}\n"),
+        ("rs/tests/helpers.rs", "pub fn h() {}\n"),
+        ("rs/tests/scratch.rs", "not rust\n"),
+        ("rs/examples/ex.rs", "fn main() {}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PORT.md",
+            "shiba.toml",
+            "src/lib.shiba",
+            "src/other_tests.shiba",
+            "src/real_tests.shiba",
+        ]
+    );
+    assert!(findings(&data).is_empty(), "{data}");
+}
+
+/// `--member` keeps every finding of the members it imports and no other.
+#[test]
+fn import_member_keeps_its_own_findings() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"**\"]\n"),
+        (
+            "rs/a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "rs/a/src/lib.rs",
+            "#[cfg_attr(windows, path = \"w.rs\")]\nmod sys;\n",
+        ),
+        ("rs/a/src/sys.rs", ""),
+        ("rs/a/build.rs", "fn main() {}\n"),
+        ("rs/a/examples/ex.rs", "fn main() {}\n"),
+        (
+            "rs/x/b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
+        ),
+        ("rs/x/b/src/lib.rs", ""),
+        ("rs/x/b/build.rs", "fn main() {}\n"),
+    ]);
+    let (data, _) = import(&dir);
+    has(&findings(&data), "x/b/build.rs:0 build script");
+    let (code, json, all) = shibac(
+        dir.path(),
+        &["import", "rs", "one", "--member", "a", "--json"],
+    );
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "a/build.rs:0 build script, 1 lines");
+    has(&found, "a/examples/ex.rs:0 example");
+    has(&found, "a/src/lib.rs:2 `mod sys;` has a `cfg_attr` path");
+    assert_eq!(found.len(), 3, "{found:#?}");
+}
+
+/// An asset never shares a file with something the import writes.
+#[test]
+fn import_keeps_assets_apart_from_its_own_files() {
+    let dir = tree(&[
+        APP,
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    print!(\"{}{}{}\", include_str!(\"../PORT.md\"), \
+             include_str!(\"../shiba.toml\"), include_str!(\"../PORT.md\"));\n}\n",
+        ),
+        ("rs/PORT.md", "port,"),
+        ("rs/shiba.toml", "toml,"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(files["imported-PORT.md"], "port,");
+    assert_eq!(files["imported-shiba.toml"], "toml,");
+    assert!(files["PORT.md"].starts_with("# Port status"));
+    has(&findings(&data), "now `imported-PORT.md`");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("port,toml,port,"), "{all}");
+}

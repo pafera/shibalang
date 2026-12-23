@@ -1,0 +1,84 @@
+// A written type on a bindless `let` of a place is enforced; the place is neither moved nor copied.
+fn bad_bare(s: &str) {
+    let _: &'static str = s
+//~ E0805 3:5
+}
+
+fn bad_tuple(p: (&str, i32)) {
+    let (_, _): (&'static str, i32) = p
+//~ E0805 8:5
+}
+
+fn bad_field(t: (&str, i32)) {
+    let _: &'static str = t.0
+//~ E0805 13:5
+}
+
+fn bad_deref(r: &&str) {
+    let _: &'static str = *r
+//~ E0805 18:5
+}
+
+fn ok_after_move(s: String) {
+    drop(s)
+    let _: String = s
+}
+
+fn ok_bare(s: &'static str) {
+    let _: &'static str = s
+}
+
+fn ok_tuple(p: (&'static str, i32)) {
+    let (_, _): (&'static str, i32) = p
+}
+
+fn ok_string(s: String) {
+    let _: String = s
+    drop(s)
+}
+
+fn ok_string_tuple(p: (String, i32)) {
+    let (_, _): (String, i32) = p
+    let (a, _) = p
+    drop(a)
+}
+
+fn ok_local(s: &str) {
+    let _: &str = s
+}
+
+fn bad_outlive<'a, 'b>(s: &'a str) {
+    let _: &'b str = s
+//~ E0805 51:5
+}
+
+fn bad_invariant<'a>(r: &mut &'a str) {
+    let _: &mut &'static str = r
+//~ E0805 56:5
+}
+
+fn bad_reborrow<'a>(r: &'a mut &'static str) {
+    let _: &'a mut &'a str = r
+//~ E0805 61:5
+    *r = "b"
+}
+
+fn ok_same<'a>(s: &'a str) {
+    let _: &'a str = s
+}
+
+fn ok_invariant(r: &mut &'static str) {
+    let _: &mut &'static str = r
+}
+
+fn main() {
+    ok_bare("x")
+    ok_tuple(("y", 1))
+    ok_string(String::from("s"))
+//~ W0008 77:15
+//~ fix: 
+    ok_string_tuple((String::from("t"), 2))
+//~ W0008 80:22
+//~ fix: 
+    ok_local("z")
+}

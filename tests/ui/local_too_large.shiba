@@ -1,0 +1,6 @@
+//! A local whose size reaches the target's bound is rejected rather than
+//! silently clamped.
+fn main() {
+    let huge = [0u8; 9223372036854775808] //~ E1021 4:9
+    println("{}", huge[0])
+}

@@ -1,0 +1,49 @@
+fn gen<T>(x: T) -> T {
+    x
+}
+
+fn a(x: i64) -> i64 {
+    let y = (return x) as i64
+    y
+}
+
+fn b() -> i64 {
+    let f = gen::<i64>
+    gen::<i64>(1)
+}
+
+fn c(x: i64, p: i64) -> bool {
+    let a = (return true) == false
+    let b = (-return true) - 1
+    let c = 1 + (return 2) + 3
+    let d = 1 + return 2
+    let e = (1 * return 2) + 3
+    let o = (return x)[0]
+    let p = (return x).f
+    let q = (return x).f(1)
+    let n = (return x)?
+    let r = &return x
+    let s = (return x)(1)
+    let t = (return 1)..3
+    let u = (p && return true) && p
+    let v = p && return true
+    p = return 3
+    (return x) as i64
+    if (return) {}
+    if (p && return) {}
+    while (return true) {}
+    match (return 1) {
+        _ => {}
+    }
+    for x in (return) {}
+    let Some(z) = return else {
+        return
+    }
+    if let Some(z) = (return) {}
+    loop {
+        let x = (break) as i64
+        let z = (break) + 1
+        let t = (break 'a 3) as i64
+        (break) as i64
+    }
+}

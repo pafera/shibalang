@@ -1,0 +1,13 @@
+use pkg::shapes::Point
+
+fn main() {
+    let p = Point::origin()
+    let a = p.open()
+    let b = p.secret() //~ E0407
+    let q = Point { x: 1, y: 2 } //~ E0407
+    match p {
+        Point { x: x, y: y } => { //~ E0407
+            return
+        }
+    }
+}

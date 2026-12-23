@@ -1,0 +1,14 @@
+//! stdout:
+//! 1 2
+//! 3
+//! exit: 0
+fn pair() -> (i32, i32) {
+    (1, 2)
+}
+
+fn main() {
+    let (a, b) = pair()
+    println("{a} {b}")
+    let triple = (1, 2, 3)
+    println("{}", triple.2)
+}

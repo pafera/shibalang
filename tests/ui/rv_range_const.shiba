@@ -1,0 +1,28 @@
+//! Range bounds that name constants are checked by value.
+
+const LIMIT: i64 = 0
+const S: &str = "s"
+
+fn full(x: i32) -> i32 {
+    match x {
+        i32::MIN..=-1 | 0 | 1..=i32::MAX => { 1 }
+    }
+}
+
+fn gap(x: i64) -> i32 {
+    match x { //~ E0330 13:5
+    //~ fix: 1 => { todo() }
+        i64::MIN..=LIMIT => { 1 }
+        2..=i64::MAX => { 2 }
+    }
+}
+
+fn bad(x: i64) -> i32 {
+    match x {
+        0..=S => { 1 } //~ E0333 22:13
+        1..=gap => { 3 } //~ E0710 23:13
+        _ => { 2 }
+    }
+}
+
+fn main() {}

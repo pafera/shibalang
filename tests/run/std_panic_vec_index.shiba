@@ -1,0 +1,12 @@
+//! stdout:
+//! exit: 134
+use std::ops::Index
+
+fn main() {
+    let mut v = Vec::new()
+    v.push(1)
+    let mut at: usize = 3
+    at = at + 0
+    let item = v.index(at) //~ P0001
+    println("{}", *item)
+}

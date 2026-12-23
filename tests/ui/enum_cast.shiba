@@ -1,0 +1,79 @@
+// rustc rejects each marked cast, with the code beside it.
+enum Data {
+    A(i32)
+    B
+}
+
+#[repr(u8)]
+enum Unitlike {
+    A() = 3
+    B = 4
+}
+
+enum E {
+    A = 1
+}
+
+enum Dropped {
+    A = 1
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {}
+}
+
+struct S
+
+fn by_ref(e: &E) -> i32 {
+    *e as i32  // E0507
+//~ E0806 28:5
+}
+
+fn by_mut(e: &mut E) -> i32 {
+    *e as i32  // E0507
+//~ E0806 33:5
+}
+
+impl E {
+    fn n(&self) -> i32 {
+        *self as i32  // E0507
+//~ E0806 39:9
+    }
+}
+
+fn main() {
+    let a = Data::B as i32  // E0605
+//~ E0718 45:13
+    let b = Unitlike::B as i32  // E0605
+//~ E0718 47:13
+    let c = E::A as f64  // E0606
+//~ E0718 49:13
+    let d = E::A as bool  // E0054
+//~ E0718 51:13
+    let e = E::A as char  // E0604
+//~ E0718 53:13
+    let f = E::A as *const u8  // E0606
+//~ E0718 55:13
+    let g = E::A
+    let h = &g as i32  // E0606
+//~ E0718 58:13
+    let i = Dropped::A as i32  // it implements `Drop`
+//~ E0718 60:13
+    let j = 1u8 as E  // E0605
+//~ E0718 62:13
+    let k = S as i32  // E0605
+//~ E0718 64:13
+    let l = Some(1) as i32  // E0605
+//~ E0718 66:13
+    let row = [1, 2]
+    let m = row[E::A]  // E0277
+//~ E0710 69:17
+    let sound = E::A as i32
+}
+
+fn twice() -> i32 {
+    let moved = E::A
+    let n = moved as i32
+    n + moved as i32  // E0382
+//~ E0801 77:9
+}

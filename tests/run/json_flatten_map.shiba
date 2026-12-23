@@ -1,0 +1,248 @@
+//! stdout:
+//! {"a":1,"b":2}
+//! {"userId":1,"n":2,"level":3,"hidden":4,"other":5}
+//! {"id":1,"page":2,"size":3,"x":4}
+//! {"page":2,"x":4,"size":0}
+//! {"a":1,"b":2}
+//! {"page":2,"size":0,"x":4}
+//! {"page":2,"size":0,"x":4}
+//! {"a":1,"Left":2,"x":4}
+//! {"a":1,"Left":2,"Right":3,"x":4}
+//! {"a":1,"Right":3,"Left":2,"x":4}
+//! {"a":1,"t":"C","r":2,"x":4}
+//! {"kind":"V","a":1,"b":2}
+//! {"V":{"a":1,"b":2}}
+//! {"q":1,"x":4}
+//! {"a":1,"z":2,"y":3}
+//! field `p`: missing field `page`
+//! x=3
+//! b=2
+//! hidden=4 other=5
+//! x=4
+//! page=2 x=4
+//! exit: 0
+// A flattened map gets only the members no other field reads, as serde.
+use std::collections::BTreeMap
+use std::json
+
+#[derive(Serialize, Deserialize)]
+struct R {
+    a: i32
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(rename_all = "camelCase")]
+struct N {
+    user_id: i32
+    #[json(rename = "n", alias = "nm")]
+    name: i32
+    #[json(default)]
+    level: i32
+    #[json(skip)]
+    hidden: i32
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct Page {
+    page: i32
+    #[json(alias = "sz", default)]
+    size: i32
+}
+
+#[derive(Serialize, Deserialize)]
+struct Both {
+    id: i32
+    #[json(flatten)]
+    p: Page
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct MapFirst {
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+    #[json(flatten)]
+    p: Page
+}
+
+#[derive(Serialize, Deserialize)]
+struct TwoMaps {
+    a: i32
+    #[json(flatten)]
+    x: BTreeMap<String, i32>
+    #[json(flatten)]
+    y: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct Wrap(Page)
+
+#[derive(Serialize, Deserialize)]
+struct Gen<T>(T)
+
+#[derive(Serialize, Deserialize)]
+struct ViaNewtype {
+    #[json(flatten)]
+    w: Gen<Wrap>
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct Opt {
+    #[json(flatten)]
+    p: Option<Page>
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+enum Side {
+    Left(i32)
+    Right(i32)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ext {
+    a: i32
+    #[json(flatten)]
+    k: Side
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(tag = "t")]
+enum Inside {
+    C { r: i32 }
+}
+
+// An internally tagged enum takes nothing, so the map sees its members too.
+#[derive(Serialize, Deserialize)]
+struct Int {
+    a: i32
+    #[json(flatten)]
+    i: Inside
+    #[json(flatten)]
+    rest: BTreeMap<String, json::Value>
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(tag = "kind")]
+enum Tagged {
+    V {
+        a: i32
+        #[json(flatten)]
+        rest: BTreeMap<String, i32>
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+enum Outside {
+    V {
+        a: i32
+        #[json(flatten)]
+        rest: BTreeMap<String, i32>
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Strict { q: i32 }
+
+#[derive(Serialize, Deserialize)]
+struct HasStrict {
+    #[json(flatten)]
+    s: Strict
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct Inner {
+    z: i32
+    #[json(flatten)]
+    more: BTreeMap<String, i32>
+}
+
+#[derive(Serialize, Deserialize)]
+struct Outer {
+    a: i32
+    #[json(flatten)]
+    inner: Inner
+}
+
+#[derive(Serialize, Deserialize)]
+struct Shadow {
+    page: i32
+    #[json(flatten)]
+    p: Page
+}
+
+#[derive(Deserialize)]
+struct Boxed {
+    #[json(flatten)]
+    p: Box<Page>
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+fn round<T>(text: &str) -> String where T: json::Serialize + json::Deserialize {
+    let got: Result<T, json::JsonError> = json::from_str(text)
+    match got {
+        Ok(v) => {
+            json::to_string(&v)
+        }
+        Err(e) => {
+            format("{e}")
+        }
+    }
+}
+
+fn main() {
+    println("{}", round::<R>("{\"a\":1,\"b\":2}"))
+    println("{}", round::<N>("{\"userId\":1,\"nm\":2,\"level\":3,\"hidden\":4,\"other\":5}"))
+    println("{}", round::<Both>("{\"id\":1,\"page\":2,\"sz\":3,\"x\":4}"))
+    println("{}", round::<MapFirst>("{\"page\":2,\"x\":4}"))
+    println("{}", round::<TwoMaps>("{\"a\":1,\"b\":2}"))
+    println("{}", round::<ViaNewtype>("{\"page\":2,\"x\":4}"))
+    println("{}", round::<Opt>("{\"page\":2,\"x\":4}"))
+    println("{}", round::<Ext>("{\"a\":1,\"Left\":2,\"x\":4}"))
+    println("{}", round::<Ext>("{\"a\":1,\"Left\":2,\"Right\":3,\"x\":4}"))
+    println("{}", round::<Ext>("{\"x\":4,\"Right\":3,\"a\":1,\"Left\":2}"))
+    println("{}", round::<Int>("{\"a\":1,\"t\":\"C\",\"r\":2,\"x\":4}"))
+    println("{}", round::<Tagged>("{\"kind\":\"V\",\"a\":1,\"b\":2}"))
+    println("{}", round::<Outside>("{\"V\":{\"a\":1,\"b\":2}}"))
+    println("{}", round::<HasStrict>("{\"q\":1,\"x\":4}"))
+    println("{}", round::<Outer>("{\"a\":1,\"z\":2,\"y\":3}"))
+    println("{}", round::<Shadow>("{\"page\":1}"))
+    let x: Boxed = json::from_str("{\"page\":1,\"size\":2,\"x\":3}").unwrap()
+    for (k, v) in x.rest.iter() {
+        println("{k}={v}")
+    }
+    let r: R = json::from_str("{\"a\":1,\"b\":2}").unwrap()
+    for (k, v) in r.rest.iter() {
+        println("{k}={v}")
+    }
+    let n: N = json::from_str("{\"userId\":1,\"n\":2,\"hidden\":4,\"other\":5}").unwrap()
+    let mut line = String::new()
+    for (k, v) in n.rest.iter() {
+        line.push_str(&format("{k}={v} "))
+    }
+    println("{}", line.trim_end())
+    let b: Both = json::from_str("{\"id\":1,\"page\":2,\"sz\":3,\"x\":4}").unwrap()
+    for (k, v) in b.rest.iter() {
+        println("{k}={v}")
+    }
+    let m: MapFirst = json::from_str("{\"page\":2,\"x\":4}").unwrap()
+    let mut line = String::new()
+    for (k, v) in m.rest.iter() {
+        line.push_str(&format("{k}={v} "))
+    }
+    println("{}", line.trim_end())
+}

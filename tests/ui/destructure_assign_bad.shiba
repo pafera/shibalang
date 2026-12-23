@@ -1,0 +1,208 @@
+// Destructuring assignment keeps rustc's rejects (rustc's code in
+// brackets); each reject has its nearest sound program beside it.
+
+struct S {
+    f: i32
+    g: i32
+}
+
+fn use_i(_: &i32) {}
+
+// An immutable binding takes one assignment [E0384].
+fn twice() -> i32 {
+    let (a, b)
+    (a, b) = (1, 2)
+    (a, b) = (3, 4)
+//~ E0808 15:6
+//~ fix: mut
+//~ E0808 15:9
+//~ fix: mut
+    a + b
+}
+
+fn twice_mut() -> i32 {
+    let (mut a, mut b)
+    (a, b) = (1, 2)
+    (a, b) = (3, 4)
+    a + b
+}
+
+fn immutable() -> i32 {
+    let a = 1
+    (a, _) = (2, 3)
+//~ E0808 32:6
+//~ fix: mut
+    a
+}
+
+// A read before the assignment [E0381].
+fn before() -> i32 {
+    let (c, d): (i32, i32)
+    let z = c
+//~ E0807 41:13
+    (c, d) = (1, 2)
+    z + d
+}
+
+fn after() -> i32 {
+    let (c, d): (i32, i32)
+    (c, d) = (1, 2)
+    c + d
+}
+
+// Assigning a borrowed place [E0506].
+fn borrowed() {
+    let mut a = 1
+    let r = &a
+    (a, _) = (2, 3)
+//~ E0804 57:6
+    use_i(r)
+}
+
+fn borrow_ended() {
+    let mut a = 1
+    let r = &a
+    use_i(r)
+    (a, _) = (2, 3)
+    use_i(&a)
+}
+
+// The right side is moved [E0382].
+fn moved() -> usize {
+    let v = vec![1]
+    let mut a = Vec::new()
+    (a, _) = (v, 1)
+    a.len() + v.len()
+//~ E0801 75:15
+}
+
+fn moved_ok() -> usize {
+    let v = vec![1]
+    let mut a = Vec::new()
+    (a, _) = (v.clone(), 1)
+    a.len() + v.len()
+}
+
+// A leaf that is not a place [E0070].
+fn not_a_place() {
+    let mut b = 0
+    (1, b) = (1, 2)
+//~ E0712 89:6
+    let mut a = 0
+    (a + 1, b) = (1, 2)
+//~ E0712 92:6
+    a + 1 = 2
+//~ E0712 94:5
+    use_i(&b)
+}
+
+// No default binding modes [E0308].
+fn through_ref() {
+    let mut a = 0
+    let mut b = 0
+    (a, b) = &(1, 2)
+//~ E0333 103:5
+    use_i(&a)
+    use_i(&b)
+}
+
+fn through_deref() {
+    let mut a = 0
+    let mut b = 0
+    (a, b) = *&(1, 2)
+    use_i(&a)
+    use_i(&b)
+}
+
+// A refutable pattern [E0005].
+fn refutable() {
+    let mut a = 0
+    (a, None) = (1, Some(2))
+//~ E0336 120:5
+    use_i(&a)
+}
+
+// A bare variant assignee is a pattern too [E0005].
+fn variant() {
+    None = Some(1)
+//~ E0336 127:5
+}
+
+// `_` is an expression only as an assignee; `..` needs a base outside one.
+fn underscore() -> i32 {
+    let x = _
+//~ E0010 144:17
+    let s = S { f: 1, .. }
+//~ E0010 133:13
+    x + s.f
+}
+
+// A functional update is not a destructuring pattern.
+fn update() -> i32 {
+    let base = S { f: 1, g: 2 }
+    let mut a = 0
+    S { f: a, ..base } = S { f: 3, g: 4 }
+//~ E0010 135:23
+    a
+}
+
+fn main() {
+    println("{} {} {}", twice_mut(), after(), moved_ok())
+    borrow_ended()
+    through_deref()
+    println(
+        "{} {} {}",
+        index_constant(),
+        index_through_local(),
+        two_phase_call(),
+    )
+    println(
+        "{}",
+        index_conflict() + index_conflict_plain() + index_conflict_compound()
+    )
+}
+
+// The index operator's `&mut` is not a two-phase borrow, so the index
+// expression's own shared borrow of `v` conflicts with it [E0502]. The plain
+// assignment takes the same `&mut`, so it conflicts too.
+fn index_conflict() -> usize {
+    let mut v = vec![1, 2]
+    (v[v.len() - 1], _) = (9, 0)
+//~ E0803 170:8
+    v.len()
+}
+
+fn index_conflict_plain() -> usize {
+    let mut v = vec![1, 2]
+    v[v.len() - 1] = 9
+//~ E0803 177:7
+    v.len()
+}
+
+fn index_conflict_compound() -> usize {
+    let mut v = vec![1, 2]
+    v[v.len() - 1] += 9
+//~ E0803 184:7
+    v.len()
+}
+
+// Accepted: the index does not borrow the receiver, and a two-phase call does.
+fn index_constant() -> usize {
+    let mut v = vec![1, 2]
+    (v[0], _) = (9, 0)
+    v[1] = 8
+    v.len()
+}
+
+fn index_through_local() -> usize {
+    let mut v = vec![1, 2]
+    let n = v.len() - 1
+    (v[n], _) = (9, 0)
+    v.len()
+}
+
+fn two_phase_call() -> usize {
+    let mut v = vec![1, 2]
+    v.push(v.len())
+    v.len()
+}

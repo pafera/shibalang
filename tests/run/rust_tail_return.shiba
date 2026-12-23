@@ -1,0 +1,33 @@
+//! stdout:
+//! 1
+//! two
+//! 10
+//! exit: 0
+fn value() -> i32 {
+    1
+}
+
+fn pick(a: bool) -> &'static str {
+    if a {
+        "one"
+    } else {
+        "two"
+    }
+}
+
+fn kind(a: i32) -> i32 {
+    match a {
+        0 => {
+            10
+        }
+        _ => {
+            20
+        }
+    }
+}
+
+fn main() {
+    println("{}", value())
+    println("{}", pick(false))
+    println("{}", kind(0))
+}

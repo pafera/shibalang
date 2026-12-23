@@ -1,0 +1,21 @@
+status
+tick
+tick
+status
+tick
+tick
+status
+wait 3
+status
+tick
+reset
+wait 6
+fault
+tick
+fault
+status
+wait 2
+reset
+status
+wait 9
+status

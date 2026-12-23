@@ -1,0 +1,8 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn main() {
+    let mut s = String::from("é")
+    println("{}", 1)
+    let c = s.remove(1) //~ P0006 here
+}

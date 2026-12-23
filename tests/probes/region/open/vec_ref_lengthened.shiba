@@ -1,0 +1,2 @@
+fn r24<'a, 'b>(v: &'b mut Vec<&'a str>) -> &'b mut Vec<&'static str> { v }
+fn main() { let s = String::from("zz"); let mut v: Vec<&str> = vec![s.as_str()]; let r = r24(&mut v)[0]; drop(s); println("{r}") }

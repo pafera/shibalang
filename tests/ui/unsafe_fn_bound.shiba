@@ -1,0 +1,19 @@
+// An `unsafe fn` meets no `Fn*` bound.
+unsafe fn read(p: *const i64) -> i64 {
+    unsafe { *p }
+}
+
+fn call<F>(f: F) -> i64 where F: Fn(*const i64) -> i64 {
+    f(0 as *const i64)
+}
+
+fn main() {
+    let n = call(read)
+//~ E0744 11:13
+    let b: Box<dyn Fn(*const i64) -> i64> = Box::new(read)
+//~ E0710 13:45
+    let x = 7
+    println("{} {} {}", n, b(&x), call(fn(p) { unsafe { read(p) } }))
+//~ W0006 16:5
+//~ fix: "{n} {} {}", b(&x), call(fn(p) { unsafe { read(p) } })
+}

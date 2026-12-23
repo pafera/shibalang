@@ -1,0 +1,21 @@
+//! stdout:
+//! 3
+//! exit: 0
+// `self::Name` in type position and as a struct literal's path.
+mod shapes {
+    pub struct Circle {
+        pub r: i32,
+    }
+    pub fn unit() -> self::Circle {
+        let c: self::Circle = self::Circle { r: 1 };
+        c
+    }
+    pub fn grow(c: &self::Circle, by: i32) -> Option<self::Circle> {
+        Some(self::Circle { r: c.r + by })
+    }
+}
+
+fn main() {
+    let c = shapes::unit();
+    println!("{}", shapes::grow(&c, 2).unwrap().r);
+}

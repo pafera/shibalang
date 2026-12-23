@@ -1,0 +1,22 @@
+//! A length or const argument that asks the size of a type too big for
+//! the target.
+use std::mem::size_of
+
+struct Held<const N: usize> { x: [u8; N] }
+
+const fn bytes<const N: usize>() -> usize {
+    size_of::<[u8; N]>()
+}
+
+fn direct(_x: [(); size_of::<[u8; 1 << 61]>()]) {}
+//~ E1021 11:20
+
+fn called(_x: [(); bytes::<{ 1 << 61 }>()]) {}
+//~ E1021 14:20
+
+fn argument(_x: &Held<{ size_of::<[u8; 1 << 61]>() }>) {}
+//~ E1021 17:25
+
+fn fits(_x: [(); size_of::<[u8; (1 << 61) - 1]>()]) {}
+
+fn main() {}

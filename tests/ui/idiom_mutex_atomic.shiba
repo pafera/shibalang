@@ -1,0 +1,62 @@
+// `W0008` `mutex_atomic`: a `static X: Mutex<P>` only loaded and stored is
+// `AtomicP`; a fix only when every use is certain.
+use std::sync::Mutex
+
+const START: i64 = 5
+
+static HITS: Mutex<i64> = Mutex::new(START) //~ W0008 7:1
+//~ fix: std::sync::atomic::AtomicI64
+
+static READY: Mutex<bool> = Mutex::new(false) //~ W0008 10:1
+//~ fix: std::sync::atomic::AtomicBool
+
+static TOTAL: Mutex<u64> = Mutex::new(0) //~ W0008 13:1
+//~ note: fetch_add
+
+static FIRST: Mutex<bool> = Mutex::new(true) //~ W0008 16:1
+//~ note: swap
+
+static DONE: Mutex<bool> = Mutex::new(false) //~ W0008 19:1
+//~ note: swap
+
+static SHARED: Mutex<i32> = Mutex::new(0)
+
+static LENT: Mutex<usize> = Mutex::new(0)
+
+fn first() -> bool {
+    let mut guard = FIRST.lock()
+    let was = *guard
+    *guard = false
+    was
+}
+
+fn once() {
+    let mut done = DONE.lock()
+    if !*done {
+        *done = true
+        println("once")
+    }
+}
+
+fn read(cell: &Mutex<usize>) -> usize {
+    *cell.lock()
+}
+
+fn main() {
+    let hits = *HITS.lock()
+    *HITS.lock() = hits + 1
+    *READY.lock() = true
+    if *READY.lock() {
+        println("{}", *HITS.lock())
+    }
+    *TOTAL.lock() += 2
+    println("{}", *TOTAL.lock())
+    println("{} {}", first(), first())
+    once()
+    *SHARED.lock() = 3
+    println("{}", SHARED.with(fn(n: &i32) -> i32 { *n }))
+//~ W0008 57:31
+//~ fix:
+    *LENT.lock() = 4
+    println("{}", read(&LENT))
+}

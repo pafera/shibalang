@@ -1,0 +1,5 @@
+[package]
+name = "toml"
+version = "0.2.0"
+description = "TOML 1.1 parser, typed reader, pretty writer and lossless editor"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

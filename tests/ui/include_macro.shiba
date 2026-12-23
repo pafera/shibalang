@@ -1,0 +1,7 @@
+fn main() {
+    let bytes = include_bytes!("main.shiba") //~ W0006 2:30
+    //~ fix:
+    let text = include_str!("main.shiba") //~ W0006 4:27
+    //~ fix:
+    println("{} {}", bytes.len(), text.len())
+}

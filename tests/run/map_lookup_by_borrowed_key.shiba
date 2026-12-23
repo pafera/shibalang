@@ -1,0 +1,22 @@
+//! stdout:
+//! Some(1) Some(1) Some(1) false
+//! Some("seven") Some(1) true
+//! true false true
+// A `Map<String, V>` and a `Set<String>` are looked up by `&str`, with no
+// `String` built for the question; an integer key still types its literal.
+use std::collections::Map
+use std::collections::Set
+
+fn main() {
+    let mut m: Map<String, i32> = Map::new()
+    m.insert(String::from("a"), 1)
+    let owned = String::from("a")
+    let by_ref = &owned
+    let mut n: Map<u32, &str> = Map::new()
+    n.insert(7, "seven")
+    println("{:?} {:?} {:?} {}", m.get("a"), m.get(&owned), m.get(by_ref), m.contains_key("b"))
+    println("{:?} {:?} {:?}", n.get(&7), m.remove("a"), m.get_mut("a").is_none())
+    let mut s: Set<String> = Set::new()
+    s.insert(String::from("a"))
+    println("{} {} {}", s.contains("a"), s.contains(&String::from("b")), s.remove("a"))
+}

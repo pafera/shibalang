@@ -1,0 +1,7 @@
+// A function outside a trait or `extern` block needs a body.
+
+fn helper() -> i32 {
+    1
+}
+
+fn main() //~ E0010 7:25

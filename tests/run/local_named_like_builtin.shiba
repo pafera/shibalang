@@ -1,0 +1,17 @@
+//! stdout:
+//! 3 file
+//! zip
+//! 5
+//! 8
+//! exit: 0
+fn main() {
+    let format = "zip"
+    let text = format("{} file", 3)
+    println("{text}")
+    println("{format}")
+    let print = 4
+    println("{}", print + 1)
+    let double = fn(x: i32) { x * 2 }
+    let format = double
+    println("{}", format(4))
+}

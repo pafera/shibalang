@@ -1,0 +1,45 @@
+//! stdout:
+//! Entry { name: "a", size: 3, note: None } true
+//! Entry { name: "", size: 0, note: Some("n") } true
+//! {"name":"a","bytes":3}
+//! true
+//! exit: 0
+// What `W0008` `json_derive`'s fixes make of a hand-parsed struct reads the
+// same as the hand parse did, and the derived pair round-trips.
+use std::json
+
+#[derive(Deserialize)]
+#[derive(Debug, PartialEq, Serialize)]
+struct Entry {
+    #[json(default)] name: String
+    #[json(rename = "bytes", default)] size: i64
+    #[json(skip_if_none)] note: Option<String>
+}
+
+fn entry(value: &json::Value) -> Result<Entry, json::JsonError> {
+    Ok(
+        std::json::from_value::<Entry>(value)?,
+    )
+}
+
+fn by_hand(value: &json::Value) -> Entry {
+    Entry {
+        name: value.get_str("name").unwrap_or("").to_string(),
+        size: value.get_i64("bytes").unwrap_or(0),
+        note: value.get_str("note").map(fn(text) { text.to_string() }),
+    }
+}
+
+fn main() {
+    for text in ["{\"name\":\"a\",\"bytes\":3}", "{\"note\":\"n\"}"] {
+        let value = json::parse(text).unwrap()
+        let read = entry(&value).unwrap()
+        let same = read == by_hand(&value)
+        println("{read:?} {same}")
+    }
+    let first = entry(&json::parse("{\"name\":\"a\",\"bytes\":3}").unwrap()).unwrap()
+    let text = json::to_string(&first)
+    println("{text}")
+    let back: Entry = json::from_str(&text).unwrap()
+    println("{}", back == first)
+}

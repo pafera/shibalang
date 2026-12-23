@@ -1,0 +1,34 @@
+// A type with a destructor is never `Copy` (Rust's E0184), and no fix
+// proposes it.
+
+#[derive(Clone, Copy)] //~ E0502 4:1
+struct D {
+    x: i32
+}
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.x)
+    }
+}
+
+struct E {
+    x: i32
+}
+
+impl Clone for E {
+    fn clone(&self) -> E {
+        E { x: self.x }
+    }
+}
+
+impl Copy for E {} //~ E0502 25:1
+
+impl Drop for E {
+    fn drop(&mut self) {
+        println("drop {}", self.x)
+    }
+}
+
+fn main() {
+}

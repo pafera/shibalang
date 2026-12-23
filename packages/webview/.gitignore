@@ -1,0 +1,2 @@
+csrc/win/*
+!csrc/win/README.md

@@ -1,0 +1,903 @@
+//! wasm: skip networking and threads (loopback proxies run on threads)
+use std::io::Read
+use std::io::Write
+use std::marker::Static
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+use std::sync::CancelToken
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use pkg::Dialer
+use pkg::ErrorKind
+use pkg::HttpError
+use pkg::Request
+use pkg::TimeoutKind
+use pkg::proxy::ProxyScheme
+use pkg::proxy::ProxyServer
+use pkg::v2::Client
+use pkg::v2::ProxyConnector
+use pkg::v2::ProxyMatcher
+
+const HI: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+
+/// A one-connection fake proxy: `script` gets the accepted socket and returns
+/// what it wants recorded.
+struct Fake {
+    port: u16
+    handle: thread::JoinHandle<Vec<u8>>
+}
+
+fn serve<F>(script: F) -> Fake where F: Fn(&mut TcpStream) -> Vec<u8> + Send + Static {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = thread::spawn(
+        move fn() -> Vec<u8> {
+            let (mut socket, _) = listener.accept().unwrap()
+            script(&mut socket)
+        },
+    )
+    Fake { port, handle }
+}
+
+impl Fake {
+    fn seen(self) -> Vec<u8> {
+        self.handle.join().unwrap()
+    }
+}
+
+/// Up to `n` bytes (fewer when the peer closes).
+fn take(socket: &mut TcpStream, n: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut byte = [0u8; 1]
+    while out.len() < n {
+        let Ok(1) = socket.read(&mut byte) else {
+            break
+        }
+        out.push(byte[0])
+    }
+    out
+}
+
+/// Silence until the client hangs up, at most 10 s.
+fn hold(socket: &mut TcpStream) {
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(10)))
+    let _ = take(socket, usize::MAX)
+}
+
+/// A request head, byte by byte.
+fn head(socket: &mut TcpStream) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut byte = [0u8; 1]
+    while !out.ends_with(b"\r\n\r\n") {
+        let Ok(1) = socket.read(&mut byte) else {
+            break
+        }
+        out.push(byte[0])
+    }
+    out
+}
+
+/// After a good handshake: read the origin's request and answer it.
+fn origin(socket: &mut TcpStream) -> Vec<u8> {
+    let request = head(socket)
+    socket.write_all(HI).unwrap()
+    request
+}
+
+fn client(proxy: &str, connect_ms: u64) -> Client {
+    let connector = ProxyConnector::new(proxy).unwrap()
+    Client::builder().connect_timeout(Duration::from_millis(connect_ms)).connector(
+        Box::new(connector),
+    ).build()
+}
+
+fn fetch(client: &Client, url: &str) -> Result<String, HttpError> {
+    let mut response = client.send(&Request::get(url), &CancelToken::new())?
+    response.body.read_text(1 << 16)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+}
+
+// ---- SOCKS5 ---------------------------------------------------------------
+#[test]
+fn socks5h_sends_the_name_and_the_origin_request_follows() {
+    let fake = serve(
+        fn(socket) {
+            let mut seen = take(socket, 3)
+            assert_eq(seen.as_slice(), &[5u8, 1, 0])
+            socket.write_all(&[5u8, 0]).unwrap()
+            let request = take(socket, 4 + 1 + 15 + 2)
+            seen.extend_from_slice(&request)
+            socket.write_all(&[5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+            seen.extend_from_slice(&origin(socket))
+            seen
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 5000)
+    let got = fetch(&client, "http://example.invalid:8000/p")
+    let seen = fake.seen()
+    let mut want: Vec<u8> = vec![5u8, 1, 0, 5, 1, 0, 3, 15]
+    want.extend_from_slice(b"example.invalid")
+    want.extend_from_slice(&[0x1f, 0x40])
+    assert(seen.len() >= want.len(), &format("fetch {got:?}; capture {seen:?}"))
+    assert_eq(got.unwrap().as_str(), "hi")
+    assert_eq(&seen[..want.len()], want.as_slice())
+    assert(text(&seen[want.len()..]).starts_with("GET /p HTTP/1.1\r\n"), "origin form")
+}
+
+#[test]
+fn socks5_resolves_locally_and_sends_an_address() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            socket.write_all(&[5u8, 0]).unwrap()
+            let mut request = take(socket, 4)
+            if request.len() < 4 {
+                return request
+            }
+            let tail = if request[3] == 1 {
+                6
+            } else {
+                18
+            }
+            request.extend_from_slice(&take(socket, tail))
+            socket.write_all(&[5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            request
+        },
+    )
+    let client = client(&format("socks5://127.0.0.1:{}", fake.port), 5000)
+    let got = fetch(&client, "http://localhost:8000/")
+    let request = fake.seen()
+    assert(request.len() >= 10, &format("fetch {got:?}; capture {request:?}"))
+    assert_eq(got.unwrap().as_str(), "hi")
+    assert(request[3] == 1 || request[3] == 4, "an address, not a name")
+    assert_eq(&request[request.len() - 2..], &[0x1fu8, 0x40])
+}
+
+#[test]
+fn socks5_username_and_password_are_percent_decoded_and_sent() {
+    let fake = serve(
+        fn(socket) {
+            let mut seen = take(socket, 4)
+            assert_eq(seen.as_slice(), &[5u8, 2, 0, 2])
+            socket.write_all(&[5u8, 2]).unwrap()
+            let auth = take(socket, 1 + 1 + 3 + 1 + 5)
+            seen.extend_from_slice(&auth)
+            socket.write_all(&[1u8, 0]).unwrap()
+            let _ = take(socket, 4 + 4 + 2)
+            socket.write_all(&[5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            seen
+        },
+    )
+    let client = client(&format("socks5h://bob:p%40ss%3A@127.0.0.1:{}", fake.port), 5000)
+    assert_eq(fetch(&client, "http://10.1.2.3:80/").unwrap().as_str(), "hi")
+    let seen = fake.seen()
+    let mut want: Vec<u8> = vec![5u8, 2, 0, 2, 1, 3]
+    want.extend_from_slice(b"bob")
+    want.extend_from_slice(&[5u8])
+    want.extend_from_slice(b"p@ss:")
+    assert_eq(seen.as_slice(), want.as_slice())
+}
+
+#[test]
+fn socks5_a_failed_login_is_an_error_without_the_password() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 4)
+            socket.write_all(&[5u8, 2]).unwrap()
+            let _ = take(socket, 1 + 1 + 3 + 1 + 6)
+            socket.write_all(&[1u8, 1]).unwrap()
+            Vec::new()
+        },
+    )
+    let client = client(&format("socks5h://bob:hunter@127.0.0.1:{}", fake.port), 5000)
+    let error = fetch(&client, "http://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Proxy(0))
+    assert(error.message.contains("refused the user name"), "message")
+    assert(
+        !error.to_string().contains("hunter") && !error.to_string().contains("bob"),
+        "no secrets",
+    )
+    let _ = fake.seen()
+}
+
+#[test]
+fn socks5_hostile_replies_are_errors() {
+    // (what the proxy writes after the greeting, then what is expected in the message)
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (vec![4u8, 0], "not SOCKS version 5"),
+        (vec![5u8, 255], "accepts none"),
+        (vec![5u8, 3], "not offered"),
+        (vec![5u8, 2], "wants a user name"),
+        (vec![5u8], "closed the connection"),
+        (Vec::new(), "closed the connection"),
+    ]
+    for (reply, wanted) in cases {
+        let bytes = reply.clone()
+        let fake = serve(
+            move fn(socket) {
+                let _ = take(socket, 3)
+                socket.write_all(&bytes).unwrap()
+                Vec::new()
+            },
+        )
+        let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 3000)
+        let error = fetch(&client, "http://example.invalid/").unwrap_err()
+        assert_eq(error.kind, ErrorKind::Proxy(0))
+        assert(error.message.contains(wanted), &format("{wanted}: {}", error.message))
+        let _ = fake.seen()
+    }
+}
+
+#[test]
+fn socks5_hostile_request_replies_are_errors() {
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (vec![4u8, 0, 0, 1], "not SOCKS version 5"),
+        (vec![5u8, 5, 0, 1], "connection refused"),
+        (vec![5u8, 2, 0, 1], "not allowed"),
+        (vec![5u8, 4, 0, 1], "host unreachable"),
+        (vec![5u8, 99, 0, 1], "unknown reply code"),
+        (vec![5u8, 0, 0, 9, 1, 2, 3, 4], "unknown address type"),
+        (vec![5u8, 0, 0, 1, 1, 2], "closed the connection"),
+        (vec![5u8, 0, 0, 3, 200, 1, 2], "closed the connection"),
+        (vec![5u8, 0], "closed the connection"),
+    ]
+    for (reply, wanted) in cases {
+        let bytes = reply.clone()
+        let fake = serve(
+            move fn(socket) {
+                let _ = take(socket, 3)
+                socket.write_all(&[5u8, 0]).unwrap()
+                let _ = take(socket, 10)
+                socket.write_all(&bytes).unwrap()
+                Vec::new()
+            },
+        )
+        let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 3000)
+        let error = fetch(&client, "http://10.0.0.1/").unwrap_err()
+        assert_eq(error.kind, ErrorKind::Proxy(0))
+        assert(error.message.contains(wanted), &format("{wanted}: {}", error.message))
+        let _ = fake.seen()
+    }
+}
+
+#[test]
+fn socks5_the_longest_bound_name_is_read_exactly_and_no_further() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            socket.write_all(&[5u8, 0]).unwrap()
+            let _ = take(socket, 10)
+            let mut reply: Vec<u8> = vec![5u8, 0, 0, 3, 255]
+            reply.extend_from_slice(&vec![b'a'; 255])
+            reply.extend_from_slice(&[0u8, 80])
+            // The origin's response starts in the same segment as the reply.
+            reply.extend_from_slice(HI)
+            socket.write_all(&reply).unwrap()
+            head(socket)
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 3000)
+    assert_eq(fetch(&client, "http://10.0.0.1/").unwrap().as_str(), "hi")
+    let _ = fake.seen()
+}
+
+#[test]
+fn socks5_names_over_255_bytes_or_not_ascii_are_refused_before_sending() {
+    for host in [format("{}.example", "a".repeat(260)), "bücher.example".to_string()] {
+        let fake = serve(
+            fn(socket) {
+                // Nothing may arrive: the greeting waits for the checks.
+                take(socket, 1)
+            },
+        )
+        let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 3000)
+        let error = fetch(&client, &format("http://{host}/")).unwrap_err()
+        assert_eq(error.kind, ErrorKind::Invalid)
+        assert(fake.seen().is_empty(), "nothing sent")
+    }
+}
+
+#[test]
+fn socks5_a_name_of_255_bytes_is_sent() {
+    let name = format("{}.com", "a".repeat(251))
+    assert_eq(name.len(), 255)
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            socket.write_all(&[5u8, 0]).unwrap()
+            let request = take(socket, 4 + 1 + 255 + 2)
+            socket.write_all(&[5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            request
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 3000)
+    let got = fetch(&client, &format("http://{name}/"))
+    let seen = fake.seen()
+    assert(seen.len() >= 5, &format("fetch {got:?}; capture {seen:?}"))
+    assert_eq(got.unwrap().as_str(), "hi")
+    assert_eq(seen[4], 255u8)
+}
+
+#[test]
+fn socks5_a_slowloris_proxy_hits_the_connect_deadline() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            // One byte of the two-byte answer, then silence.
+            socket.write_all(&[5u8]).unwrap()
+            hold(socket)
+            Vec::new()
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 300)
+    let started = Instant::now()
+    let error = fetch(&client, "http://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Connect))
+    assert(started.elapsed() < Duration::from_secs(5), "the deadline, not the proxy, ends it")
+    let _ = fake.seen()
+}
+
+#[test]
+fn socks5_a_dribbling_proxy_cannot_outlast_the_deadline() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            socket.write_all(&[5u8, 0]).unwrap()
+            let _ = take(socket, 10)
+            // A reply byte every 80 ms: each read succeeds, the total does not.
+            for byte in [5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0] {
+                thread::sleep(Duration::from_millis(80))
+                if socket.write_all(&[byte]).is_err() {
+                    break
+                }
+            }
+            Vec::new()
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 300)
+    let started = Instant::now()
+    let error = fetch(&client, "http://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Connect))
+    assert(started.elapsed() < Duration::from_secs(5), "bounded")
+    let _ = fake.seen()
+}
+
+#[test]
+fn a_cancel_ends_a_stalled_handshake() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            hold(socket)
+            Vec::new()
+        },
+    )
+    let client = client(&format("socks5h://127.0.0.1:{}", fake.port), 20000)
+    let token = CancelToken::new()
+    let other = token.clone()
+    let canceller = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(150))
+            other.cancel()
+        },
+    )
+    let started = Instant::now()
+    let error = client.send(&Request::get("http://example.invalid/"), &token).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Cancelled)
+    assert(started.elapsed() < Duration::from_secs(5), "prompt")
+    canceller.join().unwrap()
+    let _ = fake.seen()
+}
+
+// SOCKS local DNS goes through `with_resolver` once; the proxy gets
+// the address the resolver returned, and a refusal stops before any byte.
+fn resolved_client(proxy: &str) -> Client {
+    let connector = ProxyConnector::new(proxy).unwrap().with_resolver(
+        fn(host, port, _) {
+            if host == "private.test" {
+                return Err(HttpError::new(ErrorKind::Dns, "private address"))
+            }
+            let mut out: Vec<SocketAddr> = Vec::new()
+            out.push(SocketAddr::parse(&format("[2001:db8::7]:{port}")).unwrap())
+            out.push(SocketAddr::parse(&format("203.0.113.7:{port}")).unwrap())
+            Ok(out)
+        },
+    )
+    Client::builder().connect_timeout(Duration::from_millis(3000)).connector(
+        Box::new(connector),
+    ).build()
+}
+
+#[test]
+fn socks_local_dns_sends_what_the_resolver_returned() {
+    let fake = serve(
+        fn(socket) {
+            let _ = take(socket, 3)
+            socket.write_all(&[5u8, 0]).unwrap()
+            let request = take(socket, 4 + 16 + 2)
+            socket.write_all(&[5u8, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            request
+        },
+    )
+    let client = resolved_client(&format("socks5://127.0.0.1:{}", fake.port))
+    assert_eq(fetch(&client, "http://rebind.test:8000/").unwrap().as_str(), "hi")
+    let mut want: Vec<u8> = vec![5u8, 1, 0, 4, 0x20, 0x01, 0x0d, 0xb8]
+    want.extend_from_slice(&[0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0x1f, 0x40])
+    assert_eq(fake.seen().as_slice(), want.as_slice())
+    let fake = serve(
+        fn(socket) {
+            let seen = take(socket, 8 + 1)
+            socket.write_all(&[0u8, 90, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            seen
+        },
+    )
+    let client = resolved_client(&format("socks4://127.0.0.1:{}", fake.port))
+    assert_eq(fetch(&client, "http://rebind.test:8000/").unwrap().as_str(), "hi")
+    assert_eq(fake.seen().as_slice(), &[4u8, 1, 0x1f, 0x40, 203, 0, 113, 7, 0])
+    let fake = serve(fn(socket) { take(socket, 1) })
+    let client = resolved_client(&format("socks5://127.0.0.1:{}", fake.port))
+    let error = fetch(&client, "http://private.test/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Dns)
+    assert(error.message.contains("private address"), "the resolver's reason")
+    assert(fake.seen().is_empty(), "nothing sent")
+}
+
+// ---- SOCKS4 ---------------------------------------------------------------
+#[test]
+fn socks4_sends_the_address_and_the_user_id() {
+    let fake = serve(
+        fn(socket) {
+            let seen = take(socket, 8 + 3 + 1)
+            socket.write_all(&[0u8, 90, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            seen
+        },
+    )
+    let client = client(&format("socks4://amy@127.0.0.1:{}", fake.port), 3000)
+    assert_eq(fetch(&client, "http://10.1.2.3:8000/").unwrap().as_str(), "hi")
+    let mut want: Vec<u8> = vec![4u8, 1, 0x1f, 0x40, 10, 1, 2, 3]
+    want.extend_from_slice(b"amy")
+    want.push(0)
+    assert_eq(fake.seen().as_slice(), want.as_slice())
+}
+
+#[test]
+fn socks4a_sends_the_name_after_the_user_id() {
+    let fake = serve(
+        fn(socket) {
+            let seen = take(socket, 8 + 1 + 12 + 1)
+            socket.write_all(&[0u8, 90, 0, 0, 0, 0, 0, 0]).unwrap()
+            let _ = origin(socket)
+            seen
+        },
+    )
+    let client = client(&format("socks4a://127.0.0.1:{}", fake.port), 3000)
+    assert_eq(fetch(&client, "http://example.test:81/").unwrap().as_str(), "hi")
+    let mut want: Vec<u8> = vec![4u8, 1, 0, 81, 0, 0, 0, 1, 0]
+    want.extend_from_slice(b"example.test")
+    want.push(0)
+    assert_eq(fake.seen().as_slice(), want.as_slice())
+}
+
+#[test]
+fn socks4_hostile_replies_and_unsupported_targets() {
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (vec![0u8, 91, 0, 0, 0, 0, 0, 0], "rejected"),
+        (vec![0u8, 92, 0, 0, 0, 0, 0, 0], "identd"),
+        (vec![0u8, 93, 0, 0, 0, 0, 0, 0], "identd"),
+        (vec![0u8, 7, 0, 0, 0, 0, 0, 0], "unknown"),
+        (vec![4u8, 90, 0, 0, 0, 0, 0, 0], "not a SOCKS4 reply"),
+        (vec![0u8, 90, 0, 0], "closed the connection"),
+        (Vec::new(), "closed the connection"),
+    ]
+    for (reply, wanted) in cases {
+        let bytes = reply.clone()
+        let fake = serve(
+            move fn(socket) {
+                let _ = take(socket, 8 + 1)
+                socket.write_all(&bytes).unwrap()
+                Vec::new()
+            },
+        )
+        let client = client(&format("socks4://127.0.0.1:{}", fake.port), 3000)
+        let error = fetch(&client, "http://10.0.0.1/").unwrap_err()
+        assert_eq(error.kind, ErrorKind::Proxy(0))
+        assert(error.message.contains(wanted), &format("{wanted}: {}", error.message))
+        let _ = fake.seen()
+    }
+    let fake = serve(fn(socket) { take(socket, 1) })
+    let client = client(&format("socks4://127.0.0.1:{}", fake.port), 3000)
+    let error = fetch(&client, "http://[::1]:80/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Invalid)
+    assert(fake.seen().is_empty(), "nothing sent")
+}
+
+// ---- HTTP proxies ---------------------------------------------------------
+#[test]
+fn connect_carries_basic_credentials_and_a_refusal_is_proxy_407() {
+    let fake = serve(
+        fn(socket) {
+            let seen = head(socket)
+            socket.write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+            ).unwrap()
+            seen
+        },
+    )
+    let client = client(&format("http://u%0d%0aX:p%0d%0aY@127.0.0.1:{}", fake.port), 3000)
+    let error = fetch(&client, "https://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Proxy(407))
+    let seen = text(&fake.seen())
+    assert(seen.starts_with("CONNECT example.invalid:443 HTTP/1.1\r\n"), "connect")
+    assert(seen.contains("Proxy-Authorization: Basic "), "auth")
+    // The decoded CR LF is inside the base64, never a header break.
+    assert_eq(seen.matches("\r\n").count(), 4)
+}
+
+#[test]
+fn connect_hostile_answers_are_errors() {
+    let cases: Vec<(Vec<u8>, ErrorKind)> = vec![
+        (b"garbage 200 OK\r\n\r\n".to_vec(), ErrorKind::Proxy(0)),
+        (b"HTTP/1.1 20\r\n\r\n".to_vec(), ErrorKind::Proxy(0)),
+        (b"HTTP/1.1 abc OK\r\n\r\n".to_vec(), ErrorKind::Proxy(0)),
+        (b"HTTP/2 200 OK\r\n\r\n".to_vec(), ErrorKind::Proxy(0)),
+        (b"HTTP/1.1 200".to_vec(), ErrorKind::Proxy(0)),
+        (Vec::new(), ErrorKind::Proxy(0)),
+        (b"HTTP/1.1 502 Bad Gateway\r\n\r\n".to_vec(), ErrorKind::Proxy(502)),
+    ]
+    for (reply, kind) in cases {
+        let bytes = reply.clone()
+        let fake = serve(
+            move fn(socket) {
+                let _ = head(socket)
+                socket.write_all(&bytes).unwrap()
+                Vec::new()
+            },
+        )
+        let client = client(&format("127.0.0.1:{}", fake.port), 3000)
+        let error = fetch(&client, "https://example.invalid/").unwrap_err()
+        assert_eq(error.kind, kind)
+        let _ = fake.seen()
+    }
+}
+
+#[test]
+fn connect_an_oversized_answer_is_too_large() {
+    let fake = serve(
+        fn(socket) {
+            let _ = head(socket)
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n")
+            let junk = vec![b'x'; 4096]
+            for _ in 0..8 {
+                if socket.write_all(&junk).is_err() {
+                    break
+                }
+            }
+            Vec::new()
+        },
+    )
+    let client = client(&format("127.0.0.1:{}", fake.port), 3000)
+    let error = fetch(&client, "https://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::TooLarge)
+    let _ = fake.seen()
+}
+
+#[test]
+fn connect_a_slowloris_answer_hits_the_deadline() {
+    let fake = serve(
+        fn(socket) {
+            let _ = head(socket)
+            for byte in b"HTTP/1.1 200 OK\r\n" {
+                thread::sleep(Duration::from_millis(60))
+                if socket.write_all(&[*byte]).is_err() {
+                    break
+                }
+            }
+            Vec::new()
+        },
+    )
+    let client = client(&format("127.0.0.1:{}", fake.port), 300)
+    let started = Instant::now()
+    let error = fetch(&client, "https://example.invalid/").unwrap_err()
+    assert_eq(error.kind, ErrorKind::Timeout(TimeoutKind::Connect))
+    assert(started.elapsed() < Duration::from_secs(5), "bounded")
+    let _ = fake.seen()
+}
+
+// ---- schemes and fail-closed ---------------------------------------------
+#[test]
+fn an_https_proxy_is_dialed_over_tls_and_nothing_goes_direct() {
+    let origin_server = serve(fn(socket) { take(socket, 1) })
+    let connector = ProxyConnector::new("https://127.0.0.1:1").unwrap()
+    let client = Client::builder().connector(Box::new(connector)).build()
+    let error = fetch(&client, &format("http://127.0.0.1:{}/", origin_server.port)).unwrap_err()
+    // An `https://` proxy is used now; its closed port fails the dial.
+    assert_eq(error.kind, ErrorKind::Connect)
+    // The listener never saw a connection: close it by connecting ourselves.
+    drop(TcpStream::connect(&format("127.0.0.1:{}", origin_server.port)).unwrap())
+    assert(origin_server.seen().is_empty(), "assertion failed: origin_server.seen().is_empty()")
+}
+
+#[test]
+fn strict_matchers_fail_closed_and_lenient_ones_go_direct() {
+    let target = serve(origin)
+    let url = format("http://127.0.0.1:{}/", target.port)
+    let strict = ProxyMatcher::new().all("ftp://proxy.invalid:1").strict(true)
+    let closed = Client::builder().connector(Box::new(ProxyConnector::with_matcher(strict))).build()
+    let error = fetch(&closed, &url).unwrap_err()
+    assert_eq(error.kind, ErrorKind::Invalid)
+    assert(error.message.contains("ftp proxy scheme is not supported"), "names the scheme")
+    let lenient = ProxyMatcher::new().all("ftp://proxy.invalid:1")
+    let open = Client::builder().connector(Box::new(ProxyConnector::with_matcher(lenient))).build()
+    assert_eq(fetch(&open, &url).unwrap().as_str(), "hi")
+    let _ = target.seen()
+}
+
+#[test]
+fn proxy_urls_parse_and_never_echo_or_debug_their_credentials() {
+    let server = ProxyServer::parse("socks5h://al:s3cr%65t@proxy.example:9050/x?y#z").unwrap()
+    assert_eq(server.scheme, ProxyScheme::Socks5h)
+    assert_eq(server.host.as_str(), "proxy.example")
+    assert_eq(server.port, 9050)
+    assert(server.has_credentials(), "credentials")
+    assert(!format("{server:?}").contains("s3cr"), "Debug hides the password")
+    assert(!format("{server:?}").contains("al:"), "Debug hides the user")
+    assert_eq(ProxyServer::parse("socks5://h").unwrap().port, 1080)
+    assert_eq(ProxyServer::parse("h").unwrap().port, 8080)
+    assert_eq(ProxyServer::parse("http://[::1]:3128").unwrap().host.as_str(), "::1")
+    assert_eq(ProxyServer::parse("HTTP://H:7").unwrap().port, 7)
+    for bad in [
+        "ftp://u:secret@h",
+        "gopher+x://u:secret@h:1",
+        "http://u:secret@",
+        "http://u:sec ret@h",
+        "http://u:secret@h:99999",
+        "http://u:secret@h\r\nX: y",
+        "",
+    ] {
+        let why = ProxyServer::parse(bad).unwrap_err()
+        assert(!why.contains("secret") && !why.contains("sec ret"), &format("leaks: {why}"))
+    }
+    // An odd scheme text is not echoed.
+    let why = ProxyServer::parse("a@b://h").unwrap_err()
+    assert(!why.contains("a@b"), "scheme not echoed")
+}
+
+// ---- the matcher ----------------------------------------------------------
+fn goes_direct(matcher: &ProxyMatcher, scheme: &str, host: &str) -> bool {
+    matcher.intercept(scheme, host, 80).unwrap().is_none()
+}
+
+#[test]
+fn no_proxy_matches_like_hyper_util() {
+    let matcher = ProxyMatcher::new().all("http://p:1").no(
+        ".foo.bar, bar.baz,10.42.1.1/24,::1,10.124.7.8,2001::/17",
+    )
+    for host in [
+        "hello.foo.bar",
+        "foo.bar",
+        "bar.baz",
+        "foo.bar.baz",
+        "WWW.FOO.BAR",
+        "Bar.Baz",
+        "10.42.1.100",
+        "[::1]",
+        "::1",
+        "[2001:db8:a0b:12f0::1]",
+        "10.124.7.8",
+        "10.42.1.1",
+    ] {
+        assert(goes_direct(&matcher, "http", host), &format("{host} bypasses"))
+    }
+    for host in [
+        "hyper.rs",
+        "notfoo.bar",
+        "notbar.baz",
+        "xbar.baz",
+        "10.43.1.1",
+        "10.124.7.7",
+        "[ffff:db8:a0b:12f0::1]",
+        "[2005:db8:a0b:12f0::1]",
+        "foo.bar.example",
+    ] {
+        assert(!goes_direct(&matcher, "http", host), &format("{host} is proxied"))
+    }
+}
+
+#[test]
+fn no_proxy_star_matches_names_but_not_addresses_and_empty_entries_are_skipped() {
+    let star = ProxyMatcher::new().all("http://p:1").no("*")
+    assert(goes_direct(&star, "http", "any.where"), "a name")
+    assert(!goes_direct(&star, "http", "10.0.0.1"), "an address is not a host name here")
+    let sparse = ProxyMatcher::new().all("http://p:1").no(" , ,, a.com ,")
+    assert(
+        goes_direct(&sparse, "http", "a.com") && !goes_direct(&sparse, "http", "b.com"),
+        "sparse",
+    )
+    let cidr = ProxyMatcher::new().all("http://p:1").no("10.0.0.0/33, 1.2.3.4/x, 0.0.0.0/0, ::/0")
+    assert(goes_direct(&cidr, "http", "9.9.9.9") && goes_direct(&cidr, "http", "fe80::1"), "/0")
+    let bad = ProxyMatcher::new().all("http://p:1").no("10.0.0.0/33")
+    assert(
+        bad.intercept("http", "10.0.0.1", 80).unwrap().is_some(),
+        "assertion failed: bad.intercept(\\\"http\\\", \\\"10.0.0.1\\\", 80).unwrap().is_some()",
+    )
+}
+
+#[test]
+fn no_proxy_ports_are_inert_as_in_hyper_util_unless_enabled() {
+    let plain = ProxyMatcher::new().all("http://p:1").no("example.com:8080, 10.0.0.1:80")
+    assert(!plain.intercept("http", "example.com", 8080).unwrap().is_none(), "text no host equals")
+    let ports = ProxyMatcher::new().port_rules(true).all("http://p:1").no(
+        "example.com:8080, 10.0.0.1:80, [::1]:9, other.org",
+    )
+    assert(ports.intercept("http", "example.com", 8080).unwrap().is_none(), "name and port")
+    assert(
+        ports.intercept("http", "api.example.com", 8080).unwrap().is_none(),
+        "subdomain and port",
+    )
+    assert(ports.intercept("http", "example.com", 80).unwrap().is_some(), "other port")
+    assert(ports.intercept("http", "10.0.0.1", 80).unwrap().is_none(), "address and port")
+    assert(ports.intercept("http", "10.0.0.1", 81).unwrap().is_some(), "address, other port")
+    assert(ports.intercept("http", "::1", 9).unwrap().is_none(), "v6 and port")
+    assert(ports.intercept("http", "other.org", 1234).unwrap().is_none(), "no port, any port")
+}
+
+#[test]
+fn the_matcher_picks_by_scheme_and_specific_beats_all() {
+    let matcher = ProxyMatcher::new().all("socks5://all:1").http("http://web:2")
+    assert_eq(matcher.intercept("http", "x.com", 80).unwrap().unwrap().host.as_str(), "web")
+    assert_eq(matcher.intercept("https", "x.com", 443).unwrap().unwrap().host.as_str(), "all")
+    assert(
+        matcher.intercept("ftp", "x.com", 21).unwrap().is_none(),
+        "assertion failed: matcher.intercept(\\\"ftp\\\", \\\"x.com\\\", 21).unwrap().is_none()",
+    )
+    assert(
+        ProxyMatcher::new().intercept("http", "x.com", 80).unwrap().is_none(),
+        "assertion failed: ProxyMatcher::new().intercept(\\\"http\\\", \\\"x.com\\\", 80).unwrap().is_none()",
+    )
+    assert(
+        ProxyMatcher::new().is_empty() && !matcher.is_empty(),
+        "assertion failed: ProxyMatcher::new().is_empty() && !matcher.is_empty()",
+    )
+}
+
+fn env_of(pairs: Vec<(&'static str, &'static str)>) -> Box<dyn Fn(&str) -> Option<String>> {
+    Box::new(
+        move fn(name: &str) -> Option<String> {
+            for pair in &pairs {
+                if pair.0 == name {
+                    return Some(pair.1.to_string())
+                }
+            }
+            None
+        },
+    )
+}
+
+#[test]
+fn environment_precedence_follows_curl_or_hyper_util() {
+    use pkg::proxy::EnvCase
+    let vars = vec![
+        ("http_proxy", "http://lower:1"),
+        ("HTTP_PROXY", "http://upper:2"),
+        ("ALL_PROXY", "socks5h://all:3"),
+        ("NO_PROXY", "skip.me"),
+    ]
+    let lower = ProxyMatcher::from_env_with(EnvCase::LowerFirst, &*env_of(vars.clone()))
+    assert_eq(lower.intercept("http", "a.com", 80).unwrap().unwrap().host.as_str(), "lower")
+    assert_eq(lower.intercept("https", "a.com", 443).unwrap().unwrap().host.as_str(), "all")
+    assert(
+        lower.intercept("http", "x.skip.me", 80).unwrap().is_none(),
+        "assertion failed: lower.intercept(\\\"http\\\", \\\"x.skip.me\\\", 80).unwrap().is_none()",
+    )
+    let upper = ProxyMatcher::from_env_with(EnvCase::UpperFirst, &*env_of(vars))
+    assert_eq(upper.intercept("http", "a.com", 80).unwrap().unwrap().host.as_str(), "upper")
+    // A variable that is set but empty still wins, as in hyper-util.
+    let empty = ProxyMatcher::from_env_with(
+        EnvCase::LowerFirst,
+        &*env_of(vec![("http_proxy", ""), ("HTTP_PROXY", "http://upper:2")]),
+    )
+    assert(empty.is_empty(), "assertion failed: empty.is_empty()")
+    // No scheme means http; an unusable value is ignored unless strict.
+    let bare = ProxyMatcher::from_env_with(
+        EnvCase::LowerFirst,
+        &*env_of(vec![("https_proxy", "proxy.local:3128")]),
+    )
+    let server = bare.intercept("https", "a.com", 443).unwrap().unwrap()
+    assert_eq(server.scheme, ProxyScheme::Http)
+    assert_eq(server.port, 3128)
+    let bad = ProxyMatcher::from_env_with(
+        EnvCase::LowerFirst,
+        &*env_of(vec![("http_proxy", "ftp://x")]),
+    )
+    assert(
+        bad.intercept("http", "a.com", 80).unwrap().is_none(),
+        "assertion failed: bad.intercept(\\\"http\\\", \\\"a.com\\\", 80).unwrap().is_none()",
+    )
+    assert(
+        bad.strict(true).intercept("http", "a.com", 80).is_err(),
+        "assertion failed: bad.strict(true).intercept(\\\"http\\\", \\\"a.com\\\", 80).is_err()",
+    )
+}
+
+#[test]
+fn under_cgi_every_proxy_setting_is_ignored() {
+    use pkg::proxy::EnvCase
+    let cgi = ProxyMatcher::from_env_with(
+        EnvCase::LowerFirst,
+        &*env_of(
+            vec![
+                ("REQUEST_METHOD", "GET"),
+                ("http_proxy", "http://p:1"),
+                ("all_proxy", "http://q:1"),
+            ],
+        ),
+    )
+    assert(
+        cgi.intercept("http", "a.com", 80).unwrap().is_none(),
+        "assertion failed: cgi.intercept(\\\"http\\\", \\\"a.com\\\", 80).unwrap().is_none()",
+    )
+    assert(
+        cgi.intercept("https", "a.com", 443).unwrap().is_none(),
+        "assertion failed: cgi.intercept(\\\"https\\\", \\\"a.com\\\", 443).unwrap().is_none()",
+    )
+}
+
+// ---- system source --------------------------------------------------------
+#[test]
+fn the_system_source_fills_only_what_the_environment_leaves_unset() {
+    use pkg::proxy::EnvCase
+    use pkg::proxy::SystemProxies
+    let called = std::sync::Arc::new(std::sync::Mutex::new(0))
+    let counter = called.clone()
+    let source = move fn() -> SystemProxies {
+        *counter.lock() += 1
+        let mut found = SystemProxies::none()
+        found.http = Some("http://sys-http:1".to_string())
+        found.all = Some("socks5h://sys-all:2".to_string())
+        found.no_proxy = Some(".corp".to_string())
+        found
+    }
+    assert_eq(*called.lock(), 0)
+    let base = ProxyMatcher::from_env_with(
+        EnvCase::LowerFirst,
+        &*env_of(vec![("https_proxy", "http://env-https:3")]),
+    )
+    let matcher = ProxyMatcher::from_system_with(base, &source)
+    assert_eq(*called.lock(), 1)
+    assert_eq(matcher.intercept("http", "a.com", 80).unwrap().unwrap().host.as_str(), "sys-http")
+    assert_eq(matcher.intercept("https", "a.com", 443).unwrap().unwrap().host.as_str(), "env-https")
+    assert(
+        matcher.intercept("http", "a.corp", 80).unwrap().is_none(),
+        "assertion failed: matcher.intercept(\\\"http\\\", \\\"a.corp\\\", 80).unwrap().is_none()",
+    )
+}
+
+#[test]
+fn scutil_output_is_parsed() {
+    let sample = "<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n    1 : 169.254/16\n    2 : example.org\n  }\n  FTPPassive : 1\n  HTTPEnable : 1\n  HTTPPort : 8080\n  HTTPProxy : web.corp\n  HTTPSEnable : 0\n  HTTPSPort : 8443\n  HTTPSProxy : secure.corp\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : fe80::1\n}\n"
+    let found = pkg::sysproxy::parse_scutil(sample)
+    assert_eq(found.http.unwrap().as_str(), "http://web.corp:8080")
+    assert(found.https.is_none(), "assertion failed: found.https.is_none()")
+    assert_eq(found.all.unwrap().as_str(), "socks5h://[fe80::1]:1080")
+    assert_eq(found.no_proxy.unwrap().as_str(), ".local,169.254.0.0/16,example.org")
+    let none = pkg::sysproxy::parse_scutil("<dictionary> {\n  HTTPEnable : 0\n}\n")
+    assert(
+        none.http.is_none() && none.all.is_none() && none.no_proxy.is_none(),
+        "assertion failed: none.http.is_none() && none.all.is_none() && none.no_proxy.is_none()",
+    )
+    assert(
+        pkg::sysproxy::parse_scutil("").http.is_none(),
+        "assertion failed: pkg::sysproxy::parse_scutil(\\\"\\\").http.is_none()",
+    )
+}

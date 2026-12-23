@@ -1,0 +1,13 @@
+//! stdout:
+//! 5
+//! exit: 0
+
+fn twice(f: impl Fn(i32) -> i32, n: i32) -> i32 {
+    f(f(n))
+}
+fn adder(k: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + k
+}
+fn main() {
+    println!("{}", twice(adder(2), 1));
+}

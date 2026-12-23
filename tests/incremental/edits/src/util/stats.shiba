@@ -1,0 +1,20 @@
+/// A generic fold with a `where` bound, as real helpers are.
+pub fn fold_all<T, A, F>(items: &[T], start: A, f: F) -> A where F: Fn(A, &T) -> A {
+    let mut acc = start
+    for item in items {
+        acc = f(acc, item)
+    }
+    acc
+}
+
+pub fn joined<T>(items: &[T], sep: &str) -> String where T: Display {
+    let parts: Vec<String> = items.iter().map(fn(item: &T) -> String { format("{item}") }).collect()
+    parts.join(sep)
+}
+
+pub fn summary(values: &[i64]) -> String {
+    let mut sorted = values.to_vec()
+    sorted.sort_by(fn(a: &i64, b: &i64) -> Ordering { b.cmp(a) })
+    let largest = fold_all(&sorted, 0, fn(acc: i64, value: &i64) -> i64 { acc.max(*value) })
+    format("{} values, largest {largest}, sorted {}", sorted.len(), joined(&sorted, " "))
+}

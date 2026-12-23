@@ -1,0 +1,8 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn main() {
+    let v: Vec<i32> = Vec::new()
+    println("{}", 1)
+    let w = v.iter().step_by(0) //~ P0007 here
+}

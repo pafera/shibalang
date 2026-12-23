@@ -1,0 +1,309 @@
+use std::io
+use std::io::Read
+
+use pkg::sse::EventReader
+use pkg::sse::Kind
+use pkg::sse::SseItem
+
+/// Serves `data` in reads of at most `step` bytes.
+struct Pieces {
+    data: Vec<u8>
+    at: usize
+    step: usize
+}
+
+impl Read for Pieces {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        let mut take = self.data.len() - self.at
+        if take > self.step {
+            take = self.step
+        }
+        if take > out.len() {
+            take = out.len()
+        }
+        out[..take].copy_from_slice(&self.data[self.at..self.at + take])
+        self.at += take
+        Ok(take)
+    }
+}
+
+fn reader(input: &[u8], step: usize) -> EventReader<Pieces> {
+    EventReader::new(
+        Pieces {
+            data: input.to_vec(),
+            at: 0,
+            step,
+        },
+    )
+}
+
+/// Every item of `input` read `step` bytes at a time, one line each:
+/// `type|data|id|retry` for an event, `:text` for a comment.
+fn items(input: &[u8], step: usize) -> Vec<String> {
+    let mut events = reader(input, step)
+    let mut out: Vec<String> = Vec::new()
+    while let Some(item) = events.next().unwrap() {
+        match item {
+            SseItem::Event(event) => {
+                let retry = match event.retry {
+                    Some(limit) => format("{}", limit.as_millis_u64())
+                    None => "-".to_string()
+                }
+                out.push(format("{}|{}|{}|{retry}", event.event, event.data, event.id))
+            }
+            SseItem::Comment(text) => out.push(format(":{text}"))
+        }
+    }
+    out
+}
+
+/// The WHATWG rules, each read whole and split at every size up to 8.
+#[test]
+fn sse_rule_table() {
+    let table: Vec<(&str, &[u8], Vec<&str>)> = vec![
+        ("one event", b"data: a\n\n", vec!["message|a||-"]),
+        ("multi-line data", b"data:a\r\ndata: b\r\n\r\n", vec!["message|a\nb||-"]),
+        ("CR line ends", b"data:a\rdata:b\r\r", vec!["message|a\nb||-"]),
+        ("CRLF then CR", b"data:x\r\n\rdata:y\r\r\n", vec!["message|x||-", "message|y||-"]),
+        ("field without colon", b"data\n\n", vec!["message|||-"]),
+        ("only one leading space goes", b"data:  two\n\n", vec!["message| two||-"]),
+        ("no space is fine", b"data:x\n\n", vec!["message|x||-"]),
+        ("empty data line", b"data:\ndata:\n\n", vec!["message|\n||-"]),
+        ("BOM", b"\xEF\xBB\xBFdata: x\n\n", vec!["message|x||-"]),
+        ("a second BOM is a field name", b"\xEF\xBB\xBF\xEF\xBB\xBFdata: x\n\n", Vec::new()),
+        ("comments", b": keep-alive\n:x\n\n", vec![":keep-alive", ":x"]),
+        ("comment inside an event", b"data: a\n: c\ndata: b\n\n", vec![":c", "message|a\nb||-"]),
+        ("event type", b"event: add\ndata: 1\n\n", vec!["add|1||-"]),
+        ("type resets", b"event: add\ndata: 1\n\ndata: 2\n\n", vec!["add|1||-", "message|2||-"]),
+        (
+            "id carries over",
+            b"id: 7\ndata: a\n\ndata: b\n\n",
+            vec!["message|a|7|-", "message|b|7|-"],
+        ),
+        (
+            "empty id resets",
+            b"id: 7\ndata: a\n\nid\ndata: b\n\n",
+            vec!["message|a|7|-", "message|b||-"],
+        ),
+        (
+            "id with NUL ignored",
+            b"id: 1\ndata: a\n\nid: 2\x003\ndata: b\n\n",
+            vec!["message|a|1|-", "message|b|1|-"],
+        ),
+        ("id without data still sets", b"id: 9\n\ndata: z\n\n", vec!["message|z|9|-"]),
+        ("retry", b"retry: 1500\ndata: x\n\n", vec!["message|x||1500"]),
+        (
+            "bad retry ignored",
+            b"retry: 1x\ndata: x\n\nretry:\ndata: y\n\n",
+            vec!["message|x||-", "message|y||-"],
+        ),
+        ("no data, no event", b"event: e\n\ndata: x\n\n", vec!["message|x||-"]),
+        (
+            "blank lines between",
+            b"data: x\n\n\n\n\r\n\rdata: y\n\n",
+            vec!["message|x||-", "message|y||-"],
+        ),
+        ("unknown field ignored", b"foo: bar\ndata: y\n\n", vec!["message|y||-"]),
+        ("colon in the value", b"data: a:b: c\n\n", vec!["message|a:b: c||-"]),
+        ("unterminated event dropped", b"data: x\n\ndata: y\n", vec!["message|x||-"]),
+        ("unterminated line dropped", b"data: x", Vec::new()),
+        (
+            "UTF-8",
+            "data: h\u{e9}llo \u{20ac}\u{1F600}\n\n".as_bytes(),
+            vec!["message|h\u{e9}llo \u{20ac}\u{1F600}||-"],
+        ),
+        ("invalid UTF-8 replaced", b"data: a\xFFb\n\n", vec!["message|a\u{FFFD}b||-"]),
+        ("empty stream", b"", Vec::new()),
+        ("data with only spaces", b"data:   \n\n", vec!["message|  ||-"]),
+    ]
+    for (name, input, want) in table {
+        for step in [1usize, 2, 3, 4, 5, 7, 8, 1 << 20] {
+            let got = items(input, step)
+            let same = got.len() == want.len() &&
+                got.iter().zip(want.iter()).all(fn(pair) { pair.0.as_str() == *pair.1 })
+            assert(same, &format("{name} (reads of {step}): got {got:?}"))
+        }
+    }
+}
+
+#[test]
+fn sse_a_cr_at_a_read_boundary_pairs_with_the_next_lf() {
+    // `data: a\r` then `\ndata: b\r\n\r\n`: the LF is the CR's pair, not
+    // an empty line that would dispatch early.
+    let mut events = reader(b"data: a\r\ndata: b\r\n\r\n", 8)
+    match events.next().unwrap() {
+        Some(SseItem::Event(event)) => assert_eq(event.data.as_str(), "a\nb")
+        other => panic(&format("got {other:?}"))
+    }
+    assert(events.next().unwrap().is_none(), "one event")
+}
+
+#[test]
+fn sse_partial_bytes_are_exposed_at_the_end() {
+    let mut events = reader(b"data: x\n\nevent: e\ndata: cut", 3)
+    assert(events.next().unwrap().is_some(), "first")
+    assert(events.next().unwrap().is_none(), "end")
+    assert_eq(String::from_utf8_lossy(events.partial()).as_str(), "event: e\ndata: cut")
+    let mut whole = reader(b"data: x\n\n", 3)
+    let _ = whole.next().unwrap()
+    assert(whole.next().unwrap().is_none(), "end")
+    assert(whole.partial().is_empty(), "nothing cut")
+}
+
+#[test]
+fn sse_an_oversized_event_is_an_error() {
+    let mut input = b"data: ".to_vec()
+    input.extend_from_slice("x".repeat(5000).as_bytes())
+    input.extend_from_slice(b"\n\ndata: ok\n\n")
+    let mut events = EventReader::with_limit(
+        Pieces {
+            data: input.clone(),
+            at: 0,
+            step: 100,
+        },
+        1024,
+    )
+    let error = events.next().unwrap_err()
+    assert_eq(error.kind(), io::ErrorKind::InvalidData)
+    // Many small events fit a small limit.
+    let mut many: Vec<u8> = Vec::new()
+    for index in 0..1000 {
+        many.extend_from_slice(format("data: {index}\n\n").as_bytes())
+    }
+    let mut small = EventReader::with_limit(
+        Pieces {
+            data: many,
+            at: 0,
+            step: 4096,
+        },
+        64,
+    )
+    let mut count = 0
+    while small.next().unwrap().is_some() {
+        count += 1
+    }
+    assert_eq(count, 1000)
+}
+
+#[test]
+fn sse_advance_reads_without_copying() {
+    let mut events = reader(b"retry: 250\nid: 3\nevent: tick\ndata: 1\n\n: ping\n", 5)
+    assert_eq(events.advance().unwrap().unwrap(), Kind::Event)
+    assert_eq(events.event_type(), "tick")
+    assert_eq(events.data(), "1")
+    assert_eq(events.last_id(), "3")
+    assert_eq(events.retry().unwrap().as_millis_u64(), 250)
+    assert_eq(events.advance().unwrap().unwrap(), Kind::Comment)
+    assert_eq(events.comment(), "ping")
+    assert(events.advance().unwrap().is_none(), "end")
+    assert_eq(events.events(), 1)
+}
+
+/// `unit` repeated until `left` bytes were served.
+struct Repeat {
+    unit: Vec<u8>
+    left: usize
+}
+
+impl Read for Repeat {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        if self.left == 0 {
+            return Ok(0)
+        }
+        let mut count = 0
+        while count + self.unit.len() <= out.len() && self.left >= self.unit.len() {
+            out[count..count + self.unit.len()].copy_from_slice(&self.unit)
+            count += self.unit.len()
+            self.left -= self.unit.len()
+        }
+        if count == 0 {
+            self.left = 0
+        }
+        Ok(count)
+    }
+}
+
+#[test]
+fn sse_keepalive_comments_are_free() {
+    // 1.7 M comment lines (12 MB) between two events: no limit trips.
+    let mut input = Repeat {
+        unit: b": keep\n".to_vec(),
+        left: 12_000_000,
+    }
+    let mut events = EventReader::with_limit(input, 1024)
+    let mut comments = 0
+    while let Some(item) = events.next().unwrap() {
+        if let SseItem::Comment(_) = item {
+            comments += 1
+        }
+    }
+    assert_eq(comments, 1_714_285)
+    // The default limit, and events between the comments.
+    let mut mixed: Vec<u8> = Vec::new()
+    for index in 0..300_000 {
+        mixed.extend_from_slice(format(": ka {index}\ndata: {index}\n\n").as_bytes())
+    }
+    let mut reader = EventReader::new(
+        Pieces {
+            data: mixed,
+            at: 0,
+            step: 7000,
+        },
+    )
+    let mut seen = 0
+    while let Some(item) = reader.next().unwrap() {
+        if let SseItem::Event(_) = item {
+            seen += 1
+        }
+    }
+    assert_eq(seen, 300_000)
+}
+
+#[test]
+fn sse_the_limit_is_exact_even_below_the_read_size() {
+    // "data: abc\n" is 10 bytes: a limit of 10 holds, 9 does not, in one read.
+    let input = b"data: abc\n\ndata: abc\n\n".to_vec()
+    for (max, ok) in [(10usize, true), (9usize, false)] {
+        let mut events = EventReader::with_limit(
+            Pieces {
+                data: input.clone(),
+                at: 0,
+                step: 4096,
+            },
+            max,
+        )
+        let first = events.next()
+        assert_eq(first.is_ok(), ok)
+        if !ok {
+            assert_eq(first.unwrap_err().kind(), io::ErrorKind::InvalidData)
+        }
+    }
+    // A comment inside an event counts toward it; a lone long comment is a line over the limit.
+    let mut inside = EventReader::with_limit(
+        Pieces {
+            data: b"data: abc\n: 0123456789\n\n".to_vec(),
+            at: 0,
+            step: 4096,
+        },
+        20,
+    )
+    assert_eq(inside.next().unwrap_err().kind(), io::ErrorKind::InvalidData)
+    let mut long = EventReader::with_limit(
+        Pieces {
+            data: format(": {}\n", "x".repeat(300)).into_bytes(),
+            at: 0,
+            step: 4096,
+        },
+        100,
+    )
+    assert_eq(long.next().unwrap_err().kind(), io::ErrorKind::InvalidData)
+    // An unterminated line grows no further than the limit either.
+    let mut endless = EventReader::with_limit(
+        Repeat {
+            unit: b"x".to_vec(),
+            left: 1 << 20,
+        },
+        4096,
+    )
+    assert_eq(endless.next().unwrap_err().kind(), io::ErrorKind::InvalidData)
+}

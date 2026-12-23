@@ -1,0 +1,9 @@
+// `[T; _]` infers the length in a body only; a signature is E0701.
+
+fn first(a: [u8; _]) -> u8 { //~ E0701 3:13
+    a[0]
+}
+
+fn main() {
+    println("{}", first([1, 2]))
+}

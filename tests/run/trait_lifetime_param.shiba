@@ -1,0 +1,51 @@
+//! stdout:
+//! 3
+//! 5
+//! 3 4 7
+//! exit: 0
+
+// A trait takes lifetime parameters, as in Rust.
+trait L<'a, B = &'a str> {
+    fn f(&self, b: B) -> usize
+}
+
+struct X {}
+
+impl<'a> L<'a> for X {
+    fn f(&self, b: &'a str) -> usize {
+        b.len()
+    }
+}
+
+fn through<'a, T: L<'a>>(t: &T, b: &'a str) -> usize {
+    t.f(b)
+}
+
+trait G<'a> {
+    fn g(&self, b: &'a str) -> usize
+}
+
+impl G<'static> for X {
+    fn g(&self, b: &'static str) -> usize {
+        b.len()
+    }
+}
+
+trait Q<T> {
+    fn q(&self) -> T
+}
+
+impl Q<u8> for X {
+    fn q(&self) -> u8 {
+        7
+    }
+}
+
+fn main() {
+    let x = X {}
+    let s = "abc"
+    println("{}", x.f(s))
+    let owned = "abcde".to_string()
+    println("{}", through(&x, &owned))
+    println("{} {} {}", <X as G<'static>>::g(&x, "abc"), G::<'static>::g(&x, "abcd"), Q::<u8>::q(&x))
+}

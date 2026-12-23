@@ -1,0 +1,29 @@
+// A `const fn` calls only inherent `const fn`s, not a trait method of a
+// generic type or one through `dyn` (E0752).
+
+trait Shape {
+    fn area(&self) -> i64
+}
+
+struct Square {
+    side: i64
+}
+
+impl Shape for Square {
+    fn area(&self) -> i64 {
+        self.side * self.side
+    }
+}
+
+const fn copied<T>(x: &T) -> T where T: Clone {
+    x.clone() //~ E0752 19:5
+}
+
+const fn area_of(shape: &dyn Shape) -> i64 {
+    shape.area() //~ E0752 23:5
+}
+
+fn main() {
+    let square = Square { side: 2 }
+    println("{} {}", copied(&1i64), area_of(&square))
+}

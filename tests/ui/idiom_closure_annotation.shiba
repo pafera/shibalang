@@ -1,0 +1,94 @@
+// `W0008` `closure_annotation`: a closure's parameter or return type that its
+// expected signature already fixes is left out.
+use std::collections::HashMap
+
+struct Entry {
+    name: String
+    size: i64
+}
+
+fn names(xs: &Vec<String>) -> Vec<usize> {
+    xs.iter().map(fn(text: &String) { text.len() }).collect()
+//~ W0008 11:19
+//~ fix:
+}
+
+fn big(xs: &Vec<i64>) -> Vec<i64> {
+    xs.iter().filter(fn(n: &&i64) { **n > 1 }).copied().collect()
+//~ W0008 17:22
+//~ fix:
+}
+
+fn sorted(mut xs: Vec<Entry>) -> Vec<Entry> {
+    xs.sort_by_key(fn(e: &Entry) { e.size })
+//~ W0008 23:20
+//~ fix:
+    xs
+}
+
+fn parsed(r: Result<i64, i64>) -> Result<i64, String> {
+    r.map_err(fn(e: i64) { format("{e}") })
+//~ W0008 30:15
+//~ fix:
+}
+
+fn named(found: Option<String>) -> String {
+    found.unwrap_or_else(fn() -> String { "none".to_string() })
+//~ W0008 36:26
+//~ fix: fn()
+}
+
+fn counted(xs: &Vec<String>) -> Vec<usize> {
+    xs.iter().map(move fn(text: &String) { text.len() }).collect()
+//~ W0008 42:19
+//~ fix:
+}
+
+fn summed(map: &HashMap<String, i64>) -> i64 {
+    map.values().fold(0, fn(acc: i64, n: &i64) -> i64 { acc + *n })
+//~ W0008 48:26
+//~ fix:
+}
+
+fn apply(x: i64, f: fn(i64) -> i64) -> i64 {
+    f(x)
+}
+
+fn pointer(x: i64) -> i64 {
+    apply(x, fn(n: i64) -> i64 { n + 1 })
+//~ W0008 58:14
+//~ fix: fn(n)
+}
+
+fn run(f: fn() -> Box<dyn Fn() -> i64>) -> i64 {
+    f()()
+}
+
+fn generic<T>(x: T, f: impl Fn(T) -> T) -> T {
+    f(x)
+}
+
+// Kept: no expected signature, a coercion target, a type the annotation decides.
+fn kept(xs: &Vec<i64>) -> i64 {
+    let f = fn(x: i64) { x }
+    let g = run(fn() -> Box<dyn Fn() -> i64> { Box::new(fn() { 1 }) })
+    let h = generic(2, fn(n: i64) -> i64 { n * 2 })
+    let total: Vec<i64> = xs.iter().map(fn(n: &i64) -> i64 { *n + 1 }).collect()
+//~ W0008 76:41
+//~ fix:
+    f(1) + g + h + total.len() as i64
+}
+
+fn main() {
+    let xs = vec!["a".to_string(), "bc".to_string()]
+    let mut map = HashMap::new()
+    map.insert("a".to_string(), 3)
+    let entries = vec![Entry { name: "x".to_string(), size: 2 }, Entry { name: "y".to_string(), size: 1 }]
+    let firsts: Vec<String> = sorted(entries).into_iter().map(fn(e: Entry) -> String { e.name }).collect()
+//~ W0008 87:63
+//~ fix:
+    println("{:?} {:?} {:?} {} {} {:?}", names(&xs), big(&vec![1, 2, 3]), parsed(Err(4)), named(None), summed(&map), counted(&xs))
+    let (p, k) = (pointer(1), kept(&vec![1]))
+    println("{p} {k} {firsts:?}")
+}
+//~ fix-ok

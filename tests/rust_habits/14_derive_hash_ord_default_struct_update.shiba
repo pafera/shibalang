@@ -1,0 +1,18 @@
+//! stdout:
+//! [P { x: 0, y: 0 }, P { x: 1, y: 0 }]
+//! exit: 0
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct P {
+    x: i32,
+    y: i32,
+}
+fn main() {
+    let p = P {
+        x: 1,
+        ..Default::default()
+    };
+    let mut v = vec![p.clone(), P::default()];
+    v.sort();
+    println!("{:?}", v);
+}

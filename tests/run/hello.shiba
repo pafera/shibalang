@@ -1,0 +1,6 @@
+//! stdout:
+//! hello, world
+//! exit: 0
+fn main() {
+    println("hello, world")
+}

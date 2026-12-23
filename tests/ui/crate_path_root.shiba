@@ -1,0 +1,10 @@
+// `crate::` is `pkg::`: a W0006 spelling whose certain fix rewrites the root.
+
+fn helper() -> i64 {
+    7
+}
+
+fn main() {
+    println("{}", crate::helper()) //~ W0006 8:19
+    //~ fix: pkg
+}

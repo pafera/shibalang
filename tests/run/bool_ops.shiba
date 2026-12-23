@@ -1,0 +1,18 @@
+//! stdout:
+//! false true false
+//! left
+//! false true
+//! exit: 0
+fn noisy(label: &str, value: bool) -> bool {
+    println("{label}")
+    value
+}
+
+fn main() {
+    let t = true
+    let f = false
+    println("{} {} {}", t && f, t || f, !t)
+    let a = noisy("left", false) && noisy("right", true)
+    let b = t || noisy("right", true)
+    println("{a} {b}")
+}

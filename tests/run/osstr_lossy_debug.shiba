@@ -1,0 +1,39 @@
+//! stdout:
+//! ls
+//! "ls"
+//! -l
+//! "-l"
+//! f�
+//! "f\xFF"
+//! "ls"
+//! "a b\tc"
+//! "quo\"te\\back"
+//! "\0"
+//! exit: 0
+// `OsStr` answers `to_string_lossy` and `Debug`, as `OsString` already
+// did. Rust returns a `Cow<str>` from the first; a `String` is what this std
+// returns, as `OsString::to_string_lossy` does. `Debug` quotes the bytes and
+// escapes them *as bytes*, so a byte that starts no well-formed character
+// prints as `\xFF` (uppercase hex) rather than as the replacement character.
+use std::ffi::OsStr
+use std::process::Command
+
+fn main() {
+    let mut command = Command::new("ls")
+    command.arg("-l")
+    let program = command.get_program()
+    println("{}", program.to_string_lossy())
+    println("{:?}", program)
+    for argument in command.get_args() {
+        println("{}", argument.to_string_lossy())
+        println("{:?}", argument)
+    }
+    let bytes: [u8; 2] = [0x66, 0xff]
+    let bad = OsStr::from_bytes(bytes.as_slice())
+    println("{}", bad.to_string_lossy())
+    println("{:?}", bad)
+    println("{:?}", OsStr::from_bytes(b"ls"))
+    println("{:?}", OsStr::from_bytes(b"a b\tc"))
+    println("{:?}", OsStr::from_bytes(b"quo\"te\\back"))
+    println("{:?}", OsStr::from_bytes(b"\x00"))
+}

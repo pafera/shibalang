@@ -1,0 +1,54 @@
+// A scoped thread may borrow what the `scope` call outlives, and nothing that
+// is local to the closure `scope` was given: the borrow is stored in `*scope`.
+use std::rc::Rc
+use std::thread
+use std::thread::Scope
+
+fn borrows_a_scope_local() {
+    thread::scope(fn(scope: &Scope) {
+//~ W0008 8:19
+//~ fix:
+        let local = "held".to_string()
+        let handle = scope.spawn(fn() -> i32 {  //~ E0805 12:34
+            local.len() as i32 //~ W0008 13:13
+        })
+        let value = handle.join().unwrap()
+        println("{value}")
+    })
+}
+
+fn two_mutable_borrows() {
+    let mut shared = 0
+    thread::scope(fn(scope: &Scope) {
+//~ W0008 22:19
+//~ fix:
+        let first = scope.spawn(fn() -> i32 {
+            shared += 1
+            shared
+        })
+        let second = scope.spawn(fn() -> i32 {  //~ E0802 29:34
+            shared += 2
+            shared
+        })
+        let a = first.join().unwrap()
+        let b = second.join().unwrap()
+        println("{a} {b}")
+    })
+}
+
+fn captures_an_rc() {
+    let counted = Rc::new(5)
+    thread::scope(fn(scope: &Scope) {
+        let handle = scope.spawn(fn() -> i32 {  //~ E0747 42:28
+            *counted
+        })
+        let value = handle.join().unwrap()
+        println("{value}")
+    })
+}
+
+fn main() {
+    borrows_a_scope_local()
+    two_mutable_borrows()
+    captures_an_rc()
+}

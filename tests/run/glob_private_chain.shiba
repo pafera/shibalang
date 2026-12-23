@@ -1,0 +1,163 @@
+//! stdout:
+//! {"a": 2, "z": 1}
+//! {"a": 2, "z": 1}
+//! {"a": 2, "z": 1}
+//! {"a": 2, "z": 1}
+//! {"a": 2, "z": 1}
+//! 1 6 5 11 2 3
+//! exit: 0
+
+// `use super::*` sees the parent's own private globs, ahead of the
+// prelude (`Map`), through any number of globs.
+mod p {
+    pub use std::collections::BTreeMap as Map
+
+    pub fn f() -> i64 {
+        1
+    }
+
+    pub mod sub {
+        pub fn inner() -> i64 {
+            5
+        }
+    }
+}
+
+mod q {
+    pub fn f() -> i64 {
+        2
+    }
+}
+
+mod a {
+    use pkg::p::*
+
+    pub mod b {
+        use super::*
+
+        pub fn show() {
+            let mut m: Map<String, i32> = Map::new()
+            m.insert("z", 1)
+            m.insert("a", 2)
+            println("{m:?}")
+        }
+
+        pub mod c {
+            use super::*
+
+            pub fn show() {
+                let mut m: Map<String, i32> = Map::new()
+                m.insert("z", 1)
+                m.insert("a", 2)
+                println("{m:?}")
+            }
+
+            pub mod d {
+                // The path itself starts at an inherited name.
+                use sub::*
+                use super::*
+
+                pub fn show() {
+                    let mut m: Map<String, i32> = Map::new()
+                    m.insert("z", 1)
+                    m.insert("a", 2)
+                    println("{m:?}")
+                }
+
+                pub fn sum() -> i64 {
+                    f() + inner()
+                }
+            }
+        }
+
+        // An own item wins over the inherited one, also one glob further.
+        pub mod own {
+            use super::*
+
+            pub fn f() -> i64 {
+                11
+            }
+
+            pub mod below {
+                use super::*
+
+                pub fn get() -> i64 {
+                    f()
+                }
+            }
+        }
+
+        // An explicit `use` wins.
+        pub mod named {
+            use pkg::q::f
+            use super::*
+
+            pub fn get() -> i64 {
+                f()
+            }
+        }
+
+        // Two globs give `f`, which nothing uses.
+        pub mod unused {
+            use pkg::q::*
+            use super::*
+
+            pub fn get() -> i64 {
+                3
+            }
+        }
+    }
+
+    // A re-exported private import is visible inside `a`.
+    pub mod re {
+        pub use super::*
+    }
+
+    pub mod beside {
+        use pkg::a::re::*
+        use sub::inner
+
+        pub fn show() {
+            let mut m: Map<String, i32> = Map::new()
+            m.insert("z", 1)
+            m.insert("a", 2)
+            println("{m:?}")
+        }
+
+        pub fn get() -> i64 {
+            inner()
+        }
+    }
+
+    pub mod block {
+        pub fn show() {
+            use pkg::a::*
+            let mut m: Map<String, i32> = Map::new()
+            m.insert("z", 1)
+            m.insert("a", 2)
+            println("{m:?}")
+        }
+
+        pub fn get() -> i64 {
+            use pkg::a::*
+            f()
+        }
+    }
+}
+
+fn main() {
+    a::b::show()
+    a::b::c::show()
+    a::b::c::d::show()
+    a::beside::show()
+    a::block::show()
+    println(
+        "{} {} {} {} {} {}",
+        a::block::get(),
+        a::b::c::d::sum(),
+        a::beside::get(),
+        a::b::own::below::get(),
+        a::b::named::get(),
+        a::b::unused::get(),
+    )
+}

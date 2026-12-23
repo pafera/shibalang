@@ -1,0 +1,56 @@
+//! stdout:
+//! timeout WouldBlock
+//! zero InvalidInput
+//! nonblocking WouldBlock
+//! exact ping
+//! short UnexpectedEof
+//! generic 4
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+use std::time::Duration
+
+// `TcpStream` through the `io::Read`/`io::Write` traits, and its timeouts.
+fn send<W>(sink: &mut W, text: &str) -> Result<(), io::Error> where W: Write {
+    sink.write_all(text.as_bytes())?
+    sink.flush()
+}
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let target = format("127.0.0.1:{}", listener.local_addr().unwrap().port())
+    let mut client = TcpStream::connect(target.as_str()).unwrap()
+    let (mut server, _) = listener.accept().unwrap()
+    let mut buffer = [0u8; 4]
+    server.set_read_timeout(Some(Duration::from_millis(50))).unwrap()
+    println("timeout {:?}", server.read(&mut buffer).unwrap_err().kind())
+    let zero = server.set_read_timeout(Some(Duration::from_millis(0))).unwrap_err()
+    println("zero {:?}", zero.kind())
+    server.set_read_timeout(None).unwrap()
+    server.set_write_timeout(Some(Duration::from_secs(1))).unwrap()
+    server.set_nonblocking(true).unwrap()
+    println("nonblocking {:?}", server.read(&mut buffer).unwrap_err().kind())
+    server.set_nonblocking(false).unwrap()
+    send(&mut client, "ping").unwrap()
+    server.read_exact(&mut buffer).unwrap()
+    let got: &[u8] = &buffer
+    println("exact {}", String::from_utf8(got.to_vec()).unwrap())
+    client.write_all("ab".as_bytes()).unwrap()
+    client.shutdown(Shutdown::Write).unwrap()
+    println("short {:?}", server.read_exact(&mut buffer).unwrap_err().kind())
+    let mut source: TcpStream = server
+    send(&mut source, "pong").unwrap()
+    source.shutdown(Shutdown::Write).unwrap()
+    let mut bytes = Vec::new()
+    let reader: &mut TcpStream = &mut client
+    println("generic {}", read_all(reader, &mut bytes))
+}
+
+fn read_all<R>(source: &mut R, out: &mut Vec<u8>) -> usize where R: Read {
+    source.read_to_end(out).unwrap()
+}

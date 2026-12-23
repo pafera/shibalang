@@ -1,0 +1,17 @@
+// A default fn's result borrows its argument.
+trait A {
+    fn low(s: &String) -> &str {
+        s.as_str()
+    }
+}
+
+struct S {}
+
+impl A for S {}
+
+fn main() {
+    let text = "abc".to_string()
+    let r = S::low(&text)
+    drop(text) //~ E0804 15:5
+    println("{r}")
+}

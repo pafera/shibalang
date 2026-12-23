@@ -1,0 +1,4 @@
+/// Names the consumer's `util`, which is not its own.
+pub fn name() -> i32 {
+    util::name()
+}

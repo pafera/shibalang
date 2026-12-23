@@ -1,0 +1,66 @@
+// A `'static` in a destination's type holds against what a call's
+// result borrows: through a generic callee (`Vec<T>` as `Vec<&'static str>`)
+// and through a closure that returns its parameter (`Option::map`).
+use std::thread
+
+fn vec1<T>(x: T) -> Vec<T> {
+    vec![x]
+}
+
+fn name(k: &i32) -> &'static str {
+    if *k > 0 {
+        "pos"
+    } else {
+        "neg"
+    }
+}
+
+fn through_map() -> usize {
+    let mut o: Option<&'static str> = None
+    if true {
+        let s = format("secret-{}", 42)
+        o = Some(s.as_str()).map(fn(x) { x }) //~ E0805 22:9
+    }
+    o.unwrap().len()
+}
+
+fn into_thread() {
+    let s = format("secret-{}", 42)
+    let v: Vec<&'static str> = vec1(s.as_str()) //~ E0805 29:32
+    let h = thread::spawn(move fn() { println("{}", v[0]) })
+    drop(s)
+//~ E0804 31:5
+    let _ = h.join()
+}
+
+fn racing() -> i64 {
+    let mut n: i64 = 0
+    let mut v: Vec<&'static mut i64> = vec1(&mut n) //~ E0805 38:40
+    let h = thread::spawn(move fn() { *v[0] += 1 })
+    n += 1
+//~ E0803 40:5
+//~ E0804 40:5
+    let _ = h.join()
+//~ E0803 43:5
+    n
+}
+
+// rustc accepts these: a `'static` argument, a closure returning a
+// literal or a `'static` result, and a shorter destination.
+fn accepted() -> usize {
+    let s = format("secret-{}", 42)
+    let a: Option<&'static str> = Some("lit").map(fn(x) { x })
+    let b: Option<&'static str> = Some(s.as_str()).map(fn(_x) { "lit" })
+    let c: Vec<&'static str> = vec1("lit")
+    let k = 5
+    let d: Option<&'static str> = Some(k).map(fn(k) { name(&k) })
+    let t: &str = s.as_str() //~ W0008 57:19
+//~ fix: &
+    let e: Option<&str> = Some(t).map(fn(x) { x })
+    a.unwrap().len() + b.unwrap().len() + c.len() + d.unwrap().len() + e.unwrap().len()
+}
+
+fn main() {
+    into_thread()
+    println("{} {} {}", through_map(), racing(), accepted())
+}

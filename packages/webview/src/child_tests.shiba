@@ -1,0 +1,296 @@
+//! The browser pane's handle rules, which need no window.
+//!
+//! A pane handle is admitted into the C side's table the way a window's is, so
+//! a handle that names no pane is refused before AppKit or the main thread is
+//! consulted. That makes these tests pure: they run in the gate on any thread.
+/// A handle no `shiba_wv_child_new` ever answered: a heap address, so it is
+/// non-zero and plausible, but it was never admitted.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn never_admitted() -> i64 {
+    let slot = Box::new(0u64)
+    let raw = Box::leak(slot) as *mut u64
+    raw as usize as i64
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn never_runs(_ctx: *mut u8) {}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn a_bad_child_handle_is_an_error_not_a_crash() {
+    let stale = never_admitted()
+    for handle in [0i64, stale] {
+        let freed = unsafe {
+            pkg::ffi::shiba_wv_child_free(handle)
+        }
+        assert_eq(freed, -1)
+        let framed = unsafe {
+            pkg::ffi::shiba_wv_child_set_frame(handle, 0.0, 0.0, 10.0, 10.0)
+        }
+        assert_eq(framed, -1)
+        let detached = unsafe {
+            pkg::ffi::shiba_wv_child_is_detached(handle)
+        }
+        assert_eq(detached, -1)
+        let probe = unsafe {
+            pkg::ffi::shiba_wv_child_new_window_probe(handle)
+        }
+        assert_eq(probe, 0)
+        // No return value to check: these must simply not dereference it.
+        unsafe {
+            pkg::ffi::shiba_wv_child_set_visible(handle, 0)
+            pkg::ffi::shiba_wv_child_set_closed(handle, std::ptr::null_mut(), never_runs)
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn a_pane_with_a_bad_parent_or_frame_is_refused() {
+    // Off the main thread, or with no window server, `App::new` is the error;
+    // on the main thread of a Mac the C side's own checks answer.
+    match pkg::App::new("ShibaCode") {
+        Ok(app) => {
+            let opts = pkg::child::ChildOptions {
+                init_script: String::new(),
+                store_id: None,
+                ephemeral: false,
+                hidden: true,
+            }
+            // The root's private field is visible here, which is how a test names a
+            // window handle no `Window` owns.
+            let stale = pkg::WindowRef { handle: never_admitted() }
+            match pkg::child::ChildView::new(&app, Some(stale), 0.0, 0.0, 10.0, 10.0, &opts) {
+                Err(text) => assert(text.contains("closed"), format("say why: {text}"))
+                Ok(_) => assert(false, "a stale parent is not a window")
+            }
+            match pkg::child::ChildView::new(&app, None, 0.0, 0.0, -1.0, 10.0, &opts) {
+                Err(text) => assert(text.contains("frame"), format("say why: {text}"))
+                Ok(_) => assert(false, "a negative width is not a frame")
+            }
+        }
+        Err(text) => println("no window server here, which is fine: {text}")
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn off_macos_every_child_call_names_the_platform() {
+    let opts = pkg::child::ChildOptions {
+        init_script: String::new(),
+        store_id: None,
+        ephemeral: false,
+        hidden: true,
+    }
+    // No `App::new` answers off macOS, so the test builds the handle itself.
+    let app = pkg::App { handle: 0, menu_callbacks: std::ptr::null_mut() }
+    match pkg::child::ChildView::new(&app, None, 0.0, 0.0, 10.0, 10.0, &opts) {
+        Err(text) => assert(
+            text.contains(std::env::consts::OS),
+            format("name the platform: {text}"),
+        )
+        Ok(_) => assert(false, "no pane off macOS")
+    }
+}
+
+/// A handle that names no pane is refused by every new call.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn a_bad_child_handle_takes_no_navigation() {
+    let stale = never_admitted()
+    for handle in [0i64, stale] {
+        let mut err = vec![0u8; 64]
+        let moved = unsafe {
+            pkg::ffi::shiba_wv_child_navigate(
+                handle,
+                "about:blank\0".as_ptr(),
+                err.as_mut_ptr(),
+                64,
+            )
+        }
+        assert_eq(moved, -1)
+        let reloaded = unsafe {
+            pkg::ffi::shiba_wv_child_reload(handle, err.as_mut_ptr(), 64)
+        }
+        assert_eq(reloaded, -1)
+        let url = unsafe {
+            pkg::ffi::shiba_wv_child_url(handle, err.as_mut_ptr(), 64)
+        }
+        assert_eq(url, -1)
+        let kind = unsafe {
+            pkg::ffi::shiba_wv_child_store_kind(handle)
+        }
+        assert_eq(kind, -1)
+        unsafe {
+            pkg::ffi::shiba_wv_child_set_load(handle, std::ptr::null_mut(), never_loads)
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn never_loads(_ctx: *mut u8, _phase: i32) {}
+
+/// How many `Counted` values have dropped.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0)
+
+/// A capture whose drop is counted, so a test sees its closure freed.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct Counted {}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        DROPPED.fetch_add(1)
+    }
+}
+
+/// An eval or snapshot the C side refuses never runs its
+/// closure, and the closure is freed at once.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn an_eval_on_a_bad_handle_never_runs_and_frees_its_closure() {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
+    for handle in [0i64, never_admitted()] {
+        let pane = pkg::child::ChildView::stale(handle)
+        let before = DROPPED.load()
+        let held = Counted {}
+        let saw = ran.clone()
+        let queued = pane.eval(
+            "1",
+            move fn(_reply) {
+                let _keep = &held
+                saw.store(true)
+            },
+        )
+        assert(!queued, "a bad handle queues nothing")
+        assert_eq(DROPPED.load(), before + 1)
+        let shot = Counted {}
+        let saw = ran.clone()
+        let queued = pane.snapshot_png(
+            move fn(_png) {
+                let _keep = &shot
+                saw.store(true)
+            },
+        )
+        assert(!queued, "a bad handle takes no snapshot")
+        assert_eq(DROPPED.load(), before + 2)
+    }
+    assert(!ran.load(), "a refused call never runs its closure")
+    let pending = unsafe {
+        pkg::ffi::shiba_wv_child_pending_calls()
+    }
+    assert_eq(pending, 0)
+}
+
+/// Rust's `only_loopback_hosts_are_trusted` plus `[::1]` and
+/// the suffix, prefix, case and NUL tricks that must not match.
+#[test]
+fn only_loopback_hosts_are_trusted() {
+    for host in ["127.0.0.1", "localhost", "::1", "[::1]"] {
+        assert(pkg::child::is_loopback_host(host), &format("{host} is loopback"))
+    }
+    for host in [
+        "127.0.0.2",
+        "localhost.evil.com",
+        "example.com",
+        "0.0.0.0",
+        "127.0.0.1.nip.io",
+        "evil-localhost",
+        "evil.localhost",
+        "xlocalhost",
+        "localhost.",
+        "LOCALHOST",
+        " localhost",
+        "localhost ",
+        "localhost\0.evil.com",
+        "127.0.0.1\0",
+        "::1.evil.com",
+        "[::1]:443",
+        "::2",
+        "",
+    ] {
+        assert(!pkg::child::is_loopback_host(host), &format("{host:?} is not loopback"))
+    }
+}
+
+/// The C predicate answers the same, and takes NULL.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn the_c_predicate_matches_exactly() {
+    let yes = std::ffi::CString::new("localhost").unwrap()
+    let no = std::ffi::CString::new("localhost.evil.com").unwrap()
+    unsafe {
+        assert_eq(pkg::ffi::shiba_wv_is_loopback_host(yes.as_ptr()), 1)
+        assert_eq(pkg::ffi::shiba_wv_is_loopback_host(no.as_ptr()), 0)
+        assert_eq(pkg::ffi::shiba_wv_is_loopback_host(std::ptr::null()), 0)
+    }
+}
+
+/// What the pane's delegate answers for a challenge, via C's test entry:
+/// `(handler calls, disposition)`. `with_trust` gives the space a real
+/// SecTrust built from a self-signed certificate.
+#[cfg(target_os = "macos")]
+fn challenge_with(method: &str, host: &str, with_trust: bool) -> (i32, i64) {
+    let m = pkg::cstring(method)
+    let bytes = host.as_bytes()
+    let mut calls = 0i32
+    let mut disposition = -1i64
+    let ok = unsafe {
+        pkg::ffi::shiba_wv_child_test_challenge(
+            m.as_ptr(),
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            with_trust as i32,
+            &mut calls,
+            &mut disposition,
+        )
+    }
+    assert_eq(ok, 1)
+    (calls, disposition)
+}
+
+#[cfg(target_os = "macos")]
+fn challenge(method: &str, host: &str) -> (i32, i64) {
+    challenge_with(method, host, false)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn every_challenge_without_a_trust_gets_default_handling_once() {
+    let trust = "NSURLAuthenticationMethodServerTrust"
+    // Loopback but no serverTrust on the space: nothing to trust.
+    assert_eq(challenge(trust, "127.0.0.1"), (1, 1))
+    assert_eq(challenge(trust, "localhost"), (1, 1))
+    assert_eq(challenge(trust, "example.com"), (1, 1))
+    assert_eq(challenge(trust, "localhost.evil.com"), (1, 1))
+    assert_eq(challenge(trust, "127.0.0.1.nip.io"), (1, 1))
+    // An embedded U+0000 must not end the host early.
+    assert_eq(challenge(trust, "localhost\0.evil.com"), (1, 1))
+    // Not ServerTrust: loopback host alone earns nothing.
+    assert_eq(challenge("NSURLAuthenticationMethodHTTPBasic", "127.0.0.1"), (1, 1))
+    assert_eq(challenge("NSURLAuthenticationMethodClientCertificate", "localhost"), (1, 1))
+    assert_eq(challenge("NSURLAuthenticationMethodServerTrustX", "localhost"), (1, 1))
+}
+
+/// With a live `serverTrust`: loopback ServerTrust is trusted (disposition 0),
+/// anything else is default handling (1). Kills trust-all and trust-nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_loopback_server_trust_challenge_is_trusted_and_no_other_is() {
+    let trust = "NSURLAuthenticationMethodServerTrust"
+    for host in ["127.0.0.1", "localhost", "::1", "[::1]"] {
+        assert_eq(challenge_with(trust, host, true), (1, 0))
+    }
+    for host in [
+        "example.com",
+        "localhost.evil.com",
+        "127.0.0.1.nip.io",
+        "localhost\0.evil.com",
+        "",
+    ] {
+        assert_eq(challenge_with(trust, host, true), (1, 1))
+    }
+    assert_eq(challenge_with("NSURLAuthenticationMethodHTTPBasic", "localhost", true), (1, 1))
+    assert_eq(challenge_with("NSURLAuthenticationMethodServerTrustX", "localhost", true), (1, 1))
+}

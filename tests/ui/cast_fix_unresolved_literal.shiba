@@ -1,0 +1,8 @@
+// The `as T` remedy for a mismatch is offered only when `T` is a type a writer
+// can spell: an unresolved literal shows as `{integer}`, and `x as {integer}`
+// does not parse. E0710 keeps its message, and offers no fix.
+fn main() {
+    let c = true
+    let x = if c { 1 } else { true } //~ E0710 6:31
+    println("{x}")
+}

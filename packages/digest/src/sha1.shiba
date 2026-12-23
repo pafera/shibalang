@@ -1,0 +1,209 @@
+// ! SHA-1, FIPS 180-4. Its collisions are cheap to find, so it is not a
+// ! signature hash any more; HMAC-SHA1 and the protocols that still name it
+// ! keep it alive.
+use std::intrinsics
+
+use pkg::to_hex
+
+/// The initial state.
+const IV: [u32; 5] = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+
+/// A streaming SHA-1.
+pub struct Sha1 {
+    state: [u32; 5]
+    buffer: [u8; 64]
+    held: usize
+    length: u64
+}
+
+impl Sha1 {
+    /// A hash with nothing fed to it yet.
+    pub fn new() -> Sha1 {
+        Sha1 {
+            state: IV,
+            buffer: [0; 64],
+            held: 0,
+            length: 0,
+        }
+    }
+    /// Feed `data` to the hash.
+    pub fn update(&mut self, data: &[u8]) {
+        self.length = intrinsics::int_wrapping_add(self.length, data.len() as u64)
+        let n = data.len()
+        let mut i = 0
+        // Top up a partial block first, then compress whole blocks in place.
+        if self.held > 0 {
+            while i < n && self.held < 64 {
+                self.buffer[self.held] = data[i]
+                self.held += 1
+                i += 1
+            }
+            if self.held == 64 {
+                self.state = compress(self.state, &self.buffer)
+                self.held = 0
+            }
+        }
+        while i + 64 <= n {
+            self.state = compress(self.state, data.slice(i, i + 64))
+            i += 64
+        }
+        while i < n {
+            self.buffer[self.held] = data[i]
+            self.held += 1
+            i += 1
+        }
+    }
+    /// Pad, and return the digest.
+    pub fn finish(self) -> [u8; 20] {
+        let bits = self.length.wrapping_mul(8)
+        let mut block = self.buffer
+        block[self.held] = 128
+        for i in self.held + 1..64 {
+            block[i] = 0
+        }
+        let mut state = self.state
+        if self.held >= 56 {
+            state = compress(state, &block)
+            for j in 0..64 {
+                block[j] = 0
+            }
+        }
+        for k in 0..8 {
+            let shift = intrinsics::int_wrapping_mul(7 - k, 8) as u32
+            block[56 + k] = (bits >> shift) as u8
+        }
+        state = compress(state, &block)
+        let mut out: [u8; 20] = [0; 20]
+        for w in 0..5 {
+            let word = state[w]
+            out[w * 4] = (word >> 24) as u8
+            out[w * 4 + 1] = (word >> 16) as u8
+            out[w * 4 + 2] = (word >> 8) as u8
+            out[w * 4 + 3] = word as u8
+        }
+        out
+    }
+}
+
+/// SHA-1 of `data` in one call.
+pub fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut hash = Sha1::new()
+    hash.update(data)
+    hash.finish()
+}
+
+/// The compression function: one 64-byte block folded into the state.
+fn compress(state: [u32; 5], block: &[u8]) -> [u32; 5] {
+    let mut w: [u32; 80] = [0; 80]
+    let mut i = 0
+    while i < 16 {
+        w[i] = be_word(block, i * 4)
+        i += 1
+    }
+    while i < 80 {
+        let folded = xor3(w[i - 3], w[i - 8], w[i - 14])
+        w[i] = rotl(folded ^ w[i - 16], 1)
+        i += 1
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    for round in 0..80 {
+        let mut f = 0
+        let mut k = 0
+        if round < 20 {
+            f = (b & c) | (intrinsics::int_bitnot(b) & d)
+            k = 1518500249
+        } else if round < 40 {
+            f = xor3(b, c, d)
+            k = 1859775393
+        } else if round < 60 {
+            f = (b & c) | (b & d) | (c & d)
+            k = 2400959708
+        } else {
+            f = xor3(b, c, d)
+            k = 3395469782
+        }
+        let mut temp = add(rotl(a, 5), f)
+        temp = add(temp, e)
+        temp = add(temp, k)
+        temp = add(temp, w[round])
+        e = d
+        d = c
+        c = rotl(b, 30)
+        b = a
+        a = temp
+    }
+    let mut out: [u32; 5] = [0; 5]
+    out[0] = add(state[0], a)
+    out[1] = add(state[1], b)
+    out[2] = add(state[2], c)
+    out[3] = add(state[3], d)
+    out[4] = add(state[4], e)
+    out
+}
+
+/// The big-endian 32-bit word at `offset`.
+fn be_word(block: &[u8], offset: usize) -> u32 {
+    let high = (block[offset] as u32) << 24
+    let second = (block[offset + 1] as u32) << 16
+    let third = (block[offset + 2] as u32) << 8
+    high | second | (third | block[offset + 3] as u32)
+}
+
+/// A 32-bit word rotated left by `count` bits.
+fn rotl(word: u32, count: u32) -> u32 {
+    if count == 0 {
+        return word
+    }
+    let high = word << count
+    let low = word >> intrinsics::int_wrapping_sub(32, count)
+    high | low
+}
+
+fn xor3(a: u32, b: u32, c: u32) -> u32 {
+    a ^ b ^ c
+}
+
+fn add(a: u32, b: u32) -> u32 {
+    intrinsics::int_wrapping_add(a, b)
+}
+
+#[test]
+fn fips_180_4_vectors() {
+    let empty = to_hex(&sha1("".as_bytes()))
+    assert(empty == "da39a3ee5e6b4b0d3255bfef95601890afd80709", "empty")
+    let abc = to_hex(&sha1("abc".as_bytes()))
+    assert(abc == "a9993e364706816aba3e25717850c26c9cd0d89d", "abc")
+    let two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    let short = to_hex(&sha1(two.as_bytes()))
+    assert(short == "84983e441c3bd26ebaae4aa1f95129e5e54670f1", "448 bits")
+}
+
+#[test]
+fn one_million_a() {
+    let mut hash = Sha1::new()
+    let block = "a".as_bytes()
+    for i in 0..1000000 {
+        hash.update(block)
+    }
+    let digest = to_hex(&hash.finish())
+    assert(digest == "34aa973cd4c4daa4f61eeb2bdbad27316534016f", "million a")
+}
+
+#[bench]
+pub fn sixteen_mebibytes(b: &mut Bencher) {
+    b.iter(
+        fn() -> i64 {
+            let block: [u8; 1024] = [0; 1024]
+            let mut hash = Sha1::new()
+            for i in 0..16384 {
+                hash.update(&block)
+            }
+            let digest = hash.finish()
+            black_box(digest[0] as i64)
+        },
+    )
+}

@@ -1,0 +1,172 @@
+//! stdout:
+//! 404 not found
+//! 200 7
+//! 500 ctx
+//! 200 2
+//! bad 9
+//! ok 3
+//! 3
+//! none
+//! closed 1
+//! 11
+//! closed 11
+//! 2
+//! 500 ctx why
+//! 500 ctx why
+//! 500 ctx why
+//! 200 1
+//! closed 2
+//! exit: 0
+// `?` on `Result<T, R>` in a function returning `R` returns the `R`.
+
+struct Response {
+    code: i32
+    body: String
+}
+
+struct Context {
+    name: String
+}
+
+enum Reply {
+    Ok(i32)
+    Bad(i32)
+}
+
+struct Guard {
+    id: i32
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println("closed {}", self.id)
+    }
+}
+
+fn find(n: i32) -> Result<i32, Response> {
+    if n < 0 {
+        return Err(Response { code: 404, body: "not found".to_string() })
+    }
+    Ok(n)
+}
+
+fn handler(n: i32) -> Response {
+    let value = find(n)?
+    Response { code: 200, body: value.to_string() }
+}
+
+fn parse(n: i32) -> Result<i32, String> {
+    if n > 5 {
+        return Err("too big".to_string())
+    }
+    Ok(n)
+}
+
+fn with_context(ctx: &Context, n: i32) -> Response {
+    let value = parse(n).map_err(fn(why: String) -> Response {
+        Response { code: 500, body: ctx.name.clone() }
+    })?
+    Response { code: 200, body: value.to_string() }
+}
+
+// Unannotated `map_err` closures; identity wins over `FromResidual`.
+struct Why {
+    message: String
+}
+
+impl FromResidual<Why> for Response {
+    fn from_residual(error: Why) -> Response {
+        Response { code: 400, body: error.message }
+    }
+}
+
+fn refuse(ctx: &Context, message: &String) -> Response {
+    Response { code: 500, body: format("{} {}", ctx.name, message) }
+}
+
+fn check(n: i32) -> Result<i32, Why> {
+    if n > 5 {
+        return Err(Why { message: "why".to_string() })
+    }
+    Ok(n)
+}
+
+fn bare(ctx: &Context, n: i32) -> Response {
+    let value = check(n).map_err(fn(why) { refuse(ctx, &why.message) })?
+    Response { code: 200, body: value.to_string() }
+}
+
+fn bare_param(ctx: &Context, n: i32) -> Response {
+    let value = check(n).map_err(fn(why) -> Response { refuse(ctx, &why.message) })?
+    Response { code: 200, body: value.to_string() }
+}
+
+fn bare_return(ctx: &Context, n: i32) -> Response {
+    let value = check(n).map_err(fn(why: Why) { refuse(ctx, &why.message) })?
+    Response { code: 200, body: value.to_string() }
+}
+
+fn guarded(n: i32) -> Result<Guard, Guard> {
+    if n > 1 {
+        return Err(Guard { id: n })
+    }
+    Ok(Guard { id: n })
+}
+
+fn moves(n: i32) -> Guard {
+    let guard = guarded(n)?
+    Guard { id: guard.id + 10 }
+}
+
+fn reply(n: i32) -> Reply {
+    let result: Result<i32, Reply> = if n > 5 { Err(Reply::Bad(n)) } else { Ok(n) }
+    let value = result?
+    Reply::Ok(value)
+}
+
+fn pick(n: i32) -> Option<i32> {
+    let result: Result<i32, Option<i32>> = if n > 0 { Err(Some(n)) } else { Err(None) }
+    let value = result?
+    Some(value)
+}
+
+fn show(response: Response) {
+    println("{} {}", response.code, response.body)
+}
+
+fn show_reply(reply: Reply) {
+    match reply {
+        Reply::Ok(n) => println("ok {n}")
+        Reply::Bad(n) => println("bad {n}")
+    }
+}
+
+fn show_pick(value: Option<i32>) {
+    match value {
+        Some(n) => println("{n}")
+        None => println("none")
+    }
+}
+
+fn main() {
+    show(handler(-1))
+    show(handler(7))
+    let ctx = Context { name: "ctx".to_string() }
+    show(with_context(&ctx, 9))
+    show(with_context(&ctx, 2))
+    show_reply(reply(9))
+    show_reply(reply(3))
+    show_pick(pick(3))
+    show_pick(pick(0))
+    {
+        let kept = moves(1)
+        println("{}", kept.id)
+    }
+    // The error payload moves out: `Guard 2` drops once.
+    let returned = moves(2)
+    println("{}", returned.id)
+    show(bare(&ctx, 9))
+    show(bare_param(&ctx, 9))
+    show(bare_return(&ctx, 9))
+    show(bare(&ctx, 1))
+}

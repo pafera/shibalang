@@ -1,0 +1,42 @@
+//! stdout:
+//! [0, 1, 2] [3, 4, 5, 6]
+//! [6, 5, 4] [3]
+//! true
+//! took 1
+//! drop job 2
+//! drop job 3
+//! left 1
+//! drop job 1
+//! drop job 4
+//! exit: 0
+
+use std::collections::VecDeque;
+
+struct Job(u32);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        println!("drop job {}", self.0);
+    }
+}
+
+fn main() {
+    let mut queue: VecDeque<u32> = (1..=6).collect();
+    queue.push_front(0);
+    let batch: Vec<u32> = queue.drain(..3).collect();
+    println!("{:?} {:?}", batch, queue);
+    let tail: Vec<u32> = queue.drain(1..).rev().collect();
+    println!("{:?} {:?}", tail, queue);
+    queue.drain(..);
+    println!("{}", queue.is_empty());
+
+    let mut jobs: VecDeque<Job> = VecDeque::new();
+    for id in 1..=4 {
+        jobs.push_back(Job(id));
+    }
+    let mut taken = jobs.drain(..3);
+    let first = taken.next();
+    println!("took {}", first.as_ref().map(|j| j.0).unwrap_or(0));
+    drop(taken);
+    println!("left {}", jobs.len());
+}

@@ -1,0 +1,852 @@
+// ! The inflater, RFC 1951: stored, fixed-Huffman and dynamic-Huffman blocks.
+use std::intrinsics
+use std::mem
+
+use pkg::FlateError
+use pkg::Status
+
+/// Length codes 257..285: the base length of each code.
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+]
+
+/// How many extra bits each length code carries.
+const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+/// Distance codes 0..29: the base distance of each code.
+const DISTANCE_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+    3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+/// How many extra bits each distance code carries.
+const DISTANCE_EXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+]
+
+/// The order the code-length code lengths arrive in, RFC 1951 §3.2.7.
+const CODE_LENGTH_ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+/// Bits the primary lookup table is indexed by.
+const ROOT_BITS: u32 = 10
+
+/// Marks a table entry that points at a subtable.
+const SUBTABLE: u32 = 16777216
+
+/// A canonical Huffman code as a lookup table indexed by the next `ROOT_BITS`
+/// input bits, with subtables for longer codes. An entry is a symbol with its
+/// code length in bits 16-20, or a subtable's offset with its index width in
+/// bits 16-20 and `SUBTABLE` set; 0 is no code.
+struct Huffman { table: Vec<u32> }
+
+/// What the block decoder is doing between `push` calls.
+enum Block {
+    /// The three-bit block header is next.
+    Header
+    /// A stored block, with `stored` bytes left to copy.
+    Stored
+    /// Huffman symbols, until the end-of-block symbol.
+    Codes
+    /// The final block ended.
+    Done
+}
+
+/// How much decoded input `push` lets pile up before dropping it.
+const KEEP_INPUT: usize = 65536
+
+/// A streaming DEFLATE decompressor.
+pub struct Inflater {
+    input: Vec<u8>
+    pos: usize
+    bits: u64
+    held: u32
+    block: Block
+    lit: Huffman
+    dist: Huffman
+    stored: usize
+    last: bool
+    limit: usize
+    stalled: bool
+    finishing: bool
+    pad: u32
+    dropped: usize
+}
+
+impl Inflater {
+    /// An inflater that refuses to write more than `limit` bytes.
+    pub fn new(limit: usize) -> Inflater {
+        Inflater {
+            input: Vec::new(),
+            pos: 0,
+            bits: 0,
+            held: 0,
+            block: Block::Header,
+            lit: Huffman { table: Vec::new() },
+            dist: Huffman { table: Vec::new() },
+            stored: 0,
+            last: false,
+            limit,
+            stalled: false,
+            finishing: false,
+            pad: 0,
+            dropped: 0,
+        }
+    }
+    /// Decode as much of `input` as the bytes allow, appending to `out`.
+    pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Status, FlateError> {
+        // Input already decoded is dropped, so a long stream is not kept
+        // whole; eight bytes stay, which is all the bit buffer can give back.
+        if self.pos > KEEP_INPUT {
+            let drop = self.pos - 8
+            self.input = self.input.slice(drop, self.input.len()).to_vec()
+            self.pos = 8
+            self.dropped += drop
+        }
+        self.input.extend_from_slice(input)
+        self.finishing = false
+        self.run(out)
+    }
+    /// How many bytes of the input the stream has consumed: the next byte
+    /// boundary after the last bit read, which is where a trailer starts.
+    pub fn consumed(&self) -> usize {
+        let real = if self.held > self.pad {
+            self.held - self.pad
+        } else {
+            0
+        }
+        let whole = (real / 8) as usize
+        if whole <= self.pos {
+            return self.dropped + self.pos - whole
+        }
+        self.dropped
+    }
+    /// Say that no more input is coming, and finish the stream.
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<Status, FlateError> {
+        self.finishing = true
+        self.run(out)
+    }
+    /// Run the block loop until it needs input or the stream ends.
+    fn run(&mut self, out: &mut Vec<u8>) -> Result<Status, FlateError> {
+        loop {
+            match self.block {
+                Block::Done => {
+                    return Ok(Status::Done)
+                }
+                Block::Header => {
+                    // A header split across pushes is read again from its
+                    // start: the input is kept, so rewinding is exact.
+                    let pos = self.pos
+                    let bits = self.bits
+                    let held = self.held
+                    let pad = self.pad
+                    match self.header() {
+                        Ok(read) => {
+                            if !read {
+                                self.pos = pos
+                                self.bits = bits
+                                self.held = held
+                                self.pad = pad
+                                return self.need_input()
+                            }
+                        }
+                        Err(why) => {
+                            return Err(why)
+                        }
+                    }
+                }
+                Block::Stored => {
+                    // An empty stored block can be the final one.
+                    let mut remaining = self.stored
+                    let mut take = self.input.len() - self.pos
+                    if take > remaining {
+                        take = remaining
+                    }
+                    if out.len() + take > self.limit {
+                        return Err(FlateError::new("the output limit was reached"))
+                    }
+                    out.extend_from_slice(self.input.slice(self.pos, self.pos + take))
+                    self.pos += take
+                    remaining -= take
+                    self.stored = remaining
+                    if remaining > 0 {
+                        return self.need_input()
+                    }
+                    if self.last {
+                        self.block = Block::Done
+                    } else {
+                        self.block = Block::Header
+                    }
+                }
+                Block::Codes => {
+                    match self.codes(out) {
+                        Ok(more) => {
+                            if more {
+                                if self.last {
+                                    self.block = Block::Done
+                                } else {
+                                    self.block = Block::Header
+                                }
+                            } else {
+                                return self.need_input()
+                            }
+                        }
+                        Err(why) => {
+                            return Err(why)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// Read a block header; `false` when the input ran out first.
+    fn header(&mut self) -> Result<bool, FlateError> {
+        self.need(3)
+        if self.stalled {
+            return Ok(false)
+        }
+        let last = self.take(1) == 1
+        let kind = self.take(2)
+        if self.overrun() {
+            return Err(FlateError::new("the stream ends without a final block"))
+        }
+        if kind == 0 {
+            // The stored block starts at the next byte boundary of the real
+            // input.
+            self.unread()
+            self.need(32)
+            if self.stalled {
+                return Ok(false)
+            }
+            let length = self.take(16)
+            let complement = self.take(16)
+            if self.overrun() {
+                return Err(FlateError::new("the stream ends inside a block header"))
+            }
+            if (length ^ complement) != 65535 {
+                return Err(FlateError::new("a stored block's length does not match its complement"))
+            }
+            // The data is copied from `pos`, so give back what was buffered.
+            self.unread()
+            self.stored = length as usize
+            self.block = Block::Stored
+        } else if kind == 1 {
+            let mut lengths: [u8; 288] = [8; 288]
+            let mut i = 144
+            while i < 256 {
+                lengths[i] = 9
+                i += 1
+            }
+            while i < 280 {
+                lengths[i] = 7
+                i += 1
+            }
+            let distances: [u8; 32] = [5; 32]
+            build(&mut self.lit, &lengths)?
+            build(&mut self.dist, &distances)?
+            self.block = Block::Codes
+        } else if kind == 2 {
+            match self.dynamic() {
+                Ok(read) => {
+                    if !read {
+                        return Ok(false)
+                    }
+                    if self.overrun() {
+                        return Err(FlateError::new("the stream ends inside a block header"))
+                    }
+                    self.block = Block::Codes
+                }
+                Err(why) => {
+                    return Err(why)
+                }
+            }
+        } else {
+            return Err(FlateError::new("block kind 3 does not exist"))
+        }
+        self.last = last
+        Ok(true)
+    }
+    /// Drop the bits up to the next byte boundary of the real input and push
+    /// the whole buffered bytes, not the zero padding, back onto the input.
+    fn unread(&mut self) {
+        let real = if self.held > self.pad {
+            self.held - self.pad
+        } else {
+            0
+        }
+        let whole = (real / 8) as usize
+        if whole <= self.pos {
+            self.pos -= whole
+        } else {
+            self.pos = 0
+        }
+        self.bits = 0
+        self.held = 0
+        self.pad = 0
+    }
+    /// Whether more bits were taken than the input had: the zero padding
+    /// `need` made up when finishing was read as data.
+    fn overrun(&self) -> bool {
+        self.held < self.pad
+    }
+    /// Decode symbols while 8 input bytes are left and the output has room
+    /// for a longest match, with no stall or limit checks; `true` at the end
+    /// of the block.
+    fn fast(&mut self, out: &mut Vec<u8>) -> Result<bool, FlateError> {
+        if self.pad != 0 || self.input.len() < 8 || self.limit < 258 {
+            return Ok(false)
+        }
+        let input = self.input.as_slice()
+        let lit = self.lit.table.as_slice()
+        let dist = self.dist.table.as_slice()
+        let end = input.len() - 8
+        let room = self.limit - 258
+        let mut bits = self.bits
+        let mut held = self.held
+        let mut pos = self.pos
+        let mut ended = false
+        let mut failure = ""
+        // A local vector keeps its length in a register. It is written by
+        // index past `n` into zeroed slack, so copies may overrun by 31.
+        let mut buffer = mem::take(out)
+        let mut n = buffer.len()
+        loop {
+            if buffer.len() < n + WINDOW_SLACK {
+                // Zeroed in steps: each call starts from a truncated vector.
+                let mut want = n.saturating_add(4096).min(self.limit.saturating_add(32))
+                if want < n + WINDOW_SLACK {
+                    want = n + WINDOW_SLACK
+                }
+                grow_zeroed(&mut buffer, want)
+            }
+            let full = buffer.len() - WINDOW_SLACK
+            while pos <= end && n <= room && n <= full {
+                if held < 48 {
+                    // Load 8 bytes, keep the whole ones that fit: 56-63 bits.
+                    bits |= word(input, pos) << held
+                    pos += ((63 - held) / 8) as usize
+                    held |= 56
+                }
+                let entry = lookup(lit, bits)
+                let length = (entry >> 16) & 31
+                if length == 0 {
+                    failure = "not a literal code"
+                    break
+                }
+                bits = bits >> length
+                held -= length
+                let symbol = entry & 65535
+                if symbol < 256 {
+                    buffer[n] = symbol as u8
+                    n += 1
+                    continue
+                }
+                if symbol == 256 {
+                    ended = true
+                    break
+                }
+                let index = (symbol - 257) as usize
+                if index >= 29 {
+                    failure = "a length code above 285"
+                    break
+                }
+                let extra = LENGTH_EXTRA[index] as u32
+                let count = LENGTH_BASE[index] as usize + (bits & mask(extra)) as usize
+                bits = bits >> extra
+                held -= extra
+                let found = lookup(dist, bits)
+                let size = (found >> 16) & 31
+                if size == 0 {
+                    failure = "not a distance code"
+                    break
+                }
+                bits = bits >> size
+                held -= size
+                let at = (found & 65535) as usize
+                if at >= 30 {
+                    failure = "a distance code above 29"
+                    break
+                }
+                let distance_extra = DISTANCE_EXTRA[at] as u32
+                let distance = DISTANCE_BASE[at] as usize + (bits & mask(distance_extra)) as usize
+                bits = bits >> distance_extra
+                held -= distance_extra
+                if distance > n {
+                    failure = "a distance reaches before the output"
+                    break
+                }
+                copy_match(buffer.as_mut_slice(), n, distance, count)
+                n += count
+            }
+            if failure.len() > 0 || ended || pos > end || n > room {
+                break
+            }
+        }
+        buffer.truncate(n)
+        *out = buffer
+        self.bits = bits
+        self.held = held
+        self.pos = pos
+        if failure.len() > 0 {
+            return Err(FlateError::new(failure))
+        }
+        Ok(ended)
+    }
+    /// Decode symbols until the block ends or the input runs out.
+    fn codes(&mut self, out: &mut Vec<u8>) -> Result<bool, FlateError> {
+        loop {
+            match self.fast(out) {
+                Ok(ended) => {
+                    if ended {
+                        return Ok(true)
+                    }
+                }
+                Err(why) => {
+                    return Err(why)
+                }
+            }
+            // A length symbol, its extra bits, a distance symbol and its extra
+            // bits are at most 48 bits; buffering that many means a symbol is
+            // never half-consumed across a `push`.
+            self.need(48)
+            if self.stalled {
+                return match self.need_input() {
+                    Ok(_) => {
+                        Ok(false)
+                    }
+                    Err(why) => {
+                        Err(why)
+                    }
+                }
+            }
+            let entry = lookup(self.lit.table.as_slice(), self.bits)
+            let length = (entry >> 16) & 31
+            if length == 0 {
+                return Err(FlateError::new("not a literal code"))
+            }
+            let symbol = entry & 65535
+            self.drop(length)
+            if self.overrun() {
+                return Err(FlateError::new("the stream ends inside a block"))
+            }
+            if symbol < 256 {
+                if out.len() >= self.limit {
+                    return Err(FlateError::new("the output limit was reached"))
+                }
+                out.push(symbol as u8)
+            } else if symbol == 256 {
+                return Ok(true)
+            } else {
+                let index = (symbol - 257) as usize
+                if index >= 29 {
+                    return Err(FlateError::new("a length code above 285"))
+                }
+                let extra = LENGTH_EXTRA[index] as u32
+                let length = LENGTH_BASE[index] as u32 + self.take(extra)
+                let found = lookup(self.dist.table.as_slice(), self.bits)
+                let size = (found >> 16) & 31
+                if size == 0 {
+                    return Err(FlateError::new("not a distance code"))
+                }
+                self.drop(size)
+                let at = (found & 65535) as usize
+                if at >= 30 {
+                    return Err(FlateError::new("a distance code above 29"))
+                }
+                let distance_extra = DISTANCE_EXTRA[at] as u32
+                let distance = DISTANCE_BASE[at] as u32 + self.take(distance_extra)
+                if self.overrun() {
+                    return Err(FlateError::new("the stream ends inside a block"))
+                }
+                if distance as usize > out.len() {
+                    return Err(FlateError::new("a distance reaches before the output"))
+                }
+                for copied in 0..length {
+                    if out.len() >= self.limit {
+                        return Err(FlateError::new("the output limit was reached"))
+                    }
+                    let byte = out[out.len() - distance as usize]
+                    out.push(byte)
+                }
+            }
+        }
+    }
+    /// Read the dynamic-Huffman header into `lit` and `dist`; `false` when the
+    /// input ran out first.
+    fn dynamic(&mut self) -> Result<bool, FlateError> {
+        self.need(14)
+        if self.stalled {
+            return Ok(false)
+        }
+        let literal_count = self.take(5) as usize + 257
+        let distance_count = self.take(5) as usize + 1
+        let code_count = self.take(4) as usize + 4
+        if literal_count > 286 || distance_count > 30 {
+            return Err(FlateError::new("too many literal or distance codes"))
+        }
+        let mut lengths: [u8; 19] = [0; 19]
+        for i in 0..code_count {
+            self.need(3)
+            if self.stalled {
+                return Ok(false)
+            }
+            lengths[CODE_LENGTH_ORDER[i]] = self.take(3) as u8
+        }
+        let mut code_lengths = Huffman { table: Vec::new() }
+        build(&mut code_lengths, &lengths)?
+        let mut total = literal_count + distance_count
+        let mut out: [u8; 320] = [0; 320]
+        let mut at = 0
+        while at < total {
+            self.need(15)
+            if self.stalled {
+                return Ok(false)
+            }
+            let entry = lookup(code_lengths.table.as_slice(), self.bits)
+            let length = (entry >> 16) & 31
+            if length == 0 {
+                return Err(FlateError::new("not a code-length code"))
+            }
+            let symbol = entry & 65535
+            self.drop(length)
+            if symbol < 16 {
+                out[at] = symbol as u8
+                at += 1
+            } else if symbol == 16 {
+                if at == 0 {
+                    return Err(FlateError::new("a repeat with nothing to repeat"))
+                }
+                self.need(2)
+                if self.stalled {
+                    return Ok(false)
+                }
+                let repeat = self.take(2) + 3
+                let value = out[at - 1]
+                for k in 0..repeat {
+                    if at >= total {
+                        return Err(FlateError::new("a repeat runs past the code lengths"))
+                    }
+                    out[at] = value
+                    at += 1
+                }
+            } else if symbol == 17 {
+                self.need(3)
+                if self.stalled {
+                    return Ok(false)
+                }
+                let repeat = self.take(3) + 3
+                for k in 0..repeat {
+                    if at >= total {
+                        return Err(FlateError::new("a repeat runs past the code lengths"))
+                    }
+                    out[at] = 0
+                    at += 1
+                }
+            } else {
+                self.need(7)
+                if self.stalled {
+                    return Ok(false)
+                }
+                let repeat = self.take(7) + 11
+                for k in 0..repeat {
+                    if at >= total {
+                        return Err(FlateError::new("a repeat runs past the code lengths"))
+                    }
+                    out[at] = 0
+                    at += 1
+                }
+            }
+        }
+        build(&mut self.lit, out.slice(0, literal_count))?
+        build(&mut self.dist, out.slice(literal_count, total))?
+        Ok(true)
+    }
+    /// Make sure `count` bits are buffered; zero-pad once the input is done
+    /// and the caller has said it is finishing.
+    fn need(&mut self, count: u32) {
+        self.stalled = false
+        if self.held >= count {
+            return
+        }
+        if self.pos + 8 <= self.input.len() && self.held < 56 {
+            // 56-63 bits, at least `count`: callers ask for 48 at most.
+            self.bits |= word(self.input.as_slice(), self.pos) << self.held
+            self.pos += ((63 - self.held) / 8) as usize
+            self.held |= 56
+            return
+        }
+        while self.held < count {
+            if self.pos >= self.input.len() {
+                if self.finishing {
+                    // The stream ends here: the rest of the bits are zeros, and
+                    // `pad` remembers how many of them were made up.
+                    self.pad = self.pad + 64 - self.held
+                    self.held = 64
+                    return
+                }
+                self.stalled = true
+                return
+            }
+            self.bits |= (self.input[self.pos] as u64) << self.held as u32
+            self.held += 8
+            self.pos += 1
+        }
+    }
+    /// Take `count` buffered bits, lowest first.
+    fn take(&mut self, count: u32) -> u32 {
+        if count == 0 {
+            return 0
+        }
+        let value = (self.bits & mask(count)) as u32
+        self.bits = self.bits >> count
+        self.held = intrinsics::int_wrapping_sub(self.held, count)
+        value
+    }
+    /// Drop `count` buffered bits.
+    fn drop(&mut self, count: u32) {
+        if count == 0 {
+            return
+        }
+        self.bits = self.bits >> count
+        self.held = intrinsics::int_wrapping_sub(self.held, count)
+    }
+    /// The status a stalled decode reports.
+    fn need_input(&mut self) -> Result<Status, FlateError> {
+        if self.finishing {
+            return Err(FlateError::new("the stream ends inside a block"))
+        }
+        Ok(Status::NeedInput)
+    }
+}
+
+/// Inflate `input` in one call, refusing more than `limit` output bytes.
+pub fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, FlateError> {
+    let mut inflater = Inflater::new(limit)
+    let mut out = Vec::new()
+    match inflater.push(input, &mut out) {
+        Ok(status) => {
+            if let Status::NeedInput = status {
+                if let Err(why) = inflater.finish(&mut out) {
+                    return Err(why)
+                }
+            }
+        }
+        Err(why) => {
+            return Err(why)
+        }
+    }
+    Ok(out)
+}
+
+/// Output slack `fast` keeps past its length: a longest match and a 32-byte overrun.
+const WINDOW_SLACK: usize = 290
+
+/// Append zeros to `v` until it is `len` long.
+fn grow_zeroed(v: &mut Vec<u8>, len: usize) {
+    let zeros: [u8; 1024] = [0; 1024]
+    while v.len() < len {
+        let k = (len - v.len()).min(1024)
+        v.extend_from_slice(zeros.slice(0, k))
+    }
+}
+
+/// Store `v` little-endian at `at`.
+#[inline(always)]
+fn store8(b: &mut [u8], at: usize, v: u64) {
+    let d = &mut b[at..at + 8]
+    // The highest index first: one bounds check covers the rest.
+    d[7] = (v >> 56) as u8
+    d[6] = (v >> 48) as u8
+    d[5] = (v >> 40) as u8
+    d[4] = (v >> 32) as u8
+    d[3] = (v >> 24) as u8
+    d[2] = (v >> 16) as u8
+    d[1] = (v >> 8) as u8
+    d[0] = v as u8
+}
+
+/// Write the `count`-byte match `distance` back at `n`; up to 31 bytes past
+/// `n + count` may be overwritten. Each word is read after the words before
+/// it were stored, so a source never reaches bytes not yet written.
+#[inline]
+fn copy_match(b: &mut [u8], n: usize, distance: usize, count: usize) {
+    let start = n - distance
+    if distance >= 16 {
+        // Most matches are under 32 bytes: copy that much with no branch.
+        let w0 = word(b, start)
+        let w1 = word(b, start + 8)
+        store8(b, n, w0)
+        store8(b, n + 8, w1)
+        let w2 = word(b, start + 16)
+        let w3 = word(b, start + 24)
+        store8(b, n + 16, w2)
+        store8(b, n + 24, w3)
+        let mut k = 32
+        while k < count {
+            let lo = word(b, start + k)
+            let hi = word(b, start + k + 8)
+            store8(b, n + k, lo)
+            store8(b, n + k + 8, hi)
+            k += 16
+        }
+    } else if distance >= 8 {
+        let mut k = 0
+        while k < count {
+            let v = word(b, start + k)
+            store8(b, n + k, v)
+            k += 8
+        }
+    } else {
+        // The period repeated to 8 bytes, stored at multiples of the period.
+        let mut pattern: u64 = 0
+        let mut s = 0
+        for j in 0..8 {
+            pattern |= (b[start + s] as u64) << (j * 8) as u64
+            s += 1
+            if s == distance {
+                s = 0
+            }
+        }
+        let stride = 8 - 8 % distance
+        let mut k = 0
+        while k < count {
+            store8(b, n + k, pattern)
+            k += stride
+        }
+    }
+}
+
+/// The low `count` bits set.
+#[inline]
+fn mask(count: u32) -> u64 {
+    intrinsics::int_wrapping_sub((1 as u64) << count, 1)
+}
+
+/// The 8 bytes at `at`, little-endian.
+#[inline]
+fn word(input: &[u8], at: usize) -> u64 {
+    let bytes = input.slice(at, at + 8)
+    let mut value: u64 = 0
+    let mut i = 8
+    while i > 0 {
+        i -= 1
+        value = (value << 8) | bytes[i] as u64
+    }
+    value
+}
+
+/// The table entry for the code at the bottom of `bits`.
+#[inline]
+fn lookup(table: &[u32], bits: u64) -> u32 {
+    let entry = table[(bits & 1023) as usize]
+    if (entry & SUBTABLE) == 0 {
+        return entry
+    }
+    let width = (entry >> 16) & 31
+    let index = ((bits >> ROOT_BITS) & mask(width)) as usize
+    table[(entry & 65535) as usize + index]
+}
+
+/// `code`'s low `length` bits in reverse order: Huffman codes are packed
+/// most-significant bit first.
+fn reverse(code: u32, length: u32) -> u32 {
+    let mut reversed = 0
+    for i in 0..length {
+        reversed = (reversed << 1) | ((code >> i) & 1)
+    }
+    reversed
+}
+
+/// Build `code`'s table from each symbol's code length (0 is unused).
+fn build(code: &mut Huffman, lengths: &[u8]) -> Result<(), FlateError> {
+    let mut counts: [u32; 16] = [0; 16]
+    for s in 0..lengths.len() {
+        counts[lengths[s] as usize] = counts[lengths[s] as usize] + 1
+    }
+    counts[0] = 0
+    let mut left: i32 = 1
+    let mut length = 1
+    while length <= 15 {
+        left = intrinsics::int_wrapping_mul(left, 2) - counts[length] as i32
+        if left < 0 {
+            return Err(FlateError::new("an over-subscribed Huffman code"))
+        }
+        length += 1
+    }
+    // The first code of each length, RFC 1951 §3.2.2.
+    let mut first: [u32; 16] = [0; 16]
+    let mut value: u32 = 0
+    let mut l = 1
+    while l <= 15 {
+        value = value + counts[l - 1] << 1
+        first[l] = value
+        l += 1
+    }
+    // Each root slot's subtable is as wide as its longest code needs.
+    let mut widths: [u32; 1024] = [0; 1024]
+    let mut next = first
+    for &item in lengths {
+        let bits = item as u32
+        if bits > 0 {
+            if bits > ROOT_BITS {
+                let root = (reverse(next[bits as usize], bits) & 1023) as usize
+                if bits - ROOT_BITS > widths[root] {
+                    widths[root] = bits - ROOT_BITS
+                }
+            }
+            next[bits as usize] = next[bits as usize] + 1
+        }
+    }
+    code.table.clear()
+    let mut i = 0
+    while i < 1024 {
+        code.table.push(0)
+        i += 1
+    }
+    i = 0
+    while i < 1024 {
+        if widths[i] > 0 {
+            let offset = code.table.len() as u32
+            code.table[i] = offset | (widths[i] << 16) | SUBTABLE
+            let mut k = 0
+            while k < ((1 as u32) << widths[i]) {
+                code.table.push(0)
+                k += 1
+            }
+        }
+        i += 1
+    }
+    next = first
+    for (s, &item) in lengths.iter().enumerate() {
+        let bits = item as u32
+        if bits > 0 {
+            let reversed = reverse(next[bits as usize], bits)
+            next[bits as usize] = next[bits as usize] + 1
+            let entry = s as u32 | (bits << 16)
+            if bits <= ROOT_BITS {
+                let mut at = reversed as usize
+                let step = (1 as usize) << bits
+                while at < 1024 {
+                    code.table[at] = entry
+                    at += step
+                }
+            } else {
+                let pointer = code.table[(reversed & 1023) as usize]
+                let base = (pointer & 65535) as usize
+                let size = (1 as usize) << ((pointer >> 16) & 31)
+                let mut at = (reversed >> ROOT_BITS) as usize
+                let step = (1 as usize) << bits - ROOT_BITS
+                while at < size {
+                    code.table[base + at] = entry
+                    at += step
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,121 @@
+//! stdout:
+//! some 4
+//! none
+//! ok 3
+//! err No such file or directory (os error 2)
+//! err invalid utf-8 sequence of 1 bytes from index 0
+//! parse 7
+//! io No such file or directory
+//! hi
+//! there
+//! exit: 0
+//! wasm: skip the errno numbering differs on wasi-libc
+use std::fs
+
+fn half(x: i64) -> Option<i64> {
+    if x % 2 == 0 {
+        return Some(x / 2)
+    }
+    None
+}
+
+fn show(value: Option<i64>) {
+    match value {
+        Some(v) => {
+            println("some {v}")
+        }
+        None => {
+            println("none")
+        }
+    }
+}
+
+// `?` turns an `io::Error` and a `FromUtf8Error` into the prelude's `Error`.
+fn read(path: &str, bytes: Vec<u8>) -> Result<i64, Error> {
+    if path.is_empty() {
+        let text = String::from_utf8(bytes)?
+        return Ok(text.len() as i64)
+    }
+    let text = fs::read_to_string(path)?
+    Ok(text.len() as i64)
+}
+
+fn report(result: Result<i64, Error>) {
+    match result {
+        Ok(n) => {
+            println("ok {n}")
+        }
+        Err(e) => {
+            println("err {e}")
+        }
+    }
+}
+
+struct ParseError {
+    at: i64
+}
+
+enum AppError {
+    Parse(i64)
+    Io(String)
+}
+
+impl From<ParseError> for AppError {
+    fn from(value: ParseError) -> AppError {
+        AppError::Parse(value.at)
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(value: std::io::Error) -> AppError {
+        AppError::Io(value.message())
+    }
+}
+
+fn parse(at: i64) -> Result<i64, ParseError> {
+    Err(ParseError { at: at })
+}
+
+// Two `From` impls into one type: the error's own type picks the impl.
+fn app(fail_parse: bool) -> Result<i64, AppError> {
+    if fail_parse {
+        let value = parse(7)?
+        return Ok(value)
+    }
+    let text = fs::read_to_string("/no/such/file")?
+    Ok(text.len() as i64)
+}
+
+fn main() {
+    show(half(8))
+    show(half(3))
+    let mut bytes = Vec::new()
+    bytes.push(104)
+    bytes.push(105)
+    bytes.push(33)
+    report(read("", bytes))
+    report(read("/no/such/file", Vec::new()))
+    let mut bad = Vec::new()
+    bad.push(255)
+    report(read("", bad))
+    match app(true) {
+        Err(AppError::Parse(at)) => {
+            println("parse {at}")
+        }
+        _ => {
+            println("wrong")
+        }
+    }
+    match app(false) {
+        Err(AppError::Io(message)) => {
+            println("io {message}")
+        }
+        _ => {
+            println("wrong")
+        }
+    }
+    let s = String::from("hi")
+    println(s)
+    let t: &str = "there"
+    println(t)
+}

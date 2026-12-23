@@ -1,0 +1,111 @@
+// `W0008` `json_derive`: a struct built from two or more literal-key reads of
+// one `json::Value` is what `#[derive(Deserialize)]` reads (likely fixes).
+use std::json
+
+struct Entry {
+    name: String
+    size: i64
+    note: Option<String>
+}
+
+fn entry(value: &json::Value) -> Result<Entry, json::JsonError> {
+    Ok(
+        Entry {
+//~ W0008 13:9
+            name: value.get_str("name").unwrap_or("").to_string(),
+            size: value.get_i64("bytes").unwrap_or(0),
+            note: value.get_str("note").map(fn(text) { text.to_string() }),
+        },
+    )
+}
+
+struct Inner {
+    x: i64
+    y: i64
+}
+
+struct Outer {
+    name: String
+    inner: Inner
+}
+
+// Not flagged: one read of `value`, and the nested object's reads go
+// through a member, not a value of their own.
+fn outer(value: &json::Value) -> Option<Outer> {
+    Some(
+        Outer {
+            name: value.get_str("name")?.to_string(),
+            inner: Inner {
+                x: value.get("inner")?.get_i64("x")?,
+                y: value.get("inner")?.get_i64("y")?,
+            },
+        },
+    )
+}
+
+// Not flagged: each field reads another value.
+fn pair(left: &json::Value, right: &json::Value) -> Inner {
+    Inner { x: left.get_i64("x").unwrap_or(0), y: right.get_i64("y").unwrap_or(0) }
+}
+
+// Not flagged: `y` reads a member of `inner` through a closure.
+fn pick(value: &json::Value) -> Inner {
+    Inner {
+        x: value.get_i64("x").unwrap_or(0),
+        y: value.get("inner").and_then(fn(inner) { inner.get_i64("y") }).unwrap_or(0),
+    }
+}
+
+fn text_of(value: &json::Value, key: &str) -> String {
+    value.get_str(key).unwrap_or("").to_string()
+}
+
+fn int_of(value: &json::Value, key: &str) -> i64 {
+    value.get_i64(key).unwrap_or(0)
+}
+
+fn either(left: &json::Value, right: &json::Value, key: &str) -> i64 {
+    left.get_i64(key).or(right.get_i64(key)).unwrap_or(0)
+}
+
+// Helper reads and a field from a `let` bound to one: flagged, no fix.
+fn helped(value: &json::Value) -> Option<Entry> {
+    let name = text_of(value, "name")
+    if name.is_empty() {
+        return None
+    }
+    Some(
+        Entry {
+//~ W0008 78:9
+            name: name,
+            size: int_of(value, "bytes"),
+            note: None,
+        },
+    )
+}
+
+// Not flagged: a computed key, and a helper taking two values.
+fn unhelped(value: &json::Value, key: &str) -> Inner {
+    Inner { x: int_of(value, key), y: either(value, value, "y") }
+}
+
+// Not flagged: built from a struct a lookup on a key read returned.
+fn lookup(_name: &str) -> Inner { Inner { x: 0, y: 1 } }
+
+fn looked(task: &json::Value) -> Inner {
+    let hostname = text_of(task, "hostname")
+    let peer = lookup(&hostname)
+    Inner { x: peer.x, y: peer.y.clone() }
+}
+
+fn main() {
+    let value = json::parse("{\"name\":\"a\",\"bytes\":3,\"inner\":{\"x\":1,\"y\":2}}").unwrap()
+    let found = entry(&value).unwrap()
+    let nested = outer(&value).unwrap()
+    let both = pair(&value, &value)
+    let picked = pick(&value)
+    let helper = helped(&value).unwrap()
+    let plain = unhelped(&value, "x")
+    println("{} {} {}", helper.size, plain.x, looked(&value).y)
+    println("{} {} {:?} {} {} {}", found.name, found.size, found.note, nested.name, nested.inner.x, both.y + picked.y)
+}

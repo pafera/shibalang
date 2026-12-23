@@ -1,0 +1,47 @@
+// Dropping a value whose `Drop` impl may read its borrows uses them,
+// so the referent must outlive the value, not only its last use.
+
+use std::sync::mpsc::channel
+
+struct Loud<'a> { name: Option<&'a String> }
+
+impl<'a> Drop for Loud<'a> {
+    fn drop(&mut self) {
+        println("{:?}", self.name)
+    }
+}
+
+fn user_drop() {
+    let mut loud = Loud { name: None }
+    {
+        let s: String = "s"
+        loud.name = Some(&s) //~ E0805 18:26
+    }
+}
+
+fn sender_drop() {
+    let (tx, _rx) = channel()
+    {
+        let s: String = "s"
+        tx.send(&s).unwrap() //~ E0805 26:17
+    }
+}
+
+fn boxed_closure() {
+    let mut f: Option<Box<dyn Fn() -> usize + '_>> = None
+    {
+        let s: String = "s"
+        f = Some(Box::new(fn() { s.len() })) //~ E0805 34:27
+    }
+}
+
+fn wrapped_in_vec() {
+    let mut v: Vec<Loud> = Vec::new()
+    {
+        let s: String = "s"
+        v.push(Loud { name: Some(&s) }) //~ E0805 42:34
+    }
+}
+
+fn main() {
+}

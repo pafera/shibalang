@@ -1,0 +1,76 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! thread 13
+//! deep 4
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! drop 3
+//! thread panicked true
+//! thread drops 5
+//! main 10
+//! drop 8
+//! drop 6
+//! drop 7
+//! exit: 134
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::thread
+
+static mut DROPS: i32 = 0
+
+/// A value whose drop is visible, so a frame that leaked it would show.
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+        println("drop {}", self.id)
+    }
+}
+
+fn drops() -> i32 {
+    unsafe { DROPS }
+}
+
+/// Panic one frame down, with a value of its own to drop first.
+fn deep() {
+    let held = String::from("deep")
+    println("deep {}", held.len())
+    panic("boom")
+}
+
+fn main() {
+    // A spawned thread's panic unwinds its frames: every value still live in
+    // them is dropped before the thread ends, and `join` reports the panic.
+    let before = drops()
+    let handle = thread::spawn(fn() -> i32 {
+        let mut items: Vec<Tracked> = Vec::new()
+        items.push(Tracked { id: 1 })
+        items.push(Tracked { id: 2 })
+        items.push(Tracked { id: 3 })
+        let one = Tracked { id: 4 }
+        let boxed: Box<Tracked> = Box::new(Tracked { id: 5 })
+        let text = String::from("held")
+        println("thread {}", text.len() as i32 + one.id + boxed.id)
+        deep()
+        items.len() as i32
+    })
+    let joined = handle.join()
+    println("thread panicked {}", joined.is_err())
+    println("thread drops {}", drops() - before)
+
+    // The main thread runs its drops too, then aborts (SPEC §5.7): the exit
+    // code is 134 either way.
+    let mut more: Vec<Tracked> = Vec::new()
+    more.push(Tracked { id: 6 })
+    more.push(Tracked { id: 7 })
+    let extra = Tracked { id: 8 }
+    println("main {}", more.len() as i32 + extra.id)
+    panic("main boom")
+}

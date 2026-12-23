@@ -1,0 +1,10 @@
+//! stdout:
+//! hostname true
+//! exit: 0
+//! wasm: skip hostname (env::hostname is a P0007 stub on wasm32-wasip1)
+use std::env
+
+fn main() {
+    let name = env::hostname().unwrap()
+    println("hostname {}", name.len() > 0)
+}

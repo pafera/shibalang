@@ -1,0 +1,115 @@
+//! release
+//! stdout:
+//! i8 127 -128 126 -128 none none none none
+//! i16 32767 -32768 32766 -32768 none none
+//! i32 2147483647 -2147483648 2147483646 -2147483648 none none
+//! i64 9223372030926249001 -9223372036854775808 none none none
+//! u8 255 none 127 none
+//! u32 4294967295 none 858993459 none
+//! u64 18446744073709551615 none 6148914691236517205 none
+//! hinted 15
+//! exit: 134
+// Release checks overflow with a comparison the branch fuses with: narrow
+// signed results that do not sign-extend back, a 64-bit product whose high
+// word is not the low word's sign, and an unsigned product by a constant
+// `c` iff `a > MAX / c`. Every boundary must agree with the exact result.
+use std::env
+
+#[inline]
+fn hinted(a: i64, b: i64) -> i64 {
+    a * 3 + b
+}
+
+fn main() {
+    let k = env::args().len() as i64
+    let a8: i8 = 126 + k as i8
+    let b8: i8 = -127 - k as i8
+    let mut s8 = "some"
+    if a8.checked_add(1).is_none() {
+        s8 = "none"
+    }
+    let mut t8 = "some"
+    if b8.checked_sub(1).is_none() {
+        t8 = "none"
+    }
+    let mut u8m = "some"
+    if (64 as i8 * k as i8).checked_mul(2).is_none() {
+        u8m = "none"
+    }
+    let mut v8m = "some"
+    if (-65 as i8 * k as i8).checked_mul(2).is_none() {
+        v8m = "none"
+    }
+    println("i8 {a8} {b8} {} {} {s8} {t8} {u8m} {v8m}", a8 - 1, (-64 as i8 * k as i8) * 2)
+
+    let a16: i16 = 32766 + k as i16
+    let b16: i16 = -32767 - k as i16
+    let mut s16 = "some"
+    if a16.checked_add(k as i16).is_none() {
+        s16 = "none"
+    }
+    let mut m16 = "some"
+    if (182 as i16 * k as i16).checked_mul(181).is_none() {
+        m16 = "none"
+    }
+    println("i16 {a16} {b16} {} {} {s16} {m16}", a16 - 1, (-16384 as i16 * k as i16) * 2)
+
+    let a32: i32 = 2147483646 + k as i32
+    let b32: i32 = -2147483647 - k as i32
+    let mut s32 = "some"
+    if b32.checked_sub(k as i32).is_none() {
+        s32 = "none"
+    }
+    let mut m32 = "some"
+    if (46341 * k as i32).checked_mul(46341).is_none() {
+        m32 = "none"
+    }
+    println("i32 {a32} {b32} {} {} {s32} {m32}", a32 - 1, (-1073741824 * k as i32) * 2)
+
+    let big: i64 = 3037000499 * k
+    let mut p1 = "some"
+    if (3037000500 * k).checked_mul(3037000500).is_none() {
+        p1 = "none"
+    }
+    let mut p2 = "some"
+    if (-4611686018427387904 * k).checked_mul(-2).is_none() {
+        p2 = "none"
+    }
+    let mut p3 = "some"
+    if (4611686018427387904 * k).checked_mul(2).is_none() {
+        p3 = "none"
+    }
+    println("i64 {} {} {p1} {p2} {p3}", big * 3037000499, (-4611686018427387904 * k) * 2)
+
+    let c8: u8 = 85 * k as u8
+    let mut n8 = "some"
+    if (86 * k as u8).checked_mul(3).is_none() {
+        n8 = "none"
+    }
+    let mut q8 = "some"
+    if (128 * k as u8).checked_mul(2).is_none() {
+        q8 = "none"
+    }
+    println("u8 {} {n8} {} {q8}", c8 * 3, (127 * k as u8) * 1)
+
+    let c32: u32 = 858993459 * k as u32
+    let mut n32 = "some"
+    if (858993460 * k as u32).checked_mul(5).is_none() {
+        n32 = "none"
+    }
+    println("u32 {} {n32} {} {n32}", c32 * 5, c32 * 1)
+
+    let c64: u64 = 6148914691236517205 * k as u64
+    let mut n64 = "some"
+    if (6148914691236517206 * k as u64).checked_mul(3).is_none() {
+        n64 = "none"
+    }
+    println("u64 {} {n64} {c64} {n64}", c64 * 3)
+
+    println("hinted {}", hinted(4 * k, 3))
+
+    // The plain operator panics where the checked one says none.
+    let mut x: u64 = 6148914691236517205 * k as u64
+    x += 1
+    println("{}", x * 3) //~ P0002
+}

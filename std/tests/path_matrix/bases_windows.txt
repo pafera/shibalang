@@ -1,0 +1,11 @@
+\
+C:\
+C:\a
+c:/a
+C:a
+\\srv\share
+\\srv\share\a
+\\?\C:\
+\\?\C:\a
+\\?\UNC\srv\share
+a\b

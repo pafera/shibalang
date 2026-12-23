@@ -1,0 +1,19 @@
+//! stdout:
+//! 44
+//! 300
+//! 3
+//! 7.0
+//! exit: 0
+fn main() {
+    let a: i32 = 300
+    let narrow = a as u8
+    println("{narrow}")
+    let wide = a as i64
+    println("{wide}")
+    let d: f64 = 3.9
+    let cut = d as i32
+    println("{cut}")
+    let whole: i32 = 7
+    let up = whole as f64
+    println("{up:.1}")
+}

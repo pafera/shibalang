@@ -1,0 +1,14 @@
+// Function items of one array join only when their types match.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn size(x: u8) -> u8 {
+    x
+}
+
+fn main() {
+    let a = [inc, size]
+//~ E0710 11:19
+    println("{}", a[0](1))
+}

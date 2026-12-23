@@ -1,0 +1,11 @@
+// `str::escape_default` borrows the string, as rustc's E0597 requires.
+use std::string::String
+
+fn main() {
+    let escaped = {
+        let text = String::from("a\n")
+        text.escape_default()
+//~ E0805 7:9
+    }
+    println("{escaped}")
+}

@@ -1,0 +1,9 @@
+use std::rc::Rc
+
+// A `&T` coerced to `&dyn Send` while `T` is still an inference variable: the
+// bound is checked once the body's types are known, not at the coercion.
+fn main() {
+    let mut v = Vec::new()
+    let r: &dyn Send = &v //~ E0747 7:24
+    v.push(Rc::new(1))
+}

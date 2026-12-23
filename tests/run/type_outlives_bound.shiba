@@ -1,0 +1,24 @@
+//! stdout:
+//! 6
+//! exit: 0
+// `T: 'a` is a bound a type parameter may carry, in `<…>` or a
+// `where` clause; `'static` was the only one that parsed before.
+fn need<'a, T: 'a>(x: T, y: &'a str) -> usize {
+    let _ = x
+    y.len()
+}
+
+fn a<'a, T: Clone + 'a>(x: T, y: &'a str) -> usize {
+    let _ = (x, y)
+    1
+}
+
+fn b<'a, T>(x: T, y: &'a str) -> usize where T: 'a {
+    let _ = (x, y)
+    2
+}
+
+fn main() {
+    let s = "abc"
+    println("{}", need(1, s) + a(2, s) + b(3, s))
+}

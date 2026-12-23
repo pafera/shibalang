@@ -1,0 +1,23 @@
+// A trait imported under another name reads like the trait: no E0701
+// (`dyn Tg`) beside the E0722 Rust gives (E0790).
+mod m {
+    pub trait Tag {
+        const N: i64
+        fn tag() -> i64
+    }
+    pub struct A
+    impl Tag for A {
+        const N: i64 = 7
+        fn tag() -> i64 { 9 }
+    }
+}
+
+use m::Tag as Tg
+
+fn main() {
+    println("{}", <m::A as Tg>::N)
+    println("{}", <m::A as m::Tag>::tag())
+    println("{}", <m::A as Tg>::tag())
+    println("{}", Tg::N) //~ E0722 21:19
+    println("{}", m::Tag::tag()) //~ E0722 22:19
+}

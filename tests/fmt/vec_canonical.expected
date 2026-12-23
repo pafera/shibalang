@@ -1,0 +1,27 @@
+// `vec![..]` is canonical; its long spellings print as it.
+fn main() {
+    let n = 2
+    let a = vec![1, 2]
+    let b = vec![0u8; n]
+    let c = vec!["a", "b"]
+    let d = vec![-1, 2]
+    let e: Vec<i32> = Vec::from(&a[..])
+    let f = Vec::from(&[n])
+    let g: Vec<i32> = Vec::from([])
+    let h = vec![vec![1]]
+    let long = vec![
+        1111111111111,
+        2222222222222,
+        3333333333333,
+        4444444444444,
+        5555555555555,
+        6666666666,
+    ]
+    let kept = Vec::from(
+        // kept
+        [1, 2],
+    )
+    let x = vec![1, 2].len()
+    println("{a:?} {b:?} {c:?} {d:?} {e:?} {f:?}")
+    println("{g:?} {h:?} {long:?} {kept:?} {x}")
+}

@@ -1,0 +1,44 @@
+use std::io
+use std::time::DateTime
+
+fn convert(kind: &str, text: &str) -> Option<String> {
+    if kind == "http" {
+        return match DateTime::parse_http_date(text) {
+            Ok(date) => {
+                Some(date.to_utc().to_rfc3339())
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    if kind == "rfc3339" {
+        return match DateTime::parse_rfc3339(text) {
+            Ok(date) => {
+                Some(date.to_utc().to_http_date())
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    None
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        if text.is_empty() {
+            continue
+        }
+        let converted = match text.split_once(" ") {
+            Some((kind, rest)) => {
+                convert(kind, rest)
+            }
+            None => {
+                None
+            }
+        }
+        println("{}", converted.unwrap_or("error"))
+    }
+}

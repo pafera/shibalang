@@ -1,0 +1,36 @@
+// A const parameter's type is an integer type, `bool` or `char`; its argument is a literal, a const
+// parameter or a constant expression; a const and a type do
+// not stand in for each other. Two lengths that differ are both named.
+
+struct Buf<const N: usize> {
+    data: [u8; N]
+}
+
+struct Flag<const B: f64> { //~ E0202 9:22
+    x: i32
+}
+
+fn grow<const N: usize>(b: Buf<N>) -> Buf<{ N + 1 }> { //~ E0202 13:45
+    b
+}
+
+fn wrong<const N: usize>(x: N) -> Buf<i32> { //~ E0202 17:29
+    //~ E0202 17:39
+    x
+}
+
+fn take(a: [i32; 3]) -> i32 {
+    a[0]
+}
+
+fn pair<const N: usize>(a: [i32; N], b: [i32; N]) -> usize {
+    N
+}
+
+fn main() {
+    let a: [i32; 4] = [1, 2, 3, 4]
+    println("{}", take(a)) //~ E0710 32:24
+    let b: Buf<3> = Buf { data: [0u8; 4] } //~ E0710 33:33
+    let c: Buf<4> = b //~ E0710 34:21
+    println("{}", pair([1, 2], [1, 2, 3])) //~ E0710 35:32
+}

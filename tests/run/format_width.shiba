@@ -1,0 +1,23 @@
+//! stdout:
+//!     7|
+//! 3.14
+//! true 'x'
+//! 00000101 1010 10 ff FF
+//! 000000ff   ff -0000042
+//! ff ffffffffffffffff 0000BEEF
+//! 80000000000000000000000000000000
+//! 1111111111111111111111111111111111111111111111111111111111111111
+//! ffffffffffffffffffffffffffffffff
+//! exit: 0
+fn main() {
+    println("{:>5}|", 7)
+    println("{:.2}", 3.14159)
+    println("{:?} {:?}", true, 'x')
+    let byte: u8 = 5
+    println("{byte:08b} {:b} {:o} {:x} {:X}", 10u8, 8u8, 255u8, 255u8)
+    println("{:08x} {:4x} {:08}", 255u8, 255u8, -42i64)
+    println("{:x} {:x} {:08X}", -1i8, -1i64, 48879u32)
+    println("{:x}", i128::MIN)
+    println("{:b}", u64::MAX)
+    println("{:x}", u128::MAX)
+}

@@ -1,0 +1,79 @@
+//! stdout:
+//! -128 -2 0
+//! 128 32768 -2147483648 -9223372036854775808 9223372036854775808
+//! -170141183460469231731687303715884105728 255211775190703847597530955573826158592
+//! -1 1
+//! -128 -128 (-128, 128) [-128, -2]
+//! (-128, 170141183460469231731687303715884105728, -1, 64)
+//! 128
+//! -128
+// A shift in a constant keeps the bits its type holds; only a count
+// past the width is an overflow. The count has a type of its own.
+const TOP: i8 = 1 << 7
+
+const LOST: i8 = 127 << 1
+
+const NONE: i8 = 64 << 2
+
+const U8: u8 = 255 << 7
+
+const U16: u16 = 3 << 15
+
+const I32: i32 = 1 << 31
+
+const I64: i64 = 1 << 63
+
+const U64: u64 = 3 << 63
+
+const I128: i128 = 3 << 127
+
+const U128: u128 = 7 << 126
+
+const SHR: i8 = (1 << 7) >> 7
+
+const SHR_U: u128 = (7 << 126) >> 127
+
+const SUFFIX: i8 = 1i8 << 7u64
+
+const COUNT: u32 = 7
+
+const NAMED: i8 = 1 << COUNT
+
+const PAIR: (i8, u8) = (1 << 7, 3 << 7)
+
+static HELD: [i8; 2] = [1 << 7, 127 << 1]
+
+const fn shl(a: i8, count: u32) -> i8 {
+    a << count
+}
+
+const fn shl_wide(a: u128, count: u8) -> u128 {
+    a << count
+}
+
+const fn shr(a: i8, count: u32) -> i8 {
+    a >> count
+}
+
+const fn assign(count: u8) -> u8 {
+    let mut a: u8 = 3
+    a <<= count
+    a >>= 1
+    a
+}
+
+const CALLED: (i8, u128, i8, u8) = (shl(1, 7), shl_wide(3, 127), shr(-128, 7), assign(7))
+
+const LEN: [(); (3u8 << 7) as usize] = [(); 128]
+
+fn main() {
+    println("{TOP} {LOST} {NONE}")
+    println("{U8} {U16} {I32} {I64} {U64}")
+    println("{I128} {U128}")
+    println("{SHR} {SHR_U}")
+    println("{SUFFIX} {NAMED} {PAIR:?} {HELD:?}")
+    println("{CALLED:?}")
+    println("{}", LEN.len())
+    let count: u32 = 7
+    println("{}", 1i8 << count)
+}

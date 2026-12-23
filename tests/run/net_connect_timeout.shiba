@@ -1,0 +1,48 @@
+//! stdout:
+//! timeout true
+//! mapped ::ffff:192.168.0.7 ::ffff:0.10.100.255
+//! lookup true
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// `connect_timeout` to an address nobody answers gives up in time, the
+// IPv4-mapped IPv6 form prints, and `lookup_host` takes a v6 literal.
+
+use std::io::ErrorKind
+use std::net
+use std::net::Ipv6Addr
+use std::net::SocketAddr
+use std::net::TcpStream
+use std::time::Duration
+use std::time::Instant
+
+fn main() {
+    let addr = SocketAddr::parse("10.255.255.1:9").unwrap()
+    let start = Instant::now()
+    let result = TcpStream::connect_timeout(addr, Duration::from_millis(100))
+    let quick = start.elapsed().as_millis_u64() < 5000
+    // Without a network the connect fails at once (`Other`); that counts too.
+    let timed_out = match result {
+        Ok(_) => {
+            false
+        }
+        Err(error) => {
+            match error.kind() {
+                ErrorKind::TimedOut => {
+                    true
+                }
+                ErrorKind::Other => {
+                    true
+                }
+                _ => {
+                    false
+                }
+            }
+        }
+    }
+    println("timeout {}", quick && timed_out)
+    let first = Ipv6Addr::parse("::ffff:192.168.0.7").unwrap()
+    let second = Ipv6Addr::parse("::ffff:a:64ff").unwrap()
+    println("mapped {first} {second}")
+    let found = net::lookup_host("::1", 80).unwrap()
+    println("lookup {}", found.len() == 1 && found.as_slice()[0].port() == 80)
+}

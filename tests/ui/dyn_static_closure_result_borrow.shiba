@@ -1,0 +1,101 @@
+// The nearest sound program is `dyn_static_closure_result`. A closure
+// result that really borrows the captured local is still refused: rustc E0597
+// (boxes_a_borrow, keeps_a_borrow); E0373 (boxes_a_borrow_inline, boxes_a_closure,
+// stores_the_closure, stores_a_lazy_closure, pushes_a_closure).
+use std::sync::Mutex
+
+pub type Hook = Box<dyn Send + 'static>
+
+pub struct Jobs {
+    hooks: Mutex<Vec<Hook>>
+}
+
+impl Jobs {
+    pub fn boxes_a_borrow(&self, id: u64) -> Option<Hook> {
+        self.hooks.with_mut(
+            fn(v) -> Option<Hook> {
+//~ E0805 16:13
+                let r = &id
+                Some(Box::new(r))
+            },
+        )
+    }
+
+    // The same, with the `dyn` written in the body: inferred `'static` from the
+    // returned call, so the body is held to it.
+    pub fn boxes_a_borrow_inline(&self, id: u64) -> Option<Box<dyn Send>> {
+        self.hooks.with_mut(
+//~ E0805 29:13
+            fn(v) -> Option<Box<dyn Send>> {
+                let r = &id
+                Some(Box::new(r))
+            },
+        )
+    }
+
+    pub fn keeps_a_borrow(&self, id: u64) {
+        let r = &id
+//~ E0805 37:17
+        self.hooks.with_mut(fn(v) { v.push(Box::new(r)) })
+    }
+}
+
+pub fn boxes_a_closure(id: u64) -> Option<Box<dyn Fn() -> u32>> {
+    Some(Box::new(fn() -> u32 { id as u32 }))
+//~ E0748 44:10
+}
+
+// A boxed `'a` closure stores the closure it is given: the call's result keeps
+// the capture even though the closure's own output holds no borrow (rustc E0373).
+pub fn mk<'a, G>(g: G) -> Box<dyn Fn() -> Hook + 'a> where G: Fn() -> Hook + 'a {
+    Box::new(g)
+}
+
+pub fn stores_the_closure(id: u64) -> Box<dyn Fn() -> Hook> {
+    mk(fn() -> Hook { Box::new(id) })
+//~ E0805 55:5
+}
+
+pub type Lazy = Box<dyn Fn() -> String + 'static>
+
+pub fn mk_lazy<'a, G>(g: G) -> Box<dyn Fn() -> Lazy + 'a> where G: Fn() -> Lazy + 'a {
+    Box::new(g)
+}
+
+pub fn stores_a_lazy_closure(id: u64) -> Box<dyn Fn() -> Lazy> {
+    mk_lazy(
+//~ E0805 66:5
+        fn() -> Lazy {
+            let t = id
+            Box::new(move fn() -> String { t.to_string() })
+        },
+    )
+}
+
+// The callee stores the closure it is given in a caller-owned vector.
+pub fn pushes<'a, F>(f: F, out: &mut Vec<Box<dyn Fn() -> Lazy + 'a>>) -> Option<Lazy>
+where
+    F: Fn() -> Lazy + 'a
+{
+    out.push(Box::new(f))
+    None
+}
+
+pub fn pushes_a_closure(s: String, out: &mut Vec<Box<dyn Fn() -> Lazy + '_>>) -> Option<Lazy> {
+    pushes(
+//~ E0805 85:5
+        fn() -> Lazy {
+            let t = s.clone()
+            Box::new(move fn() -> String { t.clone() })
+        },
+        out,
+    )
+}
+
+fn main() {
+    let jobs = Jobs { hooks: Mutex::new(Vec::new()) }
+    println("{}", jobs.boxes_a_borrow(1).is_none())
+    println("{}", jobs.boxes_a_borrow_inline(1).is_none())
+    jobs.keeps_a_borrow(2)
+    println("{}", boxes_a_closure(3).is_none())
+}

@@ -1,0 +1,33 @@
+//! stdout:
+//! long write keyed as a word: true
+//! exit: 0
+//! env: SHIBA_HASH_SEED=1
+// A write longer than 8 bytes (the runtime's `shiba_rt_hash_bytes`)
+// keys each word as std's inline `write_u64` does: `(seed ^ C1) | 1`.
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+fn mix(a: u64, b: u64) -> u64 {
+    let product = (a as u128).wrapping_mul(b as u128)
+    product as u64 ^ (product >> 64) as u64
+}
+
+fn main() {
+    let key = (1u64 ^ 0xa0761d6478bd642f) | 1
+    let mask = ((key << 32) | (key >> 32)) ^ 0xe7037ed1a0b428db
+    let mut bytes: Vec<u8> = Vec::new()
+    for i in 1..17 {
+        bytes.push(i as u8)
+    }
+    let mut want = 16u64.wrapping_mul(0x8ebc6af09c88c6e3)
+    for half in 0..2 {
+        let mut word = 0u64
+        for i in 0..8 {
+            word = word | ((bytes[half * 8 + i] as u64) << (8 * i) as u64)
+        }
+        want = mix(want ^ key, word ^ mask)
+    }
+    let mut hasher = KeyedHasher::new()
+    hasher.write(&bytes)
+    println("long write keyed as a word: {}", hasher.finish() == want)
+}

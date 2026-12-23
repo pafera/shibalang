@@ -1,0 +1,17 @@
+//! stdout:
+//! true
+//! exit: 0
+// A birth time has nanoseconds where the platform records one.
+use std::fs
+
+fn main() {
+    let path = std::env::temp_dir().join(format("shiba_created_{}", std::process::id()))
+    let mut any = false
+    for _ in 0..4 {
+        fs::write(&path, "x").unwrap()
+        any = any ||
+            fs::metadata(&path).unwrap().created().is_none_or(fn(t) { t.subsec_nanos() != 0 })
+        fs::remove_file(&path).unwrap()
+    }
+    println("{any}")
+}

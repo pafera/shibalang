@@ -1,0 +1,6 @@
+// A typo of one of the type's own associated items is still a likely
+// fix — `String::from` exists.
+fn main() {
+    let s = String::frm("x") //~ E0409 4:21
+    drop(s)
+}

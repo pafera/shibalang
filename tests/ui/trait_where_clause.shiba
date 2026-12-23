@@ -1,0 +1,35 @@
+// A trait-level `where` clause. `where Self: ..` acts as supertrait and
+// outlives bounds, any other predicate is a trait predicate
+// (rustc: tw_ok accepts; tw_static E0310, tw_param_unmet / tw_self_unmet E0277).
+use std::fmt::Debug
+
+trait K<'a>: Debug + Sized where Self: 'a {
+    fn bx(self) -> Box<dyn Debug + 'a> {
+        Box::new(self)
+    }
+
+    fn bx_static(self) -> Box<dyn Debug> {
+        Box::new(self)
+//~ E0805 12:9
+    }
+}
+
+trait SelfBound where Self: Debug + Sized {
+    fn d(self) {
+        println("{self:?}")
+    }
+}
+
+impl SelfBound for i32 {}
+
+trait ParamBound<T> where T: Debug {
+    fn show(t: T) {
+        println("{t:?}")
+    }
+}
+
+struct X {}
+
+impl ParamBound<i32> for X {}
+
+fn main() {}

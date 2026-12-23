@@ -1,0 +1,1257 @@
+use std::default::Default
+use std::marker::Send
+use std::marker::Sync
+use std::result::Result
+
+/// The atomic calls of the runtime (`runtime/shiba_rt/thread.c`). Every
+/// operation is sequentially consistent.
+extern "c" {
+    fn shiba_rt_atomic_load_8(target: *mut u8) -> u8
+    fn shiba_rt_atomic_store_8(target: *mut u8, value: u8)
+    fn shiba_rt_atomic_swap_8(target: *mut u8, value: u8) -> u8
+    fn shiba_rt_atomic_cas_8(target: *mut u8, expected: u8, desired: u8) -> u8
+    fn shiba_rt_atomic_rmw_8(target: *mut u8, op: i32, value: u8) -> u8
+    fn shiba_rt_atomic_load_16(target: *mut u16) -> u16
+    fn shiba_rt_atomic_store_16(target: *mut u16, value: u16)
+    fn shiba_rt_atomic_swap_16(target: *mut u16, value: u16) -> u16
+    fn shiba_rt_atomic_cas_16(target: *mut u16, expected: u16, desired: u16) -> u16
+    fn shiba_rt_atomic_rmw_16(target: *mut u16, op: i32, value: u16) -> u16
+    fn shiba_rt_atomic_load_32(target: *mut u32) -> u32
+    fn shiba_rt_atomic_store_32(target: *mut u32, value: u32)
+    fn shiba_rt_atomic_swap_32(target: *mut u32, value: u32) -> u32
+    fn shiba_rt_atomic_cas_32(target: *mut u32, expected: u32, desired: u32) -> u32
+    fn shiba_rt_atomic_rmw_32(target: *mut u32, op: i32, value: u32) -> u32
+    fn shiba_rt_atomic_load_64(target: *mut u64) -> u64
+    fn shiba_rt_atomic_store_64(target: *mut u64, value: u64)
+    fn shiba_rt_atomic_swap_64(target: *mut u64, value: u64) -> u64
+    fn shiba_rt_atomic_cas_64(target: *mut u64, expected: u64, desired: u64) -> u64
+    fn shiba_rt_atomic_rmw_64(target: *mut u64, op: i32, value: u64) -> u64
+}
+
+/// A `bool` that threads may share and change through `&self`.
+pub struct AtomicBool { value: bool }
+
+impl Default for AtomicBool {
+    fn default() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+}
+
+impl AtomicBool {
+    /// An atomic holding `value`.
+    pub const fn new(value: bool) -> AtomicBool {
+        AtomicBool { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> bool {
+        let raw = unsafe {
+            shiba_rt_atomic_load_8(self.target())
+        }
+        raw != 0
+    }
+    /// Replace the value.
+    pub fn store(&self, value: bool) {
+        unsafe {
+            shiba_rt_atomic_store_8(self.target(), value as u8)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: bool) -> bool {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_8(self.target(), value as u8)
+        }
+        raw != 0
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: bool, new: bool) -> Result<bool, bool> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_8(self.target(), current as u8, new as u8)
+        }
+        let found = raw != 0
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> bool {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut bool {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u8 {
+        &self.value as *const bool as *mut bool as *mut u8
+    }
+    /// Logical-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: bool) -> bool {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 2, value as u8)
+        }
+        raw != 0
+    }
+    /// Logical-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: bool) -> bool {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 3, value as u8)
+        }
+        raw != 0
+    }
+    /// Logical-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: bool) -> bool {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 4, value as u8)
+        }
+        raw != 0
+    }
+}
+
+/// An `i32` that threads may share and change through `&self`.
+pub struct AtomicI32 { value: i32 }
+
+impl Default for AtomicI32 {
+    fn default() -> AtomicI32 {
+        AtomicI32::new(0)
+    }
+}
+
+impl AtomicI32 {
+    /// An atomic holding `value`.
+    pub const fn new(value: i32) -> AtomicI32 {
+        AtomicI32 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_32(self.target())
+        }
+        raw as i32
+    }
+    /// Replace the value.
+    pub fn store(&self, value: i32) {
+        unsafe {
+            shiba_rt_atomic_store_32(self.target(), value as u32)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_32(self.target(), value as u32)
+        }
+        raw as i32
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: i32, new: i32) -> Result<i32, i32> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_32(self.target(), current as u32, new as u32)
+        }
+        let found = raw as i32
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: i32) -> i32 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: i32) -> i32 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> i32 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut i32 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u32 {
+        &self.value as *const i32 as *mut i32 as *mut u32
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 0, value as u32)
+        }
+        raw as i32
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 1, value as u32)
+        }
+        raw as i32
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 2, value as u32)
+        }
+        raw as i32
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 3, value as u32)
+        }
+        raw as i32
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: i32) -> i32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 4, value as u32)
+        }
+        raw as i32
+    }
+}
+
+/// An `u32` that threads may share and change through `&self`.
+pub struct AtomicU32 { value: u32 }
+
+impl Default for AtomicU32 {
+    fn default() -> AtomicU32 {
+        AtomicU32::new(0)
+    }
+}
+
+impl AtomicU32 {
+    /// An atomic holding `value`.
+    pub const fn new(value: u32) -> AtomicU32 {
+        AtomicU32 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_32(self.target())
+        }
+        raw
+    }
+    /// Replace the value.
+    pub fn store(&self, value: u32) {
+        unsafe {
+            shiba_rt_atomic_store_32(self.target(), value)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_32(self.target(), value)
+        }
+        raw
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: u32, new: u32) -> Result<u32, u32> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_32(self.target(), current, new)
+        }
+        let found = raw
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: u32) -> u32 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: u32) -> u32 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> u32 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut u32 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u32 {
+        &self.value as *const u32 as *mut u32 as *mut u32
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 0, value)
+        }
+        raw
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 1, value)
+        }
+        raw
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 2, value)
+        }
+        raw
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 3, value)
+        }
+        raw
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: u32) -> u32 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_32(self.target(), 4, value)
+        }
+        raw
+    }
+}
+
+/// An `i8` that threads may share and change through `&self`.
+pub struct AtomicI8 { value: i8 }
+
+impl Default for AtomicI8 {
+    fn default() -> AtomicI8 {
+        AtomicI8::new(0)
+    }
+}
+
+impl AtomicI8 {
+    /// An atomic holding `value`.
+    pub const fn new(value: i8) -> AtomicI8 {
+        AtomicI8 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_8(self.target())
+        }
+        raw as i8
+    }
+    /// Replace the value.
+    pub fn store(&self, value: i8) {
+        unsafe {
+            shiba_rt_atomic_store_8(self.target(), value as u8)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_8(self.target(), value as u8)
+        }
+        raw as i8
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: i8, new: i8) -> Result<i8, i8> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_8(self.target(), current as u8, new as u8)
+        }
+        let found = raw as i8
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: i8) -> i8 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: i8) -> i8 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> i8 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut i8 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u8 {
+        &self.value as *const i8 as *mut i8 as *mut u8
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 0, value as u8)
+        }
+        raw as i8
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 1, value as u8)
+        }
+        raw as i8
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 2, value as u8)
+        }
+        raw as i8
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 3, value as u8)
+        }
+        raw as i8
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: i8) -> i8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 4, value as u8)
+        }
+        raw as i8
+    }
+}
+
+/// An `u8` that threads may share and change through `&self`.
+pub struct AtomicU8 { value: u8 }
+
+impl Default for AtomicU8 {
+    fn default() -> AtomicU8 {
+        AtomicU8::new(0)
+    }
+}
+
+impl AtomicU8 {
+    /// An atomic holding `value`.
+    pub const fn new(value: u8) -> AtomicU8 {
+        AtomicU8 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_8(self.target())
+        }
+        raw
+    }
+    /// Replace the value.
+    pub fn store(&self, value: u8) {
+        unsafe {
+            shiba_rt_atomic_store_8(self.target(), value)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_8(self.target(), value)
+        }
+        raw
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: u8, new: u8) -> Result<u8, u8> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_8(self.target(), current, new)
+        }
+        let found = raw
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: u8) -> u8 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: u8) -> u8 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> u8 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut u8 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u8 {
+        &self.value as *const u8 as *mut u8 as *mut u8
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 0, value)
+        }
+        raw
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 1, value)
+        }
+        raw
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 2, value)
+        }
+        raw
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 3, value)
+        }
+        raw
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: u8) -> u8 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_8(self.target(), 4, value)
+        }
+        raw
+    }
+}
+
+/// An `i16` that threads may share and change through `&self`.
+pub struct AtomicI16 { value: i16 }
+
+impl Default for AtomicI16 {
+    fn default() -> AtomicI16 {
+        AtomicI16::new(0)
+    }
+}
+
+impl AtomicI16 {
+    /// An atomic holding `value`.
+    pub const fn new(value: i16) -> AtomicI16 {
+        AtomicI16 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_16(self.target())
+        }
+        raw as i16
+    }
+    /// Replace the value.
+    pub fn store(&self, value: i16) {
+        unsafe {
+            shiba_rt_atomic_store_16(self.target(), value as u16)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_16(self.target(), value as u16)
+        }
+        raw as i16
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: i16, new: i16) -> Result<i16, i16> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_16(self.target(), current as u16, new as u16)
+        }
+        let found = raw as i16
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: i16) -> i16 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: i16) -> i16 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> i16 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut i16 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u16 {
+        &self.value as *const i16 as *mut i16 as *mut u16
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 0, value as u16)
+        }
+        raw as i16
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 1, value as u16)
+        }
+        raw as i16
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 2, value as u16)
+        }
+        raw as i16
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 3, value as u16)
+        }
+        raw as i16
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: i16) -> i16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 4, value as u16)
+        }
+        raw as i16
+    }
+}
+
+/// An `u16` that threads may share and change through `&self`.
+pub struct AtomicU16 { value: u16 }
+
+impl Default for AtomicU16 {
+    fn default() -> AtomicU16 {
+        AtomicU16::new(0)
+    }
+}
+
+impl AtomicU16 {
+    /// An atomic holding `value`.
+    pub const fn new(value: u16) -> AtomicU16 {
+        AtomicU16 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_16(self.target())
+        }
+        raw
+    }
+    /// Replace the value.
+    pub fn store(&self, value: u16) {
+        unsafe {
+            shiba_rt_atomic_store_16(self.target(), value)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_16(self.target(), value)
+        }
+        raw
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: u16, new: u16) -> Result<u16, u16> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_16(self.target(), current, new)
+        }
+        let found = raw
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: u16) -> u16 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: u16) -> u16 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> u16 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut u16 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u16 {
+        &self.value as *const u16 as *mut u16 as *mut u16
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 0, value)
+        }
+        raw
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 1, value)
+        }
+        raw
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 2, value)
+        }
+        raw
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 3, value)
+        }
+        raw
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: u16) -> u16 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_16(self.target(), 4, value)
+        }
+        raw
+    }
+}
+
+/// An `i64` that threads may share and change through `&self`.
+pub struct AtomicI64 { value: i64 }
+
+impl Default for AtomicI64 {
+    fn default() -> AtomicI64 {
+        AtomicI64::new(0)
+    }
+}
+
+impl AtomicI64 {
+    /// An atomic holding `value`.
+    pub const fn new(value: i64) -> AtomicI64 {
+        AtomicI64 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_64(self.target())
+        }
+        raw as i64
+    }
+    /// Replace the value.
+    pub fn store(&self, value: i64) {
+        unsafe {
+            shiba_rt_atomic_store_64(self.target(), value as u64)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_64(self.target(), value as u64)
+        }
+        raw as i64
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: i64, new: i64) -> Result<i64, i64> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_64(self.target(), current as u64, new as u64)
+        }
+        let found = raw as i64
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: i64) -> i64 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: i64) -> i64 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> i64 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut i64 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u64 {
+        &self.value as *const i64 as *mut i64 as *mut u64
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 0, value as u64)
+        }
+        raw as i64
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 1, value as u64)
+        }
+        raw as i64
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 2, value as u64)
+        }
+        raw as i64
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 3, value as u64)
+        }
+        raw as i64
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: i64) -> i64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 4, value as u64)
+        }
+        raw as i64
+    }
+}
+
+/// An `u64` that threads may share and change through `&self`.
+pub struct AtomicU64 { value: u64 }
+
+impl Default for AtomicU64 {
+    fn default() -> AtomicU64 {
+        AtomicU64::new(0)
+    }
+}
+
+impl AtomicU64 {
+    /// An atomic holding `value`.
+    pub const fn new(value: u64) -> AtomicU64 {
+        AtomicU64 { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_load_64(self.target())
+        }
+        raw
+    }
+    /// Replace the value.
+    pub fn store(&self, value: u64) {
+        unsafe {
+            shiba_rt_atomic_store_64(self.target(), value)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_64(self.target(), value)
+        }
+        raw
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: u64, new: u64) -> Result<u64, u64> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_64(self.target(), current, new)
+        }
+        let found = raw
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: u64) -> u64 {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: u64) -> u64 {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> u64 {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut u64 {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u64 {
+        &self.value as *const u64 as *mut u64 as *mut u64
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 0, value)
+        }
+        raw
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 1, value)
+        }
+        raw
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 2, value)
+        }
+        raw
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 3, value)
+        }
+        raw
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: u64) -> u64 {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 4, value)
+        }
+        raw
+    }
+}
+
+/// An `usize` that threads may share and change through `&self`.
+pub struct AtomicUsize { value: usize }
+
+impl Default for AtomicUsize {
+    fn default() -> AtomicUsize {
+        AtomicUsize::new(0)
+    }
+}
+
+impl AtomicUsize {
+    /// An atomic holding `value`.
+    pub const fn new(value: usize) -> AtomicUsize {
+        AtomicUsize { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_load_64(self.target())
+        }
+        raw as usize
+    }
+    /// Replace the value.
+    pub fn store(&self, value: usize) {
+        unsafe {
+            shiba_rt_atomic_store_64(self.target(), value as u64)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_64(self.target(), value as u64)
+        }
+        raw as usize
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: usize, new: usize) -> Result<usize, usize> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_64(self.target(), current as u64, new as u64)
+        }
+        let found = raw as usize
+        if found == current {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// Keep the smaller of the value and `value`, returning the old value.
+    pub fn fetch_min(&self, value: usize) -> usize {
+        let mut current = self.load()
+        loop {
+            if current <= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// Keep the larger of the value and `value`, returning the old value.
+    pub fn fetch_max(&self, value: usize) -> usize {
+        let mut current = self.load()
+        loop {
+            if current >= value {
+                return current
+            }
+            match self.compare_exchange(current, value) {
+                Ok(old) => return old
+                Err(found) => current = found
+            }
+        }
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> usize {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut usize {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u64 {
+        &self.value as *const usize as *mut usize as *mut u64
+    }
+    /// Add `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_add(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 0, value as u64)
+        }
+        raw as usize
+    }
+    /// Subtract `value`, wrapping on overflow, returning the old value.
+    pub fn fetch_sub(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 1, value as u64)
+        }
+        raw as usize
+    }
+    /// Bitwise-and with `value`, returning the old value.
+    pub fn fetch_and(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 2, value as u64)
+        }
+        raw as usize
+    }
+    /// Bitwise-or with `value`, returning the old value.
+    pub fn fetch_or(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 3, value as u64)
+        }
+        raw as usize
+    }
+    /// Bitwise-xor with `value`, returning the old value.
+    pub fn fetch_xor(&self, value: usize) -> usize {
+        let raw = unsafe {
+            shiba_rt_atomic_rmw_64(self.target(), 4, value as u64)
+        }
+        raw as usize
+    }
+}
+
+/// A raw pointer that threads may share and change through `&self`.
+pub struct AtomicPtr<T> { value: *mut T }
+
+// Like the pointer it holds, an `AtomicPtr` makes no claim about its target.
+unsafe impl<T> Send for AtomicPtr<T> {}
+
+unsafe impl<T> Sync for AtomicPtr<T> {}
+
+impl<T> AtomicPtr<T> {
+    /// An atomic holding `value`.
+    pub const fn new(value: *mut T) -> AtomicPtr<T> {
+        AtomicPtr { value }
+    }
+    /// The value now.
+    pub fn load(&self) -> *mut T {
+        let raw = unsafe {
+            shiba_rt_atomic_load_64(self.target())
+        }
+        raw as usize as *mut T
+    }
+    /// Replace the value.
+    pub fn store(&self, value: *mut T) {
+        unsafe {
+            shiba_rt_atomic_store_64(self.target(), value as usize as u64)
+        }
+    }
+    /// Replace the value, returning the old one.
+    pub fn swap(&self, value: *mut T) -> *mut T {
+        let raw = unsafe {
+            shiba_rt_atomic_swap_64(self.target(), value as usize as u64)
+        }
+        raw as usize as *mut T
+    }
+    /// Store `new` if the value is `current`: `Ok` with the old value when it
+    /// was stored, `Err` with the value found when it was not.
+    pub fn compare_exchange(&self, current: *mut T, new: *mut T) -> Result<*mut T, *mut T> {
+        let raw = unsafe {
+            shiba_rt_atomic_cas_64(self.target(), current as usize as u64, new as usize as u64)
+        }
+        let found = raw as usize as *mut T
+        if found as usize == current as usize {
+            return Ok(found)
+        }
+        Err(found)
+    }
+    /// The value, taking the atomic apart.
+    pub fn into_inner(self) -> *mut T {
+        self.value
+    }
+    /// The value, reached through the exclusive borrow.
+    pub fn get_mut(&mut self) -> &mut *mut T {
+        &mut self.value
+    }
+    fn target(&self) -> *mut u64 {
+        &self.value as *const *mut T as *mut *mut T as *mut u64
+    }
+}
+
+/// Rust's memory orderings. Every operation here is sequentially consistent,
+/// so an atomic's methods take none: `W0006` removes the argument.
+pub enum Ordering {
+    Relaxed
+    Release
+    Acquire
+    AcqRel
+    SeqCst
+}

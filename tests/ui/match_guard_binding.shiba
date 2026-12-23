@@ -1,0 +1,34 @@
+// A guard sees a by-value binding through `&`: it may not move, mutate or reassign it.
+struct D { name: String }
+
+fn take(d: D) -> bool { d.name.len() > 5 }
+
+fn main() {
+    let mut x = Some(D { name: "a".to_string() })
+    match x {
+        Some(d) if {
+            x = None
+//~ E0804 10:13
+            true
+        } => println("{}", d.name)
+        Some(_) => println("other")
+        None => {}
+    }
+    let y = Some(D { name: "b".to_string() })
+    match y {
+        Some(mut d) if {
+            d.name.push('!')
+//~ E0809 20:13
+            false
+        } => println("{}", d.name)
+        Some(_) => println("other")
+        None => {}
+    }
+    let z = Some(D { name: "c".to_string() })
+    match z {
+        Some(d) if take(d) => println("taken")
+//~ E0806 29:20
+        Some(_) => println("other")
+        None => {}
+    }
+}

@@ -1,0 +1,12 @@
+//! stdout:
+//! A,B
+//! exit: 0
+
+fn main() {
+    let s = ["a", "b"]
+        .iter()
+        .map(|w| w.to_uppercase())
+        .collect::<Vec<String>>()
+        .join(",");
+    println!("{}", s);
+}

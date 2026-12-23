@@ -1,0 +1,70 @@
+// An impl's self type is `'static` where a supertrait says so.
+use std::marker::Static
+
+trait A: Static {
+    fn a(&self) -> i64 {
+        1
+    }
+}
+
+trait B: 'static {}
+
+trait Sub: B {}
+
+trait G<T>: 'static {}
+
+trait Plain {}
+
+struct W<'a> { s: &'a str }
+
+struct P<T> { t: T }
+
+struct N<const K: usize> { xs: [u8; K] }
+
+impl<'a> A for &'a str {}
+//~ E0748 24:16
+
+impl A for &i64 {}
+//~ E0748 27:12
+
+impl A for &'static i32 {}
+
+impl<'a> B for W<'a> {}
+//~ E0748 32:16
+
+impl<'a> Sub for &'a str {}
+//~ E0748 35:18
+
+impl<T> A for P<T> {}
+//~ E0748 38:15
+
+impl<T> A for Option<T> where T: 'static {}
+
+impl<T> A for Vec<T> where T: B + Clone {}
+
+impl<'a> B for P<&'a str> {}
+//~ E0748 45:16
+
+impl Sub for P<&'static str> {}
+
+impl<'a> G<&'a str> for i64 {}
+
+impl<'a> G<&'a str> for &'a i32 {}
+//~ E0748 52:25
+
+impl<'a> A for Box<dyn Fn() -> i64 + 'a> {}
+//~ E0748 55:16
+
+impl B for Box<dyn Fn() -> i32> {}
+
+impl B for fn(&str) -> i32 {}
+
+impl<const K: usize> B for N<K> {}
+
+impl<const K: usize> B for [i64; K] {}
+
+impl<'a> Plain for &'a str {}
+
+impl<T> Plain for Vec<T> {}
+
+fn main() {}

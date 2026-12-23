@@ -1,0 +1,8 @@
+0 5 -> 5 bytes: "abcde"
+10 10 -> 10 bytes: "klmnopqrst"
+95 10 -> 5 bytes: "rstuv"
+200 4 -> 0 bytes: ""
+26 3 -> 3 bytes: "abc"
+99 1 -> 1 bytes: "v"
+100 1 -> 0 bytes: ""
+60 64 -> 40 bytes: "ijklmnopqrstuvwxyzabcdefghijklmnopqrstuv"

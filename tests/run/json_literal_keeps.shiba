@@ -1,0 +1,26 @@
+//! stdout:
+//! 32 kept
+//! exit: 0
+// `json!` copies a local before which a method call took an argument that
+// could hold a borrow (`o: &mut Vec<&str>`). Storing `self` there is
+// E0805; the guard stays.
+trait Keep {
+    fn keep(&self, out: &mut Vec<&str>)
+}
+
+impl Keep for String {
+    fn keep(&self, out: &mut Vec<&str>) {
+        out.push("kept")
+    }
+}
+
+fn main() {
+    let mut refs: Vec<&str> = Vec::new()
+    let s = "abcdefghijklmnopqrstuvwxyz012345".to_string()
+    let o = &mut refs
+    s.keep(o)
+    let n = json!({"s": s}).to_string().len() - 8
+    let junk = "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ".to_string()
+    println("{n} {}", refs[0])
+    drop(junk)
+}

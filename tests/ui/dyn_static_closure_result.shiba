@@ -1,0 +1,59 @@
+// A closure that captures a `Copy` local by reference and returns a
+// `Box<dyn Trait>` (`'static` by default) holds no loan of it. rustc accepts.
+// A `dyn` written without a region on the closure (`Option<Box<dyn Send>>`) is
+// inferred; as the returned call's result it is the return type's `'static`.
+use std::fmt::Debug
+use std::sync::Mutex
+
+pub type Hook = Box<dyn Send + 'static>
+
+pub struct Jobs {
+    hooks: Mutex<Vec<(u64, Hook)>>
+}
+
+impl Jobs {
+    pub fn take(&self, id: u64) -> Option<Hook> {
+        self.hooks.with_mut(
+            fn(v) -> Option<Hook> {
+                match v.iter().position(fn(e) { e.0 == id }) {
+                    Some(i) => Some(v.remove(i).1)
+                    None => None
+                }
+            },
+        )
+    }
+
+    pub fn pop_if(&self, id: u64) -> Option<Hook> {
+        self.hooks.with_mut(
+            fn(v) -> Option<Hook> {
+                if id == 1 { v.pop().map(fn(e) { e.1 }) } else { None }
+            },
+        )
+    }
+}
+
+pub struct Plain {
+    hooks: Mutex<Vec<Box<dyn Send>>>
+}
+
+impl Plain {
+    pub fn take(&self, id: u64) -> Option<Box<dyn Send>> {
+        self.hooks.with_mut(fn(v) -> Option<Box<dyn Send>> { if id == 1 { v.pop() } else { None } })
+    }
+}
+
+// The discarded `G`'s result is `B`, not the returned `A`: its `dyn` stays inferred.
+pub fn two<A, B, F, G>(f: F, g: G) -> A where F: FnOnce() -> A, G: FnOnce() -> B {
+    let _ = g()
+    f()
+}
+
+pub fn keeps_x<'a>(x: &'a u64) -> Option<Box<dyn Debug>> {
+    two(fn() -> Option<Box<dyn Debug>> { None }, move fn() -> Option<Box<dyn Debug>> { Some(Box::new(x)) })
+}
+
+fn main() {
+    let jobs = Jobs { hooks: Mutex::new(Vec::new()) }
+    println("{}", jobs.take(1).is_none())
+    println("{}", jobs.pop_if(1).is_none())
+}

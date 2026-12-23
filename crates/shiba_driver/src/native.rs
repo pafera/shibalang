@@ -1,0 +1,564 @@
+//! C dependencies and build scripts.
+
+use super::{
+    codes, fs, incremental, is_link_lib, is_link_search, on_path, own_dir, profile_name,
+    staticlib_of, Diagnostic, Emit, Loaded, PackageSource, Path, PathBuf, Session, Span, Triple,
+    BUILD_SCRIPT,
+};
+
+impl Session {
+    /// Add one generated header and archive to the C dependencies.
+    pub(super) fn add_c_dep(
+        &mut self,
+        name: String,
+        header: &Path,
+        archive: Option<&Path>,
+        dir: &Path,
+    ) {
+        self.options.c_deps.push(shiba_pkg::CDep {
+            name,
+            header: header.display().to_string(),
+            sources: Vec::new(),
+            include: vec![dir.to_path_buf()],
+            link: Vec::new(),
+            static_libs: archive.map(Path::to_path_buf).into_iter().collect(),
+            pkg_config: None,
+            feature: None,
+        });
+    }
+
+    /// Build the `[dependencies.rust]` crates as staticlibs and add them as C
+    /// dependencies: the archive is linked, and the crate's C header — named by
+    /// `header`, or written by `cbindgen` — is what `import c` binds (SPEC §8.3).
+    pub(super) fn build_rust_deps(&mut self, loaded: &[Loaded]) {
+        let deps = self.options.rust_deps.clone();
+        if deps.is_empty() {
+            return;
+        }
+        let span = loaded
+            .iter()
+            .find(|item| item.module.is_root())
+            .map_or_else(Span::dummy, |item| Span::new(item.id, 0, 0));
+        let dir = self.options.out_dir.join("ffi");
+        let _ = fs::create_dir_all(&dir);
+        for dep in deps {
+            let crate_dir = self.options.root.join(&dep.path);
+            let manifest = crate_dir.join("Cargo.toml");
+            if !manifest.is_file() {
+                self.emit(Diagnostic::error(
+                    codes::E1003,
+                    span,
+                    format!(
+                        "`{}` holds no `Cargo.toml`; a rust dependency names a crate directory",
+                        dep.path.display()
+                    ),
+                ));
+                continue;
+            }
+            let mut args = vec![
+                String::from("rustc"),
+                String::from("--release"),
+                String::from("--lib"),
+                String::from("--crate-type"),
+                String::from("staticlib"),
+                String::from("--message-format"),
+                String::from("json-render-diagnostics"),
+            ];
+            if !dep.features.is_empty() {
+                args.push(String::from("--features"));
+                args.push(dep.features.join(","));
+            }
+            args.push(String::from("--manifest-path"));
+            args.push(manifest.display().to_string());
+            let Some(stdout) = self.run_tool_output("cargo", &args, span) else {
+                continue;
+            };
+            let Some(archive) = staticlib_of(&stdout) else {
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!(
+                        "`cargo rustc` wrote no staticlib for `{}`; a rust dependency needs a \
+                         `#[no_mangle] pub extern \"C\"` surface in its library target",
+                        dep.path.display()
+                    ),
+                ));
+                continue;
+            };
+            let header = if let Some(header) = &dep.header {
+                let named = self.options.root.join(header);
+                if named.is_file() {
+                    named
+                } else {
+                    crate_dir.join(header)
+                }
+            } else {
+                let out = dir.join(format!("{}.h", dep.name));
+                match self.cbindgen(&crate_dir, &out, span) {
+                    Some(header) => header,
+                    None => continue,
+                }
+            };
+            if !header.is_file() {
+                self.emit(Diagnostic::error(
+                    codes::E1003,
+                    span,
+                    format!(
+                        "`{}` names no header at `{}`; a rust dependency needs the C header of \
+                         its exported functions",
+                        dep.name,
+                        header.display()
+                    ),
+                ));
+                continue;
+            }
+            self.add_c_dep(dep.name, &header, Some(&archive), &dir);
+        }
+    }
+
+    /// Run `cbindgen` over a crate to write the header of its C surface.
+    pub(super) fn cbindgen(&mut self, crate_dir: &Path, out: &Path, span: Span) -> Option<PathBuf> {
+        let args = vec![
+            String::from("--crate"),
+            String::from("."),
+            String::from("--output"),
+            out.display().to_string(),
+            String::from("--lang"),
+            String::from("c"),
+        ];
+        let run = std::process::Command::new("cbindgen")
+            .current_dir(crate_dir)
+            .args(&args)
+            .output();
+        match run {
+            Ok(output) if output.status.success() && out.is_file() => Some(out.to_path_buf()),
+            Ok(output) => {
+                let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!("`cbindgen` failed: {text}"),
+                ));
+                None
+            }
+            Err(why) => {
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!(
+                        "`cbindgen` could not be run ({why}); install it, or name the crate's \
+                         `header` in `shiba.toml`"
+                    ),
+                ));
+                None
+            }
+        }
+    }
+
+    /// Compile and run the `build.shiba` of the root package and of every
+    /// dependency in the graph, recording the link directives each prints
+    /// (SPEC §12.4). A dependency's directives reach the final link as its
+    /// `[dependencies.c]` entry does: root first, then deps in
+    /// resolver order; a missing script is skipped.
+    ///
+    /// Target gating is the script's, as in cargo: a script that prints a
+    /// directive for one target and must not for another checks
+    /// `SHIBA_TARGET` itself (both `packages/usernotify` and
+    /// `packages/webview` do). The driver runs dep scripts on every
+    /// consumer build, cross-target included, so an ungated dep script
+    /// puts its directive on a foreign link line -- that is the script's
+    /// bug, not the driver's.
+    ///
+    /// Reuse is the stamp in each script's own build dir, exactly as for
+    /// the root script (`reuse_build_script`): a script naming no
+    /// `shiba:rerun-if-changed=` file runs on every build (cargo's
+    /// semantics, and what both shipped scripts rely on, since their
+    /// stamp is per output dir rather than per target); a script naming
+    /// files is reused while none of them -- and not the script itself --
+    /// is newer than its stamp. Dep scripts are not special here, so
+    /// they neither recompile more nor less often than a root script.
+    pub(super) fn run_build_scripts(&mut self) {
+        // Each build redoes the lookup, so a resident session's next
+        // build records its scripts again (the reuse check is one stat).
+        self.build_scripts.clear();
+        self.scripts_run.clear();
+        let mut roots = vec![self.options.root.clone()];
+        roots.extend(self.options.build_scripts.iter().cloned());
+        for root in roots {
+            self.run_build_script(&root);
+        }
+    }
+
+    /// Every `build.shiba` this build runs, in run order (each script
+    /// once, as `run_build_script` dedups), with the `SHIBA_TARGET` and
+    /// `SHIBA_PROFILE` each is given.
+    pub(super) fn build_script_specs(&self) -> Vec<(PathBuf, String, String)> {
+        let roots = std::iter::once(self.options.root.clone())
+            .chain(self.options.build_scripts.iter().cloned());
+        let target = self.options.target.to_string();
+        let profile = profile_name(self.options.profile).to_string();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let mut specs = Vec::new();
+        for root in roots {
+            let script = root.join(BUILD_SCRIPT);
+            if !script.is_file() || seen.contains(&script) {
+                continue;
+            }
+            seen.push(script.clone());
+            specs.push((script, target.clone(), profile.clone()));
+        }
+        specs
+    }
+
+    /// Remember one script's inputs for the replay record: its own
+    /// path, the variables it was given, and each file it named, resolved
+    /// against the package root. A path the script named is hashed as it is
+    /// (no containment check): a `..`-escaping or absolute name is hashed
+    /// where it points, as `include_str` does.
+    pub(super) fn note_build_script(
+        &mut self,
+        package_root: &Path,
+        script: &Path,
+        directives: &[String],
+    ) {
+        let named: Vec<PathBuf> = directives
+            .iter()
+            .filter_map(|line| line.strip_prefix("shiba:rerun-if-changed="))
+            .map(|path| package_root.join(path))
+            .collect();
+        self.scripts_run.push(incremental::BuildScript {
+            script: script.to_path_buf(),
+            target: self.options.target.to_string(),
+            profile: profile_name(self.options.profile).to_string(),
+            named,
+        });
+    }
+
+    /// Where one package's build script runs and records its directives:
+    /// `<out>/build` for the root package, `<out>/build/<stem>-<hash>` for
+    /// a dependency, so two packages' scripts never share a stamp.
+    pub(super) fn build_dir_for(&self, package_root: &Path) -> PathBuf {
+        let build = self.options.out_dir.join("build");
+        if package_root == self.options.root {
+            return build;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        package_root.hash(&mut hasher);
+        let stem = package_root.file_name().map_or_else(
+            || "dep".to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        build.join(format!("{stem}-{:016x}", hasher.finish()))
+    }
+
+    /// Compile and run `<package_root>/build.shiba`, recording the link
+    /// directives it prints (SPEC §12.4).
+    pub(super) fn run_build_script(&mut self, package_root: &Path) {
+        let script = package_root.join(BUILD_SCRIPT);
+        if !script.is_file() {
+            return;
+        }
+        if self.build_scripts.contains(&script) {
+            return;
+        }
+        self.build_scripts.push(script.clone());
+        let dir = self.build_dir_for(package_root);
+        let _ = fs::create_dir_all(&dir);
+        let stamp = dir.join("stamp");
+        let record = dir.join("directives.txt");
+        if let Some(directives) = self.reuse_build_script(package_root, &stamp, &record) {
+            self.note_build_script(package_root, &script, &directives);
+            self.apply_build_directives(package_root, &directives);
+            return;
+        }
+        let span = Span::dummy();
+        let Some(binary) = self.compile_build_script(&script, &dir) else {
+            return;
+        };
+        let out_dir = dir.join("out");
+        // The script's own temp dir, gone once it has run.
+        let tmp = dir.join(format!("tmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        if let Err(why) = own_dir(&out_dir).and_then(|()| own_dir(&tmp)) {
+            self.emit(Diagnostic::error(
+                codes::E1014,
+                span,
+                format!("`build.shiba`'s directories in `{}`: {why}", dir.display()),
+            ));
+            return;
+        }
+        let Some(mut prefix) = self.sandbox_prefix(&out_dir, &tmp) else {
+            let _ = fs::remove_dir_all(&tmp);
+            return;
+        };
+        prefix.push(binary.display().to_string());
+        let program = prefix.remove(0);
+        let output = std::process::Command::new(&program)
+            .current_dir(package_root)
+            .args(&prefix)
+            .env("OUT_DIR", &out_dir)
+            .env("TMPDIR", &tmp)
+            .env("SHIBA_PKG_DIR", package_root)
+            .env("SHIBA_TARGET", self.options.target.to_string())
+            .env("SHIBA_PROFILE", profile_name(self.options.profile))
+            .output();
+        let _ = fs::remove_dir_all(&tmp);
+        match output {
+            Ok(output) if output.status.success() => {
+                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+                let directives: Vec<String> = stdout
+                    .lines()
+                    .filter(|line| line.starts_with("shiba:"))
+                    .map(str::to_string)
+                    .collect();
+                let _ = fs::write(&record, directives.join("\n"));
+                // The mtime is set, not left to the write: truncating an empty
+                // file does not touch it on Windows (POSIX's O_TRUNC does).
+                let _ = fs::File::create(&stamp)
+                    .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+                self.note_build_script(package_root, &script, &directives);
+                self.apply_build_directives(package_root, &directives);
+            }
+            Ok(output) => {
+                let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!(
+                        "`build.shiba` in `{}` failed: {text}",
+                        package_root.display()
+                    ),
+                ));
+            }
+            Err(why) => self.emit(Diagnostic::error(
+                codes::E1014,
+                span,
+                format!("`{program}` could not be run: {why}"),
+            )),
+        }
+    }
+
+    /// The directives a previous run recorded, when no file it named changed.
+    ///
+    /// A script that names nothing runs on every build, as cargo's does.
+    pub(super) fn reuse_build_script(
+        &self,
+        package_root: &Path,
+        stamp: &Path,
+        record: &Path,
+    ) -> Option<Vec<String>> {
+        let text = fs::read_to_string(record).ok()?;
+        let stamp_time = fs::metadata(stamp).and_then(|meta| meta.modified()).ok()?;
+        let directives: Vec<String> = text.lines().map(str::to_string).collect();
+        let named: Vec<&str> = directives
+            .iter()
+            .filter_map(|line| line.strip_prefix("shiba:rerun-if-changed="))
+            .collect();
+        if named.is_empty() {
+            return None;
+        }
+        // The script itself always counts: editing it re-runs it.
+        let stale = std::iter::once(BUILD_SCRIPT).chain(named).any(|path| {
+            fs::metadata(package_root.join(path))
+                .and_then(|meta| meta.modified())
+                .map_or(true, |time| time > stamp_time)
+        });
+        (!stale).then_some(directives)
+    }
+
+    /// Add what `build.shiba` asked the link to carry; a `link-search` path
+    /// is relative to the package that printed it.
+    pub(super) fn apply_build_directives(&mut self, package_root: &Path, directives: &[String]) {
+        for line in directives {
+            if let Some(name) = line.strip_prefix("shiba:link-lib=") {
+                if is_link_lib(name) {
+                    self.build_libs.push(name.to_string());
+                } else {
+                    self.bad_directive(package_root, line, "a library name");
+                }
+            } else if let Some(dir) = line.strip_prefix("shiba:link-search=") {
+                if is_link_search(dir) {
+                    let dir = package_root.join(dir);
+                    let flag = format!("{}{}", shiba_link::SEARCH_DIR, dir.display());
+                    self.build_libs.push(flag);
+                } else {
+                    self.bad_directive(package_root, line, "a path");
+                }
+            }
+        }
+    }
+
+    pub(super) fn bad_directive(&mut self, package_root: &Path, line: &str, want: &str) {
+        self.emit(Diagnostic::error(
+            codes::E1014,
+            Span::dummy(),
+            format!(
+                "`build.shiba` in `{}` printed `{line}`, which is not {want}",
+                package_root.display()
+            ),
+        ));
+    }
+
+    /// Build `build.shiba` as its own package, in `<dir>/script`.
+    pub(super) fn compile_build_script(&mut self, script: &Path, dir: &Path) -> Option<PathBuf> {
+        let span = Span::dummy();
+        let root = dir.join("script");
+        let _ = fs::remove_dir_all(&root);
+        let prepared = fs::create_dir_all(root.join("src"))
+            .and_then(|()| {
+                fs::write(
+                    root.join(shiba_pkg::MANIFEST),
+                    "[package]\nname = \"build_script\"\nversion = \"0.0.0\"\n",
+                )
+            })
+            .and_then(|()| fs::copy(script, root.join("src/main.shiba")));
+        if let Err(why) = prepared {
+            self.emit(Diagnostic::error(
+                codes::E1014,
+                span,
+                format!("`build.shiba` could not be prepared: {why}"),
+            ));
+            return None;
+        }
+        let mut source = match PackageSource::load("build_script", &root) {
+            Ok(source) => source,
+            Err(why) => {
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!("`build.shiba` could not be read: {why}"),
+                ));
+                return None;
+            }
+        };
+        if let Some(std) = self.options.std_path.clone() {
+            let _ = source.add_dependency("std", &std);
+        }
+        let mut options = self.options.clone();
+        options.root.clone_from(&root);
+        options.out_dir = dir.join("target");
+        options.emit = Emit::Exe;
+        // The script runs on this machine, whatever `--target` says.
+        options.target = Triple::host();
+        let host = shiba_resolve::cfg::Config::default();
+        options.config.target_os = host.target_os;
+        options.config.target_arch = host.target_arch;
+        options.config.target_pointer_width = host.target_pointer_width;
+        options.c_deps = Vec::new();
+        options.build_scripts = Vec::new();
+        options.go_deps = Vec::new();
+        options.zig_deps = Vec::new();
+        options.rust_deps = Vec::new();
+        options.allow_unsandboxed_build = true;
+        let mut session = Session::new(options);
+        match session.compile_package(&source) {
+            Ok(artifacts) => artifacts.output,
+            Err(why) => {
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!(
+                        "`build.shiba` does not compile ({why}); the generated package is in `{}`",
+                        root.display()
+                    ),
+                ));
+                None
+            }
+        }
+    }
+
+    /// The command prefix that runs a build script inside a sandbox.
+    ///
+    /// A machine with neither `sandbox-exec` nor `bwrap` refuses rather than
+    /// running the script unconfined, unless the caller allowed that.
+    pub(super) fn sandbox_prefix(&mut self, out_dir: &Path, tmp: &Path) -> Option<Vec<String>> {
+        // The sandboxes match resolved paths. Only the parent is resolved: a
+        // script owns the last component and may make it a link.
+        let real = |path: &Path| {
+            let parent = path.parent().and_then(|dir| dir.canonicalize().ok());
+            let real = match (parent, path.file_name()) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => path.to_path_buf(),
+            };
+            real.display().to_string()
+        };
+        if cfg!(target_os = "macos") && on_path("sandbox-exec") {
+            // Paths are parameters, never profile text.
+            let profile = "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n\
+                 (allow file-write* (subpath (param \"OUT\")) (subpath (param \"TMP\")) \
+                 (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))\n";
+            return Some(vec![
+                String::from("sandbox-exec"),
+                String::from("-D"),
+                format!("OUT={}", real(out_dir)),
+                String::from("-D"),
+                format!("TMP={}", real(tmp)),
+                String::from("-p"),
+                String::from(profile),
+            ]);
+        }
+        if cfg!(target_os = "linux") && on_path("bwrap") {
+            let (out, tmp) = (real(out_dir), real(tmp));
+            let mut args = vec!["bwrap", "--ro-bind", "/", "/", "--bind", &out, &out];
+            args.extend(["--bind", &tmp, &tmp, "--unshare-net", "--unshare-pid"]);
+            args.extend(["--new-session", "--die-with-parent"]);
+            args.extend(["--dev", "/dev", "--proc", "/proc", "--"]);
+            return Some(args.into_iter().map(String::from).collect());
+        }
+        if self.options.allow_unsandboxed_build {
+            return Some(Vec::new());
+        }
+        self.emit(Diagnostic::error(
+            codes::E1014,
+            Span::dummy(),
+            "`build.shiba` needs a sandbox and this machine has neither `sandbox-exec` nor \
+             `bwrap`; pass `--allow-unsandboxed-build` to run it anyway",
+        ));
+        None
+    }
+
+    /// Run a toolchain command in the package root and return its stdout,
+    /// reporting `E1014` when it cannot be run or refuses.
+    pub(super) fn run_tool_output(
+        &mut self,
+        program: &str,
+        args: &[String],
+        span: Span,
+    ) -> Option<String> {
+        match std::process::Command::new(program)
+            .current_dir(&self.options.root)
+            .args(args)
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                Some(String::from_utf8_lossy(&output.stdout).into_owned())
+            }
+            Ok(output) => {
+                let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!("`{program} {}` failed: {text}", args.join(" ")),
+                ));
+                None
+            }
+            Err(why) => {
+                self.emit(Diagnostic::error(
+                    codes::E1014,
+                    span,
+                    format!(
+                        "`{program}` could not be run ({why}); put it on PATH to build a `{program}` dependency"
+                    ),
+                ));
+                None
+            }
+        }
+    }
+
+    /// Run a toolchain command in the package root, reporting `E1014` when it
+    /// cannot be run or refuses.
+    pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
+        self.run_tool_output(program, args, span).is_some()
+    }
+}

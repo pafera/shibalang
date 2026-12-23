@@ -1,0 +1,10 @@
+//! stdout:
+//! Less true
+//! exit: 0
+// `&mut {integer}` is no iterator, so `cmp` is `Ord`'s though nothing yet says
+// which integer it is.
+fn main() {
+    let (mut a, mut b) = (3, 5)
+    let (x, y) = (&mut a, &mut b)
+    println("{:?} {}", x.cmp(&y), x < y)
+}

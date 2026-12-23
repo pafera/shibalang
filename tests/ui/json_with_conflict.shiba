@@ -1,0 +1,43 @@
+//! `#[json(with = "m")]` beside `flatten` is refused, and a module without
+//! `to_json` is reported at the `with` argument.
+
+mod codec {
+    use std::json
+
+    pub fn from_json(value: &json::Value) -> Result<i64, json::JsonError> {
+        Ok(0)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Inner {
+    a: i64
+}
+
+#[derive(Serialize)] //~ E0505 17:10
+pub struct Both {
+    #[json(with = "codec", flatten)]
+    inner: Inner
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Half {
+    #[json(with = "codec")] //~ E0409 25:12
+    n: i64
+}
+
+#[derive(Serialize)] //~ E0505 29:10
+pub struct Elsewhere {
+    #[json(with = "codec", skip)]
+    n: i64
+}
+
+#[derive(Serialize)]
+#[json(with = "codec")] //~ E0507 36:8
+pub struct Misplaced {
+    #[json(with = "not a path")] //~ E0507 38:12
+    n: i64
+}
+
+fn main() {
+}

@@ -1,0 +1,6 @@
+fn main() {
+    let r = Rc::new(1) //~ W0006 2:13
+    //~ fix: use std::rc::Rc
+    //~ fix-ok
+    println("{}", *r)
+}

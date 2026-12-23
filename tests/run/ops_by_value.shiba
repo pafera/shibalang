@@ -1,0 +1,180 @@
+//! stdout:
+//! P { x: 4, y: 6 }
+//! P { x: -2, y: -2 }
+//! P { x: 3, y: 6 }
+//! P { x: -1, y: -2 }
+//! P { x: 4, y: 6 }
+//! P { x: 14, y: 16 }
+//! M { v: [11, 22] } 22
+//! M { v: [5, 22] }
+//! Flags(5) Flags(15)
+//! true
+//! 3 3.5 P { x: 4, y: 6 }
+//! 42 P { x: 2, y: 4 }
+//! abcd
+//! abcdabcd
+//! exit: 0
+use std::ops::{Add, AddAssign, BitOr, Index, IndexMut, Mul, Neg, Not, Sub}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct P {
+    x: i32
+    y: i32
+}
+
+impl Add for P {
+    type Output = P
+    fn add(self, o: P) -> P {
+        P {
+            x: self.x + o.x,
+            y: self.y + o.y,
+        }
+    }
+}
+
+impl Sub for P {
+    type Output = Self
+    fn sub(self, o: Self) -> Self::Output {
+        P {
+            x: self.x - o.x,
+            y: self.y - o.y,
+        }
+    }
+}
+
+impl Mul<i32> for P {
+    type Output = P
+    fn mul(self, k: i32) -> P {
+        P {
+            x: self.x * k,
+            y: self.y * k,
+        }
+    }
+}
+
+impl Neg for P {
+    type Output = P
+    fn neg(self) -> P {
+        P {
+            x: -self.x,
+            y: -self.y,
+        }
+    }
+}
+
+impl AddAssign for P {
+    fn add_assign(&mut self, o: P) {
+        self.x += o.x
+        self.y += o.y
+    }
+}
+
+impl<'a> Add<&'a P> for &'a P {
+    type Output = P
+    fn add(self, o: &P) -> P {
+        P {
+            x: self.x + o.x,
+            y: self.y + o.y,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct M { v: Vec<i32> }
+
+impl Add for M {
+    type Output = M
+    fn add(self, o: M) -> M {
+        M { v: self.v.iter().zip(o.v.iter()).map(
+            fn(item) {
+                let (a, b) = item
+                *a + *b
+            },
+        ).collect() }
+    }
+}
+
+impl Index<usize> for M {
+    type Output = i32
+    fn index(&self, i: usize) -> &i32 {
+        &self.v[i]
+    }
+}
+
+impl IndexMut<usize> for M {
+    fn index_mut(&mut self, i: usize) -> &mut i32 {
+        &mut self.v[i]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flags(u8)
+
+impl BitOr for Flags {
+    type Output = Flags
+    fn bitor(self, o: Flags) -> Flags {
+        Flags(self.0 | o.0)
+    }
+}
+
+impl Not for Flags {
+    type Output = Flags
+    fn not(self) -> Flags {
+        Flags(!self.0)
+    }
+}
+
+struct Q { n: i32 }
+
+impl PartialEq for Q {
+    fn eq(&self, other: &Self) -> bool {
+        self.n == other.n
+    }
+}
+
+fn sum<T>(a: T, b: T) -> T where T: Add<Output = T> {
+    a + b
+}
+
+fn twice<T>(a: T) -> T where T: Add<T, Output = T> + Copy {
+    a + a
+}
+
+fn main() {
+    let a = P {
+        x: 1,
+        y: 2,
+    }
+    let b = P {
+        x: 3,
+        y: 4,
+    }
+    println("{:?}", a + b)
+    println("{:?}", a - b)
+    println("{:?}", a * 3)
+    println("{:?}", -a)
+    println("{:?}", &a + &b)
+    let mut c = a
+    c += b
+    c += P {
+        x: 10,
+        y: 10,
+    }
+    println("{c:?}")
+    let m = M { v: vec![1, 2] } + M { v: vec![10, 20] }
+    println("{m:?} {}", m[1])
+    let mut m2 = m.clone()
+    m2[0] = 5
+    println("{m2:?}")
+    println("{:?} {:?}", Flags(1) | Flags(4), !Flags(0xF0))
+    println("{}", Q { n: 1 } == Q { n: 1 })
+    println("{} {} {:?}", sum(1, 2), sum(1.5, 2.0), sum(a, b))
+    println("{} {:?}", twice(21), twice(a))
+    let mut s = String::from("a")
+    s += "b"
+    s += &String::from("c")
+    let t = s + "d"
+    println("{t}")
+    let u = t.clone() + &t
+    println("{u}")
+}

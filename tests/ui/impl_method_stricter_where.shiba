@@ -1,0 +1,41 @@
+// An impl method's `where` bound the trait's method lacks is `E0756`
+// (Rust's E0276); the trait's own bound, or the impl's, makes it fine.
+use std::fmt::{Debug, Display}
+
+trait Show {
+    fn show<T>(&self, t: T) -> String
+    fn both<T>(&self, t: T) -> String where T: Display
+    fn tail<T>(&self, t: T) -> String
+}
+
+struct S
+
+impl Show for S {
+    fn show<T>(&self, t: T) -> String where T: Display { //~ E0756 14:5
+        format("{t}")
+    }
+    fn both<T>(&self, t: T) -> String where T: Display {
+        format("{t}")
+    }
+    fn tail<T>(&self, t: T) -> String where T: Sized {
+        "tail".to_string()
+    }
+}
+
+struct W<U>(U)
+
+impl<U> Show for W<U> where U: Debug {
+    fn show<T>(&self, t: T) -> String {
+        format("{:?}", self.0)
+    }
+    fn both<T>(&self, t: T) -> String where T: Display, U: Debug {
+        format("{t}{:?}", self.0)
+    }
+    fn tail<T>(&self, t: T) -> String where T: Display { //~ E0756 34:5
+        format("{t}")
+    }
+}
+
+fn main() {
+    println("{}", S.both(5))
+}

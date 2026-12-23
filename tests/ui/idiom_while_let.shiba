@@ -1,0 +1,59 @@
+// `W0008` `while_let`: a `loop` around a `match` whose other arm is `break`
+// is `while let`.
+fn drain(items: &mut Vec<i32>) -> i32 {
+    let mut sum = 0
+    loop {
+        match items.pop() {
+//~ W0008 6:15
+//~ fix: while let Some(item) =
+//~ fix-ok
+            Some(item) => {
+                sum += item
+            }
+            None => break
+        }
+    }
+    let mut it = vec![1, 2, 3].into_iter()
+    'outer: loop {
+        match it.next() {
+//~ W0008 18:15
+//~ fix: 'outer: while let Some(item) =
+            Some(item) if item < 3 => sum += item
+            _ => {
+                break 'outer
+            }
+        }
+    }
+    sum
+}
+
+// Not `while let`: the loop does more than the `match`, and the other arm
+// leaves another loop. Each `match` is `let … else` instead.
+fn kept(items: &mut Vec<i32>) -> i32 {
+    let mut sum = 0
+    'outer: loop {
+        loop {
+            match items.pop() {
+//~ W0008 36:19
+//~ fix: let Some(item) = 
+                Some(item) => sum += item
+                None => break 'outer
+            }
+        }
+    }
+    loop {
+        sum += 1
+        match items.pop() {
+//~ W0008 46:15
+//~ fix: let Some(item) = 
+            Some(item) => sum += item
+            None => break
+        }
+    }
+    sum
+}
+
+fn main() {
+    let mut items = vec![1, 2]
+    println("{} {}", drain(&mut items), kept(&mut items))
+}

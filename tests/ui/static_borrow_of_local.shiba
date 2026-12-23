@@ -1,0 +1,89 @@
+// A written `&'static` type, or a `&'static` parameter, keeps a
+// borrow for `'static`: a local, or a shorter argument, cannot give one.
+struct T { n: i32 }
+struct P { x: i32 }
+
+const C: T = T { n: 1 }
+static S: T = T { n: 2 }
+const BYTES: [u8; 2] = [1, 2]
+
+fn take(t: &'static T) -> i32 { t.n }
+fn take_any<U>(u: &'static U) -> bool { true }
+fn name(s: Option<&'static str>) -> usize { 0 }
+fn bytes(b: &'static [u8]) -> usize { b.len() }
+fn table() -> Vec<&'static [u8]> { vec![&BYTES] }
+fn text() -> &'static str { "x" }
+
+fn let_of_local() -> i32 {
+    let local = T { n: 3 }
+    let a: &'static T = &local //~ E0805 19:25
+    a.n
+}
+
+fn let_assigned() -> usize {
+    let owned = "x".to_string()
+    let mut m: &'static str = "a"
+    m = owned.trim() //~ E0805 26:5
+    m.len()
+}
+
+fn let_of_param<'a>(p: &'a T) -> i32 {
+    let a: &'static T = p //~ E0805 31:25
+    a.n
+}
+
+fn arg_of_local() -> i32 {
+    let local = T { n: 3 }
+    take(&local) //~ E0805 37:5
+}
+
+fn arg_generic() -> bool {
+    let local = 5
+    take_any(&local) //~ E0805 42:5
+}
+
+fn arg_inside_option() -> usize {
+    let s = "x".to_string()
+    name(Some(s.trim())) //~ E0805 47:5
+}
+
+fn arg_of_param(p: &T) -> i32 {
+    take(p) //~ E0805 51:5
+}
+
+fn arg_reborrow<'a>(p: &'a T) -> i32 {
+    take(&*p) //~ E0805 55:5
+}
+
+// Accepted: consts and literals are promoted, statics and `'static`
+// arguments last for `'static`, and a reborrow through a `&'static` is one.
+fn accepted(p: &'static T, s: &'static String) {
+    let a: &'static T = &C
+    let b: &'static T = &S
+    let c: &'static i32 = &5
+    let d: &'static P = &P { x: 1 }
+    let e: &'static [i32] = &[1, 2]
+    let f: &'static T = &*p
+    let g: &'static str = s.trim()
+    let mut m = text()
+    let owned = "y".to_string()
+    if m.is_empty() {
+        m = owned.trim()
+    }
+    let local = T { n: 4 }
+    let h: &T = &local
+    let mut n = 0
+    for z in table().iter() {
+        n += bytes(z)
+    }
+    let r: &&'static str = &g
+    let i: &'static str = &**r
+    let sum = take(&C) + take(&S) + take(p) + take(&*p) + a.n + b.n + *c + d.x + e[0] + f.n + h.n
+    let len = name(Some("q")) + name(Some(g)) + name(None) + n + bytes(&[]) + m.len() + i.len()
+    println("{sum} {len} {} {}", take_any(&C), take_any(&7))
+}
+
+fn main() {
+    let s = Box::leak(Box::new("z".to_string()))
+    accepted(&C, s)
+}

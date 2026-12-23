@@ -1,0 +1,69 @@
+// ! DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952), in pure shiba, so
+// ! the package works on every target including wasm.
+// !
+// ! The inflater reads all three block kinds (stored, fixed and dynamic
+// ! Huffman) and streams: `push` decodes as much as the input allows and says
+// ! whether it needs more. The deflater streams too: stored blocks at level 0,
+// ! LZ77 with dynamic-Huffman, fixed-Huffman or stored blocks at levels 1-9.
+pub use pkg::deflate::Deflater
+pub use pkg::inflate::Inflater
+
+/// What `Inflater::push` did.
+pub enum Status {
+    /// The stream ended; `finish` was called on the last block.
+    Done
+    /// More input is needed.
+    NeedInput
+}
+
+/// Why a stream could not be read.
+#[derive(Debug)]
+pub struct FlateError {
+    /// What was wrong.
+    pub message: String
+}
+
+impl FlateError {
+    /// An error with `message`.
+    pub fn new(message: &str) -> FlateError {
+        FlateError { message: message.to_string() }
+    }
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for FlateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for FlateError {}
+
+/// Why an archive could not be read.
+#[derive(Debug)]
+pub struct ZipError {
+    /// What was wrong.
+    pub message: String
+}
+
+impl ZipError {
+    /// An error with `message`.
+    pub fn new(message: &str) -> ZipError {
+        ZipError { message: message.to_string() }
+    }
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for ZipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ZipError {}

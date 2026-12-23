@@ -1,0 +1,50 @@
+#compdef tool
+
+autoload -U is-at-least
+
+_tool() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'-a+[Alpha'\''s \[value\]\: \$HOME]:ALPHA:_default' \
+'--alpha=[Alpha'\''s \[value\]\: \$HOME]:ALPHA:_default' \
+'--alp=[Alpha'\''s \[value\]\: \$HOME]:ALPHA:_default' \
+'*--delta=[Delta.]:D:_default' \
+'--eps=[Eps.]::E:_default' \
+'--mode=[Mode.]:MODE:(fast slow)' \
+'(-a --alpha)-b[Beta flag]' \
+'(-a --alpha)--beta[Beta flag]' \
+'*-c[Count.]' \
+'--ghost[Ghost.]' \
+'--plain[]' \
+'--vis[Vis.]' \
+'--visible[Vis.]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':src -- Source.:_default' \
+'*::rest -- Rest.:(x y)' \
+&& ret=0
+}
+
+(( $+functions[_tool_commands] )) ||
+_tool_commands() {
+    local commands; commands=()
+    _describe -t commands 'tool commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_tool" ]; then
+    _tool "$@"
+else
+    compdef _tool tool
+fi

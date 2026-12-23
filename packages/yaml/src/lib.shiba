@@ -1,0 +1,828 @@
+//! A focused YAML subset: block mappings and sequences by indentation,
+//! plain and quoted scalars, flow sequences of scalars (`[a, b]`), `null`,
+//! `true`/`false`, integers and floats, `#` comments, and an emitter for the
+//! same subset. Anchors, aliases, tags, block scalars (`|`, `>`), multi-line
+//! flow collections and multi-document streams are refused with an error.
+/// A YAML value.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(String)
+    Seq(Vec<Value>)
+    /// Ordered pairs; duplicate keys are kept in order by `parse`.
+    Map(Vec<(String, Value)>)
+}
+
+impl Value {
+    /// Whether this is `Null`.
+    pub fn is_null(&self) -> bool {
+        match self {
+            Value::Null => true
+            _ => false
+        }
+    }
+    /// The value is a string, its text.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(text) => Some(text.as_str())
+            _ => None
+        }
+    }
+    /// The value is a boolean, its value.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(flag) => Some(*flag)
+            _ => None
+        }
+    }
+    /// The value is an integer, its value.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Int(number) => Some(*number)
+            _ => None
+        }
+    }
+    /// The value is a float, its value.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(number) => Some(*number)
+            _ => None
+        }
+    }
+    /// The value is a sequence, its items.
+    pub fn as_seq(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::Seq(items) => Some(items)
+            _ => None
+        }
+    }
+    /// The value is a mapping, its pairs.
+    pub fn as_map(&self) -> Option<&Vec<(String, Value)>> {
+        match self {
+            Value::Map(pairs) => Some(pairs)
+            _ => None
+        }
+    }
+    /// The value for `key` when this is a mapping.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Map(pairs) => {
+                for (name, value) in pairs.iter() {
+                    if name.as_str() == key {
+                        return Some(value)
+                    }
+                }
+                None
+            }
+            _ => None
+        }
+    }
+    /// The value at `key`, then `key`, ...; `None` on any miss.
+    pub fn at_path(&self, path: &[&str]) -> Option<&Value> {
+        let mut current = self
+        for key in path.iter() {
+            current = current.get(key)?
+        }
+        Some(current)
+    }
+}
+
+/// One significant line: indentation, text without its comment or trailing
+/// whitespace, and its 1-based line number.
+struct Line {
+    indent: usize
+    text: String
+    number: usize
+}
+
+/// Parses `text` as a YAML document in the supported subset.
+#[track_caller]
+pub fn parse(text: &str) -> Result<Value, String> {
+    let mut lines = scan_lines(text)?
+    if lines.is_empty() {
+        return Ok(Value::Null)
+    }
+    let first = lines[0].text.as_str()
+    if lines.len() == 1 && !is_seq_item(first) && split_key(first) == None && first != "---" &&
+        first != "..." {
+        return parse_scalar(first, lines[0].number)
+    }
+    let indent = lines[0].indent
+    let (value, next) = parse_block(&mut lines, 0, indent)?
+    if next < lines.len() {
+        return Err(format("line {}: unexpected indentation", lines[next].number))
+    }
+    Ok(value)
+}
+
+fn scan_lines(text: &str) -> Result<Vec<Line>, String> {
+    let mut lines: Vec<Line> = Vec::new()
+    let mut number = 0
+    for raw in text.split("\n") {
+        number += 1
+        let bytes = raw.as_bytes()
+        let mut indent = 0
+        while indent < bytes.len() && bytes[indent] == b' ' {
+            indent += 1
+        }
+        if indent < bytes.len() && bytes[indent] == b'\t' {
+            return Err(format("line {number}: a tab after indentation is not YAML"))
+        }
+        let body = &raw[indent..]
+        let trimmed = strip_comment(body, number)?.trim_end()
+        if trimmed.is_empty() {
+            continue
+        }
+        lines.push(Line { indent, text: trimmed.to_string(), number })
+    }
+    Ok(lines)
+}
+
+fn strip_comment(body: &str, number: usize) -> Result<&str, String> {
+    let bytes = body.as_bytes()
+    let mut quote: u8 = 0
+    let mut i = 0
+    while i < bytes.len() {
+        let byte = bytes[i]
+        if quote == 34 {
+            if byte == b'\\' {
+                i += 2
+                continue
+            }
+            if byte == b'"' {
+                quote = 0
+            }
+        } else if quote == 39 {
+            if byte == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2
+                    continue
+                }
+                quote = 0
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = byte
+        } else if byte == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
+            return Ok(&body[..i])
+        }
+        i += 1
+    }
+    if quote != 0 {
+        return Err(format("line {number}: a quoted scalar is not closed"))
+    }
+    Ok(body)
+}
+
+fn is_seq_item(text: &str) -> bool {
+    text == "-" || text.starts_with("- ")
+}
+
+fn parse_block(lines: &mut Vec<Line>, start: usize, indent: usize) -> Result<
+    (Value, usize),
+    String,
+> {
+    if is_seq_item(lines[start].text.as_str()) {
+        parse_seq(lines, start, indent)
+    } else {
+        parse_map(lines, start, indent)
+    }
+}
+
+fn parse_seq(lines: &mut Vec<Line>, start: usize, indent: usize) -> Result<(Value, usize), String> {
+    let mut items: Vec<Value> = Vec::new()
+    let mut i = start
+    while i < lines.len() && lines[i].indent == indent && is_seq_item(lines[i].text.as_str()) {
+        // Owned: a dash-line item rewrites `lines[i]` in place.
+        let text = lines[i].text.clone()
+        let number = lines[i].number
+        let rest = text[1..].trim()
+        if rest.is_empty() {
+            if i + 1 < lines.len() && lines[i + 1].indent > indent {
+                let inner = lines[i + 1].indent
+                let (child, next) = parse_block(lines, i + 1, inner)?
+                items.push(child)
+                i = next
+            } else {
+                items.push(Value::Null)
+                i += 1
+            }
+            continue
+        }
+        if is_seq_item(rest) {
+            // `- - x`: the inner sequence starts at the second dash's column.
+            let column = indent + text.len() - rest.len()
+            lines[i] = Line { indent: column, text: rest.to_string(), number }
+            let (child, next) = parse_seq(lines, i, column)?
+            items.push(child)
+            i = next
+            continue
+        }
+        if split_key(rest) != None {
+            // `- key: value`: the item is a mapping whose keys start at the
+            // column after `- `, two further than the dash.
+            lines[i] = Line { indent: indent + 2, text: rest.to_string(), number }
+            let (child, next) = parse_map(lines, i, indent + 2)?
+            items.push(child)
+            i = next
+            continue
+        }
+        items.push(parse_scalar(rest, number)?)
+        i += 1
+    }
+    Ok((Value::Seq(items), i))
+}
+
+fn parse_map(lines: &mut Vec<Line>, start: usize, indent: usize) -> Result<(Value, usize), String> {
+    let mut pairs: Vec<(String, Value)> = Vec::new()
+    let mut i = start
+    while i < lines.len() && lines[i].indent == indent && !is_seq_item(lines[i].text.as_str()) {
+        let number = lines[i].number
+        let Some((key, rest)) = split_key(lines[i].text.as_str()) else {
+            return Err(format("line {number}: expected `key: value`"))
+        }
+        let rest = rest.to_string()
+        let value = if rest.is_empty() {
+            if i + 1 < lines.len() && lines[i + 1].indent > indent {
+                let inner = lines[i + 1].indent
+                let (child, next) = parse_block(lines, i + 1, inner)?
+                i = next
+                child
+            } else if i + 1 < lines.len() && lines[i + 1].indent == indent &&
+                is_seq_item(lines[i + 1].text.as_str()) {
+                let (child, next) = parse_seq(lines, i + 1, indent)?
+                i = next
+                child
+            } else {
+                i += 1
+                Value::Null
+            }
+        } else {
+            i += 1
+            parse_scalar(rest.as_str(), number)?
+        }
+        pairs.push((key, value))
+    }
+    Ok((Value::Map(pairs), i))
+}
+
+/// Splits a mapping entry into its unquoted key and the trimmed value text
+/// after the `:` (both empty-safe); `None` when the line is no entry.
+fn split_key(text: &str) -> Option<(String, &str)> {
+    let bytes = text.as_bytes()
+    let mut quote: u8 = 0
+    let mut i = 0
+    while i < bytes.len() {
+        let byte = bytes[i]
+        if quote == 34 {
+            if byte == b'\\' {
+                i += 2
+                continue
+            }
+            if byte == b'"' {
+                quote = 0
+            }
+        } else if quote == 39 {
+            if byte == b'\'' {
+                quote = 0
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            if i != 0 {
+                return None
+            }
+            quote = byte
+        } else if byte == b':' && (i + 1 == bytes.len() || bytes[i + 1] == b' ') {
+            let raw_key = text[..i].trim()
+            if raw_key.is_empty() {
+                return None
+            }
+            let key = match unquote(raw_key, 0) {
+                Ok(text) if raw_key.starts_with('"') || raw_key.starts_with('\'') => text
+                _ => raw_key.to_string()
+            }
+            return Some((key, text[i + 1..].trim()))
+        }
+        i += 1
+    }
+    None
+}
+
+fn parse_scalar(text: &str, number: usize) -> Result<Value, String> {
+    if text.starts_with("[") || text.starts_with("{") {
+        return parse_flow(text, number)
+    }
+    if text.starts_with("|") || text.starts_with(">") || text.starts_with("&") ||
+        text.starts_with("*") ||
+        text.starts_with("!") {
+        return Err(
+            format(
+                "line {number}: anchors, aliases, tags and block scalars are not in this YAML subset",
+            ),
+        )
+    }
+    if text.starts_with('"') || text.starts_with('\'') {
+        return Ok(Value::Str(unquote(text, number)?))
+    }
+    match text {
+        "null" | "Null" | "NULL" | "~" => Ok(Value::Null)
+        "true" | "True" | "TRUE" => Ok(Value::Bool(true))
+        "false" | "False" | "FALSE" => Ok(Value::Bool(false))
+        _ => {
+            match text.parse::<i64>() {
+                Ok(value) => return Ok(Value::Int(value))
+                Err(_) => {}
+            }
+            if text.contains(".") || text.contains("e") || text.contains("E") {
+                match text.parse::<f64>() {
+                    Ok(value) => return Ok(Value::Float(value))
+                    Err(_) => {}
+                }
+            }
+            Ok(Value::Str(text.to_string()))
+        }
+    }
+}
+
+/// A flow collection: `[]`, `{}`, `[a, b, c]`, `[a, [b]]`; keys unquoted.
+fn parse_flow(text: &str, number: usize) -> Result<Value, String> {
+    let bytes = text.as_bytes()
+    if text == "[]" {
+        return Ok(Value::Seq(Vec::new()))
+    }
+    if text == "{}" {
+        return Ok(Value::Map(Vec::new()))
+    }
+    if bytes[0] == b'[' && bytes[bytes.len() - 1] == b']' {
+        let inner = text[1..text.len() - 1].trim()
+        let mut items: Vec<Value> = Vec::new()
+        for part in split_flow(inner, number)? {
+            let part = part.trim()
+            if part.is_empty() {
+                continue
+            }
+            items.push(parse_scalar(part, number)?)
+        }
+        return Ok(Value::Seq(items))
+    }
+    Err(format("line {number}: only `[]` flow mappings are supported, not {text}"))
+}
+
+fn split_flow(inner: &str, number: usize) -> Result<Vec<&str>, String> {
+    let mut parts: Vec<&str> = Vec::new()
+    let bytes = inner.as_bytes()
+    let mut depth = 0
+    let mut quote: u8 = 0
+    let mut start = 0
+    let mut i = 0
+    while i < bytes.len() {
+        let byte = bytes[i]
+        if quote == 34 {
+            if byte == b'\\' {
+                i += 2
+                continue
+            }
+            if byte == b'"' {
+                quote = 0
+            }
+        } else if quote == 39 {
+            if byte == b'\'' {
+                quote = 0
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = byte
+        } else if byte == b'[' || byte == b'{' {
+            depth += 1
+        } else if byte == b']' || byte == b'}' {
+            if depth == 0 {
+                return Err(
+                    format("line {number}: unbalanced `{}` in a flow collection", byte as char),
+                )
+            }
+            depth -= 1
+        } else if byte == b',' && depth == 0 {
+            parts.push(&inner[start..i])
+            start = i + 1
+        }
+        i += 1
+    }
+    if quote != 0 || depth != 0 {
+        return Err(format("line {number}: a flow collection is not closed"))
+    }
+    parts.push(&inner[start..])
+    Ok(parts)
+}
+
+fn unquote(text: &str, number: usize) -> Result<String, String> {
+    if text.len() < 2 {
+        return Err(format("line {number}: a quoted scalar is not closed"))
+    }
+    let quote = text.as_bytes()[0]
+    if text.as_bytes()[text.len() - 1] != quote {
+        return Err(format("line {number}: a quoted scalar is not closed"))
+    }
+    let inner = &text[1..text.len() - 1]
+    if quote == 39 {
+        return Ok(inner.replace("''", "'"))
+    }
+    let mut out = String::new()
+    let chars: Vec<char> = inner.chars().collect()
+    let mut i = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c != '\\' {
+            out.push(c)
+            i += 1
+            continue
+        }
+        i += 1
+        if i >= chars.len() {
+            return Err(format("line {number}: a backslash ends a quoted scalar"))
+        }
+        let escape = chars[i]
+        i += 1
+        match escape {
+            'n' => out.push('\n')
+            't' => out.push('\t')
+            'r' => out.push('\r')
+            '0' => out.push('\0')
+            '"' => out.push('"')
+            '\\' => out.push('\\')
+            'u' => {
+                if i + 4 > chars.len() {
+                    return Err(format("line {number}: a `\\u` escape needs four hex digits"))
+                }
+                let mut code: u32 = 0
+                for _ in 0..4 {
+                    let digit = chars[i]
+                    i += 1
+                    let value = match digit.to_digit(16) {
+                        Some(value) => value
+                        None => return Err(format("line {number}: `{digit}` is not a hex digit"))
+                    }
+                    code = (code << 4) | value
+                }
+                match char::from_u32(code) {
+                    Some(found) => out.push(found)
+                    None => return Err(format("line {number}: `\\u{code:04x}` is not a character"))
+                }
+            }
+            other => return Err(format("line {number}: unknown escape `\\{other}`"))
+        }
+    }
+    Ok(out)
+}
+
+/// Writes `value` as YAML in the subset `parse` reads.
+pub fn to_yaml(value: &Value) -> String {
+    match value {
+        Value::Map(pairs) => {
+            if pairs.is_empty() {
+                return "{}\n".to_string()
+            }
+            let mut out = String::new()
+            emit(value, 0, &mut out)
+            out
+        }
+        Value::Seq(items) => {
+            if items.is_empty() {
+                return "[]\n".to_string()
+            }
+            let mut out = String::new()
+            emit(value, 0, &mut out)
+            out
+        }
+        _ => format("{}\n", scalar_text(value))
+    }
+}
+
+fn emit(value: &Value, indent: usize, out: &mut String) {
+    match value {
+        Value::Map(pairs) => {
+            for (key, item) in pairs.iter() {
+                push_indent(out, indent)
+                out.push_str(&key_text(key.as_str()))
+                out.push(':')
+                match item {
+                    Value::Map(inner) if inner.is_empty() => {
+                        out.push_str(" {}\n")
+                    }
+                    Value::Map(inner) => {
+                        out.push('\n')
+                        emit(item, indent + 2, out)
+                    }
+                    Value::Seq(inner) if inner.is_empty() => {
+                        out.push_str(" []\n")
+                    }
+                    Value::Seq(inner) => {
+                        out.push('\n')
+                        emit(item, indent + 2, out)
+                    }
+                    _ => {
+                        out.push(' ')
+                        out.push_str(&scalar_text(item))
+                        out.push('\n')
+                    }
+                }
+            }
+        }
+        Value::Seq(items) => {
+            for item in items.iter() {
+                push_indent(out, indent)
+                match item {
+                    Value::Map(inner) if inner.is_empty() => out.push_str("- {}\n")
+                    Value::Seq(inner) if inner.is_empty() => out.push_str("- []\n")
+                    Value::Map(_) | Value::Seq(_) => {
+                        out.push_str("-\n")
+                        emit(item, indent + 2, out)
+                    }
+                    _ => {
+                        out.push_str("- ")
+                        out.push_str(&scalar_text(item))
+                        out.push('\n')
+                    }
+                }
+            }
+        }
+        _ => {
+            push_indent(out, indent)
+            out.push_str(&scalar_text(value))
+            out.push('\n')
+        }
+    }
+}
+
+fn push_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ')
+    }
+}
+
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string()
+        Value::Bool(true) => "true".to_string()
+        Value::Bool(false) => "false".to_string()
+        Value::Int(number) => format("{number}")
+        Value::Float(number) => format("{number:?}")
+        Value::Str(text) => quote_text(text.as_str())
+        Value::Seq(_) | Value::Map(_) => {
+            let mut inner = String::new()
+            emit(value, 0, &mut inner)
+            inner.trim().to_string()
+        }
+    }
+}
+
+fn quote_text(text: &str) -> String {
+    if plain_safe(text) {
+        return text.to_string()
+    }
+    let mut out = String::with_capacity(text.len() + 2)
+    out.push('"')
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\t' => out.push_str("\\t")
+            '\r' => out.push_str("\\r")
+            other => out.push(other)
+        }
+    }
+    out.push('"')
+    out
+}
+
+fn key_text(key: &str) -> String {
+    quote_text(key)
+}
+
+fn plain_safe(text: &str) -> bool {
+    if text.is_empty() || text == "-" || text.starts_with("- ") || text.starts_with("---") ||
+        text == "..." ||
+        parse_scalar(text, 0) != Ok(Value::Str(text.to_string())) ||
+        text.starts_with(" ") ||
+        text.ends_with(" ") {
+        return false
+    }
+    if text.parse::<i64>().is_ok() || text.parse::<f64>().is_ok() {
+        return false
+    }
+    for c in text.chars() {
+        let plain = c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' ||
+            c == '+' ||
+            c == ' '
+        if !plain {
+            return false
+        }
+    }
+    !text.contains(": ") && !text.contains(" #")
+}
+
+#[test]
+fn parse_reads_a_nested_document_with_comments() {
+    let text = "# config\nname: web  # the name\nport: 8080\nratio: 0.5\nenabled: true\nempty:\n"
+    let value = parse(text).unwrap()
+    assert(value.get("name").unwrap().as_str() == Some("web"), "name")
+    assert(value.get("port").unwrap().as_i64() == Some(8080), "port")
+    assert(value.get("ratio").unwrap().as_f64() == Some(0.5), "ratio")
+    assert(value.get("enabled").unwrap().as_bool() == Some(true), "bool")
+    assert(value.get("empty").unwrap().is_null(), "empty is null")
+    assert(value.get("missing") == None, "missing")
+}
+
+#[test]
+fn nested_maps_and_sequences_by_indentation() {
+    let text = "server:\n  host: localhost\n  ports:\n    - 80\n    - 443\ntags:\n  - web\n  - ops\n"
+    let value = parse(text).unwrap()
+    assert(value.at_path(&["server", "host"]).unwrap().as_str() == Some("localhost"), "host")
+    let ports = value.at_path(&["server", "ports"]).unwrap().as_seq().unwrap()
+    assert(ports.len() == 2, "two ports")
+    assert(ports[1].as_i64() == Some(443), "443")
+    let tags = value.get("tags").unwrap().as_seq().unwrap()
+    assert(tags[0].as_str() == Some("web"), "web")
+    assert(tags.len() == 2, "two tags")
+}
+
+#[test]
+fn sequence_items_can_be_mappings() {
+    let text = "users:\n  - name: ada\n    role: admin\n  - name: bob\n    role: guest\n"
+    let value = parse(text).unwrap()
+    let users = value.get("users").unwrap().as_seq().unwrap()
+    assert(users.len() == 2, "two users")
+    assert(users[0].get("name").unwrap().as_str() == Some("ada"), "ada")
+    assert(users[1].get("role").unwrap().as_str() == Some("guest"), "guest")
+}
+
+#[test]
+fn quoted_scalars_keep_escapes_and_colons() {
+    let value = parse(
+        "title: 'it''s: # not a comment'\nmsg: \"a\\nb\\u00e9\\t\\\"c\"\n\"key: x\": 1\n",
+    ).unwrap()
+    assert(value.get("title").unwrap().as_str() == Some("it's: # not a comment"), "single")
+    assert(value.get("msg").unwrap().as_str() == Some("a\nb\u{e9}\t\"c"), "double")
+    assert(value.get("key: x").unwrap().as_i64() == Some(1), "quoted key")
+}
+
+#[test]
+fn flow_sequences_and_empty_collections() {
+    let value = parse("list: [a, 2, true, \"x,y\"]\nempty: []\nnone: {}\n").unwrap()
+    let list = value.get("list").unwrap().as_seq().unwrap()
+    assert(list.len() == 4, "four items")
+    assert(list[1].as_i64() == Some(2), "2")
+    assert(list[3].as_str() == Some("x,y"), "quoted comma")
+    assert(value.get("empty").unwrap().as_seq().unwrap().len() == 0, "empty seq")
+    assert(value.get("none").unwrap().as_map().unwrap().len() == 0, "empty map")
+}
+
+#[test]
+fn unsupported_or_malformed_input_is_refused() {
+    assert(parse("a: |\n  text\n").is_err(), "block scalar")
+    assert(parse("a: &anchor 1\n").is_err(), "anchor")
+    assert(parse("a: \"unclosed\n").is_err(), "unclosed quote")
+    assert(parse("a: 1\n  b: 2\n").is_err(), "unexpected indentation")
+    assert(parse("a: [1, 2\n").is_err(), "unclosed flow")
+}
+
+#[test]
+fn emit_round_trips_through_parse() {
+    let text = "name: web\nserver:\n  host: localhost\n  ports:\n    - 80\n    - 443\ntags: []\nnote: \"a: b\\nc\"\nempty: null\nflag: false\nratio: 0.25\n"
+    let original = parse(text).unwrap()
+    let emitted = to_yaml(&original)
+    let again = parse(emitted.as_str()).unwrap()
+    assert_eq(again, original)
+    assert(emitted.contains("ports:\n    - 80\n"), emitted.as_str())
+    assert(emitted.contains("tags: []\n"), emitted.as_str())
+}
+
+#[test]
+fn to_yaml_quotes_what_plain_cannot_carry() {
+    let value = Value::Map(
+        vec![
+            (String::from("num"), Value::Str("123".to_string())),
+            (String::from("word"), Value::Str("plain".to_string())),
+            (String::from("colon"), Value::Str("a: b".to_string())),
+            (String::from("empty"), Value::Str("".to_string())),
+            (String::from("seq"), Value::Seq(vec![Value::Int(1), Value::Seq(Vec::new())])),
+        ],
+    )
+    let text = to_yaml(&value)
+    assert(text.contains("num: \"123\"\n"), text.as_str())
+    assert(text.contains("word: plain\n"), text.as_str())
+    assert(text.contains("colon: \"a: b\"\n"), text.as_str())
+    assert(text.contains("empty: \"\"\n"), text.as_str())
+    assert(parse(text.as_str()).unwrap().get("num").unwrap().as_str() == Some("123"), text.as_str())
+    assert(
+        parse(text.as_str()).unwrap().get("seq").unwrap().as_seq().unwrap().len() == 2,
+        text.as_str(),
+    )
+}
+
+#[test]
+fn unquoted_keys_are_not_unquoted() {
+    let value = parse("status: ok\n").unwrap()
+    assert(value.get("status").unwrap().as_str() == Some("ok"), "status")
+}
+
+#[test]
+fn a_sequence_may_sit_at_its_keys_indentation() {
+    let value = parse("a:\n- 1\n- 2\nb: 3\n").unwrap()
+    assert(value.get("a").unwrap().as_seq().unwrap().len() == 2, "two items")
+    assert(value.get("b").unwrap().as_i64() == Some(3), "b")
+}
+
+#[test]
+fn a_nested_sequence_opens_on_the_dash_line() {
+    let value = parse("- - 1\n  - 2\n- 3\n").unwrap()
+    let items = value.as_seq().unwrap()
+    assert(items.len() == 2, "two items")
+    assert(items[0].as_seq().unwrap().len() == 2, "nested")
+}
+
+#[test]
+fn hostile_values_round_trip_everywhere() {
+    let strings = [
+        "",
+        "a",
+        "- a",
+        "-",
+        "- - 1",
+        "---",
+        "...",
+        "0x10",
+        "1",
+        "1.0",
+        "1e5",
+        "inf",
+        "null",
+        "Null",
+        "NULL",
+        "~",
+        "true",
+        "True",
+        "FALSE",
+        "a: b",
+        "a:",
+        ":",
+        "a #b",
+        "#",
+        " a",
+        "a ",
+        "[a]",
+        "{a: 1}",
+        "|",
+        ">",
+        "&a",
+        "*a",
+        "!a",
+        "\"q\"",
+        "'q'",
+        "it's",
+        "a\\b",
+        "a\nb",
+        "a\tb",
+        "a\rb",
+        "\u{e9}\u{4e16}",
+        "? a",
+        "%",
+        "@",
+    ]
+    for text in strings {
+        let scalar = Value::Str(text.to_string())
+        let values = [
+            scalar.clone(),
+            Value::Seq(vec![scalar.clone(), scalar.clone()]),
+            Value::Seq(vec![Value::Seq(vec![scalar.clone()])]),
+            Value::Map(vec![(String::from("k"), scalar.clone())]),
+            Value::Map(vec![(text.to_string(), Value::Int(1))]),
+        ]
+        for value in values {
+            let yaml = to_yaml(&value)
+            assert(parse(yaml.as_str()) == Ok(value.clone()), format("{value:?} as {yaml:?}"))
+        }
+    }
+}
+
+#[test]
+fn floats_stay_floats() {
+    for number in [1.0, -0.0, 0.5, 1e20, 1e-7] {
+        let value = Value::Float(number)
+        let yaml = to_yaml(&value)
+        assert(parse(yaml.as_str()) == Ok(value.clone()), yaml.as_str())
+    }
+    assert(to_yaml(&Value::Float(1.0)) == "1.0\n", "1.0")
+}
+
+#[test]
+fn dash_line_items_parse_in_linear_time() {
+    let mut text = String::new()
+    for _ in 0..40000 {
+        text.push_str("- - 1\n- k: 1\n")
+    }
+    let started = std::time::Instant::now()
+    let value = parse(text.as_str()).unwrap()
+    assert(value.as_seq().unwrap().len() == 80000, "items")
+    assert(started.elapsed().as_secs() < 5, "quadratic")
+}

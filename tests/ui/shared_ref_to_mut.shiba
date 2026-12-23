@@ -1,0 +1,34 @@
+// A `&` never coerces to a `&mut`, not even while it unsizes.
+trait Bump {
+    fn bump(&mut self)
+}
+
+struct C {
+    n: i64
+}
+
+impl Bump for C {
+    fn bump(&mut self) {
+        self.n += 1
+    }
+}
+
+fn take(d: &mut dyn Bump) {
+    d.bump()
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    let s: &mut [i64] = &a //~ E0710 22:25
+    s[0] = 9
+    let mut c = C { n: 1 }
+    let d: &mut dyn Bump = &c //~ E0710 25:28
+    d.bump()
+    take(&c) //~ E0710 27:10
+    take(&mut c)
+    let mut b = [1, 2]
+    let t: &mut [i64] = &mut b
+    t[0] = 3
+    let u: &[i64] = &mut b
+    println("{u:?}")
+}

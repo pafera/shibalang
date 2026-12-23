@@ -1,0 +1,4 @@
+//! Names itself `pkg::` and its dependency by name, whatever the root calls it.
+pub fn get() -> i32 {
+    pkg::status::ok() + codec::shift()
+}

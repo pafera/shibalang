@@ -1,0 +1,364 @@
+//! The drag-and-drop payload's decoder, and the window's shape.
+//!
+//! The decoder is pure — it reads the bytes `csrc/shiba_webview.c` writes and
+//! returns a `DropEvent` — so it runs with no window, no display and no
+//! AppKit. That is the whole point of fixing the encoding in C rather than
+//! reading AppKit's objects directly: the part of the drag path that can be
+//! wrong in a way a compiler cannot see is testable in the gate.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::DropError
+use pkg::DropEvent
+use pkg::decode
+use pkg::encode
+
+/// One path's bytes: a u32 length and its UTF-8.
+fn path_bytes(out: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes()
+    push_u32(out, u32::saturating_from(bytes.len()))
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(bytes[at])
+        at += 1
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.push((value & 0xFF) as u8)
+    out.push(((value >> 8) & 0xFF) as u8)
+    out.push(((value >> 16) & 0xFF) as u8)
+    out.push(((value >> 24) & 0xFF) as u8)
+}
+
+/// An i32 as its two's-complement bytes: a negative coordinate is not a clamp
+/// to zero, which `saturating_from` would make it.
+fn push_i32(out: &mut Vec<u8>, value: i32) {
+    let bytes = value.to_le_bytes()
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(bytes[at])
+        at += 1
+    }
+}
+
+/// An Enter or Drop payload with `paths` at `(x, y)`.
+fn with_paths(kind: u8, paths: &[&str], x: i32, y: i32) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    out.push(kind)
+    push_u32(&mut out, u32::saturating_from(paths.len()))
+    let mut at = 0
+    while at < paths.len() {
+        path_bytes(&mut out, paths[at])
+        at += 1
+    }
+    push_i32(&mut out, x)
+    push_i32(&mut out, y)
+    out
+}
+
+/// An Over payload at `(x, y)`, which carries no paths.
+fn with_point(kind: u8, x: i32, y: i32) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    out.push(kind)
+    push_i32(&mut out, x)
+    push_i32(&mut out, y)
+    out
+}
+
+#[test]
+fn an_enter_carries_its_paths_and_point() {
+    let bytes = with_paths(101, &["/tmp/a.png", "/tmp/b c.png"], 12, 34)
+    match decode(&bytes) {
+        Ok(DropEvent::Enter { paths, x, y }) => {
+            assert_eq(paths.len(), 2)
+            assert_eq(paths[0], "/tmp/a.png")
+            assert_eq(paths[1], "/tmp/b c.png")
+            assert_eq(x, 12)
+            assert_eq(y, 34)
+        }
+        other => assert(false, format("expected Enter, got {other:?}"))
+    }
+}
+
+#[test]
+fn an_over_carries_a_point_and_no_paths() {
+    match decode(&with_point(111, 7, 8)) {
+        Ok(DropEvent::Over { x, y }) => {
+            assert_eq(x, 7)
+            assert_eq(y, 8)
+        }
+        other => assert(false, format("expected Over, got {other:?}"))
+    }
+}
+
+#[test]
+fn a_drop_carries_its_paths_and_point() {
+    match decode(&with_paths(100, &["/tmp/one"], 1, 2)) {
+        Ok(DropEvent::Drop { paths, x, y }) => {
+            assert_eq(paths.len(), 1)
+            assert_eq(paths[0], "/tmp/one")
+            assert_eq(x, 1)
+            assert_eq(y, 2)
+        }
+        other => assert(false, format("expected Drop, got {other:?}"))
+    }
+}
+
+#[test]
+fn a_leave_carries_nothing_but_its_kind() {
+    let bytes: Vec<u8> = vec![108]
+    assert_eq(decode(&bytes), Ok(DropEvent::Leave))
+}
+
+#[test]
+fn an_enter_with_no_paths_is_still_an_enter() {
+    match decode(&with_paths(101, &[], 0, 0)) {
+        Ok(DropEvent::Enter { paths, x, y }) => {
+            assert_eq(paths.len(), 0)
+            assert_eq(x, 0)
+            assert_eq(y, 0)
+        }
+        other => assert(false, format("expected Enter, got {other:?}"))
+    }
+}
+
+#[test]
+fn negative_coordinates_survive_the_round_trip() {
+    match decode(&with_point(111, -5, -400)) {
+        Ok(DropEvent::Over { x, y }) => {
+            assert_eq(x, -5)
+            assert_eq(y, -400)
+        }
+        other => assert(false, format("expected Over, got {other:?}"))
+    }
+}
+
+#[test]
+fn a_path_outside_ascii_decodes_as_utf8() {
+    match decode(&with_paths(100, &["/tmp/naïve—ü.png"], 0, 0)) {
+        Ok(DropEvent::Drop { paths, .. }) => assert_eq(paths[0], "/tmp/naïve—ü.png")
+        other => assert(false, format("expected Drop, got {other:?}"))
+    }
+}
+
+#[test]
+fn a_truncated_payload_is_an_error_not_a_panic() {
+    let bytes = with_paths(101, &["/tmp/a.png"], 1, 2)
+    let mut at = 0
+    while at < bytes.len() {
+        assert(decode(&bytes[..at]).is_err(), format("{at} bytes should not decode"))
+        at += 1
+    }
+}
+
+#[test]
+fn an_unknown_kind_is_an_error() {
+    assert(decode(&[120]).is_err(), "120 is not a drop kind")
+    assert(decode(&[]).is_err(), "an empty payload has no kind")
+}
+
+#[test]
+fn a_length_past_the_payload_is_an_error() {
+    // One path whose declared length is 9 but only 3 bytes follow.
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.push(100)
+    push_u32(&mut bytes, 1)
+    push_u32(&mut bytes, 9)
+    bytes.push(97)
+    bytes.push(98)
+    bytes.push(99)
+    push_i32(&mut bytes, 0)
+    push_i32(&mut bytes, 0)
+    assert(decode(&bytes).is_err(), "the length runs past the end")
+}
+
+#[test]
+fn a_huge_path_count_is_an_error_not_a_hang() {
+    // A count of 0xffffffff with no paths behind it: the decoder must give up
+    // on the first missing length, not try to reserve four billion entries.
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.push(100)  // DROP_DROP
+    bytes.extend_from_slice(&[255u8, 255, 255, 255])
+    match decode(&bytes) {
+        Err(DropError::Truncated(_)) => {}
+        other => panic(format("expected Truncated, got {other:?}").as_str())
+    }
+}
+
+#[test]
+fn a_huge_path_length_is_an_error_not_a_wrap() {
+    // The classic: `at + len` wraps on a 32-bit usize and the bounds check
+    // passes, so the slice is out of range. `checked_add` is what stops it.
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.push(100)  // DROP_DROP
+    bytes.extend_from_slice(&[1u8, 0, 0, 0])
+    bytes.extend_from_slice(&[255u8, 255, 255, 255])
+    bytes.extend_from_slice(b"x")
+    match decode(&bytes) {
+        Err(DropError::Truncated(_)) => {}
+        other => panic(format("expected Truncated, got {other:?}").as_str())
+    }
+}
+
+#[test]
+fn a_path_that_is_not_utf8_is_an_error() {
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.push(100)
+    push_u32(&mut bytes, 1)
+    push_u32(&mut bytes, 2)
+    bytes.push(0xFF)
+    bytes.push(0xFE)
+    push_i32(&mut bytes, 0)
+    push_i32(&mut bytes, 0)
+    assert(decode(&bytes).is_err(), "0xFF 0xFE is not UTF-8")
+}
+
+#[test]
+fn trailing_bytes_after_a_leave_are_an_error() {
+    // A payload that says one thing and carries another is not a payload this
+    // decoder guesses about.
+    assert(decode(&[108, 0, 0, 0, 0]).is_err(), "leave takes no arguments")
+}
+
+/// The `Vec<String>` a `DropEvent` carries.
+fn strings(items: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    let mut at = 0
+    while at < items.len() {
+        out.push(String::from(items[at]))
+        at += 1
+    }
+    out
+}
+
+#[test]
+fn the_encoder_and_the_decoder_agree() {
+    let bytes = encode(
+        DropEvent::Drop { paths: strings(&["/tmp/a.png", "/tmp/b.png"]), x: -3, y: 9 },
+    )
+    match decode(&bytes) {
+        Ok(DropEvent::Drop { paths: read, x, y }) => {
+            assert_eq(read.len(), 2)
+            assert_eq(read[1], "/tmp/b.png")
+            assert_eq(x, -3)
+            assert_eq(y, 9)
+        }
+        other => assert(false, format("expected Drop, got {other:?}"))
+    }
+}
+
+#[test]
+fn every_event_kind_round_trips_through_the_encoder() {
+    let cases: Vec<DropEvent> = vec![
+        DropEvent::Enter { paths: strings(&["/a"]), x: 1, y: 2 },
+        DropEvent::Over { x: 3, y: 4 },
+        DropEvent::Drop { paths: strings(&["/b", "/c"]), x: 5, y: 6 },
+        DropEvent::Leave,
+    ]
+    let mut at = 0
+    while at < cases.len() {
+        let case = cases[at].clone()
+        assert_eq(decode(&encode(case.clone())), Ok(case))
+        at += 1
+    }
+}
+
+#[test]
+fn a_decode_error_names_the_byte_it_gave_up_at() {
+    match decode(&[120]) {
+        Err(DropError::UnknownKind(kind)) => assert_eq(kind, 120)
+        other => assert(false, format("expected UnknownKind, got {other:?}"))
+    }
+    match decode(&[101, 0, 0]) {
+        Err(DropError::Truncated(offset)) => assert_eq(offset, 1)
+        other => assert(false, format("expected Truncated, got {other:?}"))
+    }
+}
+
+#[test]
+fn a_closed_window_takes_no_navigation() {
+    // After `close` the handle must stop naming a web view to load into: the
+    // C side marks the state closed and `free` poisons the handle outright, so
+    // a later `navigate` is an `Err` rather than a write into a dead window.
+    // This needs a real window, so it asserts its shape off macOS and the
+    // ignored smoke test drives the live case on a Mac. On Windows it opens a
+    // real window and WebView2 process, so it runs only when SHIBA_WEBVIEW_SMOKE
+    // is set (step 8's acceptance suite is the ignored smoke tests).
+    #[cfg(target_os = "windows")]
+    if std::env::var("SHIBA_WEBVIEW_SMOKE").unwrap_or_default() != "1" {
+        println("windows: skipping a real window; set SHIBA_WEBVIEW_SMOKE=1 to run it")
+        return
+    }
+    match pkg::App::new("ShibaCode") {
+        Ok(app) => {
+            match pkg::Window::new(&app, "t", 320, 200) {
+                Ok(window) => {
+                    window.close()
+                    match window.navigate("about:blank") {
+                        Err(text) => assert(
+                            text.contains("closed"),
+                            format("the message should say why: {text}"),
+                        )
+                        Ok(()) => assert(false, "a closed window takes no navigation")
+                    }
+                    // A frame and a focus are refused too, not just ignored.
+                    assert_eq(window.frame(), None)
+                    assert(!window.focus(), "a closed window is not brought forward")
+                    // But the frame captured while it was live still answers:
+                    // a caller persisting its window after the run loop ends
+                    // (the close-button exit) reads it from here.
+                    match window.last_frame() {
+                        Some((_, _, w, h, zoomed)) => {
+                            assert(w > 0 && h > 0, "the captured frame has a size")
+                            assert(!zoomed, "a freshly opened window is not zoomed")
+                        }
+                        None => assert(false, "a closed window keeps its last frame")
+                    }
+                }
+                Err(text) => println("no window here, which is fine: {text}")
+            }
+        }
+        Err(text) => println("no window server here, which is fine: {text}")
+    }
+}
+
+#[test]
+fn a_stale_window_ref_is_not_brought_forward() {
+    // `WindowRef::focus` is what a helper's stdin thread dispatches to bring its
+    // window forward. A handle that names no window answers `false`
+    // rather than reaching whatever the allocator put at the old address.
+    let slot = Box::new(0u64)
+    let raw = Box::leak(slot) as *mut u64
+    let stale = pkg::WindowRef { handle: raw as usize as i64 }
+    assert(!stale.focus(), "a handle that names no window is not brought forward")
+    let none = pkg::WindowRef { handle: 0 }
+    assert(!none.focus(), "the null handle names no window")
+}
+
+#[test]
+fn a_window_size_of_zero_is_refused_before_appkit_is_touched() {
+    // The check runs in C, before any AppKit object exists, so it is an
+    // ordinary error even on a machine with no window server.
+    match pkg::App::new("ShibaCode") {
+        Ok(app) => {
+            match pkg::Window::new(&app, "t", 0, 100) {
+                Err(text) => assert(
+                    text.contains("positive"),
+                    format("the message should say why: {text}"),
+                )
+                Ok(_) => assert(false, "a zero-width window is not a window")
+            }
+        }
+        Err(text) => println("no window server here, which is fine: {text}")
+    }
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn read() -> Result<DropEvent, Error> {
+        Ok(decode(&[])?)
+    }
+    assert_eq(read().unwrap_err().to_string(), "drop payload ended at byte 0")
+}

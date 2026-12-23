@@ -1,0 +1,10 @@
+//! stdout:
+//! ok true
+//! exit: 0
+// `std::random` loads when only a path names it.
+
+fn main() {
+    let a = std::random::u64()
+    let b = std::random::u64()
+    println("ok {}", a != b)
+}

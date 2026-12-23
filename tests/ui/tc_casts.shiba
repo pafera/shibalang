@@ -1,0 +1,12 @@
+fn main() {
+    let a = 0 as &i32 //~ E0718 2:13
+    let b = 12345 as String //~ E0718 3:13
+    let c = 1114112 as char //~ E0101 4:13
+    let d = 55296 as char //~ E0101 5:13
+    let e = 2 as bool //~ E0718 6:13
+    let x: i32 = 66
+    let f = x as char //~ E0718 8:13
+    let ok = 65 as char
+    let p = 0 as *const i32
+    let n = 3 as f64
+}

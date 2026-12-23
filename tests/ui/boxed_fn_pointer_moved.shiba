@@ -1,0 +1,11 @@
+// Calling through a `Box<fn>` reads the box.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn main() {
+    let b: Box<fn(i64) -> i64> = Box::new(inc)
+    drop(b)
+    println("{}", b(1))
+//~ E0801 9:19
+}

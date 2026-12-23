@@ -1,0 +1,31 @@
+//! stdout:
+//! 3
+//! 11 12
+//! 1.5
+//! exit: 0
+struct Point {
+    x: i32
+    y: i32
+}
+
+struct Meters(f64)
+
+impl Point {
+    fn sum(&self) -> i32 {
+        self.x + self.y
+    }
+
+    fn shift(&mut self, by: i32) {
+        self.x = self.x + by
+        self.y = self.y + by
+    }
+}
+
+fn main() {
+    let mut point = Point { x: 1, y: 2 }
+    println("{}", point.sum())
+    point.shift(10)
+    println("{} {}", point.x, point.y)
+    let meters = Meters(1.5)
+    println("{:.1}", meters.0)
+}

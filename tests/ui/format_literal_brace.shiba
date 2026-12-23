@@ -1,0 +1,16 @@
+// A lone brace in a template points at itself and doubles it.
+fn main() {
+    let x = 1
+    println("a { b")
+//~ E0730 4:16
+//~ fix: {{
+    println("a } b")
+//~ E0730 7:16
+//~ fix: }}
+    let s = format("{x} and {")
+//~ E0730 10:29
+//~ fix: {{
+    println("json: {\"k\": {}}", x)
+//~ E0730 13:13
+    println("{s}")
+}

@@ -1,0 +1,46 @@
+//! windows: skip file watching is not ported yet (docs/windows.md)
+//! stdout:
+//! Create a
+//! Modify a
+//! Rename a
+//! Create b
+//! Remove b
+//! exit: 0
+//! wasm: skip fs::Watcher is Unsupported on wasm32-wasip1
+// `fs::Watcher` on a directory: one event per path per step.
+use std::fs::EventKind
+use std::fs::TempDir
+use std::fs::Watcher
+use std::time::Duration
+
+/// The events until 300 ms pass without one, a rename's old name first.
+fn step(watcher: &mut Watcher, root: &str) {
+    let mut seen = Vec::new()
+    while let Some(event) = watcher.recv_timeout(Duration::from_millis(300)).unwrap() {
+        let name = event.path.as_str().strip_prefix(root).unwrap().to_string()
+        let first = event.kind == EventKind::Rename
+        let line = format("{:?} {}", event.kind, &name[1..])
+        if first {
+            seen.insert(0, line)
+        } else {
+            seen.push(line)
+        }
+    }
+    for line in seen {
+        println("{line}")
+    }
+}
+
+fn main() {
+    let dir = TempDir::new().unwrap()
+    let root = dir.path().as_str().to_string()
+    let mut watcher = Watcher::new(root.as_str(), false).unwrap()
+    std::fs::write(format("{root}/a").as_str(), "x").unwrap()
+    step(&mut watcher, &root)
+    std::fs::write(format("{root}/a").as_str(), "xy").unwrap()
+    step(&mut watcher, &root)
+    std::fs::rename(format("{root}/a").as_str(), format("{root}/b").as_str()).unwrap()
+    step(&mut watcher, &root)
+    std::fs::remove_file(format("{root}/b").as_str()).unwrap()
+    step(&mut watcher, &root)
+}

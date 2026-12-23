@@ -1,0 +1,37 @@
+//! A closure whose arity differs from the `dyn Fn*` bound is its own error
+//! (rustc's E0593), not a lifetime relation that could not be made.
+
+fn let_form(v: i32) -> i32 {
+    let g: Box<dyn Fn(i32) -> i32> = Box::new(fn(x: i32, y: i32) -> i32 { x })
+    //~ E0814 5:38
+    g(v)
+}
+
+fn cast_form() {
+    let _g = Box::new(fn(x: i32, y: i32) -> i32 { x }) as Box<dyn Fn(i32) -> i32>
+//~ E0814 11:14
+}
+
+fn ref_form() {
+    let c = fn(x: i32, y: i32) -> i32 { x }
+    let _g: &dyn Fn(i32) -> i32 = &c
+    //~ E0814 17:35
+}
+
+fn named_box() {
+    let c = fn(x: i32, y: i32) -> i32 { x }
+    let _g: Box<dyn Fn(i32) -> i32> = Box::new(c)
+    //~ E0814 23:39
+}
+
+// Kept: the arity matches, and a wrong signature with the right arity is the
+// signature error it always was (E0710, rustc's E0308).
+fn same_arity(v: i32) -> i32 {
+    let g: Box<dyn Fn(i32) -> i32> = Box::new(fn(x: i32) -> i32 { x })
+    g(v)
+}
+fn wrong_type() {
+    let _g = Box::new(fn(x: i32) -> i64 { x as i64 }) as Box<dyn Fn(i32) -> i32>
+//~ E0744 34:14
+}
+fn main() {}

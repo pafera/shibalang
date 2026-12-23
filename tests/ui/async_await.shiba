@@ -1,0 +1,10 @@
+// `.await` is nothing: the call already returned (E0755).
+fn answer() -> i32 {
+    42
+}
+
+fn main() {
+    let n = answer().await //~ E0755 7:21
+    //~ fix:
+    println("{}", n + 0)
+}

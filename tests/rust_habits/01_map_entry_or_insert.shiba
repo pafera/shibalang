@@ -1,0 +1,2 @@
+use std::collections::Map
+fn main() { let mut m: Map<String, i32> = Map::new(); *m.entry("a".to_string()).or_insert(0) += 1; println!("{}", m.len()); }

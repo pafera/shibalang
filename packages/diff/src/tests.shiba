@@ -1,0 +1,319 @@
+// ! Goldens from the real `similar` 2.7: 43 cases (fixtures/similar.json)
+// ! and larger generated ones (fixtures/extra.json, tools/gen_extra.rs).
+use std::json
+use std::time::Duration
+
+use pkg::Op
+use pkg::Tag
+use pkg::changes
+use pkg::chars
+use pkg::counts
+use pkg::default_timeout
+use pkg::group_ops
+use pkg::hunks
+use pkg::lines
+use pkg::lines_ratio
+use pkg::lines_with
+use pkg::ratio
+use pkg::split_lines
+use pkg::unified
+use pkg::unified_plain
+
+fn same<T>(got: T, want: T, label: String) where T: PartialEq + Debug {
+    if got != want {
+        panic(&format("{label}: got {got:?}, want {want:?}"))
+    }
+}
+
+fn tag_letter(tag: Tag) -> &'static str {
+    match tag {
+        Tag::Equal => "E"
+        Tag::Delete => "D"
+        Tag::Insert => "I"
+        Tag::Replace => "R"
+    }
+}
+
+fn op_text(op: &Op) -> String {
+    format(
+        "{}{}-{}:{}-{}",
+        tag_letter(op.tag),
+        op.old_index,
+        op.old_end(),
+        op.new_index,
+        op.new_end(),
+    )
+}
+
+fn ops_text(ops: &Vec<Op>) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for op in ops {
+        parts.push(op_text(op))
+    }
+    parts.join(" ")
+}
+
+/// `["Equal", [0, 3], [0, 3]]` as the `op_text` form.
+fn golden_op(v: &json::Value) -> String {
+    let name = v.at(0).unwrap().as_str().unwrap()
+    let old = v.at(1).unwrap()
+    let new = v.at(2).unwrap()
+    let letter = &name[..1]
+    format(
+        "{letter}{}-{}:{}-{}",
+        old.at(0).unwrap().as_i64().unwrap(),
+        old.at(1).unwrap().as_i64().unwrap(),
+        new.at(0).unwrap().as_i64().unwrap(),
+        new.at(1).unwrap().as_i64().unwrap(),
+    )
+}
+
+fn golden_ops(v: &json::Value) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for op in v.as_array().unwrap() {
+        parts.push(golden_op(op))
+    }
+    parts.join(" ")
+}
+
+fn group_text(groups: &Vec<Vec<Op>>) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for g in groups {
+        parts.push(ops_text(g))
+    }
+    parts.join(" | ")
+}
+
+fn golden_groups(v: &json::Value) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for g in v.as_array().unwrap() {
+        parts.push(golden_ops(g))
+    }
+    parts.join(" | ")
+}
+
+/// Check every case of one golden file; returns how many were checked.
+fn check_file(text: &str, with_changes: bool) -> usize {
+    let doc = json::parse(text).unwrap()
+    let cases = doc.get("cases").unwrap().as_array().unwrap()
+    for case in cases {
+        let label = case.get_str("label").unwrap()
+        let a = case.get_str("old").unwrap()
+        let b = case.get_str("new").unwrap()
+        let want = case.get("expected").unwrap()
+        let wl = want.get("lines").unwrap()
+        let wc = want.get("chars").unwrap()
+        let ops = lines(a, b)
+        same(ops_text(&ops), golden_ops(wl.get("ops").unwrap()), format("{label}: line ops"))
+        same(
+            ops_text(&chars(a, b)),
+            golden_ops(wc.get("ops").unwrap()),
+            format("{label}: char ops"),
+        )
+        assert(
+            ratio(a, b) as f64 == wc.get("ratio").unwrap().as_f64().unwrap(),
+            &format("{label}: char ratio"),
+        )
+        assert(
+            lines_ratio(a, b) as f64 == wl.get("ratio").unwrap().as_f64().unwrap(),
+            &format("{label}: line ratio"),
+        )
+        let grouped = wl.get("grouped_ops").unwrap().as_object().unwrap()
+        for (ctx, groups) in grouped.iter() {
+            let n: usize = ctx.parse().unwrap()
+            same(
+                group_text(&group_ops(&ops, n)),
+                golden_groups(groups),
+                format("{label}: grouped_ops({n})"),
+            )
+            let hs = hunks(&ops, n)
+            same(hs.len(), groups.as_array().unwrap().len(), format("{label}: hunk count({n})"))
+        }
+        let uni = wl.get("unified").unwrap().as_object().unwrap()
+        for (key, golden) in uni.iter() {
+            let got = if key == "no_header_ctx3" {
+                unified_plain(a, b, 3)
+            } else {
+                let n: usize = key.parse().unwrap()
+                unified(a, b, n, "a/f", "b/f")
+            }
+            same(got, golden.as_str().unwrap().to_string(), format("{label}: unified {key}"))
+        }
+        let counts_want = wl.get("counts").unwrap()
+        let (added, removed) = counts(a, b)
+        same(added as i64, counts_want.get_i64("insert").unwrap(), format("{label}: added"))
+        same(removed as i64, counts_want.get_i64("delete").unwrap(), format("{label}: removed"))
+        if with_changes {
+            let got = changes(&ops)
+            let want_changes = wl.get("changes").unwrap().as_array().unwrap()
+            same(got.len(), want_changes.len(), format("{label}: change count"))
+            let old_lines = split_lines(a)
+            let new_lines = split_lines(b)
+            let mut i = 0
+            while i < got.len() {
+                let w = &want_changes[i]
+                let name = w.at(0).unwrap().as_str().unwrap()
+                let tag = match got[i].tag {
+                    pkg::ChangeTag::Equal => "equal"
+                    pkg::ChangeTag::Delete => "delete"
+                    pkg::ChangeTag::Insert => "insert"
+                }
+                same(tag, name, format("{label}: change {i} tag"))
+                let value = match (got[i].old_index, got[i].new_index) {
+                    (_, Some(n)) => new_lines[n]
+                    (Some(o), None) => old_lines[o]
+                    (None, None) => ""
+                }
+                same(value, w.at(3).unwrap().as_str().unwrap(), format("{label}: change {i} value"))
+                i += 1
+            }
+        }
+    }
+    cases.len()
+}
+
+#[test]
+fn the_oracle_cases_match_byte_for_byte() {
+    same(check_file(include_str("../fixtures/similar.json"), true), 43, "oracle case count")
+}
+
+#[test]
+fn the_generated_cases_match_byte_for_byte() {
+    let n = check_file(include_str("../fixtures/extra.json"), false)
+    assert(n >= 40, "the extra cases ran")
+}
+
+#[test]
+fn empty_inputs() {
+    same(lines("", "").len(), 0, "no ops for two empty strings")
+    same(unified("", "", 3, "a", "b"), "", "no diff, no header")
+    same(unified("", "x\n", 3, "a", "b"), "--- a\n+++ b\n@@ -0,0 +1 @@\n+x\n", "all added")
+    same(unified("x\n", "", 3, "a", "b"), "--- a\n+++ b\n@@ -1 +0,0 @@\n-x\n", "all removed")
+    same(counts("", "a\nb\n"), (2, 0), "counts of an addition")
+    assert(ratio("", "") == 1.0, "empty strings are identical")
+    assert(ratio("a", "") == 0.0, "nothing shared")
+}
+
+#[test]
+fn a_missing_final_newline_is_marked() {
+    same(
+        unified("a\nb", "a\nb\n", 3, "x", "y"),
+        "--- x\n+++ y\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n",
+        "old side lacks it",
+    )
+    same(
+        unified("a\nb\n", "a\nb", 3, "x", "y"),
+        "--- x\n+++ y\n@@ -1,2 +1,2 @@\n a\n-b\n+b\n\\ No newline at end of file\n",
+        "new side lacks it",
+    )
+    same(
+        unified("a\nb", "a\nc", 3, "x", "y"),
+        "--- x\n+++ y\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n",
+        "both sides lack it",
+    )
+}
+
+#[test]
+fn crlf_and_lone_cr_end_lines() {
+    same(split_lines("a\r\nb\rc\nd").len(), 4, "three terminator kinds and a tail")
+    same(split_lines("a\r\nb")[0], "a\r\n", "CRLF stays whole")
+    same(counts("a\r\nb\r\n", "a\nb\n"), (2, 2), "CRLF is not LF")
+    same(unified("a\r\nb\r\n", "a\r\nb\r\n", 3, "x", "y"), "", "identical CRLF text")
+}
+
+#[test]
+fn identical_and_total_rewrite() {
+    let text = "one\ntwo\nthree\n"
+    same(unified(text, text, 3, "a", "b"), "", "identical inputs")
+    same(lines(text, text).len(), 1, "one equal op")
+    assert(lines_ratio(text, text) == 1.0, "ratio of identical")
+    let ops = lines("a\nb\nc\n", "x\ny\nz\n")
+    same(ops_text(&ops), "R0-3:0-3", "one replace")
+    same(counts("a\nb\nc\n", "x\ny\nz\n"), (3, 3), "all replaced")
+    assert(lines_ratio("a\nb\nc\n", "x\ny\nz\n") == 0.0, "nothing shared")
+}
+
+#[test]
+fn unicode_is_diffed_by_char_not_byte() {
+    let ops = chars("héllo", "hello")
+    same(ops_text(&ops), "E0-1:0-1 R1-2:1-2 E2-5:2-5", "é is one char")
+    same(
+        unified("日本語\n", "日本語!\n", 3, "a", "b"),
+        "--- a\n+++ b\n@@ -1 +1 @@\n-日本語\n+日本語!\n",
+        "unicode lines",
+    )
+}
+
+#[test]
+fn a_timeout_still_gives_a_valid_script() {
+    let mut a = String::new()
+    let mut b = String::new()
+    for i in 0..3000 {
+        a.push_str(&format("a{i}\n"))
+        b.push_str(&format("b{i}\n"))
+    }
+    let ops = lines_with(&a, &b, Some(Duration::from_millis(1)))
+    let mut old = 0
+    let mut new = 0
+    for op in &ops {
+        same(op.old_index, old, "ops are contiguous in old")
+        same(op.new_index, new, "ops are contiguous in new")
+        old += op.old_len
+        new += op.new_len
+    }
+    same(old, 3000, "old is covered")
+    same(new, 3000, "new is covered")
+}
+
+fn covers(ops: &Vec<Op>, old_len: usize, new_len: usize) {
+    let mut old = 0
+    let mut new = 0
+    for op in ops {
+        same(op.old_index, old, "contiguous in old")
+        same(op.new_index, new, "contiguous in new")
+        old += op.old_len
+        new += op.new_len
+    }
+    same(old, old_len, "old covered")
+    same(new, new_len, "new covered")
+}
+
+#[test]
+fn the_default_deadline_bounds_a_worst_case_diff() {
+    // 20,000 x 20,000 lines with nothing in common: the unlimited search is quadratic.
+    let mut a = String::new()
+    let mut b = String::new()
+    for i in 0..20000 {
+        a.push_str(&format("a{i}\n"))
+        b.push_str(&format("b{i}\n"))
+    }
+    let start = std::time::Instant::now()
+    let ops = lines(&a, &b)
+    let took = start.elapsed()
+    covers(&ops, 20000, 20000)
+    assert(took < Duration::from_secs(4), &format("the default limit held: {took:?}"))
+    let start = std::time::Instant::now()
+    let text = unified(&a, &b, 3, "a", "b")
+    assert(!text.is_empty(), "a diff")
+    assert(start.elapsed() < Duration::from_secs(4), "unified is bounded too")
+    assert(default_timeout().is_some(), "a default is set")
+}
+
+#[test]
+fn under_the_limit_the_default_and_unlimited_agree() {
+    let mut a = String::new()
+    let mut b = String::new()
+    for i in 0..300 {
+        a.push_str(&format("line {}\n", i % 37))
+        b.push_str(&format("line {}\n", i * 7 % 41))
+    }
+    let limited = lines(&a, &b)
+    let free = lines_with(&a, &b, None)
+    same(limited.len(), free.len(), "same script")
+    for (x, y) in limited.iter().zip(free.iter()) {
+        same(x.old_index, y.old_index, "old")
+        same(x.new_index, y.new_index, "new")
+        same(x.old_len, y.old_len, "old len")
+        same(x.new_len, y.new_len, "new len")
+    }
+}

@@ -1,0 +1,29 @@
+use std::env
+
+fn main() {
+    let args = env::args()
+    let n = args[1].parse::<usize>().unwrap()
+    let mut composite: Vec<bool> = Vec::new()
+    for _ in 0..n + 1 {
+        composite.push(false)
+    }
+    let mut primes: Vec<usize> = Vec::new()
+    for i in 2..n + 1 {
+        if composite[i] {
+            continue
+        }
+        primes.push(i)
+        let mut j = i * i
+        while j <= n {
+            composite[j] = true
+            j += i
+        }
+    }
+    for row in primes.chunks(10) {
+        let words: Vec<String> = row.iter().map(
+            fn(p: &usize) -> String { format("{}", *p) },
+        ).collect()
+        println("{}", words.join(" "))
+    }
+    println("count {}", primes.len())
+}

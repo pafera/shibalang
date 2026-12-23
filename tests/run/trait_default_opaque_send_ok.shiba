@@ -1,0 +1,28 @@
+//! stdout:
+//! 1 2
+// A trait's default `-> impl Trait` body at a concrete `Self` whose
+// impl does not override it leaks `Send` and `Static`, as in Rust.
+use std::marker::Static
+
+trait Mk {
+    fn mk() -> impl Fn() -> i64 {
+        let n = 1
+        move fn() { n }
+    }
+    fn by(self) -> impl Fn() -> i64 {
+        let n = 2
+        move fn() { n }
+    }
+}
+
+struct S {}
+
+impl Mk for S {}
+
+fn sent<F>(f: F) -> i64 where F: Fn() -> i64 + Send + Static {
+    f()
+}
+
+fn main() {
+    println("{} {}", sent(<S as Mk>::mk()), sent(S {}.by()))
+}

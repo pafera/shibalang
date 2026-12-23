@@ -1,0 +1,104 @@
+// A trait path's lifetime-argument count in a body (rustc E0107).
+trait Ga<'a> {
+    fn g(&self, b: &'a str) -> usize
+}
+
+trait Qa {
+    fn q(&self) -> usize
+}
+
+trait Tw<'a, 'b> {
+    fn t(&self, a: &'a str, b: &'b str) -> usize
+}
+
+struct Z {}
+
+impl<'a> Ga<'a> for Z {
+    fn g(&self, b: &'a str) -> usize {
+        b.len()
+    }
+}
+
+impl Qa for Z {
+    fn q(&self) -> usize {
+        1
+    }
+}
+
+impl<'a, 'b> Tw<'a, 'b> for Z {
+    fn t(&self, a: &'a str, b: &'b str) -> usize {
+        a.len() + b.len()
+    }
+}
+
+// Rejected: one lifetime parameter, two written.
+fn ar03<'a, 'b>(x: &Z, s: &'a str) -> usize {
+    Ga::<'a, 'b>::g(x, s)
+//~ E0702 36:5
+}
+
+// Rejected: no lifetime parameter.
+fn ar20<'a>(x: &Z) -> usize {
+    Qa::<'a, u8>::q(x)
+//~ E0702 42:5
+//~ E0744 42:5
+//~ E0710 42:21
+}
+
+// Rejected: one lifetime parameter, two written.
+fn ar22<'a>(x: &Z, s: &'a str) -> usize {
+    <Z as Ga<'a, 'a>>::g(x, s)
+//~ E0702 50:5
+}
+
+// Rejected: two lifetime parameters, one written.
+fn ar33<'a, 'b>(x: &Z, a: &'a str, b: &'b str) -> usize {
+    Tw::<'b>::t(x, a, b)
+//~ E0702 56:5
+}
+
+// Accepted: the counts agree.
+fn ar_ok<'a, 'b>(x: &Z, a: &'a str, b: &'b str) -> usize {
+    Ga::<'a>::g(x, a) + <Z as Tw<'a, 'b>>::t(x, a, b) + Tw::<'a, 'b>::t(x, a, b)
+}
+
+trait Ca<'a> {
+    const N: usize
+}
+
+trait Cb<'a, 'b> {
+    const N: usize
+}
+
+impl<'a> Ca<'a> for Z {
+    const N: usize = 3
+}
+
+impl<'a, 'b> Cb<'a, 'b> for Z {
+    const N: usize = 4
+}
+
+// Rejected: an associated const through a trait, too many lifetimes (a13).
+fn a13<'a>() -> usize {
+    <Z as Ca<'a, 'a>>::N
+//~ E0702 83:5
+}
+
+// Rejected: through a bound, too many (a20).
+fn a20<'a, T>() -> usize where T: Ca<'a> {
+    <T as Ca<'a, 'a>>::N
+//~ E0702 89:5
+}
+
+// Rejected: too few (a23).
+fn a23<'a>() -> usize {
+    <Z as Cb<'a>>::N
+//~ E0702 95:5
+}
+
+// Accepted: the counts agree.
+fn a13ok<'a, 'b>() -> usize {
+    <Z as Ca<'a>>::N + <Z as Cb<'a, 'b>>::N
+}
+
+fn main() {}

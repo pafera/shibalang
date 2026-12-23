@@ -1,0 +1,35 @@
+use std::env
+use std::fs
+use std::io
+use std::process
+
+fn main() {
+    let dir = format("{}/shiba_eval_range_{}", env::temp_dir().as_str(), process::id())
+    fs::create_dir_all(dir.as_str()).unwrap()
+    let path = format("{dir}/data.txt")
+    let mut content: Vec<u8> = Vec::new()
+    let mut i: u32 = 0
+    while i < 100 {
+        content.push(97 + (i % 26) as u8)
+        i += 1
+    }
+    fs::write(path.as_str(), content.as_slice()).unwrap()
+    let file = fs::File::open(path.as_str()).unwrap()
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let fields: Vec<&str> = text.split_whitespace().collect()
+        if fields.len() != 2 {
+            continue
+        }
+        let offset = fields[0].parse::<u64>().unwrap()
+        let length = fields[1].parse::<usize>().unwrap()
+        let mut buffer: Vec<u8> = Vec::new()
+        for k in 0..length {
+            buffer.push(0)
+        }
+        let got = file.read_at(buffer.as_mut_slice(), offset).unwrap()
+        let shown = String::from_utf8_lossy(buffer.as_slice().slice(0, got))
+        println("{offset} {length} -> {got} bytes: \"{shown}\"")
+    }
+    fs::remove_dir_all(dir.as_str()).unwrap()
+}

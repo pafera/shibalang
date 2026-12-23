@@ -1,0 +1,29 @@
+//! wasm: skip set_modified is unsupported on wasm32-wasip1
+//! windows: skip NTFS timestamps have 100 ns resolution, the fixture round-trips 999999999 ns through set_modified
+//! stdout:
+//! SystemTime { tv_sec: -6, tv_nsec: 999999999 } true None
+//! Some(5.000000001s) Some(SystemTime { tv_sec: -7, tv_nsec: 999999999 })
+//! None
+//! 1969-12-31T23:59:54.999999999Z true
+//! -6 999999999 0ns
+//! true -6
+//! exit: 0
+// A time before 1970 is a time, not a wrapped one.
+use std::fs
+use std::time::{DateTime, Duration, SystemTime, UNIX_EPOCH}
+
+fn main() {
+    let b = UNIX_EPOCH.checked_sub(Duration::new(5, 1)).unwrap()
+    println("{b:?} {} {:?}", b < UNIX_EPOCH, b.duration_since(UNIX_EPOCH))
+    println("{:?} {:?}", UNIX_EPOCH.duration_since(b), b.checked_sub(Duration::from_secs(1)))
+    println("{:?}", UNIX_EPOCH.checked_sub(Duration::new(u64::MAX, 0)))
+    let date = DateTime::from_system_time_utc(b)
+    println("{} {}", date.to_rfc3339(), date.to_system_time() == b)
+    println("{} {} {:?}", b.unix_seconds(), b.subsec_nanos(), b.duration_since_epoch())
+    let path = std::env::temp_dir().join(format("shiba_old_{}", std::process::id()))
+    fs::write(&path, "x").unwrap()
+    fs::set_modified(&path, b).unwrap()
+    let m = fs::metadata(&path).unwrap()
+    fs::remove_file(&path).unwrap()
+    println("{} {}", m.modified() == b, m.mtime())
+}

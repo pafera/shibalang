@@ -1,0 +1,20 @@
+// `else` on the line after `}` is a `W0006` spelling joined to it.
+fn main() {
+    let a = 1
+    if a > 0 {
+        println("x")
+    }
+    else {
+        //~ W0006 7:5
+        //~ fix:
+        println("y")
+    }
+    if let Some(b) = Some(a) {
+        println("{b}")
+    }
+    else if a > 3 {
+        //~ W0006 15:5
+        //~ fix:
+        println("z")
+    }
+}

@@ -1,0 +1,8 @@
+//! windows: skip the cfg! list under test excludes target_os = "windows"
+//! stdout:
+//! cfg true
+//! exit: 0
+fn main() {
+    let here = cfg!(target_os = "macos") || cfg!(target_os = "linux") || cfg!(target_os = "wasi")
+    println("cfg {here}")
+}

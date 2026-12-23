@@ -1,0 +1,11 @@
+add - 5
+add 0 2
+add 0 3
+add 1 10
+add - 1
+bump 1 4
+bump 0 1
+up 0
+up 3
+add 4 9
+bump 4 -2

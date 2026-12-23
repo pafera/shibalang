@@ -1,0 +1,31 @@
+//! stdout:
+//! P0001 capacity overflow
+//! P0007 out of memory
+//! P0001 capacity overflow
+//! 0 0 ab-ab-ab-  x
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A size past isize::MAX panics before any allocation; an empty
+// string or a zero count returns at once.
+use std::thread
+
+fn report(handle: thread::JoinHandle<usize>) {
+    match handle.join() {
+        Ok(value) => println("unexpected {value}")
+        Err(why) => println("{} {}", why.code(), why.message())
+    }
+}
+
+fn main() {
+    report(thread::spawn(move fn() -> usize {
+        "ab".repeat(1usize << 62).len()
+    }))
+    report(thread::spawn(move fn() -> usize {
+        format("{:>1$}", "x", 1usize << 62).len()
+    }))
+    report(thread::spawn(move fn() -> usize {
+        format("{:€>1$}", "x", 1usize << 62).len()
+    }))
+    let nothing = "".repeat(1usize << 62)
+    println("{} {} {}{}", nothing.len(), "ab".repeat(0).len(), "ab-".repeat(3), format("{:>3}", "x"))
+}

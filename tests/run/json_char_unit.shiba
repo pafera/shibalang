@@ -1,0 +1,25 @@
+//! stdout:
+//! "a" null
+//! {"mark":"x","unit":null,"list":["é","\""]}
+//! Cell { mark: 'x', unit: (), list: ['é', '"'] }
+//! true
+//! exit: 0
+use std::json::Serialize
+use std::json::Deserialize
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Cell {
+    mark: char
+    unit: ()
+    list: Vec<char>
+}
+
+fn main() {
+    println("{} {}", 'a'.to_json(), ().to_json())
+    let c = Cell { mark: 'x', unit: (), list: vec!['é', '"'] }
+    let text = std::json::to_string(&c)
+    println("{text}")
+    let back: Cell = std::json::from_str(&text).unwrap()
+    println("{:?}", back)
+    println("{:?}", std::json::from_str::<char>("\"ab\"").is_err())
+}

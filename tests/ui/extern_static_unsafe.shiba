@@ -1,0 +1,21 @@
+// The compiler cannot check what C declares, so every use of a foreign static
+// needs an `unsafe` block, `mut` or not.
+extern "c" {
+    static optind: i32
+    static mut opterr: i32
+}
+
+fn main() {
+    println("{optind}")
+//~ E0719 9:13
+    println("{opterr}")
+//~ E0719 11:13
+    let p = &optind
+//~ E0719 13:14
+    println(
+        "{}",
+        unsafe {
+            optind
+        },
+    )
+}

@@ -1,0 +1,12 @@
+//! stdout:
+//! {"a":1,"b":true,"c":"x"}
+//! 3
+use std::json::{self, Object, Value}
+
+fn main() {
+    let mut obj = Object::new()
+    obj.extend([("a", Value::from(1)), ("b", Value::from(true))])
+    obj.extend(vec![(String::from("c"), Value::from("x"))])
+    println!("{}", json::to_string(&Value::Object(obj.clone())))
+    println!("{}", obj.len())
+}

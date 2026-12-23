@@ -1,0 +1,15 @@
+//! `Copy` needs `Clone`, its supertrait.
+
+//~ E0504 5:17
+//~ fix: Clone,
+#[derive(Debug, Copy)]
+struct Point {
+    x: i32
+}
+
+//~ E0504 12:1
+struct Raw {}
+impl Copy for Raw {}
+
+fn main() {
+}

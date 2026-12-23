@@ -1,0 +1,381 @@
+//! A rectangular cell buffer with ratatui's rules.
+//!
+//! It keeps ratatui's shape, including two
+//! behaviours that are easy to get subtly wrong:
+//!
+//! - a wide character's trailing cell is a literal `" "`, and `insert_before`
+//!   blanks it explicitly so a CJK glyph costs two columns, not three;
+//! - `diff` skips a cell that did not change and steps over the trailing
+//!   columns of a wide glyph, so a repaint never writes the same bytes twice.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::char_width
+
+use pkg::color::Color
+use pkg::layout::Rect
+use pkg::style::Modifier
+use pkg::style::Style
+use pkg::text_span::Line
+use pkg::text_span::Span
+
+/// One cell: what to draw, in what colours, with what emphasis.
+#[derive(Clone, Debug)]
+pub struct Cell {
+    /// The glyph, or `None` for a cell that has never been written.
+    pub symbol: Option<String>
+    pub fg: Color
+    pub bg: Color
+    pub modifier: Modifier
+}
+
+// Equality is written out rather than derived, as ratatui writes it: a cell
+// that was never written and a cell holding a space are the same cell. Without
+// this a `Buffer` compared against one built from `with_lines` never matches,
+// because the blank cells differ only in which of the two spellings of "blank"
+// they happen to hold.
+impl PartialEq for Cell {
+    fn eq(&self, other: &Cell) -> bool {
+        self.symbol() == other.symbol() && self.fg == other.fg && self.bg == other.bg &&
+            self.modifier == other.modifier
+    }
+}
+
+impl Eq for Cell {}
+
+impl Cell {
+    /// A cell holding `symbol`.
+    pub fn new(symbol: &str) -> Cell {
+        Cell {
+            symbol: Some(String::from(symbol)),
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifier: Modifier::empty(),
+        }
+    }
+    /// The glyph, a single space for a cell never written.
+    pub fn symbol(&self) -> &str {
+        match &self.symbol {
+            Some(text) => text.as_str()
+            None => " "
+        }
+    }
+    /// The same cell holding `symbol` — `""` for a wide glyph's tail, which
+    /// must draw nothing at all.
+    pub fn set_symbol(&mut self, symbol: &str) -> &mut Cell {
+        self.symbol = Some(String::from(symbol))
+        self
+    }
+    /// The same cell holding `character`.
+    pub fn set_char(&mut self, character: char) -> &mut Cell {
+        let mut text = String::new()
+        text.push(character)
+        self.set_symbol(&text)
+    }
+    /// The same cell in foreground `color`.
+    pub fn set_fg(&mut self, color: Color) -> &mut Cell {
+        self.fg = color
+        self
+    }
+    /// The same cell in background `color`.
+    pub fn set_bg(&mut self, color: Color) -> &mut Cell {
+        self.bg = color
+        self
+    }
+    /// Lay `style` over this cell: a set colour wins, emphasis is added and
+    /// removed as the style says.
+    pub fn set_style(&mut self, style: Style) -> &mut Cell {
+        if let Some(color) = style.fg {
+            self.fg = color
+        }
+        if let Some(color) = style.bg {
+            self.bg = color
+        }
+        self.modifier.insert(style.add_modifier)
+        self.modifier.remove(style.sub_modifier)
+        self
+    }
+    /// This cell's style, as a style that reproduces it.
+    pub fn style(&self) -> Style {
+        Style {
+            fg: Some(self.fg),
+            bg: Some(self.bg),
+            add_modifier: self.modifier,
+            sub_modifier: Modifier::empty(),
+        }
+    }
+    /// Back to never-written.
+    pub fn reset(&mut self) {
+        self.symbol = None
+        self.fg = Color::Reset
+        self.bg = Color::Reset
+        self.modifier = Modifier::empty()
+    }
+    /// The columns this glyph covers: 0 for a blanked tail, 2 for a wide
+    /// character.
+    pub fn width(&self) -> u16 {
+        let mut total: u16 = 0
+        for character in self.symbol().chars() {
+            if let Some(width) = char_width(character) {
+                total += u16::saturating_from(width)
+            }
+        }
+        total
+    }
+}
+
+impl Default for Cell {
+    fn default() -> Cell {
+        Cell {
+            symbol: None,
+            fg: Color::Reset,
+            bg: Color::Reset,
+            modifier: Modifier::empty(),
+        }
+    }
+}
+
+/// A rectangle of cells, row-major from the top left.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Buffer {
+    pub area: Rect
+    pub content: Vec<Cell>
+}
+
+impl Buffer {
+    /// A buffer of blank cells covering `area`.
+    pub fn empty(area: Rect) -> Buffer {
+        let mut content: Vec<Cell> = Vec::with_capacity(area.area() as usize)
+        let mut left = area.area()
+        while left > 0 {
+            content.push(Cell::default())
+            left -= 1
+        }
+        Buffer { area, content }
+    }
+    /// A buffer of `cell` copies covering `area`.
+    pub fn filled(area: Rect, cell: Cell) -> Buffer {
+        let mut content: Vec<Cell> = Vec::with_capacity(area.area() as usize)
+        let mut left = area.area()
+        while left > 0 {
+            content.push(cell.clone())
+            left -= 1
+        }
+        Buffer { area, content }
+    }
+    /// A buffer one row per line, as wide as the widest line.
+    pub fn with_lines(lines: Vec<Line>) -> Buffer {
+        let mut width: u16 = 0
+        for item in &lines {
+            let line_width = u16::saturating_from(item.width())
+            if line_width > width {
+                width = line_width
+            }
+        }
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, u16::saturating_from(lines.len())))
+        for (index, line) in lines.iter().enumerate() {
+            buffer.set_line(0, u16::saturating_from(index), line, width)
+        }
+        buffer
+    }
+    /// The flat cell list.
+    pub fn content(&self) -> &Vec<Cell> {
+        &self.content
+    }
+    /// The area covered.
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+    /// The flat index of `(x, y)`, without a bounds check.
+    pub fn index_of(&self, x: u16, y: u16) -> usize {
+        (y as usize - self.area.y as usize) * self.area.width as usize +
+            (x as usize - self.area.x as usize)
+    }
+    /// The position of flat `index`.
+    pub fn pos_of(&self, index: usize) -> (u16, u16) {
+        let width = self.area.width as usize
+        let x = index % width + self.area.x as usize
+        let y = index / width + self.area.y as usize
+        (u16::saturating_from(x), u16::saturating_from(y))
+    }
+    /// The cell at `(x, y)`; panics outside the area, as ratatui's `Index`
+    /// does.
+    pub fn get(&self, x: u16, y: u16) -> &Cell {
+        &self.content[self.index_of(x, y)]
+    }
+    /// The cell at `(x, y)` for writing; panics outside the area.
+    pub fn get_mut(&mut self, x: u16, y: u16) -> &mut Cell {
+        let index = self.index_of(x, y)
+        &mut self.content[index]
+    }
+    /// The cell at `(x, y)`, or `None` outside the area.
+    pub fn cell(&self, x: u16, y: u16) -> Option<&Cell> {
+        if x >= self.area.right() || y >= self.area.bottom() {
+            return None
+        }
+        if x < self.area.x || y < self.area.y {
+            return None
+        }
+        Some(&self.content[self.index_of(x, y)])
+    }
+    /// The cell at `(x, y)` for writing, or `None` outside the area.
+    pub fn cell_mut(&mut self, x: u16, y: u16) -> Option<&mut Cell> {
+        if x >= self.area.right() || y >= self.area.bottom() {
+            return None
+        }
+        if x < self.area.x || y < self.area.y {
+            return None
+        }
+        let index = self.index_of(x, y)
+        Some(&mut self.content[index])
+    }
+    /// Write `text` at `(x, y)`, clipped to the row, and return where the next
+    /// glyph goes.
+    pub fn set_string(&mut self, x: u16, y: u16, text: &str, style: Style) -> (u16, u16) {
+        self.set_stringn(x, y, text, 65535, style)
+    }
+    /// Write at most `max_width` columns of `text` at `(x, y)`.
+    ///
+    /// Control characters and zero-width glyphs are skipped, and a wide glyph's
+    /// trailing columns are reset so the glyph covers them alone.
+    pub fn set_stringn(&mut self, x: u16, y: u16, text: &str, max_width: u16, style: Style) -> (
+        u16,
+        u16,
+    ) {
+        let mut at = x
+        let mut remaining = self.area.right().saturating_sub(at).min(max_width)
+        for character in text.chars() {
+            if character.is_control() {
+                continue
+            }
+            let width = match char_width(character) {
+                Some(width) => u16::saturating_from(width)
+                None => 0
+            }
+            if width == 0 {
+                continue
+            }
+            if width > remaining {
+                break
+            }
+            if at >= self.area.right() || y >= self.area.bottom() || y < self.area.y {
+                break
+            }
+            remaining -= width
+            let mut symbol = String::new()
+            symbol.push(character)
+            self.get_mut(at, y).set_symbol(&symbol).set_style(style)
+            let next = at + width
+            at += 1
+            while at < next {
+                if at < self.area.right() {
+                    self.get_mut(at, y).reset()
+                }
+                at += 1
+            }
+        }
+        (at, y)
+    }
+    /// Write `line` at `(x, y)`, at most `max_width` columns, and return where
+    /// it stopped.
+    pub fn set_line(&mut self, x: u16, y: u16, line: &Line, max_width: u16) -> (u16, u16) {
+        let mut remaining = max_width
+        let mut at = x
+        for span in &line.spans {
+            if remaining == 0 {
+                break
+            }
+            let style = line.style.patch(span.style)
+            let (next, _) = self.set_stringn(at, y, &span.content, remaining, style)
+            let written = next.saturating_sub(at)
+            at = next
+            remaining = remaining.saturating_sub(written)
+        }
+        (at, y)
+    }
+    /// Write `span` at `(x, y)`, at most `max_width` columns.
+    pub fn set_span(&mut self, x: u16, y: u16, span: &Span, max_width: u16) -> (u16, u16) {
+        self.set_stringn(x, y, &span.content, max_width, span.style)
+    }
+    /// Lay `style` over every cell of `area`, clipped to this buffer.
+    pub fn set_style(&mut self, area: Rect, style: Style) {
+        let clipped = self.area.intersection(area)
+        let mut y = clipped.top()
+        while y < clipped.bottom() {
+            let mut x = clipped.left()
+            while x < clipped.right() {
+                self.get_mut(x, y).set_style(style)
+                x += 1
+            }
+            y += 1
+        }
+    }
+    /// Grow or shrink to `area`, keeping the cells that fit.
+    pub fn resize(&mut self, area: Rect) {
+        let length = area.area() as usize
+        while self.content.len() > length {
+            self.content.pop()
+        }
+        while self.content.len() < length {
+            self.content.push(Cell::default())
+        }
+        self.area = area
+    }
+    /// Blank every cell, keeping the area.
+    pub fn reset(&mut self) {
+        for index in 0..self.content.len() {
+            self.content[index].reset()
+        }
+    }
+    /// Copy every written cell of `other` over this buffer, clipped to the
+    /// area they share.
+    pub fn merge(&mut self, other: &Buffer) {
+        let clipped = self.area.intersection(other.area)
+        let mut y = clipped.top()
+        while y < clipped.bottom() {
+            let mut x = clipped.left()
+            while x < clipped.right() {
+                let cell = other.get(x, y)
+                if cell.symbol.is_some() {
+                    let target = self.get_mut(x, y)
+                    target.symbol = cell.symbol.clone()
+                    target.fg = cell.fg
+                    target.bg = cell.bg
+                    target.modifier = cell.modifier
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+    /// The cells of `other` that differ from this buffer, as
+    /// `(x, y, cell)` — the rule the terminal backend paints with.
+    ///
+    /// A wide glyph's trailing columns are stepped over, so they are never
+    /// written separately from the glyph that covers them.
+    pub fn diff(&self, other: &Buffer) -> Vec<(u16, u16, Cell)> {
+        let mut out: Vec<(u16, u16, Cell)> = Vec::new()
+        let len = self.content.len().min(other.content.len())
+        let mut index = 0
+        while index < len {
+            let previous = &self.content[index]
+            let current = &other.content[index]
+            let cell_width = current.width()
+            if current == previous {
+                if cell_width > 1 {
+                    index += cell_width as usize - 1
+                }
+                index += 1
+                continue
+            }
+            let (x, y) = self.pos_of(index)
+            out.push((x, y, current.clone()))
+            if cell_width > 1 {
+                index += cell_width as usize - 1
+            }
+            index += 1
+        }
+        out
+    }
+}

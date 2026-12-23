@@ -1,0 +1,53 @@
+//! stdout:
+//! 3 5 5 4 3 1
+//! P { type: 5, import: 4, b: 1 }
+//! true Less
+//! {"type":3,"import":4,"b":1}
+//! P { type: 3, import: 4, b: 1 }
+//! {"Q":{"match":2}}
+//! Q { match: 2 }
+//! {"type":3}
+//! P { type: 0, import: 0, b: 0 }
+//! exit: 0
+// A keyword field name, `r#type`, in literals, patterns, update and derives.
+use std::json
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[json(view(head(r#type)))]
+pub struct P {
+    r#type: i64
+    r#import: i64
+    b: i64
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum E {
+    Q { r#match: i64 }
+}
+
+fn main() {
+    let r#type = 3
+    let p = P { r#type, r#import: 4, b: 1 }
+    let q = P { r#type: 5, ..p.clone() }
+    let P { r#type: t, r#import, .. } = q.clone()
+    let P { r#type, .. } = p.clone()
+    println("{} {} {t} {import} {type} {}", p.r#type, q.r#type, p.b)
+    println("{q:?}")
+    println("{} {:?}", p == p.clone(), p.cmp(&q))
+    let text = json::to_string(&p)
+    println("{text}")
+    let back: P = json::from_str(text.as_str()).unwrap()
+    println("{back:?}")
+    let e = E::Q { r#match: 2 }
+    let text = json::to_string(&e)
+    println("{text}")
+    let back: E = json::from_str(text.as_str()).unwrap()
+    match back {
+        E::Q { r#match } => {
+            let n = r#match
+            println("Q {{ match: {n} }}")
+        }
+    }
+    println("{}", json::to_string(&p.to_json_head()))
+    println("{:?}", P::default())
+}

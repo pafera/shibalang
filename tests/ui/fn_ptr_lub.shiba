@@ -1,0 +1,133 @@
+// A later array element or match arm meets the type the earlier ones
+// made as a least upper bound, as in Rust: a `fn` item's own `for<'x>` pointer
+// and an instance `fn(&'a str) -> &'a str` have none, so each is rejected.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn id2<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn l1<'a>(s: &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 2] = [id, id]
+//~ E0710 13:47
+    a[0](s)
+}
+
+fn l2<'a>(s: &'a str) -> &'a str {
+    let v: Vec<fn(&'a str) -> &'a str> = vec![id, id]
+//~ E0710 19:51
+    v[0](s)
+}
+
+fn l4<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let v: Vec<fn(&'a str) -> &'a str> = vec![h, id]
+//~ E0710 25:50
+    v[0](s)
+}
+
+fn l5<'a>(s: &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 2] = [id, id2]
+//~ E0710 31:47
+    a[0](s)
+}
+
+fn l11<'a>(s: &'a str) -> &'a str {
+    let v: Option<[fn(&'a str) -> &'a str; 2]> = Some([id, id])
+//~ E0710 37:60
+    v.unwrap()[0](s)
+}
+
+fn m1<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let a: [fn(&'a str) -> &'a str; 2] = [h, g]
+//~ E0710 44:46
+    a[0](s)
+}
+
+fn m3<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let a: [fn(&'a str) -> &'a str; 2] = [g, g]
+//~ E0710 51:46
+    a[0](s)
+}
+
+fn m6<'a>(s: &'a str, b: bool) -> &'a str {
+    let f: fn(&'a str) -> &'a str = match b { true => id, false => id }
+//~ W0006 57:57
+//~ fix: 
+//~ E0710 57:59
+    f(s)
+}
+
+fn a29<'a>(s: &'a str, b: bool) -> &'a str {
+    let k: fn(&'a str) -> &'a str = match b { true => { id }, false => id }
+//~ W0006 65:61
+//~ fix: 
+//~ E0710 65:63
+    k(s)
+}
+
+// A block arm coerces its tail inside the block: no join (rustc accepts).
+fn a27<'a>(s: &'a str, b: bool, h: fn(&'a str) -> &'a str) -> &'a str {
+    let k: fn(&'a str) -> &'a str = match b { true => { h }, false => { id } }
+//~ W0008 74:43
+//~ fix: if
+//~ W0006 74:60
+//~ fix: 
+    k(s)
+}
+
+fn a28<'a>(s: &'a str, b: bool) -> &'a str {
+    let k: fn(&'a str) -> &'a str = match b { true => id, false => { id } }
+//~ W0008 83:43
+//~ fix: if
+//~ W0006 83:57
+//~ fix: 
+    k(s)
+}
+
+// The nearest sound ones: a pointer after an item, a `for<'x>` element type,
+// one element, and `if` (whose branches Rust does not join this way).
+fn l3<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let v: Vec<fn(&'a str) -> &'a str> = vec![id, h]
+    v[0](s)
+}
+
+fn l8<'a>(s: &'a str) -> &'a str {
+    let v: Vec<fn(&str) -> &str> = vec![id, id]
+    v[0](s)
+}
+
+fn m4<'a>(s: &'a str, b: bool) -> &'a str {
+    let f: fn(&'a str) -> &'a str = if b { id } else { id }
+    f(s)
+}
+
+fn m7<'a>(s: &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 1] = [id]
+    a[0](s)
+}
+
+// An impl for an instance is no impl for the `for<'x>` pointer.
+trait Tr2 {
+    fn n(&self)
+}
+
+impl Tr2 for fn(&'static str) -> &'static str {
+    fn n(&self) {}
+}
+
+fn t10() {
+    let g: fn(&str) -> &str = id
+    Tr2::n(&g)
+//~ E0744 124:5
+}
+
+fn t11() {
+    let g: fn(&'static str) -> &'static str = id
+    Tr2::n(&g)
+}
+
+fn main() {}

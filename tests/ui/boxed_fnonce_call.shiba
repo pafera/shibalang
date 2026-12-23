@@ -1,0 +1,43 @@
+// Calling a `Box` of a closure's own type needs `Fn`. rustc probes `Fn`
+// first for a place callee, so a closure that only implements `FnOnce` — it
+// moves a captured value out — cannot be called through a `Box` of its own
+// type (rustc E0525). `Box<dyn FnOnce()>` is a `dyn`, consumed as a whole, so
+// it still calls, and so does the unboxed closure. A `Box<F>` with `F` a type
+// parameter bound `FnOnce` calls too: the box is moved out of as a whole.
+fn boxed_fnonce() -> String {
+    let s = String::from("a")
+    let f = fn() { let q = s; q }
+//~ W0006 9:29
+//~ fix: 
+    let b = Box::new(f)
+    b()
+//~ E0710 13:5
+}
+
+// Accepted: the same closure as a `Box<dyn FnOnce()>`.
+fn boxed_dyn_fnonce() -> String {
+    let s = String::from("a")
+    let f = fn() { let q = s; q }
+//~ W0006 20:29
+//~ fix: 
+    let b: Box<dyn FnOnce() -> String> = Box::new(f)
+    b()
+}
+
+// Accepted: a generic parameter is not a concrete closure.
+fn once<F>(f: Box<F>) -> String where F: FnOnce() -> String {
+    f()
+}
+
+// Accepted: a closure that only reads its capture implements `Fn`.
+fn boxed_fn() -> i32 {
+    let f = fn() { 1 }
+    let b = Box::new(f)
+    b()
+}
+
+fn main() {
+    println("{} {} {} {}", boxed_fnonce(), boxed_dyn_fnonce(), boxed_fn(), once(Box::new(fn() { String::from("z") })))
+//~ W0008 40:97
+//~ fix: 
+}

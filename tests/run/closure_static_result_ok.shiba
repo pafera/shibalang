@@ -1,0 +1,29 @@
+//! stdout:
+//! zz
+//! zz 4 A w 1
+//! Some("p") d
+// The nearest sound calls: a result used while its captures live, and a
+// closure that returns only `'static` data.
+use std::collections::HashMap
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" { Some("A") } else { None }
+}
+
+fn keep(x: &'static str) -> usize { x.len() }
+fn canonical(id: &str) -> &str { lookup(id).unwrap_or_else(fn() { id }) }
+fn name(n: i64) -> &'static str { lookup("q").unwrap_or_else(fn() { if n > 1 { "many" } else { "one" } }) }
+fn mapped(k: &str) -> &'static str { lookup(k).map(fn(v) { if k == "a" { v } else { "other" } }).unwrap_or("none") }
+fn found(v: &Vec<&'static str>, k: &str) -> &'static str { v.iter().copied().find(fn(x) { *x == k }).unwrap_or("nf") }
+fn found2(v: &Vec<&'static str>, k: &str) -> Option<&'static str> { v.iter().copied().find(fn(x) { *x == k }) }
+fn sel(m: &HashMap<String, &'static str>, k: &str) -> &'static str { m.get(k).copied().unwrap_or_else(fn() { "d" }) }
+fn filt(v: &[&'static str], k: &str) -> Vec<&'static str> { v.iter().copied().filter(fn(x) { x.len() > k.len() }).collect() }
+fn main() {
+    let s = String::from("zz")
+    let x = lookup("q").unwrap_or_else(fn() { s.as_str() })
+    println("{x}")
+    let y = found(&vec!["p", "zz"], &s)
+    drop(s)
+    println("{} {} {} {} {}", y, keep(name(2)), mapped("a"), canonical("w"), filt(&["a", "bbb"], "x").len())
+    let f = found2(&vec!["p"], "p")
+    println("{:?} {}", f, sel(&HashMap::new(), "k"))
+}

@@ -1,0 +1,110 @@
+// Bounds the element type does not meet, and what an operator bound does not say.
+use std::ops::{Add, AddAssign, Mul, Neg, Not, Shl, Sub}
+
+struct V<T>(T)
+
+struct M(i64)
+
+impl Add for M {
+    type Output = String
+    fn add(self, o: M) -> String {
+        "x"
+    }
+}
+
+impl<T> Add for V<T> where T: Add<Output = T> {
+    type Output = V<T>
+    fn add(self, o: V<T>) -> V<T> {
+        V(self.0 + o.0)
+    }
+}
+
+impl<T> Neg for V<T> where T: Neg<Output = T> {
+    type Output = V<T>
+    fn neg(self) -> V<T> {
+        V(-self.0)
+    }
+}
+
+impl<T> Not for V<T> where T: Not<Output = T> {
+    type Output = V<T>
+    fn not(self) -> V<T> {
+        V(!self.0)
+    }
+}
+
+impl<T> AddAssign for V<T> where T: AddAssign {
+    fn add_assign(&mut self, o: V<T>) {
+        self.0 += o.0
+    }
+}
+
+impl<T> Shl<u32> for V<T> where T: Shl<u32, Output = T> {
+    type Output = V<T>
+    fn shl(self, n: u32) -> V<T> {
+        V(self.0 << n)
+    }
+}
+
+fn need_str<T>(a: T, b: T) -> String where T: Add<Output = String> {
+    a + b
+}
+
+struct S<T>(T)
+
+impl<T> Add for S<T> where T: Add<Output = String> {
+    type Output = String
+    fn add(self, o: S<T>) -> String {
+        self.0 + o.0
+    }
+}
+
+fn same<T>(a: T, b: T) -> T where T: Add {
+    a + b
+//~ E0710 63:5
+}
+
+fn twice<T>(a: V<T>) -> V<T> where T: Add + Copy {
+    a + a
+//~ E0715 68:5
+}
+
+fn left<T>(a: T, b: V<T>) -> V<T> where T: Add<Output = T> {
+    a + b
+//~ E0715 73:5
+}
+
+fn main() {
+    let _a = V("a") + V("b")
+//~ E0715 78:14
+    let _b = V(1) + V(2.0)
+//~ E0710 80:21
+    let _c = V(1i32) + V(2i64)
+//~ E0715 82:14
+//~ E0710 82:24
+    let _d = V(M(1)) + V(M(2))
+//~ E0715 85:14
+    let _e = need_str(1, 2)
+//~ E0744 87:14
+    let _f = S(1i64) + S(2)
+//~ E0715 89:14
+    let _g = S(1) + S(2)
+//~ E0744 91:14
+    let _h = -V(1u8)
+//~ E0715 93:14
+    let i = -V(1)
+//~ E0744 95:13
+    let _i: V<u8> = i
+    let _j = !V(1.0)
+//~ E0744 98:14
+    let _k = V(1.0) << 2
+//~ E0744 100:14
+    let mut l = V(true)
+    l += V(false)
+//~ E0710 103:5
+    let mut m = V(1)
+    m += V("s")
+//~ E0710 106:5
+    let _n = 2.0 * V(1.0)
+//~ E0710 108:20
+}

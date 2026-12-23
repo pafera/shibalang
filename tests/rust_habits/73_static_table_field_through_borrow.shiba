@@ -1,0 +1,87 @@
+//! stdout:
+//! verbose talk more
+//! quiet -
+//! ["verbose", "v", "loud", "quiet"]
+//! verbose
+//! quiet 5
+//! exit: 0
+
+struct Flag {
+    id: &'static str,
+    help: Option<&'static str>,
+    aliases: &'static [&'static str],
+    run: fn(i32) -> i32,
+}
+
+struct Spec {
+    flags: &'static [Flag],
+}
+
+struct Entry {
+    name: &'static str,
+    help: Option<&'static str>,
+}
+
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn inc(x: i32) -> i32 {
+    x + 1
+}
+
+static FLAGS: [Flag; 2] = [
+    Flag {
+        id: "verbose",
+        help: Some("talk more"),
+        aliases: &["v", "loud"],
+        run: double,
+    },
+    Flag {
+        id: "quiet",
+        help: None,
+        aliases: &[],
+        run: inc,
+    },
+];
+
+static SPEC: Spec = Spec { flags: &FLAGS };
+
+fn entries(s: &'static Spec) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for i in 0..s.flags.len() {
+        let f = &s.flags[i];
+        out.push(Entry {
+            name: f.id,
+            help: f.help,
+        });
+    }
+    out
+}
+
+fn names(s: &Spec) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    for f in s.flags.iter() {
+        v.push(f.id);
+        for a in f.aliases.iter() {
+            v.push(*a);
+        }
+    }
+    v
+}
+
+fn first(s: &Spec) -> &'static str {
+    let f = &s.flags[0];
+    f.id
+}
+
+fn main() {
+    for e in entries(&SPEC) {
+        println!("{} {}", e.name, e.help.unwrap_or("-"));
+    }
+    println!("{:?}", names(&SPEC));
+    println!("{}", first(&SPEC));
+    let f = &SPEC.flags[1];
+    let id = || f.id;
+    println!("{} {}", id(), (f.run)(4));
+}

@@ -1,0 +1,19 @@
+// A constant array's elements and index must be constant, the index in
+// bounds, and a constant array is not a pattern (SPEC §5.1).
+
+const XS: [i64; 3] = [1, 2, 3]
+const PAST: i64 = XS[3] //~ E0729 5:19
+const CALLS: [i64; 2] = [1, two()] //~ E0729 6:29
+
+fn two() -> i64 {
+    2
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    match a {
+        XS => { println("same") } //~ E0710 15:9
+        _ => { println("other") }
+    }
+    println(format("{PAST} {}", CALLS[0]))
+}

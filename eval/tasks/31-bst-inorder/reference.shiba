@@ -1,0 +1,80 @@
+use std::io
+
+struct Tree {
+    value: i64
+    left: Option<Box<Tree>>
+    right: Option<Box<Tree>>
+}
+
+fn insert(tree: Option<Box<Tree>>, value: i64) -> Option<Box<Tree>> {
+    match tree {
+        Some(mut node) => {
+            if value < node.value {
+                node.left = insert(node.left.take(), value)
+            } else {
+                node.right = insert(node.right.take(), value)
+            }
+            Some(node)
+        }
+        None => {
+            Some(
+                Box::new(
+                    Tree {
+                        value,
+                        left: None,
+                        right: None,
+                    },
+                ),
+            )
+        }
+    }
+}
+
+fn walk(tree: &Option<Box<Tree>>, out: &mut Vec<i64>) {
+    match tree {
+        Some(node) => {
+            walk(&node.left, out)
+            out.push(node.value)
+            walk(&node.right, out)
+        }
+        None => {
+            return
+        }
+    }
+}
+
+fn depth(tree: &Option<Box<Tree>>) -> usize {
+    match tree {
+        Some(node) => {
+            let left = depth(&node.left)
+            let right = depth(&node.right)
+            if left > right {
+                return left + 1
+            }
+            right + 1
+        }
+        None => {
+            0
+        }
+    }
+}
+
+fn main() {
+    let mut root: Option<Box<Tree>> = None
+    let mut count = 0
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let value = text.trim().parse::<i64>().unwrap()
+        root = insert(root, value)
+        count += 1
+    }
+    let mut values: Vec<i64> = Vec::new()
+    walk(&root, &mut values)
+    let mut parts: Vec<String> = Vec::new()
+    for value in values.iter() {
+        parts.push(format("{value}"))
+    }
+    println("inorder: {}", parts.join(" "))
+    println("depth {}", depth(&root))
+    println("nodes {count}")
+}

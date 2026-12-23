@@ -1,0 +1,17 @@
+// let-chains join with `&&`; a `let` beside `||` is `E0331`.
+fn main() {
+    let a = Some(1)
+    let b = Some(2)
+    if let Some(x) = a && let Some(y) = b || x > 0 {
+//~ E0331 5:43
+        println("{} {}", x, y)
+    }
+    if a.is_none() || let Some(z) = b {
+//~ E0331 9:20
+        println("{}", z)
+    }
+    if let Some(w) = a || b.is_none() {
+//~ E0331 13:24
+        println("{}", w)
+    }
+}

@@ -1,0 +1,2 @@
+fn g<'a, T: From<&'a str>>(k: &'a str) -> T { let local = String::from("zz"); let f = fn() { T::from(local.as_str()) }; f() }
+fn main() { let x: &str = g("k"); println("{x}") }

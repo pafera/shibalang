@@ -1,0 +1,20 @@
+//! stdout:
+//! true true
+//! exit: 0
+fn is_even(n: i32) -> bool {
+    if n == 0 {
+        return true
+    }
+    is_odd(n - 1)
+}
+
+fn is_odd(n: i32) -> bool {
+    if n == 0 {
+        return false
+    }
+    is_even(n - 1)
+}
+
+fn main() {
+    println("{} {}", is_even(10), is_odd(7))
+}

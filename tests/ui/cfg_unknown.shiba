@@ -1,0 +1,9 @@
+//! `linux` is not a predicate: the compiler knows `test`,
+//! `debug_assertions`, `target_os = "..."`, `target_arch = "..."`,
+//! `feature = "..."`, and the `all`/`any`/`not` combinators.
+fn platform() {}
+
+fn main() {
+    #[cfg(linux)] //~ E0506 7:11
+    platform()
+}

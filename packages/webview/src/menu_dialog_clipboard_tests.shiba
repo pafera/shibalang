@@ -1,0 +1,513 @@
+//! The accelerator parser and menu encoder (pure), the dialog
+//! answer shaping (pure), and the pasteboard round-trips (which mutate the
+//! developer's clipboard and restore it, as the task allows).
+use std::option::Option
+use std::string::String
+use std::thread
+use std::time::Duration
+use std::vec::Vec
+
+use pkg::clipboard
+use pkg::dialog
+use pkg::menu
+
+/// Tests run in separate processes but share one clipboard: hold this lock while using it.
+fn board_lock() -> std::fs::File {
+    let file = std::fs::File::create(std::env::temp_dir().join("shiba-webview-board.lock")).unwrap()
+    file.lock().unwrap()
+    file
+}
+
+/// The key and mask `text` parses to, or `None`.
+fn parsed(text: &str) -> Option<(String, u32)> {
+    match menu::parse_accelerator(text) {
+        Some(found) => Some((found.key, found.mask))
+        None => None
+    }
+}
+
+#[test]
+fn cmd_or_ctrl_n_is_the_command_key() {
+    assert_eq(parsed("CmdOrCtrl+N"), Some(("N".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("CmdOrCtrl+Shift+N"), Some(("N".to_string(), menu::MOD_CMD | menu::MOD_SHIFT)))
+}
+
+#[test]
+fn cmd_shift_t_and_alt_cmd_or_ctrl_w() {
+    assert_eq(parsed("Cmd+Shift+T"), Some(("T".to_string(), menu::MOD_CMD | menu::MOD_SHIFT)))
+    assert_eq(parsed("Alt+CmdOrCtrl+W"), Some(("W".to_string(), menu::MOD_ALT | menu::MOD_CMD)))
+}
+
+#[test]
+fn ctrl_alt_and_plain_keys() {
+    assert_eq(parsed("Ctrl+A"), Some(("A".to_string(), menu::MOD_CTRL)))
+    assert_eq(parsed("Alt+F4"), Some(("F4".to_string(), menu::MOD_ALT)))
+    assert_eq(parsed("Q"), Some(("Q".to_string(), 0)))
+    let comma = Some((String::from(","), menu::MOD_CMD))
+    assert_eq(parsed("Cmd+,"), comma)
+}
+
+#[test]
+fn modifiers_are_case_insensitive() {
+    assert_eq(parsed("cmdorctrl+n"), Some(("n".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("SHIFT+CMD+T"), Some(("T".to_string(), menu::MOD_SHIFT | menu::MOD_CMD)))
+    assert_eq(parsed("control+option+x"), Some(("x".to_string(), menu::MOD_CTRL | menu::MOD_ALT)))
+}
+
+#[test]
+fn function_keys_parse_and_out_of_range_do_not() {
+    assert_eq(parsed("F1"), Some(("F1".to_string(), 0)))
+    // The caller's case is normalized to AppKit's spelling.
+    assert_eq(parsed("f1"), Some(("F1".to_string(), 0)))
+    assert_eq(parsed("Cmd+f5"), Some(("F5".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("Cmd+F12"), Some(("F12".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("F13"), None)
+    assert_eq(parsed("F0"), None)
+}
+
+#[test]
+fn the_plus_key_and_letters_keep_their_case() {
+    assert_eq(parsed("Cmd+Plus"), Some(("+".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("Cmd+z"), Some(("z".to_string(), menu::MOD_CMD)))
+    assert_eq(parsed("Cmd+Z"), Some(("Z".to_string(), menu::MOD_CMD)))
+}
+
+#[test]
+fn invalid_accelerators_are_none() {
+    assert_eq(parsed(""), None)
+    assert_eq(parsed("CmdOrCtrl+"), None)
+    assert_eq(parsed("+N"), None)
+    assert_eq(parsed("Cmd++N"), None)
+    assert_eq(parsed("Hyper+X"), None)
+    assert_eq(parsed("Cmd+Cmd+X"), None)
+    assert_eq(parsed("Cmd+AB"), None)
+    assert_eq(parsed("N+M"), None)
+    assert_eq(parsed("Cmd+N+M"), None)
+    assert_eq(parsed("Cmd"), None)
+    assert_eq(parsed("Shift"), None)
+}
+
+/// One accelerator'd item, for the encoder tests.
+fn item(id: &str, title: &str, accel: Option<&str>) -> menu::MenuItemSpec {
+    menu::MenuItemSpec {
+        id: String::from(id),
+        title: String::from(title),
+        accelerator: match accel {
+            Some(text) => Some(String::from(text))
+            None => None
+        },
+        enabled: true,
+    }
+}
+
+#[test]
+fn the_encoder_writes_the_spec_c_reads() {
+    let menus: Vec<menu::SubmenuSpec> = vec![
+        menu::SubmenuSpec {
+            title: String::from("File"),
+            items: vec![
+                menu::MenuEntry::Item(
+                    item("new_session", "New Session...", Some("CmdOrCtrl+Shift+N")),
+                ),
+                menu::MenuEntry::Separator,
+                menu::MenuEntry::Predefined(menu::Predefined::Close),
+            ],
+        },
+        menu::SubmenuSpec {
+            title: String::from("Edit"),
+            items: vec![
+                menu::MenuEntry::Predefined(menu::Predefined::Undo),
+                menu::MenuEntry::Item(item("find", "Find in Terminal", None)),
+            ],
+        },
+    ]
+    let want = "tFile\tcnew_session|New Session...|N|1179648|1\ts\tp9\ntEdit\tp1\tcfind|Find in Terminal||0|1\n"
+    match menu::encode(&menus) {
+        Ok(spec) => assert_eq(spec, want)
+        Err(text) => assert(false, format("encode refused: {text}"))
+    }
+}
+
+#[test]
+fn an_invalid_accelerator_refuses_the_whole_menu() {
+    let menus: Vec<menu::SubmenuSpec> = vec![
+        menu::SubmenuSpec {
+            title: String::from("File"),
+            items: vec![menu::MenuEntry::Item(item("bad", "Bad", Some("CmdOrCtrl+")))],
+        },
+    ]
+    match menu::encode(&menus) {
+        Ok(_) => assert(false, "an invalid accelerator must refuse")
+        Err(text) => assert(text.contains("bad"), format("the error names the item: {text}"))
+    }
+}
+
+#[test]
+fn tabs_and_newlines_in_titles_are_flattened() {
+    let mut spec = item("x\ty", "A\tB\nC", None)
+    spec.enabled = false
+    let menus: Vec<menu::SubmenuSpec> = vec![
+        menu::SubmenuSpec {
+            title: String::from("Fi\tle"),
+            items: vec![menu::MenuEntry::Item(spec)],
+        },
+    ]
+    match menu::encode(&menus) {
+        Ok(encoded) => assert_eq(encoded, "tFi le\tcx y|A B C||0|0\n")
+        Err(text) => assert(false, format("encode refused: {text}"))
+    }
+}
+
+/// The `OpenDialogSpec` with `extensions`.
+fn open_spec(extensions: &[&str]) -> dialog::OpenDialogSpec {
+    let mut files: Vec<String> = Vec::new()
+    let mut at = 0
+    while at < extensions.len() {
+        files.push(String::from(extensions[at]))
+        at += 1
+    }
+    dialog::OpenDialogSpec {
+        title: None,
+        directory: None,
+        can_choose_files: true,
+        can_choose_directories: false,
+        allows_multiple_selection: false,
+        file_extensions: files,
+    }
+}
+
+#[test]
+fn dialog_answers_split_and_join_back() {
+    assert_eq(dialog::split_paths(""), Vec::<String>::new())
+    assert_eq(dialog::split_paths("/a/b.txt"), vec![String::from("/a/b.txt")])
+    assert_eq(dialog::split_paths("/a\n/b c"), vec![String::from("/a"), String::from("/b c")])
+    assert_eq(dialog::extensions_text(&open_spec(&[])), "")
+    assert_eq(dialog::extensions_text(&open_spec(&["png", "jpg"])), "png,jpg")
+    let buttons: Vec<String> = vec![String::from("Save"), String::from("Cancel")]
+    assert_eq(dialog::buttons_text(&buttons), "Save\nCancel")
+    assert_eq(dialog::pressed_label(&buttons, 0), Some(String::from("Save")))
+    assert_eq(dialog::pressed_label(&buttons, 1), Some(String::from("Cancel")))
+    assert_eq(dialog::pressed_label(&buttons, -1), None)
+    assert_eq(dialog::pressed_label(&buttons, 2), None)
+    // The default index is honoured in place: Enter on button 1 answers
+    // button 1's label, with no reordering by the host.
+    assert_eq(dialog::pressed_label(&buttons, 1), Some(String::from("Cancel")))
+}
+
+#[test]
+fn a_dialog_on_the_main_thread_runs_inline_not_dispatched_to_itself() {
+    assert_eq(dialog::dialog_route(true), dialog::DialogRoute::Inline)
+    assert_eq(dialog::dialog_route(false), dialog::DialogRoute::Dispatch)
+    assert_eq(dialog::PANEL_BUFFER, 65536)
+}
+
+#[test]
+fn a_panel_answer_that_outgrows_the_first_buffer_grows_and_never_truncates() {
+    // Fits the first (64 KiB) buffer: used as-is, no second encoding.
+    assert_eq(
+        dialog::panel_step(dialog::PANEL_BUFFER, dialog::PANEL_BUFFER),
+        dialog::PanelStep::Fits,
+    )
+    assert_eq(dialog::panel_step(1, dialog::PANEL_BUFFER), dialog::PanelStep::Fits)
+    assert_eq(dialog::panel_step(0, dialog::PANEL_BUFFER), dialog::PanelStep::Fits)
+    // One byte over: grow to the measured need and re-encode the retained
+    // full answer. A re-encode that reports another length is refused, so
+    // an answer over 64 KiB is never cut.
+    assert_eq(
+        dialog::panel_step(dialog::PANEL_BUFFER + 1, dialog::PANEL_BUFFER),
+        dialog::PanelStep::Grow(dialog::PANEL_BUFFER + 1),
+    )
+    // The cap itself still grows; one past it is an error, never a cut.
+    assert_eq(
+        dialog::panel_step(dialog::PANEL_MAX, dialog::PANEL_BUFFER),
+        dialog::PanelStep::Grow(dialog::PANEL_MAX),
+    )
+    assert_eq(
+        dialog::panel_step(dialog::PANEL_MAX + 1, dialog::PANEL_BUFFER),
+        dialog::PanelStep::TooBig,
+    )
+    assert_eq(dialog::PANEL_MAX, 4194304)
+    // A grown buffer that fits the need fits; one short still grows.
+    assert_eq(dialog::panel_step(70000, 70000), dialog::PanelStep::Fits)
+    assert_eq(dialog::panel_step(70001, 70000), dialog::PanelStep::Grow(70001))
+}
+
+/// The board has arrived at `want` (another test process writing in
+/// between retries this), or the readable text is reported for the
+/// assertion message.
+fn text_lands(want: &str) -> Option<String> {
+    match clipboard::Clipboard::read_text() {
+        Ok(Some(found)) => {
+            if found == want {
+                Some(found)
+            } else {
+                None
+            }
+        }
+        _ => None
+    }
+}
+
+#[test]
+fn text_round_trips_through_the_pasteboard() {
+    let _board = board_lock()
+    match clipboard::Clipboard::read_text() {
+        Ok(before) => {
+            let text = "shiba webview clipboard round-trip"
+            match clipboard::Clipboard::write_text(text) {
+                Ok(()) => {
+                    // The forked harness runs other clipboard tests in
+                    // sibling processes against this one board, so re-write
+                    // until the read-back is ours — a few tries, then fail
+                    // honestly rather than hang.
+                    let mut found: Option<String> = None
+                    let mut tries = 0
+                    while tries < 20 && found.is_none() {
+                        match text_lands(text) {
+                            Some(got) => found = Some(got)
+                            None => {
+                                let _ = clipboard::Clipboard::write_text(text)
+                                thread::sleep(Duration::from_millis(25))
+                            }
+                        }
+                        tries += 1
+                    }
+                    match found {
+                        Some(got) => assert_eq(got, text)
+                        None => assert(false, "the written text never read back")
+                    }
+                }
+                // A first-write refusal under sibling contention joins the
+                // retry loop below (which re-writes until the read-back is
+                // ours) instead of failing the test outright.
+                Err(_) => {
+                    let mut found: Option<String> = None
+                    let mut tries = 0
+                    while tries < 20 && found.is_none() {
+                        thread::sleep(Duration::from_millis(25))
+                        let _ = clipboard::Clipboard::write_text(text)
+                        found = text_lands(text)
+                        tries += 1
+                    }
+                    match found {
+                        Some(got) => assert_eq(got, text)
+                        None => assert(false, "the written text never read back")
+                    }
+                }
+            }
+            match before {
+                Some(previous) => {
+                    let _ = clipboard::Clipboard::write_text(&previous)
+                }
+                None => {
+                    let _ = clipboard::Clipboard::write_text("")
+                }
+            }
+        }
+        Err(problem) => println("no pasteboard here, which is fine: {problem}")
+    }
+}
+
+#[test]
+fn a_one_by_one_png_round_trips() {
+    let _board = board_lock()
+    match clipboard::Clipboard::read_text() {
+        Ok(before_text) => {
+            // Save the board's image too, so the restore below puts back
+            // what was here (or clears, when there was none), text included.
+            let before_image = match clipboard::Clipboard::read_image_png() {
+                Ok(found) => found
+                Err(_) => None
+            }
+            png_round_trip(before_text, before_image)
+        }
+        Err(problem) => {
+            println("no pasteboard here, which is fine: {problem}")
+            return
+        }
+    }
+}
+
+fn png_round_trip(before_text: Option<String>, before_image: Option<Vec<u8>>) {
+    assert(clipboard::is_png(&clipboard::ONE_BY_ONE_PNG), "the fixture is a PNG")
+    match clipboard::Clipboard::write_image_png(&clipboard::ONE_BY_ONE_PNG) {
+        Ok(()) => {
+            // Sibling test processes share this board; re-write until the
+            // read-back is ours, briefly.
+            let mut found: Option<Vec<u8>> = None
+            let mut tries = 0
+            while tries < 20 && found.is_none() {
+                thread::sleep(Duration::from_millis(25))
+                match clipboard::Clipboard::read_image_png() {
+                    Ok(Some(bytes)) => {
+                        if clipboard::is_png(&bytes) {
+                            found = Some(bytes)
+                        } else {
+                            let _ = clipboard::Clipboard::write_image_png(
+                                &clipboard::ONE_BY_ONE_PNG,
+                            )
+                        }
+                    }
+                    _ => {
+                        let _ = clipboard::Clipboard::write_image_png(&clipboard::ONE_BY_ONE_PNG)
+                    }
+                }
+                tries += 1
+            }
+            match found {
+                Some(bytes) => {
+                    assert(clipboard::is_png(&bytes), "the image reads back as PNG bytes")
+                }
+                None => assert(false, "the written image never read back")
+            }
+        }
+        // A first-write refusal under sibling contention joins the retry
+        // loop instead of failing outright; only a board that never takes
+        // the image after retries is a failure.
+        Err(_) => {
+            let mut found: Option<Vec<u8>> = None
+            let mut tries = 0
+            while tries < 20 && found.is_none() {
+                thread::sleep(Duration::from_millis(25))
+                let _ = clipboard::Clipboard::write_image_png(&clipboard::ONE_BY_ONE_PNG)
+                match clipboard::Clipboard::read_image_png() {
+                    Ok(Some(bytes)) => {
+                        if clipboard::is_png(&bytes) {
+                            found = Some(bytes)
+                        }
+                    }
+                    _ => {}
+                }
+                tries += 1
+            }
+            match found {
+                Some(_) => {}
+                None => assert(false, "the written image never read back")
+            }
+        }
+    }
+    // Restore the board as it was: the prior image when there was one,
+    // otherwise the prior text (a writes replaces the whole board).
+    match before_image {
+        Some(image) => {
+            let _ = clipboard::Clipboard::write_image_png(&image)
+        }
+        None => match before_text {
+            Some(previous) => {
+                let _ = clipboard::Clipboard::write_text(&previous)
+            }
+            None => {
+                let _ = clipboard::Clipboard::write_text("")
+            }
+        }
+    }
+}
+
+/// A 2x2 TIFF (uncompressed RGB): the `public.tiff` a copy from another app
+/// usually carries, with no `public.png` beside it.
+const TWO_BY_TWO_TIFF: [u8; 152] = [
+    73, 73, 42, 0, 8, 0, 0, 0, 10, 0, 0, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0, 0, 2,
+    0, 0, 0, 2, 1, 3, 0, 3, 0, 0, 0, 134, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 6, 1, 3, 0,
+    1, 0, 0, 0, 2, 0, 0, 0, 17, 1, 4, 0, 1, 0, 0, 0, 140, 0, 0, 0, 21, 1, 3, 0, 1, 0, 0, 0, 3, 0, 0,
+    0, 22, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 23, 1, 4, 0, 1, 0, 0, 0, 12, 0, 0, 0, 28, 1, 3, 0, 1, 0,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+]
+
+#[test]
+fn a_tiff_only_board_reads_back_as_png() {
+    let _board = board_lock()
+    match clipboard::Clipboard::read_text() {
+        Ok(before_text) => {
+            let before_image = match clipboard::Clipboard::read_image_png() {
+                Ok(found) => found
+                Err(_) => None
+            }
+            // Store only a TIFF (the test-only C writer), then read: with no
+            // public.png on the board the read must fall back to decoding
+            // the TIFF and re-encoding it as PNG. The first store may lose
+            // a race with a sibling process on this shared board; the loop
+            // below retries the store until the read-back is ours.
+            let mut stored = unsafe {
+                pkg::ffi::shiba_wv_pasteboard_write_tiff(
+                    TWO_BY_TWO_TIFF.as_ptr(),
+                    TWO_BY_TWO_TIFF.len() as i32,
+                )
+            }
+            let mut found: Option<Vec<u8>> = None
+            let mut tries = 0
+            while tries < 20 && found.is_none() {
+                thread::sleep(Duration::from_millis(25))
+                match clipboard::Clipboard::read_image_png() {
+                    Ok(Some(bytes)) => {
+                        if clipboard::is_png(&bytes) {
+                            found = Some(bytes)
+                        }
+                    }
+                    _ => {
+                        // A sibling process may hold the board between our
+                        // write and read; a refused re-write is just a lost
+                        // round of the retry, never a failure by itself.
+                        stored = unsafe {
+                            pkg::ffi::shiba_wv_pasteboard_write_tiff(
+                                TWO_BY_TWO_TIFF.as_ptr(),
+                                TWO_BY_TWO_TIFF.len() as i32,
+                            )
+                        }
+                    }
+                }
+                tries += 1
+            }
+            match found {
+                Some(bytes) => {
+                    assert(
+                        clipboard::is_png(&bytes),
+                        "the TIFF-only board reads back as PNG bytes (magic)",
+                    )
+                }
+                None => assert(
+                    false,
+                    &format("the TIFF image never read back as PNG (last store: {stored})"),
+                )
+            }
+            match before_image {
+                Some(image) => {
+                    let _ = clipboard::Clipboard::write_image_png(&image)
+                }
+                None => match before_text {
+                    Some(previous) => {
+                        let _ = clipboard::Clipboard::write_text(&previous)
+                    }
+                    None => {
+                        let _ = clipboard::Clipboard::write_text("")
+                    }
+                }
+            }
+        }
+        Err(problem) => println("no pasteboard here, which is fine: {problem}")
+    }
+}
+
+#[test]
+fn an_empty_board_reads_as_none_and_bad_image_bytes_refuse() {
+    let _board = board_lock()
+    match clipboard::Clipboard::write_text("") {
+        Ok(()) => {}
+        Err(problem) => {
+            println("no pasteboard here, which is fine: {problem}")
+            return
+        }
+    }
+    // Empty text writes fine; an image read over it finds no image.
+    match clipboard::Clipboard::read_image_png() {
+        Ok(None) => {}
+        other => assert(false, format("expected no image, got {other:?}"))
+    }
+    match clipboard::Clipboard::write_image_png(&[1, 2, 3]) {
+        Ok(()) => assert(false, "three stray bytes are not an image")
+        Err(_) => {}
+    }
+    match clipboard::Clipboard::write_image_png(&[]) {
+        Ok(()) => assert(false, "no bytes is not an image")
+        Err(_) => {}
+    }
+}

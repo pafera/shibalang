@@ -1,0 +1,835 @@
+//! Literals, paths and associated items.
+
+use super::{
+    codes, probe, Checker, DefId, DefKind, ExprKind, GenericArg, HirExpr, HirType, ImplSource,
+    ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError, Span, StructKind, Substs,
+    Symbol, TraitRef, Ty, TyKind, UintTy, VarKind, VariantKind, Visitor,
+};
+
+impl Checker<'_, '_> {
+    // ---- literals and names -----------------------------------------------
+
+    pub(super) fn lit_ty(&mut self, lit: &Lit, span: Span, expected: Option<Ty>) -> Ty {
+        let neg = matches!(lit, Lit::NegInt { .. });
+        match lit {
+            Lit::Int { value, suffix } | Lit::NegInt { value, suffix } => {
+                if let Some(suffix) = suffix {
+                    let ty = if let Some(ty) = self.suffix_ty(*suffix) {
+                        ty
+                    } else {
+                        let message = format!("`{suffix}` is not a numeric type");
+                        self.emit(codes::E0701, span, message);
+                        return self.error_ty();
+                    };
+                    self.int_lits.push((ty, *value, neg, span));
+                    ty
+                } else {
+                    let ty = match expected.map(|ty| self.infcx.shallow(ty)) {
+                        Some(expected)
+                            if matches!(
+                                self.tcx().kind(expected),
+                                TyKind::Int(_) | TyKind::Uint(_)
+                            ) =>
+                        {
+                            expected
+                        }
+                        _ => self.infcx.var_at(VarKind::Int, span),
+                    };
+                    self.int_lits.push((ty, *value, neg, span));
+                    ty
+                }
+            }
+            Lit::Float { suffix, .. } => match suffix {
+                Some(suffix) => {
+                    if let Some(ty) = self.suffix_ty(*suffix) {
+                        ty
+                    } else {
+                        let message = format!("`{suffix}` is not a numeric type");
+                        self.emit(codes::E0701, span, message);
+                        self.error_ty()
+                    }
+                }
+                None => self.infcx.var_at(VarKind::Float, span),
+            },
+            Lit::Str(_) | Lit::RawStr(_) => {
+                let inner = self.tcx().str();
+                self.tcx()
+                    .intern(TyKind::Ref(Region::Static, Mutability::Not, inner))
+            }
+            Lit::ByteStr(_) => {
+                let byte = self.tcx().uint(UintTy::U8);
+                let slice = self.tcx().intern(TyKind::Slice(byte));
+                self.tcx()
+                    .intern(TyKind::Ref(Region::Static, Mutability::Not, slice))
+            }
+            Lit::Char(_) => self.tcx().intern(TyKind::Char),
+            Lit::Bool(_) => self.bool_ty(),
+        }
+    }
+
+    pub(super) fn suffix_ty(&self, suffix: Symbol) -> Option<Ty> {
+        let prim = shiba_hir::PrimTy::from_name(suffix.as_str())?;
+        Some(match prim {
+            shiba_hir::PrimTy::Int(int) => self.tcx().int(crate::lower::int_ty(int)),
+            shiba_hir::PrimTy::Uint(uint) => self.tcx().uint(crate::lower::uint_ty(uint)),
+            shiba_hir::PrimTy::Float(float) => self.tcx().float(crate::lower::float_ty(float)),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn res_ty(&mut self, res: Res, args: &Option<Vec<HirType>>, span: Span) -> Ty {
+        match res {
+            Res::Local(id) => {
+                self.note_capture(id);
+                self.results.local(id)
+            }
+            Res::SelfValue => {
+                if let Some(ty) = self.self_ty {
+                    if let Some(id) = self.self_local {
+                        self.note_capture(id);
+                    }
+                    ty
+                } else {
+                    self.emit(codes::E0710, span, "`self` is only valid in a method");
+                    self.error_ty()
+                }
+            }
+            Res::Def(id) => {
+                self.check_deprecated(id, span);
+                self.def_ty(id, args, span)
+            }
+            Res::Prim(_) => {
+                self.emit(codes::E0710, span, "a type is not a value");
+                self.error_ty()
+            }
+            Res::SelfTy => {
+                self.emit(codes::E0710, span, "`Self` is not a value");
+                self.error_ty()
+            }
+            Res::Err => self.error_ty(),
+        }
+    }
+
+    /// An array length or const argument in `ty` that names an
+    /// ambiguous `H::S`; each is E0724 (the length evaluator would say E0703/E0202).
+    pub(super) fn ambiguous_lens(&mut self, ty: &HirType) -> bool {
+        let mut paths = Paths(Vec::new());
+        paths.walk_type(ty);
+        self.ambiguous_paths(paths.0)
+    }
+
+    pub(super) fn ambiguous_len(&mut self, expr: &HirExpr) -> bool {
+        let mut paths = Paths(Vec::new());
+        paths.walk_expr(expr);
+        self.ambiguous_paths(paths.0)
+    }
+
+    pub(super) fn ambiguous_paths(&mut self, paths: Vec<&HirExpr>) -> bool {
+        let mut found = false;
+        for expr in paths {
+            if let ExprKind::Res(Res::Def(id), Some(args)) = &expr.kind {
+                found |= matches!(self.pick_const(*id, args, expr.span), Pick::Ambiguous);
+            }
+        }
+        found
+    }
+
+    /// The resolver's candidate list alone: no argument was written.
+    pub(super) fn only_candidates(args: &[HirType]) -> bool {
+        matches!(args, [only] if matches!(only.kind, shiba_hir::TypeKind::Candidates(..)))
+    }
+
+    /// `H::S` where more than one trait in scope gives `H` an `S`
+    /// (rustc E0034). The resolver lists those traits; each counts whose impl
+    /// may apply at the path's type, so a bound the type does not meet, or
+    /// another instantiation, rules its trait out.
+    /// One survivor whose impl is not the resolver's pick is read
+    /// through its trait, for mono to select the impl.
+    pub(super) fn pick_const(&mut self, id: DefId, args: &[HirType], span: Span) -> Pick {
+        let Some(shiba_hir::TypeKind::Candidates(alias, traits)) = args.last().map(|arg| &arg.kind)
+        else {
+            return Pick::Keep;
+        };
+        // An inherent fn wins over every trait's (rustc),
+        // and the resolver already picked it; re-checking the trait list
+        // here would call `I::f()` ambiguous. Inherent consts still go
+        // through: the applicable inherent impl must be selected below.
+        {
+            let pkg = self.ctxt.pkg();
+            if pkg.def(id).kind != DefKind::AssocConst
+                && pkg.def(id).parent.is_some_and(|imp| {
+                    pkg.def(imp).kind == DefKind::Impl && self.ctxt.impl_trait_ref(imp).is_none()
+                })
+            {
+                return Pick::Keep;
+            }
+        }
+        let written = match args.first().map(|arg| &arg.kind) {
+            Some(shiba_hir::TypeKind::Qualifier(inner)) => Some(&**inner),
+            _ => alias.as_deref(),
+        };
+        let through = if let Some(written) = written {
+            self.lower(written)
+        } else {
+            let Some(imp) = self.ctxt.pkg().def(id).parent else {
+                return Pick::Keep;
+            };
+            let Some(self_ty) = self.ctxt.type_of(imp) else {
+                return Pick::Keep;
+            };
+            match self.tcx().kind(self_ty) {
+                // A written turbofish (`G::<u32>::S`) pins
+                // the type; fresh variables would match the first impl.
+                TyKind::Adt(adt, _) => {
+                    let turbo: Option<Vec<HirType>> = Self::split_turbofish(&Some(args.to_vec()))
+                        .1
+                        .map(<[HirType]>::to_vec);
+                    if turbo.is_some() {
+                        self.fresh_adt_ty(adt, &turbo, span)
+                    } else {
+                        self.fresh_adt_ty(adt, &None, span)
+                    }
+                }
+                TyKind::Int(_)
+                | TyKind::Uint(_)
+                | TyKind::Float(_)
+                | TyKind::Bool
+                | TyKind::Char
+                | TyKind::Str => self_ty,
+                _ => return Pick::Keep,
+            }
+        };
+        let mut applies = Vec::new();
+        for &trait_ in traits {
+            let generics = self.ctxt.generics_of(trait_);
+            let (lifetimes, params) = (generics.lifetimes.len(), generics.params.len());
+            let vars: Vec<Ty> = (0..params)
+                .map(|_| self.infcx.var_at(VarKind::General, span))
+                .collect();
+            let mut substs = vec![GenericArg::Region(Region::Erased); lifetimes];
+            substs.extend(vars.iter().map(|&var| GenericArg::Ty(var)));
+            let obligation = TraitRef {
+                trait_,
+                self_ty: through,
+                substs: Substs::new(substs),
+            };
+            let may = match self.solver().select(&obligation, &self.param_env) {
+                Ok(ImplSource::Impl(imp, _)) => Some(Some(imp)),
+                Ok(_) | Err(SelectionError::Ambiguous) => Some(None),
+                Err(SelectionError::NotImplemented | SelectionError::Overflow) => None,
+            };
+            // Used by this question alone.
+            for var in vars {
+                self.infcx.bind_error(var);
+            }
+            if let Some(imp) = may {
+                applies.push((trait_, imp));
+            }
+        }
+        // The resolver's item, unless another impl applies.
+        let pkg = self.ctxt.pkg();
+        let name = pkg.def(id).name;
+        let parent = pkg.def(id).parent;
+        // An inherent const wins over any trait's (rustc), and the
+        // inherent impl that applies at `through` is the one whose const
+        // this reads -- the resolver took the first inherent impl.
+        let inherent = if pkg.def(id).kind == DefKind::AssocConst {
+            self.applicable_inherent(name, through, span)
+        } else {
+            Vec::new()
+        };
+        let picked = match inherent[..] {
+            [item] if item != id => Some(Pick::Item(item)),
+            // The resolver's own inherent const applies: it wins over any
+            // trait, so keep it outright.
+            [_] => Some(Pick::Keep),
+            _ => match applies[..] {
+                [(trait_, imp)]
+                    if imp.is_none_or(|imp| Some(imp) != parent) && parent != Some(trait_) =>
+                {
+                    (pkg.children(trait_).iter().copied())
+                        .find(|&c| {
+                            pkg.def(c).kind == DefKind::AssocConst && pkg.def(c).name == name
+                        })
+                        .map(|item| Pick::Through(item, through))
+                }
+                _ => None,
+            },
+        };
+        // `through` was lowered for this question alone; its open arguments
+        // are no "never constrained" of their own. A `Through` pick keeps it
+        // live in `trait_consts`, so only bind-error the rest.
+        if !matches!(picked, Some(Pick::Through(..))) {
+            let tcx = self.tcx();
+            let mut stack = vec![through];
+            while let Some(ty) = stack.pop() {
+                let ty = self.infcx.resolve(ty);
+                if let TyKind::Infer(_) = tcx.kind(ty) {
+                    self.infcx.bind_error(ty);
+                } else {
+                    stack.extend(ty.walk(tcx));
+                }
+            }
+        }
+        if let Some(pick) = picked {
+            return pick;
+        }
+        if matches!(inherent[..], [_]) {
+            return Pick::Keep;
+        }
+        if inherent.is_empty()
+            && applies.is_empty()
+            && pkg.def(id).kind == DefKind::AssocConst
+            && matches!(
+                self.tcx().kind(self.infcx.resolve(through)),
+                TyKind::Adt(..)
+            )
+            && (!traits.is_empty() || {
+                let through = self.infcx.resolve(through);
+                !through.has_infer(self.tcx()) && !through.has_params(self.tcx())
+            })
+        {
+            // No impl applies at `through` -- rustc E0599. (An
+            // undecided `through` selects `Deferred`, counted above, so
+            // this is a concrete miss.)
+            let message = format!(
+                "no associated constant named `{name}` found for `{}`",
+                self.show(through)
+            );
+            self.emit(codes::E0715, span, message);
+            return Pick::Ambiguous;
+        }
+        if applies.len() < 2 {
+            return Pick::Keep;
+        }
+        let names: Vec<String> = (applies.iter())
+            .map(|&(trait_, _)| format!("`{}`", pkg.def(trait_).name))
+            .collect();
+        let message = format!(
+            "`{name}` is ambiguous: {} each give this type one; write `<Type as Trait>::{name}` to pick one",
+            names.join(" and ")
+        );
+        self.emit(codes::E0724, span, message);
+        Pick::Ambiguous
+    }
+
+    /// The inherent impls of `through`'s ADT that declare a const
+    /// `name` and apply at `through` -- header matches and every predicate
+    /// holds -- as the const items themselves.
+    pub(super) fn applicable_inherent(
+        &mut self,
+        name: Symbol,
+        through: Ty,
+        span: Span,
+    ) -> Vec<DefId> {
+        let tcx = self.tcx();
+        let through = self.infcx.resolve(through);
+        let TyKind::Adt(adt, _) = tcx.kind(through) else {
+            return Vec::new();
+        };
+        let pkg = self.ctxt.pkg();
+        let mut found = Vec::new();
+        for imp in self.ctxt.inherent_impls_of(adt).to_vec() {
+            let Some(item) = (pkg.children(imp).iter().copied()).find(|&child| {
+                let data = pkg.def(child);
+                data.kind == DefKind::AssocConst && data.name == name
+            }) else {
+                continue;
+            };
+            let Some(self_ty) = self.ctxt.type_of(imp) else {
+                continue;
+            };
+            let params = self.ctxt.generics_of(imp).params.len();
+            let mut bindings = vec![None; params];
+            if !probe::match_ty(self.ctxt, self_ty, through, &mut bindings) {
+                continue;
+            }
+            let solver = self.solver();
+            let substs = solver.impl_substs(imp, bindings, &self.param_env.clone());
+            let holds = self.ctxt.predicates_of(imp).iter().all(|predicate| {
+                let reference = TraitRef {
+                    trait_: predicate.trait_,
+                    self_ty: substs.subst(tcx, predicate.self_ty),
+                    substs: Substs::new(
+                        predicate
+                            .substs
+                            .0
+                            .iter()
+                            .map(|arg| match arg {
+                                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, *ty)),
+                                region @ GenericArg::Region(_) => *region,
+                            })
+                            .collect(),
+                    ),
+                };
+                solver.select(&reference, &self.param_env).is_ok()
+            });
+            if holds {
+                found.push(item);
+            }
+        }
+        let _ = span;
+        found
+    }
+
+    /// `item`, a trait's const, read at `Self` = `through`.
+    pub(super) fn picked_const_ty(&mut self, expr: &HirExpr, item: DefId, through: Ty) -> Ty {
+        let ty = self.trait_const_ty(expr, item, &None);
+        let key = self.hir(expr.id);
+        if let Some(self_ty) =
+            (self.results.trait_consts.get(&key)).and_then(|(_, substs)| substs.tys().last())
+        {
+            self.infcx.unify(self_ty, through);
+        }
+        ty
+    }
+
+    /// `item`, another inherent impl's const: record it as the
+    /// inherent path does, so mono and the interpreter read its value.
+    pub(super) fn picked_item_ty(&mut self, expr: &HirExpr, item: DefId) -> Ty {
+        let span = expr.span;
+        let imp = self.ctxt.pkg().def(item).parent.expect("an impl's const");
+        let generics = self.ctxt.generics_of(imp).clone();
+        let declared = self.ctxt.type_of(item).unwrap_or_else(|| self.error_ty());
+        let mut substs: Vec<GenericArg> =
+            vec![GenericArg::Region(Region::Erased); generics.lifetimes.len()];
+        substs.extend(
+            (0..generics.params.len())
+                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span))),
+        );
+        let substs = Substs::new(substs);
+        let ty = substs.subst(self.tcx(), declared);
+        self.results
+            .trait_consts
+            .insert(self.hir(expr.id), (item, substs));
+        ty
+    }
+
+    /// The trait const an impl's const implements, when the trait has lifetimes:
+    /// they are what the impl must relate to the path's.
+    pub(super) fn trait_const_of_impl(&self, id: DefId) -> Option<DefId> {
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(id);
+        let imp = data.parent.filter(|_| data.kind == DefKind::AssocConst)?;
+        let head = self
+            .ctxt
+            .impl_trait_ref(imp)
+            .filter(|_| pkg.def(imp).kind == DefKind::Impl)?;
+        if self.ctxt.generics_of(head.trait_).lifetimes.is_empty() {
+            return None;
+        }
+        (pkg.children(head.trait_).iter().copied())
+            .find(|&c| pkg.def(c).kind == DefKind::AssocConst && pkg.def(c).name == data.name)
+    }
+
+    pub(super) fn is_trait_const(&self, id: DefId) -> bool {
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(id);
+        data.kind == DefKind::AssocConst
+            && data
+                .parent
+                .is_some_and(|parent| pkg.def(parent).kind == DefKind::Trait)
+    }
+
+    /// The impl an inherent const belongs to, when it declares lifetimes AND the
+    /// const's declared type names one of them.
+    /// `impl<'b> H<'b> { const S: &'b str }` relates the impl's lifetime
+    /// to the path's, as the trait-const path does for a trait's. A const whose
+    /// type names no impl lifetime (`const N: usize`) has nothing to relate and
+    /// keeps the plain path.
+    pub(super) fn inherent_const_impl(&self, id: DefId) -> Option<DefId> {
+        let pkg = self.ctxt.pkg();
+        let data = pkg.def(id);
+        let imp = data.parent.filter(|_| data.kind == DefKind::AssocConst)?;
+        if pkg.def(imp).kind != DefKind::Impl {
+            return None;
+        }
+        let generics = self.ctxt.generics_of(imp);
+        if generics.lifetimes.is_empty() || !generics.params.is_empty() {
+            return None;
+        }
+        // The declared type must mention one of the impl's lifetimes; walked
+        // over HIR, where a region is still a name -- `&'b str` keeps it on the
+        // `Ref`, `H<'b>` in its arguments.
+        let named = |ty: &HirType| {
+            let mut stack = vec![ty];
+            while let Some(ty) = stack.pop() {
+                match &ty.kind {
+                    shiba_hir::TypeKind::Lifetime(name) => {
+                        if generics.lifetime_index(*name).is_some() {
+                            return true;
+                        }
+                    }
+                    shiba_hir::TypeKind::Ref(lifetime, _, inner) => {
+                        if lifetime.is_some_and(|name| generics.lifetime_index(name).is_some()) {
+                            return true;
+                        }
+                        stack.push(inner);
+                    }
+                    shiba_hir::TypeKind::Res(_, args) | shiba_hir::TypeKind::Tuple(args) => {
+                        stack.extend(args);
+                    }
+                    shiba_hir::TypeKind::Ptr(_, inner)
+                    | shiba_hir::TypeKind::Slice(inner)
+                    | shiba_hir::TypeKind::Array(inner, _) => stack.push(inner),
+                    _ => {}
+                }
+            }
+            false
+        };
+        let declared = match pkg.item(id) {
+            Some(ItemKind::Const(data)) => &data.ty,
+            _ => return None,
+        };
+        named(declared).then_some(imp)
+    }
+
+    /// `H::<'b>::S` for an inherent const of `impl<'b> H<'b>`: the impl's
+    /// lifetimes from the path, then its type parameters.
+    pub(super) fn inherent_const_ty(
+        &mut self,
+        expr: &HirExpr,
+        id: DefId,
+        args: &Option<Vec<HirType>>,
+    ) -> Ty {
+        let span = expr.span;
+        let imp = self.inherent_const_impl(id).expect("checked by the caller");
+        let generics = self.ctxt.generics_of(imp).clone();
+        let declared = self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty());
+        let mut regions = Vec::new();
+        if let (Some(through), _) = Self::split_turbofish(args) {
+            self.unify_qualifier(id, &Substs::empty(), through);
+            // `H::<'b>::S` and `<H<'b>>::S` both write the self type, whose
+            // lifetimes are the impl's -- but only when the head IS the impl's
+            // type: `AS2::<'p>::S` through an alias writes the alias's own
+            // lifetime, which says nothing about the impl's.
+            let written = match &through.kind {
+                shiba_hir::TypeKind::QSelf(inner, _) => &**inner,
+                _ => through,
+            };
+            if let shiba_hir::TypeKind::Res(Res::Def(adt), _) = &written.kind {
+                if self.impl_self_is(imp, *adt) {
+                    regions = self.written_regions(written);
+                }
+            }
+        }
+        // Unwritten lifetimes: inside the impl they are its own parameters, so
+        // `Self::S` keeps the relation the const was declared with; anywhere
+        // else they are unnamed and inferred, as the trait path leaves them.
+        let inside = std::iter::successors(Some(self.owner), |&id| self.ctxt.pkg().def(id).parent)
+            .any(|id| id == imp);
+        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().def(imp).parent);
+        while regions.len() < generics.lifetimes.len() {
+            let index = regions.len() as u32;
+            regions.push(GenericArg::Region(if inside {
+                Region::Param(base + index)
+            } else {
+                Region::Erased
+            }));
+        }
+        regions.extend(
+            (0..generics.params.len())
+                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span))),
+        );
+        let substs = Substs::new(regions);
+        let ty = substs.subst(self.tcx(), declared);
+        self.results
+            .trait_consts
+            .insert(self.hir(expr.id), (id, substs));
+        ty
+    }
+
+    /// Whether `adt` is what `imp` implements: `impl<'b> H<'b>` gives `H`.
+    pub(super) fn impl_self_is(&self, imp: DefId, adt: DefId) -> bool {
+        let self_ty = self.ctxt.type_of(imp).unwrap_or_else(|| self.error_ty());
+        matches!(self.tcx().kind(self_ty), TyKind::Adt(head, _) if head == adt)
+    }
+
+    /// The regions `written` names, in order: `H<'b>` gives `'b`.
+    pub(super) fn written_regions(&mut self, written: &HirType) -> Vec<GenericArg> {
+        let shiba_hir::TypeKind::Res(_, args) = &written.kind else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for arg in args {
+            if let Some(region) = self.ctxt.lower_body_region(self.owner, arg, self.sink) {
+                out.push(GenericArg::Region(region));
+            }
+        }
+        out
+    }
+
+    /// `T::N`: the trait's const at the type it is read through; mono reads
+    /// the impl's value, or the trait's default.
+    pub(super) fn trait_const_ty(
+        &mut self,
+        expr: &HirExpr,
+        id: DefId,
+        args: &Option<Vec<HirType>>,
+    ) -> Ty {
+        let span = expr.span;
+        self.check_deprecated(id, span);
+        let Some(declared) = self.ctxt.type_of(id) else {
+            return self.error_ty();
+        };
+        let tcx = self.tcx();
+        let scalar = |ty: Ty| match tcx.kind(ty) {
+            TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char => {
+                true
+            }
+            TyKind::Ref(_, _, inner) => matches!(tcx.kind(inner), TyKind::Str),
+            _ => false,
+        };
+        if !scalar(declared) {
+            let message = format!(
+                "`{}` is a trait's associated const of a type other than a number, `bool`, `char` or `&str`, which is not readable through a type parameter or `Self` yet; name the implementing type",
+                self.ctxt.pkg().def(id).name
+            );
+            self.emit(codes::E0710, span, message);
+            return self.error_ty();
+        }
+        // A const has no generics of its own: the trait's arguments, then `Self`.
+        let trait_ = self.ctxt.pkg().def(id).parent.expect("a trait's const");
+        let count = self.ctxt.generics_of(trait_).params.len() + 1;
+        let substs = Substs::new(
+            (0..count)
+                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span)))
+                .collect(),
+        );
+        let mut regions = Vec::new();
+        if let (Some(through), _) = Self::split_turbofish(args) {
+            self.unify_qualifier(id, &substs, through);
+            if let shiba_hir::TypeKind::QSelf(_, written) = &through.kind {
+                regions = self.qualifier_regions(id, written, span);
+            }
+        }
+        // `T::N` with `T: Tr<'a>`: the bound's lifetimes.
+        if regions.is_empty() && !self.ctxt.generics_of(trait_).lifetimes.is_empty() {
+            if let Some(self_ty) = substs.tys().last() {
+                let self_ty = self.infcx.resolve(self_ty);
+                let mut bounds =
+                    (self.param_env.iter()).filter(|b| b.trait_ == trait_ && b.self_ty == self_ty);
+                if let (Some(bound), None) = (bounds.next(), bounds.next()) {
+                    regions = (bound.substs.0.iter())
+                        .filter(|a| matches!(a, GenericArg::Region(_)))
+                        .copied()
+                        .collect();
+                }
+            }
+        }
+        self.register_predicates(id, &substs, span);
+        // Unnamed lifetimes are inferred (`Hh::<'b>::S`), proved by borrowck.
+        if regions.is_empty() {
+            let count = self.ctxt.generics_of(trait_).lifetimes.len();
+            regions = vec![GenericArg::Region(Region::Erased); count];
+        }
+        let mut full = regions;
+        full.extend(substs.0.iter().copied());
+        let substs = Substs::new(full);
+        let ty = substs.subst(self.tcx(), declared);
+        self.results
+            .trait_consts
+            .insert(self.hir(expr.id), (id, substs));
+        ty
+    }
+
+    pub(super) fn def_ty(&mut self, id: DefId, args: &Option<Vec<HirType>>, span: Span) -> Ty {
+        let data = self.ctxt.pkg().def(id);
+        match data.kind {
+            DefKind::AssocFn if self.overlapping_impl_item(id).is_some() => {
+                let (method, self_ty) = self.overlapping_impl_item(id).expect("checked above");
+                self.trait_item_through(method, self_ty, args, span)
+            }
+            DefKind::Fn | DefKind::AssocFn | DefKind::ExternFn => {
+                let substs = self.instantiate(id, args, span);
+                self.register_predicates(id, &substs, span);
+                // The destructor may not be named at all — as a callee
+                // or as a value (`let g: fn(&mut S) = Drop::drop`), which
+                // would otherwise still drop twice (rustc's E0040).
+                if self.is_drop_method(id) {
+                    self.destructor_named(span);
+                }
+                if crate::export::is_intrinsic(self.ctxt, id)
+                    && !crate::export::in_std(self.ctxt, self.owner)
+                {
+                    self.intrinsics.push((id, substs.clone(), span));
+                }
+                if data.kind == DefKind::AssocFn {
+                    self.check_item_visible(id, span);
+                }
+                self.tcx().intern(TyKind::FnDef(id, substs))
+            }
+            DefKind::Const | DefKind::AssocConst => {
+                self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty())
+            }
+            DefKind::ConstParam => crate::lower::const_param_ty(self.ctxt, id),
+            DefKind::Static | DefKind::ExternStatic => {
+                let foreign = data.kind == DefKind::ExternStatic;
+                if self.unsafe_depth == 0 && (foreign || self.is_mut_static(id)) {
+                    let message = format!(
+                        "using the {} static `{}` needs an `unsafe` block",
+                        if foreign { "foreign" } else { "mutable" },
+                        data.name
+                    );
+                    self.emit(codes::E0719, span, message);
+                }
+                self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty())
+            }
+            DefKind::Variant => {
+                let parent = data.parent.expect("a variant has a parent");
+                if let Some(VariantKind::Unit) = self.variant_kind(parent, id) {
+                    let ty = self.fresh_adt_ty(parent, args, span);
+                    self.register_written(ty, span);
+                    ty
+                } else {
+                    let substs = self.instantiate(parent, args, span);
+                    self.register_adt_predicates(parent, &substs, span);
+                    self.tcx().intern(TyKind::FnDef(id, substs))
+                }
+            }
+            DefKind::Struct => match self.ctxt.adt_def(id).map(|adt| adt.kind) {
+                Some(crate::AdtKind::Struct(StructKind::Unit)) => {
+                    let ty = self.fresh_adt_ty(id, args, span);
+                    self.register_written(ty, span);
+                    ty
+                }
+                Some(crate::AdtKind::Struct(StructKind::Tuple)) => {
+                    let substs = self.instantiate(id, args, span);
+                    self.register_adt_predicates(id, &substs, span);
+                    self.tcx().intern(TyKind::FnDef(id, substs))
+                }
+                _ => {
+                    let message = format!(
+                        "`{}` is a struct type, not a value; write a struct literal",
+                        data.name
+                    );
+                    self.emit(codes::E0710, span, message);
+                    self.error_ty()
+                }
+            },
+            _ => {
+                let message = format!("`{}` is a {}, not a value", data.name, data.kind.describe());
+                self.emit(codes::E0710, span, message);
+                self.error_ty()
+            }
+        }
+    }
+
+    /// `Object::from` where the resolver named the first of several impls of
+    /// one trait for that type: the trait's item and the type, so selection
+    /// picks the impl from the arguments, as `<Object as From<_>>::from`.
+    pub(super) fn overlapping_impl_item(&self, id: DefId) -> Option<(DefId, DefId)> {
+        let pkg = self.ctxt.pkg();
+        let name = pkg.def(id).name;
+        let imp = pkg.def(id).parent?;
+        let head = self.ctxt.impl_trait_ref(imp)?;
+        let TyKind::Adt(adt, _) = self.tcx().kind(head.self_ty) else {
+            return None;
+        };
+        let has = |imp: DefId| pkg.children(imp).iter().any(|&c| pkg.def(c).name == name);
+        let impls = self.ctxt.impls_of_trait_for(head.trait_, adt);
+        if impls.iter().filter(|&&imp| has(imp)).count() < 2 {
+            return None;
+        }
+        let method = pkg.children(head.trait_).iter().copied().find(|&child| {
+            let data = pkg.def(child);
+            data.kind == DefKind::AssocFn && data.name == name
+        })?;
+        Some((method, adt))
+    }
+
+    /// The trait method `method` at `Self` = `adt` with fresh arguments.
+    pub(super) fn trait_item_through(
+        &mut self,
+        method: DefId,
+        adt: DefId,
+        args: &Option<Vec<HirType>>,
+        span: Span,
+    ) -> Ty {
+        let substs = self.instantiate(method, args, span);
+        let trait_ = self
+            .ctxt
+            .pkg()
+            .def(method)
+            .parent
+            .expect("a trait's method");
+        let own = self.ctxt.generics_of(trait_).params.len();
+        let generics = self.ctxt.generics_of(adt);
+        let mut adt_args: Vec<GenericArg> = (0..generics.lifetimes.len())
+            .map(|_| GenericArg::Region(Region::Erased))
+            .collect();
+        for _ in 0..generics.params.len() {
+            adt_args.push(GenericArg::Ty(self.infcx.var_at(VarKind::General, span)));
+        }
+        let self_ty = self.tcx().intern(TyKind::Adt(adt, Substs::new(adt_args)));
+        if let Some(slot) = substs.tys().nth(own) {
+            self.infcx.unify(slot, self_ty);
+        }
+        self.register_predicates(method, &substs, span);
+        let reference = TraitRef {
+            trait_,
+            self_ty,
+            substs: Substs::new(substs.0[..own].to_vec()),
+        };
+        self.overlap_calls.push((reference, span));
+        self.tcx().intern(TyKind::FnDef(method, substs))
+    }
+
+    /// `E0722` for an [`Self::overlapping_impl_item`] call whose arguments
+    /// never decided the impl; its open variables become errors, so the
+    /// generic "never constrained" does not repeat it.
+    pub(super) fn check_overlap_calls(&mut self) {
+        let tcx = self.tcx();
+        for (reference, span) in std::mem::take(&mut self.overlap_calls) {
+            let open: Vec<Ty> = (reference.substs.tys())
+                .map(|ty| self.infcx.resolve(ty))
+                .filter(|ty| ty.has_infer(tcx))
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            let self_ty = self.infcx.resolve(reference.self_ty);
+            let TyKind::Adt(adt, _) = tcx.kind(self_ty) else {
+                continue;
+            };
+            let impls: Vec<String> = (self.ctxt.impls_of_trait_for(reference.trait_, adt))
+                .iter()
+                .filter_map(|&imp| self.ctxt.impl_trait_ref(imp))
+                .map(|head| format!("`{}`", head.display(tcx)))
+                .collect();
+            let message = format!(
+                "cannot tell which `{}` impl of `{}` this call uses: the argument's type is never decided; annotate it (impls: {})",
+                tcx.def_name(reference.trait_),
+                self.show(self_ty),
+                impls.join(", ")
+            );
+            self.emit(codes::E0722, span, message);
+            for ty in open {
+                let mut stack = vec![ty];
+                while let Some(ty) = stack.pop() {
+                    let ty = self.infcx.resolve(ty);
+                    if let TyKind::Infer(_) = tcx.kind(ty) {
+                        self.infcx.bind_error(ty);
+                    } else {
+                        stack.extend(ty.walk(tcx));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_mut_static(&self, id: DefId) -> bool {
+        match self.ctxt.pkg().item(id) {
+            Some(ItemKind::Static(data)) => data.is_mut,
+            _ => false,
+        }
+    }
+
+    pub(super) fn variant_kind(&self, parent: DefId, variant: DefId) -> Option<VariantKind> {
+        let adt = self.ctxt.adt_def(parent)?;
+        adt.variants
+            .iter()
+            .find(|candidate| candidate.def_id == variant)
+            .map(|candidate| candidate.kind)
+    }
+}

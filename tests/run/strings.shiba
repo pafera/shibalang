@@ -1,0 +1,13 @@
+//! stdout:
+//! 5
+//! hello
+//! ell
+//! true
+//! exit: 0
+fn main() {
+    let text = String::from("hello")
+    println("{}", text.len())
+    println("{}", text.as_str())
+    println("{}", text.as_str().slice_range(1, 4))
+    println("{}", text.as_str().starts_with("he"))
+}

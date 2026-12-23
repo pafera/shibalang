@@ -1,0 +1,1 @@
+fn main() { let v = vec![String::from("zz")]; let w: Vec<&'static String> = v.iter().collect(); let t = std::thread::spawn(move fn() { println("{}", w[0]) }); drop(v); t.join().unwrap() }

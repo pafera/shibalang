@@ -1,0 +1,68 @@
+//! stdout:
+//! 6 -1
+//! 4 0
+//! 7
+//! v 1
+//! v 2
+//! v 3
+//! x 5
+//! 1 2
+//! done
+//! exit: 0
+// `if let`, `while let` and `let ... else` are Rust spellings of the canonical
+// `match` (SPEC §2.1): each builds the match it means and reports `W0006`.
+use std::option::Option
+
+fn doubled(o: Option<i64>) -> i64 {
+    if let Some(x) = o {
+        x * 2
+    } else {
+        -1
+    }
+}
+
+fn kind(o: Option<i64>) -> i64 {
+    if let Some(x) = o {
+        x
+    } else if let None = o {
+        0
+    } else {
+        1
+    }
+}
+
+fn main() {
+    println("{} {}", doubled(Some(3)), doubled(None))
+    println("{} {}", kind(Some(4)), kind(None))
+    // An `if let` is an expression like any `match`.
+    let value = if let Some(found) = Some(7) {
+        found
+    } else {
+        0
+    }
+    println("{value}")
+    // The scrutinee is read again on every pass.
+    let mut step = Some(1)
+    while let Some(v) = step {
+        println("v {v}")
+        if v >= 3 {
+            step = None
+        } else {
+            step = Some(v + 1)
+        }
+    }
+    // One binding, then a tuple of two, then none at all.
+    let Some(x) = Some(5) else {
+        return
+    }
+    println("x {x}")
+    let Some((a, b)) = Some((1, 2)) else {
+        return
+    }
+    println("{a} {b}")
+    let empty: Option<i64> = None
+    let None = empty else {
+        return
+    }
+    println("done")
+}

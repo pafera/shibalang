@@ -1,0 +1,31 @@
+//! stdout:
+//! drop 3
+//! drop 4
+//! trunc
+//! drop 5
+//! drop 6
+//! drop 7
+//! cleared
+//! drop 1
+//! drop 2
+//! exit: 0
+use std::ops::Drop
+
+struct D {
+    n: i64
+}
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn main() {
+    let mut v = vec![D { n: 1 }, D { n: 2 }, D { n: 3 }, D { n: 4 }]
+    v.truncate(2)
+    println("trunc")
+    let mut w = vec![D { n: 5 }, D { n: 6 }, D { n: 7 }]
+    w.clear()
+    println("cleared")
+}

@@ -1,0 +1,23 @@
+//! stdout:
+//! 3
+//! 13
+//! exit: 0
+static mut COUNTER: i32 = 0
+
+fn bump() {
+    unsafe {
+        COUNTER += 1
+    }
+}
+
+fn main() {
+    bump()
+    bump()
+    bump()
+    let now = unsafe { COUNTER }
+    println("{now}")
+    unsafe {
+        COUNTER = COUNTER + 10
+    }
+    println("{}", unsafe { COUNTER })
+}

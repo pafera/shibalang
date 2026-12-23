@@ -1,0 +1,38 @@
+// `W0008` `map_err`: a `match` that yields the `Ok` value or returns an
+// `Err` made from the error it got is `.map_err(…)?`.
+fn parse(text: &str) -> Result<i64, String> {
+    let value = match text.parse::<i64>() {
+//~ W0008 4:23
+//~ fix:
+        Ok(found) => found
+        Err(why) => return Err(format("bad {text}: {why}"))
+    }
+    Ok(value)
+}
+
+// `Err(_)` is `map_err(fn(_) { … })`.
+fn checked(text: &str) -> Result<i64, String> {
+    let value = match text.parse::<i64>() {
+//~ W0008 15:23
+//~ fix:
+        Ok(found) => found
+        Err(_) => return Err("not a number".to_string())
+    }
+    Ok(value)
+}
+
+// Not `map_err`: the literal becomes the `String` only where `Err` expects it.
+fn coerced(text: &str) -> Result<i64, String> {
+    let value = match text.parse::<i64>() {
+//~ W0008 26:23
+//~ fix: Ok(value) =
+        Ok(found) => found
+        Err(_) => return Err("not a number")
+    }
+    Ok(value)
+}
+
+fn main() {
+    println("{:?} {:?} {:?}", parse("1"), checked("x"), coerced("2"))
+}
+//~ fix-ok

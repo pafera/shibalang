@@ -1,0 +1,71 @@
+//! stdout:
+//! 256 6 4 7 9 16 24 3 3 2 8
+// An array length is any constant expression on integers.
+type Size = usize
+
+const K: u32 = 4
+
+const ITEMS: [&str; 3] = ["a", "b", "c"]
+
+const TABLE: usize = u8::MAX as usize + 1
+
+const BLOCK: usize = {
+    let a = 2
+    a + 1
+}
+
+const ALIAS: Size = 3
+
+const PATH: &str = "ab"
+
+const fn max(a: usize, b: usize) -> usize {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+const fn round_up(n: usize) -> usize {
+    let mut size = 1
+    while size < n {
+        size *= 2
+    }
+    size
+}
+
+const fn factorial(n: usize) -> usize {
+    match n {
+        0 | 1 => 1
+        _ => n * factorial(n - 1)
+    }
+}
+
+const fn early(n: u8) -> usize {
+    if n > 100 {
+        return 8
+    }
+    n as usize
+}
+
+struct Table { slots: [u8; TABLE] }
+
+fn bits() -> [u8; (7 & 12) | 3] {
+    [0; (7 & 12) | 3]
+}
+
+fn main() {
+    let table = Table { slots: [0; TABLE] }
+    let a = [0u8; ITEMS.len() * 2]
+    let b = [0u8; K as usize]
+    let c = [0u8; max(4, 9)]
+    let d = [0u8; round_up(9)]
+    let e: [u8; factorial(4)] = [0; factorial(4)]
+    let f = [0u8; BLOCK]
+    let g = [0u8; ALIAS]
+    let h = [0u8; PATH.len()]
+    let i = [0u8; early(200)]
+    print("{} {} {} {} ", table.slots.len(), a.len(), b.len(), bits().len())
+    print("{} {} {} {} ", c.len(), d.len(), e.len(), f.len())
+    println("{} {} {}", g.len(), h.len(), i.len())
+}

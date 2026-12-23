@@ -1,0 +1,17 @@
+// rustc's E0084.
+#[repr(u8)]
+//~ E0738 2:1
+enum E {}
+
+#[repr(c)]
+//~ E0738 6:1
+enum C {}
+
+enum Never {}
+
+#[repr(u8)]
+enum One {
+    A
+}
+
+fn main() {}

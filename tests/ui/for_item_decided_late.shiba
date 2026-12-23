@@ -1,0 +1,13 @@
+// The item of a `for` whose iterator is decided later is checked against
+// it: `y` is a `u8`, so it is no `()`. It was an error type nothing
+// reported, and the program reached the linker.
+fn main() {
+    let b = vec![1, 2]
+    let f = fn(w) {
+        for (x, y) in b.iter().zip(w) { //~ E0744 7:23
+            let q: () = y
+            let _ = (x, q)
+        }
+    }
+    f(vec![7_u8, 8])
+}

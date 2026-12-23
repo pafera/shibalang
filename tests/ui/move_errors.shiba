@@ -1,0 +1,9 @@
+struct Holder {
+    text: String
+}
+
+fn main() {
+    let holder = Holder { text: "hi" }
+    let moved = holder
+    let again = holder //~ E0801 8:17
+}

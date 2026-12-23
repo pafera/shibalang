@@ -1,0 +1,29 @@
+//! stdout:
+//! k1
+//! v1
+//! k2
+//! v2
+//! exit: 0
+// A dropped `BTreeMap` `into_iter` drops each key with its value, as
+// rustc does, not all keys and then all values.
+use std::collections::BTreeMap
+#[derive(Ord, PartialOrd, Eq, PartialEq)]
+struct K(i32)
+impl Drop for K {
+    fn drop(&mut self) {
+        println("k{}", self.0)
+    }
+}
+#[derive(Ord, PartialOrd, Eq, PartialEq)]
+struct V(i32)
+impl Drop for V {
+    fn drop(&mut self) {
+        println("v{}", self.0)
+    }
+}
+fn main() {
+    let mut m: BTreeMap<K, V> = BTreeMap::new()
+    m.insert(K(1), V(1))
+    m.insert(K(2), V(2))
+    let it = m.into_iter()
+}

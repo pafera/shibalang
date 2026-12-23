@@ -1,0 +1,1441 @@
+// ! The VP8 key-frame decoder of image-webp 0.2.4 (`vp8.rs`, `transform.rs`).
+use pkg::webp::WErr
+use pkg::webp::arith::Bd
+use pkg::webp::bad
+use pkg::webp::eof
+use pkg::webp::filter
+use pkg::webp::tables::AC_QUANT
+use pkg::webp::tables::BPRED_PROBS
+use pkg::webp::tables::COEFF_PROBS
+use pkg::webp::tables::COEFF_UPDATE_PROBS
+use pkg::webp::tables::DC_QUANT
+
+const BANDS: [usize; 16] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7]
+
+const ZIGZAG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+/// Extra-bit probabilities of DCT_CAT1..6, and how many each has.
+const CAT_PROBS: [[u32; 11]; 6] = [
+    [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0],
+    [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0],
+    [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0],
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129],
+]
+
+const CAT_LEN: [usize; 6] = [1, 2, 3, 4, 5, 11]
+
+const CAT_BASE: [i32; 6] = [5, 7, 11, 19, 35, 67]
+
+const LUMA_STRIDE: usize = 21
+
+const CHROMA_STRIDE: usize = 9
+
+/// A decoded frame: the planes at macroblock-aligned size.
+pub struct Frame {
+    pub width: usize
+    pub height: usize
+    pub mbw: usize
+    pub mbh: usize
+    pub y: Vec<u8>
+    pub u: Vec<u8>
+    pub v: Vec<u8>
+}
+
+struct Seg {
+    ydc: i32
+    yac: i32
+    y2dc: i32
+    y2ac: i32
+    uvdc: i32
+    uvac: i32
+    delta: bool
+    qlevel: i32
+    lflevel: i32
+}
+
+struct Dec {
+    b: Bd
+    parts: Vec<Bd>
+    mbw: usize
+    mbh: usize
+    seg_enabled: bool
+    seg_update_map: bool
+    seg: Vec<Seg>
+    seg_probs: Vec<u32>
+    lf_adj: bool
+    ref_delta0: i32
+    mode_delta0: i32
+    filter_simple: bool
+    filter_level: i32
+    sharpness: i32
+    token_probs: Vec<u8>
+    skip_prob: Option<u32>
+    top_bpred: Vec<u8>
+    left_bpred: Vec<u8>
+    top_cx: Vec<u8>
+    left_cx: Vec<u8>
+    top_y: Vec<u8>
+    left_y: Vec<u8>
+    top_u: Vec<u8>
+    left_u: Vec<u8>
+    top_v: Vec<u8>
+    left_v: Vec<u8>
+    y: Vec<u8>
+    u: Vec<u8>
+    v: Vec<u8>
+    coeffs: Vec<i32>
+    mask: u32
+    bpred: Vec<u8>
+}
+
+/// `DecodingError::BitStreamError`.
+fn corrupt() -> WErr {
+    bad("Corrupt bitstream")
+}
+
+fn zeros(n: usize, fill: u8) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(n)
+    let block: [u8; 1024] = [fill; 1024]
+    while v.len() < n {
+        let k = (n - v.len()).min(1024)
+        v.extend_from_slice(block.slice(0, k))
+    }
+    v
+}
+
+fn dc_quant(i: i32) -> i32 {
+    DC_QUANT[i.clamp(0, 127) as usize]
+}
+
+fn ac_quant(i: i32) -> i32 {
+    AC_QUANT[i.clamp(0, 127) as usize]
+}
+
+impl Dec {
+    fn check(&self) -> Result<(), WErr> {
+        if self.b.eof {
+            Err(corrupt())
+        } else {
+            Ok(())
+        }
+    }
+    fn read_segment_updates(&mut self) -> Result<(), WErr> {
+        self.seg_update_map = self.b.flag()
+        let update_data = self.b.flag()
+        if update_data {
+            let mode = self.b.flag()
+            for i in 0..4 {
+                self.seg[i].delta = !mode
+            }
+            for i in 0..4 {
+                self.seg[i].qlevel = self.b.signed(7)
+            }
+            for i in 0..4 {
+                self.seg[i].lflevel = self.b.signed(6)
+            }
+        }
+        if self.seg_update_map {
+            for i in 0..3 {
+                let upd = self.b.flag()
+                self.seg_probs[i] = if upd {
+                    self.b.lit(8)
+                } else {
+                    255
+                }
+            }
+        }
+        self.check()
+    }
+    fn read_loop_filter_adjustments(&mut self) -> Result<(), WErr> {
+        if self.b.flag() {
+            for i in 0..4 {
+                let d = self.b.signed(6)
+                if i == 0 {
+                    self.ref_delta0 = d
+                }
+            }
+            for i in 0..4 {
+                let d = self.b.signed(6)
+                if i == 0 {
+                    self.mode_delta0 = d
+                }
+            }
+        }
+        self.check()
+    }
+    fn read_quantization_indices(&mut self) -> Result<(), WErr> {
+        let yac_abs = self.b.lit(7) as i32
+        let ydc_delta = self.b.signed(4)
+        let y2dc_delta = self.b.signed(4)
+        let y2ac_delta = self.b.signed(4)
+        let uvdc_delta = self.b.signed(4)
+        let uvac_delta = self.b.signed(4)
+        let n = if self.seg_enabled {
+            4
+        } else {
+            1
+        }
+        for i in 0..n {
+            let base = if self.seg_enabled {
+                if self.seg[i].delta {
+                    self.seg[i].qlevel + yac_abs
+                } else {
+                    self.seg[i].qlevel
+                }
+            } else {
+                yac_abs
+            }
+            let s = &mut self.seg[i]
+            s.ydc = dc_quant(base + ydc_delta)
+            s.yac = ac_quant(base)
+            s.y2dc = dc_quant(base + y2dc_delta) * 2
+            s.y2ac = ac_quant(base + y2ac_delta) * 155 / 100
+            s.uvdc = dc_quant(base + uvdc_delta)
+            s.uvac = ac_quant(base + uvac_delta)
+            if s.y2ac < 8 {
+                s.y2ac = 8
+            }
+            if s.uvdc > 132 {
+                s.uvdc = 132
+            }
+        }
+        self.check()
+    }
+    fn update_token_probabilities(&mut self) -> Result<(), WErr> {
+        for i in 0..1056 {
+            if self.b.get(COEFF_UPDATE_PROBS[i] as u32) {
+                self.token_probs[i] = self.b.lit(8) as u8
+            }
+        }
+        self.check()
+    }
+    /// One macroblock's modes into `bpred`; returns (luma, chroma, segment id, skipped).
+    fn read_macroblock_header(&mut self, mbx: usize) -> Result<(u8, u8, usize, bool), WErr> {
+        let mut seg = 0usize
+        if self.seg_enabled && self.seg_update_map {
+            seg = if !self.b.get(self.seg_probs[0]) {
+                if !self.b.get(self.seg_probs[1]) {
+                    0
+                } else {
+                    1
+                }
+            } else if !self.b.get(self.seg_probs[2]) {
+                2
+            } else {
+                3
+            }
+        }
+        let skipped = match self.skip_prob {
+            Some(p) => self.b.get(p)
+            None => false
+        }
+        let luma: u8 = if !self.b.get(145) {
+            4
+        } else if !self.b.get(156) {
+            if !self.b.get(163) {
+                0
+            } else {
+                1
+            }
+        } else if !self.b.get(128) {
+            2
+        } else {
+            3
+        }
+        for i in 0..16 {
+            self.bpred[i] = 0
+        }
+        if luma == 4 {
+            for y in 0..4 {
+                for x in 0..4 {
+                    let top = self.top_bpred[mbx * 4 + x] as usize
+                    let left = self.left_bpred[y] as usize
+                    let base = (top * 10 + left) * 9
+                    let m = self.read_bmode(base)
+                    self.bpred[x + y * 4] = m
+                    self.top_bpred[mbx * 4 + x] = m
+                    self.left_bpred[y] = m
+                }
+            }
+        } else {
+            let mode: u8 = if luma == 0 {
+                0
+            } else if luma == 1 {
+                2
+            } else if luma == 2 {
+                3
+            } else {
+                1
+            }
+            for i in 0..4 {
+                self.bpred[12 + i] = mode
+                self.left_bpred[i] = mode
+                self.top_bpred[mbx * 4 + i] = mode
+            }
+        }
+        let chroma: u8 = if !self.b.get(142) {
+            0
+        } else if !self.b.get(114) {
+            1
+        } else if !self.b.get(183) {
+            2
+        } else {
+            3
+        }
+        self.check()?
+        Ok((luma, chroma, seg, skipped))
+    }
+    /// The B_PRED mode tree with the context row at `base`.
+    fn read_bmode(&mut self, base: usize) -> u8 {
+        let p = fn(i: usize) { BPRED_PROBS[base + i] as u32 }
+        if !self.b.get(p(0)) {
+            return 0
+        }
+        if !self.b.get(p(1)) {
+            return 1
+        }
+        if !self.b.get(p(2)) {
+            return 2
+        }
+        if !self.b.get(p(3)) {
+            if !self.b.get(p(4)) {
+                return 3
+            }
+            if !self.b.get(p(5)) {
+                5
+            } else {
+                6
+            }
+        } else {
+            if !self.b.get(p(6)) {
+                return 4
+            }
+            if !self.b.get(p(7)) {
+                return 7
+            }
+            if !self.b.get(p(8)) {
+                8
+            } else {
+                9
+            }
+        }
+    }
+    /// `read_residual_data`: fills `coeffs`; returns `non_zero_dct`.
+    fn read_residual_data(&mut self, mbx: usize, p: usize, seg: usize, luma: u8) -> Result<
+        bool,
+        WErr,
+    > {
+        for i in 0..384 {
+            self.coeffs[i] = 0
+        }
+        self.mask = 0
+        let mut non_zero = false
+        let mut plane = if luma == 4 {
+            3
+        } else {
+            1
+        }
+        if plane == 1 {
+            let cx = (self.top_cx[mbx * 9] + self.left_cx[0]) as usize
+            let mut block = [0i32; 16]
+            let n = read_coefficients(
+                &mut self.parts[p],
+                &self.token_probs,
+                &mut block,
+                1,
+                cx,
+                self.seg[seg].y2dc,
+                self.seg[seg].y2ac,
+            )
+            if self.parts[p].eof {
+                return Err(corrupt())
+            }
+            let f = if n {
+                1
+            } else {
+                0
+            }
+            self.left_cx[0] = f
+            self.top_cx[mbx * 9] = f
+            iwht4x4(&mut block)
+            for k in 0..16 {
+                self.coeffs[16 * k] = block[k]
+            }
+            plane = 0
+        }
+        let dcq = self.seg[seg].ydc
+        let acq = self.seg[seg].yac
+        for y in 0..4 {
+            let mut left = self.left_cx[y + 1]
+            for x in 0..4 {
+                let i = x + y * 4
+                let cx = (self.top_cx[mbx * 9 + x + 1] + left) as usize
+                let n = read_coefficients(
+                    &mut self.parts[p],
+                    &self.token_probs,
+                    &mut self.coeffs[i * 16..i * 16 + 16],
+                    plane,
+                    cx,
+                    dcq,
+                    acq,
+                )
+                if self.parts[p].eof {
+                    return Err(corrupt())
+                }
+                if self.coeffs[i * 16] != 0 || n {
+                    non_zero = true
+                    self.mask |= 1u32 << i as u32
+                    idct4x4(&mut self.coeffs[i * 16..i * 16 + 16])
+                }
+                left = if n {
+                    1
+                } else {
+                    0
+                }
+                self.top_cx[mbx * 9 + x + 1] = left
+            }
+            self.left_cx[y + 1] = left
+        }
+        let dcq = self.seg[seg].uvdc
+        let acq = self.seg[seg].uvac
+        for j in [5usize, 7usize] {
+            for y in 0..2 {
+                let mut left = self.left_cx[y + j]
+                for x in 0..2 {
+                    let i = x +
+                        y * 2 +
+                        if j == 5 {
+                            16
+                        } else {
+                            20
+                        }
+                    let cx = (self.top_cx[mbx * 9 + x + j] + left) as usize
+                    let n = read_coefficients(
+                        &mut self.parts[p],
+                        &self.token_probs,
+                        &mut self.coeffs[i * 16..i * 16 + 16],
+                        2,
+                        cx,
+                        dcq,
+                        acq,
+                    )
+                    if self.parts[p].eof {
+                        return Err(corrupt())
+                    }
+                    if self.coeffs[i * 16] != 0 || n {
+                        non_zero = true
+                        self.mask |= 1u32 << i as u32
+                        idct4x4(&mut self.coeffs[i * 16..i * 16 + 16])
+                    }
+                    left = if n {
+                        1
+                    } else {
+                        0
+                    }
+                    self.top_cx[mbx * 9 + x + j] = left
+                }
+                self.left_cx[y + j] = left
+            }
+        }
+        Ok(non_zero)
+    }
+    fn intra_predict_luma(&mut self, mbx: usize, mby: usize, luma: u8) {
+        let st = LUMA_STRIDE
+        let mut ws = [0u8; 357]
+        create_border_luma(&mut ws, mbx, mby, self.mbw, &self.top_y, &self.left_y)
+        if luma == 1 {
+            predict_vpred(&mut ws, 16, 1, 1, st)
+        } else if luma == 2 {
+            predict_hpred(&mut ws, 16, 1, 1, st)
+        } else if luma == 3 {
+            predict_tmpred(&mut ws, 16, 1, 1, st)
+        } else if luma == 0 {
+            predict_dcpred(&mut ws, 16, st, mby != 0, mbx != 0)
+        } else {
+            predict_4x4(&mut ws, st, &self.bpred, &self.coeffs, self.mask)
+        }
+        if luma != 4 {
+            for y in 0..4 {
+                for x in 0..4 {
+                    if ((self.mask >> (x + y * 4) as u32) & 1) != 0 {
+                        add_residue(
+                            &mut ws,
+                            &self.coeffs,
+                            (x + y * 4) * 16,
+                            1 + y * 4,
+                            1 + x * 4,
+                            st,
+                        )
+                    }
+                }
+            }
+        }
+        self.left_y[0] = ws[16]
+        for i in 0..16 {
+            self.left_y[1 + i] = ws[(i + 1) * st + 16]
+        }
+        let tb = mbx * 16
+        for i in 0..16 {
+            self.top_y[tb + i] = ws[16 * st + 1 + i]
+        }
+        let w = self.mbw * 16
+        for y in 0..16 {
+            let o = (mby * 16 + y) * w + mbx * 16
+            let r = (y + 1) * st + 1
+            for i in 0..16 {
+                self.y[o + i] = ws[r + i]
+            }
+        }
+    }
+    fn intra_predict_chroma(&mut self, mbx: usize, mby: usize, chroma: u8) {
+        let st = CHROMA_STRIDE
+        let mut uws = [0u8; 81]
+        let mut vws = [0u8; 81]
+        create_border_chroma(&mut uws, mbx, mby, &self.top_u, &self.left_u)
+        create_border_chroma(&mut vws, mbx, mby, &self.top_v, &self.left_v)
+        if chroma == 0 {
+            predict_dcpred(&mut uws, 8, st, mby != 0, mbx != 0)
+            predict_dcpred(&mut vws, 8, st, mby != 0, mbx != 0)
+        } else if chroma == 1 {
+            predict_vpred(&mut uws, 8, 1, 1, st)
+            predict_vpred(&mut vws, 8, 1, 1, st)
+        } else if chroma == 2 {
+            predict_hpred(&mut uws, 8, 1, 1, st)
+            predict_hpred(&mut vws, 8, 1, 1, st)
+        } else {
+            predict_tmpred(&mut uws, 8, 1, 1, st)
+            predict_tmpred(&mut vws, 8, 1, 1, st)
+        }
+        for y in 0..2 {
+            for x in 0..2 {
+                let i = x + y * 2
+                if ((self.mask >> (16 + i) as u32) & 1) != 0 {
+                    add_residue(&mut uws, &self.coeffs, 256 + i * 16, 1 + y * 4, 1 + x * 4, st)
+                }
+                if ((self.mask >> (20 + i) as u32) & 1) != 0 {
+                    add_residue(&mut vws, &self.coeffs, 320 + i * 16, 1 + y * 4, 1 + x * 4, st)
+                }
+            }
+        }
+        set_chroma_border(&mut self.left_u, &mut self.top_u, &uws, mbx)
+        set_chroma_border(&mut self.left_v, &mut self.top_v, &vws, mbx)
+        let w = self.mbw * 8
+        for y in 0..8 {
+            let o = (mby * 8 + y) * w + mbx * 8
+            let r = (1 + y) * st + 1
+            for i in 0..8 {
+                self.u[o + i] = uws[r + i]
+                self.v[o + i] = vws[r + i]
+            }
+        }
+    }
+    /// `calculate_filter_parameters`: (level, interior limit, hev threshold).
+    fn filter_parameters(&self, seg: usize, luma: u8) -> (i32, i32, i32) {
+        let mut level = self.filter_level
+        if level == 0 {
+            return (0, 0, 0)
+        }
+        if self.seg_enabled {
+            if self.seg[seg].delta {
+                level += self.seg[seg].lflevel
+            } else {
+                level = self.seg[seg].lflevel
+            }
+        }
+        level = level.clamp(0, 63)
+        if self.lf_adj {
+            level += self.ref_delta0
+            if luma == 4 {
+                level += self.mode_delta0
+            }
+        }
+        let level = level.clamp(0, 63)
+        let mut interior = level
+        if self.sharpness > 0 {
+            interior = interior >>
+                if self.sharpness > 4 {
+                    2
+                } else {
+                    1
+                }
+            if interior > 9 - self.sharpness {
+                interior = 9 - self.sharpness
+            }
+        }
+        if interior == 0 {
+            interior = 1
+        }
+        let hev = if level >= 40 {
+            2
+        } else if level >= 15 {
+            1
+        } else {
+            0
+        }
+        (level, interior, hev)
+    }
+    fn loop_filter(&mut self, mbx: usize, mby: usize, seg: usize, luma: u8, flags: u8) {
+        let lw = self.mbw * 16
+        let cw = self.mbw * 8
+        let (level, interior, hev) = self.filter_parameters(seg, luma)
+        if level == 0 {
+            return
+        }
+        let mbedge = (level + 2) * 2 + interior
+        let subedge = level * 2 + interior
+        let skipped = (flags & 1) != 0
+        let non_zero = (flags & 2) != 0
+        let sub = luma == 4 || (!skipped && non_zero)
+        let simple = self.filter_simple
+        let lbase = mby * 16 * lw + mbx * 16
+        let cbase = mby * 8 * cw + mbx * 8
+        if mbx > 0 {
+            if simple {
+                for y in 0..16 {
+                    let pt = lbase + y * lw
+                    filter::simple_w(&mut self.y[pt - 4..pt + 4], mbedge)
+                }
+            } else {
+                for y in 0..16 {
+                    let pt = lbase + y * lw
+                    filter::normal_w(&mut self.y[pt - 4..pt + 4], true, hev, interior, mbedge)
+                }
+                for y in 0..8 {
+                    let pt = cbase + y * cw
+                    filter::normal_w(&mut self.u[pt - 4..pt + 4], true, hev, interior, mbedge)
+                    filter::normal_w(&mut self.v[pt - 4..pt + 4], true, hev, interior, mbedge)
+                }
+            }
+        }
+        if sub {
+            if simple {
+                for x in [4usize, 8, 12] {
+                    for y in 0..16 {
+                        let pt = lbase + y * lw + x
+                        filter::simple_w(&mut self.y[pt - 4..pt + 4], subedge)
+                    }
+                }
+            } else {
+                for x in [4usize, 8, 12] {
+                    for y in 0..16 {
+                        let pt = lbase + y * lw + x
+                        filter::normal_w(&mut self.y[pt - 4..pt + 4], false, hev, interior, subedge)
+                    }
+                }
+                for y in 0..8 {
+                    let pt = cbase + y * cw + 4
+                    filter::normal_w(&mut self.u[pt - 4..pt + 4], false, hev, interior, subedge)
+                    filter::normal_w(&mut self.v[pt - 4..pt + 4], false, hev, interior, subedge)
+                }
+            }
+        }
+        if mby > 0 {
+            if simple {
+                for x in 0..16 {
+                    filter::simple(&mut self.y, lbase + x, lw, mbedge)
+                }
+            } else {
+                for x in 0..16 {
+                    filter::normal(&mut self.y, lbase + x, lw, true, hev, interior, mbedge)
+                }
+                for x in 0..8 {
+                    filter::normal(&mut self.u, cbase + x, cw, true, hev, interior, mbedge)
+                    filter::normal(&mut self.v, cbase + x, cw, true, hev, interior, mbedge)
+                }
+            }
+        }
+        if sub {
+            if simple {
+                for y in [4usize, 8, 12] {
+                    for x in 0..16 {
+                        filter::simple(&mut self.y, lbase + y * lw + x, lw, subedge)
+                    }
+                }
+            } else {
+                for y in [4usize, 8, 12] {
+                    for x in 0..16 {
+                        filter::normal(
+                            &mut self.y,
+                            lbase + y * lw + x,
+                            lw,
+                            false,
+                            hev,
+                            interior,
+                            subedge,
+                        )
+                    }
+                }
+                for x in 0..8 {
+                    let pt = cbase + 4 * cw + x
+                    filter::normal(&mut self.u, pt, cw, false, hev, interior, subedge)
+                    filter::normal(&mut self.v, pt, cw, false, hev, interior, subedge)
+                }
+            }
+        }
+    }
+}
+
+/// `read_coefficients`: one block's tokens into `block` (dequantised, de-zigzagged).
+/// Returns whether any token other than EOB was read; the caller checks `eof`.
+fn read_coefficients(
+    bd: &mut Bd,
+    probs: &[u8],
+    block: &mut [i32],
+    plane: usize,
+    cx: usize,
+    dcq: i32,
+    acq: i32,
+) -> bool {
+    let mut ctx = cx
+    let mut has = false
+    let mut skip = false
+    let mut i = if plane == 0 {
+        1
+    } else {
+        0
+    }
+    while i < 16 {
+        let base = ((plane * 8 + BANDS[i]) * 3 + ctx) * 11
+        if !skip {
+            if !bd.get(probs[base] as u32) {
+                break
+            }
+        }
+        if !bd.get(probs[base + 1] as u32) {
+            skip = true
+            has = true
+            ctx = 0
+            i += 1
+            continue
+        }
+        let mut abs = 1i32
+        if bd.get(probs[base + 2] as u32) {
+            if !bd.get(probs[base + 3] as u32) {
+                if !bd.get(probs[base + 4] as u32) {
+                    abs = 2
+                } else if !bd.get(probs[base + 5] as u32) {
+                    abs = 3
+                } else {
+                    abs = 4
+                }
+            } else {
+                let cat = if !bd.get(probs[base + 6] as u32) {
+                    if !bd.get(probs[base + 7] as u32) {
+                        0
+                    } else {
+                        1
+                    }
+                } else if !bd.get(probs[base + 8] as u32) {
+                    if !bd.get(probs[base + 9] as u32) {
+                        2
+                    } else {
+                        3
+                    }
+                } else if !bd.get(probs[base + 10] as u32) {
+                    4
+                } else {
+                    5
+                }
+                let mut extra = 0i32
+                for t in 0..CAT_LEN[cat] {
+                    extra = extra +
+                        extra +
+                        if bd.get(CAT_PROBS[cat][t]) {
+                            1
+                        } else {
+                            0
+                        }
+                }
+                abs = CAT_BASE[cat] + extra
+            }
+        }
+        skip = false
+        ctx = if abs == 1 {
+            1
+        } else {
+            2
+        }
+        if bd.flag() {
+            abs = -abs
+        }
+        let z = ZIGZAG[i]
+        block[z] = abs *
+            if z > 0 {
+                acq
+            } else {
+                dcq
+            }
+        has = true
+        i += 1
+    }
+    has
+}
+
+const CONST1: i64 = 20091
+
+const CONST2: i64 = 35468
+
+/// `idct4x4` over 16 coefficients in place.
+fn idct4x4(b: &mut [i32]) {
+    for i in 0..4 {
+        let x0 = b[i] as i64
+        let x4 = b[4 + i] as i64
+        let x8 = b[8 + i] as i64
+        let x12 = b[12 + i] as i64
+        let a1 = x0 + x8
+        let b1 = x0 - x8
+        let c1 = (x4 * CONST2 >> 16) - (x12 + (x12 * CONST1 >> 16))
+        let d1 = x4 + (x4 * CONST1 >> 16) + (x12 * CONST2 >> 16)
+        b[i] = (a1 + d1) as i32
+        b[4 + i] = (b1 + c1) as i32
+        b[12 + i] = (a1 - d1) as i32
+        b[8 + i] = (b1 - c1) as i32
+    }
+    for i in 0..4 {
+        let x0 = b[4 * i] as i64
+        let x1 = b[4 * i + 1] as i64
+        let x2 = b[4 * i + 2] as i64
+        let x3 = b[4 * i + 3] as i64
+        let a1 = x0 + x2
+        let b1 = x0 - x2
+        let c1 = (x1 * CONST2 >> 16) - (x3 + (x3 * CONST1 >> 16))
+        let d1 = x1 + (x1 * CONST1 >> 16) + (x3 * CONST2 >> 16)
+        b[4 * i] = (a1 + d1 + 4 >> 3) as i32
+        b[4 * i + 3] = (a1 - d1 + 4 >> 3) as i32
+        b[4 * i + 1] = (b1 + c1 + 4 >> 3) as i32
+        b[4 * i + 2] = (b1 - c1 + 4 >> 3) as i32
+    }
+}
+
+/// `iwht4x4` over 16 coefficients in place.
+fn iwht4x4(b: &mut [i32]) {
+    for i in 0..4 {
+        let a1 = b[i] + b[12 + i]
+        let b1 = b[4 + i] + b[8 + i]
+        let c1 = b[4 + i] - b[8 + i]
+        let d1 = b[i] - b[12 + i]
+        b[i] = a1 + b1
+        b[4 + i] = c1 + d1
+        b[8 + i] = a1 - b1
+        b[12 + i] = d1 - c1
+    }
+    for i in 0..4 {
+        let a1 = b[4 * i] + b[4 * i + 3]
+        let b1 = b[4 * i + 1] + b[4 * i + 2]
+        let c1 = b[4 * i + 1] - b[4 * i + 2]
+        let d1 = b[4 * i] - b[4 * i + 3]
+        b[4 * i] = a1 + b1 + 3 >> 3
+        b[4 * i + 1] = c1 + d1 + 3 >> 3
+        b[4 * i + 2] = a1 - b1 + 3 >> 3
+        b[4 * i + 3] = d1 - c1 + 3 >> 3
+    }
+}
+
+fn create_border_luma(ws: &mut [u8], mbx: usize, mby: usize, mbw: usize, top: &[u8], left: &[u8]) {
+    let st = LUMA_STRIDE
+    if mby == 0 {
+        for i in 1..st {
+            ws[i] = 127
+        }
+    } else {
+        for i in 0..16 {
+            ws[1 + i] = top[mbx * 16 + i]
+        }
+        if mbx == mbw - 1 {
+            for i in 0..4 {
+                ws[17 + i] = top[mbx * 16 + 15]
+            }
+        } else {
+            for i in 0..4 {
+                ws[17 + i] = top[mbx * 16 + 16 + i]
+            }
+        }
+    }
+    for i in 17..st {
+        ws[4 * st + i] = ws[i]
+        ws[8 * st + i] = ws[i]
+        ws[12 * st + i] = ws[i]
+    }
+    if mbx == 0 {
+        for i in 0..16 {
+            ws[(i + 1) * st] = 129
+        }
+    } else {
+        for i in 0..16 {
+            ws[(i + 1) * st] = left[1 + i]
+        }
+    }
+    ws[0] = if mby == 0 {
+        127
+    } else if mbx == 0 {
+        129
+    } else {
+        left[0]
+    }
+}
+
+fn create_border_chroma(ws: &mut [u8], mbx: usize, mby: usize, top: &[u8], left: &[u8]) {
+    let st = CHROMA_STRIDE
+    if mby == 0 {
+        for i in 1..st {
+            ws[i] = 127
+        }
+    } else {
+        for i in 0..8 {
+            ws[1 + i] = top[mbx * 8 + i]
+        }
+    }
+    if mbx == 0 {
+        for y in 0..8 {
+            ws[(y + 1) * st] = 129
+        }
+    } else {
+        for y in 0..8 {
+            ws[(y + 1) * st] = left[1 + y]
+        }
+    }
+    ws[0] = if mby == 0 {
+        127
+    } else if mbx == 0 {
+        129
+    } else {
+        left[0]
+    }
+}
+
+fn set_chroma_border(left: &mut [u8], top: &mut [u8], ws: &[u8], mbx: usize) {
+    let st = CHROMA_STRIDE
+    left[0] = ws[8]
+    for i in 0..8 {
+        left[1 + i] = ws[(i + 1) * st + 8]
+    }
+    for i in 0..8 {
+        top[mbx * 8 + i] = ws[8 * st + 1 + i]
+    }
+}
+
+#[inline]
+pub fn avg3(l: u8, t: u8, r: u8) -> u8 {
+    (l as u32 + 2 * t as u32 + r as u32 + 2 >> 2) as u8
+}
+
+#[inline]
+pub fn avg2(t: u8, r: u8) -> u8 {
+    (t as u32 + r as u32 + 1 >> 1) as u8
+}
+
+/// `add_residue` of the 4x4 block at `res[off..off + 16]`.
+pub fn add_residue(ws: &mut [u8], res: &[i32], off: usize, y0: usize, x0: usize, st: usize) {
+    let mut pos = y0 * st + x0
+    for r in 0..4 {
+        for i in 0..4 {
+            let v = res[off + r * 4 + i] + ws[pos + i] as i32
+            ws[pos + i] = if v < 0 {
+                0
+            } else if v > 255 {
+                255
+            } else {
+                v as u8
+            }
+        }
+        pos += st
+    }
+}
+
+fn predict_4x4(ws: &mut [u8], st: usize, modes: &[u8], res: &[i32], mask: u32) {
+    for sby in 0..4 {
+        for sbx in 0..4 {
+            let i = sbx + sby * 4
+            let y0 = sby * 4 + 1
+            let x0 = sbx * 4 + 1
+            let m = modes[i]
+            if m == 1 {
+                predict_tmpred(ws, 4, x0, y0, st)
+            } else if m == 2 {
+                predict_bvepred(ws, x0, y0, st)
+            } else if m == 3 {
+                predict_bhepred(ws, x0, y0, st)
+            } else if m == 0 {
+                predict_bdcpred(ws, x0, y0, st)
+            } else if m == 4 {
+                predict_bldpred(ws, x0, y0, st)
+            } else if m == 5 {
+                predict_brdpred(ws, x0, y0, st)
+            } else if m == 6 {
+                predict_bvrpred(ws, x0, y0, st)
+            } else if m == 7 {
+                predict_bvlpred(ws, x0, y0, st)
+            } else if m == 8 {
+                predict_bhdpred(ws, x0, y0, st)
+            } else {
+                predict_bhupred(ws, x0, y0, st)
+            }
+            if ((mask >> i as u32) & 1) != 0 {
+                add_residue(ws, res, i * 16, y0, x0, st)
+            }
+        }
+    }
+}
+
+/// Rows below `y0` repeat the row above (the columns past `size` are never read).
+fn predict_vpred(a: &mut [u8], size: usize, x0: usize, y0: usize, st: usize) {
+    for r in 0..size {
+        for c in 0..size {
+            a[(y0 + r) * st + x0 + c] = a[x0 + c]
+        }
+    }
+}
+
+fn predict_hpred(a: &mut [u8], size: usize, x0: usize, y0: usize, st: usize) {
+    for r in 0..size {
+        let l = a[(y0 + r) * st + x0 - 1]
+        for c in 0..size {
+            a[(y0 + r) * st + x0 + c] = l
+        }
+    }
+}
+
+fn predict_dcpred(a: &mut [u8], size: usize, st: usize, above: bool, left: bool) {
+    let mut sum = 0u32
+    let mut shf = if size == 8 {
+        2
+    } else {
+        3
+    }
+    if left {
+        for y in 0..size {
+            sum += a[(y + 1) * st] as u32
+        }
+        shf += 1
+    }
+    if above {
+        for x in 0..size {
+            sum += a[1 + x] as u32
+        }
+        shf += 1
+    }
+    let dc = if !left && !above {
+        128
+    } else {
+        (sum + (1u32 << shf - 1) >> shf) as u8
+    }
+    for y in 0..size {
+        for x in 0..size {
+            a[1 + st * (y + 1) + x] = dc
+        }
+    }
+}
+
+fn predict_tmpred(a: &mut [u8], size: usize, x0: usize, y0: usize, st: usize) {
+    let p = a[(y0 - 1) * st + x0 - 1] as i32
+    for y in 0..size {
+        let lp = a[(y0 + y) * st + x0 - 1] as i32 - p
+        for x in 0..size {
+            let v = lp + a[(y0 - 1) * st + x0 + x] as i32
+            a[(y0 + y) * st + x0 + x] = if v < 0 {
+                0
+            } else if v > 255 {
+                255
+            } else {
+                v as u8
+            }
+        }
+    }
+}
+
+fn predict_bdcpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let mut v = 4u32
+    for i in 0..4 {
+        v += a[(y0 - 1) * st + x0 + i] as u32
+        v += a[(y0 + i) * st + x0 - 1] as u32
+    }
+    let v = (v >> 3) as u8
+    for r in 0..4 {
+        for c in 0..4 {
+            a[(y0 + r) * st + x0 + c] = v
+        }
+    }
+}
+
+pub fn predict_bvepred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let t = (y0 - 1) * st + x0
+    let p = a[t - 1]
+    let v = [
+        avg3(p, a[t], a[t + 1]),
+        avg3(a[t], a[t + 1], a[t + 2]),
+        avg3(a[t + 1], a[t + 2], a[t + 3]),
+        avg3(a[t + 2], a[t + 3], a[t + 4]),
+    ]
+    for r in 0..4 {
+        for c in 0..4 {
+            a[(y0 + r) * st + x0 + c] = v[c]
+        }
+    }
+}
+
+pub fn predict_bhepred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let p = a[(y0 - 1) * st + x0 - 1]
+    let l0 = a[y0 * st + x0 - 1]
+    let l1 = a[(y0 + 1) * st + x0 - 1]
+    let l2 = a[(y0 + 2) * st + x0 - 1]
+    let l3 = a[(y0 + 3) * st + x0 - 1]
+    let v = [avg3(p, l0, l1), avg3(l0, l1, l2), avg3(l1, l2, l3), avg3(l2, l3, l3)]
+    for r in 0..4 {
+        for c in 0..4 {
+            a[(y0 + r) * st + x0 + c] = v[r]
+        }
+    }
+}
+
+/// `top_pixels`: the eight pixels above the block.
+pub fn top_pixels(a: &[u8], x0: usize, y0: usize, st: usize) -> [u8; 8] {
+    let t = (y0 - 1) * st + x0
+    [a[t], a[t + 1], a[t + 2], a[t + 3], a[t + 4], a[t + 5], a[t + 6], a[t + 7]]
+}
+
+pub fn predict_bldpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let t = top_pixels(a, x0, y0, st)
+    let v = [
+        avg3(t[0], t[1], t[2]),
+        avg3(t[1], t[2], t[3]),
+        avg3(t[2], t[3], t[4]),
+        avg3(t[3], t[4], t[5]),
+        avg3(t[4], t[5], t[6]),
+        avg3(t[5], t[6], t[7]),
+        avg3(t[6], t[7], t[7]),
+    ]
+    for r in 0..4 {
+        for c in 0..4 {
+            a[(y0 + r) * st + x0 + c] = v[r + c]
+        }
+    }
+}
+
+/// The nine edge pixels e0..e8 (left bottom to top-left to top-right).
+pub fn edge_pixels(a: &[u8], x0: usize, y0: usize, st: usize) -> [u8; 9] {
+    let pos = (y0 - 1) * st + x0 - 1
+    [
+        a[pos + 4 * st],
+        a[pos + 3 * st],
+        a[pos + 2 * st],
+        a[pos + st],
+        a[pos],
+        a[pos + 1],
+        a[pos + 2],
+        a[pos + 3],
+        a[pos + 4],
+    ]
+}
+
+pub fn predict_brdpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let e = edge_pixels(a, x0, y0, st)
+    let v = [
+        avg3(e[0], e[1], e[2]),
+        avg3(e[1], e[2], e[3]),
+        avg3(e[2], e[3], e[4]),
+        avg3(e[3], e[4], e[5]),
+        avg3(e[4], e[5], e[6]),
+        avg3(e[5], e[6], e[7]),
+        avg3(e[6], e[7], e[8]),
+    ]
+    for r in 0..4 {
+        for c in 0..4 {
+            a[(y0 + r) * st + x0 + c] = v[3 - r + c]
+        }
+    }
+}
+
+fn predict_bvrpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let e = edge_pixels(a, x0, y0, st)
+    let o = y0 * st + x0
+    a[o + 3 * st] = avg3(e[1], e[2], e[3])
+    a[o + 2 * st] = avg3(e[2], e[3], e[4])
+    a[o + 3 * st + 1] = avg3(e[3], e[4], e[5])
+    a[o + st] = avg3(e[3], e[4], e[5])
+    a[o + 2 * st + 1] = avg2(e[4], e[5])
+    a[o] = avg2(e[4], e[5])
+    a[o + 3 * st + 2] = avg3(e[4], e[5], e[6])
+    a[o + st + 1] = avg3(e[4], e[5], e[6])
+    a[o + 2 * st + 2] = avg2(e[5], e[6])
+    a[o + 1] = avg2(e[5], e[6])
+    a[o + 3 * st + 3] = avg3(e[5], e[6], e[7])
+    a[o + st + 2] = avg3(e[5], e[6], e[7])
+    a[o + 2 * st + 3] = avg2(e[6], e[7])
+    a[o + 2] = avg2(e[6], e[7])
+    a[o + st + 3] = avg3(e[6], e[7], e[8])
+    a[o + 3] = avg2(e[7], e[8])
+}
+
+fn predict_bvlpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let t = (y0 - 1) * st + x0
+    let (a0, a1, a2, a3) = (a[t], a[t + 1], a[t + 2], a[t + 3])
+    let (a4, a5, a6, a7) = (a[t + 4], a[t + 5], a[t + 6], a[t + 7])
+    let o = y0 * st + x0
+    a[o] = avg2(a0, a1)
+    a[o + st] = avg3(a0, a1, a2)
+    a[o + 2 * st] = avg2(a1, a2)
+    a[o + 1] = avg2(a1, a2)
+    a[o + st + 1] = avg3(a1, a2, a3)
+    a[o + 3 * st] = avg3(a1, a2, a3)
+    a[o + 2 * st + 1] = avg2(a2, a3)
+    a[o + 2] = avg2(a2, a3)
+    a[o + 3 * st + 1] = avg3(a2, a3, a4)
+    a[o + st + 2] = avg3(a2, a3, a4)
+    a[o + 2 * st + 2] = avg2(a3, a4)
+    a[o + 3] = avg2(a3, a4)
+    a[o + 3 * st + 2] = avg3(a3, a4, a5)
+    a[o + st + 3] = avg3(a3, a4, a5)
+    a[o + 2 * st + 3] = avg3(a4, a5, a6)
+    a[o + 3 * st + 3] = avg3(a5, a6, a7)
+}
+
+fn predict_bhdpred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let e = edge_pixels(a, x0, y0, st)
+    let o = y0 * st + x0
+    a[o + 3 * st] = avg2(e[0], e[1])
+    a[o + 3 * st + 1] = avg3(e[0], e[1], e[2])
+    a[o + 2 * st] = avg2(e[1], e[2])
+    a[o + 3 * st + 2] = avg2(e[1], e[2])
+    a[o + 2 * st + 1] = avg3(e[1], e[2], e[3])
+    a[o + 3 * st + 3] = avg3(e[1], e[2], e[3])
+    a[o + 2 * st + 2] = avg2(e[2], e[3])
+    a[o + st] = avg2(e[2], e[3])
+    a[o + 2 * st + 3] = avg3(e[2], e[3], e[4])
+    a[o + st + 1] = avg3(e[2], e[3], e[4])
+    a[o + st + 2] = avg2(e[3], e[4])
+    a[o] = avg2(e[3], e[4])
+    a[o + st + 3] = avg3(e[3], e[4], e[5])
+    a[o + 1] = avg3(e[3], e[4], e[5])
+    a[o + 2] = avg3(e[4], e[5], e[6])
+    a[o + 3] = avg3(e[5], e[6], e[7])
+}
+
+fn predict_bhupred(a: &mut [u8], x0: usize, y0: usize, st: usize) {
+    let o = y0 * st + x0
+    let l0 = a[o - 1]
+    let l1 = a[o + st - 1]
+    let l2 = a[o + 2 * st - 1]
+    let l3 = a[o + 3 * st - 1]
+    a[o] = avg2(l0, l1)
+    a[o + 1] = avg3(l0, l1, l2)
+    a[o + 2] = avg2(l1, l2)
+    a[o + st] = avg2(l1, l2)
+    a[o + 3] = avg3(l1, l2, l3)
+    a[o + st + 1] = avg3(l1, l2, l3)
+    a[o + st + 2] = avg2(l2, l3)
+    a[o + 2 * st] = avg2(l2, l3)
+    a[o + st + 3] = avg3(l2, l3, l3)
+    a[o + 2 * st + 1] = avg3(l2, l3, l3)
+    a[o + 2 * st + 2] = l3
+    a[o + 2 * st + 3] = l3
+    a[o + 3 * st] = l3
+    a[o + 3 * st + 1] = l3
+    a[o + 3 * st + 2] = l3
+    a[o + 3 * st + 3] = l3
+}
+
+/// `Vp8Decoder::decode_frame` of a plain file, whose key frame `read_data` already vetted.
+pub fn decode(data: &[u8]) -> Result<Frame, WErr> {
+    decode_frame(data, true)
+}
+
+/// `Vp8Decoder::decode_frame` over the chunk bytes from the frame tag on; `plain` is the
+/// non-key-frame check of `WebPDecoder::read_data` (the extended paths have none).
+pub fn decode_frame(data: &[u8], plain: bool) -> Result<Frame, WErr> {
+    let n = data.len()
+    if n < 3 {
+        return Err(eof())
+    }
+    let tag = data[0] as u32 | ((data[1] as u32) << 8) | ((data[2] as u32) << 16)
+    let key = (tag & 1) == 0
+    if !key && plain {
+        return Err(bad("Unsupported feature: Non-keyframe frames"))
+    }
+    let first_size = (tag >> 5) as usize
+    let mut width = 0usize
+    let mut height = 0usize
+    let mut hdr = 3usize
+    if key {
+        if n < 6 {
+            return Err(eof())
+        }
+        if data[3] != 157 || data[4] != 1 || data[5] != b'*' {
+            return Err(
+                bad(&format("Invalid VP8 magic: [{:x}, {:x}, {:x}]", data[3], data[4], data[5])),
+            )
+        }
+        if n < 10 {
+            return Err(eof())
+        }
+        width = (data[6] as usize | ((data[7] as usize) << 8)) & 16383
+        height = (data[8] as usize | ((data[9] as usize) << 8)) & 16383
+        hdr = 10
+    }
+    let mbw = (width + 15) / 16
+    let mbh = (height + 15) / 16
+    if hdr + first_size > n {
+        return Err(eof())
+    }
+    let mut pos = hdr + first_size
+    let mut seg: Vec<Seg> = Vec::new()
+    for _ in 0..4 {
+        seg.push(
+            Seg {
+                ydc: 0,
+                yac: 0,
+                y2dc: 0,
+                y2ac: 0,
+                uvdc: 0,
+                uvac: 0,
+                delta: false,
+                qlevel: 0,
+                lflevel: 0,
+            },
+        )
+    }
+    let mut d = Dec {
+        b: Bd::new(data[hdr..pos].to_vec()),
+        parts: Vec::new(),
+        mbw,
+        mbh,
+        seg_enabled: false,
+        seg_update_map: false,
+        seg,
+        seg_probs: vec![255, 255, 255],
+        lf_adj: false,
+        ref_delta0: 0,
+        mode_delta0: 0,
+        filter_simple: false,
+        filter_level: 0,
+        sharpness: 0,
+        token_probs: COEFF_PROBS.to_vec(),
+        skip_prob: None,
+        top_bpred: zeros(mbw * 4, 0),
+        left_bpred: zeros(4, 0),
+        top_cx: zeros(mbw * 9, 0),
+        left_cx: zeros(9, 0),
+        top_y: zeros(width + 20, 127),
+        left_y: zeros(17, 129),
+        top_u: zeros(mbw * 8, 127),
+        left_u: zeros(9, 129),
+        top_v: zeros(mbw * 8, 127),
+        left_v: zeros(9, 129),
+        y: Vec::new(),
+        u: Vec::new(),
+        v: Vec::new(),
+        coeffs: vec![0; 384],
+        mask: 0,
+        bpred: zeros(16, 0),
+    }
+    if key {
+        let color_space = d.b.lit(1)
+        let _pixel_type = d.b.lit(1)
+        if color_space != 0 {
+            return Err(bad(&format("Invalid VP8 color space: {color_space}")))
+        }
+    }
+    d.seg_enabled = d.b.flag()
+    if d.seg_enabled {
+        d.read_segment_updates()?
+    }
+    d.filter_simple = d.b.flag()
+    d.filter_level = d.b.lit(6) as i32
+    d.sharpness = d.b.lit(3) as i32
+    d.lf_adj = d.b.flag()
+    if d.lf_adj {
+        d.read_loop_filter_adjustments()?
+    }
+    let nparts = 1usize << d.b.lit(2)
+    d.check()?
+    if nparts > 1 {
+        let sz = 3 * nparts - 3
+        if pos + sz > n {
+            return Err(eof())
+        }
+        let sizes = pos
+        pos += sz
+        for i in 0..nparts - 1 {
+            let o = sizes + 3 * i
+            let size = data[o] as usize | ((data[o + 1] as usize) << 8) |
+                ((data[o + 2] as usize) << 16)
+            if pos + size > n {
+                return Err(eof())
+            }
+            d.parts.push(Bd::new(data[pos..pos + size].to_vec()))
+            pos += size
+        }
+    }
+    d.parts.push(Bd::new(data[pos..n].to_vec()))
+    d.read_quantization_indices()?
+    if !key {
+        return Err(bad("Unsupported feature: Non-keyframe frames"))
+    }
+    let _refresh = d.b.lit(1)
+    d.update_token_probabilities()?
+    let no_skip = d.b.lit(1)
+    d.skip_prob = if no_skip == 1 {
+        Some(d.b.lit(8))
+    } else {
+        None
+    }
+    d.check()?
+    d.y = zeros(mbw * 16 * mbh * 16, 0)
+    d.u = zeros(mbw * 8 * mbh * 8, 0)
+    d.v = zeros(mbw * 8 * mbh * 8, 0)
+    let mut mbinfo: Vec<(usize, u8, u8)> = Vec::with_capacity(mbw * mbh)
+    for mby in 0..mbh {
+        let p = mby % nparts
+        for i in 0..4 {
+            d.left_bpred[i] = 0
+        }
+        for i in 0..9 {
+            d.left_cx[i] = 0
+        }
+        for mbx in 0..mbw {
+            let (luma, chroma, segid, skipped) = d.read_macroblock_header(mbx)?
+            let mut non_zero = false
+            if !skipped {
+                non_zero = d.read_residual_data(mbx, p, segid, luma)?
+            } else {
+                if luma != 4 {
+                    d.left_cx[0] = 0
+                    d.top_cx[mbx * 9] = 0
+                }
+                for i in 1..9 {
+                    d.left_cx[i] = 0
+                    d.top_cx[mbx * 9 + i] = 0
+                }
+                for i in 0..384 {
+                    d.coeffs[i] = 0
+                }
+                d.mask = 0
+            }
+            d.intra_predict_luma(mbx, mby, luma)
+            d.intra_predict_chroma(mbx, mby, chroma)
+            let mut flags = 0u8
+            if skipped {
+                flags |= 1
+            }
+            if non_zero {
+                flags |= 2
+            }
+            mbinfo.push((segid, luma, flags))
+        }
+        for i in 0..17 {
+            d.left_y[i] = 129
+        }
+        for i in 0..9 {
+            d.left_u[i] = 129
+            d.left_v[i] = 129
+        }
+    }
+    for mby in 0..mbh {
+        for mbx in 0..mbw {
+            let (segid, luma, flags) = mbinfo[mby * mbw + mbx]
+            d.loop_filter(mbx, mby, segid, luma, flags)
+        }
+    }
+    Ok(Frame { width, height, mbw, mbh, y: d.y, u: d.u, v: d.v })
+}

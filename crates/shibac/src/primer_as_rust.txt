@@ -1,0 +1,984 @@
+# Std items that are spelled and behave exactly as in Rust's std: the primer
+# leaves them out, since a model writes them unprompted. One `[module]`
+# section per std module, one signature prefix per line (the `shibac api`
+# line up to the item's name). An item whose signature or meaning differs
+# from Rust's does not belong here. `primer.rs`'s tests fail on an entry std
+# no longer has.
+[prim]
+fn f64::is_sign_negative
+fn f64::is_sign_positive
+fn f64::to_bits
+fn f64::from_bits
+fn f64::copysign
+fn f64::signum
+fn f64::total_cmp
+fn i64::from
+fn f64::from
+fn bool::then_some
+fn bool::then
+fn i64::wrapping_add
+fn i64::wrapping_sub
+fn i64::wrapping_mul
+fn i64::wrapping_div
+fn i64::wrapping_rem
+fn i64::checked_div
+fn i64::checked_rem
+fn i64::div_euclid
+fn i64::rem_euclid
+fn i64::checked_div_euclid
+fn i64::checked_rem_euclid
+fn i64::wrapping_div_euclid
+fn i64::wrapping_rem_euclid
+fn i64::wrapping_neg
+fn i64::checked_neg
+fn i64::wrapping_abs
+fn i64::checked_abs
+fn i64::unsigned_abs
+fn i64::abs_diff
+fn i64::is_positive
+fn i64::is_negative
+fn i64::checked_add
+fn i64::checked_sub
+fn i64::checked_mul
+fn i64::saturating_add
+fn i64::saturating_sub
+fn i64::saturating_mul
+fn i64::abs
+fn i64::signum
+fn i64::pow
+fn i64::min
+fn i64::max
+fn i64::count_ones
+fn i64::leading_zeros
+fn i64::trailing_zeros
+fn i64::rotate_left
+fn i64::rotate_right
+fn i64::to_le_bytes
+fn i64::from_le_bytes
+fn i64::to_be_bytes
+fn f64::to_be_bytes
+fn f64::from_be_bytes
+fn f64::to_le_bytes
+fn f64::from_le_bytes
+fn f64::to_ne_bytes
+fn f64::from_ne_bytes
+fn i64::from_be_bytes
+fn f64::sqrt
+fn f64::floor
+fn f64::ceil
+fn f64::trunc
+fn f64::abs
+fn f64::round
+fn f64::min
+fn f64::max
+fn f64::is_nan
+fn f64::is_infinite
+fn f64::is_finite
+fn f64::powi
+fn f64::powf
+[char]
+fn from_u32
+fn from_digit
+struct CharTryFromError
+fn char::len_utf16
+fn char::encode_utf8
+fn char::encode_utf16
+fn char::is_digit
+fn char::is_ascii_hexdigit
+fn char::is_ascii_graphic
+fn char::eq_ignore_ascii_case
+fn char::make_ascii_uppercase
+fn char::make_ascii_lowercase
+fn char::escape_unicode
+fn char::escape_default
+fn char::escape_debug
+struct EscapeDefault
+struct EscapeUnicode
+struct EscapeDebug
+struct ToLowercase
+struct ToUppercase
+fn char::from_u32
+fn char::from_digit
+fn char::to_digit
+fn char::is_alphabetic
+fn char::is_numeric
+fn char::is_alphanumeric
+fn char::is_whitespace
+fn char::is_uppercase
+fn char::is_lowercase
+fn char::to_uppercase
+fn char::to_lowercase
+fn char::is_ascii
+fn char::is_ascii_digit
+fn char::is_ascii_alphabetic
+fn char::is_ascii_alphanumeric
+fn char::is_ascii_uppercase
+fn char::is_ascii_lowercase
+fn char::is_ascii_whitespace
+fn char::is_ascii_control
+fn char::is_control
+fn char::is_ascii_punctuation
+fn char::to_ascii_uppercase
+fn char::to_ascii_lowercase
+fn char::len_utf8
+[str]
+struct Utf8Error
+fn from_utf8
+fn str::len
+fn str::is_empty
+fn str::as_bytes
+fn str::from_utf8
+fn str::as_ptr
+fn str::chars
+struct Chars
+struct Split
+struct Lines
+struct RSplit
+struct SplitWhitespace
+struct CharIndices
+struct Bytes
+fn str::contains
+fn str::starts_with
+fn str::ends_with
+fn str::find
+fn str::rfind
+fn str::split
+fn str::splitn
+fn str::rsplit
+fn str::split_once
+fn str::rsplit_once
+fn str::split_whitespace
+fn str::lines
+fn str::trim_start
+fn str::trim_end
+fn str::trim
+fn str::trim_start_matches
+fn str::trim_end_matches
+fn str::trim_matches
+fn str::strip_prefix
+fn str::strip_suffix
+fn str::replace
+fn str::to_lowercase
+fn str::to_uppercase
+fn str::to_ascii_lowercase
+fn str::to_ascii_uppercase
+fn str::eq_ignore_ascii_case
+fn str::repeat
+fn str::to_owned
+fn str::is_char_boundary
+fn str::get
+fn str::split_at
+fn str::char_indices
+fn str::bytes
+fn str::is_ascii
+fn str::split_ascii_whitespace
+fn str::replacen
+fn str::escape_default
+struct StrEscape
+fn str::rmatch_indices
+fn str::rmatches
+fn str::encode_utf16
+fn str::match_indices
+fn str::matches
+fn str::split_inclusive
+fn str::split_terminator
+[string]
+fn String::extend
+struct FromUtf8Error
+fn FromUtf8Error::into_bytes
+struct String
+fn String::new
+fn String::with_capacity
+fn String::from
+fn String::from_utf8_lossy
+fn String::capacity
+fn String::reserve
+fn String::push_str
+fn String::push
+fn String::clear
+fn String::truncate
+fn String::pop
+fn String::insert_str
+fn String::insert
+fn String::remove
+fn String::as_str
+fn String::into_bytes
+fn String::retain
+fn String::drain
+fn String::replace_range
+fn String::split_off
+[vec]
+fn Vec<T>::splice
+fn Vec<T>::extend_from_slice
+fn Vec<T>::from
+struct Vec
+fn Vec<T>::new
+fn Vec<T>::capacity
+fn Vec<T>::push
+fn Vec<T>::pop
+fn Vec<T>::as_slice
+fn Vec<T>::as_mut_slice
+fn Vec<T>::reserve
+fn Vec<T>::with_capacity
+fn Vec<T>::clear
+fn Vec<T>::truncate
+fn Vec<T>::insert
+fn Vec<T>::remove
+fn Vec<T>::swap_remove
+fn Vec<T>::retain
+fn Vec<T>::dedup
+fn Vec<T>::append
+fn Vec<T>::split_off
+fn Vec<T>::drain
+fn Vec<T>::resize
+fn Vec<T>::shrink_to_fit
+fn Vec<T>::retain_mut
+fn Vec<T>::dedup_by
+fn Vec<T>::dedup_by_key
+[slice]
+fn [T]::split_at_mut
+fn [T]::split_first_mut
+fn [T]::split_last_mut
+fn [T]::select_nth_unstable
+fn [T]::copy_within
+fn [T]::join
+fn [T]::concat
+fn [T]::as_ptr
+fn [T]::as_mut_ptr
+fn [T]::len
+fn [T]::is_empty
+fn [T]::first
+fn [T]::last
+fn [T]::first_mut
+fn [T]::last_mut
+fn [T]::get
+fn [T]::get_mut
+fn [T]::swap
+fn [T]::reverse
+fn [T]::contains
+fn [T]::binary_search
+fn [T]::iter
+fn [T]::iter_mut
+struct Iter
+struct IterMut
+fn [T]::sort_by
+fn [T]::sort
+fn [T]::sort_by_key
+fn [T]::sort_unstable_by
+fn [T]::sort_unstable
+fn [T]::binary_search_by
+fn [T]::windows
+fn [T]::chunks
+fn [T]::to_vec
+fn [T]::split_at
+fn [T]::split_first
+fn [T]::split_last
+fn [T]::starts_with
+fn [T]::ends_with
+fn [T]::chunks_exact
+struct ChunksMut
+struct ChunksExactMut
+fn ChunksExactMut<'a, T>::into_remainder
+fn [T]::chunks_mut
+fn [T]::chunks_exact_mut
+fn [T]::rchunks
+fn [T]::split
+fn [T]::repeat
+fn [T]::is_sorted
+fn [T]::binary_search_by_key
+fn [T]::partition_point
+fn [T]::fill
+fn [T]::rotate_left
+fn [T]::rotate_right
+fn [T]::copy_from_slice
+fn [T]::clone_from_slice
+fn [T]::sort_unstable_by_key
+[option]
+fn Option<T>::as_deref
+fn Option<T>::as_deref_mut
+enum Option
+fn Option<T>::is_some
+fn Option<T>::is_none
+fn Option<T>::unwrap
+fn Option<T>::unwrap_or
+fn Option<T>::unwrap_or_else
+fn Option<T>::map
+fn Option<T>::and_then
+fn Option<T>::filter
+fn Option<T>::or
+fn Option<T>::take
+fn Option<T>::as_ref
+fn Option<T>::ok_or
+fn Option<T>::ok_or_else
+fn Option<T>::map_or
+fn Option<T>::map_or_else
+fn Option<T>::is_some_and
+fn Option<T>::is_none_or
+fn Option<T>::unwrap_or_default
+fn Option<T>::expect
+fn Option<T>::as_mut
+fn Option<T>::or_else
+fn Option<T>::xor
+fn Option<T>::zip
+fn Option<T>::replace
+fn Option<T>::get_or_insert_with
+fn Option<&T>::cloned
+fn Option<&T>::copied
+[result]
+fn Result<T, E>::as_deref
+enum Result
+fn Result<T, E>::is_ok
+fn Result<T, E>::is_err
+fn Result<T, E>::unwrap
+fn Result<T, E>::unwrap_err
+fn Result<T, E>::unwrap_or
+fn Result<T, E>::ok
+fn Result<T, E>::err
+fn Result<T, E>::map
+fn Result<T, E>::map_err
+fn Result<T, E>::and_then
+fn Result<T, E>::expect
+fn Result<T, E>::expect_err
+fn Result<T, E>::unwrap_or_else
+fn Result<T, E>::unwrap_or_default
+fn Result<T, E>::or_else
+fn Result<T, E>::map_or
+fn Result<T, E>::map_or_else
+fn Result<T, E>::is_ok_and
+fn Result<T, E>::is_err_and
+fn Result<T, E>::as_ref
+fn Result<T, E>::as_mut
+[iter]
+fn Option<T>::iter
+fn Option<T>::iter_mut
+fn Result<T, E>::iter
+fn Result<T, E>::iter_mut
+struct FromFn
+fn from_fn
+struct Successors
+fn successors
+struct RepeatN
+fn repeat_n
+fn zip
+struct IntoIter
+fn IntoIter<T>::len
+fn IntoIter<T>::is_empty
+trait Iterator
+trait DoubleEndedIterator
+trait ExactSizeIterator
+trait IntoIterator
+struct Empty
+struct Once
+struct Repeat
+fn empty
+fn once
+fn repeat
+[iter_ext]
+fn Iter<'a, T>::min
+fn Iter<'a, T>::max
+struct Map
+struct Filter
+struct FilterMap
+struct Enumerate
+struct Zip
+struct Chain
+struct Take
+struct Skip
+struct StepBy
+struct TakeWhile
+struct SkipWhile
+struct Inspect
+struct Cloned
+struct Copied
+struct Rev
+struct FlatMap
+struct Flatten
+struct MapWhile
+struct Scan
+struct Fuse
+struct Cycle
+struct Peekable
+fn Peekable<I>::peek
+fn Peekable<I>::peek_mut
+fn Peekable<I>::next_if
+fn Peekable<I>::next_if_eq
+trait Extend
+[collections]
+fn Map<K, V>::new
+fn Map<K, V>::len
+fn Map<K, V>::is_empty
+fn Map<K, V>::get
+fn Map<K, V>::get_mut
+fn Map<K, V>::contains_key
+fn Map<K, V>::insert
+fn Map<K, V>::remove
+fn Map<K, V>::keys
+fn Map<K, V>::values
+fn Map<K, V>::into_keys
+fn Map<K, V>::into_values
+struct Keys
+struct Values
+struct IntoKeys
+struct IntoValues
+struct Iter
+struct IterMut
+fn Set<T>::new
+fn Set<T>::len
+fn Set<T>::is_empty
+fn Set<T>::insert
+fn Set<T>::contains
+fn Map<K, V>::clear
+fn Map<K, V>::iter
+fn Map<K, V>::iter_mut
+fn Map<K, V>::values_mut
+fn Map<K, V>::entry
+fn Map<K, V>::retain
+fn Map<K, V>::remove_entry
+struct OccupiedEntry
+struct VacantEntry
+fn OccupiedEntry<'a, K, V>::key
+fn OccupiedEntry<'a, K, V>::get
+fn OccupiedEntry<'a, K, V>::get_mut
+fn OccupiedEntry<'a, K, V>::into_mut
+fn OccupiedEntry<'a, K, V>::insert
+fn OccupiedEntry<'a, K, V>::remove_entry
+fn OccupiedEntry<'a, K, V>::remove
+fn VacantEntry<'a, K, V>::key
+fn VacantEntry<'a, K, V>::into_key
+fn VacantEntry<'a, K, V>::insert
+enum Entry
+fn Entry<'a, K, V>::key
+fn Entry<'a, K, V>::or_insert
+fn Entry<'a, K, V>::or_insert_with
+fn Entry<'a, K, V>::or_default
+fn Entry<'a, K, V>::and_modify
+fn Entry<'a, K, V>::or_insert_with_key
+fn Set<T>::remove
+fn Set<T>::clear
+fn Set<T>::iter
+fn Set<T>::union
+fn Set<T>::intersection
+fn Set<T>::difference
+fn Set<T>::symmetric_difference
+fn Set<T>::is_subset
+fn Set<T>::is_disjoint
+struct VecDeque
+fn VecDeque<T>::new
+fn VecDeque<T>::with_capacity
+fn VecDeque<T>::len
+fn VecDeque<T>::is_empty
+fn VecDeque<T>::push_back
+fn VecDeque<T>::push_front
+fn VecDeque<T>::pop_front
+fn VecDeque<T>::pop_back
+fn VecDeque<T>::get
+fn VecDeque<T>::get_mut
+fn VecDeque<T>::front
+fn VecDeque<T>::back
+fn VecDeque<T>::front_mut
+fn VecDeque<T>::back_mut
+fn VecDeque<T>::clear
+fn VecDeque<T>::iter
+fn VecDeque<T>::iter_mut
+fn VecDeque<T>::contains
+fn VecDeque<T>::from
+fn VecDeque<T>::rotate_left
+fn VecDeque<T>::rotate_right
+fn VecDeque<T>::drain
+fn VecDeque<T>::insert
+fn VecDeque<T>::remove
+fn VecDeque<T>::retain
+fn VecDeque<T>::truncate
+fn VecDeque<T>::resize
+fn VecDeque<T>::swap
+fn VecDeque<T>::binary_search
+struct BTreeMap
+fn BTreeMap<K, V>::new
+fn BTreeMap<K, V>::len
+fn BTreeMap<K, V>::is_empty
+fn BTreeMap<K, V>::clear
+fn BTreeMap<K, V>::get
+fn BTreeMap<K, V>::get_mut
+fn BTreeMap<K, V>::contains_key
+fn BTreeMap<K, V>::insert
+fn BTreeMap<K, V>::remove
+fn BTreeMap<K, V>::split_off
+fn BTreeMap<K, V>::first_key_value
+fn BTreeMap<K, V>::last_key_value
+fn BTreeMap<K, V>::pop_first
+fn BTreeMap<K, V>::pop_last
+fn BTreeMap<K, V>::keys
+fn BTreeMap<K, V>::values
+fn BTreeMap<K, V>::into_keys
+fn BTreeMap<K, V>::into_values
+fn BTreeMap<K, V>::values_mut
+fn BTreeMap<K, V>::iter
+fn BTreeMap<K, V>::iter_mut
+fn BTreeMap<K, V>::range
+fn BTreeMap<K, V>::range_mut
+fn BTreeMap<K, V>::entry
+struct BTreeEntry
+fn BTreeEntry<'a, K, V>::key
+fn BTreeEntry<'a, K, V>::or_insert
+fn BTreeEntry<'a, K, V>::or_insert_with
+fn BTreeEntry<'a, K, V>::or_default
+fn BTreeEntry<'a, K, V>::and_modify
+struct BTreeKeys
+struct BTreeValues
+struct BTreeIntoKeys
+struct BTreeIntoValues
+struct BTreeIter
+struct BTreeSet
+fn BTreeSet<T>::new
+fn BTreeSet<T>::len
+fn BTreeSet<T>::is_empty
+fn BTreeSet<T>::insert
+fn BTreeSet<T>::contains
+fn BTreeSet<T>::remove
+fn BTreeSet<T>::split_off
+fn BTreeSet<T>::clear
+fn BTreeSet<T>::iter
+fn BTreeSet<T>::first
+fn BTreeSet<T>::last
+fn BTreeSet<T>::range
+fn BTreeSet<T>::union
+fn BTreeSet<T>::intersection
+fn BTreeSet<T>::difference
+fn BTreeSet<T>::symmetric_difference
+fn BTreeSet<T>::is_subset
+fn BTreeSet<T>::is_disjoint
+struct BinaryHeap
+fn BinaryHeap<T>::new
+fn BinaryHeap<T>::from
+fn BinaryHeap<T>::len
+fn BinaryHeap<T>::is_empty
+fn BinaryHeap<T>::peek
+fn BinaryHeap<T>::push
+fn BinaryHeap<T>::pop
+fn BinaryHeap<T>::iter
+fn BinaryHeap<T>::into_sorted_vec
+fn BinaryHeap<T>::with_capacity
+fn BinaryHeap<T>::into_vec
+fn BinaryHeap<T>::as_slice
+fn BinaryHeap<T>::capacity
+fn BinaryHeap<T>::reserve
+fn BinaryHeap<T>::shrink_to_fit
+fn BinaryHeap<T>::clear
+fn BinaryHeap<T>::drain
+fn BinaryHeap<T>::retain
+fn BinaryHeap<T>::append
+fn BinaryHeap<T>::peek_mut
+struct PeekMut
+fn PeekMut<'a, T>::pop
+fn Map<K, V>::with_capacity
+fn Set<T>::with_capacity
+[cmp]
+fn max
+fn min
+fn max_by
+fn min_by
+fn max_by_key
+fn min_by_key
+enum Ordering
+struct Reverse
+fn Ordering::reverse
+fn Ordering::is_eq
+fn Ordering::is_lt
+fn Ordering::is_gt
+fn Ordering::then
+fn Ordering::then_with
+fn Ordering::is_ne
+fn Ordering::is_le
+fn Ordering::is_ge
+trait PartialEq
+trait Eq
+trait PartialOrd
+trait Ord
+[convert]
+trait AsMut
+fn identity
+trait From
+trait Into
+trait AsRef
+trait TryFrom
+trait TryInto
+trait ToString
+trait FromStr
+enum Infallible
+[clone]
+trait Clone
+[default]
+trait Default
+[hash]
+trait Hash
+[ops]
+enum ControlFlow
+fn ControlFlow<B, C>::is_break
+fn ControlFlow<B, C>::is_continue
+fn ControlFlow<B, C>::break_value
+fn ControlFlow<B, C>::continue_value
+trait FnOnce
+trait FnMut
+trait Fn
+struct Range
+struct RangeInclusive
+struct RangeFrom
+struct RangeTo
+struct RangeToInclusive
+struct RangeFull
+enum Bound
+trait RangeBounds
+fn Range<T>::contains
+fn RangeInclusive<T>::contains
+fn RangeFrom<T>::contains
+fn RangeTo<T>::contains
+fn RangeToInclusive<T>::contains
+trait Drop
+trait Add
+trait Sub
+trait Mul
+trait Div
+trait Rem
+trait Neg
+trait Not
+trait BitAnd
+trait BitOr
+trait BitXor
+trait Shl
+trait Shr
+trait AddAssign
+trait SubAssign
+trait MulAssign
+trait DivAssign
+trait RemAssign
+trait BitAndAssign
+trait BitOrAssign
+trait BitXorAssign
+trait ShlAssign
+trait ShrAssign
+trait Index
+trait IndexMut
+trait Deref
+trait DerefMut
+[boxed]
+struct Box
+fn Box<T>::new
+fn Box<T>::leak
+[cell]
+struct Cell
+fn Cell<T>::new
+fn Cell<T>::get
+fn Cell<T>::set
+fn Cell<T>::replace
+fn Cell<T>::into_inner
+struct RefCell
+fn RefCell<T>::new
+fn RefCell<T>::borrow
+fn RefCell<T>::borrow_mut
+fn RefCell<T>::try_borrow
+fn RefCell<T>::try_borrow_mut
+struct BorrowError
+struct BorrowMutError
+fn RefCell<T>::into_inner
+struct Ref
+struct RefMut
+[rc]
+struct Rc
+fn Rc<T>::new
+fn Rc<T>::strong_count
+fn Rc<T>::weak_count
+fn Rc<T>::downgrade
+fn Rc<T>::as_ptr
+fn Rc<T>::ptr_eq
+fn Rc<T>::get_mut
+fn Rc<T>::try_unwrap
+fn Rc<T>::into_inner
+fn Rc<T>::make_mut
+struct Weak
+fn Weak<T>::new
+fn Weak<T>::upgrade
+fn Weak<T>::strong_count
+fn Weak<T>::weak_count
+fn Weak<T>::ptr_eq
+[mem]
+fn size_of
+fn align_of
+fn swap
+fn replace
+fn take
+fn forget
+fn drop
+[thread]
+fn sleep
+fn yield_now
+[sync]
+struct WaitTimeoutResult
+fn WaitTimeoutResult::timed_out
+fn Condvar::wait_timeout_while
+fn LazyLock<T, F>::new
+struct Mutex
+fn Mutex<T>::new
+struct MutexGuard
+struct RwLock
+fn RwLock<T>::new
+struct RwLockReadGuard
+struct RwLockWriteGuard
+struct Condvar
+fn Condvar::new
+fn Condvar::notify_one
+fn Condvar::notify_all
+struct Once
+fn Once::new
+fn Once::call_once
+struct OnceLock
+fn OnceLock<T>::new
+fn OnceLock<T>::get
+fn OnceLock<T>::set
+fn OnceLock<T>::get_or_init
+struct LazyLock
+struct Arc
+fn Arc<T>::new
+fn Arc<T>::as_ptr
+fn Arc<T>::strong_count
+fn Arc<T>::try_unwrap
+fn Arc<T>::weak_count
+fn Arc<T>::downgrade
+fn Arc<T>::into_inner
+fn Arc<T>::get_mut
+fn Arc<T>::make_mut
+struct Weak
+fn Weak<T>::new
+fn Weak<T>::upgrade
+fn Weak<T>::strong_count
+fn Weak<T>::weak_count
+fn Weak<T>::ptr_eq
+struct Sender
+struct Receiver
+struct SendError
+enum TrySendError
+fn TrySendError<T>::into_inner
+struct RecvError
+enum TryRecvError
+fn channel
+fn sync_channel
+fn Sender<T>::send
+fn Sender<T>::try_send
+fn Receiver<T>::recv
+fn Receiver<T>::try_recv
+fn Receiver<T>::iter
+fn Receiver<T>::try_iter
+struct TryIter
+struct IntoIter
+struct Iter
+[time]
+fn Duration::as_secs_f32
+fn Instant::checked_add
+fn Instant::checked_sub
+fn Duration::new
+fn Duration::from_secs
+fn Duration::from_millis
+fn Duration::from_secs_f64
+fn Duration::as_secs
+fn Duration::subsec_nanos
+fn Duration::as_secs_f64
+fn Instant::now
+fn Instant::duration_since
+fn Instant::elapsed
+fn SystemTime::now
+[process]
+fn Command::envs
+fn Pty::flush
+enum Stdio
+struct ExitStatus
+fn ExitStatus::signal
+struct Output
+struct Command
+struct ChildStdin
+struct ChildStdout
+struct ChildStderr
+struct Child
+fn exit
+fn Stdio::inherit
+fn Stdio::null
+fn Stdio::piped
+fn ExitStatus::success
+fn ExitStatus::code
+fn Command::new
+fn Command::arg
+fn Command::env
+fn Command::env_remove
+fn Command::current_dir
+fn Command::stdin
+fn Command::stdout
+fn Command::stderr
+fn Command::spawn
+fn Command::status
+fn Command::output
+fn Child::id
+fn Child::wait
+fn Child::try_wait
+fn Child::kill
+fn Child::wait_with_output
+[fmt]
+struct Formatter
+fn Formatter::alternate
+fn Formatter::debug_struct
+fn Formatter::debug_tuple
+fn Formatter::debug_list
+fn Formatter::debug_set
+fn Formatter::debug_map
+struct DebugStruct
+fn DebugStruct<'a>::field
+fn DebugStruct<'a>::finish
+fn DebugStruct<'a>::finish_non_exhaustive
+struct DebugTuple
+fn DebugTuple<'a>::field
+fn DebugTuple<'a>::finish
+fn DebugTuple<'a>::finish_non_exhaustive
+struct DebugList
+fn DebugList<'a>::entry
+fn DebugList<'a>::entries
+fn DebugList<'a>::finish
+fn DebugList<'a>::finish_non_exhaustive
+struct DebugSet
+fn DebugSet<'a>::entry
+fn DebugSet<'a>::entries
+fn DebugSet<'a>::finish
+fn DebugSet<'a>::finish_non_exhaustive
+struct DebugMap
+fn DebugMap<'a>::key
+fn DebugMap<'a>::value
+fn DebugMap<'a>::entry
+fn DebugMap<'a>::entries
+fn DebugMap<'a>::finish
+fn DebugMap<'a>::finish_non_exhaustive
+trait Debug
+trait Display
+struct Error
+type Result
+trait Write
+[io]
+fn Error::kind
+fn BufReader<R>::with_capacity
+fn BufReader<R>::capacity
+fn BufReader<R>::get_ref
+fn BufReader<R>::get_mut
+fn BufWriter<W>::with_capacity
+fn BufWriter<W>::capacity
+fn BufWriter<W>::buffer
+fn BufWriter<W>::get_ref
+fn BufWriter<W>::get_mut
+fn BufWriter<W>::into_inner
+trait Seek
+struct Cursor
+fn Cursor<T>::new
+fn Cursor<T>::into_inner
+fn Cursor<T>::get_ref
+fn Cursor<T>::get_mut
+fn Cursor<T>::position
+fn Cursor<T>::set_position
+fn Cursor<T>::lines
+struct Sink
+fn sink
+struct Empty
+fn empty
+enum ErrorKind
+struct Error
+enum SeekFrom
+fn copy
+trait Read
+trait Write
+struct Stdin
+struct StdinLock
+fn StdinLock::read_line
+fn StdinLock::lines
+struct Stdout
+fn Stdout::lock
+struct StdoutLock
+fn stdout
+struct Stderr
+fn Stderr::lock
+struct StderrLock
+fn stderr
+struct BufReader
+fn BufReader<R>::fill_buf
+fn BufReader<R>::consume
+fn BufReader<R>::read_until
+fn BufReader<R>::split
+fn BufReader<R>::read_to_string
+struct Lines
+struct Split
+struct BufWriter
+fn BufWriter<W>::new
+trait BufRead
+[env]
+fn set_var
+fn remove_var
+fn current_exe
+fn args_os
+enum VarError
+fn var_os
+struct Vars
+fn vars
+fn current_dir
+fn temp_dir
+fn home_dir
+[fs]
+fn File::set_permissions
+struct DirBuilder
+fn DirBuilder::new
+fn DirBuilder::recursive
+fn DirBuilder::mode
+fn DirBuilder::create
+struct OpenOptions
+fn OpenOptions::new
+fn OpenOptions::read
+fn OpenOptions::write
+fn OpenOptions::append
+fn OpenOptions::truncate
+fn OpenOptions::create
+struct File
+fn File::read_at
+fn File::seek
+fn File::set_len
+fn File::sync_all
+fn File::metadata
+struct FileType
+fn FileType::is_file
+fn FileType::is_dir
+fn FileType::is_symlink
+fn FileType::is_fifo
+fn FileType::is_socket
+fn FileType::is_block_device
+fn FileType::is_char_device
+struct Permissions
+struct Metadata
+fn Metadata::len
+fn Metadata::is_file
+fn Metadata::is_dir
+fn Metadata::is_symlink
+fn Metadata::file_type
+fn Metadata::ctime
+fn Metadata::mtime
+struct DirEntry
+fn DirEntry::path
+fn DirEntry::file_type
+fn DirEntry::metadata
+fn DirEntry::file_name
+struct ReadDir
+[error]
+trait Error
+[net]
+fn UdpSocket::connect
+fn UdpSocket::send
+fn UdpSocket::recv
+fn UdpSocket::peer_addr
+[json]
+fn Object::entry
+fn Object::iter_mut
+fn Object::shift_remove
+struct ObjectEntry
+fn ObjectEntry<'a>::or_insert
+fn ObjectEntry<'a>::or_insert_with
+fn ObjectEntry<'a>::and_modify
+struct ObjectIterMut

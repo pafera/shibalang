@@ -1,0 +1,18 @@
+//! stdout:
+//! 6 1
+//! exit: 0
+
+mod geo {
+    pub(crate) fn area(w: i32, h: i32) -> i32 {
+        w * h
+    }
+    pub mod deep {
+        pub fn one() -> i32 {
+            super::area(1, 1)
+        }
+    }
+}
+use crate::geo::deep;
+fn main() {
+    println!("{} {}", geo::area(2, 3), deep::one());
+}

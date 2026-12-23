@@ -1,0 +1,12 @@
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn h1<'a>(s: &'a str, t: &'a str) -> usize { let x = lookup("q").unwrap_or(s); let p = Some(x).map(fn(y) -> (&'static str, &'a str) { (y, t) }).unwrap(); keep(p.0) }
+fn h2<'a>(s: &'a str, t: &'a str) -> usize { let x = lookup("q").unwrap_or(s); let f = fn(y: &'static str) -> (&'static str, &'a str) { (y, t) }; let p = f(x); keep(p.0) }
+fn h3<'a>(s: &'a str, t: &'a str) -> usize { let x = lookup("q").unwrap_or(s); let f = fn() -> (&'static str, &'a str) { (x, t) }; let p = f(); keep(p.0) }
+fn h4(s: &str) -> &'static str { let x = lookup("q").unwrap_or(s); let p = Some(x).map(fn(y) -> (&'static str, &str) { (y, y) }).unwrap(); p.0 }
+fn h5() -> usize { let s = String::from("zz"); let t = String::from("y"); let x = lookup("q").unwrap_or(s.as_str()); let p = Some(x).map(fn(y) -> (&'static str, &str) { (y, t.as_str()) }).unwrap(); let z = p.0; drop(s); z.len() }
+fn ap<T, R, F: Fn(&T) -> R>(t: T, f: F) -> R { f(&t) }
+fn h6(s: &str) -> &'static str { let x = lookup("q").unwrap_or(s); ap(x, fn(y) { *y }) }
+fn h7(s: &str) -> usize { let x = lookup("q").unwrap_or(s); let r = ap(x, fn(y) -> (&'static str, i64) { (*y, 1) }); keep(r.0) }
+fn h8(s: &str) -> &'static str { let x = lookup("q").unwrap_or(s); let r = Some(x).map(fn(y) -> &'static str { y }); r.unwrap() }
+fn main() {}

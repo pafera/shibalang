@@ -1,0 +1,9 @@
+// shibalang has no async: `async fn` is a blocking fn of the same name (E0755).
+async fn answer() -> i32 { //~ E0755 2:1
+    //~ fix:
+    42
+}
+
+fn main() {
+    println("{}", answer())
+}

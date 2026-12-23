@@ -1,0 +1,188 @@
+# shibalang
+
+shibalang is a compiled systems language that looks like Rust and is made for AI
+models to write. It has ownership and borrowing, no garbage collector, and one
+standard way to write each construct. The compiler and package manager is
+`shibac`; source files end in `.shiba`.
+
+This is v0.2.2 and pre-1.0: the language and the tools can change between
+versions. macOS and Linux are the main platforms. Windows works with some
+[limits](docs/windows.md).
+
+## Compared with Rust
+
+Five programs were ported from Rust to shiba, among them the search tools fd and
+ripgrep. After an edit, the three large ports rebuild with 30 to 70 times less
+CPU time and the two search tools with 5 to 7 times less. Every port is about
+half the size of its original or less. The file server uses about a fifth of the
+memory under load.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmarks-dark.svg">
+  <img src="docs/img/benchmarks-light.svg" alt="Bar charts of shiba against Rust: rebuild time, clean build time, program size, file server memory, and the CPU time of fd and ripgrep searches. The numbers are in docs/benchmarks.md." width="880">
+</picture>
+
+Rust still wins in places. The Rust file server lists files about 13% faster, and `rustc`
+needs less memory for a clean build of the two larger programs. ripgrep is about
+2.4 times as fast as its port when it ignores case, and 4 to 5 times as fast on
+matches in one large file. Speed in small programs is mixed: each language wins
+some. The ports leave out or change some features, so read this as program
+against program. [All results and the
+method](docs/benchmarks.md) (Apple M3 Max, macOS, December 2026).
+
+## How it differs from Rust
+
+- **One form.** `shibac fmt` gives each program one layout and one spelling. Many
+  Rust spellings also compile, and `shibac fix` rewrites them.
+- **Smaller syntax.** No semicolons, no user macros, no `async`. Closures are
+  `fn(x) { x + 1 }`. Bounds go in `where` clauses.
+- **Simpler lifetimes.** A type has at most one lifetime parameter, and there is
+  no `for<'a>`.
+- **Different defaults.** An integer literal with no other type is `i64`.
+  Overflow panics in release builds too. `Map` keeps insertion order.
+- **More in `std`.** JSON, signals, random numbers, file watching and a TCP server
+  are built in.
+- **C headers import directly.** `import c "mylib.h" as mylib` binds a header in your
+  package. It does not search the system include directories.
+- **Output for tools.** Every command takes `--json`, and diagnostics carry fixes
+  that `shibac fix` can apply.
+
+shibalang does not accept every Rust program. `shibac import` converts a Cargo
+project and writes `PORT.md`, which lists what is left to do by hand.
+
+## Install
+
+Download `shibalang-<version>-<triple>.tar.gz` from the
+[releases page](https://github.com/pafera/shibalang/releases) and unpack it:
+
+```sh
+tar -xzf shibalang-0.2.2-aarch64-apple-darwin.tar.gz
+export PATH="$PWD/shibalang-0.2.2-aarch64-apple-darwin:$PATH"
+shibac version
+```
+
+Keep the files together: `shibac` looks for its runtime (`libshiba_rt.a`), `std/`
+and `registry/` (the first-party packages) in its own directory.
+
+You also need:
+
+- a C compiler, which links every program;
+- LLVM 23.1, which the packaged `shibac` loads: `brew install llvm@23` on macOS, or
+  the LLVM 23 packages from [apt.llvm.org](https://apt.llvm.org) on Debian and
+  Ubuntu.
+
+On Windows, build from source as [docs/windows.md](docs/windows.md) describes.
+
+## Hello, world
+
+```sh
+shibac new hello
+cd hello
+shibac run
+```
+
+`src/main.shiba` is the program:
+
+```rust
+fn main() {
+    println("hello, world")
+}
+```
+
+`shibac test` runs every `#[test]` function:
+
+```rust
+#[test]
+fn two_plus_two() {
+    assert_eq(2 + 2, 4)
+}
+```
+
+`shibac run hello.shiba` runs a single file with no package.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `shibac new <name> [--lib]` | create a package in a new directory |
+| `shibac init` | create a package in the current directory |
+| `shibac import <rust> <new>` | convert a Cargo project into a new shiba one |
+| `shibac build` | compile and link |
+| `shibac run [-- args]` | compile and run |
+| `shibac check` | check types and borrows without building |
+| `shibac test [filter…]` | build and run the tests |
+| `shibac bench [filter]` | build and run the benchmarks, optimized |
+| `shibac fmt [--check] [path…]` | format the source files |
+| `shibac fix` | apply every fix the compiler is certain of |
+| `shibac explain <code>` | explain a diagnostic code |
+| `shibac primer` | print the short language guide for AI models |
+| `shibac api [package]` | print a package's public API as signatures |
+| `shibac map` | print a short index of the package |
+| `shibac add <name> [--path <dir>]` | add a dependency |
+| `shibac remove <name>` | remove a dependency |
+| `shibac update [name]` | choose dependency versions again |
+| `shibac tree` | print the dependency tree |
+| `shibac search <word>` | search a `file://` registry |
+| `shibac login` | save a registry token |
+| `shibac publish` | publish the package to a `file://` registry |
+| `shibac target add <triple>` | set up a cross-compilation target |
+| `shibac doc` | write the package's documentation as Markdown |
+| `shibac clean` | remove compiled output (`target/shiba`) |
+| `shibac lsp` | run the language server |
+| `shibac daemon start\|stop\|status` | manage the background compiler |
+| `shibac version` | print the compiler's version |
+
+Add `--release` for an optimized build. [docs/cli.md](docs/cli.md) covers the
+shared options, exit codes, caches and environment variables. There is no public
+registry yet: the packages come with a release of shiba.
+
+## Use with AI agents
+
+- `shibac primer` prints what a model needs to know before it writes shiba.
+  `shibac new` writes a `CLAUDE.md` and an `AGENTS.md` that point to it.
+- `shibac check --json` reports parse, name and type errors together.
+  `shibac fix` applies the certain fixes, and `shibac explain <code>` explains
+  the rest.
+- `shibac api` and `shibac map` describe a package without its source.
+- `editors/claude-plugin/shiba/` is a Claude Code plugin with the language server
+  and the primer. Load it with `claude --plugin-dir editors/claude-plugin/shiba`.
+
+## Build from source
+
+You need Rust (through [rustup](https://rustup.rs)), a C compiler and LLVM 23.1.
+
+```sh
+cargo build --release -p shibac    # writes target/release/shibac
+sh scripts/install.sh              # builds, then installs into ~/bin
+cargo test --workspace             # runs the compiler's tests
+```
+
+Set `LLVM_SYS_231_PREFIX` to the LLVM directory if the build does not find it. To
+build without LLVM, add `--no-default-features`; `--release` builds of shiba
+programs then need `backend = "cranelift"` under `[profile.release]`.
+
+`install.sh` does not install the packages. Run `sh scripts/package.sh` and set
+`SHIBA_REGISTRY=file://<this directory>/dist/registry`, or name a package by path:
+`encoding = { path = "<this directory>/packages/encoding" }`.
+
+## Documentation
+
+- [Command line](docs/cli.md)
+- [Language specification](SPEC.md)
+- [How the compiler works](docs/architecture.md)
+- [Contributing](CONTRIBUTING.md)
+- [Benchmarks](docs/benchmarks.md)
+- [First-party packages](packages/README.md)
+- [Windows](docs/windows.md)
+
+## Licence
+
+Copyright (C) 2026 Jim Yu. GPL-3.0-or-later; see [LICENSE](LICENSE).
+
+Programs that you compile with `shibac` may use any licence. The standard library,
+the runtime and the packages in `packages/`, which are linked into them, have an
+[exception](RUNTIME-EXCEPTION.md) for this.
+
+Some packages port or include other projects' work. Each one's
+`packages/*/NOTICE` file lists it, with the notices to include when you
+distribute a program that uses the package.

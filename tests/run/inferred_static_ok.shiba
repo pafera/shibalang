@@ -1,0 +1,228 @@
+//! stdout:
+//! q None w ["b", "x"]
+//! b n zz 3 empty
+//! full ["a", "b"] 0 long b
+//! [] 5 a n
+//! t ("k", "z") [("z", "v"), ("z", "w")] Err("z")
+// The nearest sound programs: a `'static` the signature declares, or a
+// shorter borrow used while it lives.
+use std::collections::HashMap
+use std::fmt::Display
+
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" {
+        Some("A")
+    } else {
+        None
+    }
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+struct E {
+    name: &'static str
+    n: String
+}
+
+fn o1(v: &[E], k: &str) -> &'static str {
+    v.iter().find(fn(e) { e.n == k }).map(fn(e) { e.name }).unwrap_or("none")
+}
+
+fn o2(v: &[E], k: &str) -> Option<&'static str> {
+    v.iter().find_map(
+        fn(e) {
+            if e.n == k {
+                Some(e.name)
+            } else {
+                None
+            }
+        },
+    )
+}
+
+fn o3(m: &HashMap<String, &'static str>, k: &str) -> &'static str {
+    m.get(k).copied().unwrap_or("d")
+}
+
+fn o5(m: &HashMap<&str, &'static str>) -> Vec<&'static str> {
+    m.values().copied().chain(Some("x")).collect()
+}
+
+fn o6(s: &str) -> &'static str {
+    let mut x = "a"
+    for c in s.chars() {
+        if c == 'b' {
+            x = "b"
+        }
+    }
+    x
+}
+
+fn o7(s: &str) -> &'static str {
+    lookup(s).unwrap_or("n")
+}
+
+fn o8<'a>(s: &'a str) -> &'a str {
+    lookup(s).unwrap_or(s)
+}
+
+fn o9(s: &str) -> usize {
+    let x = lookup(s).unwrap_or(s)
+    let y = keep("a")
+    x.len() + y
+}
+
+fn o10(s: &str) -> String {
+    let x = if s.is_empty() {
+        "empty"
+    } else {
+        s
+    }
+    format("{x}")
+}
+
+fn o11(s: &str) -> Box<dyn Display> {
+    let x = if s.is_empty() {
+        "empty"
+    } else {
+        "full"
+    }
+    Box::new(x)
+}
+
+fn o12(s: &str) -> Vec<&'static str> {
+    let mut v = vec!["a"]
+    if v.contains(&s) {
+        v.push("b")
+    }
+    v
+}
+
+fn o13(v: &mut Vec<&'static str>, s: &str) -> usize {
+    v.retain(fn(x) { *x != s })
+    v.iter().position(fn(x) { *x == s }).unwrap_or(0)
+}
+
+fn o14(s: &str) -> &'static str {
+    let x = if s.is_empty() {
+        "e"
+    } else {
+        s
+    }
+    if x.len() > 2 {
+        "long"
+    } else {
+        "short"
+    }
+}
+
+fn o15(s: &str, m: &HashMap<&'static str, &'static str>) -> &'static str {
+    let k = if s.is_empty() {
+        "e"
+    } else {
+        s
+    }
+    m.get(k).copied().unwrap_or("z")
+}
+
+fn o16(s: &str) -> Vec<&'static str> {
+    let k = lookup(s).unwrap_or(s)
+    ["a", "b"].into_iter().filter(fn(x) { *x == k }).collect()
+}
+
+fn o17(s: &str) -> usize {
+    let k = lookup(s).unwrap_or(s)
+    let f = fn(y) { keep("q") + y + k.len() }
+    f(2)
+}
+
+fn o19(s: &str, t: &[(&'static str, i64)]) -> &'static str {
+    t.iter().find(
+        fn(item) {
+            let (a, _) = item
+            *a == s
+        },
+    ).map(
+        fn(item) {
+            let (a, _) = item
+            *a
+        },
+    ).unwrap_or("none")
+}
+
+fn o20(s: &str, t: &[(&'static str, i64)]) -> &'static str {
+    for (a, _) in t {
+        if *a == s {
+            return a
+        }
+    }
+    "n"
+}
+
+fn o21(t: &[(&str, &'static str)], s: &str) -> &'static str {
+    t.iter().find(
+        fn(item) {
+            let (a, _) = item
+            *a == s
+        },
+    ).map(
+        fn(item) {
+            let (_, b) = item
+            *b
+        },
+    ).unwrap_or("none")
+}
+
+fn o23(s: &str) -> (&'static str, &str) {
+    let p = ("k", s)
+    p
+}
+
+fn o27(s: &str) -> &'static str {
+    let mut m = HashMap::new()
+    m.insert(s, "v")
+    m.get(s).copied().unwrap()
+}
+
+fn o28(s: &str) -> Vec<(&str, &'static str)> {
+    let mut v = Vec::new()
+    v.push((s, "v"))
+    v.push((s, lookup(s).unwrap_or("w")))
+    v
+}
+
+fn o29(s: &str) -> Result<&'static str, String> {
+    lookup(s).ok_or_else(fn() { s.to_string() })
+}
+
+fn o30(s: &str) -> &'static str {
+    std::cmp::max("a", lookup(s).unwrap_or("b"))
+}
+
+fn main() {
+    let es = [E { name: "q", n: "k".to_string() }]
+    let mut m = HashMap::new()
+    m.insert("k".to_string(), "w")
+    let mut k = HashMap::new()
+    k.insert("a", "b")
+    println("{} {:?} {} {:?}", o1(&es, "k"), o2(&es, "x"), o3(&m, "k"), o5(&k))
+    println("{} {} {} {} {}", o6("ab"), o7("z"), o8("zz"), o9("zz"), o10(""))
+    println(
+        "{} {:?} {} {} {}",
+        o11("x"),
+        o12("a"),
+        o13(&mut vec!["a", "b"], "a"),
+        o14("zzz"),
+        o15("a", &k),
+    )
+    println(
+        "{:?} {} {} {}",
+        o16("a"),
+        o17("zz"),
+        o19("a", &[("a", 1)]),
+        o20("z", &[("a", 1)]),
+    )
+    println("{} {:?} {:?} {:?}", o21(&[("a", "t")], "a"), o23("z"), o28("z"), o29("z"))
+}

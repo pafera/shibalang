@@ -1,0 +1,1116 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::From
+use std::convert::FromStr
+use std::convert::Infallible
+use std::default::Default
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::marker::Copy
+use std::ops::Add
+use std::ops::AddAssign
+use std::ops::Mul
+use std::ops::MulAssign
+use std::ops::Sub
+use std::ops::SubAssign
+use std::option::Option
+use std::panic::panic_with
+use std::result::Result
+use std::string::String
+
+extern "c" {
+    /// Parse the `length` bytes at `text` as a float into `out`; 0 when they are not one.
+    fn shiba_rt_parse_float(text: *const u8, length: usize, single: i32, out: *mut f64) -> i32
+}
+
+/// Why an integer did not parse.
+#[derive(Clone, PartialEq, Eq)]
+pub enum IntErrorKind {
+    Empty
+    InvalidDigit
+    PosOverflow
+    NegOverflow
+}
+
+/// A general parse error: `FromStr::Err` when an impl names none, and
+/// what `ParseIntError` and the other parse errors convert into.
+pub enum ParseError {
+    Int(IntErrorKind)
+    Float(bool)
+    Bool
+    Char(bool)
+    Custom(String)
+}
+
+/// Why an integer did not parse.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParseIntError { kind: IntErrorKind }
+
+impl ParseIntError {
+    /// The cause.
+    pub fn kind(&self) -> &IntErrorKind {
+        &self.kind
+    }
+}
+
+/// Why a float did not parse: the text was empty (`true`) or not a float.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParseFloatError { empty: bool }
+
+/// The text was neither `true` nor `false`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParseBoolError {}
+
+/// Why a char did not parse: the text was empty (`true`) or longer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ParseCharError { empty: bool }
+
+impl From<ParseIntError> for ParseError {
+    fn from(error: ParseIntError) -> ParseError {
+        ParseError::Int(error.kind)
+    }
+}
+
+impl From<ParseFloatError> for ParseError {
+    fn from(error: ParseFloatError) -> ParseError {
+        ParseError::Float(error.empty)
+    }
+}
+
+impl From<ParseBoolError> for ParseError {
+    fn from(error: ParseBoolError) -> ParseError {
+        ParseError::Bool
+    }
+}
+
+impl From<ParseCharError> for ParseError {
+    fn from(error: ParseCharError) -> ParseError {
+        ParseError::Char(error.empty)
+    }
+}
+
+impl From<Infallible> for ParseError {
+    fn from(error: Infallible) -> ParseError {
+        match error {}
+    }
+}
+
+impl Debug for ParseIntError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&ParseError::Int(self.kind.clone()))
+    }
+}
+
+impl Display for ParseIntError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&ParseError::Int(self.kind.clone()))
+    }
+}
+
+impl Error for ParseIntError {}
+
+impl Debug for ParseFloatError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&ParseError::Float(self.empty))
+    }
+}
+
+impl Display for ParseFloatError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&ParseError::Float(self.empty))
+    }
+}
+
+impl Error for ParseFloatError {}
+
+impl Debug for ParseBoolError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("ParseBoolError")
+    }
+}
+
+impl Display for ParseBoolError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&ParseError::Bool)
+    }
+}
+
+impl Error for ParseBoolError {}
+
+impl Debug for ParseCharError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&ParseError::Char(self.empty))
+    }
+}
+
+impl Display for ParseCharError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&ParseError::Char(self.empty))
+    }
+}
+
+impl Error for ParseCharError {}
+
+impl ParseError {
+    /// An error with a message of your own, for a `FromStr` impl.
+    pub fn custom(message: &str) -> ParseError {
+        ParseError::Custom(String::from(message))
+    }
+}
+
+impl Debug for IntErrorKind {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            IntErrorKind::Empty => {
+                formatter.write_str("Empty")
+            }
+            IntErrorKind::InvalidDigit => {
+                formatter.write_str("InvalidDigit")
+            }
+            IntErrorKind::PosOverflow => {
+                formatter.write_str("PosOverflow")
+            }
+            IntErrorKind::NegOverflow => {
+                formatter.write_str("NegOverflow")
+            }
+        }
+    }
+}
+
+impl Debug for ParseError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            ParseError::Int(kind) => {
+                formatter.write_str("ParseIntError { kind: ")
+                formatter.write_debug(kind)
+                formatter.write_str(" }")
+            }
+            ParseError::Float(empty) => {
+                if *empty {
+                    formatter.write_str("ParseFloatError { kind: Empty }")
+                } else {
+                    formatter.write_str("ParseFloatError { kind: Invalid }")
+                }
+            }
+            ParseError::Bool => {
+                formatter.write_str("ParseBoolError")
+            }
+            ParseError::Char(empty) => {
+                if *empty {
+                    formatter.write_str("ParseCharError { kind: EmptyString }")
+                } else {
+                    formatter.write_str("ParseCharError { kind: TooManyChars }")
+                }
+            }
+            ParseError::Custom(message) => {
+                formatter.write_str("ParseError(")
+                formatter.write_debug(message)
+                formatter.write_str(")")
+            }
+        }
+    }
+}
+
+impl Display for ParseError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            ParseError::Int(IntErrorKind::Empty) => {
+                formatter.pad("cannot parse integer from empty string")
+            }
+            ParseError::Int(IntErrorKind::InvalidDigit) => {
+                formatter.pad("invalid digit found in string")
+            }
+            ParseError::Int(IntErrorKind::PosOverflow) => {
+                formatter.pad("number too large to fit in target type")
+            }
+            ParseError::Int(IntErrorKind::NegOverflow) => {
+                formatter.pad("number too small to fit in target type")
+            }
+            ParseError::Float(empty) => {
+                if *empty {
+                    formatter.pad("cannot parse float from empty string")
+                } else {
+                    formatter.pad("invalid float literal")
+                }
+            }
+            ParseError::Bool => {
+                formatter.pad("provided string was not `true` or `false`")
+            }
+            ParseError::Char(empty) => {
+                if *empty {
+                    formatter.pad("cannot parse char from empty string")
+                } else {
+                    formatter.pad("too many characters in string")
+                }
+            }
+            ParseError::Custom(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+impl Error for ParseError {}
+
+/// Why an integer did not fit the type `TryFrom` converted it to: it was
+/// below the type's minimum (`true`) or above its maximum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TryFromIntError(bool)
+
+impl Debug for TryFromIntError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.0 {
+            formatter.write_str("TryFromIntError(NegOverflow)")
+        } else {
+            formatter.write_str("TryFromIntError(PosOverflow)")
+        }
+    }
+}
+
+impl Display for TryFromIntError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad("out of range integral type conversion attempted")
+    }
+}
+
+impl Error for TryFromIntError {}
+
+/// The digits of `text` after an optional sign, as a number no larger than
+/// `limit`; `overflow` is the error for one that is.
+fn parse_digits(text: &str, start: usize, limit: u64, overflow: IntErrorKind) -> Result<
+    u64,
+    ParseIntError,
+> {
+    let bytes = text.as_bytes()
+    if start >= bytes.len() {
+        return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+    }
+    let mut value: u64 = 0
+    let mut index = start
+    while index < bytes.len() {
+        let byte = bytes[index]
+        if byte < 48 || byte > 57 {
+            return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+        }
+        let digit = (byte - 48) as u64
+        if limit < digit || value > (limit - digit) / 10 {
+            // Keep scanning: a later bad digit outranks the overflow.
+            let mut rest = index + 1
+            while rest < bytes.len() {
+                if bytes[rest] < 48 || bytes[rest] > 57 {
+                    return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+                }
+                rest += 1
+            }
+            return Err(ParseIntError { kind: overflow })
+        }
+        value = value * 10 + digit
+        index += 1
+    }
+    Ok(value)
+}
+
+/// `text` as an unsigned number no larger than `max`.
+pub fn parse_unsigned(text: &str, max: u64) -> Result<u64, ParseIntError> {
+    let bytes = text.as_bytes()
+    if bytes.len() == 0 {
+        return Err(ParseIntError { kind: IntErrorKind::Empty })
+    }
+    let mut start = 0
+    if bytes[0] == 43 && bytes.len() > 1 {
+        start = 1
+    }
+    parse_digits(text, start, max, IntErrorKind::PosOverflow)
+}
+
+/// `text` as a signed number between `min` and `max`.
+pub fn parse_signed(text: &str, min: i64, max: i64) -> Result<i64, ParseIntError> {
+    let bytes = text.as_bytes()
+    if bytes.len() == 0 {
+        return Err(ParseIntError { kind: IntErrorKind::Empty })
+    }
+    if bytes[0] == 45 && bytes.len() > 1 {
+        // `-(min + 1) + 1` is the magnitude of `min` without overflowing.
+        let limit = (0 - (min + 1)) as u64 + 1
+        let magnitude = parse_digits(text, 1, limit, IntErrorKind::NegOverflow)?
+        return Ok((0 as i64).wrapping_sub(magnitude as i64))
+    }
+    let mut start = 0
+    if bytes[0] == 43 && bytes.len() > 1 {
+        start = 1
+    }
+    let magnitude = parse_digits(text, start, max as u64, IntErrorKind::PosOverflow)?
+    Ok(magnitude as i64)
+}
+
+/// `text` as a float: decimal or exponent notation, `inf`, `NaN`.
+pub fn parse_float(text: &str) -> Result<f64, ParseFloatError> {
+    parse_float_as(text, 0)
+}
+
+/// `text` as an `f32`, rounded once (not through `f64`).
+pub(package) fn parse_float32(text: &str) -> Result<f32, ParseFloatError> {
+    match parse_float_as(text, 1) {
+        Ok(value) => {
+            Ok(value as f32)
+        }
+        Err(error) => {
+            Err(error)
+        }
+    }
+}
+
+fn parse_float_as(text: &str, single: i32) -> Result<f64, ParseFloatError> {
+    let bytes = text.as_bytes()
+    if bytes.len() == 0 {
+        return Err(ParseFloatError { empty: true })
+    }
+    let mut value: f64 = 0.0
+    let good = unsafe {
+        shiba_rt_parse_float(bytes.as_ptr(), bytes.len(), single, &mut value as *mut f64)
+    }
+    if good == 0 {
+        return Err(ParseFloatError { empty: false })
+    }
+    Ok(value)
+}
+
+impl FromStr for bool {
+    type Err = ParseBoolError
+    fn from_str(text: &str) -> Result<bool, ParseBoolError> {
+        if text == "true" {
+            return Ok(true)
+        }
+        if text == "false" {
+            return Ok(false)
+        }
+        Err(ParseBoolError {})
+    }
+}
+
+impl FromStr for char {
+    type Err = ParseCharError
+    fn from_str(text: &str) -> Result<char, ParseCharError> {
+        let mut chars = text.chars()
+        let first = match chars.next() {
+            Some(c) => {
+                c
+            }
+            None => {
+                return Err(ParseCharError { empty: true })
+            }
+        }
+        if chars.next().is_some() {
+            return Err(ParseCharError { empty: false })
+        }
+        Ok(first)
+    }
+}
+
+/// The digits of `text` from byte `start` in `radix`, no larger than `limit`.
+#[track_caller]
+fn parse_radix_digits(
+    text: &str,
+    start: usize,
+    radix: u32,
+    limit: u64,
+    overflow: IntErrorKind,
+) -> Result<u64, ParseIntError> {
+    if radix < 2 || radix > 36 {
+        panic_with("P0001", "from_str_radix: radix must be between 2 and 36")
+    }
+    let bytes = text.as_bytes()
+    if bytes.len() == 0 {
+        return Err(ParseIntError { kind: IntErrorKind::Empty })
+    }
+    if start >= bytes.len() {
+        return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+    }
+    let base = radix as u64
+    let mut value: u64 = 0
+    let mut overflowed = false
+    let mut index = start
+    while index < bytes.len() {
+        let byte = bytes[index]
+        let mut digit: u64 = 99
+        if byte >= 48 && byte <= 57 {
+            digit = (byte - 48) as u64
+        } else if byte >= 97 && byte <= 122 {
+            digit = (byte - 87) as u64
+        } else if byte >= 65 && byte <= 90 {
+            digit = (byte - 55) as u64
+        }
+        if digit >= base {
+            return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+        }
+        // A later bad digit outranks the overflow, so keep scanning.
+        if !overflowed {
+            if limit < digit || value > (limit - digit) / base {
+                overflowed = true
+            } else {
+                value = value * base + digit
+            }
+        }
+        index += 1
+    }
+    if overflowed {
+        return Err(ParseIntError { kind: overflow })
+    }
+    Ok(value)
+}
+
+/// `text` in `radix` as an unsigned number no larger than `max`.
+#[track_caller]
+pub fn parse_unsigned_radix(text: &str, radix: u32, max: u64) -> Result<u64, ParseIntError> {
+    let bytes = text.as_bytes()
+    let mut start = 0
+    if bytes.len() > 0 && bytes[0] == 43 {
+        start = 1
+    }
+    parse_radix_digits(text, start, radix, max, IntErrorKind::PosOverflow)
+}
+
+/// `text` in `radix` as a signed number between `min` and `max`.
+#[track_caller]
+pub fn parse_signed_radix(text: &str, radix: u32, min: i64, max: i64) -> Result<
+    i64,
+    ParseIntError,
+> {
+    let bytes = text.as_bytes()
+    if bytes.len() > 0 && bytes[0] == 45 {
+        // `min` is `-(max + 1)`.
+        let limit = max as u64 + 1
+        let magnitude = parse_radix_digits(text, 1, radix, limit, IntErrorKind::NegOverflow)?
+        if magnitude == limit {
+            return Ok(min)
+        }
+        return Ok(-(magnitude as i64))
+    }
+    let mut start = 0
+    if bytes.len() > 0 && bytes[0] == 43 {
+        start = 1
+    }
+    let magnitude = parse_radix_digits(text, start, radix, max as u64, IntErrorKind::PosOverflow)?
+    Ok(magnitude as i64)
+}
+
+/// The digits of `text` from byte `start` in `radix`, no larger than `limit` (128-bit).
+#[track_caller]
+fn parse_radix_digits128(
+    text: &str,
+    start: usize,
+    radix: u32,
+    limit: u128,
+    overflow: IntErrorKind,
+) -> Result<u128, ParseIntError> {
+    if radix < 2 || radix > 36 {
+        panic_with("P0001", "from_str_radix: radix must be between 2 and 36")
+    }
+    let bytes = text.as_bytes()
+    if bytes.len() == 0 {
+        return Err(ParseIntError { kind: IntErrorKind::Empty })
+    }
+    if start >= bytes.len() {
+        return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+    }
+    let base = radix as u128
+    let mut value: u128 = 0
+    let mut overflowed = false
+    let mut index = start
+    while index < bytes.len() {
+        let byte = bytes[index]
+        let mut digit: u128 = 99
+        if byte >= 48 && byte <= 57 {
+            digit = (byte - 48) as u128
+        } else if byte >= 97 && byte <= 122 {
+            digit = (byte - 87) as u128
+        } else if byte >= 65 && byte <= 90 {
+            digit = (byte - 55) as u128
+        }
+        if digit >= base {
+            return Err(ParseIntError { kind: IntErrorKind::InvalidDigit })
+        }
+        // A later bad digit outranks the overflow, so keep scanning.
+        if !overflowed {
+            if limit < digit || value > (limit - digit) / base {
+                overflowed = true
+            } else {
+                value = value * base + digit
+            }
+        }
+        index += 1
+    }
+    if overflowed {
+        return Err(ParseIntError { kind: overflow })
+    }
+    Ok(value)
+}
+
+/// `text` in `radix` as a `u128`.
+#[track_caller]
+pub fn parse_unsigned128(text: &str, radix: u32) -> Result<u128, ParseIntError> {
+    let bytes = text.as_bytes()
+    let mut start = 0
+    if bytes.len() > 0 && bytes[0] == 43 {
+        start = 1
+    }
+    parse_radix_digits128(text, start, radix, u128::MAX, IntErrorKind::PosOverflow)
+}
+
+/// `text` in `radix` as an `i128`.
+#[track_caller]
+pub fn parse_signed128(text: &str, radix: u32) -> Result<i128, ParseIntError> {
+    let bytes = text.as_bytes()
+    if bytes.len() > 0 && bytes[0] == 45 {
+        let limit = i128::MAX as u128 + 1
+        let magnitude = parse_radix_digits128(text, 1, radix, limit, IntErrorKind::NegOverflow)?
+        if magnitude == limit {
+            return Ok(i128::MIN)
+        }
+        return Ok(-(magnitude as i128))
+    }
+    let mut start = 0
+    if bytes.len() > 0 && bytes[0] == 43 {
+        start = 1
+    }
+    let magnitude = parse_radix_digits128(
+        text,
+        start,
+        radix,
+        i128::MAX as u128,
+        IntErrorKind::PosOverflow,
+    )?
+    Ok(magnitude as i128)
+}
+
+/// A `u32` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroU32 { value: u32 }
+
+impl NonZeroU32 {
+    /// The smallest value, 1.
+    pub const MIN: NonZeroU32 = NonZeroU32 { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroU32 = NonZeroU32 { value: u32::MAX }
+    /// `Some` for a value other than zero.
+    pub fn new(value: u32) -> Option<NonZeroU32> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroU32 { value })
+    }
+    /// The value.
+    pub fn get(self) -> u32 {
+        self.value
+    }
+}
+
+impl From<NonZeroU32> for u32 {
+    fn from(value: NonZeroU32) -> u32 {
+        value.value
+    }
+}
+
+impl Debug for NonZeroU32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroU32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// A `u64` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroU64 { value: u64 }
+
+impl NonZeroU64 {
+    /// The smallest value, 1.
+    pub const MIN: NonZeroU64 = NonZeroU64 { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroU64 = NonZeroU64 { value: u64::MAX }
+    /// `Some` for a value other than zero.
+    pub fn new(value: u64) -> Option<NonZeroU64> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroU64 { value })
+    }
+    /// The value.
+    pub fn get(self) -> u64 {
+        self.value
+    }
+}
+
+impl From<NonZeroU64> for u64 {
+    fn from(value: NonZeroU64) -> u64 {
+        value.value
+    }
+}
+
+impl Debug for NonZeroU64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroU64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// A `usize` that is never zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroUsize { value: usize }
+
+impl NonZeroUsize {
+    /// The smallest value, 1.
+    pub const MIN: NonZeroUsize = NonZeroUsize { value: 1 }
+    /// The largest value.
+    pub const MAX: NonZeroUsize = NonZeroUsize { value: usize::MAX }
+    /// `Some` for a value other than zero.
+    pub fn new(value: usize) -> Option<NonZeroUsize> {
+        if value == 0 {
+            return None
+        }
+        Some(NonZeroUsize { value })
+    }
+    /// The value.
+    pub fn get(self) -> usize {
+        self.value
+    }
+}
+
+impl From<NonZeroUsize> for usize {
+    fn from(value: NonZeroUsize) -> usize {
+        value.value
+    }
+}
+
+impl Debug for NonZeroUsize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.value)
+    }
+}
+
+impl Display for NonZeroUsize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.value)
+    }
+}
+
+/// An integer whose `+`, `-` and `*` wrap around instead of overflowing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Wrapping<T>(pub T)
+
+impl<T> Debug for Wrapping<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&self.0)
+    }
+}
+
+impl<T> Display for Wrapping<T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&self.0)
+    }
+}
+
+impl Add<Wrapping<i8>> for Wrapping<i8> {
+    type Output = Wrapping<i8>
+    fn add(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<i8>> for Wrapping<i8> {
+    fn add_assign(&mut self, rhs: Wrapping<i8>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<i8>> for Wrapping<i8> {
+    type Output = Wrapping<i8>
+    fn sub(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<i8>> for Wrapping<i8> {
+    fn sub_assign(&mut self, rhs: Wrapping<i8>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<i8>> for Wrapping<i8> {
+    type Output = Wrapping<i8>
+    fn mul(self, rhs: Wrapping<i8>) -> Wrapping<i8> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<i8>> for Wrapping<i8> {
+    fn mul_assign(&mut self, rhs: Wrapping<i8>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<i16>> for Wrapping<i16> {
+    type Output = Wrapping<i16>
+    fn add(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<i16>> for Wrapping<i16> {
+    fn add_assign(&mut self, rhs: Wrapping<i16>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<i16>> for Wrapping<i16> {
+    type Output = Wrapping<i16>
+    fn sub(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<i16>> for Wrapping<i16> {
+    fn sub_assign(&mut self, rhs: Wrapping<i16>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<i16>> for Wrapping<i16> {
+    type Output = Wrapping<i16>
+    fn mul(self, rhs: Wrapping<i16>) -> Wrapping<i16> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<i16>> for Wrapping<i16> {
+    fn mul_assign(&mut self, rhs: Wrapping<i16>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<i32>> for Wrapping<i32> {
+    type Output = Wrapping<i32>
+    fn add(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<i32>> for Wrapping<i32> {
+    fn add_assign(&mut self, rhs: Wrapping<i32>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<i32>> for Wrapping<i32> {
+    type Output = Wrapping<i32>
+    fn sub(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<i32>> for Wrapping<i32> {
+    fn sub_assign(&mut self, rhs: Wrapping<i32>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<i32>> for Wrapping<i32> {
+    type Output = Wrapping<i32>
+    fn mul(self, rhs: Wrapping<i32>) -> Wrapping<i32> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<i32>> for Wrapping<i32> {
+    fn mul_assign(&mut self, rhs: Wrapping<i32>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<i64>> for Wrapping<i64> {
+    type Output = Wrapping<i64>
+    fn add(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<i64>> for Wrapping<i64> {
+    fn add_assign(&mut self, rhs: Wrapping<i64>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<i64>> for Wrapping<i64> {
+    type Output = Wrapping<i64>
+    fn sub(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<i64>> for Wrapping<i64> {
+    fn sub_assign(&mut self, rhs: Wrapping<i64>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<i64>> for Wrapping<i64> {
+    type Output = Wrapping<i64>
+    fn mul(self, rhs: Wrapping<i64>) -> Wrapping<i64> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<i64>> for Wrapping<i64> {
+    fn mul_assign(&mut self, rhs: Wrapping<i64>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<isize>> for Wrapping<isize> {
+    type Output = Wrapping<isize>
+    fn add(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<isize>> for Wrapping<isize> {
+    fn add_assign(&mut self, rhs: Wrapping<isize>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<isize>> for Wrapping<isize> {
+    type Output = Wrapping<isize>
+    fn sub(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<isize>> for Wrapping<isize> {
+    fn sub_assign(&mut self, rhs: Wrapping<isize>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<isize>> for Wrapping<isize> {
+    type Output = Wrapping<isize>
+    fn mul(self, rhs: Wrapping<isize>) -> Wrapping<isize> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<isize>> for Wrapping<isize> {
+    fn mul_assign(&mut self, rhs: Wrapping<isize>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<u8>> for Wrapping<u8> {
+    type Output = Wrapping<u8>
+    fn add(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<u8>> for Wrapping<u8> {
+    fn add_assign(&mut self, rhs: Wrapping<u8>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<u8>> for Wrapping<u8> {
+    type Output = Wrapping<u8>
+    fn sub(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<u8>> for Wrapping<u8> {
+    fn sub_assign(&mut self, rhs: Wrapping<u8>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<u8>> for Wrapping<u8> {
+    type Output = Wrapping<u8>
+    fn mul(self, rhs: Wrapping<u8>) -> Wrapping<u8> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<u8>> for Wrapping<u8> {
+    fn mul_assign(&mut self, rhs: Wrapping<u8>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<u16>> for Wrapping<u16> {
+    type Output = Wrapping<u16>
+    fn add(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<u16>> for Wrapping<u16> {
+    fn add_assign(&mut self, rhs: Wrapping<u16>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<u16>> for Wrapping<u16> {
+    type Output = Wrapping<u16>
+    fn sub(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<u16>> for Wrapping<u16> {
+    fn sub_assign(&mut self, rhs: Wrapping<u16>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<u16>> for Wrapping<u16> {
+    type Output = Wrapping<u16>
+    fn mul(self, rhs: Wrapping<u16>) -> Wrapping<u16> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<u16>> for Wrapping<u16> {
+    fn mul_assign(&mut self, rhs: Wrapping<u16>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<u32>> for Wrapping<u32> {
+    type Output = Wrapping<u32>
+    fn add(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<u32>> for Wrapping<u32> {
+    fn add_assign(&mut self, rhs: Wrapping<u32>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<u32>> for Wrapping<u32> {
+    type Output = Wrapping<u32>
+    fn sub(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<u32>> for Wrapping<u32> {
+    fn sub_assign(&mut self, rhs: Wrapping<u32>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<u32>> for Wrapping<u32> {
+    type Output = Wrapping<u32>
+    fn mul(self, rhs: Wrapping<u32>) -> Wrapping<u32> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<u32>> for Wrapping<u32> {
+    fn mul_assign(&mut self, rhs: Wrapping<u32>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<u64>> for Wrapping<u64> {
+    type Output = Wrapping<u64>
+    fn add(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<u64>> for Wrapping<u64> {
+    fn add_assign(&mut self, rhs: Wrapping<u64>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<u64>> for Wrapping<u64> {
+    type Output = Wrapping<u64>
+    fn sub(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<u64>> for Wrapping<u64> {
+    fn sub_assign(&mut self, rhs: Wrapping<u64>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<u64>> for Wrapping<u64> {
+    type Output = Wrapping<u64>
+    fn mul(self, rhs: Wrapping<u64>) -> Wrapping<u64> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<u64>> for Wrapping<u64> {
+    fn mul_assign(&mut self, rhs: Wrapping<u64>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}
+
+impl Add<Wrapping<usize>> for Wrapping<usize> {
+    type Output = Wrapping<usize>
+    fn add(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
+        Wrapping(self.0.wrapping_add(rhs.0))
+    }
+}
+
+impl AddAssign<Wrapping<usize>> for Wrapping<usize> {
+    fn add_assign(&mut self, rhs: Wrapping<usize>) {
+        self.0 = self.0.wrapping_add(rhs.0)
+    }
+}
+
+impl Sub<Wrapping<usize>> for Wrapping<usize> {
+    type Output = Wrapping<usize>
+    fn sub(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
+        Wrapping(self.0.wrapping_sub(rhs.0))
+    }
+}
+
+impl SubAssign<Wrapping<usize>> for Wrapping<usize> {
+    fn sub_assign(&mut self, rhs: Wrapping<usize>) {
+        self.0 = self.0.wrapping_sub(rhs.0)
+    }
+}
+
+impl Mul<Wrapping<usize>> for Wrapping<usize> {
+    type Output = Wrapping<usize>
+    fn mul(self, rhs: Wrapping<usize>) -> Wrapping<usize> {
+        Wrapping(self.0.wrapping_mul(rhs.0))
+    }
+}
+
+impl MulAssign<Wrapping<usize>> for Wrapping<usize> {
+    fn mul_assign(&mut self, rhs: Wrapping<usize>) {
+        self.0 = self.0.wrapping_mul(rhs.0)
+    }
+}

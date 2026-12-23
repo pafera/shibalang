@@ -1,0 +1,42 @@
+// A `Send` cycle must be proved, not cut off by the search budget.
+//
+// `Inner` reaches itself through `Option<(Weak<Inner>, u64)>` — the shape `std`'s
+// `TokenInner` has. rustc accepts this, and so must shibac.
+//
+// This cycle is shallow, so it closes inside `DEPTH_LIMIT` even when the search
+// budget is what ends a cycle. The case that needs the proof is deeper: a real
+// program reaches `CancelToken` -> `TokenInner` through many types and comes
+// back.
+//
+// A fixture that deep is not practical, so this one only pins the shape: it
+// must stay accepted.
+use std::sync::{Arc, Weak}
+
+trait Facade: Send + Sync {
+    fn id(&self) -> &str
+}
+
+struct Inner {
+    parent: Option<(Weak<Inner>, u64)>
+}
+
+struct Gui {
+    inner: Arc<Inner>
+}
+
+impl Facade for Gui {
+    fn id(&self) -> &str {
+        "gui"
+    }
+}
+
+fn spawn_it<T>(t: T)
+where
+    T: Send + Sync,
+{
+    let _ = t
+}
+
+fn main() {
+    spawn_it(Gui { inner: Arc::new(Inner { parent: None }) })
+}

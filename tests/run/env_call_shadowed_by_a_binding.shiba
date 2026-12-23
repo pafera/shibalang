@@ -1,0 +1,30 @@
+//! stdout:
+//! fake HOME
+//! none
+//! own SHELL
+//! exit: 0
+// `env("N")` is Rust's `env!` only when no parameter,
+// binding or item named `env`/`option_env` is in scope.
+fn read<F>(env: F) -> String where F: Fn(&str) -> String {
+    env("HOME")
+}
+
+fn opt(option_env: &dyn Fn(&str) -> Option<String>) -> String {
+    option_env("NOT_SET_ANYWHERE_514").unwrap_or("none".to_string())
+}
+
+mod own {
+    fn env(name: &str) -> String {
+        format("own {name}")
+    }
+
+    pub fn call() -> String {
+        env("SHELL")
+    }
+}
+
+fn main() {
+    println("{}", read(|name: &str| format("fake {name}")))
+    println("{}", opt(&|_name: &str| None))
+    println("{}", own::call())
+}

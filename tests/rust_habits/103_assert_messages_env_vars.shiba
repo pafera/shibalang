@@ -1,0 +1,26 @@
+//! stdout:
+//! ["v=1"]
+//! true
+//! exit: 0
+
+// Assertion messages in each of Rust's forms, and `env::vars()` pairs.
+use std::env;
+
+fn main() {
+    let x = 3;
+    assert!(x > 0, "x {}", x);
+    assert!(x > 0, "x {x}");
+    assert_eq!(x, 3, "plain");
+    assert_eq!(x, 3, "x was {}", x);
+    assert_ne!(x, 4, "x {x}");
+    env::set_var("SHIBA_TEST_VAR", "v=1");
+    let mut found = Vec::new();
+    for (name, value) in env::vars() {
+        if name == "SHIBA_TEST_VAR" {
+            found.push(value);
+        }
+    }
+    println!("{:?}", found);
+    let os = env::vars_os().any(|(name, _)| name == "SHIBA_TEST_VAR");
+    println!("{}", os);
+}

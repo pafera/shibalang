@@ -1,0 +1,31 @@
+//! stdout:
+//! a
+//! b
+//! a
+//! b
+//! 1
+//! 2
+//! exit: 0
+
+use std::collections::VecDeque;
+
+fn main() {
+    let mut v: Vec<Box<dyn FnOnce()>> = vec![Box::new(|| println!("a"))];
+    let t: Vec<Box<dyn FnOnce()>> = v.drain(..).collect();
+    v.push(Box::new(|| println!("b")));
+    for f in t { f() }
+    for f in v { f() }
+
+    let mut v: Vec<Box<dyn FnOnce()>> = vec![Box::new(|| println!("a"))];
+    let t: Vec<Box<dyn FnOnce()>> = v.drain(..).peekable().collect();
+    v.push(Box::new(|| println!("b")));
+    for f in t { f() }
+    for f in v { f() }
+
+    let mut q: VecDeque<Box<dyn FnOnce() -> i32>> = VecDeque::new();
+    q.push_back(Box::new(|| 1));
+    let t: Vec<Box<dyn FnOnce() -> i32>> = q.drain(..).collect();
+    q.push_back(Box::new(|| 2));
+    for f in t { println!("{}", f()) }
+    for f in q { println!("{}", f()) }
+}

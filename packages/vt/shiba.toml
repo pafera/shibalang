@@ -1,0 +1,8 @@
+[package]
+name = "vt"
+version = "0.1.0"
+description = "a VT100 terminal stream parser: bytes in, the rendered screen out, matching the vt100 0.15.2 crate"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+unicode_width = { path = "../unicode_width" }

@@ -1,0 +1,3 @@
+use std::sync::Mutex
+static M: Mutex<Vec<&str>> = Mutex::new(Vec::new())
+fn main() { let s = String::from("zz"); M.lock().unwrap().push(s.as_str()); drop(s); println("{}", M.lock().unwrap()[0]) }

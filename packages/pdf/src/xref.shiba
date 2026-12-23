@@ -1,0 +1,81 @@
+// ! lopdf's `xref.rs`: the cross-reference table and its entries.
+use std::collections::BTreeMap
+
+/// How the last revision stored its cross-reference data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum XrefType {
+    CrossReferenceStream
+    CrossReferenceTable
+}
+
+/// One cross-reference entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum XrefEntry {
+    Free
+    UnusableFree
+    Normal {
+        offset: u32
+        generation: u16
+    }
+    Compressed {
+        container: u32
+        index: u16
+    }
+}
+
+impl XrefEntry {
+    pub fn is_normal(&self) -> bool {
+        match self {
+            XrefEntry::Normal { .. } => true
+            _ => false
+        }
+    }
+    pub fn is_compressed(&self) -> bool {
+        match self {
+            XrefEntry::Compressed { .. } => true
+            _ => false
+        }
+    }
+}
+
+/// The cross-reference table.
+#[derive(Clone, Debug)]
+pub struct Xref {
+    pub cross_reference_type: XrefType
+    pub entries: BTreeMap<u32, XrefEntry>
+    /// Highest object number plus one, as far as the file said.
+    pub size: u32
+}
+
+impl Xref {
+    pub fn new(size: u32, xref_type: XrefType) -> Xref {
+        Xref { cross_reference_type: xref_type, entries: BTreeMap::new(), size }
+    }
+    pub fn get(&self, id: u32) -> Option<&XrefEntry> {
+        self.entries.get(&id)
+    }
+    pub fn insert(&mut self, id: u32, entry: XrefEntry) {
+        self.entries.insert(id, entry)
+        let next = id.saturating_add(1)
+        if next > self.size {
+            self.size = next
+        }
+    }
+    /// Add the entries `xref` has that this does not.
+    pub fn merge(&mut self, xref: Xref) {
+        for (id, entry) in xref.entries.iter() {
+            if !self.entries.contains_key(id) {
+                self.entries.insert(*id, *entry)
+            }
+        }
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear()
+    }
+    pub fn max_id(&self) -> u32 {
+        match self.entries.last_key_value() {
+            Some((id, _)) => *id
+            None => 0
+        }
+    }
+}

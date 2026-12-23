@@ -1,0 +1,53 @@
+// A glob sees a re-exported trait (`pub use m::B as _`), so with
+// `A` also in scope `H::S` is ambiguous (rustc E0034, shibac E0724).
+trait A {
+    const S: i32
+}
+
+mod m {
+    pub trait B {
+        const S: i32
+    }
+}
+
+struct H {}
+
+impl A for H {
+    const S: i32 = 1
+}
+
+impl m::B for H {
+    const S: i32 = 2
+}
+
+mod x {
+    pub use pkg::m::B as _
+}
+
+mod sub {
+    use pkg::x::*
+    use pkg::A
+
+    pub fn f() -> i32 {
+        pkg::H::S
+//~ E0724 32:9
+    }
+}
+
+mod sub_named {
+    use pkg::x2::*
+    use pkg::A
+
+    pub fn f() -> i32 {
+        pkg::H::S
+//~ E0724 42:9
+    }
+}
+
+mod x2 {
+    pub use pkg::m::B as Zed
+}
+
+fn main() {
+    println("{}", sub::f())
+}

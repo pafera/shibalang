@@ -1,0 +1,18 @@
+//! stdout:
+//! usage: tool [options]
+//!   -h  help
+//!   -v  verbose
+//! one two
+//! 3
+//! exit: 0
+
+fn main() {
+    let usage = "usage: tool [options]
+  -h  help
+  -v  verbose";
+    let joined = "one \
+                  two";
+    println!("{}", usage);
+    println!("{}", joined);
+    println!("{}", usage.lines().count());
+}

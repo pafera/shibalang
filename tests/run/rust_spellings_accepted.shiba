@@ -1,0 +1,39 @@
+//! stdout:
+//! 2
+//! 5 8
+//! 1112
+//! exit: 0
+// A `mut` parameter is a binding the body may write.
+fn bump(mut n: i32) -> i32 {
+    n += 1
+    n
+}
+
+// A `where` clause may start on the line after the signature, with each bound
+// on a line of its own.
+fn twice<F, G>(f: F, g: G) -> i32
+where
+    F: FnMut() -> i32,
+    G: FnMut() -> i32
+{
+    let mut first = f
+    let mut second = g
+    first() * 100 + second()
+}
+
+fn main() {
+    println("{}", bump(1))
+    let x: i64 = 2
+    // `+%` and `*%` are the wrapping forms.
+    let y = x +% 3
+    let z = x *% 4
+    println("{y} {z}")
+    let n = 10
+    let g = move fn() -> i32 {
+        n + 1
+    }
+    let h = move fn() -> i32 {
+        n + 2
+    }
+    println("{}", twice(g, h))
+}

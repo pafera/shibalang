@@ -1,0 +1,63 @@
+// `W0008` `let_else`: a `let` over a `match` whose one arm yields its binding
+// and whose other arm only leaves is `let ... else`.
+fn total(items: &Vec<i32>, pair: Option<(i32, i32)>, text: &str) -> i32 {
+    let first = match items.first() {
+//~ W0008 4:23
+//~ fix: Some(first) =
+//~ fix-ok
+        Some(found) => found
+        None => { return 0 }
+    }
+    let mut count = match text.parse::<i32>() {
+//~ W0008 11:27
+//~ fix: Ok(mut count) =
+        Err(_) => panic("not a number")
+        Ok(parsed) => parsed
+    }
+    let (a, b) = match pair {
+//~ W0008 17:24
+//~ fix: Some((a, b)) =
+        Some((a, b)) => (a, b)
+        None => {
+            return -1
+        }
+    }
+    count += 1
+    let mut sum = 0
+    for item in items.iter() {
+        let big = match Some(*item) {
+            Some(value) if value > 1 => value
+            _ => continue
+        }
+        sum += big
+    }
+    *first + count + a + b + sum
+}
+
+// An arm that does more than yield its binding keeps it. Not
+// rewritten: a guard (above), another arm that completes, and a `let` with a
+// type.
+fn kept(items: &Vec<i32>, name: Option<&String>) -> i32 {
+    let doubled = match items.first() {
+//~ W0008 41:25
+//~ fix: Some(found) =
+        Some(found) => *found * 2
+        None => return 0
+    }
+    let last = match items.last() {
+//~ W0008 47:22
+//~ fix:
+        Some(found) => found
+        None => &items[0]
+    }
+    let text: &str = match name {
+        Some(found) => found
+        None => return 1
+    }
+    doubled + *last + text.len() as i32 //~ W0008 57:23
+}
+
+fn main() {
+    let items = vec![1, 2]
+    println("{} {}", total(&items, Some((1, 2)), "3"), kept(&items, None))
+}

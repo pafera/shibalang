@@ -1,0 +1,113 @@
+//! stdout:
+//! 7 8
+//! 7
+//! 8
+//! 5 3 2 4
+//! false false
+//! exit: 0
+// `*const`/`*mut dyn Sub as *const`/`*mut dyn Super` loads the supertrait's
+// vtable; `Both: Speak + Other` puts `o` in different slots of the two vtables.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Other {
+    fn o(&self) -> i32
+    fn o2(&self) -> i32
+}
+trait Both: Speak + Other {}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Other for Dog {
+    fn o(&self) -> i32 {
+        7
+    }
+    fn o2(&self) -> i32 {
+        8
+    }
+}
+impl Both for Dog {}
+trait Top {
+    fn t1(&self) -> i32
+    fn t2(&self) -> i32
+    fn t3(&self) -> i32
+}
+trait Mid: Top {
+    fn m1(&self) -> i32
+    fn m2(&self) -> i32
+}
+trait Low: Mid {
+    fn l1(&self) -> i32
+}
+impl Top for Dog {
+    fn t1(&self) -> i32 {
+        1
+    }
+    fn t2(&self) -> i32 {
+        2
+    }
+    fn t3(&self) -> i32 {
+        3
+    }
+}
+impl Mid for Dog {
+    fn m1(&self) -> i32 {
+        4
+    }
+    fn m2(&self) -> i32 {
+        5
+    }
+}
+impl Low for Dog {
+    fn l1(&self) -> i32 {
+        6
+    }
+}
+fn konst(b: *const dyn Both) -> (i32, i32) {
+    let q = b as *const dyn Other
+    unsafe {
+        ((*q).o(), (*q).o2())
+    }
+}
+fn muta(b: *mut dyn Both) -> i32 {
+    let q = b as *mut dyn Other
+    unsafe {
+        (*q).o()
+    }
+}
+fn from_ref(b: &dyn Both) -> i32 {
+    let q = b as *const dyn Other
+    unsafe {
+        (*q).o2()
+    }
+}
+fn chain(p: *const dyn Low) -> (i32, i32, i32, i32) {
+    let m = p as *const dyn Mid
+    let t = m as *const dyn Top
+    let t2 = p as *const dyn Top
+    unsafe {
+        ((*m).m2(), (*t).t3(), (*t2).t2(), (*m).m1())
+    }
+}
+fn drop_auto(r: &(dyn Both + Send)) -> &dyn Send { r as &dyn Send }
+fn drop_auto_raw(p: *const (dyn Both + Send)) -> *const dyn Send { p as *const dyn Send }
+fn main() {
+    let mut e = Dog {}
+    let d = Dog {}
+    let b: &dyn Both = &d
+    let (x, y) = konst(b as *const dyn Both)
+    println("{} {}", x, y)
+    let m: &mut dyn Both = &mut e
+    println("{}", muta(m as *mut dyn Both))
+    println("{}", from_ref(b))
+    let l: &dyn Low = &d
+    let (a, c, f, g) = chain(l as *const dyn Low)
+    println("{} {} {} {}", a, c, f, g)
+    let s: &(dyn Both + Send) = &d
+    let _ = drop_auto(s)
+    let _ = drop_auto_raw(s as *const (dyn Both + Send))
+    println("{} {}", false, false)
+}

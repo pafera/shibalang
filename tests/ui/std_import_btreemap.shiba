@@ -1,0 +1,7 @@
+fn main() {
+    let mut m = BTreeMap::new() //~ W0006 2:17
+    //~ fix: use std::collections::BTreeMap
+    //~ fix-ok
+    m.insert(1, 2)
+    return
+}

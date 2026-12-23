@@ -1,0 +1,57 @@
+// Unsizing casts rustc rejects stay rejected; the sound neighbour of each is in tests/run/unsize_casts.shiba.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Sub: Speak {}
+trait Other {
+    fn o(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Sub for Dog {}
+
+fn add_send(b: Box<dyn Speak>) -> Box<dyn Speak + Send> {
+    b as Box<dyn Speak + Send>
+//~ E0718 18:5
+}
+fn double_box(b: Box<Box<Dog>>) -> Box<dyn Speak> {
+    b as Box<dyn Speak>
+//~ E0744 22:5
+}
+fn downcast(b: Box<dyn Speak>) -> Box<dyn Sub> {
+    b as Box<dyn Sub>
+//~ E0718 26:5
+}
+fn not_super(b: Box<dyn Sub>) -> Box<dyn Other> {
+    b as Box<dyn Other>
+//~ E0718 30:5
+}
+fn slice_to_array(b: Box<[i32]>) -> Box<[i32; 3]> {
+    b as Box<[i32; 3]>
+//~ E0718 34:5
+}
+fn wider_ref(a: &[i32; 3]) -> &[i64] {
+    a as &[i64]
+//~ E0718 38:5
+}
+fn wider_box(b: Box<[i32; 3]>) -> Box<[i64]> {
+    b as Box<[i64]>
+//~ E0718 42:5
+}
+fn int_box() -> Box<dyn Speak> {
+    Box::new(5_i32) as _
+//~ E0744 46:5
+}
+fn vec_box(b: Box<Vec<i32>>) -> Box<[i32]> {
+    b as Box<[i32]>
+//~ E0718 50:5
+}
+fn array_coerce(b: Box<[i32; 3]>) -> Box<[i64]> {
+    b
+//~ E0710 54:5
+}
+fn main() {}

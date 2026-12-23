@@ -1,0 +1,607 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! t 2
+//! drop 2
+//! drop 3
+//! joined true
+//! drop 4
+//! joined true
+//! drop 9
+//! drop 1
+//! joined true
+//! drop 5
+//! drop 7
+//! drop 6
+//! joined true
+//! x 1 y 2
+//! drop 2
+//! drop 1
+//! drop 3
+//! joined true
+//! y 2
+//! drop 2
+//! drop 1
+//! joined true
+//! y 2
+//! drop 2
+//! bomb 1
+//! drop 3
+//! joined true
+//! y 5
+//! drop 5
+//! bomb 1
+//! drop 6
+//! joined true
+//! y 7
+//! drop 7
+//! drop 8
+//! drop 9
+//! joined true
+//! y 11
+//! drop 11
+//! drop 10
+//! joined true
+//! -- box
+//! bomb 1
+//! drop 2
+//! bomb 5
+//! joined true
+//! -- plain
+//! bomb 1
+//! drop 2
+//! bomb 5
+//! joined true
+//! -- call
+//! made 5
+//! bomb 1
+//! drop 2
+//! bomb 5
+//! joined true
+//! -- tuple
+//! bomb 1
+//! drop 3
+//! drop 2
+//! bomb 5
+//! drop 6
+//! joined true
+//! -- ref
+//! bomb 1
+//! drop 3
+//! drop 2
+//! bomb 5
+//! joined true
+//! -- refq
+//! bomb 1
+//! drop 11
+//! drop 12
+//! drop 3
+//! drop 2
+//! bomb 5
+//! drop 6
+//! drop 7
+//! joined true
+//! -- vec
+//! bomb 1
+//! drop 3
+//! bomb 5
+//! bomb 2
+//! joined true
+//! -- array
+//! bomb 1
+//! drop 3
+//! bomb 4
+//! bomb 5
+//! joined true
+//! -- field
+//! bomb 1
+//! drop 2
+//! bomb 5
+//! drop 11
+//! drop 12
+//! joined true
+//! -- partly
+//! bomb 1
+//! drop 13
+//! drop 12
+//! bomb 15
+//! drop 16
+//! drop 17
+//! joined true
+//! -- glue
+//! drop 4
+//! bomb 1
+//! drop 2
+//! drop 3
+//! joined true
+//! -- gluebox
+//! drop 7
+//! bomb 1
+//! drop 5
+//! drop 6
+//! joined true
+//! -- nested
+//! bomb 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! joined true
+//! -- inner
+//! bomb 1
+//! drop 3
+//! drop 4
+//! drop 5
+//! joined true
+//! -- option
+//! bomb 1
+//! drop 2
+//! drop 3
+//! joined true
+//! -- enum
+//! bomb 1
+//! drop 2
+//! joined true
+//! -- vecdrop
+//! drop 9
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! joined true
+//! -- vecq
+//! bomb 1
+//! drop 2
+//! drop 3
+//! bomb 4
+//! drop 5
+//! drop 6
+//! joined true
+//! -- arr
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! joined true
+//! -- deque
+//! drop 9
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! joined true
+//! -- into_iter
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! joined true
+//! -- into_iter partial
+//! bomb 4
+//! bomb 5
+//! bomb 1
+//! bomb 2
+//! joined true
+//! -- drain
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! bomb 6
+//! joined true
+//! -- long array
+//! bomb 4
+//! bomb 1
+//! bomb 2
+//! bomb 3
+//! bomb 5
+//! bomb 6
+//! bomb 7
+//! bomb 8
+//! bomb 9
+//! joined true
+//! -- enum drop
+//! f
+//! drop 1
+//! drop 2
+//! joined true
+//! -- niche drop
+//! g
+//! joined true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A panic with `*b` moved out or refilled drops what the box holds
+// then, once. Twin of a rustc run.
+use std::boxed::Box
+use std::ops::Drop
+use std::thread
+use std::collections::VecDeque
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn main() {
+    // A panic after `*b` is refilled drops the new value.
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new(N { id: 2 })
+        let t = *b
+        println("t {}", t.id)
+        *b = N { id: 3 }
+        if b.id == 3 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+    // A panic while `*b` is moved drops only what was moved out.
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new(N { id: 4 })
+        let t = *b
+        if t.id == 4 {
+            panic("boom")
+        }
+        *b = t
+    })
+    println("joined {}", h.join().is_err())
+    // Moved and refilled on one path, then a panic.
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new(N { id: 1 })
+        let s = Box::new(N { id: 9 })
+        if s.id == 9 {
+            let t = *b
+            *b = t
+        }
+        panic("boom")
+    })
+    println("joined {}", h.join().is_err())
+    // A field moved out and refilled, then a panic.
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new((N { id: 5 }, N { id: 6 }))
+        let a = b.0
+        b.0 = N { id: a.id + 2 }
+        if b.1.id == 6 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+    parts()
+    panicking()
+}
+
+// A panic while part of a value is moved out, or while one
+// field's drop panics, drops the remaining fields (and frees a box's
+// allocation) once, in declaration order.
+struct Bomb {
+    id: i32
+}
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        println("bomb {}", self.id)
+        if self.id == 1 {
+            panic("bomb")
+        }
+    }
+}
+
+struct P {
+    a: N,
+    b: N
+}
+
+struct Q {
+    a: Bomb,
+    b: N,
+    c: N
+}
+
+struct S {
+    b: Box<P>,
+    k: N
+}
+
+fn parts() {
+    // u1: both fields moved, one refilled, then a panic.
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new(P { a: N { id: 1 }, b: N { id: 2 } })
+        let x = b.a
+        let y = b.b
+        b.a = N { id: 3 }
+        println("x {} y {}", x.id, y.id)
+        if b.a.id == 3 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+    // u10: one field moved, then a panic.
+    let h = thread::spawn(move fn() {
+        let b = Box::new(P { a: N { id: 1 }, b: N { id: 2 } })
+        let y = b.b
+        println("y {}", y.id)
+        if y.id == 2 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+    // u4: one field moved; the first field's drop panics.
+    let h = thread::spawn(move fn() {
+        let b = Box::new(Q { a: Bomb { id: 1 }, b: N { id: 2 }, c: N { id: 3 } })
+        let y = b.b
+        println("y {}", y.id)
+    })
+    println("joined {}", h.join().is_err())
+    // The same in a plain struct.
+    let h = thread::spawn(move fn() {
+        let q = Q { a: Bomb { id: 1 }, b: N { id: 5 }, c: N { id: 6 } }
+        let y = q.b
+        println("y {}", y.id)
+    })
+    println("joined {}", h.join().is_err())
+    // A box in a struct, a field of its content moved, then a panic.
+    let h = thread::spawn(move fn() {
+        let s = S { b: Box::new(P { a: N { id: 7 }, b: N { id: 8 } }), k: N { id: 9 } }
+        let y = s.b.a
+        println("y {}", y.id)
+        if y.id == 7 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+    // A box in a box: a field two derefs down moved, then a panic.
+    let h = thread::spawn(move fn() {
+        let bb = Box::new(Box::new(P { a: N { id: 10 }, b: N { id: 11 } }))
+        let y = bb.b
+        println("y {}", y.id)
+        if y.id == 11 {
+            panic("boom")
+        }
+    })
+    println("joined {}", h.join().is_err())
+}
+
+// A `Drop` that panics.
+struct W {
+    q: Q,
+    d: N
+}
+
+enum Two {
+    A(Bomb, N),
+    B(N)
+}
+
+struct In {
+    p: N,
+    q: Box<N>,
+    r: Box<N>
+}
+
+struct Out {
+    a: Bomb,
+    o: In
+}
+
+// An enum whose own `Drop` panics still drops its live payload.
+enum F {
+    A(N, N)
+}
+
+impl Drop for F {
+    fn drop(&mut self) {
+        println("f")
+        panic("boom")
+    }
+}
+
+// A null-niche enum's unit variant has no payload, but its own
+// `drop` still runs.
+enum G {
+    A,
+    B(Box<N>)
+}
+
+impl Drop for G {
+    fn drop(&mut self) {
+        println("g")
+        panic("boom")
+    }
+}
+
+fn sink(a: &mut [u8; 512]) -> u8 {
+    a[3]
+}
+
+// Leaves the stack below it dirty, as a stale glue flag would read it.
+fn dirty() -> u8 {
+    let mut a = [1u8; 512]
+    sink(&mut a)
+}
+
+fn made(id: i32) -> Bomb {
+    println("made {}", id)
+    Bomb { id: id }
+}
+
+fn set_bomb(r: &mut Bomb) {
+    let z = N { id: 3 }
+    *r = Bomb { id: 5 }
+}
+
+fn set_q(r: &mut Q) {
+    let z = N { id: 3 }
+    *r = Q { a: Bomb { id: 5 }, b: N { id: 6 }, c: N { id: 7 } }
+}
+
+fn panicking() {
+    // `*b = v`, `x = v`, `x = f()`, a tuple, `*r = v`, `v[i] = w`, `a[i] = w`, a field:
+    // the old value's drop panics, then the place holds the new value.
+    println("-- box")
+    let h = thread::spawn(move fn() {
+        let mut b = Box::new(Bomb { id: 1 })
+        let y = N { id: 2 }
+        *b = Bomb { id: 5 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- plain")
+    let h = thread::spawn(move fn() {
+        let mut x = Bomb { id: 1 }
+        let y = N { id: 2 }
+        x = Bomb { id: 5 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- call")
+    let h = thread::spawn(move fn() {
+        let mut x = Bomb { id: 1 }
+        let y = N { id: 2 }
+        x = made(5)
+    })
+    println("joined {}", h.join().is_err())
+    println("-- tuple")
+    let h = thread::spawn(move fn() {
+        let mut q = (Bomb { id: 1 }, N { id: 3 })
+        let y = N { id: 2 }
+        q = (Bomb { id: 5 }, N { id: 6 })
+    })
+    println("joined {}", h.join().is_err())
+    println("-- ref")
+    let h = thread::spawn(move fn() {
+        let mut x = Bomb { id: 1 }
+        let y = N { id: 2 }
+        set_bomb(&mut x)
+    })
+    println("joined {}", h.join().is_err())
+    println("-- refq")
+    let h = thread::spawn(move fn() {
+        let mut x = Q { a: Bomb { id: 1 }, b: N { id: 11 }, c: N { id: 12 } }
+        let y = N { id: 2 }
+        set_q(&mut x)
+    })
+    println("joined {}", h.join().is_err())
+    println("-- vec")
+    let h = thread::spawn(move fn() {
+        let mut v = vec![Bomb { id: 1 }, Bomb { id: 2 }]
+        let y = N { id: 3 }
+        v[0] = Bomb { id: 5 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- array")
+    let h = thread::spawn(move fn() {
+        let mut a = [Bomb { id: 4 }, Bomb { id: 1 }]
+        let i = 1
+        let y = N { id: 3 }
+        a[i] = Bomb { id: 5 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- field")
+    let h = thread::spawn(move fn() {
+        let mut q = Q { a: Bomb { id: 1 }, b: N { id: 11 }, c: N { id: 12 } }
+        let y = N { id: 2 }
+        q.a = Bomb { id: 5 }
+    })
+    println("joined {}", h.join().is_err())
+    // A partly moved value reassigned: what is left drops before `y`.
+    println("-- partly")
+    let h = thread::spawn(move fn() {
+        let mut q = Q { a: Bomb { id: 1 }, b: N { id: 12 }, c: N { id: 13 } }
+        let y = q.b
+        q = Q { a: Bomb { id: 15 }, b: N { id: 16 }, c: N { id: 17 } }
+        println("after {}", y.id)
+    })
+    println("joined {}", h.join().is_err())
+    // A panic inside drop glue drops the later fields, a box's allocation, a vector's
+    // later elements.
+    println("-- glue")
+    let h = thread::spawn(move fn() {
+        let q = Q { a: Bomb { id: 1 }, b: N { id: 2 }, c: N { id: 3 } }
+        let z = N { id: 4 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- gluebox")
+    let h = thread::spawn(move fn() {
+        let b = Box::new(Q { a: Bomb { id: 1 }, b: N { id: 5 }, c: N { id: 6 } })
+        let z = N { id: 7 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- nested")
+    let h = thread::spawn(move fn() {
+        let w = W { q: Q { a: Bomb { id: 1 }, b: N { id: 2 }, c: N { id: 3 } }, d: N { id: 4 } }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- inner")
+    let h = thread::spawn(move fn() {
+        let o = Out { a: Bomb { id: 1 }, o: In { p: N { id: 3 }, q: Box::new(N { id: 4 }), r: Box::new(N { id: 5 }) } }
+        let k = dirty()
+    })
+    println("joined {}", h.join().is_err())
+    println("-- option")
+    let h = thread::spawn(move fn() {
+        let o = Some(Q { a: Bomb { id: 1 }, b: N { id: 2 }, c: N { id: 3 } })
+    })
+    println("joined {}", h.join().is_err())
+    println("-- enum")
+    let h = thread::spawn(move fn() {
+        let e = Two::A(Bomb { id: 1 }, N { id: 2 })
+    })
+    println("joined {}", h.join().is_err())
+    println("-- vecdrop")
+    let h = thread::spawn(move fn() {
+        let v = vec![Bomb { id: 4 }, Bomb { id: 1 }, Bomb { id: 2 }]
+        let z = N { id: 9 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- vecq")
+    let h = thread::spawn(move fn() {
+        let v = vec![Q { a: Bomb { id: 1 }, b: N { id: 2 }, c: N { id: 3 } }, Q { a: Bomb { id: 4 }, b: N { id: 5 }, c: N { id: 6 } }]
+    })
+    println("joined {}", h.join().is_err())
+    println("-- arr")
+    let h = thread::spawn(move fn() {
+        let a = [Bomb { id: 4 }, Bomb { id: 1 }, Bomb { id: 2 }]
+    })
+    println("joined {}", h.join().is_err())
+    println("-- deque")
+    let h = thread::spawn(move fn() {
+        let mut d = VecDeque::new()
+        d.push_back(Bomb { id: 1 })
+        d.push_back(Bomb { id: 2 })
+        d.push_front(Bomb { id: 4 })
+        let z = N { id: 9 }
+    })
+    println("joined {}", h.join().is_err())
+    println("-- into_iter")
+    let h = thread::spawn(move fn() {
+        let v = vec![Bomb { id: 4 }, Bomb { id: 1 }, Bomb { id: 2 }]
+        let it = v.into_iter()
+    })
+    println("joined {}", h.join().is_err())
+    println("-- into_iter partial")
+    let h = thread::spawn(move fn() {
+        let v = vec![Bomb { id: 4 }, Bomb { id: 5 }, Bomb { id: 1 }, Bomb { id: 2 }]
+        let mut it = v.into_iter()
+        let first = it.next()
+    })
+    println("joined {}", h.join().is_err())
+    println("-- drain")
+    let h = thread::spawn(move fn() {
+        let mut v = vec![Bomb { id: 4 }, Bomb { id: 1 }, Bomb { id: 2 }, Bomb { id: 6 }]
+        let d = v.drain(0..3)
+    })
+    println("joined {}", h.join().is_err())
+    // A panic in an array's drop loop drops the elements after it.
+    println("-- long array")
+    let h = thread::spawn(move fn() {
+        let a = [Bomb { id: 4 }, Bomb { id: 1 }, Bomb { id: 2 }, Bomb { id: 3 }, Bomb { id: 5 }, Bomb { id: 6 }, Bomb { id: 7 }, Bomb { id: 8 }, Bomb { id: 9 }]
+    })
+    println("joined {}", h.join().is_err())
+    // An enum's own `Drop` panics: the tag is read before it runs.
+    println("-- enum drop")
+    let h = thread::spawn(move fn() {
+        let x = F::A(N { id: 1 }, N { id: 2 })
+    })
+    println("joined {}", h.join().is_err())
+    println("-- niche drop")
+    let h = thread::spawn(move fn() {
+        let x = G::A
+    })
+    println("joined {}", h.join().is_err())
+}

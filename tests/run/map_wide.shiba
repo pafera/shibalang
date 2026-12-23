@@ -1,0 +1,59 @@
+//! stdout:
+//! 300
+//! 300
+//! 200
+//! 30000
+//! 10
+//! exit: 0
+// A lowered threshold puts the map in its two-word slot form from eight
+// entries on, which is the only way a test reaches it: the real threshold is
+// two billion entries. Every lookup, removal and walk below then runs through
+// the wide form, and the last map checks that the narrow form still works.
+
+use std::collections
+
+fn main() {
+    unsafe {
+        collections::WIDE_AT = 4
+    }
+    let mut map: collections::Map<i64, i64> = collections::Map::new()
+    let mut i = 0
+    while i < 300 {
+        map.insert(i, i * 2)
+        i = i + 1
+    }
+    println("{}", map.len())
+    let mut found = 0
+    let mut j = 0
+    while j < 300 {
+        match map.get(&j) {
+            Some(value) => {
+                if *value == j * 2 {
+                    found = found + 1
+                }
+            }
+            None => {}
+        }
+        j = j + 1
+    }
+    println("{found}")
+    let mut k = 0
+    while k < 300 {
+        if k % 3 == 0 {
+            let removed = map.remove(&k)
+        }
+        k = k + 1
+    }
+    println("{}", map.len())
+    let mut sum = 0
+    for key in map.keys() {
+        sum = sum + *key
+    }
+    println("{sum}")
+    unsafe {
+        collections::WIDE_AT = 2147483648
+    }
+    let mut small: collections::Map<i64, i64> = collections::Map::new()
+    small.insert(1, 10)
+    println("{}", *small.get(&1).unwrap())
+}

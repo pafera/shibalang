@@ -1,0 +1,13 @@
+// A `let` in a condition is a top-level `&&` operand only; under `!`
+// or in parentheses it is `E0331`.
+fn main() {
+    let a = Some(1)
+    if !let Some(x) = a {
+//~ E0331 5:9
+        println("{}", x)
+    }
+    while (let Some(y) = a) {
+//~ E0331 9:12
+        println("{}", y)
+    }
+}

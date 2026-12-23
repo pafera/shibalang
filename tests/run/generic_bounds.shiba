@@ -1,0 +1,49 @@
+//! stdout:
+//! true false
+//! false true
+//! true true
+//! 5
+//! 7 hi
+//! Point { x: 1, y: 2 } 3
+//! Point { x: 1, y: 2 }
+//! exit: 0
+use std::fmt::Debug
+use std::fmt::Display
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Point {
+    x: i32
+    y: i32
+}
+
+fn same<T>(a: T, b: T) -> bool where T: PartialEq<T> {
+    a == b
+}
+
+fn differ<T>(a: T, b: T) -> bool where T: PartialEq<T> {
+    a != b
+}
+
+fn sum<T>(a: T, b: T) -> T where T: std::ops::Add<Output = T> {
+    a + b
+}
+
+fn show<T, U>(a: T, b: U) where T: Display, U: Display {
+    println("{a} {b}")
+}
+
+fn debug<T>(value: T) -> String where T: Debug {
+    format("{value:?}")
+}
+
+fn main() {
+    println("{} {}", same(1, 1), same('a', 'b'))
+    println("{} {}", differ(1, 1), differ(Point { x: 1, y: 2 }, Point { x: 1, y: 3 }))
+    println("{} {}", same(Point { x: 1, y: 2 }, Point { x: 1, y: 2 }), same(true, true))
+    println("{}", sum(2, 3))
+    show(7, "hi")
+    println("{} {}", debug(Point { x: 1, y: 2 }), debug(3))
+    assert_eq(Point { x: 1, y: 2 }, Point { x: 1, y: 2 })
+    assert_ne(1, 2)
+    println("{}", debug(Point { x: 1, y: 2 }))
+}

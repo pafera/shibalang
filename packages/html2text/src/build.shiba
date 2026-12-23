@@ -1,0 +1,550 @@
+//! DOM to render tree (`lib.rs:1130-1451`, `1487-1817`, `1818-2290`): html2text's
+//! `tree_map_reduce` with the pending-children closures as a reducer description,
+//! so the walk is one loop over an explicit stack.
+use std::cell::Cell
+
+use html::Dom
+use html::NodeData
+use html::NodeId
+use html::Ns
+
+use pkg::error::Error
+use pkg::style::ComputedStyle
+use pkg::style::WhiteSpace
+use pkg::tree::HtmlContext
+use pkg::tree::Info
+use pkg::tree::RenderNode
+use pkg::tree::RenderTable
+use pkg::tree::RenderTableCell
+use pkg::tree::RenderTableRow
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChildPosition {
+    Start
+    End
+}
+
+/// What a pending node becomes once its children are done.
+enum Kind {
+    Root
+    Container
+    Link(String)
+    Em
+    Strong
+    Strikeout
+    Code
+    Header(usize)
+    Block
+    ListItem
+    Sup
+    Div
+    BlockQuote
+    Ul
+    Ol(i64)
+    Dl
+    Dt
+    Dd
+    Table
+    TBody
+    Tr
+    Td(usize, usize)
+}
+
+/// The `cons` closure: the kind, its style, `pending_noempty`, the `::before`/`::after` texts
+/// and the fragment name wrapped around it.
+struct Reducer {
+    kind: Kind
+    style: ComputedStyle
+    noempty: bool
+    before: Option<String>
+    after: Option<String>
+    frag: Option<String>
+}
+
+impl Reducer {
+    fn new(kind: Kind, style: ComputedStyle, noempty: bool) -> Reducer {
+        Reducer { kind, style, noempty, before: None, after: None, frag: None }
+    }
+}
+
+enum Res<'a> {
+    Finished(RenderNode)
+    Pending(Reducer, &'a [NodeId])
+    Nothing
+}
+
+struct Frame<'a> {
+    red: Reducer
+    children: Vec<RenderNode>
+    todo: &'a [NodeId]
+    pos: usize
+}
+
+/// Prepend or append a marker (`FragStart`, pseudo text) to a node.
+pub fn insert_child(
+    new_child: RenderNode,
+    orig: RenderNode,
+    position: ChildPosition,
+) -> RenderNode {
+    let mut orig = orig
+    let wrap = match &orig.info {
+        Info::Block(_) | Info::ListItem(_) | Info::Dd(_) | Info::Dt(_) | Info::Dl(_) | Info::Div(
+            _,
+        ) | Info::BlockQuote(_) | Info::Container(_) | Info::TableCell(_) | Info::TableRow(
+            _,
+            _,
+        ) | Info::TableBody(_) | Info::Table(_) => false
+        _ => true
+    }
+    if wrap {
+        return match position {
+            ChildPosition::Start => RenderNode::new(Info::Container(vec![new_child, orig]))
+            ChildPosition::End => RenderNode::new(Info::Container(vec![orig, new_child]))
+        }
+    }
+    let target: Option<&mut Vec<RenderNode>> = match &mut orig.info {
+        Info::TableCell(c) => Some(&mut c.content)
+        Info::TableRow(r, _) => match r.cells.first_mut() {
+            Some(cell) => Some(&mut cell.content)
+            None => None
+        }
+        Info::TableBody(rows) => match rows.first_mut() {
+            Some(rrow) => match rrow.cells.first_mut() {
+                Some(cell) => Some(&mut cell.content)
+                None => None
+            }
+            None => None
+        }
+        Info::Table(t) => match t.rows.first_mut() {
+            Some(rrow) => match rrow.cells.first_mut() {
+                Some(cell) => Some(&mut cell.content)
+                None => None
+            }
+            None => None
+        }
+        other => other.kids_mut()
+    }
+    if let Some(children) = target {
+        match position {
+            ChildPosition::Start => children.insert(0, new_child)
+            ChildPosition::End => children.push(new_child)
+        }
+    }
+    orig
+}
+
+fn wrap_pseudo(node: RenderNode, before: Option<String>, after: Option<String>) -> RenderNode {
+    let mut node = node
+    if let Some(text) = before {
+        node = insert_child(RenderNode::new(Info::Text(text)), node, ChildPosition::Start)
+    }
+    if let Some(text) = after {
+        node = insert_child(RenderNode::new(Info::Text(text)), node, ChildPosition::End)
+    }
+    node
+}
+
+fn reduce_kind(
+    kind: Kind,
+    computed: ComputedStyle,
+    noempty: bool,
+    cs: Vec<RenderNode>,
+) -> Option<RenderNode> {
+    if let Kind::Root = &kind {
+        let mut cs = cs
+        return cs.pop()
+    }
+    if noempty && cs.is_empty() {
+        return None
+    }
+    let info = match kind {
+        Kind::Root => return None
+        Kind::Container => Info::Container(cs)
+        Kind::Link(href) => {
+            let mut any = false
+            for c in &cs {
+                if !c.is_shallow_empty() {
+                    any = true
+                    break
+                }
+            }
+            if !any {
+                return None
+            }
+            Info::Link(href, cs)
+        }
+        Kind::Em => Info::Em(cs)
+        Kind::Strong => Info::Strong(cs)
+        Kind::Strikeout => Info::Strikeout(cs)
+        Kind::Code => Info::Code(cs)
+        Kind::Header(level) => Info::Header(level, cs)
+        Kind::Block => Info::Block(cs)
+        Kind::ListItem => Info::ListItem(cs)
+        Kind::Sup => Info::Sup(cs)
+        Kind::Div => Info::Div(cs)
+        Kind::BlockQuote => Info::BlockQuote(cs)
+        Kind::Ul => Info::Ul(cs)
+        Kind::Ol(start) => {
+            // extra nodes (whitespace text) are not list items
+            let mut items = Vec::new()
+            for mut n in cs {
+                if let Info::ListItem(_) = &n.info {
+                    items.push(n)
+                }
+            }
+            Info::Ol(start, items)
+        }
+        Kind::Dl => {
+            let mut items = Vec::new()
+            for n in cs {
+                if let Info::Dt(_) | Info::Dd(_) = &n.info {
+                    items.push(n)
+                }
+            }
+            Info::Dl(items)
+        }
+        Kind::Dt => Info::Dt(cs)
+        Kind::Dd => Info::Dd(cs)
+        Kind::Table => {
+            let mut rows: Vec<RenderTableRow> = Vec::new()
+            for mut bodynode in cs {
+                if let Info::TableBody(body) = bodynode.take_info() {
+                    rows.extend(body)
+                }
+            }
+            if rows.is_empty() {
+                return None
+            }
+            Info::Table(RenderTable::new(rows))
+        }
+        Kind::TBody => {
+            let mut rows: Vec<RenderTableRow> = Vec::new()
+            for mut rownode in cs {
+                if let Info::TableRow(row, _) = rownode.take_info() {
+                    rows.push(row)
+                }
+            }
+            tbody_fix_colspan(&mut rows)
+            Info::TableBody(rows)
+        }
+        Kind::Tr => {
+            let mut cells: Vec<RenderTableCell> = Vec::new()
+            for mut cellnode in cs {
+                if let Info::TableCell(cell) = cellnode.take_info() {
+                    cells.push(cell)
+                }
+            }
+            let style = computed.clone()
+            Info::TableRow(RenderTableRow { cells, col_sizes: None, style }, false)
+        }
+        Kind::Td(colspan, rowspan) => {
+            let style = computed.clone()
+            Info::TableCell(
+                RenderTableCell {
+                    colspan,
+                    rowspan,
+                    content: cs,
+                    size_estimate: Cell::new(None),
+                    col_width: None,
+                    x_pos: None,
+                    style,
+                    is_dummy: false,
+                },
+            )
+        }
+    }
+    Some(RenderNode::new_styled(info, computed))
+}
+
+/// `tbody_to_render_tree`: a `colspan=0` cell takes the columns its row lacks.
+fn tbody_fix_colspan(rows: &mut Vec<RenderTableRow>) {
+    let mut num_columns: Vec<(bool, usize)> = Vec::new()
+    for row in rows.iter() {
+        let mut acc = (false, 0usize)
+        for cell in &row.cells {
+            acc = (acc.0 || cell.colspan == 0, acc.1.wrapping_add(std::cmp::max(cell.colspan, 1)))
+        }
+        num_columns.push(acc)
+    }
+    let mut max_columns = 1usize
+    if !num_columns.is_empty() {
+        max_columns = 0
+        for (_, span) in &num_columns {
+            max_columns = std::cmp::max(max_columns, *span)
+        }
+    }
+    for (i, (has_zero, num_cols)) in num_columns.iter().enumerate() {
+        if *has_zero {
+            for cell in &mut rows[i].cells {
+                if cell.colspan == 0 {
+                    cell.colspan = max_columns.wrapping_sub(*num_cols).wrapping_add(1)
+                }
+            }
+        }
+    }
+}
+
+fn reduce(red: Reducer, cs: Vec<RenderNode>) -> Option<RenderNode> {
+    let Reducer { kind, style, noempty, before, after, frag } = red
+    let node = match reduce_kind(kind, style, noempty, cs) {
+        Some(n) => Some(wrap_pseudo(n, before, after))
+        None => None
+    }
+    match frag {
+        None => node
+        Some(name) => {
+            let fragnode = RenderNode::new(Info::FragStart(name))
+            match node {
+                None => Some(fragnode)
+                Some(n) => Some(insert_child(fragnode, n, ChildPosition::Start))
+            }
+        }
+    }
+}
+
+/// Rust's `usize::from_str`: optional `+`, then digits.
+fn parse_usize(s: &str) -> Option<usize> {
+    s.parse::<usize>().ok()
+}
+
+fn is_html(name: &html::QualName) -> bool {
+    name.ns == Ns::Html
+}
+
+fn process_node<'a>(dom: &'a Dom, context: &HtmlContext, id: NodeId) -> Res<'a> {
+    let node = dom.node(id)
+    match &node.data {
+        NodeData::Document => {
+            Res::Pending(
+                Reducer::new(Kind::Container, ComputedStyle::default(), false),
+                &node.children,
+            )
+        }
+        NodeData::Comment { .. } => Res::Nothing
+        NodeData::Element { name, attrs, .. } => {
+            let computed = context.style_data.computed_style(&ComputedStyle::default(), &name.local)
+            let before = computed.content_before.clone()
+            let after = computed.content_after.clone()
+            let mut frag_from_name_attr = false
+            let kids: &'a [NodeId] = &node.children
+            let local = name.local.as_str()
+            let result = if is_html(name) {
+                match local {
+                    "html" | "body" => Res::Pending(
+                        Reducer::new(Kind::Container, computed, false),
+                        kids,
+                    )
+                    "link" | "meta" | "hr" | "script" | "style" | "head" => Res::Nothing
+                    "span" => Res::Pending(Reducer::new(Kind::Container, computed, true), kids)
+                    "a" => {
+                        frag_from_name_attr = true
+                        let mut target: Option<String> = None
+                        for attr in attrs {
+                            if attr.name.local == "href" {
+                                target = Some(attr.value.clone())
+                                break
+                            }
+                        }
+                        match target {
+                            Some(href) => Res::Pending(
+                                Reducer::new(Kind::Link(href), computed, false),
+                                kids,
+                            )
+                            None => Res::Pending(
+                                Reducer::new(Kind::Container, computed, false),
+                                kids,
+                            )
+                        }
+                    }
+                    "em" | "i" | "ins" => Res::Pending(
+                        Reducer::new(Kind::Em, computed, false),
+                        kids,
+                    )
+                    "strong" | "b" => Res::Pending(
+                        Reducer::new(Kind::Strong, computed, false),
+                        kids,
+                    )
+                    "s" | "del" => Res::Pending(
+                        Reducer::new(Kind::Strikeout, computed, false),
+                        kids,
+                    )
+                    "code" => Res::Pending(Reducer::new(Kind::Code, computed, false), kids)
+                    "img" => {
+                        let mut title: Option<&str> = None
+                        let mut src: Option<&str> = None
+                        for attr in attrs {
+                            if attr.name.local == "alt" && !attr.value.is_empty() {
+                                title = Some(&attr.value)
+                            }
+                            if attr.name.local == "src" && !attr.value.is_empty() {
+                                src = Some(&attr.value)
+                            }
+                            if title.is_some() && src.is_some() {
+                                break
+                            }
+                        }
+                        match src {
+                            Some(src) => Res::Finished(
+                                RenderNode::new_styled(
+                                    Info::Img(src.to_string(), title.unwrap_or("").to_string()),
+                                    computed,
+                                ),
+                            )
+                            None => Res::Nothing
+                        }
+                    }
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        let level = usize::saturating_from(local.as_bytes()[1] - b'0')
+                        Res::Pending(Reducer::new(Kind::Header(level), computed, false), kids)
+                    }
+                    "p" => Res::Pending(Reducer::new(Kind::Block, computed, true), kids)
+                    "li" => Res::Pending(Reducer::new(Kind::ListItem, computed, false), kids)
+                    "sup" => Res::Pending(Reducer::new(Kind::Sup, computed, false), kids)
+                    "div" => Res::Pending(Reducer::new(Kind::Div, computed, true), kids)
+                    "pre" => {
+                        let mut computed = computed
+                        computed.white_space = Some(WhiteSpace::Pre)
+                        computed.internal_pre = true
+                        Res::Pending(Reducer::new(Kind::Block, computed, false), kids)
+                    }
+                    "br" => Res::Finished(RenderNode::new_styled(Info::Break, computed))
+                    "wbr" => Res::Finished(RenderNode::new_styled(Info::Text("\u{200b}"), computed))
+                    "table" => Res::Pending(Reducer::new(Kind::Table, computed, false), kids)
+                    "thead" | "tbody" => Res::Pending(
+                        Reducer::new(Kind::TBody, computed, true),
+                        kids,
+                    )
+                    "tr" => Res::Pending(Reducer::new(Kind::Tr, computed, false), kids)
+                    "th" | "td" => {
+                        let mut colspan = 1usize
+                        let mut rowspan = 1usize
+                        for attr in attrs {
+                            if attr.name.local == "colspan" {
+                                colspan = parse_usize(&attr.value).unwrap_or(1)
+                            }
+                            if attr.name.local == "rowspan" {
+                                rowspan = parse_usize(&attr.value).unwrap_or(1)
+                            }
+                        }
+                        Res::Pending(
+                            Reducer::new(Kind::Td(colspan, rowspan), computed, false),
+                            kids,
+                        )
+                    }
+                    "blockquote" => Res::Pending(
+                        Reducer::new(Kind::BlockQuote, computed, true),
+                        kids,
+                    )
+                    "ul" => Res::Pending(Reducer::new(Kind::Ul, computed, true), kids)
+                    "ol" => {
+                        let mut start = 1i64
+                        for attr in attrs {
+                            if attr.name.local == "start" {
+                                start = attr.value.parse::<i64>().ok().unwrap_or(1)
+                                break
+                            }
+                        }
+                        Res::Pending(Reducer::new(Kind::Ol(start), computed, true), kids)
+                    }
+                    "dl" => Res::Pending(Reducer::new(Kind::Dl, computed, true), kids)
+                    "dt" => Res::Pending(Reducer::new(Kind::Dt, computed, false), kids)
+                    "dd" => Res::Pending(Reducer::new(Kind::Dd, computed, false), kids)
+                    _ => Res::Pending(Reducer::new(Kind::Container, computed, true), kids)
+                }
+            } else if name.ns == Ns::Svg && local == "svg" {
+                // Inline SVG: the title of a leading <title> child.
+                let mut title: Option<String> = None
+                for child in kids {
+                    if let NodeData::Element { name: cname, .. } = &dom.node(*child).data {
+                        if cname.ns == Ns::Svg && cname.local == "title" {
+                            let mut title_str = String::new()
+                            for sub in dom.children(*child) {
+                                if let NodeData::Text { contents } = &dom.node(*sub).data {
+                                    title_str.push_str(contents)
+                                }
+                            }
+                            title = Some(title_str)
+                        } else {
+                            break
+                        }
+                    }
+                }
+                Res::Finished(
+                    RenderNode::new_styled(Info::Svg(title.unwrap_or(String::new())), computed),
+                )
+            } else {
+                Res::Pending(Reducer::new(Kind::Container, computed, true), kids)
+            }
+            let mut fragment: Option<String> = None
+            for attr in attrs {
+                if attr.name.local == "id" || (frag_from_name_attr && attr.name.local == "name") {
+                    fragment = Some(attr.value.clone())
+                    break
+                }
+            }
+            match result {
+                Res::Finished(n) => {
+                    let n = wrap_pseudo(n, before, after)
+                    match fragment {
+                        None => Res::Finished(n)
+                        Some(f) => Res::Finished(
+                            insert_child(
+                                RenderNode::new(Info::FragStart(f)),
+                                n,
+                                ChildPosition::Start,
+                            ),
+                        )
+                    }
+                }
+                Res::Nothing => match fragment {
+                    None => Res::Nothing
+                    Some(f) => Res::Finished(RenderNode::new(Info::FragStart(f)))
+                }
+                Res::Pending(mut red, kids) => {
+                    red.before = before
+                    red.after = after
+                    red.frag = fragment
+                    Res::Pending(red, kids)
+                }
+            }
+        }
+        NodeData::Text { contents } => Res::Finished(RenderNode::new(Info::Text(contents.clone())))
+        _ => Res::Nothing
+    }
+}
+
+/// `dom_to_render_tree_with_context`: the tree of the document, iteratively; `None` when
+/// nothing renders.
+pub fn dom_to_render_tree(dom: &Dom, context: &HtmlContext) -> Result<Option<RenderNode>, Error> {
+    let top = vec![dom.document()]
+    let mut stack: Vec<Frame> = Vec::new()
+    let mut last = Frame {
+        red: Reducer::new(Kind::Root, ComputedStyle::default(), false),
+        children: Vec::new(),
+        todo: &top,
+        pos: 0,
+    }
+    loop {
+        while last.pos < last.todo.len() {
+            let id = last.todo[last.pos]
+            last.pos += 1
+            match process_node(dom, context, id) {
+                Res::Finished(result) => last.children.push(result)
+                Res::Pending(red, kids) => {
+                    let child = Frame { red, children: Vec::new(), todo: kids, pos: 0 }
+                    stack.push(std::mem::replace(&mut last, child))
+                }
+                Res::Nothing => {}
+            }
+        }
+        if let Some(mut parent) = stack.pop() {
+            let done = std::mem::replace(&mut last, parent)
+            let Frame { red, children, .. } = done
+            if let Some(node) = reduce(red, children) {
+                last.children.push(node)
+            }
+            continue
+        }
+        return Ok(reduce(last.red, last.children))
+    }
+}

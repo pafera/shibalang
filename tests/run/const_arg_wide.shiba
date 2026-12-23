@@ -1,0 +1,50 @@
+//! stdout:
+//! 1 -5 7
+//! 18446744073709551615 -9223372036854775808
+//! 4 true 2 127 126 4 true
+// `u128` and `i128` const arguments, and lengths cast from them.
+const fn low(x: u128) -> usize {
+    (x.wrapping_add(3) & 15) as usize
+}
+
+struct B<const N: i128> {}
+
+impl<const N: i128> B<N> {
+    fn get(&self) -> i128 {
+        N
+    }
+}
+
+impl T for B<1> {}
+
+impl T for B<2> {
+    fn t() -> i64 {
+        2
+    }
+}
+
+trait T {
+    fn t() -> i64 {
+        1
+    }
+}
+
+const K: u128 = 7
+
+const MIN: i128 = 0 - 9223372036854775808
+
+fn f<const N: u128>() -> u128 {
+    N
+}
+
+fn main() {
+    let b = B::<-5> {}
+    println("{} {} {}", f::<1>(), b.get(), f::<K>())
+    println("{} {}", f::<18446744073709551615>(), B::<MIN> {}.get())
+    let a = [0u8; K as usize - 3]
+    let c = [0u8; K.leading_zeros() as usize + 2]
+    let d = [0u8; K.trailing_zeros() as usize + 126]
+    let e = [0u8; low(1)]
+    print("{} {} {} ", a.len(), a.len() < 5, B::<2>::t())
+    println("{} {} {} {}", c.len(), d.len(), e.len(), low(1) == e.len())
+}

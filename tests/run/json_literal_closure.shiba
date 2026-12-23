@@ -1,0 +1,14 @@
+//! stdout:
+//! {"s":"abc"} 3
+//! exit: 0
+// `json!` copies a local a closure made earlier borrows: moving it would
+// not compile (E0804).
+fn main() {
+    let s = "abc".to_string()
+    let c = fn() -> usize {
+        s.len()
+        3
+    }
+    let v = json!({"s": s})
+    println("{v} {}", c())
+}

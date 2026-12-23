@@ -1,0 +1,47 @@
+
+using namespace System.Management.Automation
+using namespace System.Management.Automation.Language
+
+Register-ArgumentCompleter -Native -CommandName 'tool' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $commandElements = $commandAst.CommandElements
+    $command = @(
+        'tool'
+        for ($i = 1; $i -lt $commandElements.Count; $i++) {
+            $element = $commandElements[$i]
+            if ($element -isnot [StringConstantExpressionAst] -or
+                $element.StringConstantType -ne [StringConstantType]::BareWord -or
+                $element.Value.StartsWith('-') -or
+                $element.Value -eq $wordToComplete) {
+                break
+        }
+        $element.Value
+    }) -join ';'
+
+    $completions = @(switch ($command) {
+        'tool' {
+            [CompletionResult]::new('-m', '-m', [CompletionResultType]::ParameterName, 'Model.')
+            [CompletionResult]::new('--model', '--model', [CompletionResultType]::ParameterName, 'Model.')
+            [CompletionResult]::new('--top-k', '--top-k', [CompletionResultType]::ParameterName, 'Top-k.')
+            [CompletionResult]::new('--temp', '--temp', [CompletionResultType]::ParameterName, 'Temperature.')
+            [CompletionResult]::new('--mode', '--mode', [CompletionResultType]::ParameterName, 'Mode.')
+            [CompletionResult]::new('--level', '--level', [CompletionResultType]::ParameterName, 'Level.')
+            [CompletionResult]::new('--hy', '--hy', [CompletionResultType]::ParameterName, 'Hyphen ok.')
+            [CompletionResult]::new('--out', '--out', [CompletionResultType]::ParameterName, 'Output.')
+            [CompletionResult]::new('--format', '--format', [CompletionResultType]::ParameterName, 'Format.')
+            [CompletionResult]::new('-v', '-v', [CompletionResultType]::ParameterName, 'Verbose.')
+            [CompletionResult]::new('--verbose', '--verbose', [CompletionResultType]::ParameterName, 'Verbose.')
+            [CompletionResult]::new('-q', '-q', [CompletionResultType]::ParameterName, 'Quiet.')
+            [CompletionResult]::new('--quiet', '--quiet', [CompletionResultType]::ParameterName, 'Quiet.')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
+            [CompletionResult]::new('-V', '-V ', [CompletionResultType]::ParameterName, 'Print version')
+            [CompletionResult]::new('--version', '--version', [CompletionResultType]::ParameterName, 'Print version')
+            break
+        }
+    })
+
+    $completions.Where{ $_.CompletionText -like "$wordToComplete*" } |
+        Sort-Object -Property ListItemText
+}

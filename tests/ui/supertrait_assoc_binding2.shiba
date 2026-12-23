@@ -1,0 +1,33 @@
+// A binding on a subtrait is checked against the impl of the supertrait that owns it.
+use std::ops::IndexMut
+
+trait A { type O }
+
+trait C { type O }
+
+trait B: A {}
+
+trait D: A + C {}
+
+struct S {}
+
+impl A for S { type O = u16 }
+
+impl B for S {}
+
+fn read<T>(_t: &T) where T: B<O = u8> {}
+
+fn ambiguous<T>(_t: &T) where T: D<O = u8> {}
+//~ E0409 20:36
+
+fn set<T>(t: &mut T) where T: IndexMut<usize, Output = i32> {
+    t[0] = 1
+}
+
+fn main() {
+    read(&S {})
+    //~ E0744 28:5
+    let mut v: Vec<u8> = vec![0]
+    set(&mut v)
+    //~ E0744 31:5
+}

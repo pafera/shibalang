@@ -1,0 +1,1795 @@
+//! The v2 client: a keep-alive pool, typed errors, per-request limits and
+//! cancellation, redirects, transparent gzip/deflate, a connector hook.
+use std::fmt::Formatter
+use std::io
+use std::io::Read
+use std::mem
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Mutex
+use std::sync::Registration
+use std::time::Duration
+use std::time::Instant
+
+use tls::TlsOverStream
+use tls::TlsStream
+use tls::warm
+
+use pkg::conn::Conn
+use pkg::conn::Control
+use pkg::conn::Wire
+use pkg::conn::watch
+pub use pkg::connector::Connected
+use pkg::connector::Connector
+use pkg::connector::Dialer
+use pkg::connector::Direct
+use pkg::connector::Endpoint
+pub use pkg::connector::EnvCase
+pub use pkg::connector::Fixed
+use pkg::connector::Link
+pub use pkg::connector::NoProxy
+pub use pkg::connector::ProxyConnector
+pub use pkg::connector::ProxyMatcher
+pub use pkg::connector::ProxyScheme
+pub use pkg::connector::Screened
+pub use pkg::connector::SystemProxies
+use pkg::encoding::Coding
+use pkg::encoding::Decoder
+use pkg::error::ErrorKind
+pub use pkg::error::ErrorKind as HttpErrorKind
+use pkg::error::HttpError
+use pkg::error::Phase
+use pkg::error::TimeoutKind
+use pkg::headers::Headers
+use pkg::headers::eq_ignore_case
+use pkg::headers::ows
+use pkg::pool::Pool
+pub use pkg::proxy::ProxyServer
+use pkg::request::Payload
+use pkg::request::Request
+use pkg::url::Target
+use pkg::url::host_header
+use pkg::url::join
+use pkg::url::parse_url
+use pkg::url::push_decimal
+use pkg::url::push_host
+
+/// Headers dropped when a redirect leaves the origin (`Host` names the old one).
+const SENSITIVE: [&str; 9] = [
+    "Host",
+    "Authorization",
+    "Cookie",
+    "Proxy-Authorization",
+    "X-Api-Key",
+    "Api-Key",
+    "X-Goog-Api-Key",
+    "X-Auth-Token",
+    "X-Amz-Security-Token",
+]
+
+/// Settings for a `Client`.
+pub struct ClientBuilder {
+    connect: Option<Duration>
+    first_byte: Option<Duration>
+    idle: Option<Duration>
+    total: Option<Duration>
+    max_idle_per_host: usize
+    pool_idle: Option<Duration>
+    redirects: u32
+    strict_cross: bool
+    downgrade: bool
+    decode: bool
+    headers: Vec<(String, String)>
+    pin: Option<Vec<u8>>
+    connector: Option<Box<dyn Connector>>
+    max_head: usize
+    max_headers: usize
+    tap: Option<Arc<Mutex<Vec<u8>>>>
+}
+
+impl ClientBuilder {
+    /// 10 s to connect, 300 s to the first response byte, 60 s idle between
+    /// two reads or writes, no total limit (the `no_*_timeout` methods turn
+    /// one off), 8 idle connections per host kept 90 s, 10 redirects, gzip/deflate decoded, 64 KiB heads of at most
+    /// 100 fields.
+    pub fn new() -> ClientBuilder {
+        ClientBuilder {
+            connect: Some(Duration::from_secs(10)),
+            first_byte: Some(Duration::from_secs(300)),
+            idle: Some(Duration::from_secs(60)),
+            total: None,
+            max_idle_per_host: 8,
+            pool_idle: Some(Duration::from_secs(90)),
+            redirects: 10,
+            strict_cross: false,
+            downgrade: false,
+            decode: true,
+            headers: Vec::new(),
+            pin: None,
+            connector: None,
+            max_head: 65536,
+            max_headers: 100,
+            tap: None,
+        }
+    }
+    pub fn connect_timeout(mut self, limit: Duration) -> ClientBuilder {
+        self.connect = Some(limit)
+        self
+    }
+    pub fn first_byte_timeout(mut self, limit: Duration) -> ClientBuilder {
+        self.first_byte = Some(limit)
+        self
+    }
+    pub fn idle_timeout(mut self, limit: Duration) -> ClientBuilder {
+        self.idle = Some(limit)
+        self
+    }
+    pub fn total_timeout(mut self, limit: Duration) -> ClientBuilder {
+        self.total = Some(limit)
+        self
+    }
+    pub fn no_connect_timeout(mut self) -> ClientBuilder {
+        self.connect = None
+        self
+    }
+    pub fn no_first_byte_timeout(mut self) -> ClientBuilder {
+        self.first_byte = None
+        self
+    }
+    pub fn no_idle_timeout(mut self) -> ClientBuilder {
+        self.idle = None
+        self
+    }
+    pub fn no_total_timeout(mut self) -> ClientBuilder {
+        self.total = None
+        self
+    }
+    /// Idle connections kept per `scheme://host:port`; 0 reuses none and
+    /// sends `Connection: close`.
+    pub fn max_idle_per_host(mut self, count: usize) -> ClientBuilder {
+        self.max_idle_per_host = count
+        self
+    }
+    /// How long an idle connection is kept.
+    pub fn pool_idle_timeout(mut self, limit: Duration) -> ClientBuilder {
+        self.pool_idle = Some(limit)
+        self
+    }
+    /// The most redirects followed; 0 answers a 3xx as it is.
+    pub fn max_redirects(mut self, count: u32) -> ClientBuilder {
+        self.redirects = count
+        self
+    }
+    /// Forward no request or default header to another origin on a redirect (off: only
+    /// credential-like headers and those marked `sensitive_header` are dropped).
+    pub fn strict_redirect_headers(mut self, on: bool) -> ClientBuilder {
+        self.strict_cross = on
+        self
+    }
+    /// Follow a redirect from `https` to `http` (refused by default).
+    pub fn allow_https_downgrade(mut self, on: bool) -> ClientBuilder {
+        self.downgrade = on
+        self
+    }
+    /// Whether to ask for and decode gzip/deflate bodies.
+    pub fn decode(mut self, on: bool) -> ClientBuilder {
+        self.decode = on
+        self
+    }
+    /// A header sent with every request (a request's own of that name wins).
+    pub fn header(mut self, name: &str, value: &str) -> ClientBuilder {
+        self.headers.push((name.to_string(), value.to_string()))
+        self
+    }
+    /// `https://` skips the chain and requires the leaf's SHA-256 to be
+    /// `fingerprint`, for self-signed peers.
+    pub fn pinned(mut self, fingerprint: &[u8]) -> ClientBuilder {
+        self.pin = Some(fingerprint.to_vec())
+        self
+    }
+    /// How connections are opened: `Screened` to vet addresses, a
+    /// `ProxyConnector`, or a caller's own.
+    pub fn connector(mut self, connector: Box<dyn Connector>) -> ClientBuilder {
+        self.connector = Some(connector)
+        self
+    }
+    /// `HTTP(S)_PROXY`/`NO_PROXY` from the environment, when set.
+    pub fn proxy_from_env(mut self) -> ClientBuilder {
+        if let Some(proxy) = ProxyConnector::from_env() {
+            let direct: Box<dyn Connector> = match self.connector.take() {
+                Some(own) => own
+                None => Box::new(Direct {})
+            }
+            self.connector = Some(Box::new(proxy.with_direct(direct)))
+        }
+        self
+    }
+    /// The largest response head (and trailer block), and the most fields.
+    pub fn max_head(mut self, bytes: usize, fields: usize) -> ClientBuilder {
+        self.max_head = bytes
+        self.max_headers = fields
+        self
+    }
+    /// Appends every byte written to a connection to `tap` (tests).
+    pub fn tap(mut self, tap: Arc<Mutex<Vec<u8>>>) -> ClientBuilder {
+        self.tap = Some(tap)
+        self
+    }
+    pub fn build(self) -> Client {
+        // The trust-store load stays outside every request's connect deadline.
+        let _ = warm()
+        let connector: Box<dyn Connector> = match self.connector {
+            Some(own) => own
+            None => Box::new(Direct {})
+        }
+        Client { inner: Arc::new(
+            Inner {
+                connect: self.connect,
+                first_byte: self.first_byte,
+                idle: self.idle,
+                total: self.total,
+                redirects: self.redirects,
+                strict_cross: self.strict_cross,
+                downgrade: self.downgrade,
+                decode: self.decode,
+                headers: self.headers,
+                pin: self.pin,
+                connector,
+                max_head: self.max_head,
+                max_headers: self.max_headers,
+                tap: self.tap,
+                pool: Arc::new(Pool::new(self.max_idle_per_host, self.pool_idle)),
+            },
+        ) }
+    }
+}
+
+struct Inner {
+    connect: Option<Duration>
+    first_byte: Option<Duration>
+    idle: Option<Duration>
+    total: Option<Duration>
+    redirects: u32
+    strict_cross: bool
+    downgrade: bool
+    decode: bool
+    headers: Vec<(String, String)>
+    pin: Option<Vec<u8>>
+    connector: Box<dyn Connector>
+    max_head: usize
+    max_headers: usize
+    tap: Option<Arc<Mutex<Vec<u8>>>>
+    pool: Arc<Pool>
+}
+
+/// A pooled HTTP/1.1 client; clones share the pool.
+pub struct Client { inner: Arc<Inner> }
+
+impl Clone for Client {
+    fn clone(&self) -> Client {
+        Client { inner: self.inner.clone() }
+    }
+}
+
+/// A response's status and head, before the body.
+struct Head {
+    status: u16
+    version: u8
+    /// The reason phrase the server sent, absent when the line has none.
+    reason: Option<String>
+    headers: Headers
+}
+
+impl Client {
+    pub fn new() -> Client {
+        ClientBuilder::new().build()
+    }
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+    /// Connections opened so far.
+    pub fn connections_opened(&self) -> u64 {
+        self.inner.pool.opened.load()
+    }
+    /// Requests sent on a pooled connection so far.
+    pub fn connections_reused(&self) -> u64 {
+        self.inner.pool.reused.load()
+    }
+    /// Connections parked in the pool now.
+    pub fn idle_connections(&self) -> usize {
+        self.inner.pool.idle_count()
+    }
+    /// Sends `request`, following redirects, and returns once the response
+    /// head is in; the body streams from `Response::body`. Cancelling
+    /// `cancel` from another thread ends a blocked connect, handshake or
+    /// read at once with `Cancelled`, here or in a later body read.
+    pub fn send(&self, request: &Request, cancel: &CancelToken) -> Result<Response, HttpError> {
+        let inner = self.inner.deref()
+        let total = pick(request.total_timeout, request.no_total, inner.total)
+        let total_at = match total {
+            Some(limit) => Instant::now().checked_add(limit)
+            None => None
+        }
+        let ctl = Control {
+            token: cancel.clone(),
+            abort: None,
+            total_at,
+            connect: pick(request.connect_timeout, request.no_connect, inner.connect),
+            first_byte: pick(request.first_byte_timeout, request.no_first_byte, inner.first_byte),
+            idle: pick(request.idle_timeout, request.no_idle, inner.idle),
+        }
+        if ctl.cancelled() {
+            return Err(
+                HttpError::new(ErrorKind::Cancelled, "the request was cancelled").at(&request.url),
+            )
+        }
+        if let Err(error) = validate(request, &inner.headers) {
+            return Err(error.at(&request.url))
+        }
+        let mut target = parse_url(&request.url).map_err(
+            fn(why) { HttpError::new(ErrorKind::Invalid, &why).at(&request.url) },
+        )?
+        let limit = request.redirects.unwrap_or(inner.redirects)
+        let decode = request.decode.unwrap_or(inner.decode)
+        let replayable = request.replayable()
+        let mut method: Option<String> = None
+        let mut stripped: Option<Vec<(String, String)>> = None
+        let mut bodyless = false
+        let mut crossed = false
+        let mut hops: u32 = 0
+        let empty = Payload::Empty
+        loop {
+            let headers: &[(String, String)] = match &stripped {
+                Some(list) => list.as_slice()
+                None => request.headers.as_slice()
+            }
+            let verb = match &method {
+                Some(own) => own.as_str()
+                None => request.method.as_str()
+            }
+            let payload = if bodyless {
+                &empty
+            } else {
+                &request.payload
+            }
+            let mut response = match self.hop(
+                &target,
+                verb,
+                headers,
+                payload,
+                &ctl,
+                crossed,
+                decode,
+                replayable,
+            ) {
+                Ok(response) => response
+                Err(error) => return Err(error.at(&url_of(&target)))
+            }
+            let status = response.status
+            let moved = status == 301 || status == 302 || status == 303 || status == 307 ||
+                status == 308
+            if !moved || hops >= limit {
+                return Ok(response)
+            }
+            let Some(location) = response.headers.get("Location") else {
+                return Ok(response)
+            }
+            let repeat = status == 307 || status == 308
+            if repeat && !replayable {
+                return Ok(response)
+            }
+            let next = match redirect_target(&target, location) {
+                Ok(next) => next
+                Err(why) => return Err(
+                    HttpError::new(
+                        ErrorKind::Protocol,
+                        &format("the redirect target is unusable: {why}"),
+                    ).at(&url_of(&target)),
+                )
+            }
+            if next.scheme != "http" && next.scheme != "https" {
+                return Ok(response)
+            }
+            if target.scheme == "https" && next.scheme == "http" && !inner.downgrade {
+                return Err(
+                    HttpError::new(ErrorKind::Protocol, "refused a redirect from https to http").at(
+                        &url_of(&target),
+                    ),
+                )
+            }
+            response.body.discard()
+            hops += 1
+            if status == 303 || (!repeat && verb != "GET" && verb != "HEAD") {
+                if verb != "HEAD" {
+                    method = Some("GET".to_string())
+                }
+                bodyless = true
+                stripped = Some(
+                    without(headers, &["Content-Type", "Content-Length", "Content-Encoding"]),
+                )
+            }
+            if next.host != target.host || next.port != target.port ||
+                next.scheme != target.scheme {
+                let current: &[(String, String)] = match &stripped {
+                    Some(list) => list.as_slice()
+                    None => request.headers.as_slice()
+                }
+                stripped = Some(
+                    if inner.strict_cross {
+                        Vec::new()
+                    } else {
+                        let mut names: Vec<&str> = SENSITIVE.to_vec()
+                        for own in &request.sensitive {
+                            names.push(own.as_str())
+                        }
+                        without(current, names.as_slice())
+                    },
+                )
+                crossed = true
+            }
+            target = next
+        }
+    }
+    /// One hop: a pooled connection when there is one, retried once on a
+    /// fresh one when the pooled one turns out dead before any answer.
+    fn hop(
+        &self,
+        target: &Target,
+        method: &str,
+        headers: &[(String, String)],
+        payload: &Payload,
+        ctl: &Control,
+        crossed: bool,
+        decode: bool,
+        replayable: bool,
+    ) -> Result<Response, HttpError> {
+        let inner = self.inner.deref()
+        if target.scheme != "http" && target.scheme != "https" {
+            return Err(
+                HttpError::new(
+                    ErrorKind::Invalid,
+                    &format("the {} scheme is not supported", target.scheme),
+                ),
+            )
+        }
+        if target.host.is_empty() {
+            return Err(HttpError::new(ErrorKind::Invalid, "the URL has no host"))
+        }
+        // Refused before a connection is taken or opened; `write_head` checks again.
+        check_line(method, target)?
+        let mut scratch: Vec<u8> = Vec::new()
+        for pair in headers.iter().chain(inner.headers.iter()) {
+            field(&mut scratch, &pair.0, &pair.1)?
+        }
+        let mut key: Vec<u8> = Vec::with_capacity(target.scheme.len() + target.host.len() + 9)
+        key.extend_from_slice(target.scheme.as_bytes())
+        key.extend_from_slice(b"://")
+        key.extend_from_slice(target.host.as_bytes())
+        key.push(b':')
+        push_decimal(&mut key, target.port as u64)
+        let key = String::from_utf8(key).unwrap()
+        let mut fresh = false
+        loop {
+            let pooled = if fresh {
+                None
+            } else {
+                inner.pool.take(&key)
+            }
+            let reused = pooled.is_some()
+            let (mut conn, registration) = match pooled {
+                Some(conn) => {
+                    let registration = watch(&ctl.token, &conn.killer)
+                    (conn, registration)
+                }
+                None => self.open(target, &key, ctl)?
+            }
+            if ctl.cancelled() {
+                return Err(HttpError::new(ErrorKind::Cancelled, "the request was cancelled"))
+            }
+            conn.served += 1
+            let received = conn.received
+            let wrote = conn.wrote
+            match self.exchange(&mut conn, target, method, headers, payload, ctl, crossed, decode) {
+                Ok(head) => return Ok(
+                    self.respond(conn, registration, head, ctl, method, target, decode),
+                )
+                Err(mut error) => {
+                    error.reused = reused
+                    error.responded = conn.received > received
+                    let stale = reused && !error.responded && error.kind == ErrorKind::Reset
+                    // RFC 9110 §9.2.2: repeat an idempotent method with a rewindable
+                    // body, or any request none of whose bytes the wire took.
+                    let safe = (idempotent(method) && replayable) || conn.wrote == wrote
+                    if stale && safe && !ctl.cancelled() {
+                        drop(registration)
+                        fresh = true
+                        continue
+                    }
+                    return Err(error)
+                }
+            }
+        }
+    }
+    /// A new connection: the connector's stream, TLS over it for `https`.
+    fn open(&self, target: &Target, key: &str, ctl: &Control) -> Result<
+        (Conn, Registration),
+        HttpError,
+    > {
+        let inner = self.inner.deref()
+        let mut deadline: Option<Instant> = None
+        let mut total = false
+        if let Some(limit) = ctl.connect {
+            deadline = Instant::now().checked_add(limit)
+        }
+        if let Some(at) = ctl.total_at {
+            let earlier = match deadline {
+                Some(own) => at < own
+                None => true
+            }
+            if earlier {
+                deadline = Some(at)
+                total = true
+            }
+        }
+        let mut dialer = Dialer::new(&ctl.token, deadline, total)
+        let endpoint = Endpoint {
+            scheme: target.scheme.clone(),
+            host: target.host.clone(),
+            port: target.port,
+        }
+        let connected = inner.connector.connect(&endpoint, &mut dialer)?
+        let _ = inner.pool.opened.fetch_add(1)
+        let (killer, registration) = match (dialer.killer.take(), dialer.registration.take()) {
+            (Some(killer), Some(registration)) => (killer, registration)
+            _ => {
+                let clone = connected.stream.socket().try_clone().map_err(
+                    fn(error) {
+                        HttpError::from_io(ErrorKind::Connect, "could not watch the socket", &error)
+                    },
+                )?
+                let killer = Arc::new(clone)
+                let registration = watch(&ctl.token, &killer)
+                (killer, registration)
+            }
+        }
+        let link = connected.stream
+        let wire = if target.scheme == "https" {
+            dialer.arm(link.socket())?
+            let secured = match link {
+                Link::Plain(socket) => {
+                    let opened = match &inner.pin {
+                        Some(pin) => TlsStream::connect_pinned(socket, sni_name(&target.host), pin)
+                        None => TlsStream::connect_verified(socket, &target.host)
+                    }
+                    match opened {
+                        Ok(secure) => Ok(Wire::Secure(secure))
+                        Err(why) => Err(why)
+                    }
+                }
+                Link::Proxy(proxy) => {
+                    let opened = match &inner.pin {
+                        Some(pin) => TlsOverStream::connect_pinned(
+                            proxy,
+                            sni_name(&target.host),
+                            pin,
+                        )
+                        None => TlsOverStream::connect_verified(proxy, &target.host)
+                    }
+                    match opened {
+                        Ok(secure) => Ok(Wire::Tunneled(secure))
+                        Err(why) => Err(why)
+                    }
+                }
+            }
+            match secured {
+                Ok(wire) => wire
+                Err(why) => {
+                    if ctl.cancelled() {
+                        return Err(
+                            HttpError::new(ErrorKind::Cancelled, "the request was cancelled"),
+                        )
+                    }
+                    if dialer.remaining().is_err() {
+                        return Err(dialer.timed_out())
+                    }
+                    return Err(HttpError::new(ErrorKind::Tls, &why))
+                }
+            }
+        } else {
+            match link {
+                Link::Plain(socket) => Wire::Plain(socket)
+                Link::Proxy(proxy) => Wire::Proxied(proxy)
+            }
+        }
+        let mut conn = Conn::new(wire, killer, key.to_string())
+        conn.fingerprint = conn.wire.fingerprint().map(fn(bytes) -> Vec<u8> { bytes.to_vec() })
+        conn.absolute_form = connected.absolute_form
+        conn.proxy_headers = connected.proxy_headers
+        conn.tap = inner.tap.clone()
+        Ok((conn, registration))
+    }
+    /// Writes the request and reads the final response head.
+    fn exchange(
+        &self,
+        conn: &mut Conn,
+        target: &Target,
+        method: &str,
+        headers: &[(String, String)],
+        payload: &Payload,
+        ctl: &Control,
+        crossed: bool,
+        decode: bool,
+    ) -> Result<Head, HttpError> {
+        let inner = self.inner.deref()
+        let mut out = mem::take(&mut conn.out)
+        out.clear()
+        if let Err(error) = self.write_head(
+            &mut out,
+            conn,
+            target,
+            method,
+            headers,
+            payload,
+            crossed,
+            decode,
+        ) {
+            conn.out = out
+            return Err(error)
+        }
+        let written = match payload {
+            Payload::Bytes(bytes) => {
+                if out.len() + bytes.len() <= 16384 {
+                    out.extend_from_slice(bytes)
+                    conn.write_all(&out, ctl)
+                } else {
+                    match conn.write_all(&out, ctl) {
+                        Ok(()) => conn.write_all(bytes, ctl)
+                        Err(error) => Err(error)
+                    }
+                }
+            }
+            Payload::Reader(cell, length) => {
+                match conn.write_all(&out, ctl) {
+                    Ok(()) => stream_body(conn, cell.borrow_mut().take(), *length, ctl)
+                    Err(error) => Err(error)
+                }
+            }
+            Payload::Empty => conn.write_all(&out, ctl)
+        }
+        conn.out = out
+        if let Err(mut error) = written {
+            error.sent = true
+            return Err(error.during(Phase::WriteRequest))
+        }
+        match read_head(conn, ctl, inner.max_head, inner.max_headers) {
+            Ok(head) => Ok(head)
+            Err(mut error) => {
+                error.sent = true
+                Err(error.during(Phase::ReadHead))
+            }
+        }
+    }
+    fn write_head(
+        &self,
+        out: &mut Vec<u8>,
+        conn: &Conn,
+        target: &Target,
+        method: &str,
+        headers: &[(String, String)],
+        payload: &Payload,
+        crossed: bool,
+        decode: bool,
+    ) -> Result<(), HttpError> {
+        let inner = self.inner.deref()
+        // The one place bytes are serialised: nothing unchecked reaches the wire.
+        check_line(method, target)?
+        out.extend_from_slice(method.as_bytes())
+        out.push(b' ')
+        if conn.absolute_form {
+            out.extend_from_slice(b"http://")
+            push_host(out, target)
+        }
+        push_path(out, &target.path)
+        out.extend_from_slice(b" HTTP/1.1\r\n")
+        if !has(headers, "Host") {
+            out.extend_from_slice(b"Host: ")
+            push_host(out, target)
+            out.extend_from_slice(b"\r\n")
+        }
+        for pair in &conn.proxy_headers {
+            field(out, &pair.0, &pair.1)?
+        }
+        for pair in &inner.headers {
+            let sensitive = crossed && (inner.strict_cross || has_name(&SENSITIVE, &pair.0))
+            if !has(headers, &pair.0) && !sensitive && !framing_header(&pair.0) {
+                field(out, &pair.0, &pair.1)?
+            }
+        }
+        for pair in headers {
+            if !framing_header(&pair.0) {
+                field(out, &pair.0, &pair.1)?
+            }
+        }
+        if decode && !has(headers, "Accept-Encoding") && !has(&inner.headers, "Accept-Encoding") {
+            out.extend_from_slice(b"Accept-Encoding: gzip, deflate\r\n")
+        }
+        let wants_length = method == "POST" || method == "PUT" || method == "PATCH"
+        match payload {
+            Payload::Bytes(bytes) => {
+                if bytes.len() > 0 || wants_length {
+                    length_field(out, bytes.len() as u64)
+                }
+            }
+            Payload::Reader(_, length) => match length {
+                Some(count) => length_field(out, *count)
+                None => out.extend_from_slice(b"Transfer-Encoding: chunked\r\n")
+            }
+            Payload::Empty => {
+                if wants_length {
+                    length_field(out, 0)
+                }
+            }
+        }
+        if inner.pool.max_per_host == 0 {
+            out.extend_from_slice(b"Connection: close\r\n")
+        }
+        out.extend_from_slice(b"\r\n")
+        Ok(())
+    }
+    /// The response around `head`, its body framed on `conn`.
+    fn respond(
+        &self,
+        mut conn: Conn,
+        registration: Registration,
+        head: Head,
+        ctl: &Control,
+        method: &str,
+        target: &Target,
+        decode: bool,
+    ) -> Response {
+        let inner = self.inner.deref()
+        let mut headers = head.headers
+        let status = head.status
+        let closing = headers.has_token("Connection", "close")
+        let mut keep_alive = if head.version == 1 {
+            !closing
+        } else {
+            headers.has_token("Connection", "keep-alive")
+        }
+        let mut framing = Framing::Close
+        let mut remaining: u64 = 0
+        let mut declared: Option<u64> = None
+        let mut broken: Option<HttpError> = None
+        if method == "HEAD" || status == 204 || status == 304 || status < 200 {
+            framing = Framing::None
+        } else if headers.contains("Transfer-Encoding") {
+            if last_coding_is_chunked(&headers) {
+                framing = Framing::Chunked
+            }
+            // RFC 9112 §6.3: Transfer-Encoding wins over Content-Length, and a
+            // message carrying both may be smuggled: close after it.
+            if headers.contains("Content-Length") {
+                keep_alive = false
+            }
+        } else {
+            match content_length(&headers) {
+                Ok(Some(length)) => {
+                    framing = Framing::Length
+                    remaining = length
+                    declared = Some(length)
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    broken = Some(error)
+                }
+            }
+        }
+        if let Framing::Close = framing {
+            keep_alive = false
+            conn.wire.allow_unclean_eof(true)
+        } else {
+            conn.wire.allow_unclean_eof(false)
+        }
+        if status == 101 {
+            keep_alive = false
+        }
+        let mut decoder: Option<Decoder> = None
+        let has_body = match framing {
+            Framing::None => false
+            Framing::Length => remaining > 0
+            _ => true
+        }
+        if decode && has_body {
+            let coding = match headers.get("Content-Encoding") {
+                Some(value) => {
+                    let value = ows(value)
+                    if value.eq_ignore_ascii_case("gzip") || value.eq_ignore_ascii_case("x-gzip") {
+                        Some(Coding::Gzip)
+                    } else if value.eq_ignore_ascii_case("deflate") {
+                        Some(Coding::Deflate)
+                    } else {
+                        None
+                    }
+                }
+                None => None
+            }
+            if let Some(coding) = coding {
+                decoder = Some(Decoder::new(coding))
+                let _ = headers.remove("Content-Encoding")
+                let _ = headers.remove("Content-Length")
+                declared = None
+            }
+        }
+        let fingerprint = conn.fingerprint.clone()
+        let mut body = Body {
+            conn: Some(conn),
+            registration: Some(registration),
+            abort_registration: None,
+            ctl: ctl.clone_for_body(),
+            pool: inner.pool.clone(),
+            framing,
+            remaining,
+            chunk_left: 0,
+            raw_done: false,
+            finished: false,
+            keep_alive,
+            decoder,
+            scratch: Vec::new(),
+            trailers: None,
+            seen: 0,
+            limit: u64::MAX,
+            declared,
+            error: None,
+            max_head: inner.max_head,
+            max_headers: inner.max_headers,
+        }
+        if let Some(error) = broken {
+            body.fail(error)
+        } else if !has_body {
+            body.finish()
+        }
+        Response {
+            status,
+            reason: head.reason,
+            version: head.version,
+            headers,
+            body,
+            url: url_of(target),
+            peer_fingerprint: fingerprint,
+        }
+    }
+}
+
+impl Control {
+    fn clone_for_body(&self) -> Control {
+        Control {
+            token: self.token.clone(),
+            abort: None,
+            total_at: self.total_at,
+            connect: self.connect,
+            first_byte: self.first_byte,
+            idle: self.idle,
+        }
+    }
+}
+
+/// Streams a reader body, chunked when its length is unknown.
+fn stream_body(
+    conn: &mut Conn,
+    reader: Option<Box<dyn Read + Send>>,
+    length: Option<u64>,
+    ctl: &Control,
+) -> Result<(), HttpError> {
+    let Some(mut reader) = reader else {
+        return Err(HttpError::new(ErrorKind::Invalid, "the request body was already sent"))
+    }
+    let mut buffer = vec![0u8; 16384]
+    let mut sent: u64 = 0
+    loop {
+        // Never read, so never write, past the declared length.
+        let mut room = buffer.len()
+        if let Some(want) = length {
+            let left = want - sent
+            if left == 0 {
+                room = 1
+            } else if room as u64 > left {
+                room = usize::saturating_from(left)
+            }
+        }
+        let count = reader.read(&mut buffer[..room]).map_err(
+            fn(error) {
+                HttpError::from_io(ErrorKind::Invalid, "the request body could not be read", &error)
+            },
+        )?
+        if count == 0 {
+            break
+        }
+        if let Some(want) = length {
+            if sent == want {
+                return Err(
+                    HttpError::new(
+                        ErrorKind::Invalid,
+                        &format("the body reader gave more than the {want} bytes declared"),
+                    ),
+                )
+            }
+            conn.write_all(&buffer[..count], ctl)?
+        } else {
+            conn.write_all(format("{count:x}\r\n").as_bytes(), ctl)?
+            conn.write_all(&buffer[..count], ctl)?
+            conn.write_all(b"\r\n", ctl)?
+        }
+        sent += count as u64
+    }
+    match length {
+        Some(want) => {
+            if sent != want {
+                return Err(
+                    HttpError::new(
+                        ErrorKind::Invalid,
+                        &format("the body reader gave {sent} bytes, not {want}"),
+                    ),
+                )
+            }
+            Ok(())
+        }
+        None => conn.write_all(b"0\r\n\r\n", ctl)
+    }
+}
+
+/// Reads status lines and heads until a final (not 1xx) response.
+fn read_head(conn: &mut Conn, ctl: &Control, max_head: usize, max_headers: usize) -> Result<
+    Head,
+    HttpError,
+> {
+    let mut interim = 0
+    let mut phase = TimeoutKind::FirstByte
+    loop {
+        let Some((start, end)) = conn.line(
+            ctl,
+            phase,
+            max_head,
+            "reading the response head",
+            Phase::ReadHead,
+        )? else {
+            return Err(
+                HttpError::new(
+                    ErrorKind::Reset,
+                    "the server closed the connection without answering",
+                ).during(Phase::ReadHead),
+            )
+        }
+        phase = TimeoutKind::Idle
+        if start == end {
+            // An empty line before the status line is tolerated (RFC 9112 §2.2).
+            interim += 1
+            if interim > 32 {
+                return Err(HttpError::new(ErrorKind::Protocol, "the response has no status line"))
+            }
+            continue
+        }
+        if end - start > max_head {
+            return Err(HttpError::new(ErrorKind::TooLarge, "the status line is too long"))
+        }
+        let (version, status, reason) = status_line(&conn.buf[start..end])?
+        let headers = read_fields(
+            conn,
+            ctl,
+            max_head - (end - start),
+            max_headers,
+            "in the response head",
+            Phase::ReadHead,
+        )?
+        if status >= 100 && status < 200 && status != 101 {
+            interim += 1
+            if interim > 32 {
+                return Err(HttpError::new(ErrorKind::Protocol, "too many interim responses"))
+            }
+            continue
+        }
+        if !headers.contains("Transfer-Encoding") {
+            if let Err(error) = content_length(&headers) {
+                return Err(error.during(Phase::ReadHead))
+            }
+        }
+        return Ok(
+            Head {
+                status,
+                version,
+                reason,
+                headers,
+            },
+        )
+    }
+}
+
+/// `HTTP/1.x NNN reason`: the minor version, the status and the reason.
+fn status_line(line: &[u8]) -> Result<(u8, u16, Option<String>), HttpError> {
+    let bad = fn() -> HttpError {
+        HttpError::new(ErrorKind::Protocol, "the response status line is malformed")
+    }
+    if line.len() < 12 || !line.starts_with(b"HTTP/1.") || line[8] != b' ' {
+        return Err(bad())
+    }
+    let version = match line[7] {
+        b'0' => 0
+        b'1' => 1
+        _ => return Err(bad())
+    }
+    let mut status: u16 = 0
+    for index in 9..12 {
+        let digit = line[index]
+        if digit < b'0' || digit > b'9' {
+            return Err(bad())
+        }
+        status = status * 10 + (digit - b'0') as u16
+    }
+    if line.len() > 12 && line[12] != b' ' {
+        return Err(bad())
+    }
+    if status < 100 {
+        return Err(bad())
+    }
+    // The phrase starts after the space at 12; a bare status line, or one
+    // ending in that space, has none.
+    let reason = if line.len() > 13 {
+        Some(String::from_utf8_lossy(&line[13..]))
+    } else {
+        None
+    }
+    Ok((version, status, reason))
+}
+
+/// Header fields up to the empty line, at most `max` bytes and `count` fields.
+fn read_fields(
+    conn: &mut Conn,
+    ctl: &Control,
+    max: usize,
+    count: usize,
+    what: &str,
+    at: Phase,
+) -> Result<Headers, HttpError> {
+    match read_fields_in(conn, ctl, max, count, what, at) {
+        Ok(headers) => Ok(headers)
+        Err(error) => Err(error.during(at))
+    }
+}
+
+fn read_fields_in(
+    conn: &mut Conn,
+    ctl: &Control,
+    max: usize,
+    count: usize,
+    what: &str,
+    at: Phase,
+) -> Result<Headers, HttpError> {
+    let mut headers = Headers::with_capacity(512, 12)
+    let mut total = 0
+    loop {
+        let Some((start, end)) = conn.line(ctl, TimeoutKind::Idle, max, what, at)? else {
+            return Err(HttpError::new(ErrorKind::Reset, &format("the connection closed {what}")))
+        }
+        if start == end {
+            return Ok(headers)
+        }
+        total += end - start + 2
+        if total > max {
+            return Err(HttpError::new(ErrorKind::TooLarge, &format("more than {max} bytes {what}")))
+        }
+        if headers.len() >= count {
+            return Err(
+                HttpError::new(ErrorKind::TooLarge, &format("more than {count} fields {what}")),
+            )
+        }
+        let line = &conn.buf[start..end]
+        if line[0] == b' ' || line[0] == b'\t' {
+            return Err(HttpError::new(ErrorKind::Protocol, &format("a folded header line {what}")))
+        }
+        let colon = std::mem::find_byte(line, b':', 0)
+        if colon == 0 || colon >= line.len() {
+            return Err(
+                HttpError::new(
+                    ErrorKind::Protocol,
+                    &format("a header line without a name and colon {what}"),
+                ),
+            )
+        }
+        let name = &line[..colon]
+        for &byte in name {
+            if !is_tchar(byte) {
+                return Err(
+                    HttpError::new(ErrorKind::Protocol, &format("a malformed header name {what}")),
+                )
+            }
+        }
+        let mut from = colon + 1
+        let mut to = line.len()
+        while from < to && (line[from] == b' ' || line[from] == b'\t') {
+            from += 1
+        }
+        while to > from && (line[to - 1] == b' ' || line[to - 1] == b'\t') {
+            to -= 1
+        }
+        for &byte in &line[from..to] {
+            if byte == 13 || byte == 0 {
+                return Err(
+                    HttpError::new(
+                        ErrorKind::Protocol,
+                        &format("a header value with a CR or NUL {what}"),
+                    ),
+                )
+            }
+        }
+        let name = std::str::from_utf8(name).map_err(
+            fn(_) { HttpError::new(ErrorKind::Protocol, "a malformed header name") },
+        )?
+        match std::str::from_utf8(&line[from..to]) {
+            Ok(value) => headers.add(name, value)
+            Err(_) => headers.add(name, &String::from_utf8_lossy(&line[from..to]))
+        }
+    }
+}
+
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+}
+
+fn last_coding_is_chunked(headers: &Headers) -> bool {
+    let all = headers.get_all("Transfer-Encoding")
+    let Some(last) = all.last() else {
+        return false
+    }
+    match last.rsplit(',').next() {
+        Some(coding) => ows(coding).eq_ignore_ascii_case("chunked")
+        None => false
+    }
+}
+
+/// The `Content-Length`; differing values or a non-number are `Protocol`.
+fn content_length(headers: &Headers) -> Result<Option<u64>, HttpError> {
+    let mut found: Option<u64> = None
+    for value in headers.get_all("Content-Length") {
+        for part in value.split(',') {
+            let text = ows(part)
+            if text.is_empty() || !text.bytes().all(fn(byte) { byte >= b'0' && byte <= b'9' }) {
+                return Err(
+                    HttpError::new(ErrorKind::Protocol, "the Content-Length is not a number"),
+                )
+            }
+            let Ok(length) = text.parse::<u64>() else {
+                return Err(HttpError::new(ErrorKind::Protocol, "the Content-Length is too large"))
+            }
+            if let Some(other) = found {
+                if other != length {
+                    return Err(
+                        HttpError::new(ErrorKind::Protocol, "the response has two Content-Lengths"),
+                    )
+                }
+            }
+            found = Some(length)
+        }
+    }
+    Ok(found)
+}
+
+fn validate(request: &Request, defaults: &[(String, String)]) -> Result<(), HttpError> {
+    let invalid = fn(why: &str) -> HttpError { HttpError::new(ErrorKind::Invalid, why) }
+    if request.method.is_empty() || !request.method.bytes().all(is_tchar) {
+        return Err(invalid("the method is not a token"))
+    }
+    if !safe(&request.url) || request.url.trim().contains(' ') {
+        return Err(invalid("the URL holds a space, CR, LF or NUL"))
+    }
+    for pair in request.headers.iter().chain(defaults.iter()) {
+        if pair.0.is_empty() || !pair.0.bytes().all(is_tchar) || !safe(&pair.1) {
+            return Err(
+                invalid(&format("the header {:?} is malformed or holds CR, LF or NUL", pair.0)),
+            )
+        }
+    }
+    Ok(())
+}
+
+/// No CR, LF or NUL in `text`.
+fn safe(text: &str) -> bool {
+    !text.bytes().any(fn(byte) { byte == b'\r' || byte == b'\n' || byte == 0 })
+}
+
+fn framing_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Content-Length") || name.eq_ignore_ascii_case("Transfer-Encoding")
+}
+
+/// One header line; the name must be a token, the value free of control bytes
+/// (HTAB aside), RFC 9110 §5.5.
+fn field(out: &mut Vec<u8>, name: &str, value: &str) -> Result<(), HttpError> {
+    if name.is_empty() || !name.bytes().all(is_tchar) ||
+        value.bytes().any(fn(byte) { (byte < b' ' && byte != 9) || byte == 127 }) {
+        return Err(
+            HttpError::new(
+                ErrorKind::Invalid,
+                &format("the header {name:?} is malformed or holds a control character"),
+            ),
+        )
+    }
+    out.extend_from_slice(name.as_bytes())
+    out.extend_from_slice(b": ")
+    out.extend_from_slice(value.as_bytes())
+    out.extend_from_slice(b"\r\n")
+    Ok(())
+}
+
+fn check_line(method: &str, target: &Target) -> Result<(), HttpError> {
+    if method.is_empty() || !method.bytes().all(is_tchar) {
+        return Err(HttpError::new(ErrorKind::Invalid, "the method is not a token"))
+    }
+    if let Some(why) = target_fault(target) {
+        return Err(HttpError::new(ErrorKind::Invalid, why))
+    }
+    Ok(())
+}
+
+/// Why `target` cannot be put on a request line, if so.
+fn target_fault(target: &Target) -> Option<&'static str> {
+    for byte in target.host.bytes() {
+        let plain = byte.is_ascii_alphanumeric() || byte >= 128 ||
+            b"-._~%!$&'()*+,;=:".contains(&byte)
+        if !plain {
+            return Some("the host holds a byte a host cannot")
+        }
+    }
+    for byte in target.path.bytes() {
+        if byte < b' ' || byte == 127 {
+            return Some("the path holds a control character")
+        }
+    }
+    None
+}
+
+/// The request-target: bytes a URI cannot hold are percent-encoded.
+fn push_path(out: &mut Vec<u8>, path: &str) {
+    let hex = b"0123456789ABCDEF"
+    for &byte in path.as_bytes() {
+        if byte <= b' ' || byte >= 127 || b"\"<>\\^`{|}".contains(&byte) {
+            out.push(b'%')
+            out.push(hex[(byte >> 4) as usize])
+            out.push(hex[(byte & 15) as usize])
+        } else {
+            out.push(byte)
+        }
+    }
+}
+
+/// A redirect `Location` as a fresh, wire-safe URL.
+fn redirect_target(base: &Target, location: &str) -> Result<Target, String> {
+    let next = join(base, location)?
+    if let Some(why) = target_fault(&next) {
+        return Err(why.to_string())
+    }
+    Ok(next)
+}
+
+/// Methods RFC 9110 §9.2.2 calls idempotent.
+fn idempotent(method: &str) -> bool {
+    method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE" ||
+        method == "PUT" ||
+        method == "DELETE"
+}
+
+/// `own` unless the request turned the limit off, else the client's.
+fn pick(own: Option<Duration>, off: bool, client: Option<Duration>) -> Option<Duration> {
+    if off {
+        None
+    } else {
+        own.or(client)
+    }
+}
+
+fn length_field(out: &mut Vec<u8>, length: u64) {
+    out.extend_from_slice(b"Content-Length: ")
+    push_decimal(out, length)
+    out.extend_from_slice(b"\r\n")
+}
+
+fn has(list: &[(String, String)], name: &str) -> bool {
+    for pair in list {
+        if eq_ignore_case(&pair.0, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_name(names: &[&str], name: &str) -> bool {
+    for item in names {
+        if eq_ignore_case(item, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn without(list: &[(String, String)], names: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new()
+    for pair in list {
+        if !has_name(names, &pair.0) {
+            out.push(pair.clone())
+        }
+    }
+    out
+}
+
+fn url_of(target: &Target) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(
+        target.scheme.len() + target.host.len() + target.path.len() + 12,
+    )
+    out.extend_from_slice(target.scheme.as_bytes())
+    out.extend_from_slice(b"://")
+    push_host(&mut out, target)
+    out.extend_from_slice(target.path.as_bytes())
+    String::from_utf8(out).unwrap()
+}
+
+/// The name to send as SNI: none for an address literal.
+fn sni_name(host: &str) -> &str {
+    match std::net::IpAddr::parse(host) {
+        Some(_) => ""
+        None => host
+    }
+}
+
+/// A response whose body is still on the socket.
+pub struct Response {
+    pub status: u16
+    /// The reason phrase the server sent, absent when the line has none.
+    pub reason: Option<String>
+    /// The minor HTTP version: 1 for HTTP/1.1, 0 for HTTP/1.0.
+    pub version: u8
+    /// Without `Content-Encoding`/`Content-Length` when the body is decoded.
+    pub headers: Headers
+    pub body: Body
+    /// The URL that answered, after redirects.
+    pub url: String
+    /// SHA-256 of the peer's leaf certificate on `https://`.
+    pub peer_fingerprint: Option<Vec<u8>>
+}
+
+/// Without headers, URL and body, which may hold secrets.
+impl Debug for Response {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            &format("Response {{ status: {}, reason: {:?}, .. }}", self.status, self.reason),
+        )
+    }
+}
+
+impl Response {
+    /// The reason phrase (`OK` in `HTTP/1.1 200 OK`), as the server sent it.
+    pub fn reason(&self) -> Option<&str> {
+        match &self.reason {
+            Some(text) => Some(text.as_str())
+            None => None
+        }
+    }
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+    /// Whether the status is 2xx.
+    pub fn ok(&self) -> bool {
+        self.status >= 200 && self.status < 300
+    }
+    /// A handle another thread may use to end this response: the socket is
+    /// shut down and a blocked or later body read fails with `Cancelled`.
+    pub fn abort_handle(&mut self) -> AbortHandle {
+        let body = &mut self.body
+        if let Some(token) = &body.ctl.abort {
+            return AbortHandle { token: token.clone() }
+        }
+        let token = body.ctl.token.child()
+        if let Some(conn) = &body.conn {
+            body.abort_registration = Some(watch(&token, &conn.killer))
+        }
+        body.ctl.abort = Some(token.clone())
+        AbortHandle { token }
+    }
+}
+
+/// Ends a response from another thread.
+pub struct AbortHandle { token: CancelToken }
+
+impl AbortHandle {
+    pub fn abort(&self) {
+        self.token.cancel()
+    }
+}
+
+impl Clone for AbortHandle {
+    fn clone(&self) -> AbortHandle {
+        AbortHandle { token: self.token.clone() }
+    }
+}
+
+enum Framing {
+    None
+    Length
+    Chunked
+    Close
+}
+
+/// A response body, read as it arrives. Read to the end, its connection
+/// goes back to the pool; dropped early, the connection is closed.
+pub struct Body {
+    conn: Option<Conn>
+    registration: Option<Registration>
+    abort_registration: Option<Registration>
+    ctl: Control
+    pool: Arc<Pool>
+    framing: Framing
+    remaining: u64
+    chunk_left: u64
+    raw_done: bool
+    finished: bool
+    keep_alive: bool
+    decoder: Option<Decoder>
+    scratch: Vec<u8>
+    trailers: Option<Headers>
+    seen: u64
+    limit: u64
+    declared: Option<u64>
+    error: Option<HttpError>
+    max_head: usize
+    max_headers: usize
+}
+
+impl Body {
+    /// Whether the whole body has been read.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+    /// The body bytes read so far (decoded).
+    pub fn received(&self) -> u64 {
+        self.seen
+    }
+    /// The `Content-Length`, when the response declared one and the body
+    /// is not decoded.
+    pub fn declared_length(&self) -> Option<u64> {
+        self.declared
+    }
+    /// Fails a read once more than `max` body bytes have arrived (`TooLarge`).
+    pub fn set_limit(&mut self, max: u64) {
+        self.limit = max
+    }
+    /// The trailer fields of a chunked body, once it is read.
+    pub fn trailers(&self) -> Option<&Headers> {
+        self.trailers.as_ref()
+    }
+    /// The error the last failed read returned (also through `io::Read`).
+    pub fn error(&self) -> Option<&HttpError> {
+        self.error.as_ref()
+    }
+    /// The next body bytes; 0 at the end.
+    pub fn read_some(&mut self, out: &mut [u8]) -> Result<usize, HttpError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone())
+        }
+        if self.finished || out.is_empty() {
+            return Ok(0)
+        }
+        let result = if self.decoder.is_some() {
+            self.read_decoded(out)
+        } else {
+            self.read_raw(out)
+        }
+        match result {
+            Ok(0) => {
+                self.finish()
+                Ok(0)
+            }
+            Ok(count) => {
+                self.seen += count as u64
+                if self.seen > self.limit {
+                    let error = HttpError::new(
+                        ErrorKind::TooLarge,
+                        &format("the body is larger than {} bytes", self.limit),
+                    ).during(Phase::ReadBodyData)
+                    self.fail(error.clone())
+                    return Err(error)
+                }
+                Ok(count)
+            }
+            Err(error) => {
+                let error = error.during(Phase::ReadBodyData)
+                self.fail(error.clone())
+                Err(error)
+            }
+        }
+    }
+    /// The whole body, up to `cap` bytes.
+    pub fn read_all(&mut self, cap: usize) -> Result<Vec<u8>, HttpError> {
+        let mut out: Vec<u8> = Vec::new()
+        let mut buffer = [0u8; 16384]
+        loop {
+            let count = self.read_some(&mut buffer)?
+            if count == 0 {
+                return Ok(out)
+            }
+            if out.len() + count > cap {
+                let error = HttpError::new(
+                    ErrorKind::TooLarge,
+                    &format("the body is larger than {cap} bytes"),
+                )
+                self.fail(error.clone())
+                return Err(error)
+            }
+            out.extend_from_slice(&buffer[..count])
+        }
+    }
+    /// The whole body as text (invalid UTF-8 replaced), up to `cap` bytes.
+    pub fn read_text(&mut self, cap: usize) -> Result<String, HttpError> {
+        let bytes = self.read_all(cap)?
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text)
+            Err(error) => Ok(String::from_utf8_lossy(&error.into_bytes()))
+        }
+    }
+    /// Reads off what is left when it is small, so the connection can be
+    /// reused; closes it otherwise.
+    pub fn discard(&mut self) {
+        let mut buffer = [0u8; 4096]
+        let mut budget = 65536
+        while !self.finished && self.error.is_none() && budget > 0 {
+            let Ok(count) = self.read_some(&mut buffer) else {
+                return
+            }
+            if count == 0 {
+                return
+            }
+            if count >= budget {
+                break
+            }
+            budget -= count
+        }
+        if !self.finished {
+            self.close()
+        }
+    }
+    /// Closes the connection without reading further.
+    pub fn close(&mut self) {
+        self.finished = true
+        self.registration = None
+        self.abort_registration = None
+        self.conn = None
+    }
+    fn fail(&mut self, error: HttpError) {
+        self.error = Some(error)
+        self.close()
+    }
+    /// The body ended cleanly: the connection goes back to the pool.
+    fn finish(&mut self) {
+        if self.finished {
+            return
+        }
+        self.finished = true
+        // Unregistered first: a cancel already under way sets the flag
+        // before it runs, so a clear flag now means no shutdown is coming.
+        self.registration = None
+        self.abort_registration = None
+        let Some(conn) = self.conn.take() else {
+            return
+        }
+        if self.keep_alive && !self.ctl.cancelled() {
+            self.pool.put(conn)
+        }
+    }
+    fn read_raw(&mut self, out: &mut [u8]) -> Result<usize, HttpError> {
+        if self.raw_done {
+            return Ok(0)
+        }
+        let Some(conn) = &mut self.conn else {
+            return Ok(0)
+        }
+        let ctl = &self.ctl
+        let count = match self.framing {
+            Framing::None => 0
+            Framing::Length => {
+                if self.remaining == 0 {
+                    0
+                } else {
+                    let mut want = out.len()
+                    if want as u64 > self.remaining {
+                        want = usize::saturating_from(self.remaining)
+                    }
+                    let got = conn.read_into(
+                        &mut out[..want],
+                        ctl,
+                        "reading the body",
+                        Phase::ReadBodyLength,
+                    )?
+                    if got == 0 {
+                        return Err(
+                            HttpError::new(
+                                ErrorKind::Reset,
+                                &format(
+                                    "the connection closed with {} body bytes missing",
+                                    self.remaining,
+                                ),
+                            ).during(Phase::ReadBodyLength),
+                        )
+                    }
+                    self.remaining -= got as u64
+                    got
+                }
+            }
+            Framing::Chunked => {
+                if self.chunk_left == 0 {
+                    let size = next_chunk(conn, ctl, self.max_head)?
+                    if size == 0 {
+                        self.trailers = Some(
+                            read_fields(
+                                conn,
+                                ctl,
+                                self.max_head,
+                                self.max_headers,
+                                "in the trailers",
+                                Phase::ReadTrailers,
+                            )?,
+                        )
+                        self.raw_done = true
+                        return Ok(0)
+                    }
+                    self.chunk_left = size
+                }
+                let mut want = out.len()
+                if want as u64 > self.chunk_left {
+                    want = usize::saturating_from(self.chunk_left)
+                }
+                let got = conn.read_into(
+                    &mut out[..want],
+                    ctl,
+                    "reading a chunk",
+                    Phase::ReadBodyData,
+                )?
+                if got == 0 {
+                    return Err(
+                        HttpError::new(
+                            ErrorKind::Reset,
+                            "the connection closed inside a chunk",
+                        ).during(Phase::ReadBodyData),
+                    )
+                }
+                self.chunk_left -= got as u64
+                if self.chunk_left == 0 {
+                    let Some((start, end)) = conn.line(
+                        ctl,
+                        TimeoutKind::Idle,
+                        self.max_head,
+                        "after a chunk",
+                        Phase::ReadBodyData,
+                    )? else {
+                        return Err(
+                            HttpError::new(
+                                ErrorKind::Reset,
+                                "the connection closed after a chunk",
+                            ).during(Phase::ReadBodyData),
+                        )
+                    }
+                    if start != end {
+                        return Err(
+                            HttpError::new(
+                                ErrorKind::Protocol,
+                                "a chunk is longer than its size",
+                            ).during(Phase::ReadBodyData),
+                        )
+                    }
+                }
+                got
+            }
+            Framing::Close => conn.read_into(out, ctl, "reading the body", Phase::ReadBodyData)?
+        }
+        if count == 0 {
+            self.raw_done = true
+        }
+        Ok(count)
+    }
+    fn read_decoded(&mut self, out: &mut [u8]) -> Result<usize, HttpError> {
+        loop {
+            let decoder = self.decoder.as_mut().unwrap()
+            let count = decoder.take(out)
+            if count > 0 {
+                return Ok(count)
+            }
+            if decoder.is_done() {
+                // The framing still has to end for the connection to be reused.
+                if !self.raw_done {
+                    let mut rest = [0u8; 64]
+                    if self.read_raw(&mut rest)? > 0 {
+                        return Err(
+                            HttpError::new(
+                                ErrorKind::Protocol,
+                                "bytes follow the end of the compressed body",
+                            ),
+                        )
+                    }
+                }
+                return Ok(0)
+            }
+            if self.raw_done {
+                // `finish` flushes the last bits and is done, or fails.
+                if let Err(why) = self.decoder.as_mut().unwrap().finish() {
+                    return Err(HttpError::new(ErrorKind::Protocol, &why))
+                }
+                continue
+            }
+            let mut scratch = mem::take(&mut self.scratch)
+            if scratch.is_empty() {
+                scratch.resize(16384, 0)
+            }
+            let got = self.read_raw(&mut scratch)
+            let result = match got {
+                Ok(0) => Ok(())
+                Ok(count) => self.decoder.as_mut().unwrap().feed(&scratch[..count]).map_err(
+                    fn(why) -> HttpError { HttpError::new(ErrorKind::Protocol, &why) },
+                )
+                Err(error) => Err(error)
+            }
+            self.scratch = scratch
+            result?
+        }
+    }
+}
+
+/// The size of the next chunk; its extensions are skipped.
+fn next_chunk(conn: &mut Conn, ctl: &Control, max: usize) -> Result<u64, HttpError> {
+    match next_chunk_in(conn, ctl, max) {
+        Ok(size) => Ok(size)
+        Err(error) => Err(error.during(Phase::ReadBodyChunkSize))
+    }
+}
+
+fn next_chunk_in(conn: &mut Conn, ctl: &Control, max: usize) -> Result<u64, HttpError> {
+    let Some((start, end)) = conn.line(
+        ctl,
+        TimeoutKind::Idle,
+        max,
+        "reading a chunk size",
+        Phase::ReadBodyChunkSize,
+    )? else {
+        return Err(HttpError::new(ErrorKind::Reset, "the chunked body ended without a last chunk"))
+    }
+    let line = &conn.buf[start..end]
+    let mut size: u64 = 0
+    let mut digits = 0
+    for &byte in line {
+        let value = match byte {
+            b'0'..=b'9' => byte - b'0'
+            b'a'..=b'f' => byte - b'a' + 10
+            b'A'..=b'F' => byte - b'A' + 10
+            _ => break
+        }
+        digits += 1
+        if digits > 15 {
+            return Err(HttpError::new(ErrorKind::Protocol, "a chunk size is too large"))
+        }
+        size = size * 16 + value as u64
+    }
+    if digits == 0 {
+        return Err(HttpError::new(ErrorKind::Protocol, "a chunk size is not hexadecimal"))
+    }
+    let rest = &line[digits..]
+    let mut index = 0
+    while index < rest.len() && (rest[index] == b' ' || rest[index] == b'\t') {
+        index += 1
+    }
+    if index < rest.len() && rest[index] != b';' {
+        return Err(HttpError::new(ErrorKind::Protocol, "a chunk size is not hexadecimal"))
+    }
+    Ok(size)
+}
+
+impl Read for Body {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        match self.read_some(buffer) {
+            Ok(count) => Ok(count)
+            Err(error) => Err(error.to_io())
+        }
+    }
+}

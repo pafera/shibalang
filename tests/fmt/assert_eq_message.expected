@@ -1,0 +1,13 @@
+fn main() {
+    let x = 3
+    let why: String = "because"
+    assert_eq(x, 3, &why)
+    assert_ne(x, 4, why.as_str())
+    assert_eq(x, 3, "x is {x}")
+    assert_eq(x, 3, "x is {} {x}", 1)
+    println(r"raw {x} {}", 1)
+    match x {
+        3 if x > 1 => println("a")
+        _ => println("b")
+    }
+}

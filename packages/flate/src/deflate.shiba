@@ -1,0 +1,1067 @@
+// ! The deflater, RFC 1951: level 0 writes stored blocks; levels 1-9 find
+// ! matches with hash chains (greedily below level 4, lazily from it) and write
+// ! each block of up to 16384 symbols as dynamic Huffman, fixed Huffman or
+// ! stored, whichever is smallest.
+use std::intrinsics
+use std::mem
+
+use pkg::FlateError
+
+/// Length codes 257..285: the base length of each code.
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+]
+
+/// How many extra bits each length code carries.
+const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+/// Distance codes 0..29: the base distance of each code.
+const DISTANCE_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+    3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+/// How many extra bits each distance code carries.
+const DISTANCE_EXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+]
+
+/// The order code-length code lengths are written in, RFC 1951 §3.2.7.
+const CODE_LENGTH_ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+/// The window: matches reach back less than this, as at 32768 the chain slot
+/// is the one the current offset just overwrote.
+const WINDOW: usize = 32768
+
+/// The longest match DEFLATE can name.
+const MAX_MATCH: usize = 258
+
+/// Input waiting to be matched, the lookahead included.
+const CHUNK: usize = 65536
+
+/// Symbols per Huffman block.
+const BLOCK_SYMBOLS: usize = 16384
+
+/// Slots in the hash table of three-byte prefixes.
+const HASH_SIZE: usize = 32768
+
+/// A streaming deflater: `push` matches each 64 KiB of input as it arrives
+/// and appends every finished block to `out`, so at most 64 KiB of input and
+/// the 32 KiB window are held.
+pub struct Deflater {
+    level: u8
+    /// Input from absolute offset `base`: the window, then pending bytes.
+    window: Vec<u8>
+    base: usize
+    /// The absolute offset of the next byte to match.
+    cursor: usize
+    /// Per hash, the latest offset + 1 with that hash (0 is none).
+    head: Vec<usize>
+    /// Per offset modulo `WINDOW`, the previous offset + 1 with its hash.
+    chain: Vec<usize>
+    /// The block's symbols: a byte, or a length << 16 | distance.
+    symbols: Vec<u32>
+    literal_counts: Vec<u32>
+    distance_counts: Vec<u32>
+    /// The absolute offset where the pending block's input starts.
+    block_start: usize
+    /// Lazy matching: the match found at `cursor - 1`, and whether that byte
+    /// is still to be written.
+    previous_length: usize
+    previous_distance: usize
+    available: bool
+    /// The length code index of each match length.
+    length_codes: Vec<u8>
+    /// The distance code of `distance - 1` below 256, then of
+    /// `256 + (distance - 1) >> 7`.
+    distance_codes: Vec<u8>
+    writer: BitWriter
+    finished: bool
+}
+
+impl Deflater {
+    /// A deflater at `level` 0 (stored) to 9 (best).
+    pub fn new(level: u8) -> Deflater {
+        let clamped = if level > 9 {
+            9
+        } else {
+            level
+        }
+        let mut length_codes = vec![0 as u8; MAX_MATCH + 1]
+        for index in 0..29 {
+            let mut k = 0
+            while k < ((1 as usize) << LENGTH_EXTRA[index] as u32) {
+                let length = LENGTH_BASE[index] as usize + k
+                if length <= MAX_MATCH {
+                    length_codes[length] = index as u8
+                }
+                k += 1
+            }
+        }
+        length_codes[MAX_MATCH] = 28
+        let mut distance_codes = vec![0 as u8; 512]
+        for code in 0..30 {
+            let first = DISTANCE_BASE[code] as usize - 1
+            let size = (1 as usize) << DISTANCE_EXTRA[code] as u32
+            for k in 0..size {
+                let d = first + k
+                if d < 256 {
+                    distance_codes[d] = code as u8
+                } else {
+                    distance_codes[256 + (d >> 7)] = code as u8
+                }
+            }
+        }
+        Deflater {
+            level: clamped,
+            window: Vec::new(),
+            base: 0,
+            cursor: 0,
+            head: vec![0; HASH_SIZE],
+            chain: vec![0; WINDOW],
+            symbols: Vec::with_capacity(BLOCK_SYMBOLS),
+            literal_counts: vec![0; 286],
+            distance_counts: vec![0; 30],
+            block_start: 0,
+            previous_length: 0,
+            previous_distance: 0,
+            available: false,
+            length_codes,
+            distance_codes,
+            writer: BitWriter::new(),
+            finished: false,
+        }
+    }
+    /// Compress `input`, appending each finished block to `out`.
+    pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(), FlateError> {
+        if self.finished {
+            return Err(FlateError::new("the deflater was already finished"))
+        }
+        let mut at = 0
+        while at < input.len() {
+            let pending = self.base + self.window.len() - self.cursor
+            let mut take = CHUNK - pending
+            if take > input.len() - at {
+                take = input.len() - at
+            }
+            self.window.extend_from_slice(input.slice(at, at + take))
+            at += take
+            if pending + take >= CHUNK {
+                self.compress(false)
+            }
+        }
+        self.drain(out)
+        Ok(())
+    }
+    /// Compress what is left, end the stream and append the rest to `out`.
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), FlateError> {
+        if self.finished {
+            return Err(FlateError::new("the deflater was already finished"))
+        }
+        self.finished = true
+        self.compress(true)
+        self.writer.align()
+        self.drain(out)
+        Ok(())
+    }
+    /// Move the finished bytes to `out`.
+    fn drain(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(self.writer.out.as_slice())
+        self.writer.out.clear()
+    }
+    /// Compress the pending input; all of it when `last`, else up to the
+    /// lookahead a longest match needs.
+    fn compress(&mut self, last: bool) {
+        if self.level == 0 {
+            self.store(last)
+        } else {
+            self.lz77(last)
+        }
+        // Keep what a match can reach, and the byte a lazy match holds.
+        if self.cursor > self.base + WINDOW + 1 + CHUNK {
+            let keep = self.cursor - WINDOW - 1
+            self.window = self.window.split_off(keep - self.base)
+            self.base = keep
+        }
+    }
+    /// Level 0: stored blocks of up to 65535 bytes.
+    fn store(&mut self, last: bool) {
+        let end = self.base + self.window.len()
+        loop {
+            let left = end - self.cursor
+            if !last && left < 65535 {
+                return
+            }
+            let take = if left > 65535 {
+                65535
+            } else {
+                left
+            }
+            let at = self.cursor - self.base
+            let ends = last && take == left
+            stored(&mut self.writer, self.window.slice(at, at + take), ends)
+            self.cursor += take
+            if ends {
+                return
+            }
+        }
+    }
+    /// Levels 1-9: find matches, greedily below level 4 and lazily from it,
+    /// and write a block every `BLOCK_SYMBOLS` symbols.
+    fn lz77(&mut self, last: bool) {
+        let (good, lazy, nice, max_chain) = config(self.level)
+        let lazy_mode = self.level >= 4
+        // Locals, so the hot loop keeps their lengths in registers.
+        let window = mem::take(&mut self.window)
+        let mut head = mem::take(&mut self.head)
+        let mut chain = mem::take(&mut self.chain)
+        let mut symbols = mem::take(&mut self.symbols)
+        let mut literal_counts = mem::take(&mut self.literal_counts)
+        let mut distance_counts = mem::take(&mut self.distance_counts)
+        let length_codes = mem::take(&mut self.length_codes)
+        let distance_codes = mem::take(&mut self.distance_codes)
+        let bytes = window.as_slice()
+        let base = self.base
+        let end = base + bytes.len()
+        let stop = if last {
+            end
+        } else {
+            end - MAX_MATCH
+        }
+        let mut cursor = self.cursor
+        let mut previous_length = self.previous_length
+        let mut previous_distance = self.previous_distance
+        let mut available = self.available
+        while cursor < stop {
+            let here = cursor - base
+            let mut candidate = 0
+            if here + 2 < bytes.len() {
+                let hash = hash_at(bytes, here)
+                candidate = head[hash]
+                chain[cursor % WINDOW] = candidate
+                head[hash] = cursor + 1
+            }
+            if !lazy_mode {
+                let (length, distance) = longest(
+                    bytes,
+                    base,
+                    chain.as_slice(),
+                    cursor,
+                    2,
+                    max_chain,
+                    nice,
+                    candidate,
+                )
+                if length >= 3 {
+                    record(
+                        &mut symbols,
+                        &mut literal_counts,
+                        &mut distance_counts,
+                        length_codes.as_slice(),
+                        distance_codes.as_slice(),
+                        length,
+                        distance,
+                    )
+                    if length <= lazy {
+                        let mut k = cursor + 1
+                        while k < cursor + length {
+                            insert(bytes, base, &mut head, &mut chain, k)
+                            k += 1
+                        }
+                    }
+                    cursor += length
+                } else {
+                    symbols.push(bytes[here] as u32)
+                    literal_counts[bytes[here] as usize] = literal_counts[bytes[here] as usize] + 1
+                    cursor += 1
+                }
+            } else {
+                let mut length = 0
+                let mut distance = 0
+                if previous_length < lazy {
+                    let steps = if previous_length >= good {
+                        max_chain >> 2
+                    } else {
+                        max_chain
+                    }
+                    let floor = if previous_length > 2 {
+                        previous_length
+                    } else {
+                        2
+                    }
+                    let found = longest(
+                        bytes,
+                        base,
+                        chain.as_slice(),
+                        cursor,
+                        floor,
+                        steps,
+                        nice,
+                        candidate,
+                    )
+                    length = found.0
+                    distance = found.1
+                    // A far three-byte match costs more than its literals.
+                    if length == 3 && distance > 4096 {
+                        length = 0
+                    }
+                }
+                if previous_length >= 3 && length <= previous_length {
+                    record(
+                        &mut symbols,
+                        &mut literal_counts,
+                        &mut distance_counts,
+                        length_codes.as_slice(),
+                        distance_codes.as_slice(),
+                        previous_length,
+                        previous_distance,
+                    )
+                    let next = cursor - 1 + previous_length
+                    for k in cursor + 1..next {
+                        insert(bytes, base, &mut head, &mut chain, k)
+                    }
+                    cursor = next
+                    available = false
+                    previous_length = 0
+                } else {
+                    if available {
+                        let byte = bytes[here - 1]
+                        symbols.push(byte as u32)
+                        literal_counts[byte as usize] = literal_counts[byte as usize] + 1
+                    }
+                    available = true
+                    previous_length = length
+                    previous_distance = distance
+                    cursor += 1
+                }
+            }
+            if symbols.len() >= BLOCK_SYMBOLS {
+                let block_end = if available {
+                    cursor - 1
+                } else {
+                    cursor
+                }
+                self.block(
+                    &mut symbols,
+                    &mut literal_counts,
+                    &mut distance_counts,
+                    length_codes.as_slice(),
+                    distance_codes.as_slice(),
+                    bytes,
+                    block_end,
+                    false,
+                )
+            }
+        }
+        if last {
+            if available {
+                let byte = bytes[cursor - 1 - base]
+                symbols.push(byte as u32)
+                literal_counts[byte as usize] = literal_counts[byte as usize] + 1
+                available = false
+            }
+            self.block(
+                &mut symbols,
+                &mut literal_counts,
+                &mut distance_counts,
+                length_codes.as_slice(),
+                distance_codes.as_slice(),
+                bytes,
+                cursor,
+                true,
+            )
+        }
+        self.cursor = cursor
+        self.previous_length = previous_length
+        self.previous_distance = previous_distance
+        self.available = available
+        self.window = window
+        self.head = head
+        self.chain = chain
+        self.symbols = symbols
+        self.literal_counts = literal_counts
+        self.distance_counts = distance_counts
+        self.length_codes = length_codes
+        self.distance_codes = distance_codes
+    }
+    /// Write the pending symbols as one block, covering the input up to
+    /// `block_end`: dynamic Huffman, fixed Huffman or stored, whichever is
+    /// smallest. Stored is a choice only while that input is in `bytes`.
+    fn block(
+        &mut self,
+        symbols: &mut Vec<u32>,
+        literal_counts: &mut Vec<u32>,
+        distance_counts: &mut Vec<u32>,
+        length_codes: &[u8],
+        distance_codes: &[u8],
+        bytes: &[u8],
+        block_end: usize,
+        last: bool,
+    ) {
+        literal_counts[256] += 1
+        let literal_lengths = code_lengths(literal_counts.as_slice(), 15)
+        let distance_lengths = code_lengths(distance_counts.as_slice(), 15)
+        let mut literal_count = 286
+        while literal_count > 257 && literal_lengths[literal_count - 1] == 0 {
+            literal_count -= 1
+        }
+        let mut distance_count = 30
+        while distance_count > 1 && distance_lengths[distance_count - 1] == 0 {
+            distance_count -= 1
+        }
+        // The code lengths, run-length coded with symbols 16, 17 and 18.
+        let mut all: Vec<u8> = Vec::with_capacity(literal_count + distance_count)
+        all.extend_from_slice(literal_lengths.slice(0, literal_count))
+        all.extend_from_slice(distance_lengths.slice(0, distance_count))
+        let runs = run_lengths(all.as_slice())
+        let mut run_counts: Vec<u32> = vec![0; 19]
+        let mut r = 0
+        while r < runs.len() {
+            let symbol = (runs[r] & 31) as usize
+            run_counts[symbol] += 1
+            r += 1
+        }
+        let run_lengths = code_lengths(run_counts.as_slice(), 7)
+        let mut code_count = 19
+        while code_count > 4 && run_lengths[CODE_LENGTH_ORDER[code_count - 1]] == 0 {
+            code_count -= 1
+        }
+        // Each choice's size in bits.
+        let mut extra: u64 = 0
+        let mut index = 0
+        while index < 29 {
+            extra += literal_counts[257 + index] as u64 * LENGTH_EXTRA[index] as u64
+            index += 1
+        }
+        index = 0
+        while index < 30 {
+            extra += distance_counts[index] as u64 * DISTANCE_EXTRA[index] as u64
+            index += 1
+        }
+        let mut dynamic: u64 = 17 + 3 * code_count as u64 + extra
+        let mut fixed: u64 = 3 + extra
+        let mut s = 0
+        while s < 19 {
+            let repeat: u64 = if s == 16 {
+                2
+            } else if s == 17 {
+                3
+            } else if s == 18 {
+                7
+            } else {
+                0
+            }
+            dynamic += run_counts[s] as u64 * (run_lengths[s] as u64 + repeat)
+            s += 1
+        }
+        s = 0
+        while s < 286 {
+            let count = literal_counts[s] as u64
+            dynamic += count * literal_lengths[s] as u64
+            fixed += count * fixed_length(s) as u64
+            s += 1
+        }
+        s = 0
+        while s < 30 {
+            let count = distance_counts[s] as u64
+            dynamic += count * distance_lengths[s] as u64
+            fixed += count * 5
+            s += 1
+        }
+        let start = self.block_start
+        let storable = start >= self.base
+        let size = (block_end - start) as u64
+        let pieces = if size == 0 {
+            1
+        } else {
+            (size + 65534) / 65535
+        }
+        let stored_bits = size * 8 + pieces * 42
+        if storable && stored_bits <= dynamic && stored_bits <= fixed {
+            let mut at = start - self.base
+            let stop = block_end - self.base
+            loop {
+                let take = if stop - at > 65535 {
+                    65535
+                } else {
+                    stop - at
+                }
+                let ends = at + take == stop
+                stored(&mut self.writer, bytes.slice(at, at + take), last && ends)
+                at += take
+                if ends {
+                    break
+                }
+            }
+        } else if fixed <= dynamic {
+            self.writer.write(
+                if last {
+                    1
+                } else {
+                    0
+                },
+                1,
+            )
+            self.writer.write(1, 2)
+            let mut lengths: Vec<u8> = vec![0; 288]
+            for f in 0..288 {
+                lengths[f] = fixed_length(f) as u8
+            }
+            let fives: Vec<u8> = vec![5; 30]
+            write_symbols(
+                &mut self.writer,
+                symbols.as_slice(),
+                lengths.as_slice(),
+                canonical(lengths.as_slice()).as_slice(),
+                fives.as_slice(),
+                canonical(fives.as_slice()).as_slice(),
+                length_codes,
+                distance_codes,
+            )
+        } else {
+            self.writer.write(
+                if last {
+                    1
+                } else {
+                    0
+                },
+                1,
+            )
+            self.writer.write(2, 2)
+            self.writer.write((literal_count - 257) as u32, 5)
+            self.writer.write((distance_count - 1) as u32, 5)
+            self.writer.write((code_count - 4) as u32, 4)
+            for c in 0..code_count {
+                self.writer.write(run_lengths[CODE_LENGTH_ORDER[c]] as u32, 3)
+            }
+            let run_codes = canonical(run_lengths.as_slice())
+            r = 0
+            while r < runs.len() {
+                let symbol = (runs[r] & 31) as usize
+                self.writer.write(run_codes[symbol], run_lengths[symbol] as u32)
+                let bits = runs[r] >> 8
+                if symbol == 16 {
+                    self.writer.write(bits, 2)
+                } else if symbol == 17 {
+                    self.writer.write(bits, 3)
+                } else if symbol == 18 {
+                    self.writer.write(bits, 7)
+                }
+                r += 1
+            }
+            write_symbols(
+                &mut self.writer,
+                symbols.as_slice(),
+                literal_lengths.as_slice(),
+                canonical(literal_lengths.as_slice()).as_slice(),
+                distance_lengths.as_slice(),
+                canonical(distance_lengths.as_slice()).as_slice(),
+                length_codes,
+                distance_codes,
+            )
+        }
+        symbols.clear()
+        for l in 0..286 {
+            literal_counts[l] = 0
+        }
+        for d in 0..30 {
+            distance_counts[d] = 0
+        }
+        self.block_start = block_end
+    }
+}
+
+/// Compress `input` at `level` 0-9 in one call.
+pub fn deflate(input: &[u8], level: u8) -> Vec<u8> {
+    let mut deflater = Deflater::new(level)
+    let mut out = Vec::new()
+    // Neither fails on a deflater that has not finished.
+    let _ = deflater.push(input, &mut out)
+    let _ = deflater.finish(&mut out)
+    out
+}
+
+/// zlib's tuning for a level: the match length that quarters the chain walk,
+/// the longest match that is still improved on (lazy) or whose positions are
+/// all hashed (greedy), the length that ends a search, and the longest chain.
+fn config(level: u8) -> (usize, usize, usize, usize) {
+    if level <= 1 {
+        return (4, 4, 8, 4)
+    }
+    if level == 2 {
+        return (4, 5, 16, 8)
+    }
+    if level == 3 {
+        return (4, 6, 32, 32)
+    }
+    if level == 4 {
+        return (4, 4, 16, 16)
+    }
+    if level == 5 {
+        return (8, 16, 32, 32)
+    }
+    if level == 6 {
+        return (8, 16, 128, 128)
+    }
+    if level == 7 {
+        return (8, 32, 128, 256)
+    }
+    if level == 8 {
+        return (32, 128, 258, 1024)
+    }
+    (32, 258, 258, 4096)
+}
+
+/// Append a match to the block and count its codes.
+#[inline]
+fn record(
+    symbols: &mut Vec<u32>,
+    literal_counts: &mut Vec<u32>,
+    distance_counts: &mut Vec<u32>,
+    length_codes: &[u8],
+    distance_codes: &[u8],
+    length: usize,
+    distance: usize,
+) {
+    symbols.push(((length as u32) << 16) | distance as u32)
+    let symbol = 257 + length_codes[length] as usize
+    literal_counts[symbol] += 1
+    let code = distance_code(distance_codes, distance)
+    distance_counts[code] += 1
+}
+
+/// The distance code of `distance`.
+#[inline]
+fn distance_code(distance_codes: &[u8], distance: usize) -> usize {
+    let d = distance - 1
+    if d < 256 {
+        return distance_codes[d] as usize
+    }
+    distance_codes[256 + (d >> 7)] as usize
+}
+
+/// Record the offset `at` in the hash chains.
+#[inline]
+fn insert(bytes: &[u8], base: usize, head: &mut Vec<usize>, chain: &mut Vec<usize>, at: usize) {
+    let here = at - base
+    if here + 2 >= bytes.len() {
+        return
+    }
+    let hash = hash_at(bytes, here)
+    chain[at % WINDOW] = head[hash]
+    head[hash] = at + 1
+}
+
+/// The longest match for offset `at` longer than `floor`, walking at most
+/// `steps` links from `candidate`; (0, 0) when there is none.
+fn longest(
+    bytes: &[u8],
+    base: usize,
+    chain: &[usize],
+    at: usize,
+    floor: usize,
+    steps: usize,
+    nice: usize,
+    candidate: usize,
+) -> (usize, usize) {
+    let here = at - base
+    let mut limit = bytes.len() - here
+    if limit > MAX_MATCH {
+        limit = MAX_MATCH
+    }
+    let mut best = floor
+    if best >= limit {
+        return (0, 0)
+    }
+    let mut found = 0
+    let mut next = candidate
+    let mut left = steps
+    while next != 0 && left > 0 {
+        let from = next - 1
+        if from >= at || at - from >= WINDOW {
+            break
+        }
+        let there = from - base
+        if bytes[there + best] == bytes[here + best] && bytes[there] == bytes[here] {
+            let length = common(bytes, there, here, limit)
+            if length > best {
+                best = length
+                found = at - from
+                if length >= nice || length >= limit {
+                    break
+                }
+            }
+        }
+        next = chain[from % WINDOW]
+        left -= 1
+    }
+    if found == 0 {
+        return (0, 0)
+    }
+    (best, found)
+}
+
+/// How many bytes from `a` and `b` agree, up to `limit`.
+#[inline]
+fn common(bytes: &[u8], a: usize, b: usize, limit: usize) -> usize {
+    let mut length = 0
+    while length + 8 <= limit {
+        let x = word(bytes, a + length) ^ word(bytes, b + length)
+        if x != 0 {
+            return length + (intrinsics::int_trailing_zeros(x) / 8) as usize
+        }
+        length += 8
+    }
+    while length < limit && bytes[a + length] == bytes[b + length] {
+        length += 1
+    }
+    length
+}
+
+/// The 8 bytes at `at`, little-endian.
+#[inline]
+fn word(bytes: &[u8], at: usize) -> u64 {
+    let eight = bytes.slice(at, at + 8)
+    let mut value: u64 = 0
+    let mut i = 8
+    while i > 0 {
+        i -= 1
+        value = (value << 8) | eight[i] as u64
+    }
+    value
+}
+
+/// The hash of the three bytes at `at`.
+#[inline]
+fn hash_at(input: &[u8], at: usize) -> usize {
+    let first = (input[at] as usize) << 10
+    let second = (input[at + 1] as usize) << 5
+    let third = input[at + 2] as usize
+    (first ^ second ^ third) & HASH_SIZE - 1
+}
+
+/// Write `data` as one stored block.
+fn stored(writer: &mut BitWriter, data: &[u8], last: bool) {
+    writer.write(
+        if last {
+            1
+        } else {
+            0
+        },
+        1,
+    )
+    writer.write(0, 2)
+    writer.align()
+    writer.write(data.len() as u32, 16)
+    writer.write(data.len() as u32 ^ 65535, 16)
+    writer.align()
+    writer.out.extend_from_slice(data)
+}
+
+/// The fixed literal/length code's length for `symbol`.
+fn fixed_length(symbol: usize) -> u32 {
+    if symbol <= 143 {
+        return 8
+    }
+    if symbol <= 255 {
+        return 9
+    }
+    if symbol <= 279 {
+        return 7
+    }
+    8
+}
+
+/// Huffman code lengths for symbols seen `counts` times, none longer than
+/// `limit`. At least two symbols get a code, so every decoder takes it.
+fn code_lengths(counts: &[u32], limit: u32) -> Vec<u8> {
+    let mut lengths: Vec<u8> = vec![0; counts.len()]
+    // Count << 16 | symbol, so sorting orders by count, then symbol.
+    let mut order: Vec<u64> = Vec::new()
+    for (s, &count) in counts.iter().enumerate() {
+        if count > 0 {
+            order.push(((count as u64) << 16) | s as u64)
+        }
+    }
+    if order.len() < 2 {
+        lengths[0] = 1
+        lengths[1] = 1
+        if order.len() == 1 {
+            let only = (order[0] & 65535) as usize
+            lengths[only] = 1
+            if only > 1 {
+                lengths[1] = 0
+            }
+        }
+        return lengths
+    }
+    order.sort_unstable()
+    let mut depths: Vec<u32> = Vec::with_capacity(order.len())
+    for i in 0..order.len() {
+        depths.push((order[i] >> 16) as u32)
+    }
+    minimum_redundancy(&mut depths)
+    // How many codes of each length, with the deepest folded into `limit`,
+    // then rebalanced until the code is complete again (miniz's way).
+    let mut per: [u32; 16] = [0; 16]
+    for &item in &depths {
+        let depth = if item > limit {
+            limit
+        } else {
+            item
+        }
+        per[depth as usize] = per[depth as usize] + 1
+    }
+    let full = (1 as u64) << limit
+    let mut total: u64 = 0
+    let mut length = 1
+    while length <= limit {
+        total += (per[length as usize] as u64) << limit - length
+        length += 1
+    }
+    while total > full {
+        per[limit as usize] = per[limit as usize] - 1
+        let mut shorter = limit - 1
+        while shorter > 0 {
+            if per[shorter as usize] > 0 {
+                per[shorter as usize] = per[shorter as usize] - 1
+                per[shorter as usize + 1] = per[shorter as usize + 1] + 2
+                break
+            }
+            shorter -= 1
+        }
+        total -= 1
+    }
+    // The rarest symbols take the longest codes.
+    let mut k = 0
+    length = limit
+    while length > 0 {
+        let mut j = 0
+        while j < per[length as usize] {
+            lengths[(order[k] & 65535) as usize] = length as u8
+            k += 1
+            j += 1
+        }
+        length -= 1
+    }
+    lengths
+}
+
+/// Moffat and Katajainen's in-place minimum-redundancy code: `a` holds counts
+/// in ascending order and is left holding each one's code length.
+fn minimum_redundancy(a: &mut Vec<u32>) {
+    let n = a.len()
+    a[0] = a[0] + a[1]
+    let mut root = 0
+    let mut leaf = 2
+    let mut next = 1
+    while next < n - 1 {
+        if leaf >= n || a[root] < a[leaf] {
+            let value = a[root]
+            a[next] = value
+            a[root] = next as u32
+            root += 1
+        } else {
+            let value = a[leaf]
+            a[next] = value
+            leaf += 1
+        }
+        if leaf >= n || (root < next && a[root] < a[leaf]) {
+            let value = a[next] + a[root]
+            a[next] = value
+            a[root] = next as u32
+            root += 1
+        } else {
+            let value = a[next] + a[leaf]
+            a[next] = value
+            leaf += 1
+        }
+        next += 1
+    }
+    a[n - 2] = 0
+    let mut k = n - 2
+    while k > 0 {
+        k -= 1
+        let value = a[a[k] as usize] + 1
+        a[k] = value
+    }
+    let mut available: u32 = 1
+    let mut used: u32 = 0
+    let mut depth: u32 = 0
+    let mut top = n as i64 - 2
+    let mut slot = n as i64 - 1
+    while available > 0 {
+        while top >= 0 && a[top as usize] == depth {
+            used += 1
+            top -= 1
+        }
+        while available > used {
+            a[slot as usize] = depth
+            slot -= 1
+            available -= 1
+        }
+        available = 2 * used
+        depth += 1
+        used = 0
+    }
+}
+
+/// Run-length code `lengths` (RFC 1951 §3.2.7): each entry is a symbol 0-18
+/// with its extra bits << 8.
+fn run_lengths(lengths: &[u8]) -> Vec<u32> {
+    let mut runs: Vec<u32> = Vec::new()
+    let mut i = 0
+    while i < lengths.len() {
+        let value = lengths[i]
+        let mut run = 1
+        while i + run < lengths.len() && lengths[i + run] == value {
+            run += 1
+        }
+        i += run
+        if value == 0 {
+            while run >= 11 {
+                let take = if run > 138 {
+                    138
+                } else {
+                    run
+                }
+                runs.push(18 | (((take - 11) as u32) << 8))
+                run -= take
+            }
+            if run >= 3 {
+                runs.push(17 | (((run - 3) as u32) << 8))
+                run = 0
+            }
+        } else {
+            runs.push(value as u32)
+            run -= 1
+            while run >= 3 {
+                let take = if run > 6 {
+                    6
+                } else {
+                    run
+                }
+                runs.push(16 | (((take - 3) as u32) << 8))
+                run -= take
+            }
+        }
+        while run > 0 {
+            runs.push(value as u32)
+            run -= 1
+        }
+    }
+    runs
+}
+
+/// Each symbol's canonical code for `lengths`, bit-reversed for writing.
+fn canonical(lengths: &[u8]) -> Vec<u32> {
+    let mut counts: [u32; 16] = [0; 16]
+    for s in 0..lengths.len() {
+        counts[lengths[s] as usize] = counts[lengths[s] as usize] + 1
+    }
+    counts[0] = 0
+    let mut next: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    let mut l = 1
+    while l <= 15 {
+        code = code + counts[l - 1] << 1
+        next[l] = code
+        l += 1
+    }
+    let mut codes: Vec<u32> = vec![0; lengths.len()]
+    for (s, &item) in lengths.iter().enumerate() {
+        let length = item as u32
+        if length > 0 {
+            let mut reversed = 0
+            for i in 0..length {
+                reversed = (reversed << 1) | ((next[length as usize] >> i) & 1)
+            }
+            codes[s] = reversed
+            next[length as usize] = next[length as usize] + 1
+        }
+    }
+    codes
+}
+
+/// Write a block's symbols and its end-of-block code.
+fn write_symbols(
+    writer: &mut BitWriter,
+    symbols: &[u32],
+    literal_lengths: &[u8],
+    literal_codes: &[u32],
+    distance_lengths: &[u8],
+    distance_huffman: &[u32],
+    length_codes: &[u8],
+    distance_codes: &[u8],
+) {
+    for &symbol in symbols {
+        if symbol < 256 {
+            writer.write(literal_codes[symbol as usize], literal_lengths[symbol as usize] as u32)
+        } else {
+            let length = (symbol >> 16) as usize
+            let distance = (symbol & 65535) as usize
+            let index = length_codes[length] as usize
+            writer.write(literal_codes[257 + index], literal_lengths[257 + index] as u32)
+            writer.write((length - LENGTH_BASE[index] as usize) as u32, LENGTH_EXTRA[index] as u32)
+            let code = distance_code(distance_codes, distance)
+            writer.write(distance_huffman[code], distance_lengths[code] as u32)
+            writer.write(
+                (distance - DISTANCE_BASE[code] as usize) as u32,
+                DISTANCE_EXTRA[code] as u32,
+            )
+        }
+    }
+    writer.write(literal_codes[256], literal_lengths[256] as u32)
+}
+
+/// A writer of LSB-first bits.
+struct BitWriter {
+    out: Vec<u8>
+    bits: u64
+    held: u32
+}
+
+impl BitWriter {
+    fn new() -> BitWriter {
+        BitWriter {
+            out: Vec::new(),
+            bits: 0,
+            held: 0,
+        }
+    }
+    /// Write the low `count` (at most 32) bits of `value`, lowest first;
+    /// `value` has no bits above them.
+    #[inline]
+    fn write(&mut self, value: u32, count: u32) {
+        self.bits |= (value as u64) << self.held
+        self.held += count
+        if self.held >= 32 {
+            let low = self.bits as u32
+            self.out.push(low as u8)
+            self.out.push((low >> 8) as u8)
+            self.out.push((low >> 16) as u8)
+            self.out.push((low >> 24) as u8)
+            self.bits = self.bits >> 32
+            self.held -= 32
+        }
+    }
+    /// Pad to a byte boundary and flush.
+    fn align(&mut self) {
+        while self.held > 0 {
+            self.out.push((self.bits & 255) as u8)
+            self.bits = self.bits >> 8
+            self.held = if self.held > 8 {
+                self.held - 8
+            } else {
+                0
+            }
+        }
+        self.bits = 0
+    }
+}

@@ -1,0 +1,8 @@
+// `ref` on a bodiless trait method's parameter is `W0006` `param_ref` too.
+trait Len {
+    fn len(ref s: String) -> usize
+    //~ W0006 3:12
+    //~ fix: s
+}
+
+fn main() {}

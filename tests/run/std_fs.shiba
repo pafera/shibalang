@@ -1,0 +1,75 @@
+//! stdout:
+//! 5 true false
+//! true
+//! hello
+//! 1 1 true
+//! true
+//! NotFound true false
+//! DirectoryNotEmpty true
+//! false
+//! false
+//! exit: 0
+// Every call of `std::fs` that v0.2 adds, including the error paths: a path
+// that does not exist, and a directory that still holds something. The tree is
+// under a name made from the clock, so two runs of the suite cannot collide.
+
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_fs_{stamp}")
+    let dir_a = format("{root}/a")
+    let dir_b = format("{root}/a/b")
+    let one = format("{dir_b}/one.txt")
+    let two = format("{dir_a}/two.txt")
+    let three = format("{dir_a}/three.txt")
+    fs::create_dir_all(dir_b.as_str()).unwrap()
+    fs::write(one.as_str(), "hello").unwrap()
+    let info = fs::metadata(one.as_str()).unwrap()
+    println("{} {} {}", info.len(), info.is_file(), info.is_dir())
+    println("{}", info.modified().duration_since_epoch().as_secs() > 0)
+    fs::copy(one.as_str(), two.as_str()).unwrap()
+    println("{}", fs::read_to_string(two.as_str()).unwrap())
+    let mut files = 0
+    let mut dirs = 0
+    let mut saw_b = false
+    let mut entries = fs::read_dir(dir_a.as_str()).unwrap()
+    loop {
+        match entries.next() {
+            Some(entry) => {
+                let entry = entry.unwrap()
+                let name = entry.file_name().into_string().unwrap()
+                if entry.metadata().unwrap().is_dir() {
+                    dirs = dirs + 1
+                    if name.as_str() == "b" {
+                        saw_b = true
+                    }
+                } else {
+                    files = files + 1
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("{files} {dirs} {saw_b}")
+    fs::rename(two.as_str(), three.as_str()).unwrap()
+    println("{}", fs::exists(three.as_str()))
+    let missing = fs::metadata(format("{root}/nope").as_str())
+    let missing_error = missing.unwrap_err()
+    println(
+        "{:?} {} {}",
+        missing_error.kind(),
+        missing_error.raw_os_error().is_some(),
+        missing_error.message().contains("/nope"),
+    )
+    let busy = fs::remove_dir(dir_a.as_str())
+    let busy_error = busy.unwrap_err()
+    println("{:?} {}", busy_error.kind(), busy_error.message().ends_with("Directory not empty"))
+    fs::remove(three.as_str()).unwrap()
+    println("{}", fs::exists(three.as_str()))
+    fs::remove_dir_all(root.as_str()).unwrap()
+    println("{}", fs::exists(root.as_str()))
+}

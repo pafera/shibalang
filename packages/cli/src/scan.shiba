@@ -1,0 +1,730 @@
+//! One pass over the arguments, then env, defaults and the cross-flag checks.
+use pkg::Entry
+use pkg::Flag
+use pkg::Kind
+use pkg::Matches
+use pkg::Source
+use pkg::Spec
+use pkg::UsageError
+use pkg::error
+use pkg::render
+
+/// Parse `args` (without the program name); the environment is the process's.
+pub fn parse(args: &[String], spec: &Spec) -> Result<Matches, UsageError> {
+    run(args, spec, None)
+}
+
+/// Parse with `env` as the whole environment: `(name, value)` pairs.
+pub fn parse_with_env(args: &[String], spec: &Spec, env: &[(&str, &str)]) -> Result<
+    Matches,
+    UsageError,
+> {
+    run(args, spec, Some(env))
+}
+
+/// Parse this process's arguments.
+pub fn from_env(spec: &Spec) -> Result<Matches, UsageError> {
+    let all = std::env::args()
+    let rest = if all.is_empty() {
+        &all[..]
+    } else {
+        &all[1..]
+    }
+    run(rest, spec, None)
+}
+
+fn getenv(env: Option<&[(&str, &str)]>, name: &str) -> Option<String> {
+    match env {
+        Some(list) => {
+            for &(k, v) in list.iter() {
+                if k == name {
+                    return Some(v.to_string())
+                }
+            }
+            None
+        }
+        None => std::env::var(name).ok()
+    }
+}
+
+fn is_positional(spec: &Spec, arg: &str) -> bool {
+    !arg.starts_with('-') || arg == "-" || (spec.negative_numbers && is_number(arg))
+}
+
+/// `-5`, `-1.5`, `-.5`, `-1e3`.
+fn is_number(arg: &str) -> bool {
+    let body = match arg.strip_prefix('-') {
+        Some(b) => b
+        None => return false
+    }
+    let first = match body.chars().next() {
+        Some(c) => c
+        None => return false
+    }
+    first.is_ascii_digit() && arg.parse::<f64>().is_ok()
+}
+
+fn is_value(spec: &Spec, f: &Flag, next: &str) -> bool {
+    !next.starts_with('-') || next == "-" || f.allow_hyphen ||
+        ((spec.negative_numbers || f.allow_negative) && is_number(next))
+}
+
+fn find_long(spec: &Spec, name: &str) -> Option<usize> {
+    for (i, f) in spec.flags.iter().enumerate() {
+        if f.long.is_empty() {
+            continue
+        }
+        if f.long == name {
+            return Some(i)
+        }
+        for &a in f.aliases.iter() {
+            if a == name {
+                return Some(i)
+            }
+        }
+        for &a in f.visible_aliases.iter() {
+            if a == name {
+                return Some(i)
+            }
+        }
+    }
+    None
+}
+
+fn find_short(spec: &Spec, c: char) -> Option<usize> {
+    for (i, f) in spec.flags.iter().enumerate() {
+        if !f.short.is_empty() && f.short.chars().next() == Some(c) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn flag_index(spec: &Spec, id: &str) -> Option<usize> {
+    for (i, f) in spec.flags.iter().enumerate() {
+        if f.id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn find(m: &Matches, id: &str) -> Option<usize> {
+    for (i, e) in m.entries.iter().enumerate() {
+        if e.id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn is_option(f: &Flag) -> bool {
+    !f.long.is_empty() || !f.short.is_empty()
+}
+
+/// Ids set so far on the command line or by env, in order.
+fn used_ids(m: &Matches) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new()
+    for e in m.entries.iter() {
+        if e.source != Source::Default {
+            out.push(e.id)
+        }
+    }
+    out
+}
+
+/// `used_ids` without `skip`.
+fn used_except(m: &Matches, skip: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new()
+    for id in used_ids(m) {
+        if id != skip {
+            out.push(id)
+        }
+    }
+    out
+}
+
+fn run(args: &[String], spec: &Spec, env: Option<&[(&str, &str)]>) -> Result<Matches, UsageError> {
+    let mut m = Matches { entries: Vec::new() }
+    let mut only_pos = false
+    let mut next_pos = 0
+    let mut i = 0
+    let mut sep = ""
+    while i < args.len() {
+        let arg: &str = &args[i]
+        i += 1
+        let pending = sep
+        sep = ""
+        if only_pos || is_positional(spec, arg) {
+            let (last, id) = positional(spec, &mut m, arg, &mut next_pos)?
+            sep = id
+            if last && spec.trailing_var_arg {
+                only_pos = true
+            }
+            continue
+        }
+        if arg == "--" {
+            only_pos = true
+            continue
+        }
+        if let Some(body) = arg.strip_prefix("--") {
+            let (name, inline) = match body.find('=') {
+                Some(p) => (&body[..p], Some(&body[p + 1..]))
+                None => (body, None)
+            }
+            match find_long(spec, name) {
+                Some(fi) => {
+                    let at = i
+                    i = apply(spec, &mut m, &spec.flags[fi], inline, args, i, pending)?
+                    if i > at {
+                        sep = spec.flags[fi].id
+                    }
+                }
+                None => {
+                    if let Some(value) = inline {
+                        if name == "help" || (name == "version" && !spec.version.is_empty()) {
+                            // Options given so far, not a value-taking one just before, nor positionals.
+                            let mut used: Vec<&str> = Vec::new()
+                            for id in used_except(&m, pending) {
+                                if spec.flags.iter().any(
+                                    fn(f) {
+                                        f.id == id && (!f.long.is_empty() || !f.short.is_empty())
+                                    },
+                                ) {
+                                    used.push(id)
+                                }
+                            }
+                            return Err(error::unexpected_builtin(spec, name, value, &used))
+                        }
+                    }
+                    if name == "help" && inline.is_none() {
+                        return Err(error::display_help(render::help(spec, 0)))
+                    }
+                    if name == "version" && inline.is_none() && !spec.version.is_empty() {
+                        return Err(error::display_version(spec))
+                    }
+                    let used = used_ids(&m)
+                    return Err(error::unknown(spec, &format("--{name}"), name, true, &used))
+                }
+            }
+            continue
+        }
+        let cluster = &arg[1..]
+        let mut at = 0
+        let before = used_ids(&m)
+        while at < cluster.len() {
+            let c = cluster[at..].chars().next().unwrap()
+            at += c.len_utf8()
+            let fi = match find_short(spec, c) {
+                Some(fi) => fi
+                None => {
+                    if c == 'h' {
+                        return Err(error::display_help(render::help_short(spec, 0)))
+                    }
+                    if c == 'V' && !spec.version.is_empty() {
+                        return Err(error::display_version(spec))
+                    }
+                    return Err(error::unknown(spec, &format("-{c}"), "", false, &before))
+                }
+            }
+            let f = &spec.flags[fi]
+            if f.kind == Kind::Bool || f.kind == Kind::Count {
+                apply(spec, &mut m, f, None, args, i, pending)?
+                continue
+            }
+            let rest = &cluster[at..]
+            let inline = if rest.is_empty() {
+                None
+            } else if let Some(r) = rest.strip_prefix('=') {
+                Some(r)
+            } else {
+                Some(rest)
+            }
+            let at2 = i
+            i = apply(spec, &mut m, f, inline, args, i, pending)?
+            if i > at2 {
+                sep = f.id
+            }
+            break
+        }
+    }
+    finish(spec, &mut m, env)?
+    Ok(m)
+}
+
+/// Set flag `f`, taking its value from `inline` or the next argument; the new argument index.
+fn apply(
+    spec: &Spec,
+    m: &mut Matches,
+    f: &Flag,
+    inline: Option<&str>,
+    args: &[String],
+    at: usize,
+    pending: &str,
+) -> Result<usize, UsageError> {
+    let mut i = at
+    if f.kind == Kind::Bool || f.kind == Kind::Count {
+        if let Some(v) = inline {
+            return Err(error::unexpected_value(spec, f, v, &used_except(m, pending)))
+        }
+        record(spec, m, f, None)?
+        return Ok(i)
+    }
+    let value = if let Some(v) = inline {
+        v.to_string()
+    } else if i < args.len() && is_value(spec, f, &args[i]) {
+        i += 1
+        args[i - 1].clone()
+    } else if f.optional {
+        f.missing.to_string()
+    } else if i < args.len() {
+        return Err(flag_in_value_position(spec, m, f, &args[i]))
+    } else {
+        return Err(error::missing_value(spec, f))
+    }
+    record(spec, m, f, Some(value))?
+    Ok(i)
+}
+
+/// `f` needs a value and `next` looks like a flag: clap parses it as one. A known flag
+/// leaves `f` without its value; an unknown one is the error.
+fn flag_in_value_position(spec: &Spec, m: &Matches, f: &Flag, next: &str) -> UsageError {
+    let used = used_ids(m)
+    if let Some(body) = next.strip_prefix("--") {
+        if body.is_empty() {
+            return error::missing_value(spec, f)
+        }
+        let (name, inline) = match body.find('=') {
+            Some(p) => (&body[..p], Some(&body[p + 1..]))
+            None => (body, None)
+        }
+        match find_long(spec, name) {
+            Some(fi) => {
+                let g = &spec.flags[fi]
+                if let Some(v) = inline {
+                    if g.kind == Kind::Bool || g.kind == Kind::Count {
+                        return error::unexpected_value(spec, g, v, &used)
+                    }
+                }
+                return error::missing_value(spec, f)
+            }
+            None => {
+                if name == "help" || (name == "version" && !spec.version.is_empty()) {
+                    if inline.is_none() {
+                        return error::missing_value(spec, f)
+                    }
+                }
+                return error::unknown(spec, &format("--{name}"), name, true, &used)
+            }
+        }
+    }
+    let c = next[1..].chars().next().unwrap()
+    if find_short(spec, c).is_some() || c == 'h' || (c == 'V' && !spec.version.is_empty()) {
+        return error::missing_value(spec, f)
+    }
+    error::unknown(spec, &format("-{c}"), "", false, &used)
+}
+
+/// Hand `arg` to the next positional; whether that was the last one, and its id.
+fn positional(spec: &Spec, m: &mut Matches, arg: &str, next: &mut usize) -> Result<
+    (bool, &'static str),
+    UsageError,
+> {
+    let mut n = 0
+    let mut found: Option<usize> = None
+    let mut last = 0
+    for (i, f) in spec.flags.iter().enumerate() {
+        if is_option(f) {
+            continue
+        }
+        if n == *next {
+            found = Some(i)
+        }
+        last = i
+        n += 1
+    }
+    let fi = match found {
+        Some(fi) => fi
+        None => {
+            if n > 0 && spec.flags[last].many {
+                last
+            } else {
+                return Err(error::unknown(spec, arg, "", false, &[]))
+            }
+        }
+    }
+    let f = &spec.flags[fi]
+    if found.is_some() && !f.many {
+        *next += 1
+    }
+    record(spec, m, f, Some(arg.to_string()))?
+    Ok((fi == last, f.id))
+}
+
+fn int_message(raw: &str, signed: bool) -> &'static str {
+    if raw.is_empty() {
+        return "cannot parse integer from empty string"
+    }
+    let digits = match raw.strip_prefix('-') {
+        Some(d) if signed => d
+        _ => raw.strip_prefix('+').unwrap_or(raw)
+    }
+    if !digits.is_empty() && digits.chars().all(fn(c) { c.is_ascii_digit() }) {
+        if raw.starts_with('-') {
+            return "number too small to fit in target type"
+        }
+        return "number too large to fit in target type"
+    }
+    "invalid digit found in string"
+}
+
+/// `raw` spelled as `f.values` spells it: an alias in `f.value_aliases` maps to its target,
+/// so `--bash-approval-mode outside_project` stores `outside-project` (`#[value(alias)]`).
+fn canonical(f: &Flag, raw: &str) -> String {
+    for &(from, to) in f.value_aliases.iter() {
+        if from == raw {
+            return to.to_string()
+        }
+    }
+    raw.to_string()
+}
+
+/// Range text as clap prints it: `0..=100`, or `1..18446744073709551615` when open above.
+fn range_text(lo: i128, hi: i128, open: i128) -> String {
+    if hi >= open {
+        format("{lo}..{hi}")
+    } else {
+        format("{lo}..={hi}")
+    }
+}
+
+/// Check one value against `f`'s kind, range and allowed set.
+fn check(spec: &Spec, f: &Flag, raw: &str) -> Result<(), UsageError> {
+    if !f.values.is_empty() {
+        let canon = canonical(f, raw)
+        let mut ok = false
+        for &v in f.values.iter() {
+            if v == canon.as_str() {
+                ok = true
+            }
+        }
+        if !ok {
+            return Err(error::invalid_choice(spec, f, raw))
+        }
+    }
+    match f.kind {
+        Kind::Int => {
+            let v = match raw.parse::<i64>() {
+                Ok(v) => v as i128
+                Err(_) => return Err(error::invalid(spec, f, raw, int_message(raw, true)))
+            }
+            let hi = if f.max > 9223372036854775807 {
+                9223372036854775807
+            } else {
+                f.max
+            }
+            let lo = if f.min < -9223372036854775808 {
+                -9223372036854775808
+            } else {
+                f.min
+            }
+            if v < lo || v > hi {
+                return Err(
+                    error::invalid(
+                        spec,
+                        f,
+                        raw,
+                        &format("{v} is not in {}", range_text(lo, hi, 9223372036854775807)),
+                    ),
+                )
+            }
+        }
+        Kind::Uint => {
+            // u8..u32 parse as i64 (clap's ranged parser), u64 as u64
+            let narrow = f.max <= 9223372036854775807
+            let v = if narrow {
+                match raw.parse::<i64>() {
+                    Ok(v) => v as i128
+                    Err(_) => return Err(error::invalid(spec, f, raw, int_message(raw, true)))
+                }
+            } else {
+                match raw.parse::<u64>() {
+                    Ok(v) => v as i128
+                    Err(_) => return Err(error::invalid(spec, f, raw, int_message(raw, false)))
+                }
+            }
+            let hi = if f.max > 18446744073709551615 {
+                18446744073709551615
+            } else {
+                f.max
+            }
+            let lo = if f.min < 0 {
+                0
+            } else {
+                f.min
+            }
+            if v < lo || v > hi {
+                return Err(
+                    error::invalid(
+                        spec,
+                        f,
+                        raw,
+                        &format("{v} is not in {}", range_text(lo, hi, 18446744073709551615)),
+                    ),
+                )
+            }
+        }
+        Kind::Float => {
+            let v = match raw.parse::<f64>() {
+                Ok(v) => v
+                Err(_) => return Err(error::invalid(spec, f, raw, "invalid float literal"))
+            }
+            if !(v >= f.lo && v <= f.hi) {
+                return Err(
+                    error::invalid(spec, f, raw, &format("{v} is not in {}..={}", f.lo, f.hi)),
+                )
+            }
+        }
+        _ => {}
+    }
+    if let Some(p) = f.parser {
+        if let Err(reason) = p(raw) {
+            return Err(error::invalid(spec, f, raw, &reason))
+        }
+    }
+    Ok(())
+}
+
+/// Add an occurrence of `f` from the command line.
+fn record(spec: &Spec, m: &mut Matches, f: &Flag, value: Option<String>) -> Result<(), UsageError> {
+    let at = find(m, f.id)
+    if let Some(ix) = at {
+        if m.entries[ix].source == Source::CommandLine && !f.many && f.kind != Kind::Count {
+            return Err(error::repeated(spec, f))
+        }
+    }
+    let mut parts: Vec<String> = Vec::new()
+    if let Some(v) = value {
+        if !f.delim.is_empty() {
+            for piece in v.split(f.delim) {
+                parts.push(piece.to_string())
+            }
+        } else {
+            parts.push(v)
+        }
+    }
+    for p in parts.iter() {
+        check(spec, f, p)?
+    }
+    match at {
+        Some(ix) => {
+            m.entries[ix].count += 1
+            m.entries[ix].values.extend(parts)
+        }
+        None => m.entries.push(
+            Entry {
+                id: f.id,
+                values: parts,
+                source: Source::CommandLine,
+                count: 1,
+            },
+        )
+    }
+    Ok(())
+}
+
+/// Entry index of the first member of `id` (a flag or a group) that is set explicitly, skipping `skip`.
+fn present(spec: &Spec, m: &Matches, id: &str, skip: &str) -> Option<usize> {
+    for g in spec.groups.iter() {
+        if g.id == id {
+            let mut best: Option<usize> = None
+            for &a in g.args.iter() {
+                if a == skip {
+                    continue
+                }
+                if let Some(ix) = find(m, a) {
+                    if m.entries[ix].source != Source::Default &&
+                        (best.is_none() || ix < best.unwrap()) {
+                        best = Some(ix)
+                    }
+                }
+            }
+            return best
+        }
+    }
+    if id == skip {
+        return None
+    }
+    match find(m, id) {
+        Some(ix) if m.entries[ix].source != Source::Default => Some(ix)
+        _ => None
+    }
+}
+
+fn spec_flag<'a>(spec: &'a Spec, id: &str) -> &'a Flag {
+    &spec.flags[flag_index(spec, id).unwrap()]
+}
+
+/// Display text of a requirement: a flag, or `<--a|--b>` for a group.
+fn requirement(spec: &Spec, id: &str) -> String {
+    for g in spec.groups.iter() {
+        if g.id == id {
+            return error::group_text(spec, g)
+        }
+    }
+    error::shown(spec_flag(spec, id))
+}
+
+/// Environment, defaults, conflicts, requirements.
+fn finish(spec: &Spec, m: &mut Matches, env: Option<&[(&str, &str)]>) -> Result<(), UsageError> {
+    for f in spec.flags.iter() {
+        if find(m, f.id).is_some() {
+            continue
+        }
+        let mut parts: Vec<String> = Vec::new()
+        let mut source = Source::Default
+        if !f.env.is_empty() && f.kind != Kind::Count {
+            if let Some(v) = getenv(env, f.env) {
+                if f.kind == Kind::Bool {
+                    let low = v.to_lowercase()
+                    if low == "0" || low == "false" || low == "f" || low == "no" || low == "n" ||
+                        low == "off" {
+                        continue
+                    }
+                } else if !f.delim.is_empty() {
+                    for piece in v.split(f.delim) {
+                        parts.push(piece.to_string())
+                    }
+                } else {
+                    parts.push(v)
+                }
+                for p in parts.iter() {
+                    check(spec, f, p)?
+                }
+                source = Source::Env
+            }
+        }
+        if source == Source::Default {
+            match f.default {
+                Some(d) => {
+                    if !f.delim.is_empty() {
+                        for piece in d.split(f.delim) {
+                            parts.push(piece.to_string())
+                        }
+                    } else {
+                        parts.push(d.to_string())
+                    }
+                }
+                None => continue
+            }
+        }
+        m.entries.push(
+            Entry {
+                id: f.id,
+                values: parts,
+                source,
+                count: 1,
+            },
+        )
+    }
+    for ei in 0..m.entries.len() {
+        let f = spec_flag(spec, m.entries[ei].id)
+        for vi in 0..m.entries[ei].values.len() {
+            let raw = m.entries[ei].values[vi].clone()
+            m.entries[ei].values[vi] = canonical(f, raw.as_str())
+        }
+    }
+    for ei in 0..m.entries.len() {
+        if m.entries[ei].source == Source::Default {
+            continue
+        }
+        let f = spec_flag(spec, m.entries[ei].id)
+        for &c in f.conflicts.iter() {
+            if let Some(oi) = present(spec, m, c, f.id) {
+                let other = spec_flag(spec, m.entries[oi].id)
+                if oi < ei {
+                    return Err(error::conflict(spec, other, f, &used_except(m, f.id)))
+                }
+                return Err(error::conflict(spec, f, other, &used_except(m, other.id)))
+            }
+        }
+    }
+    for g in spec.groups.iter() {
+        if g.multiple {
+            continue
+        }
+        let mut hits: Vec<usize> = Vec::new()
+        for &a in g.args.iter() {
+            if let Some(ix) = find(m, a) {
+                if m.entries[ix].source != Source::Default {
+                    hits.push(ix)
+                }
+            }
+        }
+        if hits.len() > 1 {
+            hits.sort()
+            let second = spec_flag(spec, m.entries[hits[1]].id)
+            return Err(
+                error::conflict(
+                    spec,
+                    spec_flag(spec, m.entries[hits[0]].id),
+                    second,
+                    &used_except(m, second.id),
+                ),
+            )
+        }
+    }
+    // clap lists options, then groups, then positionals
+    let mut opts: Vec<String> = Vec::new()
+    let mut groups: Vec<String> = Vec::new()
+    let mut pos: Vec<String> = Vec::new()
+    for e in m.entries.iter() {
+        if e.source == Source::Default {
+            continue
+        }
+        for &r in spec_flag(spec, e.id).requires.iter() {
+            if present(spec, m, r, "").is_none() {
+                let text = requirement(spec, r)
+                let bucket = if text.starts_with('<') && flag_index(spec, r).is_none() {
+                    &mut groups
+                } else if is_option(spec_flag(spec, r)) {
+                    &mut opts
+                } else {
+                    &mut pos
+                }
+                if !bucket.contains(&text) {
+                    bucket.push(text)
+                }
+            }
+        }
+    }
+    for f in spec.flags.iter() {
+        if f.required && find(m, f.id).is_none() {
+            let text = error::shown(f)
+            let bucket = if is_option(f) {
+                &mut opts
+            } else {
+                &mut pos
+            }
+            if !bucket.contains(&text) {
+                bucket.push(text)
+            }
+        }
+    }
+    for g in spec.groups.iter() {
+        if g.required && present(spec, m, g.id, "").is_none() {
+            let text = requirement(spec, g.id)
+            if !groups.contains(&text) {
+                groups.push(text)
+            }
+        }
+    }
+    let mut missing: Vec<String> = Vec::new()
+    missing.extend(opts)
+    missing.extend(groups)
+    missing.extend(pos)
+    if !missing.is_empty() {
+        return Err(error::missing_required(spec, &missing, &used_ids(m)))
+    }
+    Ok(())
+}

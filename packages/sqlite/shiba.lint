@@ -1,0 +1,7 @@
+# Warnings this package accepts: `code idiom path count`.
+# `shibac check --update-lint` rewrites this file; a line that matches
+# fewer sites than it records is reported as stale.
+# tests.shiba calls the deprecated query_map and query_map_cached once each,
+# to assert that the old whole-query-abort shape is unchanged while
+# query_map_rows is the per-row API.
+W0003 - src/tests.shiba 2

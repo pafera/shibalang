@@ -1,0 +1,206 @@
+// ! Where an archive's bytes are: in memory, or behind random-access reads,
+// ! so an archive on disk is never held whole.
+use std::io
+
+use pkg::FlateError
+use pkg::Inflater
+use pkg::Status
+use pkg::crc32::Crc32
+
+/// Random access to bytes that are not in memory, such as a file.
+pub trait ReadAt {
+    /// The total length in bytes.
+    fn size(&self) -> u64
+    /// Read up to `buffer.len()` bytes at `offset`; 0 at the end, `None` on
+    /// a failed read.
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Option<usize>
+}
+
+/// An archive's bytes.
+pub struct Source {
+    bytes: Vec<u8>
+    reader: Option<Box<dyn ReadAt>>
+}
+
+impl Source {
+    /// A copy of `bytes`.
+    pub fn memory(bytes: &[u8]) -> Source {
+        Source {
+            bytes: bytes.to_vec(),
+            reader: None,
+        }
+    }
+    /// Whatever `reader` reads.
+    pub fn reader(reader: Box<dyn ReadAt>) -> Source {
+        Source {
+            bytes: Vec::new(),
+            reader: Some(reader),
+        }
+    }
+}
+
+impl ReadAt for Source {
+    fn size(&self) -> u64 {
+        match &self.reader {
+            Some(reader) => reader.size()
+            None => self.bytes.len() as u64
+        }
+    }
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Option<usize> {
+        if let Some(reader) = &self.reader {
+            return reader.read_at(buffer, offset)
+        }
+        let length = self.bytes.len() as u64
+        if offset >= length {
+            return Some(0)
+        }
+        let start = offset as usize
+        let mut count = buffer.len()
+        if count > self.bytes.len() - start {
+            count = self.bytes.len() - start
+        }
+        for i in 0..count {
+            buffer[i] = self.bytes[start + i]
+        }
+        Some(count)
+    }
+}
+
+/// Exactly `count` bytes at `at`, or `None` when they are not all there.
+pub fn fetch<R>(reader: &R, at: u64, count: usize) -> Option<Vec<u8>> where R: ReadAt {
+    let length = reader.size()
+    if at > length || count as u64 > length - at {
+        return None
+    }
+    let mut out = vec![0u8; count]
+    let mut got = 0
+    while got < count {
+        let read = reader.read_at(&mut out[got..count], at + got as u64)?
+        if read == 0 {
+            return None
+        }
+        got += read
+    }
+    Some(out)
+}
+
+/// How much is read from a source at a time.
+pub const CHUNK: usize = 262144
+
+/// How much compressed input the inflater is given at a time. DEFLATE can
+/// expand a thousandfold, so this bounds what one step may produce.
+const INFLATE_STEP: usize = 4096
+
+/// The DEFLATE window: what a back-reference may reach.
+const WINDOW: usize = 32768
+
+/// No limit of the inflater's own; `inflate_to` counts what it writes.
+const UNBOUNDED: usize = 4611686018427387904
+
+/// What `inflate_to` found.
+pub struct Inflated {
+    /// The decompressed length.
+    pub written: u64
+    /// How many bytes of the source the stream took.
+    pub consumed: u64
+    /// The CRC-32 of the decompressed bytes.
+    pub crc: u32
+}
+
+/// Inflate the raw DEFLATE stream that starts at `at` and lies within the
+/// next `available` bytes, writing to `out` and refusing more than `limit`
+/// bytes. Only a window and a chunk are ever in memory.
+pub fn inflate_to<R, W>(reader: &R, at: u64, available: u64, limit: u64, out: &mut W) -> Result<
+    Inflated,
+    FlateError,
+> where R: ReadAt, W: io::Write {
+    let mut inflater = Inflater::new(UNBOUNDED)
+    let mut window: Vec<u8> = Vec::new()
+    let mut crc = Crc32::new()
+    let mut written: u64 = 0
+    let mut taken: u64 = 0
+    let mut done = false
+    while !done {
+        if taken >= available {
+            if let Err(why) = inflater.finish(&mut window) {
+                return Err(why)
+            }
+            done = true
+        } else {
+            let mut count = INFLATE_STEP
+            if count as u64 > available - taken {
+                count = (available - taken) as usize
+            }
+            let chunk = fetch(reader, at + taken, count).ok_or_else(
+                fn() { FlateError::new("the input could not be read") },
+            )?
+            taken += count as u64
+            match inflater.push(chunk.as_slice(), &mut window) {
+                Ok(status) => {
+                    if let Status::Done = status {
+                        done = true
+                    }
+                }
+                Err(why) => return Err(why)
+            }
+        }
+        // Everything but the window goes out; at the end, the window too.
+        let mut flush = 0
+        if done {
+            flush = window.len()
+        } else if window.len() > WINDOW + CHUNK {
+            flush = window.len() - WINDOW
+        }
+        if flush > 0 {
+            written += flush as u64
+            if written > limit {
+                return Err(FlateError::new("the output limit was reached"))
+            }
+            let ready = window.slice(0, flush)
+            crc.update(ready)
+            if let Err(_) = out.write_all(ready) {
+                return Err(FlateError::new("the output could not be written"))
+            }
+            // The tail moves to the front of the same buffer: a new vector
+            // per flush churns large allocations, which macOS's allocator
+            // gives back slowly.
+            let kept = window.len() - flush
+            for i in 0..kept {
+                let byte = window[flush + i]
+                window[i] = byte
+            }
+            window.truncate(kept)
+        }
+    }
+    Ok(
+        Inflated {
+            written,
+            consumed: inflater.consumed() as u64,
+            crc: crc.finish(),
+        },
+    )
+}
+
+/// Copy `count` bytes at `at` to `out`, a chunk at a time; their CRC-32.
+pub fn copy_to<R, W>(reader: &R, at: u64, count: u64, out: &mut W) -> Result<
+    u32,
+    FlateError,
+> where R: ReadAt, W: io::Write {
+    let mut crc = Crc32::new()
+    let mut done: u64 = 0
+    while done < count {
+        let mut step = CHUNK
+        if step as u64 > count - done {
+            step = (count - done) as usize
+        }
+        let chunk = fetch(reader, at + done, step).ok_or_else(
+            fn() { FlateError::new("the input could not be read") },
+        )?
+        crc.update(chunk.as_slice())
+        if let Err(_) = out.write_all(chunk.as_slice()) {
+            return Err(FlateError::new("the output could not be written"))
+        }
+        done += step as u64
+    }
+    Ok(crc.finish())
+}

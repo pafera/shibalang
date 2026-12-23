@@ -1,0 +1,12 @@
+// `unwrap_err` and `expect_err` print the `Ok` value, so `T: Debug`,
+// as in Rust.
+struct NoDbg {}
+
+fn main() {
+    let r: Result<NoDbg, i32> = Err(3)
+    let q: Result<NoDbg, i32> = Err(4)
+    println("{} {}", r.unwrap_err(), q.expect_err("no")) //~ E0744 8:24
+    //~ fix: #[derive(Debug)]
+    //~ E0744 8:40
+    //~ fix: #[derive(Debug)]
+}

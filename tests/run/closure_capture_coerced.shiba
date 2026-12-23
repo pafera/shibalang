@@ -1,0 +1,54 @@
+//! stdout:
+//! arc got a 5
+//! box got b 6
+//! str hi 7
+//! path /tmp/x 8
+//! exit: 0
+// A capture coerced at its use (an unsize, `&String` to `&str`, a path
+// view) is still captured at its own type: the coerced one shifted the
+// fields after it.
+use std::boxed::Box
+use std::path::Path
+use std::path::PathBuf
+use std::sync::Arc
+
+type A = Arc<dyn Fn(&String) -> String + Send + Sync>
+
+type B = Box<dyn Fn(&String) -> String>
+
+fn arc(h: A, x: &i64) {
+    println("arc {} {x}", h(&String::from("a")))
+}
+
+fn boxed(h: B, x: i64) {
+    println("box {} {x}", h(&String::from("b")))
+}
+
+fn text(s: &str, x: &i64) {
+    println("str {s} {x}")
+}
+
+fn path(p: &Path, x: i64) {
+    println("path {} {x}", p.display())
+}
+
+fn main() {
+    let n = 5
+    let h = Arc::new(fn(r: &String) -> String { format("got {r}") })
+    let c = move fn() { arc(h, &n) }
+    c()
+    let m = 6
+    let g = Box::new(fn(r: &String) -> String { format("got {r}") })
+    let c = move fn() { boxed(g, m) }
+    c()
+    let owned = String::from("hi")
+    let s = &owned
+    let k = 7
+    let c = move fn() { text(s, &k) }
+    c()
+    let buf = PathBuf::from("/tmp/x")
+    let p = &buf
+    let j = 8
+    let c = move fn() { path(p, j) }
+    c()
+}

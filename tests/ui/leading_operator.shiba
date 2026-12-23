@@ -1,0 +1,19 @@
+// A line that starts with `.`, `&&` or `||` continues the previous one and
+// warns W0006; the certain fix moves the operator to the line above.
+fn pick() -> i32 {
+    1
+}
+
+fn main() {
+    let value = pick()
+        .to_string() //~ W0006 9:9
+    //~ fix: .
+    let s = 404
+    let e = s == 400
+        || s == 404 //~ W0006 13:9
+    //~ fix: ||
+    let ok = s == 404
+        && s > 0 //~ W0006 16:9
+    //~ fix: &&
+    println("{value} {e} {ok}")
+}

@@ -1,0 +1,55 @@
+// A nested item is independent of the item it is written in, so it
+// may use none of that item's generic parameters (rustc E0401).
+fn statik<T>() -> usize {
+    static X: Option<fn() -> T> = None //~ E0812 4:30
+    1
+}
+
+fn konst<T>() -> usize {
+    const C: Option<T> = None //~ E0812 9:21
+    1
+}
+
+fn nested_fn<T>() -> usize {
+    fn inner(x: T) -> usize { //~ E0812 14:17
+        1
+    }
+    1
+}
+
+// A struct in a body is hoisted to a hidden module, so its `T` is simply not
+// in scope: rustc's E0401 is shibac's E0409 here.
+fn nested_struct<T>() -> usize {
+    struct In {
+        t: T //~ E0409 24:12
+    }
+    1
+}
+
+struct S {}
+impl S {
+    fn new() -> usize {
+        2
+    }
+    fn bad() -> usize {
+        fn inner() -> usize {
+            Self::new() //~ E0812 36:13
+        }
+        1
+    }
+}
+
+// A nested item with its own parameters is fine, as is one that names none.
+fn ok<T>(x: T) -> usize {
+    static Y: Option<fn() -> i32> = None
+    fn inner(n: i32) -> usize {
+        n as usize //~ W0008 46:9
+    }
+    struct Plain {
+        t: i32
+    }
+    let _ = (x, Y, Plain { t: 1 })
+    inner(2)
+}
+
+fn main() {}

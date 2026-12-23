@@ -1,0 +1,23 @@
+//! A resolve error does not hide type errors in items that resolved.
+
+struct P {
+    a: Missing //~ E0409 4:8
+    b: i32
+}
+
+fn bad() -> i32 {
+    nope() //~ E0409 9:5
+}
+
+fn ok() -> i32 {
+    let x: i32 = "s" //~ E0710 13:18
+    0
+}
+
+fn uses(p: P) -> i32 {
+    p.b
+}
+
+fn main() {
+    let y: bool = 1 //~ E0710 22:19
+}

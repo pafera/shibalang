@@ -1,0 +1,51 @@
+//! stdout:
+//! clone outlives the setter: WouldBlock
+//! blocking stream of a non-blocking listener ends: 0
+//! early end true
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io::Read
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+use std::time::Duration
+use std::time::Instant
+
+// Clones share the non-blocking mode, also after the one that set it closes;
+// and a blocking stream whose listener is non-blocking is still woken by a
+// shutdown from another thread.
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let target = format("127.0.0.1:{}", listener.local_addr().unwrap().port())
+    let mut buffer = [0u8; 4]
+    let setter = TcpStream::connect(target.as_str()).unwrap()
+    let _peer = listener.accept().unwrap()
+    let mut clone = setter.try_clone().unwrap()
+    clone.set_read_timeout(Some(Duration::from_secs(5))).unwrap()
+    setter.set_nonblocking(true).unwrap()
+    drop(setter)
+    let start = Instant::now()
+    let failure = clone.read(&mut buffer).unwrap_err()
+    let kind = failure.kind()
+    assert(start.elapsed() < Duration::from_secs(2))
+    println("clone outlives the setter: {kind:?}")
+    let _client = TcpStream::connect(target.as_str()).unwrap()
+    let (mut stream, _) = listener.accept().unwrap()
+    listener.set_nonblocking(true).unwrap()
+    stream.set_nonblocking(false).unwrap()
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap()
+    let killer = stream.try_clone().unwrap()
+    let helper = std::thread::spawn(
+        move fn() {
+            std::thread::sleep(Duration::from_millis(200))
+            killer.shutdown(Shutdown::Both).unwrap()
+        },
+    )
+    let begin = Instant::now()
+    println(
+        "blocking stream of a non-blocking listener ends: {}",
+        stream.read(&mut buffer).unwrap(),
+    )
+    println("early end {}", begin.elapsed() < Duration::from_secs(5))
+    helper.join().unwrap()
+}

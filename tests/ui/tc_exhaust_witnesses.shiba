@@ -1,0 +1,76 @@
+enum E {
+    A
+    B
+    C
+}
+
+fn option_bool(x: Option<bool>) -> i32 {
+    match x { //~ E0330 8:5
+        //~ fix: Some(false) => { todo() }
+        None => { 0 }
+        Some(true) => { 1 }
+    }
+}
+
+fn enum_pair(x: (E, bool)) -> i32 {
+    match x { //~ E0330 16:5
+        //~ fix: (E::C, false) => { todo() }
+        (E::A, _) => { 1 }
+        (E::B, _) => { 2 }
+        (E::C, true) => { 3 }
+    }
+}
+
+fn array(x: [bool; 2]) -> i32 {
+    match x { //~ E0330 25:5
+        //~ fix: [false, false] => { todo() }
+        [true, _] => { 1 }
+        [false, true] => { 2 }
+    }
+}
+
+fn int_pair(x: (u8, bool)) -> i32 {
+    match x { //~ E0330 33:5
+        //~ fix: (_, false) => { todo() }
+        (0..=255, true) => { 1 }
+    }
+}
+
+fn slice(x: &[i32]) -> i32 {
+    match x { //~ E0330 40:5
+        //~ fix: &[] => { todo() }
+        [a, ..] => { *a }
+    }
+}
+
+fn long_slice(x: &[i32]) -> i32 {
+    match x { //~ E0330 47:5
+        //~ fix: &[_, _, ..] => { todo() }
+        [] => { 0 }
+        [a] => { 1 }
+    }
+}
+
+fn float(x: f64) -> i32 {
+    match x { //~ E0330 55:5
+        //~ fix: _ => { todo() }
+        1.0 => { 1 }
+    }
+}
+
+fn character(c: char) -> i32 {
+    match c { //~ E0330 62:5
+        //~ fix: '\0'..='a' => { todo() }
+        'b'..='\u{10ffff}' => { 1 }
+    }
+}
+
+fn ref_option(x: &Option<i32>) -> i32 {
+    match x {
+        Some(n) => { *n }
+        _ => { 0 }
+    }
+}
+
+fn main() {
+}

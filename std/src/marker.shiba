@@ -1,0 +1,125 @@
+use std::boxed::Box
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::collections::BTreeEntry
+use std::collections::Map
+use std::collections::VecDeque
+use std::default::Default
+use std::ffi::CStr
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::option::Option
+use std::panic::Location
+use std::str::Chars
+use std::vec::Vec
+
+/// A type that may be copied bit for bit.
+pub trait Copy: Clone {}
+
+/// A type whose size is known at compile time.
+pub trait Sized {}
+
+/// A type that may be moved to another thread.
+///
+/// An auto trait: a type is `Send` when all its fields are. Raw pointers,
+/// `Rc` and lock guards are not.
+pub unsafe trait Send {}
+
+/// A type that may be shared between threads: `&T` is `Send`.
+///
+/// An auto trait: a type is `Sync` when all its fields are. Raw pointers,
+/// `Rc`, `Cell`, `RefCell` and `Receiver` are not.
+pub unsafe trait Sync {}
+
+/// A type that holds no borrow shorter than the whole program, Rust's
+/// `'static` bound. The compiler decides it; no impl may claim it.
+pub trait Static {}
+
+// The `std` types whose raw pointers own what they point at.
+unsafe impl<T> Send for Box<T> where T: ?Sized + Send {}
+
+unsafe impl<T> Sync for Box<T> where T: ?Sized + Sync {}
+
+unsafe impl<T> Send for Vec<T> where T: Send {}
+
+unsafe impl<T> Sync for Vec<T> where T: Sync {}
+
+unsafe impl<T> Send for VecDeque<T> where T: Send {}
+
+unsafe impl<T> Sync for VecDeque<T> where T: Sync {}
+
+unsafe impl<K, V> Send for Map<K, V> where K: Send, V: Send {}
+
+unsafe impl<K, V> Sync for Map<K, V> where K: Sync, V: Sync {}
+
+unsafe impl<K, V> Send for BTreeEntry<K, V> where K: Send, V: Send {}
+
+unsafe impl<K, V> Sync for BTreeEntry<K, V> where K: Sync, V: Sync {}
+
+unsafe impl<'a> Send for Chars<'a> {}
+
+unsafe impl<'a> Sync for Chars<'a> {}
+
+unsafe impl Send for CStr {}
+
+unsafe impl Sync for CStr {}
+
+unsafe impl Send for Location {}
+
+unsafe impl Sync for Location {}
+
+/// A zero-sized marker that a type owns or uses a `T` it does not store.
+pub struct PhantomData<T>
+
+impl<T> Clone for PhantomData<T> {
+    fn clone(&self) -> PhantomData<T> {
+        PhantomData
+    }
+}
+
+impl<T> Copy for PhantomData<T> {}
+
+impl<T> Default for PhantomData<T> {
+    fn default() -> PhantomData<T> {
+        PhantomData
+    }
+}
+
+impl<T> Debug for PhantomData<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("PhantomData<")
+        formatter.write_str(intrinsics::type_name::<T>())
+        formatter.write_str(">")
+    }
+}
+
+impl<T> PartialEq for PhantomData<T> {
+    fn eq(&self, other: &PhantomData<T>) -> bool {
+        true
+    }
+}
+
+impl<T> Eq for PhantomData<T> {}
+
+impl<T> PartialOrd for PhantomData<T> {
+    fn partial_cmp(&self, other: &PhantomData<T>) -> Option<Ordering> {
+        Some(Ordering::Equal)
+    }
+}
+
+impl<T> Ord for PhantomData<T> {
+    fn cmp(&self, other: &PhantomData<T>) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl<T> Hash for PhantomData<T> {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {}
+}

@@ -1,0 +1,18 @@
+struct S {
+    x: i32
+}
+
+impl S {
+    fn bump(&mut self) {
+        self.x += 1
+    }
+}
+
+fn main() {
+    let mut s = S { x: 0 }
+    let mut m = &mut s
+    let r = &m
+    r.bump() //~ E0809 15:5
+    let rr = &&m
+    rr.bump() //~ E0809 17:5
+}

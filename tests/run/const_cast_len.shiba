@@ -1,0 +1,34 @@
+//! stdout:
+//! 256 8 12 3 5 2 44 7
+// `as`, and `len` of a constant slice, array or `str`, in a constant.
+const A: usize = u8::MAX as usize + 1
+
+const B: usize = u8::BITS as usize
+
+const K: u32 = 3
+
+const C: i64 = K as i64 * 4
+
+const ITEMS: [&str; 3] = ["a", "b", "c"]
+
+const D: usize = ITEMS.len()
+
+const NAME: &str = "hello"
+
+const E: usize = NAME.len()
+
+const BYTES: &[u8] = b"ab"
+
+const F: usize = BYTES.len()
+
+const G: u8 = 300i64 as u8
+
+const fn total(items: &[i64]) -> usize {
+    items.len() + K as usize + 1
+}
+
+const H: usize = total(&[1, 2, 3])
+
+fn main() {
+    println("{A} {B} {C} {D} {E} {F} {G} {H}")
+}

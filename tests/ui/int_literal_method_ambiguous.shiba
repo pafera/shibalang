@@ -1,0 +1,46 @@
+// A method call on an integer literal whose type is still open is
+// rustc's E0689 — shibac's code for it is E0722 (`type annotations needed`).
+// Rust's rule: the receiver is `{integer}`/`{float}` and the method exists
+// only as an inherent one on the primitives (`wrapping_add`, `pow`, `shl`).
+// A trait's method for every integer (`Ord::min`, `Clone::clone`) is not
+// ambiguous, and an expected type does not settle it either — rustc probes
+// the method first (`let x: u32 = 1.shl(5)` is E0689).
+fn reject() -> i64 {
+    let x = 250 //~ E0722 10:5
+    x.wrapping_add(10)
+}
+
+// Accepted: the suffix names the type.
+fn suffixed() -> u8 {
+    1u8.wrapping_add(255)
+}
+
+// Accepted: an annotation names the type before the call.
+fn annotated() -> u8 {
+    let x: u8 = 250
+    x.wrapping_add(10)
+}
+
+// Accepted: a later line's annotation pins it, as rustc's inference does.
+fn pinned() -> u8 {
+    let x = 250
+    let z: u8 = x
+    x.wrapping_add(z)
+}
+
+// Rejected: `abs` is inherent on the signed types only, so no
+// trait settles it. `any`, not `all`, is the quantifier.
+fn signed_only() -> i32 {
+    let a = -3 //~ E0722 35:5
+    a.abs()
+}
+
+// Accepted: `min`/`max` come from `Ord`, so the method is not ambiguous.
+fn trait_method() -> i64 {
+    3.min(4) + 5.max(6)
+}
+
+fn main() {
+    println("{} {} {} {}", reject(), suffixed(), annotated(), pinned())
+    println("{} {}", trait_method(), signed_only())
+}

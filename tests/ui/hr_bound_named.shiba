@@ -1,0 +1,68 @@
+// A lifetime a bound names (`T: From<&'a str>`, `F: Fn(&'a str) -> T`)
+// is the fn's own, so it outlives the body: an argument in its position
+// cannot borrow a local.
+fn annotated<'a, T>() -> T where T: From<&'a str> {
+    let s = format("secret-{}", 42)
+    let r: &'a str = s.as_str()
+    T::from(r) //~ E0805 7:5
+}
+
+fn store<'a, T, F>(slot: &mut Option<T>, mk: F) where F: Fn(&'a str) -> T {
+    let s = format("secret-{}", 42)
+    *slot = Some(mk(s.as_str())) //~ E0805 12:18
+}
+
+fn in_closure<'a, F>(f: F) where F: Fn(&'a str) {
+    let c = fn() {
+        let s = format("secret-{}", 42)
+        f(s.as_str()) //~ E0805 18:9
+    }
+    c()
+}
+
+fn closure_let<'a, T>() -> T where T: From<&'a str> {
+    let s = format("secret-{}", 42)
+    let f = fn() -> T {
+        let r: &'a str = s.as_str()
+        T::from(r) //~ E0805 27:9
+    }
+    f()
+}
+
+fn pair<'a, T>(x: &'a str) -> T where T: From<&'a str> {
+    let s = format("secret-{}", 42)
+    let p: (&'a str, &'a str) = (x, s.as_str())
+    T::from(p.1) //~ E0805 35:5
+}
+
+trait Put<X> {
+    fn put(&mut self, x: X)
+}
+
+fn put_local<'a, P>(p: &mut P) where P: Put<&'a str> {
+    let s = format("secret-{}", 42)
+    let r: &'a str = s.as_str()
+    p.put(r) //~ E0805 45:5
+}
+
+// Behind an elided `&`, the referent holds what must outlive `'a`.
+struct Wrap<'a> { s: &'a str }
+
+trait Look<X> {
+    fn look(&self, x: &X) -> usize
+}
+
+fn behind<'a, T>(t: T, keep: &'a str) -> usize where T: Look<Wrap<'a>> {
+    let s = format("secret-{}", 42)
+    let ok = Wrap { s: keep }
+    let n = t.look(&ok)
+    let bad = Wrap { s: s.as_str() }
+    n + t.look(&bad) //~ E0805 60:9
+}
+
+fn main() {
+    let a: &str = annotated()
+    let mut o: Option<&str> = None
+    store(&mut o, fn(x) { x })
+    println("{a}{}", o.unwrap())
+}

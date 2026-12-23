@@ -1,0 +1,15 @@
+[package]
+name = "image"
+version = "0.1.0"
+description = "image decoding and resizing matching the Rust image crate: PNG, JPEG, GIF, BMP and WebP"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+flate = { path = "../flate" }
+
+[dev_dependencies]
+digest = { path = "../digest" }
+
+[profile.dev]
+# release-style Cranelift inlining for the tests (debug checks kept).
+opt = 2

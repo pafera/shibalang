@@ -1,0 +1,34 @@
+//! stdout:
+//! moved 1
+//! boxed string, long enough to live on the heap
+//! 7 7
+//! end
+//! drop 1
+//! exit: 0
+use std::boxed::Box
+use std::ops::Drop
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn main() {
+    // `*b` moves the value out: the box is freed, its value dropped once.
+    let b = Box::new(N { id: 1 })
+    let n = *b
+    println("moved {}", n.id)
+    let s = Box::new(String::from("boxed string, long enough to live on the heap"))
+    let text = *s
+    println("{text}")
+    // A `Copy` value is read, and the box keeps it.
+    let k = Box::new(7)
+    let seven = *k
+    println("{seven} {}", *k)
+    println("end")
+}

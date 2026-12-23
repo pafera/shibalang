@@ -1,0 +1,103 @@
+// A trait's `Self` has a region variable, so a default method boxing
+// `self` into `Box<dyn Debug>` owes `Self: 'static`, as a parameter does.
+use std::fmt::Debug
+
+trait Boxes: Debug + Sized {
+    fn boxed(self) -> Box<dyn Debug> {
+        Box::new(self)
+//~ E0805 7:9
+    }
+}
+
+trait BoxesStatic: Debug + Sized + 'static {
+    fn boxed(self) -> Box<dyn Debug> {
+        Box::new(self)
+    }
+}
+
+trait BoxesWhere: Debug + Sized {
+    fn boxed<'a>(self) -> Box<dyn Debug + 'a> where Self: 'a {
+        Box::new(self)
+    }
+
+    fn boxed_static<'a>(self) -> Box<dyn Debug> where Self: 'a {
+        Box::new(self)
+//~ E0805 24:9
+    }
+}
+
+trait BoxesFor<'x>: Debug + Sized + 'x {
+    fn boxed(self) -> Box<dyn Debug + 'x> {
+        Box::new(self)
+    }
+
+    fn boxed_static(self) -> Box<dyn Debug> {
+        Box::new(self)
+//~ E0805 35:9
+    }
+}
+
+trait BoxesInClosure: Debug + Sized {
+    fn boxed(self) -> Box<dyn Debug> {
+        let c = move fn() -> Box<dyn Debug> { Box::new(self) }
+        c()
+//~ E0805 43:9
+    }
+}
+
+// A supertrait's lifetime bound is `Self`'s too.
+trait Outlives<'x>: Debug + Sized + 'x {}
+
+trait Inherits<'x>: Outlives<'x> {
+    fn boxed(self) -> Box<dyn Debug + 'x> {
+        Box::new(self)
+    }
+
+    fn boxed_static(self) -> Box<dyn Debug> {
+        Box::new(self)
+//~ E0805 57:9
+    }
+}
+
+// Supertrait lifetimes map through the bound's arguments.
+trait Swapped<'x, 'y>: Debug + Sized + 'y {}
+
+trait Unswaps<'p, 'q>: Swapped<'q, 'p> {
+    fn boxed(self) -> Box<dyn Debug + 'p> {
+        Box::new(self)
+    }
+
+    fn boxed_q(self) -> Box<dyn Debug + 'q> {
+        Box::new(self)
+//~ E0805 71:9
+    }
+}
+
+trait StaticArg: Outlives<'static> {
+    fn boxed(self) -> Box<dyn Debug> {
+        Box::new(self)
+    }
+}
+
+// A where-clause or a parameter's bound reaches its trait's lifetime too.
+trait BoxesIfOutlives: Debug + Sized {
+    fn boxed<'x>(self) -> Box<dyn Debug + 'x> where Self: Outlives<'x> {
+        Box::new(self)
+    }
+
+    fn boxed_static<'x>(self) -> Box<dyn Debug> where Self: Outlives<'x> {
+        Box::new(self)
+//~ E0805 89:9
+    }
+}
+
+fn param_boxed<'x, T>(t: T) -> Box<dyn Debug + 'x> where T: Outlives<'x> {
+    Box::new(t)
+}
+
+fn param_boxed_static<'x, T>(t: T) -> Box<dyn Debug> where T: Outlives<'x> {
+    Box::new(t)
+//~ E0805 99:5
+}
+
+fn main() {}

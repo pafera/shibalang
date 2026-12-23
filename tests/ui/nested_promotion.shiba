@@ -1,0 +1,34 @@
+//! A nested borrow of a constant expression is promoted to `'static`
+//! too, so `&&()` is a `&'static &'static ()`. A borrow of a local is not.
+
+fn takes_nested(_: &'static &'static ()) {}
+fn takes_three(_: &'static &'static &'static ()) {}
+
+fn nested() {
+    takes_nested(&&())
+}
+
+fn triple() {
+    takes_three(&&&())
+}
+
+fn returned() -> &'static &'static () {
+    &&()
+}
+
+// A field of a promoted constant is promotable too.
+struct S {
+    v: u8
+}
+fn takes_field(_: &'static &'static u8) {}
+fn field() {
+    takes_field(&(&S { v: 1 }.v))
+}
+
+// Kept: a local is not promotable, so a borrow of one is still E0805.
+fn local(local: ()) {
+    takes_nested(&(&local)) //~ E0805 30:18
+//~ E0805 30:5
+}
+
+fn main() {}

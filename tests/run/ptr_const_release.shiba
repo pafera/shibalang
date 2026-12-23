@@ -1,0 +1,17 @@
+//! release
+//! stdout:
+//! true true 8
+// A raw pointer constant, built with LLVM.
+const P: *const u8 = 0 as *const u8
+
+const Q: *mut u8 = 0usize as *mut u8
+
+const R: *const u8 = 8usize as *const u8
+
+fn null(p: *mut u8) -> bool {
+    p.is_null()
+}
+
+fn main() {
+    println("{} {} {}", P.is_null(), null(Q), R as usize)
+}

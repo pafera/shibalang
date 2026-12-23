@@ -1,0 +1,23 @@
+//! stdout:
+//! 2 1 0
+//! 1
+//! exit: 0
+// An item and a captureless closure join as a `fn` pointer.
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn dec(x: i64) -> i64 {
+    x - 1
+}
+
+fn main() {
+    let a = [inc, dec]
+    let b = if false { inc } else { fn(x: i64) { x } }
+    println("{} {} {}", a[0](1), b(1), a[1](1))
+    let c = match 1 {
+        0 => inc
+        _ => fn(x: i64) { x },
+    }
+    println("{}", c(1))
+}

@@ -1,0 +1,43 @@
+// What the program was compiled for, as values: `if consts::OS == "macos"`.
+// `#[cfg(target_os = "..")]` removes code; these choose at run time.
+/// The operating system: `"macos"`, `"linux"`, `"windows"`, `"wasi"`, or
+/// `"unknown"`.
+#[cfg(target_os = "macos")]
+pub const OS: &str = "macos"
+
+#[cfg(target_os = "linux")]
+pub const OS: &str = "linux"
+
+#[cfg(target_os = "windows")]
+pub const OS: &str = "windows"
+
+#[cfg(target_os = "wasi")]
+pub const OS: &str = "wasi"
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "wasi")))]
+pub const OS: &str = "unknown"
+
+/// The processor architecture: `"aarch64"`, `"x86_64"`, `"wasm32"`, or
+/// `"unknown"`.
+#[cfg(target_arch = "aarch64")]
+pub const ARCH: &str = "aarch64"
+
+#[cfg(target_arch = "x86_64")]
+pub const ARCH: &str = "x86_64"
+
+#[cfg(target_arch = "wasm32")]
+pub const ARCH: &str = "wasm32"
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32")))]
+pub const ARCH: &str = "unknown"
+
+/// The family the operating system belongs to: `"unix"`, `"windows"` or
+/// `"wasm"`.
+#[cfg(target_os = "windows")]
+pub const FAMILY: &str = "windows"
+
+#[cfg(target_os = "wasi")]
+pub const FAMILY: &str = "wasm"
+
+#[cfg(not(any(target_os = "windows", target_os = "wasi")))]
+pub const FAMILY: &str = "unix"

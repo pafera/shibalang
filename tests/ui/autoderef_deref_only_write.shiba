@@ -1,0 +1,50 @@
+// Autoderef writes through `DerefMut` at every user step; a `Deref`-only
+// step anywhere in the chain is refused (SPEC §5.8).
+
+use std::ops::Deref
+use std::ops::DerefMut
+
+struct Node {
+    value: i64
+}
+
+impl Node {
+    fn bump(&mut self) {
+        self.value += 1
+    }
+}
+
+struct Inner {
+    node: Node
+}
+
+impl Deref for Inner {
+    type Target = Node
+    fn deref(&self) -> &Node {
+        &self.node
+    }
+}
+
+struct Outer {
+    inner: Inner
+}
+
+impl Deref for Outer {
+    type Target = Inner
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl DerefMut for Outer {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+}
+
+fn main() {
+    let mut o = Outer { inner: Inner { node: Node { value: 1 } } }
+    println(format("{}", o.value))
+    o.value = 2 //~ E0809 48:5
+    o.bump() //~ E0809 49:5
+}

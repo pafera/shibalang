@@ -1,0 +1,43 @@
+// A where-predicate on a type that is not a bare parameter, `Wr<T>: O<'x>`:
+// checked at the call, assumed in the body (rustc: np_ok accepts; the rest E0277/E0599/E0310).
+use std::fmt::Debug
+
+trait O<'x>: Debug + Sized + 'x {}
+
+#[derive(Debug)]
+struct Wr<T>(T)
+
+impl<'x> O<'x> for Wr<i32> {}
+
+fn f<'x, T>(t: T) -> Box<dyn Debug + 'x> where T: Debug, Wr<T>: O<'x> {
+    Box::new(t)
+}
+
+fn f_static<'x, T>(t: T) -> Box<dyn Debug> where T: Debug, Wr<T>: O<'x> {
+    Box::new(t)
+//~ E0805 17:5
+}
+
+fn caller() -> Box<dyn Debug> {
+    f::<i32>(1)
+}
+
+fn caller_unmet() -> Box<dyn Debug> {
+    f::<u8>(1)
+//~ E0744 26:5
+}
+
+trait Show {
+    fn show(&self) -> String
+}
+
+fn assumed<T>(w: Wr<T>) -> String where Wr<T>: Show {
+    w.show()
+}
+
+fn unassumed<T>(w: Wr<T>) -> String {
+    w.show()
+//~ E0715 39:7
+}
+
+fn main() {}

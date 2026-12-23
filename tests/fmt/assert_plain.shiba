@@ -1,0 +1,6 @@
+fn main() {
+    let n = 1
+    assert(n > 1)
+    assert(n > 1, "why")
+    assert(!true)
+}

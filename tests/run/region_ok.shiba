@@ -1,0 +1,40 @@
+//! stdout:
+//! k a a ab 1 x
+//! a 1 2 b
+//! k y
+// The nearest programs to `tests/ui/region_*` that hold.
+use std::cell::Cell
+use std::collections::HashMap
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn get1<T, G: Get<T>>(g: G) -> T { g.get() }
+fn g<'a, T: From<&'a str>>(x: &'a String) -> T { T::from(x.as_str()) }
+fn mk<'a>(s: &'a str) -> &'a str { get1(W { x: s }) }
+fn lit(x: &str) -> &'static str { if x.is_empty() { "e" } else { "a" } }
+fn held() -> &'static str { lit(String::from("z").as_str()) }
+fn push<'a>(v: &mut Vec<&'a str>, s: &'a str) { let mut f = fn(x) { v.push(x) }; f(s); f("b") }
+fn cell<'a>(c: &'a Cell<&'static str>) -> &'a str { c.get() }
+fn shrink<'a>(x: Vec<&'static str>) -> Vec<&'a str> { x }
+fn one<'a>(x: &'a str) -> &'a str { x }
+fn two<'a>(x: &'a str, y: &str) -> &'a str { x }
+// A declared `'a: 'b` holds inside the fn's closure too.
+fn caps<'a, 'b>(x: &'a str, y: &'b str) -> &'b str where 'a: 'b { let f = fn() -> &'b str { x }; f() }
+
+fn main() {
+    let s = String::from("k")
+    let y = String::from("y")
+    let k: &str = g(&s)
+    let a = W { x: "a" }
+    let mut v = Vec::new()
+    push(&mut v, "a")
+    let mut m: HashMap<i64, &str> = HashMap::new()
+    m.entry(1).or_insert(s.as_str())
+    println("{k} {} {} {} {} {}", a.sl(), mk("a"), v.concat(), m.len(), shrink(vec!["x"])[0])
+    let f: fn(&str) -> &str = one
+    let h: fn(&str, &str) -> &str = two
+    println("{} {} {} {}", held(), f("1"), h("2", "3"), cell(&Cell::new("b")))
+    println("{} {}", caps(s.as_str(), "c"), y)
+}

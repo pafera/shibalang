@@ -1,0 +1,707 @@
+//! macOS user notifications with action buttons and a response callback,
+//! over `UNUserNotificationCenter`.
+//!
+//! The Objective-C side is plain C over the runtime (`csrc/shiba_usernotify.c`),
+//! as `packages/webview` does, so a program using this package compiles no
+//! `.m` file. A category carries the actions a notification offers (Approve,
+//! a text-input Reply, ...); a `Response` says which notification was acted
+//! on, which action -- including the system default (the app was opened from
+//! the notification) and dismiss, which `DEFAULT_ACTION` and `DISMISS_ACTION`
+//! spell -- and, for a text-input action, what the user typed.
+//!
+//! **A bundle and a run loop are requirements, not options.**
+//! `UNUserNotificationCenter.currentNotificationCenter` throws
+//! `NSInternalInconsistencyException` in a process with no bundle
+//! (`[[NSBundle mainBundle] bundleIdentifier]` is nil), so the C side checks
+//! the identifier before touching the centre and every call answers
+//! `Err(NotifyError::Unavailable(..))` instead of crashing. A bare test binary
+//! is unbundled by construction and always gets that `Err`. Responses are
+//! delivered by the system to the delegate, so they arrive only while the
+//! process runs a run loop (`NSApplication`'s, say); with no loop turning,
+//! nothing is presented or answered.
+//!
+//! A response payload is decoded by the pure `decode_response` below, which
+//! reads the bytes `csrc/shiba_usernotify.c` writes, so the decode is tested
+//! in the gate with no bundle and no centre. The response closure's box is
+//! leaked into the C side deliberately (webview's pattern): a delegate may
+//! run it any number of times over the process's life, so no call owns it.
+use std::alloc
+use std::boxed::Box
+use std::ffi::CString
+use std::marker::Static
+use std::mem::align_of
+use std::mem::size_of
+use std::ptr
+use std::result::Result as StdResult
+use std::string::String
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::vec::Vec
+
+#[cfg(target_os = "macos")]
+import c "shiba_usernotify.h" as ffi
+
+/// How many bytes of an error message the C side writes.
+const ERR_CAP: usize = 256
+
+/// The statuses `csrc/shiba_usernotify.h` returns.
+const UN_OK: i32 = 0
+
+const UN_UNAVAILABLE: i32 = 1
+
+const UN_NOT_AUTHORIZED: i32 = 2
+
+/// `shiba_un_authorization_status`'s distinct answer for "no bundle" (-2),
+/// apart from its generic -1 failure, so `authorization_status` classifies
+/// on the code instead of matching the error text.
+const AUTH_UNAVAILABLE: i32 = -2
+
+/// The system action when the user opened the app from the notification:
+/// `UNNotificationDefaultActionIdentifier`.
+pub const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier"
+
+/// The system action when the user dismissed the notification:
+/// `UNNotificationDismissActionIdentifier`.
+pub const DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier"
+
+/// Why a call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotifyError {
+    /// No centre to talk to: this process has no bundle (see the module docs),
+    /// or, off macOS, no UserNotifications at all.
+    Unavailable(String)
+    /// The user has not authorized this app (or denied it).
+    NotAuthorized(String)
+    /// Anything else the centre answered.
+    Other(String)
+}
+
+impl std::fmt::Display for NotifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        match self {
+            NotifyError::Unavailable(msg) => f.write_str(
+                &format("notifications unavailable: {msg}"),
+            )
+            NotifyError::NotAuthorized(msg) => f.write_str(
+                &format("notifications not authorized: {msg}"),
+            )
+            NotifyError::Other(msg) => f.write_str(&format("notification error: {msg}"))
+        }
+    }
+}
+
+impl std::error::Error for NotifyError {}
+
+pub type Result<T> = std::result::Result<T, NotifyError>
+
+/// One button a notification can offer.
+///
+/// A text-input action shows an inline field: `button_title` is the field's
+/// submit button ("Send") and `placeholder` its prompt. Both are ignored
+/// unless `text_input`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionSpec {
+    pub identifier: String
+    pub title: String
+    pub text_input: bool
+    pub button_title: String
+    pub placeholder: String
+}
+
+impl ActionSpec {
+    /// A plain button: no text field.
+    pub fn new(identifier: &str, title: &str) -> ActionSpec {
+        ActionSpec {
+            identifier: String::from(identifier),
+            title: String::from(title),
+            text_input: false,
+            button_title: String::new(),
+            placeholder: String::new(),
+        }
+    }
+    /// A button that opens an inline text field, submitting with
+    /// `button_title` under the `placeholder` prompt.
+    pub fn text_input(
+        identifier: &str,
+        title: &str,
+        button_title: &str,
+        placeholder: &str,
+    ) -> ActionSpec {
+        ActionSpec {
+            identifier: String::from(identifier),
+            title: String::from(title),
+            text_input: true,
+            button_title: String::from(button_title),
+            placeholder: String::from(placeholder),
+        }
+    }
+}
+
+/// A named set of actions. Attached to a notification by its identifier (a
+/// `RequestSpec`'s `category`), so a waiting notification can carry Approve
+/// and Reply while a finished one carries nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategorySpec {
+    pub identifier: String
+    pub actions: Vec<ActionSpec>
+}
+
+/// One immediate notification to schedule: no trigger, so it presents at once
+/// (replacing any pending request with the same identifier, as the centre
+/// does). `category` is a registered `CategorySpec` identifier, or `None` for
+/// a notification with no action buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestSpec {
+    pub identifier: String
+    pub title: String
+    pub body: String
+    pub category: Option<String>
+    pub sound: bool
+}
+
+/// What the user did with a notification.
+///
+/// `action_identifier` is the chosen action's identifier, `DEFAULT_ACTION`
+/// when the app was opened from the notification, or `DISMISS_ACTION` when
+/// it was dismissed -- the three are always distinguishable. `user_text` is
+/// `Some` only for a text-input action the user submitted text with; it is
+/// `None` for every other action, including a dismissal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub identifier: String
+    pub action_identifier: String
+    pub user_text: Option<String>
+}
+
+/// The centre's authorization state, as `UNAuthorizationStatus` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthStatus {
+    /// The user has not been asked yet.
+    NotDetermined
+    /// The user refused.
+    Denied
+    /// Authorized: notifications may be scheduled.
+    Authorized
+    /// Quietly authorized (provisional): scheduled, but delivered silently.
+    Provisional
+}
+
+/// Why a response payload did not decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The payload ended `offset` bytes in.
+    Truncated(usize)
+    /// Bytes were left over after the third member.
+    Trailing(usize)
+    /// The text-input flag was not 0, 1 or 2.
+    BadFlag(u8)
+    /// A member's bytes were not UTF-8.
+    NotUtf8(usize)
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) {
+        match self {
+            DecodeError::Truncated(offset) => f.write_str(
+                &format("response payload ended at byte {offset}"),
+            )
+            DecodeError::Trailing(offset) => f.write_str(
+                &format("response payload has bytes left at {offset}"),
+            )
+            DecodeError::BadFlag(flag) => f.write_str(
+                &format("response payload has text flag {flag}, not 0 or 1"),
+            )
+            DecodeError::NotUtf8(offset) => f.write_str(
+                &format("response member at byte {offset} is not UTF-8"),
+            )
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// Read a u32 length from `bytes` at `*at`, moving `*at` past it.
+fn read_u32(bytes: &[u8], at: &mut usize) -> StdResult<u32, DecodeError> {
+    if *at + 4 > bytes.len() {
+        return Err(DecodeError::Truncated(*at))
+    }
+    let found = u32::from_le_bytes([bytes[*at], bytes[*at + 1], bytes[*at + 2], bytes[*at + 3]])
+    *at += 4
+    Ok(found)
+}
+
+/// Read one length-prefixed UTF-8 member.
+fn read_text(bytes: &[u8], at: &mut usize) -> StdResult<String, DecodeError> {
+    let len = read_u32(bytes, at)? as usize
+    // `checked_add`: a payload claiming a 0xffffffff length would wrap on a
+    // 32-bit `usize` and pass a bounds test that then sliced out of range.
+    let end = match at.checked_add(len) {
+        Some(found) => found
+        None => return Err(DecodeError::Truncated(*at))
+    }
+    if end > bytes.len() {
+        return Err(DecodeError::Truncated(*at))
+    }
+    match std::str::from_utf8(&bytes[*at..end]) {
+        Ok(text) => {
+            *at = end
+            Ok(String::from(text))
+        }
+        Err(_) => Err(DecodeError::NotUtf8(*at))
+    }
+}
+
+/// Decode a response payload `csrc/shiba_usernotify.c` wrote: the
+/// notification identifier, the action identifier, a text flag (0 no text,
+/// 1 the text follows, 2 a text-input submission whose text the system
+/// reports as nil), and -- iff the flag is 1 -- the text a text-input
+/// action carried. Every length is checked, so a truncated or hostile
+/// payload is an `Err`, never a read past the buffer.
+pub fn decode_response(bytes: &[u8]) -> StdResult<Response, DecodeError> {
+    let mut at = 0
+    let identifier = read_text(bytes, &mut at)?
+    let action_identifier = read_text(bytes, &mut at)?
+    if at >= bytes.len() {
+        return Err(DecodeError::Truncated(at))
+    }
+    let flag = bytes[at]
+    at += 1
+    if flag > 2 {
+        return Err(DecodeError::BadFlag(flag))
+    }
+    let user_text = if flag == 1 {
+        Some(read_text(bytes, &mut at)?)
+    } else if flag == 2 {
+        // A text-input action whose `userText` the system reports as nil:
+        // submitted, with no text to carry. `Some("")` keeps it apart from
+        // a plain action's `None`.
+        Some(String::new())
+    } else {
+        None
+    }
+    if at != bytes.len() {
+        return Err(DecodeError::Trailing(at))
+    }
+    Ok(Response { identifier, action_identifier, user_text })
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    let bytes = value.to_le_bytes()
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(bytes[at])
+        at += 1
+    }
+}
+
+fn push_text(out: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes()
+    push_u32(out, u32::saturating_from(bytes.len()))
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(bytes[at])
+        at += 1
+    }
+}
+
+/// Encode `response` as the C side writes it (see the header there). The
+/// encoder the decoder is tested against; the C encoder and this one agree by
+/// construction, and `src/tests.shiba` pins both against hand-built bytes.
+pub fn encode_response(response: &Response) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    push_text(&mut out, &response.identifier)
+    push_text(&mut out, &response.action_identifier)
+    match &response.user_text {
+        Some(text) => {
+            out.push(1)
+            push_text(&mut out, text)
+        }
+        None => out.push(0)
+    }
+    out
+}
+
+/// The text of a NUL-terminated message the C side wrote.
+fn error_text(buffer: &[u8]) -> String {
+    let mut end = 0
+    while end < buffer.len() && buffer[end] != 0 {
+        end += 1
+    }
+    String::from_utf8_lossy(&buffer[..end]).to_string()
+}
+
+/// A `CString` for a call that cannot fail: the NUL is replaced, because a
+/// title or identifier with an interior NUL is not worth an error of its own.
+fn cstring(text: &str) -> CString {
+    match CString::new(text) {
+        Ok(found) => found
+        Err(_) => {
+            let scrubbed: String = text.chars().map(
+                fn(c) {
+                    if c == '\0' {
+                        ' '
+                    } else {
+                        c
+                    }
+                },
+            ).collect()
+            match CString::new(&scrubbed) {
+                Ok(found) => found
+                Err(_) => CString::new("").unwrap()
+            }
+        }
+    }
+}
+
+/// Map a C status onto the error the caller sees.
+fn notify_error(status: i32, buffer: &[u8]) -> NotifyError {
+    let text = error_text(buffer)
+    match status {
+        UN_UNAVAILABLE => NotifyError::Unavailable(text)
+        UN_NOT_AUTHORIZED => NotifyError::NotAuthorized(text)
+        _ => NotifyError::Other(text)
+    }
+}
+
+/// The flat string table `shiba_un_set_categories` reads: per category its
+/// identifier and action count as text, then per action the identifier,
+/// title, text-input flag as text, and -- for a text-input action only -- the
+/// button title and placeholder. Pure, so the shape C walks is tested here.
+fn category_table(categories: &[CategorySpec]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    let mut at = 0
+    while at < categories.len() {
+        let category = &categories[at]
+        out.push(category.identifier.clone())
+        out.push(String::from(format("{}", category.actions.len())))
+        let mut i = 0
+        while i < category.actions.len() {
+            let action = &category.actions[i]
+            out.push(action.identifier.clone())
+            out.push(action.title.clone())
+            out.push(
+                if action.text_input {
+                    String::from("1")
+                } else {
+                    String::from("0")
+                },
+            )
+            if action.text_input {
+                out.push(action.button_title.clone())
+                out.push(action.placeholder.clone())
+            }
+            i += 1
+        }
+        at += 1
+    }
+    out
+}
+
+/// How many flat rows `shiba_un_set_categories` walks for `categories`: the
+/// C side's `count` is a row count, not a category count -- passing
+/// `categories.len()` there stops it partway through the first category (or
+/// walks it past the table when there are several).
+fn category_row_count(categories: &[CategorySpec]) -> usize {
+    category_table(categories).len()
+}
+
+// ---- the response callback ----------------------------------------------
+/// The one installed response closure. Leaked on install (see the module
+/// docs); `None` until then.
+struct Responder { run: Option<Box<dyn Fn(Response) + Send + Sync>> }
+
+unsafe impl Send for Responder {}
+
+unsafe impl Sync for Responder {}
+
+/// The installed closure's address, 0 until one is installed. (A `*mut T` in
+/// a `OnceLock` is not `Sync` in shibalang, so the address rides in an atomic
+/// instead; the box it names is leaked and never freed.)
+static RESPONDER: AtomicUsize = AtomicUsize::new(0)
+
+static INSTALLED: AtomicBool = AtomicBool::new(false)
+
+/// The response hook: decode the payload and hand the response to the
+/// closure. A payload that does not decode is dropped, never half-read.
+#[cfg(target_os = "macos")]
+fn on_response_payload(ctx: *mut u8, bytes: *const u8, len: i32) {
+    if len <= 0 || bytes.is_null() {
+        return
+    }
+    let payload = unsafe {
+        std::slice::from_raw_parts(bytes, len as usize)
+    }
+    let response = match decode_response(payload) {
+        Ok(found) => found
+        Err(_) => return
+    }
+    let _ = ctx
+    let slot = RESPONDER.load()
+    if slot != 0 {
+        let responder = unsafe {
+            &*(slot as *const Responder)
+        }
+        match &responder.run {
+            Some(handle) => handle(response)
+            None => {}
+        }
+    }
+}
+
+/// Install the delegate that receives every notification response, once, for
+/// the process's life; later calls keep the first closure. The closure runs
+/// on whichever thread the system delivers the response on (with a run loop
+/// turning, the main thread), so it must be `Send + Sync`.
+///
+/// Returns whether a delegate is installed. In an unbundled process there is
+/// no centre to install one on, so this answers `false` and installs nothing;
+/// the closure is kept, and a later call -- once bundled -- installs it.
+pub fn on_response<F>(cb: F) -> bool where F: Fn(Response) + Send + Sync + Static {
+    if INSTALLED.load() {
+        return true
+    }
+    let slot = Box::leak(Box::new(Responder { run: Some(Box::new(cb)) })) as *mut Responder
+    RESPONDER.store(slot as usize)
+    #[cfg(target_os = "macos")]
+    {
+        let installed = unsafe {
+            ffi::shiba_un_set_response(ptr::null_mut(), on_response_payload)
+        }
+        if installed != 0 {
+            INSTALLED.store(true)
+            return true
+        }
+    }
+    // No install (unbundled, off macOS, or a concurrent install won): take
+    // the box back rather than leak it per failed call. Only clear and
+    // reclaim while `RESPONDER` still names this box; a concurrent thread
+    // that installed its own keeps its (leaked) box.
+    if RESPONDER.load() == slot as usize {
+        RESPONDER.store(0)
+        let reclaimed = unsafe {
+            ptr::read(slot)
+        }
+        unsafe {
+            alloc::dealloc(slot as *mut u8, size_of::<Responder>(), align_of::<Responder>())
+        }
+        drop(reclaimed)
+    }
+    false
+}
+
+/// Whether a response delegate is installed.
+pub fn has_response_handler() -> bool {
+    INSTALLED.load()
+}
+
+// ---- macOS ---------------------------------------------------------------
+/// Ask Alert|Sound authorization, synchronously: `Ok(true)` granted,
+/// `Ok(false)` the user refused or the system has not answered yes. Blocks
+/// the calling thread up to 10 s awaiting the system's answer, so call off
+/// the main thread.
+///
+/// `Err(NotifyError::Unavailable(..))` in an unbundled process, where the
+/// centre would throw (see the module docs).
+#[cfg(target_os = "macos")]
+pub fn request_authorization() -> Result<bool> {
+    let mut granted: i32 = 0
+    let mut err: Vec<u8> = vec![0u8; ERR_CAP]
+    let status = unsafe {
+        ffi::shiba_un_request_authorization(
+            &mut granted as *mut i32,
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    if status != UN_OK {
+        return Err(notify_error(status, &err))
+    }
+    Ok(granted != 0)
+}
+
+/// The centre's current authorization state.
+#[cfg(target_os = "macos")]
+pub fn authorization_status() -> Result<AuthStatus> {
+    let mut err: Vec<u8> = vec![0u8; ERR_CAP]
+    let value = unsafe {
+        ffi::shiba_un_authorization_status(err.as_mut_ptr(), ERR_CAP as i32)
+    }
+    match value {
+        0 => Ok(AuthStatus::NotDetermined)
+        1 => Ok(AuthStatus::Denied)
+        2 => Ok(AuthStatus::Authorized)
+        3 => Ok(AuthStatus::Provisional)
+        // -2: no bundle (availability), classified on the code. -1 and any
+        // other failure: the C side filled `err` naming why.
+        AUTH_UNAVAILABLE => Err(NotifyError::Unavailable(error_text(&err)))
+        _ => Err(NotifyError::Other(error_text(&err)))
+    }
+}
+
+/// Whether one action of each kind builds through the C shim; needs no bundle.
+#[cfg(target_os = "macos")]
+pub fn actions_build() -> bool {
+    unsafe {
+        ffi::shiba_un_probe_action(0) == 1 && ffi::shiba_un_probe_action(1) == 1
+    }
+}
+
+/// Replace the centre's categories with `categories`. Every notification
+/// naming a category identifier gets that category's actions. The count
+/// handed to C is the flat table's row count, which is what C walks.
+#[cfg(target_os = "macos")]
+pub fn set_categories(categories: &[CategorySpec]) -> Result<()> {
+    let table = category_table(categories)
+    let mut cstrings: Vec<CString> = Vec::new()
+    let mut at = 0
+    while at < table.len() {
+        cstrings.push(cstring(&table[at]))
+        at += 1
+    }
+    let mut pointers: Vec<*const u8> = Vec::new()
+    at = 0
+    while at < cstrings.len() {
+        pointers.push(cstrings[at].as_ptr())
+        at += 1
+    }
+    let mut err: Vec<u8> = vec![0u8; ERR_CAP]
+    let status = unsafe {
+        ffi::shiba_un_set_categories(
+            if pointers.is_empty() {
+                ptr::null()
+            } else {
+                pointers.as_ptr()
+            },
+            i32::saturating_from(category_row_count(categories)),
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    if status != UN_OK {
+        return Err(notify_error(status, &err))
+    }
+    Ok(())
+}
+
+/// Schedule `request` for immediate delivery (a nil trigger).
+///
+/// Blocks the calling thread: two sequential waits, up to 10 s for the
+/// authorization answer and up to 10 s more for the add completion -- 20 s
+/// worst case. Call off the main thread if it must stay responsive.
+///
+/// `Err(NotifyError::NotAuthorized(..))` when the user has not authorized
+/// this app; `Err(NotifyError::Unavailable(..))` unbundled.
+#[cfg(target_os = "macos")]
+pub fn add(request: &RequestSpec) -> Result<()> {
+    let identifier = cstring(&request.identifier)
+    let title = cstring(&request.title)
+    let body = cstring(&request.body)
+    let category = match &request.category {
+        Some(found) => cstring(found)
+        None => cstring("")
+    }
+    let mut err: Vec<u8> = vec![0u8; ERR_CAP]
+    let status = unsafe {
+        ffi::shiba_un_add(
+            identifier.as_ptr(),
+            title.as_ptr(),
+            body.as_ptr(),
+            category.as_ptr(),
+            if request.sound {
+                1
+            } else {
+                0
+            },
+            err.as_mut_ptr(),
+            ERR_CAP as i32,
+        )
+    }
+    if status != UN_OK {
+        return Err(notify_error(status, &err))
+    }
+    Ok(())
+}
+
+/// Remove the pending request named `identifier`.
+#[cfg(target_os = "macos")]
+pub fn remove_pending(identifier: &str) -> Result<()> {
+    remove_with(identifier, true)
+}
+
+/// Remove the delivered notification named `identifier`.
+#[cfg(target_os = "macos")]
+pub fn remove_delivered(identifier: &str) -> Result<()> {
+    remove_with(identifier, false)
+}
+
+#[cfg(target_os = "macos")]
+fn remove_with(identifier: &str, pending: bool) -> Result<()> {
+    let text = cstring(identifier)
+    let mut err: Vec<u8> = vec![0u8; ERR_CAP]
+    let status = if pending {
+        unsafe {
+            ffi::shiba_un_remove_pending(text.as_ptr(), err.as_mut_ptr(), ERR_CAP as i32)
+        }
+    } else {
+        unsafe {
+            ffi::shiba_un_remove_delivered(text.as_ptr(), err.as_mut_ptr(), ERR_CAP as i32)
+        }
+    }
+    if status != UN_OK {
+        return Err(notify_error(status, &err))
+    }
+    Ok(())
+}
+
+// ---- every other platform ----------------------------------------------
+//
+// The C side is UserNotifications through the Objective-C runtime, so there is
+// nothing to link on a host that has neither. The header is not imported
+// there (the `#[cfg]` above `import c`), the pure decoder and the spec types
+// still compile, and every call answers `Err` naming the platform (webview's
+// shape).
+/// The error every fallible call answers with off macOS.
+#[cfg(not(target_os = "macos"))]
+fn platform_error() -> NotifyError {
+    NotifyError::Unavailable(
+        format(
+            "usernotify is unsupported on {}: UNUserNotificationCenter needs macOS",
+            std::env::consts::OS,
+        ),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_authorization() -> Result<bool> {
+    Err(platform_error())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn authorization_status() -> Result<AuthStatus> {
+    Err(platform_error())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn actions_build() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_categories(_categories: &[CategorySpec]) -> Result<()> {
+    Err(platform_error())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn add(_request: &RequestSpec) -> Result<()> {
+    Err(platform_error())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_pending(_identifier: &str) -> Result<()> {
+    Err(platform_error())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_delivered(_identifier: &str) -> Result<()> {
+    Err(platform_error())
+}

@@ -1,0 +1,19 @@
+//! stdout:
+//! 7 4 14
+// A closure that captures nothing is the function it lowers to, so it is a
+// `fn` pointer where one is wanted: a struct field, a call argument, and an
+// argument written inline.
+struct Table {
+    f: fn(i64) -> i64
+}
+
+fn twice(g: fn(i64) -> i64) -> i64 {
+    g(1) + g(1)
+}
+
+fn main() {
+    let inline = twice(fn(x: i64) -> i64 { x + 6 })
+    let t = Table { f: fn(x: i64) -> i64 { x + 1 } }
+    let g = t.f
+    println("{} {} {inline}", g(6), twice(fn(x: i64) -> i64 { x + 1 }))
+}

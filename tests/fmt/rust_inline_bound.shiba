@@ -1,0 +1,24 @@
+fn id<T: Copy>(value: T) -> T {
+    return value
+}
+
+struct Plain<T> { value: T }
+
+impl<T: Ord> Plain<T> {
+    fn bigger(&self, other: &Plain<T>) -> bool {
+        return self.value > other.value
+    }
+}
+
+fn pick<T>(a: T, b: T) -> T where T: Ord {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn main() {
+    let a = id(1)
+    let p = Plain { value: a }
+    return
+}

@@ -1,0 +1,47 @@
+// An array literal coerces only its *first* element, as rustc's
+// `check_expr_array` does. `g` is a `for<'x> fn(&'x str) -> &'x str`, so it
+// narrows to the instance the annotation names; a later `g` keeps its own
+// higher-ranked type and must already be the instance, so it is E0710.
+
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn first_then_instance<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let a: [fn(&'a str) -> &'a str; 2] = [g, h]
+    a[0](s)
+}
+
+fn instance_then_higher<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let a: [fn(&'a str) -> &'a str; 2] = [h, g] //~ E0710 18:46
+    a[0](s)
+}
+
+fn higher_then_higher<'a>(s: &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let a: [fn(&'a str) -> &'a str; 2] = [g, g] //~ E0710 24:46
+    a[0](s)
+}
+
+// Two instances agree, so no coercion is needed at all.
+fn both_instances<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 2] = [h, h]
+    a[0](s)
+}
+
+// The tuple and call-argument shapes already agreed and still do.
+fn tuple_and_call<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let t = (g, h)
+    let u: fn(&'a str) -> &'a str = g
+    let _ = u
+    t.0(s)
+}
+
+fn main() {
+    println("{}", first_then_instance("x", id))
+    println("{}", both_instances("x", id))
+    println("{}", tuple_and_call("x", id))
+}

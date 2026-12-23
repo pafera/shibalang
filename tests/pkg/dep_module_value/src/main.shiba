@@ -1,0 +1,10 @@
+use parsing::parse as dep_parse
+use parsing::parse::Extra
+
+pub use pkg::parse::parse
+
+fn main() {
+    println("{} {} {}", parsing::parse("abc"), parsing::twice("ab"), Extra(7).0)
+    println("{} {}", dep_parse("abcd"), dep_parse::Extra(2).0)
+    println("{} {}", pkg::parse("a,b,c"), pkg::parse::LIMIT)
+}

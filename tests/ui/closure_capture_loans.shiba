@@ -1,0 +1,39 @@
+// A closure body sees the loans of its captures: a reference moved
+// in, or a local captured by reference, is not `'static` there.
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+fn moved_in() -> usize {
+    let s = String::from("a")
+    let r = s.as_str()
+    let f = move fn() -> usize { keep(r) } //~ E0805 10:34
+    f()
+}
+
+fn by_ref() -> usize {
+    let s = String::from("a")
+    let f = fn() -> usize { keep(s.as_str()) } //~ E0805 16:29
+    f()
+}
+
+fn returned() -> usize {
+    let s = String::from("a")
+    let r = s.as_str()
+    let f = move fn() -> &'static str { r } //~ E0805 23:39
+    let x = f()
+    drop(s) //~ E0804 25:5
+    x.len()
+}
+
+fn stored() -> usize {
+    let mut out: Vec<&'static str> = Vec::new()
+    let s = String::from("a")
+    let mut f = fn() { out.push(s.as_str()) } //~ E0805 32:24
+    f()
+    out.len()
+}
+
+fn main() {
+    println("{}", moved_in() + by_ref() + returned() + stored())
+}

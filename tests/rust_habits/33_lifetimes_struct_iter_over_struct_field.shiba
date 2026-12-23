@@ -1,0 +1,24 @@
+//! stdout:
+//! Some('b') b
+//! exit: 0
+
+struct Parser<'a> {
+    src: &'a str,
+    pos: usize,
+}
+impl<'a> Parser<'a> {
+    fn new(src: &'a str) -> Self {
+        Parser { src, pos: 0 }
+    }
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+}
+fn main() {
+    let mut p = Parser::new("ab");
+    p.pos += 1;
+    println!("{:?} {}", p.peek(), p.rest());
+}

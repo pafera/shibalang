@@ -1,0 +1,275 @@
+// ! The VP8L inverse transforms of image-webp 0.2.4 (`lossless_transform.rs`) on ARGB words:
+// ! byte lanes are added with masks, so no lane carries into its neighbour.
+/// Per-lane wrapping add.
+#[inline]
+pub fn add(a: u32, b: u32) -> u32 {
+    let ag = (a & 4278255360).wrapping_add(b & 4278255360)
+    let rb = (a & 16711935) + (b & 16711935)
+    (ag & 4278255360) | (rb & 16711935)
+}
+
+/// Per-lane `(a + b) / 2`.
+#[inline]
+fn avg2(a: u32, b: u32) -> u32 {
+    (a & b) + (((a ^ b) & 4278124286) >> 1)
+}
+
+#[inline]
+fn lane(p: u32, i: u32) -> i32 {
+    ((p >> i * 8) & 255) as i32
+}
+
+#[inline]
+fn clamp8(v: i32) -> u32 {
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u32
+    }
+}
+
+/// Predictor 11: the left or top pixel, whichever is nearer to the gradient.
+#[inline]
+fn select(l: u32, t: u32, tl: u32) -> u32 {
+    let mut pl = 0
+    let mut pt = 0
+    for i in 0..4 {
+        let (a, b, c) = (lane(l, i), lane(t, i), lane(tl, i))
+        pl += (b - c).abs()
+        pt += (a - c).abs()
+    }
+    if pl < pt {
+        l
+    } else {
+        t
+    }
+}
+
+/// Predictor 12 and 13 on one pixel.
+#[inline]
+fn clamp_full(l: u32, t: u32, tl: u32) -> u32 {
+    let mut out = 0u32
+    for i in 0..4 {
+        out |= clamp8(lane(l, i) + lane(t, i) - lane(tl, i)) << i * 8
+    }
+    out
+}
+
+#[inline]
+fn clamp_half(a: u32, b: u32) -> u32 {
+    let mut out = 0u32
+    for i in 0..4 {
+        let x = lane(a, i)
+        out |= clamp8(x + (x - lane(b, i)) / 2) << i * 8
+    }
+    out
+}
+
+/// The top-right neighbour: the row above, and for the last pixel the first of this row.
+#[inline]
+fn top_right(prev: &[u32], cur: &[u32], x: usize) -> u32 {
+    if x + 1 < prev.len() {
+        prev[x + 1]
+    } else {
+        cur[0]
+    }
+}
+
+/// `apply_predictor_transform`.
+#[inline(never)]
+pub fn predictor(data: &mut [u32], width: usize, height: usize, bits: u32, modes: &[u32]) {
+    let bxs = width + (1usize << bits) - 1 >> bits
+    data[0] = data[0].wrapping_add(4278190080)
+    for x in 1..width {
+        data[x] = add(data[x], data[x - 1])
+    }
+    for y in 1..height {
+        data[y * width] = add(data[y * width], data[(y - 1) * width])
+    }
+    for y in 1..height {
+        let row = y * width
+        let (above, rest) = data.split_at_mut(row)
+        let prev = &above[row - width..]
+        let cur = &mut rest[..width]
+        let mrow = &modes[(y >> bits) * bxs..(y >> bits) * bxs + bxs]
+        for bx in 0..bxs {
+            let mode = (mrow[bx] >> 8) & 255
+            let x0 = (bx << bits).max(1)
+            let x1 = (bx + 1 << bits).min(width)
+            if mode == 0 {
+                for x in x0..x1 {
+                    cur[x] = cur[x].wrapping_add(4278190080)
+                }
+            } else if mode == 1 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], l)
+                    cur[x] = l
+                }
+            } else if mode == 2 {
+                for x in x0..x1 {
+                    cur[x] = add(cur[x], prev[x])
+                }
+            } else if mode == 3 {
+                for x in x0..x1 {
+                    cur[x] = add(cur[x], top_right(prev, cur, x))
+                }
+            } else if mode == 4 {
+                for x in x0..x1 {
+                    cur[x] = add(cur[x], prev[x - 1])
+                }
+            } else if mode == 5 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], avg2(avg2(l, top_right(prev, cur, x)), prev[x]))
+                    cur[x] = l
+                }
+            } else if mode == 6 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], avg2(l, prev[x - 1]))
+                    cur[x] = l
+                }
+            } else if mode == 7 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], avg2(l, prev[x]))
+                    cur[x] = l
+                }
+            } else if mode == 8 {
+                for x in x0..x1 {
+                    cur[x] = add(cur[x], avg2(prev[x - 1], prev[x]))
+                }
+            } else if mode == 9 {
+                for x in x0..x1 {
+                    cur[x] = add(cur[x], avg2(prev[x], top_right(prev, cur, x)))
+                }
+            } else if mode == 10 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    let a = avg2(l, prev[x - 1])
+                    let b = avg2(prev[x], top_right(prev, cur, x))
+                    l = add(cur[x], avg2(a, b))
+                    cur[x] = l
+                }
+            } else if mode == 11 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], select(l, prev[x], prev[x - 1]))
+                    cur[x] = l
+                }
+            } else if mode == 12 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], clamp_full(l, prev[x], prev[x - 1]))
+                    cur[x] = l
+                }
+            } else if mode == 13 {
+                let mut l = cur[x0 - 1]
+                for x in x0..x1 {
+                    l = add(cur[x], clamp_half(avg2(l, prev[x]), prev[x - 1]))
+                    cur[x] = l
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn delta(t: u32, c: u32) -> u32 {
+    let t = (t & 255) as u8 as i8
+    let c = (c & 255) as u8 as i8
+    ((t as i32 * c as i32) as u32) >> 5
+}
+
+/// `apply_color_transform`.
+#[inline(never)]
+pub fn color(data: &mut [u32], width: usize, bits: u32, tf: &[u32]) {
+    let bxs = width + (1usize << bits) - 1 >> bits
+    let height = data.len() / width
+    for y in 0..height {
+        let row = y * width
+        let trow = (y >> bits) * bxs
+        for bx in 0..bxs {
+            let t = tf[trow + bx]
+            let red_to_blue = (t >> 16) & 255
+            let green_to_blue = (t >> 8) & 255
+            let green_to_red = t & 255
+            let end = (row + (bx + 1 << bits)).min(row + width)
+            for i in row + (bx << bits)..end {
+                let p = data[i]
+                let green = (p >> 8) & 255
+                let mut red = (p >> 16) & 255
+                let mut blue = p & 255
+                red += delta(green_to_red, green)
+                blue += delta(green_to_blue, green)
+                blue += delta(red_to_blue, red)
+                data[i] = (p & 4278255360) | ((red & 255) << 16) | (blue & 255)
+            }
+        }
+    }
+}
+
+/// `apply_subtract_green_transform`.
+#[inline(never)]
+pub fn subtract_green(data: &mut [u32]) {
+    for i in 0..data.len() {
+        let p = data[i]
+        let g = (p >> 8) & 255
+        let rb = (p & 16711935) + ((g << 16) | g) & 16711935
+        data[i] = (p & 4278255360) | rb
+    }
+}
+
+/// `apply_color_indexing_transform`: the packed `data` (`ceil(width / n)` per row) grows to
+/// `width x height`, rows from the last, indices past the table are 0.
+#[inline(never)]
+pub fn color_index(data: &mut Vec<u32>, width: usize, height: usize, size: usize, table: &[u32]) {
+    let mut pal: Vec<u32> = Vec::with_capacity(256)
+    let zeros: [u32; 256] = [0; 256]
+    pal.extend_from_slice(zeros.slice(0, 256))
+    for i in 0..size {
+        pal[i] = table[i]
+    }
+    let wbits = if size <= 2 {
+        3u32
+    } else if size <= 4 {
+        2
+    } else if size <= 16 {
+        1
+    } else {
+        0
+    }
+    let total = width * height
+    let zero_block: [u32; 1024] = [0; 1024]
+    while data.len() < total {
+        let k = (total - data.len()).min(1024)
+        data.extend_from_slice(zero_block.slice(0, k))
+    }
+    if wbits == 0 {
+        for i in 0..total {
+            data[i] = pal[((data[i] >> 8) & 255) as usize]
+        }
+        return
+    }
+    let per = 1usize << wbits
+    let each = 8 >> wbits
+    let imask = (1u32 << each) - 1
+    let pw = width + per - 1 >> wbits
+    let mut packed: Vec<u8> = Vec::with_capacity(pw)
+    let mut y = height
+    while y > 0 {
+        y -= 1
+        packed.clear()
+        for i in 0..pw {
+            packed.push(((data[y * pw + i] >> 8) & 255) as u8)
+        }
+        let out = y * width
+        for x in 0..width {
+            let k = ((packed[x >> wbits] as u32) >> (x & per - 1) as u32 * each) & imask
+            data[out + x] = pal[k as usize]
+        }
+    }
+}

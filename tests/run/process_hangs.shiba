@@ -1,0 +1,112 @@
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! cat true 0
+//! echo 100
+//! fast true
+//! dir / NotFound
+//! accept true
+//! exit: 0
+//! wasm: skip processes and networking (P0007 stubs on wasm32-wasip1)
+// `output` with piped stdin returns, the pipes of one spawn don't leak
+// into a child spawned at the same time, `current_dir` runs and reports a
+// missing program, and `accept_timeout` can hand out fd 0.
+
+use std::net::TcpListener
+use std::net::TcpStream
+use std::process::Child
+use std::process::Command
+use std::process::Stdio
+use std::thread
+use std::thread::Scope
+use std::time::Duration
+use std::time::Instant
+
+extern "c" {
+    fn close(fd: i32) -> i32
+}
+
+/// Run `echo hi` 50 times; the number of runs that printed it.
+fn echoes() -> i32 {
+    let mut count = 0
+    let mut index = 0
+    while index < 50 {
+        let mut echo = Command::new("echo")
+        echo.arg("hi")
+        let output = echo.output().unwrap()
+        if output.stdout.len() == 3 {
+            count += 1
+        }
+        index += 1
+    }
+    count
+}
+
+fn main() {
+    let mut cat = Command::new("cat")
+    cat.stdin(Stdio::piped())
+    let output = cat.output().unwrap()
+    println("cat {} {}", output.status.success(), output.stdout.len())
+    let mut first = 0
+    let mut second = 0
+    let mut into_first = &mut first
+    let mut into_second = &mut second
+    thread::scope(fn(scope: &Scope) {
+        scope.spawn(fn() {
+            *into_first = echoes()
+        })
+        *into_second = echoes()
+    })
+    println("echo {}", first + second)
+    // Long-lived children spawned while `echoes` runs must not hold its
+    // stdout pipes open: a leak would stall a read for 30 s.
+    let start = Instant::now()
+    let mut sleepers: Vec<Child> = Vec::new()
+    let mut into_sleepers = &mut sleepers
+    let mut lines = 0
+    let mut into_lines = &mut lines
+    thread::scope(fn(scope: &Scope) {
+        scope.spawn(fn() {
+            let mut index = 0
+            while index < 20 {
+                let mut slow = Command::new("sleep")
+                slow.arg("30")
+                into_sleepers.push(slow.spawn().unwrap())
+                thread::sleep(Duration::from_millis(10))
+                index += 1
+            }
+        })
+        *into_lines = echoes()
+    })
+    let elapsed = start.elapsed().as_millis_u64()
+    let mut index = 0
+    while index < sleepers.len() {
+        let _killed = sleepers.as_mut_slice()[index].kill()
+        let _reaped = sleepers.as_mut_slice()[index].wait()
+        index += 1
+    }
+    println("fast {}", lines == 50 && elapsed < 15000)
+    // `current_dir` takes the fork/exec fallback where `posix_spawn` can't
+    // `chdir`; an exec failure still comes back as an error.
+    let mut here = Command::new("pwd")
+    here.current_dir("/")
+    let shown = here.output().unwrap()
+    let mut missing = Command::new("shiba-no-such-program")
+    missing.current_dir("/")
+    let kind = match missing.output() {
+        Ok(_) => {
+            String::from("ran")
+        }
+        Err(error) => {
+            format("{:?}", error.kind())
+        }
+    }
+    println("dir {} {kind}", String::from_utf8_lossy(shown.stdout.as_slice()).trim())
+    // With fd 0 closed the accepted connection takes it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let _client = TcpStream::connect_addr(listener.local_addr().unwrap()).unwrap()
+    unsafe {
+        close(0)
+    }
+    let accepted = listener.accept_timeout(Duration::from_secs(1)).unwrap()
+    println("accept {}", accepted.is_some())
+}

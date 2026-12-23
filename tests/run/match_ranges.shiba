@@ -1,0 +1,26 @@
+//! stdout:
+//! low
+//! mid
+//! mid
+//! high
+//! exit: 0
+fn bucket(n: i32) -> &'static str {
+    match n {
+        1 | 2 => {
+            "low"
+        }
+        3..=5 => {
+            "mid"
+        }
+        _ => {
+            "high"
+        }
+    }
+}
+
+fn main() {
+    println("{}", bucket(2))
+    println("{}", bucket(3))
+    println("{}", bucket(5))
+    println("{}", bucket(9))
+}

@@ -1,0 +1,150 @@
+use std::fmt::Formatter
+use std::io
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Light {
+    Red
+    Green
+    Yellow
+    Flashing
+}
+
+enum Event {
+    Tick
+    Fault
+    Reset
+    Status
+}
+
+impl Display for Light {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Light::Red => {
+                formatter.write_str("Red")
+            }
+            Light::Green => {
+                formatter.write_str("Green")
+            }
+            Light::Yellow => {
+                formatter.write_str("Yellow")
+            }
+            Light::Flashing => {
+                formatter.write_str("Flashing")
+            }
+        }
+    }
+}
+
+impl Light {
+    fn duration(self) -> u32 {
+        match self {
+            Light::Red => {
+                4
+            }
+            Light::Green => {
+                3
+            }
+            Light::Yellow => {
+                1
+            }
+            Light::Flashing => {
+                0
+            }
+        }
+    }
+    fn next(self) -> Light {
+        match self {
+            Light::Red => {
+                Light::Green
+            }
+            Light::Green => {
+                Light::Yellow
+            }
+            Light::Yellow => {
+                Light::Red
+            }
+            Light::Flashing => {
+                Light::Flashing
+            }
+        }
+    }
+}
+
+struct Machine {
+    light: Light
+    t: u32
+    spent: u32
+    transitions: u32
+}
+
+impl Machine {
+    fn change(&mut self, to: Light) {
+        println("t={} {} -> {to}", self.t, self.light)
+        self.light = to
+        self.spent = 0
+        self.transitions += 1
+    }
+    fn handle(&mut self, event: Event) {
+        match (self.light, event) {
+            (Light::Flashing, Event::Tick) => {
+                self.t += 1
+            }
+            (light, Event::Tick) => {
+                self.t += 1
+                self.spent += 1
+                if self.spent == light.duration() {
+                    self.change(light.next())
+                }
+            }
+            (Light::Flashing, Event::Fault) => {
+                println("t={} ignored fault", self.t)
+            }
+            (_, Event::Fault) => {
+                self.change(Light::Flashing)
+            }
+            (Light::Flashing, Event::Reset) => {
+                self.change(Light::Red)
+            }
+            (_, Event::Reset) => {
+                println("t={} ignored reset", self.t)
+            }
+            (Light::Flashing, Event::Status) => {
+                println("t={} Flashing", self.t)
+            }
+            (light, Event::Status) => {
+                println("t={} {light} {}/{}", self.t, self.spent, light.duration())
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut m = Machine {
+        light: Light::Red,
+        t: 0,
+        spent: 0,
+        transitions: 0,
+    }
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let words: Vec<&str> = text.split(" ").collect()
+        let command = words[0]
+        if command == "tick" {
+            m.handle(Event::Tick)
+        } else if command == "wait" {
+            let n = words[1].parse::<u32>().unwrap()
+            for _ in 0..n {
+                m.handle(Event::Tick)
+            }
+        } else if command == "fault" {
+            m.handle(Event::Fault)
+        } else if command == "reset" {
+            m.handle(Event::Reset)
+        } else if command == "status" {
+            m.handle(Event::Status)
+        } else {
+            panic("unknown event")
+        }
+    }
+    println("final {} t={} transitions {}", m.light, m.t, m.transitions)
+}

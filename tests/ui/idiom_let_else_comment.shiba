@@ -1,0 +1,33 @@
+// `W0008` `let_else` over arms with comments between them: the comments go
+// into the `else` block.
+fn first(items: &Vec<i32>) -> i32 {
+    let found = match items.first() {
+        // the usual case
+        Some(found) => found
+        // empty: nothing to add
+        None => return 0
+    }
+    *found
+}
+
+fn last(items: &Vec<i32>) -> i32 {
+    let found = match items.last() {
+        // nothing there
+        None => {
+            return -1
+        }
+        // a value
+        Some(found) => found
+    }
+    *found
+}
+
+fn main() {
+    let items = vec![3, 4]
+    println("{} {}", first(&items), last(&items))
+}
+//~ W0008 4:23
+//~ fix: Some(found) =
+//~ fix-ok
+//~ W0008 14:23
+//~ fix: Some(found) =

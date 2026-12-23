@@ -1,0 +1,74 @@
+//! stdout:
+//! Point { x: 0, y: 0 } 4 6
+//! true true
+//! exit: 0
+
+#![allow(dead_code)]
+#![allow(clippy::needless_return)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[allow(clippy::derivable_impls)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[inline]
+#[must_use]
+fn double(n: i32) -> i32 {
+    n * 2
+}
+
+#[inline(always)]
+fn triple(n: i32) -> i32 {
+    n * 3
+}
+
+#[cfg(unix)]
+fn family() -> &'static str {
+    "unix"
+}
+
+#[cfg(windows)]
+fn family() -> &'static str {
+    "windows"
+}
+
+#[cfg(target_os = "macos")]
+fn os() -> &'static str {
+    "mac"
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os() -> &'static str {
+    "other"
+}
+
+#[allow(clippy::too_many_lines)]
+fn main() {
+    #[allow(unused_variables)]
+    let unused = 5;
+    let p = Point::default();
+    println!("{:?} {} {}", p, double(2), triple(2));
+    println!("{} {}", family().len() >= 4, os().len() > 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubles() {
+        assert_eq!(double(2), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn panics() {
+        panic!("boom");
+    }
+
+    #[test]
+    #[ignore]
+    fn slow() {}
+}

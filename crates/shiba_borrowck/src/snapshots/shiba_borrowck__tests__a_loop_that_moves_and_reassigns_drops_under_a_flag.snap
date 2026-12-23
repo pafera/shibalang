@@ -1,0 +1,127 @@
+---
+source: crates/shiba_borrowck/src/tests.rs
+expression: "elaborated(&source, \"f\")"
+---
+body {
+    let mut _0: ();
+    let _1: i32; // n
+    let mut _2: ();
+    let mut _3: i32; // i
+    let mut _4: S; // a
+    let mut _5: S;
+    let mut _6: ();
+    let mut _7: ();
+    let mut _8: bool;
+    let mut _9: bool;
+    let mut _10: ();
+    let mut _11: S;
+    let mut _12: ();
+    let mut _13: ();
+    let mut _14: i32;
+    let mut _15: (i32, bool);
+    let mut _16: bool;
+    let mut _17: bool;
+    let mut _18: bool;
+    let mut _19: bool;
+
+    bb0: {
+        StorageLive(_17);
+        _17 = const false;
+        StorageLive(_18);
+        _18 = const false;
+        _19 = const false;
+        StorageLive(_2);
+        StorageLive(_3);
+        _3 = const 0i32;
+        StorageLive(_4);
+        StorageLive(_5);
+        _5 = S { n: const 1i32 };
+        _4 = move _5;
+        _17 = const true;
+        StorageDead(_5);
+        StorageLive(_6);
+        StorageLive(_7);
+        goto -> bb1;
+    }
+
+    bb1: {
+        StorageLive(_8);
+        StorageLive(_9);
+        _9 = Lt(copy _3, copy _1);
+        _8 = move _9;
+        StorageDead(_9);
+        switchInt(copy _8) -> [1: bb2, otherwise: bb5];
+    }
+
+    bb2: {
+        StorageLive(_10);
+        StorageLive(_11);
+        _11 = S { n: const 2i32 };
+        _18 = const true;
+        _19 = const true;
+        switchInt(copy _17) -> [0: bb4, otherwise: bb3];
+    }
+
+    bb3: {
+        _17 = const false;
+        drop(_4) -> bb4;
+    }
+
+    bb4: {
+        _19 = const false;
+        _4 = move _11;
+        _18 = const false;
+        _17 = const true;
+        _10 = const ();
+        StorageDead(_10);
+        StorageDead(_11);
+        _18 = const false;
+        StorageLive(_12);
+        _17 = const false;
+        _12 = call const fn consume(move _4) -> bb8;
+    }
+
+    bb5: {
+        _6 = const ();
+        StorageDead(_6);
+        StorageDead(_8);
+        StorageDead(_7);
+        switchInt(copy _17) -> [0: bb7, otherwise: bb6];
+    }
+
+    bb6: {
+        _17 = const false;
+        drop(_4) -> bb7;
+    }
+
+    bb7: {
+        StorageDead(_4);
+        _17 = const false;
+        StorageDead(_3);
+        _2 = const ();
+        _0 = move _2;
+        return;
+    }
+
+    bb8: {
+        StorageDead(_12);
+        StorageLive(_13);
+        StorageLive(_14);
+        StorageLive(_15);
+        _15 = CheckedAdd(copy _3, const 1i32);
+        StorageLive(_16);
+        _16 = move _15.1;
+        assert(!move _16, "P0002") -> bb9;
+    }
+
+    bb9: {
+        _14 = move _15.0;
+        _3 = move _14;
+        _13 = const ();
+        StorageDead(_13);
+        StorageDead(_14);
+        StorageDead(_16);
+        StorageDead(_15);
+        goto -> bb1;
+    }
+}

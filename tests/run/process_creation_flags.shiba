@@ -1,0 +1,46 @@
+//! wasm: skip process spawning (a P0007 stub on wasm32-wasip1)
+//! stdout:
+//! recorded 134217728 0
+//! no-window status 3
+//! ored env yes
+//! ored group 4
+// `Command::creation_flags` (Windows `dwCreationFlags`, ignored elsewhere). The flags are
+// recorded, a child started with CREATE_NO_WINDOW still runs and reports its status, and they are
+// ORed into the runtime's own flags rather than replacing them: CREATE_UNICODE_ENVIRONMENT must
+// survive (else the wide environment block is misread and the variable never reaches the child),
+// as must the new process group's flag.
+use std::process::Command
+
+const CREATE_NO_WINDOW: u32 = 0x08000000
+
+fn shell(script: &str) -> Command {
+    if std::env::consts::OS == "windows" {
+        let mut c = Command::new("cmd")
+        c.arg("/c").arg(script)
+        c
+    } else {
+        let mut c = Command::new("sh")
+        c.arg("-c").arg(script)
+        c
+    }
+}
+
+fn main() {
+    let mut recorded = Command::new("whatever")
+    let before = recorded.get_creation_flags()
+    recorded.creation_flags(CREATE_NO_WINDOW)
+    println("recorded {} {before}", recorded.get_creation_flags())
+    let status = shell("exit 3").creation_flags(CREATE_NO_WINDOW).status().unwrap()
+    println("no-window status {}", status.code().unwrap())
+    let probe = if std::env::consts::OS == "windows" {
+        "if \"%W7_FLAG%\"==\"yes\" (echo ored env yes) else (echo ored env no)"
+    } else {
+        "echo ored env $W7_FLAG"
+    }
+    let out = shell(probe).env("W7_FLAG", "yes").creation_flags(CREATE_NO_WINDOW).output().unwrap()
+    print("{}", String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n"))
+    let grouped = shell("exit 4").process_group(0).creation_flags(
+        CREATE_NO_WINDOW,
+    ).status().unwrap()
+    println("ored group {}", grouped.code().unwrap())
+}

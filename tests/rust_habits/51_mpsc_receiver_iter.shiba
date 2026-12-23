@@ -1,0 +1,47 @@
+//! stdout:
+//! [0, 10, 20]
+//! [5, 4]
+//! 7
+//! 8
+//! exit: 0
+
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel::<u64>();
+    let mut handles = Vec::new();
+    for i in 0..3u64 {
+        let tx = tx.clone();
+        handles.push(thread::spawn(move || tx.send(i * 10).unwrap()));
+    }
+    drop(tx);
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mut got: Vec<u64> = rx.try_iter().collect();
+    got.sort();
+    println!("{:?}", got);
+
+    let (tx, rx) = mpsc::channel::<u64>();
+    for v in [5, 4] {
+        tx.send(v).unwrap();
+    }
+    drop(tx);
+    let all = rx.iter().collect::<Vec<u64>>();
+    println!("{:?}", all);
+
+    let (tx, rx) = mpsc::channel::<u64>();
+    tx.send(7).unwrap();
+    drop(tx);
+    for v in &rx {
+        println!("{}", v);
+    }
+
+    let (tx, rx) = mpsc::channel::<u64>();
+    tx.send(8).unwrap();
+    drop(tx);
+    for v in rx {
+        println!("{}", v);
+    }
+}

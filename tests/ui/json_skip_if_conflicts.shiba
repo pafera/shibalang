@@ -1,0 +1,44 @@
+//! `skip_if` beside `skip`, `skip_if_none` or `flatten` is refused, and its
+//! argument must be a path.
+
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Serialize)]
+pub struct Inner {
+    a: i64
+}
+
+#[derive(Serialize)] //~ E0505 13:10
+pub struct One {
+    #[json(skip_if = "zero", skip)]
+    n: u64
+}
+
+#[derive(Serialize)] //~ E0505 19:10
+pub struct Two {
+    #[json(skip_if = "zero", skip_if_none)]
+    n: Option<u64>
+}
+
+#[derive(Serialize)] //~ E0505 25:10
+pub struct Three {
+    #[json(skip_if = "zero", flatten)]
+    inner: Inner
+}
+
+#[derive(Serialize)]
+pub struct Four {
+    #[json(skip_if = "not a path")] //~ E0507 33:12
+    n: u64
+}
+
+#[derive(Serialize)]
+#[json(skip_if = "zero")] //~ E0507 38:8
+pub struct Five {
+    n: u64
+}
+
+fn main() {
+}

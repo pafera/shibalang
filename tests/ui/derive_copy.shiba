@@ -1,0 +1,7 @@
+//! `Copy` needs every field to be `Copy`.
+
+//~ E0502 4:1
+#[derive(Clone, Copy)]
+struct Holder {
+    text: String
+}

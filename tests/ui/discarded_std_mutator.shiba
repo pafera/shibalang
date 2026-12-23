@@ -1,0 +1,35 @@
+// A std mutator's `Option`/`bool` dropped at a `()` body's end is the
+// Rust habit and not `W0007`; a user function's value still is.
+use std::collections::HashMap
+use std::collections::HashSet
+
+fn add(m: &mut HashMap<String, i32>, k: &str) {
+    m.insert(k.to_string(), 1)
+}
+
+fn mark(s: &mut HashSet<i32>, v: i32) {
+    s.insert(v)
+}
+
+fn drop_last(v: &mut Vec<i32>) {
+    v.pop()
+}
+
+fn found(v: &Vec<i32>) -> Option<i32> {
+    v.first().copied()
+}
+
+fn look(v: &Vec<i32>) {
+    found(v)
+//~ W0007 23:5
+}
+
+fn main() {
+    let mut m = HashMap::new()
+    let mut s = HashSet::new()
+    let mut v = vec![1, 2]
+    add(&mut m, "x")
+    mark(&mut s, 3)
+    drop_last(&mut v)
+    look(&v)
+}

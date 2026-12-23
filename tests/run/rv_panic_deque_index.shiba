@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+//! exit: 134
+use std::collections::VecDeque
+
+fn main() {
+    let d: VecDeque<i32> = VecDeque::new()
+    println("{}", 1)
+    let v = d[3] //~ P0001 here
+}

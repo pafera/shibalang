@@ -1,0 +1,8 @@
+//! `src/http` is the root's own module; the `http` package is `httppkg`.
+use httppkg::status
+
+fn main() {
+    println(http::route().to_string())
+    println(httppkg::get().to_string())
+    println(status::ok().to_string())
+}

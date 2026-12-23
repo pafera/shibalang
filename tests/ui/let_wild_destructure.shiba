@@ -1,0 +1,127 @@
+// A destructuring `let` that binds nothing is still a pattern match, so
+// it mentions the initializer's place and keeps its loans live to that point.
+// rustc's `let (_, _) = P` is a place mention; a bare `let _ = P` is one too.
+struct S<'a> {
+    r: &'a i32
+    n: i32
+}
+
+// Each reject reports at the write, which the mention now conflicts with.
+fn k1() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    x = 5
+//~ E0804 14:5
+    let (_, _) = pr
+}
+
+fn k2() {
+    let mut x = 1
+    let r = &x
+    let arr = [r, r]
+    x = 5
+//~ E0804 23:5
+    let [_, _] = arr
+}
+
+fn k3() {
+    let mut x = 1
+    let r = &x
+    let s = S { r, n: 0 }
+    x = 5
+//~ E0804 32:5
+    let S { r: _, n: _ } = s
+}
+
+// A pattern that binds the reference reads it, so it conflicts too.
+fn k4() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    x = 5
+//~ E0804 42:5
+    let (a, _) = pr
+    let _ = a
+}
+
+// The same three mentions with the `let` before the write: the loan has ended
+// by then, so each accepts.
+fn a1() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let (_, _) = pr
+    x = 5
+}
+
+fn a2() {
+    let mut x = 1
+    let r = &x
+    let arr = [r, r]
+    let [_, _] = arr
+    x = 5
+}
+
+fn a3() {
+    let mut x = 1
+    let r = &x
+    let s = S { r, n: 0 }
+    let S { r: _, n: _ } = s
+    x = 5
+}
+
+// A pattern binding only the `i32` beside it does not read the reference.
+fn a4() {
+    let mut x = 1
+    let r = &x
+    let pr = (r, 2)
+    let (_, n) = pr
+    x = 5
+    let _ = n
+}
+
+// A rest pattern and `S { .. }` bind nothing either.
+fn a5() {
+    let mut x = 1
+    let r = &x
+    let arr = [r, r]
+    let [_, ..] = arr
+    x = 5
+}
+
+fn a6() {
+    let mut x = 1
+    let r = &x
+    let s = S { r, n: 0 }
+    let S { .. } = s
+    x = 5
+}
+
+// The mention is not a move and not a borrow, so a moved-out tuple stays
+// usable and a `&mut` it holds can still be written through.
+fn a7() {
+    let x = String::new()
+    let y = (x, 1)
+    let (_, _) = y
+    drop(y)
+}
+
+fn a8() {
+    let mut x = 1
+    let r = &mut x
+    let pr = (r, 2)
+    let (_, _) = pr
+    *pr.0 = 2
+}
+
+fn main() {
+    a1()
+    a2()
+    a3()
+    a4()
+    a5()
+    a6()
+    a7()
+    a8()
+}

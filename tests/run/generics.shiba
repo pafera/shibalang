@@ -1,0 +1,26 @@
+//! stdout:
+//! 7
+//! hi
+//! 3
+//! exit: 0
+struct Holder<T> {
+    value: T
+}
+
+impl<T> Holder<T> {
+    fn get(&self) -> &T {
+        &self.value
+    }
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    println("{}", identity(7))
+    let text: String = identity(String::from("hi"))
+    println("{text}")
+    let holder = Holder { value: 3 }
+    println("{}", *holder.get())
+}

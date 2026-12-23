@@ -1,0 +1,291 @@
+//! `WrappedBlock` (`text_renderer.rs:446-835`): word wrapping with `unicode_width` widths.
+use pkg::error::Error
+use pkg::lines::Elem
+use pkg::lines::Line
+use pkg::lines::Piece
+use pkg::lines::cwidth
+use pkg::style::WhiteSpace
+use pkg::style::always_takes_space
+use pkg::style::is_wordbreak_point
+
+/// A tag and whitespace mode (`WithWhiteSpace`).
+type Tag = (usize, WhiteSpace)
+
+pub struct WrappedBlock {
+    pub width: usize
+    pub text: Vec<Line>
+    pub line: Line
+    spacetag: Option<Tag>
+    word: Line
+    pub wordlen: usize
+    wslen: usize
+    pre_wrapped: bool
+    pad_blocks: bool
+    allow_overflow: bool
+    default_tag: usize
+}
+
+impl WrappedBlock {
+    pub fn new(
+        width: usize,
+        pad_blocks: bool,
+        allow_overflow: bool,
+        default_tag: usize,
+    ) -> WrappedBlock {
+        WrappedBlock {
+            width,
+            text: Vec::new(),
+            line: Line::new(),
+            spacetag: None,
+            word: Line::new(),
+            wordlen: 0,
+            wslen: 0,
+            pre_wrapped: false,
+            pad_blocks,
+            allow_overflow,
+            default_tag,
+        }
+    }
+    fn flush_word(&mut self) -> Result<(), Error> {
+        if !self.word.is_empty() {
+            let mut ws_mode = WhiteSpace::Normal
+            for e in &self.word.v {
+                if let Elem::Str(p) = e {
+                    ws_mode = p.ws
+                    break
+                }
+            }
+            self.pre_wrapped = false
+            let space_in_line = self.width.wrapping_sub(self.line.len)
+            let space_needed = self.wslen.wrapping_add(self.wordlen)
+            if space_needed <= space_in_line {
+                if self.wslen > 0 {
+                    let (tag, ws) = self.spacetag.take().unwrap()
+                    self.line.push_str(Piece::new(" ".repeat(self.wslen), tag, ws))
+                    self.wslen = 0
+                }
+                self.line.consume(&mut self.word)
+            } else {
+                match self.spacetag {
+                    Some((_, WhiteSpace::Pre)) => {
+                        if self.wslen >= space_in_line {
+                            self.wslen -= space_in_line
+                        } else if self.wslen > 0 {
+                            let (tag, ws) = self.spacetag.take().unwrap()
+                            self.line.push_ws(self.wslen, tag, ws)
+                            self.wslen = 0
+                        }
+                    }
+                    Some((_, WhiteSpace::Normal)) => {
+                        self.spacetag = None
+                        self.wslen = 0
+                    }
+                    Some((_, WhiteSpace::PreWrap)) => {
+                        self.spacetag = None
+                        self.wslen = 0
+                        self.word.remove_leading_whitespace()
+                        self.line.remove_trailing_spaces()
+                    }
+                    None => {}
+                }
+                self.flush_line()
+                if ws_mode == WhiteSpace::Pre {
+                    self.pre_wrapped = true
+                }
+                while self.wslen > 0 {
+                    let to_copy = std::cmp::min(self.wslen, self.width)
+                    let (tag, ws) = self.spacetag.unwrap()
+                    self.line.push_ws(to_copy, tag, ws)
+                    if to_copy == self.width {
+                        self.flush_line()
+                    }
+                    self.wslen -= to_copy
+                }
+                self.spacetag = None
+                self.flush_word_hard_wrap()?
+            }
+        }
+        self.wordlen = 0
+        Ok(())
+    }
+    /// Writes the current word out, hard-wrapped.
+    fn flush_word_hard_wrap(&mut self) -> Result<(), Error> {
+        let mut lineleft = self.width.wrapping_sub(self.line.len)
+        for element in self.word.take_items() {
+            if let Elem::Str(piece) = element {
+                let w = piece.width()
+                let mut wpos: usize = 0
+                let mut bpos: usize = 0
+                while w.wrapping_sub(wpos) > lineleft {
+                    let mut split_idx: usize = 0
+                    for (idx, c) in piece.s[bpos..].char_indices() {
+                        let c_w = cwidth(c).unwrap()
+                        if c_w <= lineleft {
+                            lineleft -= c_w
+                            wpos = wpos.wrapping_add(c_w)
+                        } else {
+                            if idx == 0 && self.line.width() == 0 {
+                                if self.allow_overflow {
+                                    split_idx = c.len_utf8()
+                                    wpos = wpos.wrapping_add(c_w)
+                                    break
+                                } else {
+                                    return Err(Error::TooNarrow)
+                                }
+                            }
+                            split_idx = idx
+                            break
+                        }
+                    }
+                    self.line.push_str(
+                        Piece::new(piece.s[bpos..bpos + split_idx].to_string(), piece.tag, piece.ws),
+                    )
+                    bpos += split_idx
+                    self.force_flush_line()
+                    lineleft = self.width
+                }
+                if bpos == 0 {
+                    lineleft = lineleft.wrapping_sub(w)
+                    self.line.push_str(piece)
+                } else if bpos < piece.s.len() {
+                    self.line.push_str(Piece::new(piece.s[bpos..].to_string(), piece.tag, piece.ws))
+                    lineleft = lineleft.wrapping_sub(w.saturating_sub(wpos))
+                }
+            }
+        }
+        Ok(())
+    }
+    fn flush_line(&mut self) {
+        if !self.line.is_empty() {
+            self.force_flush_line()
+        }
+    }
+    fn force_flush_line(&mut self) {
+        let mut tmp_line = std::mem::replace(&mut self.line, Line::new())
+        if self.pad_blocks {
+            tmp_line.pad_to(self.width, self.default_tag)
+        }
+        for e in &mut tmp_line.v {
+            if let Elem::Str(p) = e {
+                p.ws = WhiteSpace::Normal
+            }
+        }
+        self.text.push(tmp_line)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.flush_word()?
+        self.flush_line()
+        Ok(())
+    }
+    /// Pending fragment starts, if the word has no text.
+    pub fn take_trailing_fragments(&mut self) -> Vec<Elem> {
+        if self.word.is_empty() {
+            self.word.take_items()
+        } else {
+            Vec::new()
+        }
+    }
+    /// Consumes self and returns the lines.
+    pub fn into_lines(mut self) -> Result<Vec<Line>, Error> {
+        self.flush()?
+        Ok(self.text)
+    }
+    pub fn add_text(
+        &mut self,
+        text: &str,
+        ws_mode: WhiteSpace,
+        main_tag: usize,
+        wrap_tag: usize,
+    ) -> Result<(), Error> {
+        let mut tag = if self.pre_wrapped {
+            wrap_tag
+        } else {
+            main_tag
+        }
+        for c in text.chars() {
+            if c > ' ' && c < '\u{7f}' {
+                // printable ASCII: no break point, takes space, width 1
+                self.wordlen += 1
+                if ws_mode == WhiteSpace::Pre &&
+                    self.line.len.wrapping_add(self.wslen).wrapping_add(self.wordlen) > self.width {
+                    self.pre_wrapped = true
+                    tag = wrap_tag
+                }
+                self.word.push_char(c, tag, ws_mode)
+                continue
+            }
+            if is_wordbreak_point(c) && self.wordlen > 0 && ws_mode != WhiteSpace::Pre {
+                self.flush_word()?
+            }
+            if c == '\u{200b}' {
+                continue
+            } else if !always_takes_space(c) {
+                if ws_mode.preserve_whitespace() {
+                    match c {
+                        '\n' => {
+                            self.flush_word()?
+                            self.force_flush_line()
+                            self.wslen = 0
+                            self.spacetag = None
+                            self.pre_wrapped = false
+                            tag = main_tag
+                        }
+                        '\t' => {
+                            self.flush_word()?
+                            let tab_stop: usize = 8
+                            let mut pos = self.line.len.wrapping_add(self.wordlen).wrapping_add(
+                                self.wslen,
+                            )
+                            let mut at_least_one_space = false
+                            while pos % tab_stop != 0 || !at_least_one_space {
+                                if pos >= self.width {
+                                    self.flush_line()
+                                    pos = 0
+                                } else {
+                                    self.line.push_char(' ', tag, ws_mode)
+                                    pos += 1
+                                    at_least_one_space = true
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Some(cwidth) = cwidth(c) {
+                                if self.word.is_empty() && c.is_whitespace() {
+                                    self.wslen += cwidth
+                                    self.spacetag = Some((tag, ws_mode))
+                                } else {
+                                    self.word.push_char(c, tag, ws_mode)
+                                    self.wordlen += cwidth
+                                }
+                            }
+                        }
+                    }
+                } else if self.line.len > 0 && self.wslen == 0 {
+                    self.spacetag = Some((tag, ws_mode))
+                    self.wslen = 1
+                }
+            } else if let Some(cwidth) = cwidth(c) {
+                self.wordlen += cwidth
+                if ws_mode == WhiteSpace::Pre &&
+                    self.line.len.wrapping_add(self.wslen).wrapping_add(self.wordlen) > self.width {
+                    self.pre_wrapped = true
+                    tag = wrap_tag
+                }
+                self.word.push_char(c, tag, ws_mode)
+            }
+        }
+        Ok(())
+    }
+    pub fn add_element(&mut self, elt: Elem) {
+        match elt {
+            Elem::Str(p) => self.word.push_str(Piece::new(p.s, p.tag, WhiteSpace::Normal))
+            Elem::Frag(f) => self.word.push(Elem::Frag(f))
+        }
+    }
+    fn text_len(&self) -> usize {
+        self.text.len().wrapping_add(self.line.len).wrapping_add(self.wordlen)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.text_len() == 0
+    }
+}

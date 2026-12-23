@@ -1,0 +1,288 @@
+//! stdout:
+//! 3 4 1 3 4 4
+//! 3 3 8
+//! 0
+//! 4
+//! 3
+//! 3
+//! n
+//! 7 8 9
+//! 1 3
+//! (0, 0) [0, 0, 0] Some(3) []
+//! hi k st
+//! hi
+//! 0 1 2
+//! 7 7
+//! 3 3
+//! 11 5 6 12 11
+//! (0, 0) [0, 0, 0] ""
+//! 21 22 21
+//! (1, 2) (1, 2)
+// Impls, struct literals, variants and tuple or array items through an alias.
+struct P {
+    x: i64
+    y: i64
+}
+
+struct G<T> { v: T }
+
+struct T2(i64, i64)
+
+struct U
+
+enum E {
+    A
+    B(i64)
+    C { n: i64 }
+}
+
+enum O<T> {
+    N
+    S(T)
+}
+
+type Q = P
+
+type Gi = G<i64>
+
+type Gt<T> = G<T>
+
+type Tt = T2
+
+type Uu = U
+
+type F = E
+
+type Oi = O<i64>
+
+type Pair = (i64, i64)
+
+type Arr = [i64; 3]
+
+type Opt = Option<i64>
+
+type V = Vec<i64>
+
+impl Q {
+    fn sum(&self) -> i64 {
+        self.x + self.y
+    }
+    fn new() -> Self {
+        Self { x: 1, y: 2 }
+    }
+    const K: i64 = 4
+}
+
+impl Gi {
+    fn get(&self) -> i64 {
+        self.v
+    }
+}
+
+trait Tr {
+    fn tr(&self) -> i64
+    fn mk() -> i64
+}
+
+impl Tr for Pair {
+    fn tr(&self) -> i64 {
+        self.0
+    }
+    fn mk() -> i64 {
+        7
+    }
+}
+
+impl Tr for Arr {
+    fn tr(&self) -> i64 {
+        self[0]
+    }
+    fn mk() -> i64 {
+        8
+    }
+}
+
+impl Tr for Q {
+    fn tr(&self) -> i64 {
+        self.x
+    }
+    fn mk() -> i64 {
+        9
+    }
+}
+
+fn main() {
+    let a = Q { x: 1, y: 2 }
+    let b = P { x: 3, ..Q { x: 0, y: 1 } }
+    let Q { x, .. } = a
+    let g = Gi { v: 3 }
+    let h = Gt { v: 4 }
+    let h2 = Gt::<u8> { v: 4 }
+    println("{} {} {x} {} {} {}", a.sum(), b.sum(), g.get(), h.get(), h2.v)
+    println("{} {} {}", P::new().sum(), Q::new().sum(), Q::K + P::K)
+    let e = F::B(3)
+    let f = [F::A, F::C { n: 4 }, e]
+    for e in f {
+        println(
+            "{}",
+            match e {
+                F::A => 0
+                F::B(n) => n
+                F::C { n } => n
+            },
+        )
+    }
+    let o = Oi::S(3)
+    let n = Oi::N
+    if let Oi::S(v) = o {
+        println("{v}")
+    }
+    if let O::N = n {
+        println("n")
+    }
+    println("{} {} {}", Pair::mk(), Arr::mk(), Q::mk())
+    println("{} {}", (1, 2).tr(), [3, 4, 5].tr())
+    let d = Pair::default()
+    let ad = Arr::default()
+    let p = Opt::Some(3)
+    let v = V::new()
+    println("{d:?} {ad:?} {p:?} {v:?}")
+    more::run()
+}
+
+mod more {
+    struct W<'a> { s: &'a str }
+
+    type Wa<'a> = W<'a>
+
+    type Ws = W<'static>
+
+    impl<'a> Wa<'a> {
+        fn new(s: &'a str) -> Self {
+            Self { s }
+        }
+        fn s(&self) -> &'a str {
+            self.s
+        }
+        fn twin(s: &'a str) -> W<'a> {
+            Self::new(s)
+        }
+    }
+
+    enum E {
+        A
+        B(i64)
+        C { n: i64 }
+    }
+
+    type F = E
+
+    impl F {
+        fn a() -> Self {
+            F::A
+        }
+        fn b() -> F {
+            F::B(1)
+        }
+        fn c() -> F {
+            F::C { n: 2 }
+        }
+        fn v(&self) -> i64 {
+            match self {
+                F::A => 0
+                F::B(n) => *n
+                F::C { n } => *n
+            }
+        }
+    }
+
+    struct T2(i64, i64)
+
+    type Tt = T2
+
+    impl Tt {
+        fn mk() -> Self {
+            T2(3, 4)
+        }
+        fn sum(&self) -> i64 {
+            let T2(a, b) = self
+            a + b
+        }
+    }
+
+    struct U
+
+    type Uu = U
+
+    impl Uu {
+        fn u() -> Self {
+            U
+        }
+        const K: usize = 3
+    }
+
+    struct Z { a: [i64; 3] }
+
+    trait Nm {
+        const N: i64
+        fn nm() -> i64 {
+            5
+        }
+    }
+
+    type Pair = (i64, u8)
+
+    type P2 = Pair
+
+    impl Nm for (i64, u8) {
+        const N: i64 = 11
+    }
+
+    impl Nm for [u8; 2] {
+        const N: i64 = 12
+        fn nm() -> i64 {
+            6
+        }
+    }
+
+    type Ar<const K: usize> = [u8; K]
+
+    type Rf = &'static str
+
+    type V = Vec<i64>
+
+    trait Ext {
+        fn ext() -> i64
+    }
+
+    impl Ext for V {
+        fn ext() -> i64 {
+            21
+        }
+    }
+
+    impl Ext for Vec<u8> {
+        fn ext() -> i64 {
+            22
+        }
+    }
+
+    type Fp = fn(i64) -> i64
+
+    pub fn run() {
+        let o = "hi".to_string()
+        println("{} {} {}", Wa::new(&o).s(), W::twin("k").s, Ws { s: "st" }.s)
+        let w = Wa { s: &o }
+        println("{}", w.s)
+        println("{} {} {}", E::a().v(), F::b().v(), E::c().v())
+        println("{} {}", T2::mk().sum(), Tt::mk().sum())
+        let z = Z { a: [1; 3] }
+        println("{} {}", z.a.len(), Uu::K)
+        let _ = U::u()
+        println("{} {} {} {} {}", Pair::N, P2::nm(), Ar::<2>::nm(), Ar::<2>::N, <Pair as Nm>::N)
+        println("{:?} {:?} {:?}", Pair::default(), Ar::<3>::default(), Rf::default())
+        println("{} {} {}", V::ext(), Vec::<u8>::ext(), Vec::<i64>::ext())
+        let k = P2::clone(&(1, 2))
+        println("{k:?} {:?}", Pair::from(k))
+    }
+}

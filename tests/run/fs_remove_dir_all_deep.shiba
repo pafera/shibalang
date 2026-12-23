@@ -1,0 +1,64 @@
+//! windows: skip lowers RLIMIT_NOFILE with setrlimit (Unix only)
+//! stdout:
+//! deep removed true
+//! exit: 0
+//! wasm: skip dirfd (Dir is Unsupported on wasm32-wasip1)
+// The walk holds one descriptor per level, so a tree deeper than the
+// soft descriptor limit is removed. It held two (the `Dir` and the duplicate
+// `fdopendir` made), so a 200-deep tree failed with EMFILE on macOS, whose
+// soft limit is 256. Rust's walk fails only near 250 deep for the same reason.
+use std::env
+use std::fs
+use std::time::SystemTime
+
+extern "c" {
+    fn getrlimit(resource: i32, limit: *mut u64) -> i32
+    fn setrlimit(resource: i32, limit: *const u64) -> i32
+}
+
+fn nofile_resource() -> i32 {
+    if std::env::consts::OS == "linux" {
+        7
+    } else {
+        8
+    }
+}
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let base = env::temp_dir().join(format("shiba_rda_deep_{stamp}").as_str())
+    fs::create_dir(base.as_path()).unwrap()
+    let root = base.join("root")
+    fs::create_dir(root.as_path()).unwrap()
+    // 200 levels: more than half the 256 the soft limit is lowered to, so two
+    // descriptors each is EMFILE and one each is not.
+    let depth = 200
+    let mut deep = root.clone()
+    let mut level = 0
+    while level < depth {
+        deep = deep.join("d")
+        fs::create_dir(deep.as_path()).unwrap()
+        level += 1
+    }
+    fs::write(deep.join("bottom").as_str(), "bottom").unwrap()
+
+    // Lower the soft limit so a second descriptor per level is the failure.
+    let mut old = [0u64, 0u64]
+    let got = unsafe {
+        getrlimit(nofile_resource(), old.as_mut_ptr())
+    }
+    if got != 0 {
+        println("deep removed skipped")
+        return
+    }
+    let low = [256u64, old[1]]
+    let lowered = unsafe {
+        setrlimit(nofile_resource(), low.as_ptr())
+    }
+    let removed = fs::remove_dir_all(root.as_path()).is_ok()
+    unsafe {
+        setrlimit(nofile_resource(), old.as_ptr())
+    }
+    println("deep removed {removed}")
+    let _ = fs::remove_dir_all(base.as_path())
+}

@@ -1,0 +1,15 @@
+// A bound's `Item = i32` is checked against the type's own `Item`: a
+// `Range<i64>` read as `i32`s printed 1, 0, 0, 0.
+fn total<I>(it: I) -> i32 where I: Iterator<Item = i32> {
+    let mut sum = 0
+    for x in it {
+        sum += x
+    }
+    sum
+}
+
+fn main() {
+    let a = total(0..4i64) //~ E0744 12:13
+    let b = total(0..4i32)
+    println("{a} {b}")
+}

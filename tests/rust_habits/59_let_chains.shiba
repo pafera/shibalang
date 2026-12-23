@@ -1,0 +1,19 @@
+// edition: 2024
+struct Person {
+    name: String,
+    age: Option<u32>,
+}
+
+fn main() {
+    let p = Person {
+        name: String::from("Ada"),
+        age: Some(36),
+    };
+    if let Some(a) = p.age && a > 2 && let Some(c) = p.name.chars().next() {
+        println!("{} {}", a, c);
+    }
+    let mut v = vec![3, 2, 0, 5];
+    while let Some(x) = v.pop() && x > 0 {
+        println!("{}", x);
+    }
+}

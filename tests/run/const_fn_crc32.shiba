@@ -1,0 +1,37 @@
+//! stdout:
+//! 0 1996959894 755167117
+//! 3421780262
+//! exit: 0
+// A `const fn` with loops builds the CRC-32 table at compile time.
+
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0u32; 256]
+    for i in 0..256usize {
+        let mut c = i as u32
+        for _ in 0..8 {
+            if (c & 1) == 1 {
+                c = (3988292384u32 ^ (c >> 1))
+            } else {
+                c = (c >> 1)
+            }
+        }
+        table[i] = c
+    }
+    table
+}
+
+const TABLE: [u32; 256] = crc_table()
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 4294967295u32
+    for byte in bytes {
+        let at = ((crc ^ *byte as u32) & 255) as usize
+        crc = (TABLE[at] ^ (crc >> 8))
+    }
+    crc.bit_not()
+}
+
+fn main() {
+    println("{} {} {}", TABLE[0], TABLE[1], TABLE[255])
+    println("{}", crc32(b"123456789"))
+}

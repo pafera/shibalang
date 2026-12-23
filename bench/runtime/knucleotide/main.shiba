@@ -1,0 +1,41 @@
+use std::collections::Map
+
+fn main() {
+    let n = 20000000
+    let mut text = String::new()
+    let mut seed: i64 = 42
+    for i in 0..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let index = seed / 65536 % 4
+        if index == 0 {
+            text.push_str("A")
+        } else if index == 1 {
+            text.push_str("C")
+        } else if index == 2 {
+            text.push_str("G")
+        } else {
+            text.push_str("T")
+        }
+    }
+    let letters: Vec<char> = text.chars().collect()
+    let mut counts: Map<String, i64> = Map::new()
+    let mut at = 0
+    while at + 1 < letters.len() {
+        let mut key = String::new()
+        key.push(letters[at])
+        key.push(letters[at + 1])
+        let entry = counts.entry(key).or_insert(0)
+        *entry += 1
+        at += 1
+    }
+    let mut total: i64 = 0
+    for value in counts.values() {
+        total += *value
+    }
+    let mut aa = 0
+    let found = counts.get(&String::from("AA"))
+    if found.is_some() {
+        aa = *found.unwrap()
+    }
+    println("pairs {total} aa {aa} kinds {}", counts.len())
+}

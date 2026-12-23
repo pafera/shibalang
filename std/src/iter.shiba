@@ -1,0 +1,999 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::PartialOrd
+use std::intrinsics
+pub use std::iter_ext::Chain
+pub use std::iter_ext::Cloned
+pub use std::iter_ext::Copied
+pub use std::iter_ext::Cycle
+pub use std::iter_ext::Enumerate
+pub use std::iter_ext::Extend
+pub use std::iter_ext::Filter
+pub use std::iter_ext::FilterMap
+pub use std::iter_ext::FlatMap
+pub use std::iter_ext::Flatten
+pub use std::iter_ext::FromIterator
+pub use std::iter_ext::Fuse
+pub use std::iter_ext::Inspect
+pub use std::iter_ext::Map
+pub use std::iter_ext::MapWhile
+pub use std::iter_ext::Peekable
+pub use std::iter_ext::Product
+pub use std::iter_ext::Rev
+pub use std::iter_ext::Scan
+pub use std::iter_ext::Skip
+pub use std::iter_ext::SkipWhile
+pub use std::iter_ext::StepBy
+pub use std::iter_ext::Sum
+pub use std::iter_ext::Take
+pub use std::iter_ext::TakeWhile
+pub use std::iter_ext::Zip
+use std::marker::Copy
+use std::marker::PhantomData
+use std::mem
+use std::ops::Drop
+use std::ops::FnMut
+use std::ops::Range
+use std::ops::RangeFrom
+use std::ops::RangeInclusive
+use std::option::Option
+use std::ptr
+use std::result::Result
+use std::slice
+use std::vec::Vec
+
+/// A sequence of values produced one at a time.
+pub trait Iterator {
+    /// The type produced.
+    type Item
+    /// The next value, or `None` when the sequence is over.
+    fn next(&mut self) -> Option<Self::Item>
+    /// Bounds on how many values are left.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, None)
+    }
+    /// The last value.
+    fn last(mut self) -> Option<Self::Item> {
+        let mut held = None
+        loop {
+            match self.next() {
+                Some(value) => {
+                    held = Some(value)
+                }
+                None => {
+                    return held
+                }
+            }
+        }
+    }
+    /// The value `steps` positions ahead.
+    fn nth(&mut self, steps: usize) -> Option<Self::Item> {
+        let mut remaining = steps
+        loop {
+            match self.next() {
+                Some(value) => {
+                    if remaining == 0 {
+                        return Some(value)
+                    }
+                    remaining -= 1
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+    /// Run `f` on every value.
+    fn for_each<F>(mut self, mut f: F) where F: FnMut(Self::Item) {
+        loop {
+            match self.next() {
+                Some(value) => {
+                    f(value)
+                }
+                None => {
+                    return
+                }
+            }
+        }
+    }
+    /// Whether `predicate` holds for any value.
+    fn any<P>(&mut self, mut predicate: P) -> bool where P: FnMut(Self::Item) -> bool {
+        loop {
+            match self.next() {
+                Some(value) => {
+                    if predicate(value) {
+                        return true
+                    }
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+    }
+    /// Whether `predicate` holds for every value.
+    fn all<P>(&mut self, mut predicate: P) -> bool where P: FnMut(Self::Item) -> bool {
+        loop {
+            match self.next() {
+                Some(value) => {
+                    if !predicate(value) {
+                        return false
+                    }
+                }
+                None => {
+                    return true
+                }
+            }
+        }
+    }
+    /// Fold every value into `initial`.
+    fn fold<B, F>(mut self, initial: B, mut f: F) -> B where F: FnMut(B, Self::Item) -> B {
+        let mut accumulator = initial
+        loop {
+            match self.next() {
+                Some(value) => {
+                    accumulator = f(accumulator, value)
+                }
+                None => {
+                    return accumulator
+                }
+            }
+        }
+    }
+    /// How many values are left.
+    fn count(mut self) -> usize {
+        let mut total = 0
+        loop {
+            match self.next() {
+                Some(_) => {
+                    total += 1
+                }
+                None => {
+                    return total
+                }
+            }
+        }
+    }
+}
+
+/// A borrowed iterator is one, so `it.count()` on a `&mut I` (or a
+/// `&mut dyn Iterator`) consumes what is left without moving `I`.
+impl<I, T> Iterator for &mut I where I: ?Sized + Iterator<Item = T> {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        (**self).next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (**self).size_hint()
+    }
+}
+
+/// An iterator that can also produce values from its back end.
+pub trait DoubleEndedIterator: Iterator {
+    /// The last value not yet produced from either end.
+    fn next_back(&mut self) -> Option<Self::Item>
+}
+
+/// An iterator that knows how many values are left.
+pub trait ExactSizeIterator: Iterator {
+    /// How many values are left.
+    fn len(&self) -> usize
+}
+
+/// A type that can be iterated over.
+pub trait IntoIterator {
+    /// The type produced.
+    type Item
+    /// The iterator that produces the values.
+    type IntoIter: Iterator<Item = Self::Item>
+    /// The iterator over `self`.
+    fn into_iter(self) -> Self::IntoIter
+}
+
+/// Every iterator iterates as itself.
+impl<I> IntoIterator for I where I: Iterator {
+    type Item = I::Item
+    type IntoIter = I
+    fn into_iter(self) -> I {
+        self
+    }
+}
+
+/// An iterator that produces no values.
+pub struct Empty<T> { marker: Option<T> }
+
+/// An iterator that produces no values.
+pub fn empty<T>() -> Empty<T> {
+    Empty { marker: None }
+}
+
+impl<T> Iterator for Empty<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        None
+    }
+}
+
+impl<T> DoubleEndedIterator for Empty<T> {
+    fn next_back(&mut self) -> Option<T> {
+        None
+    }
+}
+
+impl<T> ExactSizeIterator for Empty<T> {
+    fn len(&self) -> usize {
+        0
+    }
+}
+
+/// An iterator that produces one value.
+pub struct Once<T> { value: Option<T> }
+
+impl<T> Once<T> {
+    /// An iterator that produces `value` exactly once.
+    pub fn new(value: T) -> Once<T> {
+        Once { value: Some(value) }
+    }
+}
+
+/// An iterator that produces `value` exactly once.
+pub fn once<T>(value: T) -> Once<T> {
+    Once { value: Some(value) }
+}
+
+impl<T> Iterator for Once<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        mem::replace(&mut self.value, None)
+    }
+}
+
+impl<T> DoubleEndedIterator for Once<T> {
+    fn next_back(&mut self) -> Option<T> {
+        mem::replace(&mut self.value, None)
+    }
+}
+
+impl<T> ExactSizeIterator for Once<T> {
+    fn len(&self) -> usize {
+        if self.value.is_some() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// An iterator that produces clones of one value forever.
+pub struct Repeat<T> { value: T }
+
+/// An iterator that produces clones of `value` forever.
+pub fn repeat<T>(value: T) -> Repeat<T> where T: Clone {
+    Repeat { value }
+}
+
+impl<T> Iterator for Repeat<T> where T: Clone {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+    fn next(&mut self) -> Option<T> {
+        Some(self.value.clone())
+    }
+}
+
+impl<T> DoubleEndedIterator for Repeat<T> where T: Clone {
+    fn next_back(&mut self) -> Option<T> {
+        Some(self.value.clone())
+    }
+}
+
+/// An iterator whose values are what `f` returns, until it returns `None`.
+pub struct FromFn<F> { f: F }
+
+/// An iterator whose values are what `f` returns, until it returns `None`.
+pub fn from_fn<T, F>(f: F) -> FromFn<F> where F: FnMut() -> Option<T> {
+    FromFn { f }
+}
+
+impl<T, F> Iterator for FromFn<F> where F: FnMut() -> Option<T> {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        (self.f)()
+    }
+}
+
+/// An iterator from `first`, each next value computed from the last.
+pub struct Successors<T, F> {
+    next: Option<T>
+    succ: F
+}
+
+/// `first`, then `succ` of each value, until `succ` returns `None`.
+pub fn successors<T, F>(first: Option<T>, succ: F) -> Successors<
+    T,
+    F,
+> where F: FnMut(&T) -> Option<T> {
+    Successors {
+        next: first,
+        succ,
+    }
+}
+
+impl<T, F> Iterator for Successors<T, F> where F: FnMut(&T) -> Option<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.next.is_some() {
+            (1, None)
+        } else {
+            (0, Some(0))
+        }
+    }
+    fn next(&mut self) -> Option<T> {
+        let item = mem::replace(&mut self.next, None)?
+        self.next = (self.succ)(&item)
+        Some(item)
+    }
+}
+
+/// An iterator that produces `value` exactly `count` times.
+pub struct RepeatN<T> {
+    value: Option<T>
+    count: usize
+}
+
+/// An iterator that produces `value` exactly `count` times, the last time
+/// without a clone.
+pub fn repeat_n<T>(value: T, count: usize) -> RepeatN<T> where T: Clone {
+    if count == 0 {
+        return RepeatN {
+            value: None,
+            count: 0,
+        }
+    }
+    RepeatN {
+        value: Some(value),
+        count,
+    }
+}
+
+impl<T> Iterator for RepeatN<T> where T: Clone {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.count == 0 {
+            return None
+        }
+        self.count -= 1
+        if self.count == 0 {
+            return mem::replace(&mut self.value, None)
+        }
+        self.value.clone()
+    }
+}
+
+impl<T> ExactSizeIterator for RepeatN<T> where T: Clone {
+    fn len(&self) -> usize {
+        self.count
+    }
+}
+
+/// Pairs of values from `a` and `b`, up to the shorter: `a.into_iter().zip(b)`.
+pub fn zip<A, B, I, J>(a: A, b: B) -> Zip<I, J> where A: IntoIterator<IntoIter = I>,
+    B: IntoIterator<IntoIter = J>, I: Iterator, J: Iterator {
+    a.into_iter().zip(b)
+}
+
+/// An `Option` iterates over its value, if it has one.
+impl<T> IntoIterator for Option<T> {
+    type Item = T
+    type IntoIter = Once<T>
+    fn into_iter(self) -> Once<T> {
+        Once { value: self }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Option<T> {
+    type Item = &'a T
+    type IntoIter = Once<&'a T>
+    fn into_iter(self) -> Once<&'a T> {
+        Once { value: self.as_ref() }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Option<T> {
+    type Item = &'a mut T
+    type IntoIter = Once<&'a mut T>
+    fn into_iter(self) -> Once<&'a mut T> {
+        Once { value: self.as_mut() }
+    }
+}
+
+impl<T> Option<T> {
+    /// The value by reference, zero or one of them.
+    pub fn iter(&self) -> Once<&T> {
+        Once { value: self.as_ref() }
+    }
+    /// The value by mutable reference, zero or one of them.
+    pub fn iter_mut(&mut self) -> Once<&mut T> {
+        Once { value: self.as_mut() }
+    }
+}
+
+/// A `Result` iterates over its value, if it succeeded.
+impl<T, E> IntoIterator for Result<T, E> {
+    type Item = T
+    type IntoIter = Once<T>
+    fn into_iter(self) -> Once<T> {
+        Once { value: self.ok() }
+    }
+}
+
+impl<'a, T, E> IntoIterator for &'a Result<T, E> {
+    type Item = &'a T
+    type IntoIter = Once<&'a T>
+    fn into_iter(self) -> Once<&'a T> {
+        self.iter()
+    }
+}
+
+impl<'a, T, E> IntoIterator for &'a mut Result<T, E> {
+    type Item = &'a mut T
+    type IntoIter = Once<&'a mut T>
+    fn into_iter(self) -> Once<&'a mut T> {
+        self.iter_mut()
+    }
+}
+
+impl<T, E> Result<T, E> {
+    /// The value by reference, when the operation succeeded.
+    pub fn iter(&self) -> Once<&T> {
+        match self {
+            Ok(value) => {
+                Once { value: Some(value) }
+            }
+            Err(_) => {
+                Once { value: None }
+            }
+        }
+    }
+    /// The value by mutable reference, when the operation succeeded.
+    pub fn iter_mut(&mut self) -> Once<&mut T> {
+        match self {
+            Ok(value) => {
+                Once { value: Some(value) }
+            }
+            Err(_) => {
+                Once { value: None }
+            }
+        }
+    }
+}
+
+/// The values of a `Vec`, moved out one at a time from either end. The
+/// values before `front` have been moved out already.
+pub struct IntoIter<T> {
+    values: Vec<T>
+    front: usize
+}
+
+impl<T> IntoIter<T> {
+    /// The values of `values`, in their original order.
+    fn new(values: Vec<T>) -> IntoIter<T> {
+        IntoIter {
+            values,
+            front: 0,
+        }
+    }
+}
+
+impl<T> Iterator for IntoIter<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.front >= self.values.len() {
+            return None
+        }
+        let at = self.front
+        self.front += 1
+        Some(
+            unsafe {
+                intrinsics::ptr_read(intrinsics::ptr_offset(self.values.as_ptr(), at as isize))
+            },
+        )
+    }
+}
+
+impl<T> DoubleEndedIterator for IntoIter<T> {
+    fn next_back(&mut self) -> Option<T> {
+        if self.front >= self.values.len() {
+            return None
+        }
+        self.values.pop()
+    }
+}
+
+impl<T> ExactSizeIterator for IntoIter<T> {
+    fn len(&self) -> usize {
+        self.values.len() - self.front
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for IntoIter<T> {
+    fn drop(&mut self) {
+        // If an element's drop panics, `rest` drops the later ones
+        // and frees the buffer; `values` is empty by then, so none drops twice.
+        let values = mem::replace(&mut self.values, Vec::new())
+        let mut rest = IntoIterRest::<T> {
+            pointer: values.as_ptr() as *mut T,
+            index: self.front,
+            len: values.len(),
+            capacity: values.capacity(),
+        }
+        mem::forget(values)
+        rest.drop_elements()
+    }
+}
+
+/// What is left of an `IntoIter` being dropped.
+struct IntoIterRest<T> {
+    pointer: *mut T
+    index: usize
+    len: usize
+    capacity: usize
+}
+
+impl<T> IntoIterRest<T> {
+    fn drop_elements(&mut self) {
+        while intrinsics::needs_drop::<T>() && self.index < self.len {
+            let at = self.index
+            self.index = at.wrapping_add(1)
+            unsafe {
+                ptr::drop_in_place(intrinsics::ptr_offset(self.pointer, at as isize) as *mut T)
+            }
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for IntoIterRest<T> {
+    fn drop(&mut self) {
+        self.drop_elements()
+        if self.capacity != 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.pointer as *mut u8,
+                    self.capacity.wrapping_mul(mem::size_of::<T>()),
+                    mem::align_of::<T>(),
+                )
+            }
+        }
+    }
+}
+
+/// The values `drain` took, holding the container's borrow for as long
+/// as the values are alive. The `PhantomData<&'a mut T>` is what makes a
+/// `v.push(..)` beside a live `Drain` an error, as in Rust; the values
+/// themselves are taken eagerly, so the borrow is only a marker.
+pub struct Drain<'a, T> {
+    iter: IntoIter<T>
+    marker: PhantomData<&'a mut T>
+}
+
+impl<'a, T> Drain<'a, T> {
+    /// The values of `iter`, borrowed from the container for `'a`.
+    pub fn new(iter: IntoIter<T>) -> Drain<'a, T> {
+        Drain {
+            iter,
+            marker: PhantomData,
+        }
+    }
+    /// How many values are left.
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+    /// Whether no value is left.
+    pub fn is_empty(&self) -> bool {
+        self.iter.is_empty()
+    }
+    /// The values, in order.
+    pub fn into_vec(mut self) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        while let Some(value) = self.iter.next() {
+            out.push(value)
+        }
+        out
+    }
+}
+
+// Rust's `Drain` is `#[must_use]` and has a `Drop`, so the borrow lasts
+// to the end of its scope rather than to its last use. Without this, `let d =
+// v.drain(..); v.len()` is accepted (the borrow ends at `d`'s last use), where
+// rustc gives E0502.
+// No `#[may_dangle]`: Rust's `Drain` does not have it either, and the attribute
+// is a promise that `drop` does not observe the borrow — which lets borrowck end
+// the borrow at the value's last use, exactly the E0502/E0499 this needs.
+// The body is empty on purpose: `iter` drops on its own, and all this impl is
+// for is the borrow lasting to the end of the `Drain`'s scope.
+impl<'a, T> Drop for Drain<'a, T> {
+    fn drop(&mut self) {}
+}
+
+impl<'a, T> Iterator for Drain<'a, T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        self.iter.next()
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for Drain<'a, T> {
+    fn next_back(&mut self) -> Option<T> {
+        self.iter.next_back()
+    }
+}
+
+impl<'a, T> ExactSizeIterator for Drain<'a, T> {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<T> IntoIterator for Vec<T> {
+    type Item = T
+    type IntoIter = IntoIter<T>
+    fn into_iter(self) -> IntoIter<T> {
+        IntoIter::new(self)
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Vec<T> {
+    type Item = &'a T
+    type IntoIter = slice::Iter<'a, T>
+    fn into_iter(self) -> slice::Iter<'a, T> {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Vec<T> {
+    type Item = &'a mut T
+    type IntoIter = slice::IterMut<'a, T>
+    fn into_iter(self) -> slice::IterMut<'a, T> {
+        self.as_mut_slice().iter_mut()
+    }
+}
+
+/// An integer a range steps over.
+pub trait RangeStep: Copy + PartialOrd {
+    /// `self + 1`, wrapping; the caller knows a greater value exists.
+    fn forward(self) -> Self
+    /// `self - 1`, wrapping; the caller knows a lesser value exists.
+    fn backward(self) -> Self
+    /// `self + 1`; panics (P0002) past the type's maximum.
+    fn forward_strict(self) -> Self
+    /// `end - start` for `start <= end`.
+    fn steps(start: Self, end: Self) -> usize
+}
+
+impl RangeStep for i8 {
+    #[inline]
+    fn forward(self) -> i8 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> i8 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> i8 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: i8, end: i8) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for i16 {
+    #[inline]
+    fn forward(self) -> i16 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> i16 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> i16 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: i16, end: i16) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for i32 {
+    #[inline]
+    fn forward(self) -> i32 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> i32 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> i32 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: i32, end: i32) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for i64 {
+    #[inline]
+    fn forward(self) -> i64 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> i64 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> i64 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: i64, end: i64) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for isize {
+    #[inline]
+    fn forward(self) -> isize {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> isize {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> isize {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: isize, end: isize) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for u8 {
+    #[inline]
+    fn forward(self) -> u8 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> u8 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> u8 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: u8, end: u8) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for u16 {
+    #[inline]
+    fn forward(self) -> u16 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> u16 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> u16 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: u16, end: u16) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for u32 {
+    #[inline]
+    fn forward(self) -> u32 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> u32 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> u32 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: u32, end: u32) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for u64 {
+    #[inline]
+    fn forward(self) -> u64 {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> u64 {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> u64 {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: u64, end: u64) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl RangeStep for usize {
+    #[inline]
+    fn forward(self) -> usize {
+        self.wrapping_add(1)
+    }
+    #[inline]
+    fn backward(self) -> usize {
+        self.wrapping_sub(1)
+    }
+    #[inline]
+    fn forward_strict(self) -> usize {
+        self + 1
+    }
+    #[inline]
+    fn steps(start: usize, end: usize) -> usize {
+        end.wrapping_sub(start) as usize
+    }
+}
+
+impl<T> Iterator for Range<T> where T: RangeStep {
+    type Item = T
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.start >= self.end {
+            return None
+        }
+        let value = self.start
+        // `start < end <= MAX`, so it cannot overflow.
+        self.start = value.forward()
+        Some(value)
+    }
+}
+
+impl<T> DoubleEndedIterator for Range<T> where T: RangeStep {
+    #[inline]
+    fn next_back(&mut self) -> Option<T> {
+        if self.start >= self.end {
+            return None
+        }
+        // `start < end`, so `end > MIN` and it cannot underflow.
+        self.end = self.end.backward()
+        Some(self.end)
+    }
+}
+
+impl<T> ExactSizeIterator for Range<T> where T: RangeStep {
+    fn len(&self) -> usize {
+        if self.start >= self.end {
+            return 0
+        }
+        RangeStep::steps(self.start, self.end)
+    }
+}
+
+impl<T> Iterator for RangeInclusive<T> where T: RangeStep {
+    type Item = T
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.exhausted || self.start > self.end {
+            return (0, Some(0))
+        }
+        let steps = RangeStep::steps(self.start, self.end)
+        (steps.saturating_add(1), steps.checked_add(1))
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.exhausted || self.start > self.end {
+            return None
+        }
+        let value = self.start
+        if value == self.end {
+            self.exhausted = true
+        } else {
+            self.start = value.forward()
+        }
+        Some(value)
+    }
+}
+
+impl<T> DoubleEndedIterator for RangeInclusive<T> where T: RangeStep {
+    #[inline]
+    fn next_back(&mut self) -> Option<T> {
+        if self.exhausted || self.start > self.end {
+            return None
+        }
+        let value = self.end
+        if value == self.start {
+            self.exhausted = true
+        } else {
+            self.end = value.backward()
+        }
+        Some(value)
+    }
+}
+
+impl<T> Iterator for RangeFrom<T> where T: RangeStep {
+    type Item = T
+    /// Panics on overflow past the type's maximum.
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+    fn next(&mut self) -> Option<T> {
+        let value = self.start
+        self.start = value.forward_strict()
+        Some(value)
+    }
+}
+
+impl<T> Clone for IntoIter<T> where T: Clone {
+    fn clone(&self) -> IntoIter<T> {
+        let mut values: Vec<T> = Vec::with_capacity(self.len())
+        for index in self.front..self.values.len() {
+            values.push(self.values[index].clone())
+        }
+        IntoIter::new(values)
+    }
+}
+
+// ---- std API expansion: methods added after the core above ----------------
+impl<T> IntoIter<T> {
+    /// How many values are left.
+    pub fn len(&self) -> usize {
+        self.values.len() - self.front
+    }
+    /// Whether no value is left.
+    pub fn is_empty(&self) -> bool {
+        self.values.len() == self.front
+    }
+}

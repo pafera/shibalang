@@ -1,0 +1,42 @@
+// A default body's hidden type is normalized before an auto trait is
+// checked, and a projection left undecided is not `Send`.
+use std::rc::Rc
+use std::thread
+
+trait Mk {
+    type Item
+    fn item() -> Self::Item
+    fn mk() -> impl Fn() -> usize {
+        let it = Self::item()
+        move fn() {
+            let _x = &it
+            1
+        }
+    }
+}
+
+trait Named {
+    type Item
+    fn item() -> Self::Item
+    fn mk() -> impl Fn() -> usize + Send { //~ E0747 21:16
+        let it = Self::item()
+        move fn() {
+            let _x = &it
+            1
+        }
+    }
+}
+
+struct S {}
+
+impl Mk for S {
+    type Item = Rc<i64>
+    fn item() -> Rc<i64> {
+        Rc::new(1)
+    }
+}
+
+fn main() {
+    let f = <S as Mk>::mk()
+    println("{}", thread::spawn(f).join().unwrap()) //~ E0747 41:19
+}

@@ -1,0 +1,31 @@
+//! stdout:
+//! 3
+//! 4
+//! 11
+// A `Box<fn(..)>` unsized to `Box<dyn Fn(..)>` calls through the
+// pointer it holds, so it checks *and* runs.
+
+fn inc(x: i32) -> i32 {
+    x + 1
+}
+
+fn twice(x: i32) -> i32 {
+    x * 2
+}
+
+fn main() {
+    // The cast form.
+    let p: fn(i32) -> i32 = inc
+    let g = Box::new(p) as Box<dyn Fn(i32) -> i32>
+    println("{}", g(2))
+
+    // The coercion form.
+    let q: fn(i32) -> i32 = twice
+    let h: Box<dyn Fn(i32) -> i32> = Box::new(q)
+    println("{}", h(2))
+
+    // A `&fn` pointer through the same slot.
+    let r: fn(i32) -> i32 = inc
+    let k = Box::new(r) as Box<dyn Fn(i32) -> i32>
+    println("{}", k(10))
+}

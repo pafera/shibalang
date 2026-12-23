@@ -1,0 +1,43 @@
+// `W0008` `for_range`: a counter may start anywhere.
+fn tail_sum(values: &[u32], from: usize) -> u32 {
+    let mut sum = 0
+    let mut at = from + 1
+    while at < values.len() {
+//~ W0008 5:11
+//~ fix: for at in from + 1..
+        sum += values[at]
+        at += 1
+    }
+    sum
+}
+
+fn halves(n: u64) -> u64 {
+    let mut count = 0
+    let mut at = n / 2
+    while at < n {
+//~ W0008 17:11
+//~ fix: for at in n / 2..
+        count += at
+        at += 1
+    }
+    count
+}
+
+// Not rewritten: a block start, and a counter read after the loop.
+fn kept(n: u64) -> u64 {
+    let mut at = {
+        n / 2
+    }
+    while at < n {
+        at += 1
+    }
+    let mut seen = n / 3
+    while seen < n {
+        seen += 1
+    }
+    at + seen
+}
+
+fn main() {
+    println("{} {} {}", tail_sum(&[1, 2, 3], 0), halves(10), kept(9))
+}

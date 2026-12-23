@@ -1,0 +1,17 @@
+fn id(x: &str) -> &str { x }
+fn lit(x: &str) -> &'static str { "l" }
+fn r1() -> usize { let s = String::from("a"); let o = Some(s.as_str()).map(id); drop(s); o.unwrap().len() }
+fn r2() -> usize { let s = String::from("a"); let o = Some(s.as_str()).map(fn(x) { id(x) }); drop(s); o.unwrap().len() }
+fn r3(s: &str) -> Option<&'static str> { let o = Some(s).map(fn(x) { id(x) }); o }
+fn r4<'a, 'b>(s: &'a str, t: &'b str) -> Option<&'b str> { Some(s).map(id) }
+fn r5<'a, 'b>(s: &'a str, t: &'b str) -> Option<&'b str> { Some(s) }
+fn r6(s: &str) -> Option<&'static str> { let o: Option<&str> = Some(s).map(id); o }
+fn r7<'a, 'b>(s: &'a str, t: &'b str) -> &'b str { s.into() }
+fn r8<'a, 'b>(s: &'a str, t: &'b str) -> &'b str { From::from(s) }
+fn r9(s: &str) -> &'static str { let o = Some(s).map(id); o.unwrap() }
+fn r10<'a, 'b>(s: &'a str, t: &'b str) -> Option<&'b str> { Some(s).map(str::trim) }
+fn r11(s: &str) -> Option<&'static str> { Some(s).map(str::trim) }
+fn k1<'a>(s: &'a str) -> Option<&'static str> { Some(s).map(lit) }
+fn k2<'a>(s: &'a str) -> Option<&'a str> { Some(s).map(id) }
+fn k3() -> Option<&'static str> { let s = String::from("a"); let o = Some(s.as_str()).map(lit); o }
+fn main() {}

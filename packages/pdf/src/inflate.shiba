@@ -1,0 +1,581 @@
+// ! lopdf's flate path as flate2 over miniz_oxide runs it: the bytes
+// ! `ZlibDecoder::read_to_end` keeps, including what an error throws away.
+use flate::crc32::adler32
+
+use pkg::MAX_DECODED
+
+const CHUNK_BYTES: usize = 32768
+
+const CHUNK_BITS: usize = 262144
+
+const WINDOW: usize = 32768
+
+const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+const LEN_BASE: [u32; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+]
+
+const LEN_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+const DIST_BASE: [u32; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+    3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+const DIST_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+]
+
+/// How a scan ended.
+pub enum End {
+    /// The input ran out in the middle of something.
+    Truncated
+    /// A decoding error in 32 KiB input chunk `chunk`, after `out_at` output bytes.
+    Failed {
+        out_at: usize
+        chunk: usize
+    }
+    /// The stream ended cleanly in chunk `chunk`.
+    Done {
+        out_at: usize
+        chunk: usize
+    }
+}
+
+/// The whole decode plus the output length reachable in each input chunk.
+pub struct Scan {
+    pub out: Vec<u8>
+    pub lim: Vec<usize>
+    pub end: End
+    /// The output reached the `scan_max` limit (and stopped there, as `Truncated`).
+    pub capped: bool
+}
+
+struct Table {
+    map: Vec<u32>
+    bits: u32
+}
+
+fn build(lens: &[u8], hufflen: bool) -> Option<Table> {
+    let mut count: [u32; 16] = [0; 16]
+    for l in lens {
+        count[*l as usize] += 1
+    }
+    let mut total: u32 = 0
+    let mut used: u32 = 0
+    let mut maxlen: u32 = 0
+    let mut l = 1
+    while l < 16 {
+        total += count[l]
+        used += count[l]
+        total <<= 1
+        if count[l] != 0 {
+            maxlen = l as u32
+        }
+        l += 1
+    }
+    if total != 65536 && (used > 1 || hufflen) {
+        return None
+    }
+    let mut next: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    l = 1
+    while l < 16 {
+        code = code +
+            count[l - 1] *
+                if l == 1 {
+                    0
+                } else {
+                    1
+                } <<
+            1
+        next[l] = code
+        l += 1
+    }
+    let size = 1usize << maxlen
+    let mut map: Vec<u32> = vec![0; size]
+    for (sym, &item) in lens.iter().enumerate() {
+        let len = item as u32
+        if len != 0 {
+            let c = next[len as usize]
+            next[len as usize] += 1
+            let mut rev: u32 = 0
+            for i in 0..len {
+                rev |= ((c >> i) & 1) << len - 1 - i
+            }
+            let mut at = rev as usize
+            let entry = (len << 16) | sym as u32
+            while at < size {
+                map[at] = entry
+                at += 1usize << len
+            }
+        }
+    }
+    Some(Table { map, bits: maxlen })
+}
+
+struct Bits {
+    pos: usize
+    bb: u64
+    nb: u32
+}
+
+impl Bits {
+    fn refill(&mut self, data: &[u8]) {
+        while self.nb <= 56 && self.pos < data.len() {
+            self.bb |= (data[self.pos] as u64) << self.nb
+            self.pos += 1
+            self.nb += 8
+        }
+    }
+    fn need(&mut self, data: &[u8], n: u32) -> bool {
+        self.refill(data)
+        self.nb >= n
+    }
+    fn take(&mut self, n: u32) -> u32 {
+        if n == 0 {
+            return 0
+        }
+        let v = (self.bb & (1u64 << n) - 1) as u32
+        self.bb >>= n as u64
+        self.nb -= n
+        v
+    }
+    fn used(&self) -> usize {
+        self.pos * 8 - self.nb as usize
+    }
+}
+
+enum Sym {
+    Got(u32)
+    Need
+    Bad(usize)
+}
+
+fn decode_sym(t: &Table, b: &mut Bits, data: &[u8]) -> Sym {
+    b.refill(data)
+    if t.bits == 0 {
+        if b.nb == 0 {
+            return Sym::Need
+        }
+        return Sym::Bad(1)
+    }
+    let e = t.map[(b.bb & (1u64 << t.bits) - 1) as usize]
+    if e == 0 {
+        if b.nb < t.bits {
+            return Sym::Need
+        }
+        return Sym::Bad(1)
+    }
+    let len = e >> 16
+    if len > b.nb {
+        return Sym::Need
+    }
+    let _ = b.take(len)
+    Sym::Got(e & 65535)
+}
+
+fn mark(lim: &mut Vec<usize>, cut: &mut usize, eb: usize, out_len: usize) {
+    while eb > *cut {
+        lim.push(out_len)
+        *cut += CHUNK_BITS
+    }
+}
+
+fn failed(out: Vec<u8>, lim: Vec<usize>, eb: usize) -> Scan {
+    let chunk = (eb.max(1) - 1) / CHUNK_BITS
+    let out_at = out.len()
+    Scan { out, lim, end: End::Failed { out_at, chunk }, capped: false }
+}
+
+fn truncated(out: Vec<u8>, lim: Vec<usize>) -> Scan {
+    Scan { out, lim, end: End::Truncated, capped: false }
+}
+
+fn capped(out: Vec<u8>, lim: Vec<usize>) -> Scan {
+    Scan { out, lim, end: End::Truncated, capped: true }
+}
+
+fn fixed_tables() -> (Table, Table) {
+    let mut lit: Vec<u8> = Vec::new()
+    for i in 0..288 {
+        lit.push(
+            if i < 144 {
+                8
+            } else if i < 256 {
+                9
+            } else if i < 280 {
+                7
+            } else {
+                8
+            },
+        )
+    }
+    let dist: Vec<u8> = vec![5; 32]
+    (build(lit.as_slice(), false).unwrap(), build(dist.as_slice(), false).unwrap())
+}
+
+/// Decode the deflate data of `data` from byte `start`; `zlib` checks the
+/// Adler-32 after it.
+pub fn scan(data: &[u8], start: usize, zlib: bool) -> Scan {
+    scan_max(data, start, zlib, MAX_DECODED)
+}
+
+/// `scan` with the output stopped at `max` bytes.
+pub fn scan_max(data: &[u8], start: usize, zlib: bool, max: usize) -> Scan {
+    let mut b = Bits { pos: start, bb: 0, nb: 0 }
+    let mut out: Vec<u8> = Vec::new()
+    let mut lim: Vec<usize> = Vec::new()
+    let mut cut = CHUNK_BITS
+    let mut fixed: Option<(Table, Table)> = None
+    loop {
+        if !b.need(data, 3) {
+            return truncated(out, lim)
+        }
+        let last = b.take(1) == 1
+        let kind = b.take(2)
+        if kind == 0 {
+            let drop = b.nb % 8
+            let _ = b.take(drop)
+            if !b.need(data, 32) {
+                return truncated(out, lim)
+            }
+            let len = b.take(16)
+            let nlen = b.take(16)
+            if len != (!nlen & 65535) {
+                return failed(out, lim, b.used())
+            }
+            let p = b.pos - (b.nb / 8) as usize
+            b.bb = 0
+            b.nb = 0
+            b.pos = p
+            mark(&mut lim, &mut cut, p * 8, out.len())
+            let avail = data.len() - p
+            let n = (len as usize).min(avail)
+            if out.len() + n > max {
+                return capped(out, lim)
+            }
+            while cut < (p + n) * 8 {
+                lim.push(out.len() + (cut / 8 - p))
+                cut += CHUNK_BITS
+            }
+            out.extend_from_slice(data.slice(p, p + n))
+            b.pos = p + n
+            if n < len as usize {
+                return truncated(out, lim)
+            }
+        } else if kind == 3 {
+            return failed(out, lim, b.used())
+        } else {
+            let mut dynamic: Option<(Table, Table)> = None
+            if kind == 2 {
+                if !b.need(data, 14) {
+                    return truncated(out, lim)
+                }
+                let hlit = b.take(5) as usize + 257
+                let hdist = b.take(5) as usize + 1
+                let hclen = b.take(4) as usize + 4
+                if hlit > 286 || hdist > 30 {
+                    return failed(out, lim, b.used())
+                }
+                let mut l19: [u8; 19] = [0; 19]
+                for i in 0..hclen {
+                    if !b.need(data, 3) {
+                        return truncated(out, lim)
+                    }
+                    l19[ORDER[i]] = b.take(3) as u8
+                }
+                let Some(code_t) = build(l19.as_slice(), true) else {
+                    return failed(out, lim, b.used())
+                }
+                let total = hlit + hdist
+                let mut lens: Vec<u8> = vec![0; total]
+                let mut counter = 0
+                while counter < total {
+                    match decode_sym(&code_t, &mut b, data) {
+                        Sym::Need => {
+                            return truncated(out, lim)
+                        }
+                        Sym::Bad(_) => {
+                            return failed(out, lim, b.used() + 1)
+                        }
+                        Sym::Got(sym) => {
+                            if sym < 16 {
+                                lens[counter] = sym as u8
+                                counter += 1
+                            } else if sym == 16 && counter == 0 {
+                                return failed(out, lim, b.used())
+                            } else {
+                                let k = (sym - 16) as usize
+                                let extra = [2u32, 3, 7][k]
+                                if !b.need(data, extra) {
+                                    return truncated(out, lim)
+                                }
+                                let rep = b.take(extra) as usize + [3usize, 3, 11][k]
+                                let val = if sym == 16 {
+                                    lens[counter - 1]
+                                } else {
+                                    0
+                                }
+                                if counter + rep > total {
+                                    return failed(out, lim, b.used())
+                                }
+                                for i in 0..rep {
+                                    lens[counter + i] = val
+                                }
+                                counter += rep
+                            }
+                        }
+                    }
+                }
+                let lit = build(lens.slice(0, hlit), false)
+                let dist = build(lens.slice(hlit, total), false)
+                let (Some(l), Some(d)) = (lit, dist) else {
+                    return failed(out, lim, b.used())
+                }
+                dynamic = Some((l, d))
+            } else if fixed.is_none() {
+                fixed = Some(fixed_tables())
+            }
+            mark(&mut lim, &mut cut, b.used(), out.len())
+            let tables = match &dynamic {
+                Some(t) => t
+                None => fixed.as_ref().unwrap()
+            }
+            let lit = &tables.0
+            let dist = &tables.1
+            loop {
+                let before = b.used()
+                let sym = match decode_sym(lit, &mut b, data) {
+                    Sym::Need => {
+                        return truncated(out, lim)
+                    }
+                    Sym::Bad(c) => {
+                        return failed(out, lim, before + c)
+                    }
+                    Sym::Got(s) => s
+                }
+                if sym < 256 {
+                    mark(&mut lim, &mut cut, b.used(), out.len())
+                    if out.len() >= max {
+                        return capped(out, lim)
+                    }
+                    out.push(sym as u8)
+                } else if sym == 256 {
+                    mark(&mut lim, &mut cut, b.used(), out.len())
+                    break
+                } else if sym >= 286 {
+                    return failed(out, lim, b.used())
+                } else {
+                    let i = (sym - 257) as usize
+                    if !b.need(data, LEN_EXTRA[i]) {
+                        return truncated(out, lim)
+                    }
+                    let length = (LEN_BASE[i] + b.take(LEN_EXTRA[i])) as usize
+                    let ds = match decode_sym(dist, &mut b, data) {
+                        Sym::Need => {
+                            return truncated(out, lim)
+                        }
+                        Sym::Bad(c) => {
+                            return failed(out, lim, b.used() + c)
+                        }
+                        Sym::Got(s) => s
+                    }
+                    if ds >= 30 {
+                        return failed(out, lim, b.used())
+                    }
+                    let k = ds as usize
+                    if !b.need(data, DIST_EXTRA[k]) {
+                        return truncated(out, lim)
+                    }
+                    let d = (DIST_BASE[k] + b.take(DIST_EXTRA[k])) as usize
+                    mark(&mut lim, &mut cut, b.used(), out.len())
+                    if out.len() + length > max {
+                        return capped(out, lim)
+                    }
+                    // Before the output the window reads as zeros.
+                    for n in 0..length {
+                        let at = out.len()
+                        let v = if d > at {
+                            0
+                        } else {
+                            out[at - d]
+                        }
+                        out.push(v)
+                    }
+                }
+            }
+        }
+        if last {
+            break
+        }
+    }
+    // Back to bytes: the trailer starts at the next byte boundary.
+    let q = b.pos - (b.nb / 8) as usize
+    if !zlib {
+        let chunk = (q.max(1) - 1) / CHUNK_BYTES
+        let out_at = out.len()
+        return Scan { out, lim, end: End::Done { out_at, chunk }, capped: false }
+    }
+    if q + 4 > data.len() {
+        return truncated(out, lim)
+    }
+    let want = ((data[q] as u32) << 24) | ((data[q + 1] as u32) << 16) |
+        ((data[q + 2] as u32) << 8) |
+        data[q + 3] as u32
+    let chunk = (q + 3) / CHUNK_BYTES
+    let out_at = out.len()
+    if adler32(out.as_slice()) != want {
+        return Scan { out, lim, end: End::Failed { out_at, chunk }, capped: false }
+    }
+    Scan { out, lim, end: End::Done { out_at, chunk }, capped: false }
+}
+
+/// `read` calls over miniz_oxide's 32 KiB dictionary and the 32 KiB input chunks
+/// of `BufReader`.
+struct Sim {
+    nchunks: usize
+    fetched: usize
+    exhausted: bool
+    produced: usize
+    avail: usize
+    finished: bool
+}
+
+impl Sim {
+    /// One `read(buf)`: the bytes it returns, or `None` when it errors.
+    fn read(&mut self, scan: &Scan, size: usize) -> Option<usize> {
+        if self.finished && self.avail == 0 {
+            return Some(0)
+        }
+        loop {
+            let mut eof = false
+            if self.exhausted {
+                if self.fetched < self.nchunks {
+                    self.fetched += 1
+                    self.exhausted = false
+                } else {
+                    eof = true
+                }
+            }
+            let mut got = 0
+            if eof || self.avail != 0 {
+                let n = self.avail.min(size)
+                self.avail -= n
+                return Some(n)
+            }
+            let ci = self.fetched - 1
+            let mut room = size
+            loop {
+                let window_end = self.produced + (WINDOW - self.produced % WINDOW)
+                let (event_chunk, event_out, ok) = match &scan.end {
+                    End::Done { out_at, chunk } => (*chunk, *out_at, true)
+                    End::Failed { out_at, chunk } => (*chunk, *out_at, false)
+                    End::Truncated => (usize::MAX, 0, true)
+                }
+                let hit = ci == event_chunk
+                let target = if hit {
+                    event_out
+                } else if ci < scan.lim.len() {
+                    scan.lim[ci]
+                } else {
+                    scan.out.len()
+                }
+                let stop = target.min(window_end)
+                let o = if stop > self.produced {
+                    stop - self.produced
+                } else {
+                    0
+                }
+                self.produced += o
+                let pushed = o.min(room)
+                room -= pushed
+                got += pushed
+                self.avail = o - pushed
+                let mut done = false
+                let mut more_input = false
+                if hit && target <= window_end {
+                    if !ok {
+                        return None
+                    }
+                    done = true
+                    self.finished = true
+                } else if self.produced == window_end {
+                    // The window is full: the chunk is not used up.
+                } else {
+                    self.exhausted = true
+                    more_input = true
+                }
+                if done || more_input || room == 0 || self.avail != 0 {
+                    break
+                }
+            }
+            if got == 0 && !eof && size > 0 && !self.finished {
+                continue
+            }
+            return Some(got)
+        }
+    }
+}
+
+/// What `read_to_end` keeps from a `Vec::with_capacity(cap)`, and whether it
+/// errored.
+pub fn read_all(scan: &Scan, input_len: usize, cap: usize) -> (usize, bool) {
+    let mut sim = Sim {
+        nchunks: (input_len + CHUNK_BYTES - 1) / CHUNK_BYTES,
+        fetched: 0,
+        exhausted: true,
+        produced: 0,
+        avail: 0,
+        finished: false,
+    }
+    let mut len = 0
+    let mut cap = cap
+    let start_cap = cap
+    let mut max_read = 8192
+    if cap - len < 32 {
+        let Some(n) = sim.read(scan, 32) else {
+            return (len, true)
+        }
+        if n == 0 {
+            return (len, false)
+        }
+        len += n
+        if len > cap {
+            cap = (cap * 2).max(len).max(8)
+        }
+    }
+    loop {
+        if len == cap && cap == start_cap {
+            let Some(n) = sim.read(scan, 32) else {
+                return (len, true)
+            }
+            if n == 0 {
+                return (len, false)
+            }
+            len += n
+            if len > cap {
+                cap = (cap * 2).max(len).max(8)
+            }
+        }
+        if len == cap {
+            cap = (cap * 2).max(len + 32).max(8)
+        }
+        let size = (cap - len).min(max_read)
+        let Some(n) = sim.read(scan, size) else {
+            return (len, true)
+        }
+        len += n
+        if n == 0 {
+            return (len, false)
+        }
+        if size >= max_read && n == size {
+            max_read = max_read.saturating_mul(2)
+        }
+    }
+}

@@ -1,0 +1,596 @@
+//! `render_tree_to_string`, `do_render_node` and the table layout (`lib.rs:2293-2852`):
+//! `tree_map_reduce` as one loop over a stack of frames, so any depth is safe.
+use pkg::decorator::TextDecorator
+use pkg::error::Error
+use pkg::style::ComputedStyle
+use pkg::style::WhiteSpace
+use pkg::subrender::Prefixes
+use pkg::subrender::SubRenderer
+use pkg::subrender::TextRenderer
+use pkg::tree::HtmlContext
+use pkg::tree::Info
+use pkg::tree::RenderNode
+use pkg::tree::RenderTable
+use pkg::tree::RenderTableCell
+use pkg::tree::RenderTableRow
+use pkg::tree::SizeEstimate
+use pkg::tree::calc_ol_prefix_size
+use pkg::tree::precalc_size_estimate
+
+/// `PushedStyleInfo`: the style state applied to a renderer, to undo later.
+struct Pushed {
+    white_space: bool
+    preformat: bool
+}
+
+impl Pushed {
+    fn none() -> Pushed {
+        Pushed { white_space: false, preformat: false }
+    }
+    fn apply<D>(
+        render: &mut TextRenderer<D>,
+        style: &ComputedStyle,
+    ) -> Pushed where D: TextDecorator {
+        let mut result = Pushed::none()
+        if let Some(ws) = style.white_space {
+            if ws == WhiteSpace::Pre || ws == WhiteSpace::PreWrap {
+                render.top().push_ws(ws)
+                result.white_space = true
+            }
+        }
+        if style.internal_pre {
+            render.top().push_preformat()
+            result.preformat = true
+        }
+        result
+    }
+    fn unwind<D>(self, r: &mut TextRenderer<D>) where D: TextDecorator {
+        if self.white_space {
+            r.top().pop_ws()
+        }
+        if self.preformat {
+            r.top().pop_preformat()
+        }
+    }
+}
+
+/// What to do once all the children of a node are done (`cons`).
+enum Cons {
+    Root
+    Unwind
+    Link
+    Em
+    Strong
+    Strikeout
+    Code
+    Sup
+    Dt
+    Block
+    Header(String)
+    Div
+    Quote(String)
+    Dd
+    Row(Vec<usize>, bool)
+    RowVert
+    Cell
+    Table
+}
+
+/// What to do before and after each child (`prefn`/`postfn`).
+enum Per {
+    Nothing
+    /// Unordered list: the item prefix, the prefix length, the inner minimum width.
+    Ul(String, usize)
+    /// Ordered list: the prefix width, the next number, the inner minimum width.
+    Ol(usize, i64, usize)
+    Cells
+}
+
+struct Frame<D> {
+    kids: Vec<RenderNode>
+    cons: Cons
+    pushed: Pushed
+    per: Per
+    results: Vec<SubRenderer<D>>
+}
+
+enum Step<D> {
+    Finished
+    Pending(Frame<D>)
+}
+
+fn frame<D>(children: Vec<RenderNode>, cons: Cons, pushed: Pushed, per: Per) -> Step<D> {
+    let mut kids = children
+    kids.reverse()
+    Step::Pending(Frame { kids, cons, pushed, per, results: Vec::new() })
+}
+
+/// `" ".repeat(n)` for `format!("{: <width$}", s)`.
+fn pad_right(s: String, width: usize) -> String {
+    let mut s = s
+    for n in s.chars().count()..width {
+        s.push(' ')
+    }
+    s
+}
+
+fn do_render_node<D>(r: &mut TextRenderer<D>, tree: RenderNode) -> Result<
+    Step<D>,
+    Error,
+> where D: TextDecorator {
+    let mut tree = tree
+    let size_estimate = tree.size_estimate.get().unwrap_or_else(fn() { SizeEstimate::default() })
+    let pushed = Pushed::apply(r, &tree.style)
+    let info = tree.take_info()
+    Ok(
+        match info {
+            Info::Text(tstr) => {
+                r.top().add_inline_text(&tstr)?
+                pushed.unwind(r)
+                Step::Finished
+            }
+            Info::Container(children) => frame(children, Cons::Unwind, pushed, Per::Nothing)
+            Info::Link(href, children) => {
+                r.start_link(&href)?
+                frame(children, Cons::Link, pushed, Per::Nothing)
+            }
+            Info::Em(children) => {
+                r.top().start_emphasis()?
+                frame(children, Cons::Em, pushed, Per::Nothing)
+            }
+            Info::Strong(children) => {
+                r.top().start_strong()?
+                frame(children, Cons::Strong, pushed, Per::Nothing)
+            }
+            Info::Strikeout(children) => {
+                r.top().start_strikeout()?
+                frame(children, Cons::Strikeout, pushed, Per::Nothing)
+            }
+            Info::Code(children) => {
+                r.top().start_code()?
+                frame(children, Cons::Code, pushed, Per::Nothing)
+            }
+            Info::Img(src, title) => {
+                r.top().add_image(&src, &title)?
+                pushed.unwind(r)
+                Step::Finished
+            }
+            Info::Svg(title) => {
+                r.top().add_image("", &title)?
+                pushed.unwind(r)
+                Step::Finished
+            }
+            Info::Block(children) | Info::ListItem(children) => {
+                r.top().start_block()?
+                frame(children, Cons::Block, pushed, Per::Nothing)
+            }
+            Info::Header(level, children) => {
+                let prefix = r.top().header_prefix(level)
+                let prefix_size = size_estimate.prefix_size
+                let min_width = size_estimate.min_width
+                let inner_width = min_width.saturating_sub(prefix_size)
+                let w = r.top().width_minus(prefix_size, inner_width)?
+                let sub_builder = r.top().new_sub_renderer(w)
+                r.push(sub_builder)
+                frame(children, Cons::Header(prefix), pushed, Per::Nothing)
+            }
+            Info::Div(children) => {
+                r.top().new_line()?
+                frame(children, Cons::Div, pushed, Per::Nothing)
+            }
+            Info::BlockQuote(children) => {
+                let prefix = r.top().quote_prefix()
+                let inner_width = size_estimate.min_width.wrapping_sub(prefix.len())
+                let w = r.top().width_minus(prefix.len(), inner_width)?
+                let sub_builder = r.top().new_sub_renderer(w)
+                r.push(sub_builder)
+                frame(children, Cons::Quote(prefix), pushed, Per::Nothing)
+            }
+            Info::Ul(items) => {
+                let prefix = r.top().unordered_item_prefix()
+                let prefix_len = prefix.len()
+                let inner_width = size_estimate.min_width.wrapping_sub(prefix_len)
+                frame(items, Cons::Unwind, pushed, Per::Ul(prefix, inner_width))
+            }
+            Info::Ol(start, items) => {
+                let prefix_width = calc_ol_prefix_len(r, start, items.len())
+                let inner_min = size_estimate.min_width.wrapping_sub(size_estimate.prefix_size)
+                frame(items, Cons::Unwind, pushed, Per::Ol(prefix_width, start, inner_min))
+            }
+            Info::Dl(items) => {
+                r.top().start_block()?
+                frame(items, Cons::Unwind, pushed, Per::Nothing)
+            }
+            Info::Dt(children) => {
+                r.top().new_line()?
+                r.top().start_emphasis()?
+                frame(children, Cons::Dt, pushed, Per::Nothing)
+            }
+            Info::Dd(children) => {
+                let inner_min = size_estimate.min_width.wrapping_sub(2)
+                let w = r.top().width_minus(2, inner_min)?
+                let sub_builder = r.top().new_sub_renderer(w)
+                r.push(sub_builder)
+                frame(children, Cons::Dd, pushed, Per::Nothing)
+            }
+            Info::Break => {
+                r.top().new_line_hard()?
+                pushed.unwind(r)
+                Step::Finished
+            }
+            Info::Table(tab) => render_table_tree(r, tab)?
+            Info::TableRow(row, false) => render_table_row(row, pushed)
+            Info::TableRow(row, true) => {
+                frame(row.into_cells(true), Cons::RowVert, pushed, Per::Cells)
+            }
+            Info::TableBody(_) => panic("Unexpected TableBody while rendering")
+            Info::TableCell(mut cell) => {
+                frame(std::mem::take(&mut cell.content), Cons::Cell, pushed, Per::Nothing)
+            }
+            Info::FragStart(fragname) => {
+                r.top().record_frag_start(&fragname)
+                pushed.unwind(r)
+                Step::Finished
+            }
+            Info::Sup(children) => match sup_digits(&children) {
+                Some(digitstr) => {
+                    r.top().add_inline_text(&digitstr)?
+                    pushed.unwind(r)
+                    Step::Finished
+                }
+                None => {
+                    r.top().start_superscript()?
+                    frame(children, Cons::Sup, pushed, Per::Nothing)
+                }
+            }
+        },
+    )
+}
+
+/// Digit-only superscripts use superscript characters.
+fn sup_digits(children: &Vec<RenderNode>) -> Option<String> {
+    if children.len() != 1 {
+        return None
+    }
+    if let Info::Text(s) = &children[0].info {
+        let mut all = true
+        for c in s.chars() {
+            if !c.is_ascii_digit() {
+                all = false
+                break
+            }
+        }
+        if all {
+            let sup = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹']
+            let mut out = String::new()
+            for b in s.as_bytes() {
+                out.push(sup[(*b - 48) as usize])
+            }
+            return Some(out)
+        }
+    }
+    None
+}
+
+fn calc_ol_prefix_len<D>(
+    r: &mut TextRenderer<D>,
+    start: i64,
+    num_items: usize,
+) -> usize where D: TextDecorator {
+    let min_number = start
+    let max_number = start.wrapping_add(i64::saturating_from(num_items)).wrapping_sub(1)
+    let prefix_width_min = r.top().ordered_item_prefix(min_number).len()
+    let prefix_width_max = r.top().ordered_item_prefix(max_number).len()
+    std::cmp::max(prefix_width_min, prefix_width_max)
+}
+
+/// Tables nested deeper fail: layout copies each level's lines, quadratic work.
+const MAX_TABLE_DEPTH: usize = 1024
+
+fn render_table_tree<D>(r: &mut TextRenderer<D>, table: RenderTable) -> Result<
+    Step<D>,
+    Error,
+> where D: TextDecorator {
+    if r.tables >= MAX_TABLE_DEPTH {
+        return Err(Error::Panic("tables nested too deeply".to_string()))
+    }
+    let num_columns = table.num_columns
+    let mut col_sizes: Vec<SizeEstimate> = vec![SizeEstimate::default(); num_columns]
+    for row in &table.rows {
+        let mut colno: usize = 0
+        for cell in &row.cells {
+            let mut estimate = cell.get_size_estimate()
+            estimate.size /= cell.colspan
+            estimate.min_width /= cell.colspan
+            for i in 0..cell.colspan {
+                col_sizes[colno + i] = col_sizes[colno + i].max(estimate)
+            }
+            colno += cell.colspan
+        }
+    }
+    let mut tot_size: usize = 0
+    let mut min_size: usize = 0
+    for est in &col_sizes {
+        tot_size += est.size
+        min_size += est.min_width
+    }
+    min_size += col_sizes.len().saturating_sub(1)
+    let width = r.top().width()
+    let vert_row = r.top().options.raw || (min_size > width || width == 0)
+    let mut col_widths: Vec<usize> = Vec::new()
+    if !vert_row {
+        for sz in &col_sizes {
+            col_widths.push(
+                if sz.size == 0 {
+                    0
+                } else {
+                    std::cmp::min(
+                        sz.size,
+                        if usize::MAX / width <= sz.size {
+                            std::cmp::max(width / tot_size * sz.size, sz.min_width)
+                        } else {
+                            std::cmp::max(sz.size * width / tot_size, sz.min_width)
+                        },
+                    )
+                },
+            )
+        }
+    } else {
+        for _ in &col_sizes {
+            col_widths.push(width)
+        }
+    }
+    if !vert_row {
+        let num_cols = col_widths.len()
+        if num_cols > 0 {
+            loop {
+                let mut sum: usize = 0
+                for w in &col_widths {
+                    sum += *w
+                }
+                let cur_width = sum + num_cols - 1
+                if cur_width <= width {
+                    break
+                }
+                let mut best: usize = 0
+                let mut best_key: (usize, usize, usize) = (0, 0, 0)
+                let mut colno: usize = 0
+                for w in &col_widths {
+                    let key = (w.saturating_sub(col_sizes[colno].min_width), *w, usize::MAX - colno)
+                    if colno == 0 || key >= best_key {
+                        best = colno
+                        best_key = key
+                    }
+                    colno += 1
+                }
+                col_widths[best] -= 1
+            }
+        }
+    }
+    let table_width = if vert_row {
+        width
+    } else {
+        let mut sum: usize = 0
+        let mut nonzero: usize = 0
+        for w in &col_widths {
+            sum += *w
+            if *w > 0 {
+                nonzero += 1
+            }
+        }
+        sum + nonzero.saturating_sub(1)
+    }
+    r.top().start_table()?
+    if table_width != 0 && r.top().options.draw_borders {
+        r.top().add_horizontal_border_width(table_width)?
+    }
+    r.tables += 1
+    Ok(frame(table.into_rows(col_widths, vert_row), Cons::Table, Pushed::none(), Per::Nothing))
+}
+
+fn render_table_row<D>(row: RenderTableRow, pushed: Pushed) -> Step<D> {
+    let mut rowspans: Vec<usize> = Vec::new()
+    let mut have_overhang = false
+    for cell in &row.cells {
+        rowspans.push(cell.rowspan)
+        if cell.is_dummy {
+            have_overhang = true
+        }
+    }
+    frame(row.into_cells(false), Cons::Row(rowspans, have_overhang), pushed, Per::Cells)
+}
+
+/// The `prefn` of a node's frame, before child `h` is processed.
+fn prefn<D>(r: &mut TextRenderer<D>, per: &Per, h: &RenderNode) -> Result<
+    (),
+    Error,
+> where D: TextDecorator {
+    match per {
+        Per::Nothing => {}
+        Per::Ul(prefix, inner_width) => {
+            let prefix_len = prefix.len()
+            let w = r.top().width_minus(prefix_len, *inner_width)?
+            let sub_builder = r.top().new_sub_renderer(w)
+            r.push(sub_builder)
+        }
+        Per::Ol(prefix_width, _, inner_min) => {
+            let w = r.top().width_minus(*prefix_width, *inner_min)?
+            let sub_builder = r.top().new_sub_renderer(w)
+            r.push(sub_builder)
+        }
+        Per::Cells => {
+            if let Info::TableCell(cell) = &h.info {
+                let sub_builder = r.top().new_sub_renderer(cell.col_width.unwrap())
+                r.push(sub_builder)
+            } else {
+                return Err(Error::Fail)
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `postfn` of a node's frame, after each child.
+fn postfn<D>(r: &mut TextRenderer<D>, per: &mut Per) -> Result<(), Error> where D: TextDecorator {
+    match per {
+        Per::Ul(prefix, _) => {
+            let sub_builder = r.pop()
+            let indent = " ".repeat(prefix.len())
+            r.top().append_subrender(sub_builder, Prefixes { first: prefix, rest: &indent })?
+        }
+        Per::Ol(prefix_width, i, _) => {
+            let sub_builder = r.pop()
+            let prefix1 = r.top().ordered_item_prefix(*i)
+            let prefix1 = pad_right(prefix1, *prefix_width)
+            let prefixn = " ".repeat(*prefix_width)
+            r.top().append_subrender(sub_builder, Prefixes { first: &prefix1, rest: &prefixn })?
+            *i = i.wrapping_add(1)
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Runs a frame's `cons`; a table cell gives its sub renderer.
+fn finish<D>(r: &mut TextRenderer<D>, f: Frame<D>) -> Result<
+    Option<SubRenderer<D>>,
+    Error,
+> where D: TextDecorator {
+    let pushed = f.pushed
+    match f.cons {
+        Cons::Root => {}
+        Cons::Table => r.tables -= 1
+        Cons::Unwind => pushed.unwind(r)
+        Cons::Link => {
+            r.end_link()?
+            pushed.unwind(r)
+        }
+        Cons::Em | Cons::Dt => {
+            r.top().end_emphasis()?
+            pushed.unwind(r)
+        }
+        Cons::Strong => {
+            r.top().end_strong()?
+            pushed.unwind(r)
+        }
+        Cons::Strikeout => {
+            r.top().end_strikeout()?
+            pushed.unwind(r)
+        }
+        Cons::Code => {
+            r.top().end_code()?
+            pushed.unwind(r)
+        }
+        Cons::Sup => {
+            r.top().end_superscript()?
+            pushed.unwind(r)
+        }
+        Cons::Block => {
+            r.top().end_block()
+            pushed.unwind(r)
+        }
+        Cons::Header(prefix) | Cons::Quote(prefix) => {
+            let sub_builder = r.pop()
+            r.top().start_block()?
+            r.top().append_subrender(sub_builder, Prefixes { first: &prefix, rest: &prefix })?
+            r.top().end_block()
+            pushed.unwind(r)
+        }
+        Cons::Div => {
+            r.top().new_line()?
+            pushed.unwind(r)
+        }
+        Cons::Dd => {
+            let sub_builder = r.pop()
+            r.top().append_subrender(sub_builder, Prefixes { first: "  ", rest: "  " })?
+            pushed.unwind(r)
+        }
+        Cons::Row(rowspans, have_overhang) => {
+            let mut any_content = false
+            for c in &f.results {
+                if !c.empty() {
+                    any_content = true
+                    break
+                }
+            }
+            if have_overhang || any_content {
+                let mut cols: Vec<(SubRenderer<D>, usize)> = Vec::new()
+                let mut i: usize = 0
+                for sub in f.results {
+                    if i < rowspans.len() {
+                        cols.push((sub, rowspans[i]))
+                    }
+                    i += 1
+                }
+                r.top().append_columns_with_borders(cols, true)?
+            }
+            pushed.unwind(r)
+        }
+        Cons::RowVert => {
+            r.top().append_vert_row(f.results)?
+            pushed.unwind(r)
+        }
+        Cons::Cell => {
+            pushed.unwind(r)
+            return Ok(Some(r.pop()))
+        }
+    }
+    Ok(None)
+}
+
+/// `tree_map_reduce` over the render tree with `do_render_node`.
+fn walk<D>(r: &mut TextRenderer<D>, top: RenderNode) -> Result<(), Error> where D: TextDecorator {
+    let mut stack: Vec<Frame<D>> = vec![
+        Frame {
+            kids: vec![top],
+            cons: Cons::Root,
+            pushed: Pushed::none(),
+            per: Per::Nothing,
+            results: Vec::new(),
+        },
+    ]
+    loop {
+        let n = stack.len()
+        match stack[n - 1].kids.pop() {
+            Some(h) => {
+                prefn(r, &stack[n - 1].per, &h)?
+                match do_render_node(r, h)? {
+                    Step::Finished => postfn(r, &mut stack[n - 1].per)?
+                    Step::Pending(f) => stack.push(f)
+                }
+            }
+            None => {
+                let f = stack.pop().unwrap()
+                let res = finish(r, f)?
+                if stack.is_empty() {
+                    break
+                }
+                let m = stack.len()
+                if let Some(sub) = res {
+                    stack[m - 1].results.push(sub)
+                }
+                postfn(r, &mut stack[m - 1].per)?
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `render_tree_to_string`: size estimates, then the rendering and the link footnotes.
+pub fn render_tree_to_string<D>(
+    context: &HtmlContext,
+    renderer: SubRenderer<D>,
+    decorator: &D,
+    tree: RenderNode,
+) -> Result<SubRenderer<D>, Error> where D: TextDecorator {
+    precalc_size_estimate(&tree, context, decorator)
+    let mut r = TextRenderer::new(renderer)
+    walk(&mut r, tree)?
+    let (mut renderer, links) = r.into_inner()
+    let lines = renderer.finalise(links)
+    if !lines.is_empty() {
+        renderer.start_block()?
+        renderer.fmt_links(lines)
+    }
+    Ok(renderer)
+}

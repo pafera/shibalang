@@ -1,0 +1,256 @@
+//! Unicode Normalization Forms C and D (UAX #15): decompose, order the marks,
+//! and for C compose. NFKC and NFKD are not provided. The tables are
+//! generated from the UCD by `std/gen/nfc.py`.
+use std::normalize::table::CLASSES
+use std::normalize::table::DECOMPOSED
+use std::normalize::table::PAIRS
+use std::normalize::table::PARTS
+use std::normalize::table::STARTS
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+const S_BASE: u32 = 44032
+
+const L_BASE: u32 = 4352
+
+const V_BASE: u32 = 4449
+
+const T_BASE: u32 = 4519
+
+const L_COUNT: u32 = 19
+
+const V_COUNT: u32 = 21
+
+const T_COUNT: u32 = 28
+
+const S_COUNT: u32 = 11172
+
+/// `s.nfc()` and `s.nfd()`, as in the `unicode-normalization` crate.
+pub trait UnicodeNormalization {
+    /// The text in Normalization Form C.
+    fn nfc(&self) -> String
+    /// The text in Normalization Form D.
+    fn nfd(&self) -> String
+}
+
+impl UnicodeNormalization for str {
+    fn nfc(&self) -> String {
+        nfc(self)
+    }
+    fn nfd(&self) -> String {
+        nfd(self)
+    }
+}
+
+impl UnicodeNormalization for String {
+    fn nfc(&self) -> String {
+        nfc(self)
+    }
+    fn nfd(&self) -> String {
+        nfd(self)
+    }
+}
+
+/// Whether `text` is already in Normalization Form C.
+pub fn is_nfc(text: &str) -> bool {
+    is_ascii(text) || nfc(text) == text
+}
+
+/// The key two file names collide on for a case- and normalization-insensitive volume: NFC, then lowercase.
+pub fn fold_name(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase()
+    }
+    nfc(name).to_lowercase()
+}
+
+/// `text` in Normalization Form D.
+pub fn nfd(text: &str) -> String {
+    if is_ascii(text) {
+        return text.to_string()
+    }
+    let (points, _) = ordered(text)
+    string_of(&points)
+}
+
+/// `text` in Normalization Form C.
+pub fn nfc(text: &str) -> String {
+    if is_ascii(text) {
+        return text.to_string()
+    }
+    let (points, classes) = ordered(text)
+    // Composition: a mark joins the last starter unless a mark of its own
+    // class or higher stands between them.
+    let mut out: Vec<u32> = Vec::new()
+    let mut starter = 0
+    let mut last = 0
+    let mut index = 0
+    while index < points.len() {
+        let point = points[index]
+        let class = classes[index]
+        index += 1
+        if out.is_empty() {
+            out.push(point)
+            last = class
+            if last != 0 {
+                // No starter to join: nothing may compose with this mark.
+                last = 256
+            }
+            continue
+        }
+        let joined = compose(out[starter], point)
+        if joined != 0 && (last < class || last == 0) {
+            out[starter] = joined
+            continue
+        }
+        if class == 0 {
+            starter = out.len()
+        }
+        last = class
+        out.push(point)
+    }
+    string_of(&out)
+}
+
+/// The full decomposition of `text` in canonical order, with each point's
+/// combining class.
+fn ordered(text: &str) -> (Vec<u32>, Vec<u32>) {
+    let mut points: Vec<u32> = Vec::new()
+    for character in text.chars() {
+        decompose(character as u32, &mut points)
+    }
+    let mut classes: Vec<u32> = Vec::new()
+    let mut index = 0
+    while index < points.len() {
+        classes.push(class_of(points[index]))
+        index += 1
+    }
+    // Canonical ordering: marks sort by class, stably, between starters.
+    index = 1
+    while index < points.len() {
+        let mut at = index
+        while at > 0 && classes[at] != 0 && classes[at - 1] > classes[at] {
+            let point = points[at]
+            let before = points[at - 1]
+            points[at] = before
+            points[at - 1] = point
+            let class = classes[at]
+            let above = classes[at - 1]
+            classes[at] = above
+            classes[at - 1] = class
+            at -= 1
+        }
+        index += 1
+    }
+    (points, classes)
+}
+
+fn string_of(points: &[u32]) -> String {
+    let mut made = String::new()
+    let mut index = 0
+    while index < points.len() {
+        if let Some(character) = char::from_u32(points[index]) {
+            made.push(character)
+        }
+        index += 1
+    }
+    made
+}
+
+fn is_ascii(text: &str) -> bool {
+    let bytes = text.as_bytes()
+    for &byte in bytes {
+        if byte >= 128 {
+            return false
+        }
+    }
+    true
+}
+
+/// Appends the full canonical decomposition of `point`.
+fn decompose(point: u32, out: &mut Vec<u32>) {
+    if point < 192 {
+        out.push(point)
+        return
+    }
+    if point >= S_BASE && point < S_BASE + S_COUNT {
+        let offset = point - S_BASE
+        out.push(L_BASE + offset / (V_COUNT * T_COUNT))
+        out.push(V_BASE + offset % (V_COUNT * T_COUNT) / T_COUNT)
+        if offset % T_COUNT != 0 {
+            out.push(T_BASE + offset % T_COUNT)
+        }
+        return
+    }
+    let mut low = 0
+    let mut high = DECOMPOSED.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if DECOMPOSED[middle] < point {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    if low == DECOMPOSED.len() || DECOMPOSED[low] != point {
+        out.push(point)
+        return
+    }
+    let mut at = STARTS[low] as usize
+    let end = STARTS[low + 1] as usize
+    while at < end {
+        out.push(PARTS[at])
+        at += 1
+    }
+}
+
+/// The canonical combining class of `point`; 0 for a starter.
+fn class_of(point: u32) -> u32 {
+    if point < 768 {
+        return 0
+    }
+    let mut low = 0
+    let mut high = CLASSES.len() / 3
+    while low < high {
+        let middle = (low + high) / 2
+        if CLASSES[middle * 3 + 1] < point {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    if low < CLASSES.len() / 3 && CLASSES[low * 3] <= point {
+        return CLASSES[low * 3 + 2]
+    }
+    0
+}
+
+/// The primary composite of `first` and `second`, or 0.
+fn compose(first: u32, second: u32) -> u32 {
+    if first >= L_BASE && first < L_BASE + L_COUNT && second >= V_BASE &&
+        second < V_BASE + V_COUNT {
+        return S_BASE + ((first - L_BASE) * V_COUNT + (second - V_BASE)) * T_COUNT
+    }
+    if first >= S_BASE && first < S_BASE + S_COUNT && (first - S_BASE) % T_COUNT == 0 &&
+        second > T_BASE &&
+        second < T_BASE + T_COUNT {
+        return first + (second - T_BASE)
+    }
+    let mut low = 0
+    let mut high = PAIRS.len() / 3
+    while low < high {
+        let middle = (low + high) / 2
+        let a = PAIRS[middle * 3]
+        let b = PAIRS[middle * 3 + 1]
+        if a < first || (a == first && b < second) {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    if low < PAIRS.len() / 3 && PAIRS[low * 3] == first && PAIRS[low * 3 + 1] == second {
+        return PAIRS[low * 3 + 2]
+    }
+    0
+}

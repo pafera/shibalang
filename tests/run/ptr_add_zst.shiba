@@ -1,0 +1,48 @@
+//! release
+//! stdout:
+//! 0 0
+//! 3 0
+//! 4 4 2 3 2
+//! 6
+//! exit: 0
+// A pointer to a zero-sized type does not move, debug or release.
+use std::collections::HashMap
+
+fn main() {
+    let u = ()
+    let p = &u as *const ()
+    let q = unsafe {
+        p.add(3)
+    }
+    let r = unsafe {
+        p.sub(2)
+    }
+    println("{} {}", (q as usize).wrapping_sub(p as usize), (p as usize).wrapping_sub(r as usize))
+    let some = [(), (), ()]
+    let first = some.as_ptr()
+    println(
+        "{} {}",
+        some.iter().count(),
+        (unsafe {
+            first.add(2)
+        } as usize).wrapping_sub(first as usize),
+    )
+    let mut v = vec![(); 3]
+    v.push(())
+    v.insert(1, ())
+    v.remove(0)
+    let halves = v.split_at(2)
+    println(
+        "{} {} {} {} {}",
+        v.len(),
+        v.iter().rev().count(),
+        halves.0.len(),
+        v.iter().skip(1).count(),
+        v.chunks(2).count(),
+    )
+    let mut map: HashMap<u32, ()> = HashMap::new()
+    for at in 0..6u32 {
+        map.insert(at, ())
+    }
+    println("{}", map.values().count())
+}

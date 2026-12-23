@@ -1,0 +1,68 @@
+//! stdout:
+//! 8 3 x 4 none
+//! ab
+//! 1 1
+// The nearest sound calls: a part of a parameter's referent returned at
+// the parameter's own region, or a `'static` the callee's signature gives.
+use std::collections::HashMap
+use std::json::Value
+
+fn map<'a>(m: &'a mut HashMap<i64, i64>) -> &'a mut i64 {
+    m.get_mut(&1).unwrap()
+}
+
+fn option(o: &mut Option<i64>) -> &mut i64 {
+    o.as_mut().unwrap()
+}
+
+struct P {
+    name: &'static str
+}
+
+impl P {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+fn label(p: &P) -> &'static str {
+    p.name()
+}
+
+fn lookup(m: &HashMap<i64, i64>, k: i64) -> &'static str {
+    match m.get(&k) {
+        Some(_) => "some"
+        None => "none"
+    }
+}
+
+fn first<'a>(v: &[&'a str]) -> &'a str {
+    *v.first().unwrap()
+}
+
+fn first_static(v: &mut [&'static str]) -> &'static str {
+    *v.last_mut().unwrap()
+}
+
+fn items(v: &Value) -> &Vec<Value> {
+    v.as_array().unwrap()
+}
+
+fn cloned<'a>(v: &[&'a String]) -> Vec<&'a String> {
+    v.iter().cloned().collect()
+}
+
+fn main() {
+    let mut m: HashMap<i64, i64> = HashMap::new()
+    m.insert(1, 4)
+    *map(&mut m) *= 2
+    let mut o = Some(2)
+    *option(&mut o) += 1
+    let p = P { name: "x" }
+    println("{} {} {} {} {}", m[&1], o.unwrap(), label(&p), lookup(&m, 1).len(), lookup(&m, 9))
+    let mut words = ["a", "b"]
+    println("{}{}", first(&words), first_static(&mut words))
+    let list = Value::Array(vec![Value::Null])
+    let owned: String = "q"
+    println("{} {}", items(&list).len(), cloned(&[&owned]).len())
+}

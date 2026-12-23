@@ -1,0 +1,169 @@
+//! The tokenizer's states and the token types (`tokenizer/states.rs`,
+//! `tokenizer/interface.rs`).
+use pkg::atoms_table::Atom
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScriptEscapeKind {
+    Escaped
+    DoubleEscaped
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DoctypeIdKind {
+    Public
+    System
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RawKind {
+    Rcdata
+    Rawtext
+    ScriptData
+    ScriptDataEscaped(ScriptEscapeKind)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AttrValueKind {
+    Unquoted
+    SingleQuoted
+    DoubleQuoted
+}
+
+/// The tokenizer's 80 states of the HTML spec (kinds folded in as html5ever does).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Data
+    Plaintext
+    TagOpen
+    EndTagOpen
+    TagName
+    RawData(RawKind)
+    RawLessThanSign(RawKind)
+    RawEndTagOpen(RawKind)
+    RawEndTagName(RawKind)
+    ScriptDataEscapeStart(ScriptEscapeKind)
+    ScriptDataEscapeStartDash
+    ScriptDataEscapedDash(ScriptEscapeKind)
+    ScriptDataEscapedDashDash(ScriptEscapeKind)
+    ScriptDataDoubleEscapeEnd
+    BeforeAttributeName
+    AttributeName
+    AfterAttributeName
+    BeforeAttributeValue
+    AttributeValue(AttrValueKind)
+    AfterAttributeValueQuoted
+    SelfClosingStartTag
+    BogusComment
+    MarkupDeclarationOpen
+    CommentStart
+    CommentStartDash
+    Comment
+    CommentLessThanSign
+    CommentLessThanSignBang
+    CommentLessThanSignBangDash
+    CommentLessThanSignBangDashDash
+    CommentEndDash
+    CommentEnd
+    CommentEndBang
+    Doctype
+    BeforeDoctypeName
+    DoctypeName
+    AfterDoctypeName
+    AfterDoctypeKeyword(DoctypeIdKind)
+    BeforeDoctypeIdentifier(DoctypeIdKind)
+    DoctypeIdentifierDoubleQuoted(DoctypeIdKind)
+    DoctypeIdentifierSingleQuoted(DoctypeIdKind)
+    AfterDoctypeIdentifier(DoctypeIdKind)
+    BetweenDoctypePublicAndSystemIdentifiers
+    BogusDoctype
+    CdataSection
+    CdataSectionBracket
+    CdataSectionEnd
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Doctype {
+    pub name: Option<String>
+    pub public_id: Option<String>
+    pub system_id: Option<String>
+    pub force_quirks: bool
+}
+
+impl Doctype {
+    pub fn new() -> Doctype {
+        Doctype { name: None, public_id: None, system_id: None, force_quirks: false }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TagKind {
+    StartTag
+    EndTag
+}
+
+/// An attribute: the tokenizer leaves the namespace to the tree builder.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Attribute {
+    pub name: String
+    pub value: String
+}
+
+/// A tag token. `name` is lower-cased; `atom` is its table entry (`Atom::Other` when unknown).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tag {
+    pub kind: TagKind
+    pub name: String
+    pub atom: Atom
+    pub self_closing: bool
+    pub attrs: Vec<Attribute>
+}
+
+impl Tag {
+    /// The value of the first attribute called `name`.
+    pub fn get_attribute(&self, name: &str) -> Option<&String> {
+        for a in &self.attrs {
+            if a.name == name {
+                return Some(&a.value)
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Token {
+    Doctype(Doctype)
+    Tag(Tag)
+    Comment(String)
+    Characters(String)
+    NullCharacter
+    EOF
+    ParseError(&'static str)
+}
+
+/// What the sink tells the tokenizer after a token.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TokenSinkResult {
+    Continue
+    Script
+    Plaintext
+    RawData(RawKind)
+    EncodingIndicator(String)
+}
+
+/// The tokenizer's result: all input used, or paused at a `<script>`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TokenizerResult {
+    Done
+    Script
+    EncodingIndicator(String)
+}
+
+pub trait TokenSink {
+    fn process_token(&mut self, token: Token, line_number: u64) -> TokenSinkResult
+    fn end(&mut self) {}
+    /// Whether `<![CDATA[` starts a CDATA section (the adjusted current node is foreign).
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        false
+    }
+}

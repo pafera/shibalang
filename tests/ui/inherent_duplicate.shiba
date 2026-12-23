@@ -1,0 +1,30 @@
+// One name defined twice in a type's inherent impls.
+struct T {}
+
+impl T {
+    fn q() -> i64 {
+        1
+    }
+}
+
+impl T {
+    fn q() -> i64 {
+//~ E0724 11:5
+        2
+    }
+}
+
+// `impl G<i64>` and `impl G<u8>` cannot both apply, so `f` twice is legal.
+struct G<T> { t: T }
+
+impl G<i64> {
+    fn f() {}
+}
+
+impl G<u8> {
+    fn f() {}
+}
+
+fn main() {
+    println("{}", T::q())
+}

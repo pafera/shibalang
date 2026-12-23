@@ -1,0 +1,52 @@
+//! Rust's `{:?}` for `str`: quotes, `\0 \t \r \n \\ \"`, and `\u{..}` for
+//! non-printable and grapheme-extending chars (table from rustc's own output).
+use pkg::debug_table::ESCAPED
+
+fn is_escaped(c: u32) -> bool {
+    let mut lo = 0
+    let mut hi = ESCAPED.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ESCAPED[2 * mid + 1] < c {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo < ESCAPED.len() / 2 && ESCAPED[2 * lo] <= c
+}
+
+/// Appends `s` as `{:?}` prints it.
+pub fn push_debug_str(out: &mut String, s: &str) {
+    out.push('"')
+    for c in s.chars() {
+        match c {
+            '\0' => out.push_str("\\0")
+            '\t' => out.push_str("\\t")
+            '\r' => out.push_str("\\r")
+            '\n' => out.push_str("\\n")
+            '\\' => out.push_str("\\\\")
+            '"' => out.push_str("\\\"")
+            _ => {
+                let code = c as u32
+                if code >= 0x20 && code < 0x7f {
+                    out.push(c)
+                } else if is_escaped(code) {
+                    out.push_str("\\u{")
+                    out.push_str(&format("{code:x}"))
+                    out.push('}')
+                } else {
+                    out.push(c)
+                }
+            }
+        }
+    }
+    out.push('"')
+}
+
+/// `{:?}` of a `str`.
+pub fn debug_str(s: &str) -> String {
+    let mut out = String::new()
+    push_debug_str(&mut out, s)
+    out
+}

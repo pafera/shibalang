@@ -1,0 +1,125 @@
+//! stdout:
+//! (1) Q[2]
+//!  ello
+//! a1 b
+//! 2 p7
+//! 2
+//! 3
+//! 6 3 2
+//! [2, 4] true
+//! exit: 0
+use crate::geo::deep;
+use std::fmt;
+use std::io;
+use std::io::Write;
+
+struct P {
+    x: i32,
+}
+
+impl fmt::Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({})", self.x)
+    }
+}
+
+struct Q(i32);
+
+impl fmt::Debug for Q {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Q[")?;
+        if self.0 < 0 {
+            return Ok(());
+        }
+        writeln!(f, "{}]", self.0)?;
+        Ok(())
+    }
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+}
+
+struct Count {
+    n: u32,
+}
+
+impl Iterator for Count {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.n < 3 {
+            self.n += 1;
+            Some(self.n)
+        } else {
+            None
+        }
+    }
+}
+
+fn pick(n: i32) -> i32 {
+    if n > 5 {
+        unreachable!("too big {}", n)
+    } else if n == 4 {
+        todo!("four")
+    } else if n == 3 {
+        unimplemented!()
+    } else {
+        n
+    }
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+mod geo {
+    pub(crate) fn area(w: i32, h: i32) -> i32 {
+        w * h
+    }
+
+    pub mod deep {
+        pub fn one() -> i32 {
+            super::area(1, 1) + self::two() + crate::add(0, 0)
+        }
+
+        fn two() -> i32 {
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(1, 2), 3);
+    }
+}
+
+fn main() -> Result<(), io::Error> {
+    let p = Parser { src: "hello", pos: 1 };
+    println!("{} {:?} {}", P { x: 1 }, Q(2), p.rest());
+    let mut out = io::stdout();
+    write!(out, "a{}", 1)?;
+    writeln!(out, " b")?;
+    let v = dbg!(pick(2));
+    print!("{v} p{}\n", 7);
+    for x in (Count { n: 1 }) {
+        println!("{x}");
+    }
+    println!("{} {} {}", geo::area(2, 3), deep::one(), self::add(1, 1));
+    let doubled: Vec<_> = (1..3).map(|i| i * 2).collect();
+    let parsed = ["1", "x"].iter().map(|s| s.parse::<i32>()).collect::<Result<Vec<_>, _>>();
+    println!("{doubled:?} {}", parsed.is_err());
+    assert!(v == 2, "v is {}", v);
+    Ok(())
+}

@@ -1,0 +1,75 @@
+// An impl's self type meets its trait's `Self: 'x` (`trait K<'x>: 'x`),
+// supertraits' included, under the impl's bounds and the header's implied ones.
+use std::fmt::Debug
+use std::rc::Rc
+
+pub trait K<'x>: Debug + 'x {}
+pub trait K2<'x>: Debug + 'x {}
+pub trait K3<'x>: 'x {}
+pub trait L<'x>: 'x {}
+pub trait M<'x>: 'x {}
+pub trait A<'x>: 'x {}
+pub trait B<'x>: A<'x> {}
+pub trait C<'x>: A<'x> {}
+pub struct W<'a> { pub r: &'a i32 }
+pub struct P<'a, T> { pub r: &'a T }
+
+impl<'x, T: Debug> K<'x> for T {} //~ E0805 17:30
+//~ W0006 17:11
+//~ fix: 
+impl<'x, T: Debug + 'x> K2<'x> for T {}
+//~ W0006 20:11
+//~ fix: 
+impl<'x, T> K3<'x> for T where T: 'x {}
+impl<'x, 'y> L<'x> for &'y i32 {} //~ E0805 24:24
+impl<'x, 'y: 'x> L<'x> for &'y u8 {}
+impl<'x> L<'x> for &'x str {}
+impl<'x> L<'x> for &'static u16 {}
+impl<'y> L<'static> for &'y u32 {} //~ E0805 28:25
+impl<'x, 'a> L<'x> for W<'a> {} //~ E0805 29:24
+impl<'x, T> L<'x> for Vec<T> {} //~ E0805 30:23
+impl<'x, T: 'x> L<'x> for Option<T> {}
+//~ W0006 31:11
+//~ fix: 
+impl<'x, T> L<'x> for P<'x, T> {}
+impl<'x, T> L<'x> for &'x [T] {}
+impl<'x> L<'x> for i64 {}
+impl<'x, 'y> L<'x> for Box<dyn Debug + 'y> {} //~ E0805 37:24
+impl<'x> L<'x> for Rc<dyn Debug> {}
+impl<'x, T: L<'x>> M<'x> for Box<T> {}
+//~ W0006 39:11
+//~ fix: 
+impl<'x, T: A<'x>> B<'x> for T {}
+//~ W0006 42:11
+//~ fix: 
+impl<'x, T> A<'x> for Vec<T> where T: 'x {}
+impl<'x, T> C<'x> for Vec<T> {} //~ E0805 46:23
+impl<'x> L<'x> for &u64 {}
+//~ E0805 47:20
+impl<'x, T> L<'x> for Box<dyn AsRef<T>> {}
+//~ E0805 49:23
+//~ W0006 49:31
+//~ fix: use std::convert::AsRef
+impl<'x> L<'x> for fn(&i32) -> &i32 {}
+pub struct X<'a, T: 'a> { pub t: T, pub r: &'a () }
+//~ W0006 54:19
+//~ fix: 
+//~ W0006 54:35
+//~ fix: 
+pub struct Y<'a, T> where T: 'a { pub t: T, pub r: &'a () }
+//~ W0006 59:43
+//~ fix: 
+pub trait Tr<'a> {}
+pub trait Tu<T> {}
+impl<'a, T> L<'a> for X<'a, T> {}
+impl<'a, T> L<'a> for [Y<'a, T>; 1] {}
+impl<'x> L<'x> for (&'x &u8, &u16) {}
+//~ E0805 66:20
+impl<'x, T> L<'x> for (&'x &T, &T) {}
+//~ E0805 68:23
+impl<'x, 'a> L<'x> for Box<dyn Tr<'a>> {}
+//~ E0805 70:24
+impl<'x> L<'x> for (i8, Box<dyn Tu<&u8>>) {}
+//~ E0805 72:20
+
+fn main() {}

@@ -1,0 +1,69 @@
+//! stdout:
+//! refused: ConnectionRefused
+//! in use: AddrInUse
+//! garbage: InvalidInput
+//! no port: InvalidInput
+//! bad port: InvalidInput
+//! parse: InvalidInput
+//! broken pipe: true
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+
+fn kind<T>(result: Result<T, io::Error>) -> io::ErrorKind {
+    match result {
+        Ok(_) => {
+            io::ErrorKind::Other
+        }
+        Err(error) => {
+            error.kind()
+        }
+    }
+}
+
+/// A port that was free a moment ago.
+fn closed_port() -> u16 {
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap()
+    probe.local_addr().unwrap().port()
+}
+
+/// Accept one connection and close it at once.
+fn accept_and_close(listener: &TcpListener) {
+    let (_server, _) = listener.accept().unwrap()
+}
+
+fn main() {
+    // A port that was free a moment ago refuses connections.
+    let port = closed_port()
+    println("refused: {:?}", kind(TcpStream::connect(format("127.0.0.1:{port}").as_str())))
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let taken = format("{}", listener.local_addr().unwrap())
+    println("in use: {:?}", kind(TcpListener::bind(taken.as_str())))
+    println("garbage: {:?}", kind(TcpStream::connect("not an address")))
+    println("no port: {:?}", kind(TcpListener::bind("127.0.0.1")))
+    println("bad port: {:?}", kind(TcpListener::bind("127.0.0.1:70000")))
+    println("parse: {:?}", kind(SocketAddr::parse("localhost:80")))
+    // Writing to a closed peer is an error, not a SIGPIPE.
+    let mut client = TcpStream::connect(taken.as_str()).unwrap()
+    accept_and_close(&listener)
+    let chunk = [7u8; 65536]
+    let mut failed = io::ErrorKind::Other
+    let mut tries = 0
+    while tries < 100 {
+        match client.write(&chunk) {
+            Ok(_) => {}
+            Err(error) => {
+                failed = error.kind()
+                break
+            }
+        }
+        tries += 1
+    }
+    println(
+        "broken pipe: {}",
+        failed == io::ErrorKind::BrokenPipe || failed == io::ErrorKind::ConnectionReset,
+    )
+}

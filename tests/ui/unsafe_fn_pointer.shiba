@@ -1,0 +1,36 @@
+// An `unsafe fn` is no safe `fn` pointer, in an `unsafe` block or not.
+unsafe fn read(p: *const i64) -> i64 {
+    unsafe { *p }
+}
+
+struct H { f: fn(*const i64) -> i64 }
+
+const C: fn(*const i64) -> i64 = read
+//~ E0710 8:34
+
+static S: [fn(*const i64) -> i64; 1] = [read]
+//~ E0710 11:41
+
+fn ret() -> fn(*const i64) -> i64 {
+    read
+//~ E0710 15:5
+}
+
+fn main() {
+    let a: fn(*const i64) -> i64 = read
+//~ E0710 20:36
+    let b = read as fn(*const i64) -> i64
+//~ E0718 22:13
+    let c = unsafe { read as fn(*const i64) -> i64 }
+//~ E0718 24:22
+    let d = H { f: read }
+//~ E0710 26:20
+    let item = read
+    let e: fn(*const i64) -> i64 = item
+//~ E0710 29:36
+    let f: fn(*const i64) -> i64 = read as _
+//~ E0718 31:36
+    let ok: fn(*const i64) -> i64 = fn(p) { unsafe { read(p) } }
+    let n = 4
+    let l = unsafe { item(&n) }
+}

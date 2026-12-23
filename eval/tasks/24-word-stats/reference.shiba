@@ -1,0 +1,56 @@
+use std::io
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let words: Vec<&str> = text.split_whitespace().collect()
+        let mut counted = words.iter()
+        let count = counted.count()
+        let letters = words.iter().fold(
+            0,
+            fn(total: usize, word: &&str) -> usize { total + word.len() },
+        )
+        let long = words.iter().fold(
+            0,
+            fn(total: usize, word: &&str) -> usize {
+                if word.len() > 4 {
+                    return total + 1
+                }
+                total
+            },
+        )
+        let all_alpha = words.iter().all(
+            fn(word: &&str) -> bool {
+                let first = word.chars().next().unwrap()
+                (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+            },
+        )
+        let any_digit = words.iter().any(
+            fn(word: &&str) -> bool {
+                for c in word.chars() {
+                    if c >= '0' && c <= '9' {
+                        return true
+                    }
+                }
+                false
+            },
+        )
+        let best = words.iter().fold(
+            "",
+            fn(best: &str, word: &&str) -> &str {
+                if word.len() > best.len() {
+                    return *word
+                }
+                best
+            },
+        )
+        let longest = if best.is_empty() {
+            "-"
+        } else {
+            best
+        }
+        println(
+            "words {count} letters {letters} long {long} all {all_alpha} any {any_digit} longest {longest}",
+        )
+    }
+}

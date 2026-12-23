@@ -1,0 +1,120 @@
+//! stdout:
+//! 3 50 7
+//! 5 7 3
+//! 3 3 9 3 7
+//! 4 true 4 1 4
+//! 3 8 6
+// `S::f` names a trait's default fn that the type's impl keeps, as in Rust.
+mod m {
+    pub trait Other {
+        fn o() -> i64 {
+            9
+        }
+    }
+
+    pub struct Q {}
+
+    impl Other for Q {}
+}
+
+trait Mk {
+    fn mk() -> i64 {
+        Self::k() + 1
+    }
+    fn k() -> i64
+    fn me(self) -> i64 {
+        7
+    }
+}
+
+struct S {}
+
+impl Mk for S {
+    fn k() -> i64 {
+        2
+    }
+}
+
+struct V<T> { t: T }
+
+impl<T> Mk for V<T> {
+    fn k() -> i64 {
+        4
+    }
+}
+
+enum E {
+    A
+}
+
+impl Mk for E {
+    fn k() -> i64 {
+        5
+    }
+    fn mk() -> i64 {
+        50
+    }
+}
+
+impl Mk for i64 {
+    fn k() -> i64 {
+        6
+    }
+}
+
+trait Sup {
+    fn s() -> i64 {
+        3
+    }
+    fn id<U>(u: U) -> U {
+        u
+    }
+    fn own(self) -> i64 {
+        3
+    }
+}
+
+trait Sub: Sup {
+    fn both() -> i64 {
+        Self::s() + 1
+    }
+}
+
+impl Sup for S {}
+
+impl Sub for S {}
+
+impl<T> Sup for V<T> {}
+
+struct W<'a> { s: &'a str }
+
+impl<'a> Sup for W<'a> {}
+
+trait G<X> {
+    fn g(x: X) -> X {
+        x
+    }
+}
+
+impl G<i64> for S {}
+
+impl G<bool> for S {}
+
+impl S {
+    fn inner() -> i64 {
+        Self::s() - 2
+    }
+}
+
+fn t<T>() -> i64 where T: Sub {
+    T::s() + T::both()
+}
+
+fn main() {
+    println("{} {} {}", S::mk(), E::mk(), S::me(S {}))
+    let f = S::mk
+    println("{} {} {}", V::<i64>::mk(), i64::mk(), f())
+    println("{} {} {} {} {}", S::s(), V::<i64>::s(), m::Q::o(), V::own(V { t: 1 }), t::<S>())
+    println("{} {} {} {} {}", S::g(4), S::g(true), <S as Sub>::both(), S::inner(), S::both())
+    println("{} {} {}", W::own(W { s: "a" }), V::<i64>::id(8), W::id::<i64>(6))
+}

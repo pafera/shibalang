@@ -1,0 +1,14 @@
+//! stdout:
+//! true
+//! exit: 0
+// A `const` holding `Arc` (whose refcount lives in its allocation) is
+// frozen in clippy's eyes: no W0010, and `&CONST` borrows the shared value.
+use std::sync::Arc
+
+struct S { sink: Option<Arc<dyn Fn() + Send + Sync>> }
+
+const SILENT: S = S { sink: None }
+
+fn main() {
+    println("{}", SILENT.sink.is_none())
+}

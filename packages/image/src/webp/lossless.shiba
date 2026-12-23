@@ -1,0 +1,986 @@
+// ! The VP8L decoder of image-webp 0.2.4 (`lossless.rs`, `huffman.rs`), pixels as ARGB words.
+// ! The bit reader keeps the crate's `nbits` bookkeeping, since a `consume` past it is an
+// ! error even where more bytes follow. Failures are sticky in `Br.err` (first wins): 1 is
+// ! "Corrupt bitstream", 2 "Invalid Huffman code"; the callers check it before anything else.
+use pkg::webp::WErr
+use pkg::webp::bad
+use pkg::webp::transform
+
+const CODE_LENGTH_ORDER: [usize; 19] = [
+    17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]
+
+const ALPHABET: [usize; 5] = [280, 256, 256, 256, 40]
+
+/// `DISTANCE_MAP` as (x, y) pairs.
+const DISTANCE_MAP: [i32; 240] = [
+    0,
+    1,
+    1,
+    0,
+    1,
+    1,
+    -1,
+    1,
+    0,
+    2,
+    2,
+    0,
+    1,
+    2,
+    -1,
+    2,
+    2,
+    1,
+    -2,
+    1,
+    2,
+    2,
+    -2,
+    2,
+    0,
+    3,
+    3,
+    0,
+    1,
+    3,
+    -1,
+    3,
+    3,
+    1,
+    -3,
+    1,
+    2,
+    3,
+    -2,
+    3,
+    3,
+    2,
+    -3,
+    2,
+    0,
+    4,
+    4,
+    0,
+    1,
+    4,
+    -1,
+    4,
+    4,
+    1,
+    -4,
+    1,
+    3,
+    3,
+    -3,
+    3,
+    2,
+    4,
+    -2,
+    4,
+    4,
+    2,
+    -4,
+    2,
+    0,
+    5,
+    3,
+    4,
+    -3,
+    4,
+    4,
+    3,
+    -4,
+    3,
+    5,
+    0,
+    1,
+    5,
+    -1,
+    5,
+    5,
+    1,
+    -5,
+    1,
+    2,
+    5,
+    -2,
+    5,
+    5,
+    2,
+    -5,
+    2,
+    4,
+    4,
+    -4,
+    4,
+    3,
+    5,
+    -3,
+    5,
+    5,
+    3,
+    -5,
+    3,
+    0,
+    6,
+    6,
+    0,
+    1,
+    6,
+    -1,
+    6,
+    6,
+    1,
+    -6,
+    1,
+    2,
+    6,
+    -2,
+    6,
+    6,
+    2,
+    -6,
+    2,
+    4,
+    5,
+    -4,
+    5,
+    5,
+    4,
+    -5,
+    4,
+    3,
+    6,
+    -3,
+    6,
+    6,
+    3,
+    -6,
+    3,
+    0,
+    7,
+    7,
+    0,
+    1,
+    7,
+    -1,
+    7,
+    5,
+    5,
+    -5,
+    5,
+    7,
+    1,
+    -7,
+    1,
+    4,
+    6,
+    -4,
+    6,
+    6,
+    4,
+    -6,
+    4,
+    2,
+    7,
+    -2,
+    7,
+    7,
+    2,
+    -7,
+    2,
+    3,
+    7,
+    -3,
+    7,
+    7,
+    3,
+    -7,
+    3,
+    5,
+    6,
+    -5,
+    6,
+    6,
+    5,
+    -6,
+    5,
+    8,
+    0,
+    4,
+    7,
+    -4,
+    7,
+    7,
+    4,
+    -7,
+    4,
+    8,
+    1,
+    8,
+    2,
+    6,
+    6,
+    -6,
+    6,
+    8,
+    3,
+    5,
+    7,
+    -5,
+    7,
+    7,
+    5,
+    -7,
+    5,
+    8,
+    4,
+    6,
+    7,
+    -6,
+    7,
+    7,
+    6,
+    -7,
+    6,
+    8,
+    5,
+    7,
+    7,
+    -7,
+    7,
+    8,
+    6,
+    8,
+    7,
+]
+
+const BRANCH: u32 = 1073741824
+
+const LEAF: u32 = 2147483648
+
+/// The bit reader.
+pub struct Br {
+    data: Vec<u8>
+    pos: usize
+    pub buf: u64
+    pub nbits: u32
+    pub err: u32
+}
+
+impl Br {
+    pub fn new(data: Vec<u8>) -> Br {
+        Br { data, pos: 0, buf: 0, nbits: 0, err: 0 }
+    }
+    #[cold]
+    pub fn fail(&mut self, code: u32) {
+        if self.err == 0 {
+            self.err = code
+        }
+    }
+    /// `fill`: 64 bits, or what is left.
+    pub fn fill(&mut self) {
+        let n = self.data.len()
+        let p = self.pos
+        if n - p >= 8 {
+            let w = &self.data[p..p + 8]
+            let look = w[0] as u64 | ((w[1] as u64) << 8) | ((w[2] as u64) << 16) |
+                ((w[3] as u64) << 24) |
+                ((w[4] as u64) << 32) |
+                ((w[5] as u64) << 40) |
+                ((w[6] as u64) << 48) |
+                ((w[7] as u64) << 56)
+            self.pos = p + ((63 - self.nbits) / 8) as usize
+            self.buf |= look << self.nbits
+            self.nbits |= 56
+        } else {
+            while self.pos < n && self.nbits < 56 {
+                self.buf |= (self.data[self.pos] as u64) << self.nbits
+                self.nbits += 8
+                self.pos += 1
+            }
+        }
+    }
+    /// `consume`: fails when fewer than `num` bits are held.
+    #[inline]
+    pub fn consume(&mut self, num: u32) {
+        if self.nbits < num {
+            self.fail(1)
+            return
+        }
+        self.buf = self.buf >> num
+        self.nbits -= num
+    }
+    /// `read_bits`.
+    pub fn read_bits(&mut self, num: u32) -> u32 {
+        if self.nbits < num {
+            self.fill()
+        }
+        let v = (self.buf & (1u64 << num) - 1) as u32
+        self.consume(num)
+        v
+    }
+    pub fn error(&self) -> WErr {
+        if self.err == 2 {
+            bad("Invalid Huffman code")
+        } else {
+            bad("Corrupt bitstream")
+        }
+    }
+}
+
+/// A canonical Huffman code: a 10-bit table, then a node tree for longer codes.
+/// Table entries are `len << 16 | symbol`, or `node + 1`; nodes are 0 (empty),
+/// `LEAF | symbol` or `BRANCH | offset`.
+pub struct Huff {
+    pub single: bool
+    pub sym: u32
+    table: Vec<u32>
+    mask: u32
+    nodes: Vec<u32>
+}
+
+fn rev16(v: u32) -> u32 {
+    (v as u16).reverse_bits() as u32
+}
+
+fn huff_err() -> WErr {
+    bad("Invalid Huffman code")
+}
+
+impl Huff {
+    pub fn one(sym: u32) -> Huff {
+        Huff { single: true, sym, table: Vec::new(), mask: 0, nodes: Vec::new() }
+    }
+    pub fn two(zero: u32, one: u32) -> Huff {
+        Huff {
+            single: false,
+            sym: 0,
+            table: vec![(1 << 16) | zero, (1 << 16) | one],
+            mask: 1,
+            nodes: Vec::new(),
+        }
+    }
+    /// `build_implicit`, with the crate's u16 code arithmetic.
+    pub fn build(lengths: &[u8]) -> Result<Huff, WErr> {
+        let mut hist: [u32; 16] = [0; 16]
+        let mut num = 0usize
+        let mut first = 0usize
+        for (i, &item) in lengths.iter().enumerate() {
+            let l = item as usize
+            if l != 0 {
+                if num == 0 {
+                    first = i
+                }
+                hist[l] += 1
+                num += 1
+            }
+        }
+        if num == 0 {
+            return Err(huff_err())
+        }
+        if num == 1 {
+            return Ok(Huff::one(first as u32))
+        }
+        let mut max_len = 15usize
+        while hist[max_len] == 0 {
+            max_len -= 1
+        }
+        let mut next: [u32; 16] = [0; 16]
+        let mut curr = 0u32
+        for l in 1..max_len + 1 {
+            next[l] = curr
+            curr = (curr + hist[l] << 1) & 65535
+        }
+        if curr != ((2u32 << max_len) & 65535) {
+            return Err(huff_err())
+        }
+        let table_bits = max_len.min(10)
+        let table_size = 1usize << table_bits
+        let table_mask = (table_size - 1) as u32
+        let mut table: Vec<u32> = Vec::with_capacity(table_size)
+        let zeros: [u32; 1024] = [0; 1024]
+        table.extend_from_slice(zeros.slice(0, table_size))
+        let mut nodes: Vec<u32> = Vec::new()
+        for (symbol, &item) in lengths.iter().enumerate() {
+            let length = item as usize
+            if length == 0 {
+                continue
+            }
+            let code = next[length]
+            next[length] = code + 1 & 65535
+            let rc = rev16(code) >> (16 - length) as u32
+            if length <= table_bits {
+                let entry = ((length as u32) << 16) | symbol as u32
+                let mut j = rc as usize
+                while j < table_size {
+                    table[j] = entry
+                    j += 1usize << length
+                }
+            } else {
+                let ti = (rc & table_mask) as usize
+                let tv = table[ti]
+                if (tv >> 16) != 0 {
+                    return Err(huff_err())
+                }
+                let mut ni = if tv == 0 {
+                    let ni = nodes.len()
+                    table[ti] = ni as u32 + 1
+                    nodes.push(0)
+                    ni
+                } else {
+                    (tv - 1) as usize
+                }
+                let mut depth = length - table_bits
+                while depth > 0 {
+                    depth -= 1
+                    if ni >= nodes.len() {
+                        return Err(huff_err())
+                    }
+                    let node = nodes[ni]
+                    let off = if node == 0 {
+                        let off = nodes.len() - ni
+                        nodes[ni] = BRANCH | off as u32
+                        nodes.push(0)
+                        nodes.push(0)
+                        off
+                    } else if (node & LEAF) != 0 {
+                        return Err(huff_err())
+                    } else {
+                        (node & 1073741823) as usize
+                    }
+                    ni += off + ((code >> depth as u32) & 1) as usize
+                }
+                if ni >= nodes.len() || nodes[ni] != 0 {
+                    return Err(huff_err())
+                }
+                nodes[ni] = LEAF | symbol as u32
+            }
+        }
+        Ok(Huff { single: false, sym: 0, table, mask: table_mask, nodes })
+    }
+    /// `read_symbol` (after a `fill`).
+    #[inline]
+    pub fn read(&self, br: &mut Br) -> u32 {
+        if self.single {
+            return self.sym
+        }
+        let v = (br.buf & 65535) as u32
+        let entry = self.table[(v & self.mask) as usize]
+        let len = entry >> 16
+        if len != 0 {
+            if br.nbits < len {
+                br.fail(1)
+                return 0
+            }
+            br.buf = br.buf >> len
+            br.nbits -= len
+            return entry & 65535
+        }
+        self.slow(br, v >> 10, entry)
+    }
+    #[inline(never)]
+    fn slow(&self, br: &mut Br, v0: u32, entry: u32) -> u32 {
+        if entry == 0 || (entry - 1) as usize >= self.nodes.len() {
+            br.fail(2)
+            return 0
+        }
+        let mut index = (entry - 1) as usize
+        let mut v = v0
+        let mut depth = 10u32
+        loop {
+            let node = self.nodes[index]
+            if (node & BRANCH) != 0 && (node & LEAF) == 0 {
+                index += (node & 1073741823) as usize + (v & 1) as usize
+                if index >= self.nodes.len() {
+                    br.fail(2)
+                    return 0
+                }
+                depth += 1
+                v = v >> 1
+            } else if (node & LEAF) != 0 {
+                br.consume(depth)
+                return node & 65535
+            } else {
+                br.fail(2)
+                return 0
+            }
+        }
+    }
+    /// `peek_symbol`: `len << 16 | symbol` when a table lookup decides, else `NONE`.
+    #[inline]
+    pub fn peek(&self, br: &Br) -> u32 {
+        if self.single {
+            return self.sym
+        }
+        let v = (br.buf & 65535) as u32
+        let entry = self.table[(v & self.mask) as usize]
+        if (entry >> 16) != 0 {
+            entry
+        } else {
+            NONE
+        }
+    }
+}
+
+const NONE: u32 = 4294967295
+
+/// A transform read from the stream.
+pub struct Xf {
+    pub kind: u32
+    pub bits: u32
+    pub data: Vec<u32>
+    pub size: usize
+}
+
+/// The Huffman groups, entropy image and color cache of one image.
+struct Info {
+    xsize: usize
+    bits: u32
+    mask: usize
+    image: Vec<u16>
+    trees: Vec<Huff>
+    cache_bits: u32
+}
+
+/// `subsample_size`.
+pub fn subsample(size: usize, bits: u32) -> usize {
+    size + (1usize << bits) - 1 >> bits
+}
+
+/// A VP8L stream.
+pub struct Ll {
+    pub br: Br
+    w: usize
+    h: usize
+    xf: Vec<Xf>
+    seen: [bool; 4]
+}
+
+fn color_hash(p: u32, bits: u32) -> usize {
+    (0x1e35a7bdu32.wrapping_mul(p) >> 32 - bits) as usize
+}
+
+impl Ll {
+    pub fn new(data: Vec<u8>) -> Ll {
+        Ll { br: Br::new(data), w: 0, h: 0, xf: Vec::new(), seen: [false; 4] }
+    }
+    fn check(&self) -> Result<(), WErr> {
+        if self.br.err != 0 {
+            Err(self.br.error())
+        } else {
+            Ok(())
+        }
+    }
+    /// `decode_frame`: the ARGB pixels. `implicit` takes the size from the caller (ALPH).
+    pub fn decode_frame(&mut self, width: usize, height: usize, implicit: bool) -> Result<
+        Vec<u32>,
+        WErr,
+    > {
+        if implicit {
+            self.w = width & 65535
+            self.h = height & 65535
+        } else {
+            let sig = self.br.read_bits(8)
+            self.check()?
+            if sig != 47 {
+                return Err(bad(&format("Invalid lossless signature: {sig:x}")))
+            }
+            self.w = self.br.read_bits(14) as usize + 1
+            self.h = self.br.read_bits(14) as usize + 1
+            self.check()?
+            if self.w != width || self.h != height {
+                return Err(bad("Inconsistent image sizes"))
+            }
+            let _alpha_used = self.br.read_bits(1)
+            let version = self.br.read_bits(3)
+            self.check()?
+            if version != 0 {
+                return Err(bad(&format("Invalid lossless version number: {version}")))
+            }
+        }
+        let tw = self.read_transforms()?
+        let h = self.h
+        let mut data = self.decode_image_stream(tw, h, true)?
+        let mut width = tw
+        let mut i = self.xf.len()
+        while i > 0 {
+            i -= 1
+            let t = &self.xf[i]
+            if t.kind == 0 {
+                transform::predictor(data.as_mut_slice(), width, self.h, t.bits, &t.data)
+            } else if t.kind == 1 {
+                transform::color(data.as_mut_slice(), width, t.bits, &t.data)
+            } else if t.kind == 2 {
+                transform::subtract_green(data.as_mut_slice())
+            } else {
+                width = self.w
+                transform::color_index(&mut data, width, self.h, t.size, &t.data)
+            }
+        }
+        Ok(data)
+    }
+    fn read_transforms(&mut self) -> Result<usize, WErr> {
+        let mut xsize = self.w
+        loop {
+            let more = self.br.read_bits(1)
+            self.check()?
+            if more != 1 {
+                break
+            }
+            let kind = self.br.read_bits(2)
+            self.check()?
+            if self.seen[kind as usize] {
+                return Err(bad("Invalid transform"))
+            }
+            self.seen[kind as usize] = true
+            if kind == 0 || kind == 1 {
+                let bits = self.br.read_bits(3) + 2
+                self.check()?
+                let bx = subsample(xsize, bits)
+                let by = subsample(self.h, bits)
+                let data = self.decode_image_stream(bx, by, false)?
+                self.xf.push(Xf { kind, bits, data, size: 0 })
+            } else if kind == 2 {
+                self.xf.push(Xf { kind, bits: 0, data: Vec::new(), size: 0 })
+            } else {
+                let size = self.br.read_bits(8) as usize + 1
+                self.check()?
+                let mut data = self.decode_image_stream(size, 1, false)?
+                let pbits = if size <= 2 {
+                    3
+                } else if size <= 4 {
+                    2
+                } else if size <= 16 {
+                    1
+                } else {
+                    0
+                }
+                xsize = subsample(xsize, pbits)
+                for i in 1..data.len() {
+                    data[i] = transform::add(data[i], data[i - 1])
+                }
+                self.xf.push(Xf { kind, bits: 0, data, size })
+            }
+        }
+        Ok(xsize)
+    }
+    fn read_color_cache(&mut self) -> Result<u32, WErr> {
+        let on = self.br.read_bits(1)
+        self.check()?
+        if on == 1 {
+            let bits = self.br.read_bits(4)
+            self.check()?
+            if bits < 1 || bits > 11 {
+                return Err(bad(&format("Invalid color cache bits: {bits}")))
+            }
+            Ok(bits)
+        } else {
+            Ok(0)
+        }
+    }
+    fn decode_image_stream(&mut self, xsize: usize, ysize: usize, argb: bool) -> Result<
+        Vec<u32>,
+        WErr,
+    > {
+        let cache_bits = self.read_color_cache()?
+        let info = self.read_huffman_codes(argb, xsize, ysize, cache_bits)?
+        self.decode_image_data(xsize, ysize, info)
+    }
+    fn read_huffman_codes(
+        &mut self,
+        read_meta: bool,
+        xsize: usize,
+        ysize: usize,
+        cache_bits: u32,
+    ) -> Result<Info, WErr> {
+        let mut groups = 1usize
+        let mut bits = 0u32
+        let mut hxsize = 1usize
+        let mut image: Vec<u16> = Vec::new()
+        if read_meta {
+            let meta = self.br.read_bits(1)
+            self.check()?
+            if meta == 1 {
+                bits = self.br.read_bits(3) + 2
+                self.check()?
+                hxsize = subsample(xsize, bits)
+                let hysize = subsample(ysize, bits)
+                let data = self.decode_image_stream(hxsize, hysize, false)?
+                image.reserve(data.len())
+                for p in data {
+                    let code = ((p >> 8) & 65535) as usize
+                    if code >= groups {
+                        groups = code + 1
+                    }
+                    image.push(code as u16)
+                }
+            }
+        }
+        let mut trees: Vec<Huff> = Vec::new()
+        for _ in 0..groups {
+            for j in 0..5 {
+                let mut alphabet = ALPHABET[j]
+                if j == 0 && cache_bits != 0 {
+                    alphabet += 1usize << cache_bits
+                }
+                let t = self.read_huffman_code(alphabet)?
+                trees.push(t)
+            }
+        }
+        let mask = if bits == 0 {
+            65535
+        } else {
+            (1usize << bits) - 1
+        }
+        Ok(Info { xsize: hxsize, bits, mask, image, trees, cache_bits })
+    }
+    fn read_huffman_code(&mut self, alphabet: usize) -> Result<Huff, WErr> {
+        let simple = self.br.read_bits(1)
+        self.check()?
+        if simple == 1 {
+            let num = self.br.read_bits(1) + 1
+            let first8 = self.br.read_bits(1)
+            let zero = self.br.read_bits(1 + 7 * first8) as usize
+            self.check()?
+            if zero >= alphabet {
+                return Err(bad("Corrupt bitstream"))
+            }
+            if num == 1 {
+                Ok(Huff::one(zero as u32))
+            } else {
+                let one = self.br.read_bits(8) as usize
+                self.check()?
+                if one >= alphabet {
+                    return Err(bad("Corrupt bitstream"))
+                }
+                Ok(Huff::two(zero as u32, one as u32))
+            }
+        } else {
+            let mut cl: [u8; 19] = [0; 19]
+            let count = 4 + self.br.read_bits(4) as usize
+            for i in 0..count {
+                cl[CODE_LENGTH_ORDER[i]] = self.br.read_bits(3) as u8
+            }
+            self.check()?
+            let lengths = self.read_code_lengths(&cl, alphabet)?
+            Huff::build(&lengths)
+        }
+    }
+    fn read_code_lengths(&mut self, cl: &[u8], num_symbols: usize) -> Result<Vec<u8>, WErr> {
+        let table = Huff::build(cl)?
+        let use_max = self.br.read_bits(1)
+        self.check()?
+        let mut max_symbol = if use_max == 1 {
+            let nbits = 2 + 2 * self.br.read_bits(3)
+            let max_minus_two = self.br.read_bits(nbits) as usize
+            self.check()?
+            if max_minus_two > num_symbols - 2 {
+                return Err(bad("Corrupt bitstream"))
+            }
+            2 + max_minus_two
+        } else {
+            num_symbols
+        }
+        let mut lengths: Vec<u8> = Vec::with_capacity(num_symbols)
+        let zeros: [u8; 64] = [0; 64]
+        while lengths.len() < num_symbols {
+            let k = (num_symbols - lengths.len()).min(64)
+            lengths.extend_from_slice(zeros.slice(0, k))
+        }
+        let mut prev = 8u8
+        let mut symbol = 0usize
+        while symbol < num_symbols {
+            if max_symbol == 0 {
+                break
+            }
+            max_symbol -= 1
+            self.br.fill()
+            let code_len = table.read(&mut self.br)
+            self.check()?
+            if code_len < 16 {
+                lengths[symbol] = code_len as u8
+                symbol += 1
+                if code_len != 0 {
+                    prev = code_len as u8
+                }
+            } else {
+                let slot = code_len - 16
+                let (extra, offset) = if slot == 0 {
+                    (2, 3)
+                } else if slot == 1 {
+                    (3, 3)
+                } else if slot == 2 {
+                    (7, 11)
+                } else {
+                    return Err(bad("Corrupt bitstream"))
+                }
+                let repeat = self.br.read_bits(extra) as usize + offset
+                self.check()?
+                if symbol + repeat > num_symbols {
+                    return Err(bad("Corrupt bitstream"))
+                }
+                let len = if code_len == 16 {
+                    prev
+                } else {
+                    0
+                }
+                for _ in 0..repeat {
+                    lengths[symbol] = len
+                    symbol += 1
+                }
+            }
+        }
+        Ok(lengths)
+    }
+    /// `get_copy_distance`.
+    #[inline]
+    fn copy_distance(&mut self, prefix: u32) -> usize {
+        if prefix < 4 {
+            return prefix as usize + 1
+        }
+        let extra = prefix - 2 >> 1
+        let offset = 2 + (prefix as usize & 1) << extra
+        let bits = (self.br.buf & (1u64 << extra) - 1) as usize
+        self.br.consume(extra)
+        offset + bits + 1
+    }
+    #[inline(never)]
+    fn decode_image_data(&mut self, width: usize, height: usize, info: Info) -> Result<
+        Vec<u32>,
+        WErr,
+    > {
+        let num_values = width * height
+        let mut data: Vec<u32> = Vec::with_capacity(num_values)
+        let trees = &info.trees
+        let cache_bits = info.cache_bits
+        let mut cache: Vec<u32> = Vec::new()
+        if cache_bits != 0 {
+            let zeros: [u32; 2048] = [0; 2048]
+            cache.extend_from_slice(zeros.slice(0, 1usize << cache_bits))
+        }
+        let hbits = info.bits
+        let mask = info.mask
+        let mut gi = 0usize
+        let mut index = 0usize
+        let mut next_block = 0usize
+        while index < num_values {
+            self.br.fill()
+            if index >= next_block {
+                let x = index % width
+                let y = index / width
+                next_block = (x | mask).min(width - 1) + y * width + 1
+                gi = if hbits == 0 {
+                    0
+                } else {
+                    info.image[(y >> hbits) * info.xsize + (x >> hbits)] as usize * 5
+                }
+                // All four codes single: the pixel is not in the stream.
+                if trees[gi].single && trees[gi + 1].single && trees[gi + 2].single &&
+                    trees[gi + 3].single {
+                    let code = trees[gi].sym
+                    if code < 256 {
+                        let n = if hbits == 0 {
+                            num_values - index
+                        } else {
+                            next_block - index
+                        }
+                        let red = trees[gi + 1].sym
+                        let blue = trees[gi + 2].sym
+                        let alpha = trees[gi + 3].sym
+                        let p = (alpha << 24) | (red << 16) | (code << 8) | blue
+                        for _ in 0..n {
+                            data.push(p)
+                        }
+                        if cache_bits != 0 {
+                            cache[color_hash(p, cache_bits)] = p
+                        }
+                        index += n
+                        continue
+                    }
+                }
+            }
+            let code = trees[gi].read(&mut self.br)
+            if code < 256 {
+                let red = trees[gi + 1].read(&mut self.br)
+                let blue = trees[gi + 2].read(&mut self.br)
+                if self.br.nbits < 15 {
+                    self.br.fill()
+                }
+                let alpha = trees[gi + 3].read(&mut self.br)
+                if self.br.err != 0 {
+                    return Err(self.br.error())
+                }
+                let p = (alpha << 24) | (red << 16) | (code << 8) | blue
+                data.push(p)
+                if cache_bits != 0 {
+                    cache[color_hash(p, cache_bits)] = p
+                }
+                index += 1
+            } else if code < 280 {
+                let length = self.copy_distance(code - 256)
+                let dist_symbol = trees[gi + 4].read(&mut self.br)
+                let dist_code = self.copy_distance(dist_symbol)
+                if self.br.err != 0 {
+                    return Err(self.br.error())
+                }
+                let dist = if dist_code > 120 {
+                    dist_code - 120
+                } else {
+                    let dx = DISTANCE_MAP[(dist_code - 1) * 2]
+                    let dy = DISTANCE_MAP[(dist_code - 1) * 2 + 1]
+                    let d = dx + dy * width as i32
+                    if d < 1 {
+                        1
+                    } else {
+                        d as usize
+                    }
+                }
+                if index < dist || num_values - index < length {
+                    return Err(bad("Corrupt bitstream"))
+                }
+                if dist == 1 {
+                    let v = data[index - 1]
+                    for _ in 0..length {
+                        data.push(v)
+                    }
+                } else {
+                    let start = index - dist
+                    for i in 0..length {
+                        let v = data[start + i]
+                        data.push(v)
+                    }
+                    if cache_bits != 0 {
+                        for i in index..index + length {
+                            let p = data[i]
+                            cache[color_hash(p, cache_bits)] = p
+                        }
+                    }
+                }
+                index += length
+            } else {
+                if cache_bits == 0 {
+                    return Err(bad("Corrupt bitstream"))
+                }
+                data.push(cache[(code - 280) as usize])
+                index += 1
+                if index < next_block {
+                    let e = trees[gi].peek(&self.br)
+                    if e != NONE && (e & 65535) >= 280 {
+                        self.br.consume(e >> 16)
+                        if self.br.err != 0 {
+                            return Err(self.br.error())
+                        }
+                        data.push(cache[((e & 65535) - 280) as usize])
+                        index += 1
+                    }
+                }
+            }
+            if self.br.err != 0 {
+                return Err(self.br.error())
+            }
+        }
+        Ok(data)
+    }
+}

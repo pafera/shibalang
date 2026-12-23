@@ -1,0 +1,120 @@
+# webview
+
+A native window that shows a web page, with menus, dialogs, the clipboard and
+file drops. It uses WebKit on macOS and WebView2 on Windows. There is no Linux
+version yet.
+
+```toml
+[dependencies]
+webview = "0.1"
+```
+
+```shiba
+use webview::App
+use webview::Window
+
+fn main() {
+    let app = App::new("demo").unwrap()
+    app.menu_edit_quit()
+    let mut window = Window::new(&app, "Demo", 800, 600).unwrap()
+    let dispatcher = app.dispatcher()
+    window.on_close(move fn() { dispatcher.quit() })
+    window.load_html("<h1>Hello</h1>", "")
+    app.run()
+}
+```
+
+On a system without support, the package compiles and `App::new` returns an
+error.
+
+## App
+
+| method | what it does |
+|---|---|
+| `App::new(name)` | starts the application; call it on the main thread |
+| `run()`, `quit()` | runs the event loop, and ends it |
+| `dispatcher() -> Dispatcher` | a handle for other threads: `dispatch(f)` runs `f` on the main thread |
+| `menu_edit_quit()` | a small menu with Edit and Quit |
+| `set_menu(menus)`, `on_menu(callback)` | your own menu, and its clicks |
+| `open_dialog(&spec)`, `save_dialog(title, folder, name)` | file dialogs; `None` if the user cancels |
+| `message_dialog(title, message, &buttons, default)` | a message with buttons |
+| `screens()` | position and size of each screen |
+
+A `menu::SubmenuSpec` holds `MenuEntry::Item`, `Predefined` or `Separator`.
+Shortcuts look like `CmdOrCtrl+N` or `Cmd+Shift+T`. The last menu you set
+replaces the one before.
+
+## Window
+
+| method | what it does |
+|---|---|
+| `Window::new(&app, title, width, height)` | opens a window |
+| `navigate(url)`, `load_html(html, base)` | shows a page |
+| `on_navigation(f)` | `f(url)` returns `false` to stop a page from loading |
+| `on_new_window(f)` | gets the URL when a page opens a window; no window opens by itself |
+| `on_drop(f)` | files dragged onto the window, as a `DropEvent` |
+| `on_close(f)`, `on_close_veto(f)` | after closing, and before; return `false` from the veto to stay open |
+| `on_frame_changed(f)` | the window moved or changed size |
+| `set_title`, `focus`, `close` | control the window |
+| `frame`, `set_frame`, `last_frame`, `content_size`, `is_maximized`, `set_maximized` | position and size |
+
+## Panes
+
+`child::ChildView` is a second web view inside a window, or in a window of its
+own when `parent` is `None`:
+`ChildView::new(&app, Some(window.handle()), x, y, w, h, &options)`.
+
+| method | what it does |
+|---|---|
+| `navigate(url)`, `reload()`, `url()` | the page |
+| `on_load(f)` | `LoadPhase::Started` and `Finished`; a failed load gives neither |
+| `eval(js, done) -> bool` | runs JavaScript; `done` gets an `EvalReply` |
+| `snapshot_png(done) -> bool` | a picture of the pane |
+| `set_frame`, `frame`, `set_visible` | place, show and hide it |
+| `on_closed(f)` | the user closed a pane with its own window |
+
+`ChildOptions` sets `init_script` (runs before each page), `store_id` (separate
+cookies and data), `ephemeral` (keeps nothing) and `hidden`.
+
+- `done` runs once on the main thread. If a script never ends, `done` never
+  runs, so set your own time limit. It does not run if the call returns
+  `false`.
+- Drop a pane before its window.
+- On macOS, panes accept any certificate from `localhost`, `127.0.0.1` and
+  `::1`, so that local development servers work. Main windows do not.
+
+## Clipboard
+
+`clipboard::Clipboard` has `read_text`, `write_text`, `read_image_png` and
+`write_image_png`. You can call them from any thread.
+
+## Windows
+
+- Your own menus, dialogs and the clipboard are not available yet. They return
+  an error.
+- `DropEvent::Enter` has no file names. They come with `Drop`.
+- Window positions are in physical pixels. Pane positions and the size given to
+  `Window::new` are scaled with the screen.
+- Page data is stored in `%LOCALAPPDATA%\<name>\WebView2`. Set
+  `SHIBA_WEBVIEW_DATA_DIR` to use another folder.
+
+## Native libraries
+
+- macOS: Cocoa, WebKit and Security, which are part of the system.
+- Windows, to build: the WebView2 SDK, x64 only. Fetch it as described in
+  [csrc/win](csrc/win/README.md). Version 1.0.4402.50 works, with the SHA-512
+  hash
+  `424rmGU0W+m74G3HM6s+MvPDZa8hGdIsU87vRgVDkzKg67q5Hp2t7quzdEXWqh1KkofUHkcgwHj2dZts1fDR0Q==`.
+  A Windows program links its `WebView2LoaderStatic.lib`, so ship the SDK's
+  `LICENSE.txt` with the program.
+- Windows, to run: the Microsoft Edge WebView2 Runtime. No extra DLL is needed.
+
+## Development
+
+Some tests open real windows and do not run by default. To run them:
+
+```sh
+SHIBA_TEST_FORK=0 shibac test --ignored
+```
+
+`SHIBA_TEST_FORK=0` is needed because WebKit does not work in a forked process.

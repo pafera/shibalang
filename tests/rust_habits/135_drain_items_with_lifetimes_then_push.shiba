@@ -1,0 +1,65 @@
+//! stdout:
+//! [5] [5]
+//! [5] [5]
+//! 3 4
+//! 7 8
+//! 36
+//! ["hi"] Some(["hi"])
+//! [5] [[], [5]]
+//! exit: 0
+
+fn g<'a>(v: &mut Vec<&'a i32>) -> Vec<&'a i32> {
+    v.drain(..).collect()
+}
+
+fn h<'a>(v: &mut Vec<Box<dyn Fn() -> usize + 'a>>) -> Vec<Box<dyn Fn() -> usize + 'a>> {
+    v.drain(..).collect()
+}
+
+fn main() {
+    let x = 5;
+    let mut v = vec![&x];
+    let t: Vec<&i32> = v.drain(..).collect();
+    v.push(&x);
+    println!("{:?} {:?}", t, v);
+
+    let mut v = vec![&x];
+    let t = g(&mut v);
+    v.push(&x);
+    println!("{:?} {:?}", t, v);
+
+    let mut v: Vec<Box<dyn Fn() -> usize>> = vec![Box::new(|| 3)];
+    let t = {
+        let mut t: Vec<Box<dyn Fn() -> usize>> = Vec::new();
+        t.extend(v.drain(..));
+        t
+    };
+    v.push(Box::new(|| 4));
+    println!("{} {}", t[0](), v[0]());
+
+    let mut w: Vec<Box<dyn Fn() -> usize>> = vec![Box::new(|| 7)];
+    let t = h(&mut w);
+    w.push(Box::new(|| 8));
+    println!("{} {}", t[0](), w[0]());
+
+    let mut v: Vec<Box<dyn Fn() -> usize>> = Vec::new();
+    let mut t: Vec<Box<dyn Fn() -> usize>> = Vec::new();
+    for i in 0..3 {
+        v.push(Box::new(move || i));
+        t.extend(v.drain(..));
+        v.push(Box::new(move || i + 10));
+        t.extend(v.drain(..));
+    }
+    println!("{}", t.iter().map(|f| f()).sum::<usize>());
+
+    let s = "hi".to_string();
+    let mut o: Option<Vec<&String>> = Some(vec![&s]);
+    let t: Vec<&String> = o.as_mut().unwrap().drain(..).collect();
+    o.as_mut().unwrap().push(&s);
+    println!("{:?} {:?}", t, o);
+
+    let mut outer: Vec<Vec<&i32>> = vec![vec![&x]];
+    let t: Vec<&i32> = outer.last_mut().unwrap().drain(..).collect();
+    outer.push(vec![&x]);
+    println!("{:?} {:?}", t, outer);
+}

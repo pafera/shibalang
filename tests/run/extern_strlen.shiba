@@ -1,0 +1,14 @@
+//! stdout:
+//! 5
+//! exit: 0
+use std::ffi::CString
+
+extern "c" {
+    fn strlen(s: *const u8) -> usize
+}
+
+fn main() {
+    let text = CString::new("hello").unwrap()
+    let length = unsafe { strlen(text.as_ptr()) }
+    println("{length}")
+}

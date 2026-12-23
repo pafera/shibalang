@@ -1,0 +1,25 @@
+//! stdout:
+//! 1.5 2.5
+//! true true
+//! 1 16777216
+//! 0 9223372036854775807 -9223372036854775808
+//! 255 0 -5 2
+//! exit: 0
+fn main() {
+    // `f32` constants keep their value.
+    let h: f32 = 1.5
+    let g: f32 = h + 1.0
+    println("{} {}", h as f64, g as f64)
+    println("{} {}", h > 1.0, h < 2.0)
+    let k: f32 = 16777216.0
+    println("{} {}", h as i32, k as f64)
+    // Float to int casts saturate, and NaN is 0.
+    let mut z: f64 = 0.0
+    z = z * 1.0
+    let nan = z / z
+    let big: f64 = 1.0e20
+    let neg: f64 = -1.0e20
+    let s: f32 = 300.5
+    println("{} {} {}", nan as i64, big as i64, neg as i64)
+    println("{} {} {} {}", s as u8, neg as u32, -5.5 as i8, 2.9 as i32)
+}

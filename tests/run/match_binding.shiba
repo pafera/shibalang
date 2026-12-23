@@ -1,0 +1,14 @@
+//! stdout:
+//! low 3
+//! exit: 0
+fn main() {
+    let n = 3
+    match n {
+        value @ 1..=5 => {
+            println("low {value}")
+        }
+        _ => {
+            println("high")
+        }
+    }
+}

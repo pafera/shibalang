@@ -1,0 +1,50 @@
+//! stdout:
+//! true false 2 1
+// `Self` as a constructor, a value and a pattern, with generics.
+enum O<T> { N, S(T) }
+
+struct W<T>(T)
+
+impl<T> O<T> {
+    fn s(t: T) -> Self {
+        Self::S(t)
+    }
+
+    fn n() -> Self {
+        Self::N
+    }
+
+    fn is(&self) -> bool {
+        match self {
+            Self::S(_) => true
+            Self::N => false
+        }
+    }
+}
+
+impl<T> W<T> {
+    fn all(v: Vec<T>) -> Vec<Self> {
+        v.into_iter().map(Self).collect()
+    }
+}
+
+trait Mk {
+    fn mk() -> Self
+}
+
+impl Mk for O<i64> {
+    fn mk() -> Self {
+        Self::S(4)
+    }
+}
+
+impl Mk for W<u8> {
+    fn mk() -> Self {
+        Self(1)
+    }
+}
+
+fn main() {
+    let w = W::all(vec![1, 2])
+    println("{} {} {} {}", O::s(1).is(), O::<u8>::n().is(), w[1].0, W::mk().0)
+}

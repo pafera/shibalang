@@ -1,0 +1,52 @@
+//! A type that holds itself by value has no size; behind a pointer it is fine.
+
+//~ E0727 4:1
+struct List {
+    next: List
+}
+
+// One cycle through two structs, a tuple and an array is reported once.
+//~ E0727 10:1
+struct Left {
+    right: Right
+}
+
+struct Right {
+    left: (i32, [Left; 2])
+}
+
+// `Holder` contains the cycle but is not part of it.
+struct Holder {
+    left: Left
+}
+
+//~ E0727 24:1
+enum Tree {
+    Leaf
+    Node(Option<Tree>)
+}
+
+// Polymorphic recursion is caught without expanding forever.
+//~ E0727 31:1
+struct Nest<T> {
+//~ E0760 31:13
+    inner: Nest<Nest<T>>
+}
+
+struct UsesNest {
+    nest: Nest<i32>
+}
+
+struct Linked {
+    next: Option<Box<Linked>>
+    children: Vec<Linked>
+    raw: *const Linked
+}
+
+enum Expr {
+    Num(i64)
+    Add(Box<Expr>, Box<Expr>)
+}
+
+fn main() {
+}

@@ -1,0 +1,1999 @@
+//! The HTML5 tokenizer: a port of html5ever 0.38's `tokenizer/mod.rs`, with the
+//! same control flow, so `Characters` runs split where html5ever splits them.
+use pkg::atoms_table::ATOMS
+use pkg::atoms_table::ATOM_NAMES
+use pkg::atoms_table::Atom
+use pkg::bufq::BufferQueue
+use pkg::bufq::SetResult
+use pkg::charref::CharRefTokenizer
+use pkg::charref::cr_end_of_file
+use pkg::charref::cr_step
+use pkg::types::AttrValueKind
+use pkg::types::Attribute
+use pkg::types::Doctype
+use pkg::types::DoctypeIdKind
+use pkg::types::RawKind
+use pkg::types::ScriptEscapeKind
+use pkg::types::State
+use pkg::types::Tag
+use pkg::types::TagKind
+use pkg::types::Token
+use pkg::types::TokenSink
+use pkg::types::TokenSinkResult
+use pkg::types::TokenizerResult
+
+const B_NUL: u64 = 1 << 0
+
+const B_TAB: u64 = 1 << 9
+
+const B_LF: u64 = 1 << 10
+
+const B_FF: u64 = 1 << 12
+
+const B_CR: u64 = 1 << 13
+
+const B_SP: u64 = 1 << 32
+
+const B_QUOT: u64 = 1 << 34
+
+const B_AMP: u64 = 1 << 38
+
+const B_APOS: u64 = 1 << 39
+
+const B_DASH: u64 = 1 << 45
+
+const B_LT: u64 = 1 << 60
+
+const B_GT: u64 = 1 << 62
+
+const SET_DATA: u64 = B_CR | B_NUL | B_AMP | B_LT | B_LF
+
+const SET_RAW: u64 = B_CR | B_NUL | B_LT | B_LF
+
+const SET_ESCAPED: u64 = B_CR | B_NUL | B_DASH | B_LT | B_LF
+
+const SET_PLAIN: u64 = B_CR | B_NUL | B_LF
+
+const SET_DQ: u64 = B_CR | B_QUOT | B_AMP | B_NUL | B_LF
+
+const SET_SQ: u64 = B_CR | B_APOS | B_AMP | B_NUL | B_LF
+
+const SET_UNQ: u64 = B_CR | B_TAB | B_LF | B_FF | B_SP | B_AMP | B_GT | B_NUL
+
+/// Options of a tokenizer.
+#[derive(Clone, Debug)]
+pub struct TokenizerOpts {
+    /// Report every parse error of the spec (slower; text only, no tokens differ).
+    pub exact_errors: bool
+    /// Drop a U+FEFF at the start of each `feed`.
+    pub discard_bom: bool
+    /// Start in this state (tests only).
+    pub initial_state: Option<State>
+    /// The "last start tag" that makes an end tag appropriate (tests only).
+    pub last_start_tag_name: Option<String>
+}
+
+impl TokenizerOpts {
+    pub fn default() -> TokenizerOpts {
+        TokenizerOpts {
+            exact_errors: false,
+            discard_bom: true,
+            initial_state: None,
+            last_start_tag_name: None,
+        }
+    }
+}
+
+enum ProcessResult {
+    Continue
+    Suspend
+    Script
+    EncodingIndicator(String)
+}
+
+/// The atom of a lower-case tag name.
+pub fn atom_of(name: &str) -> Atom {
+    let nb = name.as_bytes()
+    let mut lo = 0
+    let mut hi = ATOM_NAMES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let c = cmp_bytes(ATOM_NAMES[mid].as_bytes(), nb)
+        if c == 0 {
+            return ATOMS[mid]
+        }
+        if c < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    Atom::Other
+}
+
+/// -1, 0, 1: byte-wise order of `a` against `b`.
+pub fn cmp_bytes(a: &[u8], b: &[u8]) -> i32 {
+    let n = if a.len() < b.len() {
+        a.len()
+    } else {
+        b.len()
+    }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return if a[i] < b[i] {
+                -1
+            } else {
+                1
+            }
+        }
+    }
+    if a.len() == b.len() {
+        0
+    } else if a.len() < b.len() {
+        -1
+    } else {
+        1
+    }
+}
+
+fn lower_ascii_letter(c: char) -> Option<char> {
+    if c >= 'a' && c <= 'z' {
+        Some(c)
+    } else if c >= 'A' && c <= 'Z' {
+        Some(c.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn option_push(o: &mut Option<String>, c: char) {
+    match o {
+        Some(s) => s.push(c)
+        None => {
+            let mut s = String::new()
+            s.push(c)
+            *o = Some(s)
+        }
+    }
+}
+
+/// The HTML tokenizer, feeding its tokens to a `TokenSink`.
+pub struct Tokenizer<S> {
+    opts: TokenizerOpts
+    sink: S
+    state: State
+    at_eof: bool
+    char_ref: Option<CharRefTokenizer>
+    current_char: char
+    reconsume: bool
+    ignore_lf: bool
+    discard_bom: bool
+    current_tag_kind: TagKind
+    current_tag_name: String
+    current_tag_self_closing: bool
+    current_tag_attrs: Vec<Attribute>
+    current_attr_name: String
+    current_attr_value: String
+    current_comment: String
+    current_doctype: Doctype
+    last_start_tag_name: Option<String>
+    temp_buf: String
+    current_line: u64
+    steps: u64
+}
+
+impl<S> Tokenizer<S> where S: TokenSink {
+    pub fn new(sink: S, opts: TokenizerOpts) -> Tokenizer<S> {
+        let state = match opts.initial_state {
+            Some(s) => s
+            None => State::Data
+        }
+        let last = opts.last_start_tag_name.clone()
+        let bom = opts.discard_bom
+        Tokenizer {
+            opts,
+            sink,
+            state,
+            at_eof: false,
+            char_ref: None,
+            current_char: '\0',
+            reconsume: false,
+            ignore_lf: false,
+            discard_bom: bom,
+            current_tag_kind: TagKind::StartTag,
+            current_tag_name: String::new(),
+            current_tag_self_closing: false,
+            current_tag_attrs: Vec::new(),
+            current_attr_name: String::new(),
+            current_attr_value: String::new(),
+            current_comment: String::new(),
+            current_doctype: Doctype::new(),
+            last_start_tag_name: last,
+            temp_buf: String::new(),
+            current_line: 1,
+            steps: 0,
+        }
+    }
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+    pub fn sink_mut(&mut self) -> &mut S {
+        &mut self.sink
+    }
+    pub fn into_sink(self) -> S {
+        self.sink
+    }
+    /// How many state-machine steps have run (a loop guard for tests).
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+    pub fn set_plaintext_state(&mut self) {
+        self.state = State::Plaintext
+    }
+    /// Run the state machine over `input` until it is used up or a script pauses it.
+    pub fn feed(&mut self, input: &mut BufferQueue) -> TokenizerResult {
+        if input.is_empty() {
+            return TokenizerResult::Done
+        }
+        if self.discard_bom {
+            if let Some(c) = input.peek() {
+                if c == '\u{feff}' {
+                    input.next()
+                }
+            } else {
+                return TokenizerResult::Done
+            }
+        }
+        self.run(input)
+    }
+    /// Tell the tokenizer the input is over.
+    pub fn end(&mut self) {
+        let mut input = BufferQueue::new()
+        if let Some(mut cr) = self.char_ref.take() {
+            let r = cr_end_of_file(self, &mut cr, &mut input)
+            self.process_char_ref(r.0, r.1, r.2)
+        }
+        self.at_eof = true
+        match self.run(&mut input) {
+            TokenizerResult::Done => {}
+            _ => panic("tokenizer paused at end")
+        }
+        assert(input.is_empty(), "input left at end")
+        loop {
+            match self.eof_step() {
+                ProcessResult::Continue => {}
+                ProcessResult::Suspend => break
+                _ => panic("unreachable")
+            }
+        }
+        self.sink.end()
+    }
+    fn process_token(&mut self, token: Token) -> TokenSinkResult {
+        let line = self.current_line
+        self.sink.process_token(token, line)
+    }
+    fn process_token_and_continue(&mut self, token: Token) {
+        match self.process_token(token) {
+            TokenSinkResult::Continue => {}
+            _ => panic("sink did not continue")
+        }
+    }
+    pub(package) fn emit_error(&mut self, msg: &'static str) {
+        self.process_token_and_continue(Token::ParseError(msg))
+    }
+    fn get_preprocessed_char(&mut self, c0: char, input: &mut BufferQueue) -> Option<char> {
+        let mut c = c0
+        if self.ignore_lf {
+            self.ignore_lf = false
+            if c == '\n' {
+                c = input.next()?
+            }
+        }
+        if c == '\r' {
+            self.ignore_lf = true
+            c = '\n'
+        }
+        if c == '\n' {
+            self.current_line += 1
+        }
+        if self.opts.exact_errors {
+            let n = c as u32
+            if (n >= 1 && n <= 8) || n == 0x0B || (n >= 0x0E && n <= 0x1F) ||
+                (n >= 0x7F && n <= 0x9F) ||
+                (n >= 0xFDD0 && n <= 0xFDEF) ||
+                (n & 0xFFFE) == 0xFFFE {
+                self.emit_error("Bad character")
+            }
+        }
+        self.current_char = c
+        Some(c)
+    }
+    fn get_char(&mut self, input: &mut BufferQueue) -> Option<char> {
+        if self.reconsume {
+            self.reconsume = false
+            Some(self.current_char)
+        } else {
+            let c = input.next()?
+            self.get_preprocessed_char(c, input)
+        }
+    }
+    fn pop_except_from(&mut self, input: &mut BufferQueue, set: u64) -> Option<SetResult> {
+        if self.opts.exact_errors || self.reconsume || self.ignore_lf {
+            let c = self.get_char(input)?
+            return Some(SetResult::FromSet(c))
+        }
+        let d = input.pop_except_from(set)?
+        match d {
+            SetResult::FromSet(c) => {
+                let c = self.get_preprocessed_char(c, input)?
+                Some(SetResult::FromSet(c))
+            }
+            other => Some(other)
+        }
+    }
+    fn eat(&mut self, input: &mut BufferQueue, pat: &str, ci: bool) -> Option<bool> {
+        if self.ignore_lf {
+            self.ignore_lf = false
+            if self.peek(input) == Some('\n') {
+                self.discard_char(input)
+            }
+        }
+        let t = std::mem::replace(&mut self.temp_buf, String::new())
+        input.push_front(t)
+        match input.eat(pat, ci) {
+            None => {
+                if self.at_eof {
+                    return Some(false)
+                }
+                while let Some(d) = input.next() {
+                    self.temp_buf.push(d)
+                }
+                None
+            }
+            Some(m) => Some(m)
+        }
+    }
+    pub(package) fn peek(&self, input: &BufferQueue) -> Option<char> {
+        if self.reconsume {
+            Some(self.current_char)
+        } else {
+            input.peek()
+        }
+    }
+    pub(package) fn discard_char(&mut self, input: &mut BufferQueue) {
+        if self.reconsume {
+            self.reconsume = false
+        } else {
+            input.next()
+        }
+    }
+    pub(package) fn clear_ignore_lf(&mut self) {
+        self.ignore_lf = false
+    }
+    fn run(&mut self, input: &mut BufferQueue) -> TokenizerResult {
+        loop {
+            self.steps += 1
+            match self.step(input) {
+                ProcessResult::Continue => {}
+                ProcessResult::Suspend => break
+                ProcessResult::Script => return TokenizerResult::Script
+                ProcessResult::EncodingIndicator(e) => return TokenizerResult::EncodingIndicator(e)
+            }
+        }
+        TokenizerResult::Done
+    }
+    fn bad_char_error(&mut self) {
+        self.emit_error("Saw unexpected character")
+    }
+    fn bad_eof_error(&mut self) {
+        self.emit_error("Saw EOF")
+    }
+    fn emit_char(&mut self, c: char) {
+        if c == '\0' {
+            self.process_token_and_continue(Token::NullCharacter)
+        } else {
+            let mut s = String::new()
+            s.push(c)
+            self.process_token_and_continue(Token::Characters(s))
+        }
+    }
+    fn emit_chars(&mut self, b: String) {
+        self.process_token_and_continue(Token::Characters(b))
+    }
+    fn emit_current_tag(&mut self) -> ProcessResult {
+        self.finish_attribute()
+        let name = std::mem::replace(&mut self.current_tag_name, String::new())
+        match self.current_tag_kind {
+            TagKind::StartTag => {
+                self.last_start_tag_name = Some(name.clone())
+            }
+            TagKind::EndTag => {
+                if !self.current_tag_attrs.is_empty() {
+                    self.emit_error("Attributes on an end tag")
+                }
+                if self.current_tag_self_closing {
+                    self.emit_error("Self-closing end tag")
+                }
+            }
+        }
+        let atom = atom_of(&name)
+        let attrs = std::mem::replace(&mut self.current_tag_attrs, Vec::new())
+        let tag = Tag {
+            kind: self.current_tag_kind,
+            name,
+            atom,
+            self_closing: self.current_tag_self_closing,
+            attrs,
+        }
+        match self.process_token(Token::Tag(tag)) {
+            TokenSinkResult::Continue => ProcessResult::Continue
+            TokenSinkResult::Plaintext => {
+                self.state = State::Plaintext
+                ProcessResult::Continue
+            }
+            TokenSinkResult::Script => {
+                self.state = State::Data
+                ProcessResult::Script
+            }
+            TokenSinkResult::RawData(kind) => {
+                self.state = State::RawData(kind)
+                ProcessResult::Continue
+            }
+            TokenSinkResult::EncodingIndicator(e) => ProcessResult::EncodingIndicator(e)
+        }
+    }
+    fn emit_temp_buf(&mut self) {
+        let buf = std::mem::replace(&mut self.temp_buf, String::new())
+        self.emit_chars(buf)
+    }
+    fn emit_current_comment(&mut self) {
+        let c = std::mem::replace(&mut self.current_comment, String::new())
+        self.process_token_and_continue(Token::Comment(c))
+    }
+    fn discard_tag(&mut self) {
+        self.current_tag_name.clear()
+        self.current_tag_self_closing = false
+        self.current_tag_attrs = Vec::new()
+    }
+    fn create_tag(&mut self, kind: TagKind, c: char) {
+        self.discard_tag()
+        self.current_tag_name.push(c)
+        self.current_tag_kind = kind
+    }
+    fn have_appropriate_end_tag(&self) -> bool {
+        match &self.last_start_tag_name {
+            Some(last) => self.current_tag_kind == TagKind::EndTag && self.current_tag_name == *last
+            None => false
+        }
+    }
+    fn create_attribute(&mut self, c: char) {
+        self.finish_attribute()
+        self.current_attr_name.push(c)
+    }
+    fn finish_attribute(&mut self) {
+        if self.current_attr_name.is_empty() {
+            return
+        }
+        let mut dup = false
+        for a in &self.current_tag_attrs {
+            if a.name == self.current_attr_name {
+                dup = true
+                break
+            }
+        }
+        if dup {
+            self.emit_error("Duplicate attribute")
+            self.current_attr_name.clear()
+            self.current_attr_value.clear()
+        } else {
+            let name = std::mem::replace(&mut self.current_attr_name, String::new())
+            let value = std::mem::replace(&mut self.current_attr_value, String::new())
+            self.current_tag_attrs.push(Attribute { name, value })
+        }
+    }
+    fn emit_current_doctype(&mut self) {
+        let d = std::mem::replace(&mut self.current_doctype, Doctype::new())
+        self.process_token_and_continue(Token::Doctype(d))
+    }
+    fn push_doctype_id(&mut self, kind: DoctypeIdKind, c: char) {
+        match kind {
+            DoctypeIdKind::Public => option_push(&mut self.current_doctype.public_id, c)
+            DoctypeIdKind::System => option_push(&mut self.current_doctype.system_id, c)
+        }
+    }
+    fn clear_doctype_id(&mut self, kind: DoctypeIdKind) {
+        let id = match kind {
+            DoctypeIdKind::Public => &mut self.current_doctype.public_id
+            DoctypeIdKind::System => &mut self.current_doctype.system_id
+        }
+        match id {
+            Some(s) => s.clear()
+            None => *id = Some(String::new())
+        }
+    }
+    fn start_consuming_character_reference(&mut self) {
+        let in_attr = match self.state {
+            State::AttributeValue(_) => true
+            _ => false
+        }
+        self.char_ref = Some(CharRefTokenizer::new(in_attr))
+    }
+    fn emit_eof(&mut self) {
+        self.process_token_and_continue(Token::EOF)
+    }
+    fn to(&mut self, s: State) -> ProcessResult {
+        self.state = s
+        ProcessResult::Continue
+    }
+    fn reconsume_in(&mut self, s: State) -> ProcessResult {
+        self.reconsume = true
+        self.state = s
+        ProcessResult::Continue
+    }
+    fn emit_tag_to(&mut self, s: State) -> ProcessResult {
+        self.state = s
+        self.emit_current_tag()
+    }
+    fn eof(&mut self) -> ProcessResult {
+        self.emit_eof()
+        ProcessResult::Suspend
+    }
+    fn step_char_ref(&mut self, input: &mut BufferQueue) -> ProcessResult {
+        let mut cr = self.char_ref.take().unwrap()
+        let (status, c1, c2, n) = cr_step(self, &mut cr, input)
+        match status {
+            0 => {
+                self.process_char_ref(c1, c2, n)
+                ProcessResult::Continue
+            }
+            1 => {
+                self.char_ref = Some(cr)
+                ProcessResult::Suspend
+            }
+            _ => {
+                self.char_ref = Some(cr)
+                ProcessResult::Continue
+            }
+        }
+    }
+    fn process_char_ref(&mut self, c1: char, c2: char, n: u32) {
+        let mut a = c1
+        let mut b = c2
+        let mut count = n
+        if count == 0 {
+            a = '&'
+            count = 1
+        }
+        for i in 0..count {
+            let c = if i == 0 {
+                a
+            } else {
+                b
+            }
+            match self.state {
+                State::Data | State::RawData(RawKind::Rcdata) => self.emit_char(c)
+                State::AttributeValue(_) => self.current_attr_value.push(c)
+                _ => panic("state not reachable in process_char_ref")
+            }
+        }
+    }
+    fn step(&mut self, input: &mut BufferQueue) -> ProcessResult {
+        if self.char_ref.is_some() {
+            return self.step_char_ref(input)
+        }
+        match self.state {
+            State::Data => {
+                loop {
+                    let set_result = if !(self.opts.exact_errors || self.reconsume ||
+                        self.ignore_lf) {
+                        let Some(b0) = input.peek_byte() else {
+                            return ProcessResult::Suspend
+                        }
+                        if b0 == 13 || b0 == 0 || b0 == b'&' || b0 == b'<' || b0 == 10 {
+                            self.pop_except_from(input, SET_DATA)
+                        } else {
+                            match input.pop_data_run() {
+                                Some((s, lines)) => {
+                                    self.current_line += lines
+                                    Some(SetResult::NotFromSet(s))
+                                }
+                                None => None
+                            }
+                        }
+                    } else {
+                        self.pop_except_from(input, SET_DATA)
+                    }
+                    let Some(r) = set_result else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\0')
+                        }
+                        SetResult::FromSet('&') => {
+                            self.start_consuming_character_reference()
+                            return ProcessResult::Continue
+                        }
+                        SetResult::FromSet('<') => return self.to(State::TagOpen)
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::RawData(RawKind::Rcdata) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_DATA) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet('&') => {
+                            self.start_consuming_character_reference()
+                            return ProcessResult::Continue
+                        }
+                        SetResult::FromSet('<') => return self.to(
+                            State::RawLessThanSign(RawKind::Rcdata),
+                        )
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::RawData(RawKind::Rawtext) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_RAW) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet('<') => return self.to(
+                            State::RawLessThanSign(RawKind::Rawtext),
+                        )
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::RawData(RawKind::ScriptData) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_RAW) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet('<') => return self.to(
+                            State::RawLessThanSign(RawKind::ScriptData),
+                        )
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::RawData(RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped)) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_ESCAPED) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet('-') => {
+                            self.emit_char('-')
+                            return self.to(State::ScriptDataEscapedDash(ScriptEscapeKind::Escaped))
+                        }
+                        SetResult::FromSet('<') => {
+                            return self.to(
+                                State::RawLessThanSign(
+                                    RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped),
+                                ),
+                            )
+                        }
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::RawData(RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped)) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_ESCAPED) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet('-') => {
+                            self.emit_char('-')
+                            return self.to(
+                                State::ScriptDataEscapedDash(ScriptEscapeKind::DoubleEscaped),
+                            )
+                        }
+                        SetResult::FromSet('<') => {
+                            self.emit_char('<')
+                            return self.to(
+                                State::RawLessThanSign(
+                                    RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped),
+                                ),
+                            )
+                        }
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::Plaintext => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_PLAIN) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                        }
+                        SetResult::FromSet(c) => self.emit_char(c)
+                        SetResult::NotFromSet(b) => self.emit_chars(b)
+                    }
+                }
+            }
+            State::TagOpen => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '!' => return self.to(State::MarkupDeclarationOpen)
+                        '/' => return self.to(State::EndTagOpen)
+                        '?' => {
+                            self.bad_char_error()
+                            self.current_comment.clear()
+                            return self.reconsume_in(State::BogusComment)
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.create_tag(TagKind::StartTag, cl)
+                                return self.to(State::TagName)
+                            }
+                            None => {
+                                self.bad_char_error()
+                                self.emit_char('<')
+                                return self.reconsume_in(State::Data)
+                            }
+                        }
+                    }
+                }
+            }
+            State::EndTagOpen => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => {
+                            self.bad_char_error()
+                            return self.to(State::Data)
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.create_tag(TagKind::EndTag, cl)
+                                return self.to(State::TagName)
+                            }
+                            None => {
+                                self.bad_char_error()
+                                self.current_comment.clear()
+                                return self.reconsume_in(State::BogusComment)
+                            }
+                        }
+                    }
+                }
+            }
+            State::TagName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(State::BeforeAttributeName)
+                        '/' => return self.to(State::SelfClosingStartTag)
+                        '>' => return self.emit_tag_to(State::Data)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_tag_name.push('\u{fffd}')
+                        }
+                        _ => self.current_tag_name.push(c.to_ascii_lowercase())
+                    }
+                }
+            }
+            State::RawLessThanSign(RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped)) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '/' => {
+                            self.temp_buf.clear()
+                            return self.to(
+                                State::RawEndTagOpen(
+                                    RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped),
+                                ),
+                            )
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.temp_buf.clear()
+                                self.temp_buf.push(cl)
+                                self.emit_char('<')
+                                self.emit_char(c)
+                                return self.to(
+                                    State::ScriptDataEscapeStart(ScriptEscapeKind::DoubleEscaped),
+                                )
+                            }
+                            None => {
+                                self.emit_char('<')
+                                return self.reconsume_in(
+                                    State::RawData(
+                                        RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            State::RawLessThanSign(RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped)) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '/' => {
+                            self.temp_buf.clear()
+                            self.emit_char('/')
+                            return self.to(State::ScriptDataDoubleEscapeEnd)
+                        }
+                        _ => {
+                            return self.reconsume_in(
+                                State::RawData(
+                                    RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            State::RawLessThanSign(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    if c == '/' {
+                        self.temp_buf.clear()
+                        return self.to(State::RawEndTagOpen(kind))
+                    }
+                    if c == '!' && kind == RawKind::ScriptData {
+                        self.emit_char('<')
+                        self.emit_char('!')
+                        return self.to(State::ScriptDataEscapeStart(ScriptEscapeKind::Escaped))
+                    }
+                    self.emit_char('<')
+                    return self.reconsume_in(State::RawData(kind))
+                }
+            }
+            State::RawEndTagOpen(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    let Some(cl) = lower_ascii_letter(c) else {
+                        self.emit_char('<')
+                        self.emit_char('/')
+                        return self.reconsume_in(State::RawData(kind))
+                    }
+                    self.create_tag(TagKind::EndTag, cl)
+                    self.temp_buf.push(c)
+                    return self.to(State::RawEndTagName(kind))
+                }
+            }
+            State::RawEndTagName(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    if self.have_appropriate_end_tag() {
+                        match c {
+                            '\t' | '\n' | '\x0C' | ' ' => {
+                                self.temp_buf.clear()
+                                return self.to(State::BeforeAttributeName)
+                            }
+                            '/' => {
+                                self.temp_buf.clear()
+                                return self.to(State::SelfClosingStartTag)
+                            }
+                            '>' => {
+                                self.temp_buf.clear()
+                                return self.emit_tag_to(State::Data)
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some(cl) = lower_ascii_letter(c) else {
+                        self.discard_tag()
+                        self.emit_char('<')
+                        self.emit_char('/')
+                        self.emit_temp_buf()
+                        return self.reconsume_in(State::RawData(kind))
+                    }
+                    self.current_tag_name.push(cl)
+                    self.temp_buf.push(c)
+                }
+            }
+            State::ScriptDataEscapeStart(ScriptEscapeKind::DoubleEscaped) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' | '/' | '>' => {
+                            let esc = if self.temp_buf == "script" {
+                                ScriptEscapeKind::DoubleEscaped
+                            } else {
+                                ScriptEscapeKind::Escaped
+                            }
+                            self.emit_char(c)
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(esc)))
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.temp_buf.push(cl)
+                                self.emit_char(c)
+                            }
+                            None => {
+                                return self.reconsume_in(
+                                    State::RawData(
+                                        RawKind::ScriptDataEscaped(ScriptEscapeKind::Escaped),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            State::ScriptDataEscapeStart(ScriptEscapeKind::Escaped) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => {
+                            self.emit_char('-')
+                            return self.to(State::ScriptDataEscapeStartDash)
+                        }
+                        _ => return self.reconsume_in(State::RawData(RawKind::ScriptData))
+                    }
+                }
+            }
+            State::ScriptDataEscapeStartDash => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => {
+                            self.emit_char('-')
+                            return self.to(
+                                State::ScriptDataEscapedDashDash(ScriptEscapeKind::Escaped),
+                            )
+                        }
+                        _ => return self.reconsume_in(State::RawData(RawKind::ScriptData))
+                    }
+                }
+            }
+            State::ScriptDataEscapedDash(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => {
+                            self.emit_char('-')
+                            return self.to(State::ScriptDataEscapedDashDash(kind))
+                        }
+                        '<' => {
+                            if kind == ScriptEscapeKind::DoubleEscaped {
+                                self.emit_char('<')
+                            }
+                            return self.to(State::RawLessThanSign(RawKind::ScriptDataEscaped(kind)))
+                        }
+                        '\0' => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(kind)))
+                        }
+                        _ => {
+                            self.emit_char(c)
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(kind)))
+                        }
+                    }
+                }
+            }
+            State::ScriptDataEscapedDashDash(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => self.emit_char('-')
+                        '<' => {
+                            if kind == ScriptEscapeKind::DoubleEscaped {
+                                self.emit_char('<')
+                            }
+                            return self.to(State::RawLessThanSign(RawKind::ScriptDataEscaped(kind)))
+                        }
+                        '>' => {
+                            self.emit_char('>')
+                            return self.to(State::RawData(RawKind::ScriptData))
+                        }
+                        '\0' => {
+                            self.bad_char_error()
+                            self.emit_char('\u{fffd}')
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(kind)))
+                        }
+                        _ => {
+                            self.emit_char(c)
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(kind)))
+                        }
+                    }
+                }
+            }
+            State::ScriptDataDoubleEscapeEnd => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' | '/' | '>' => {
+                            let esc = if self.temp_buf == "script" {
+                                ScriptEscapeKind::Escaped
+                            } else {
+                                ScriptEscapeKind::DoubleEscaped
+                            }
+                            self.emit_char(c)
+                            return self.to(State::RawData(RawKind::ScriptDataEscaped(esc)))
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.temp_buf.push(cl)
+                                self.emit_char(c)
+                            }
+                            None => {
+                                return self.reconsume_in(
+                                    State::RawData(
+                                        RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            State::BeforeAttributeName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '/' => return self.to(State::SelfClosingStartTag)
+                        '>' => return self.emit_tag_to(State::Data)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.create_attribute('\u{fffd}')
+                            return self.to(State::AttributeName)
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.create_attribute(cl)
+                                return self.to(State::AttributeName)
+                            }
+                            None => {
+                                if c == '"' || c == '\'' || c == '<' || c == '=' {
+                                    self.bad_char_error()
+                                }
+                                self.create_attribute(c)
+                                return self.to(State::AttributeName)
+                            }
+                        }
+                    }
+                }
+            }
+            State::AttributeName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(State::AfterAttributeName)
+                        '/' => return self.to(State::SelfClosingStartTag)
+                        '=' => return self.to(State::BeforeAttributeValue)
+                        '>' => return self.emit_tag_to(State::Data)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_attr_name.push('\u{fffd}')
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => self.current_attr_name.push(cl)
+                            None => {
+                                if c == '"' || c == '\'' || c == '<' {
+                                    self.bad_char_error()
+                                }
+                                self.current_attr_name.push(c)
+                            }
+                        }
+                    }
+                }
+            }
+            State::AfterAttributeName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '/' => return self.to(State::SelfClosingStartTag)
+                        '=' => return self.to(State::BeforeAttributeValue)
+                        '>' => return self.emit_tag_to(State::Data)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.create_attribute('\u{fffd}')
+                            return self.to(State::AttributeName)
+                        }
+                        _ => match lower_ascii_letter(c) {
+                            Some(cl) => {
+                                self.create_attribute(cl)
+                                return self.to(State::AttributeName)
+                            }
+                            None => {
+                                if c == '"' || c == '\'' || c == '<' {
+                                    self.bad_char_error()
+                                }
+                                self.create_attribute(c)
+                                return self.to(State::AttributeName)
+                            }
+                        }
+                    }
+                }
+            }
+            State::BeforeAttributeValue => {
+                loop {
+                    let Some(c) = self.peek(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\r' | '\x0C' | ' ' => self.discard_char(input)
+                        '"' => {
+                            self.discard_char(input)
+                            return self.to(State::AttributeValue(AttrValueKind::DoubleQuoted))
+                        }
+                        '\'' => {
+                            self.discard_char(input)
+                            return self.to(State::AttributeValue(AttrValueKind::SingleQuoted))
+                        }
+                        '>' => {
+                            self.discard_char(input)
+                            self.bad_char_error()
+                            return self.emit_tag_to(State::Data)
+                        }
+                        _ => return self.to(State::AttributeValue(AttrValueKind::Unquoted))
+                    }
+                }
+            }
+            State::AttributeValue(AttrValueKind::DoubleQuoted) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_DQ) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('"') => return self.to(State::AfterAttributeValueQuoted)
+                        SetResult::FromSet('&') => {
+                            self.start_consuming_character_reference()
+                            return ProcessResult::Continue
+                        }
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.current_attr_value.push('\u{fffd}')
+                        }
+                        SetResult::FromSet(c) => self.current_attr_value.push(c)
+                        SetResult::NotFromSet(b) => self.current_attr_value.push_str(&b)
+                    }
+                }
+            }
+            State::AttributeValue(AttrValueKind::SingleQuoted) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_SQ) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\'') => return self.to(State::AfterAttributeValueQuoted)
+                        SetResult::FromSet('&') => {
+                            self.start_consuming_character_reference()
+                            return ProcessResult::Continue
+                        }
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.current_attr_value.push('\u{fffd}')
+                        }
+                        SetResult::FromSet(c) => self.current_attr_value.push(c)
+                        SetResult::NotFromSet(b) => self.current_attr_value.push_str(&b)
+                    }
+                }
+            }
+            State::AttributeValue(AttrValueKind::Unquoted) => {
+                loop {
+                    let Some(r) = self.pop_except_from(input, SET_UNQ) else {
+                        return ProcessResult::Suspend
+                    }
+                    match r {
+                        SetResult::FromSet('\t') | SetResult::FromSet('\n') | SetResult::FromSet(
+                            '\x0C',
+                        ) | SetResult::FromSet(' ') => {
+                            return self.to(State::BeforeAttributeName)
+                        }
+                        SetResult::FromSet('&') => {
+                            self.start_consuming_character_reference()
+                            return ProcessResult::Continue
+                        }
+                        SetResult::FromSet('>') => return self.emit_tag_to(State::Data)
+                        SetResult::FromSet('\0') => {
+                            self.bad_char_error()
+                            self.current_attr_value.push('\u{fffd}')
+                        }
+                        SetResult::FromSet(c) => {
+                            if c == '"' || c == '\'' || c == '<' || c == '=' || c == '`' {
+                                self.bad_char_error()
+                            }
+                            self.current_attr_value.push(c)
+                        }
+                        SetResult::NotFromSet(b) => self.current_attr_value.push_str(&b)
+                    }
+                }
+            }
+            State::AfterAttributeValueQuoted => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(State::BeforeAttributeName)
+                        '/' => return self.to(State::SelfClosingStartTag)
+                        '>' => return self.emit_tag_to(State::Data)
+                        _ => {
+                            self.bad_char_error()
+                            return self.reconsume_in(State::BeforeAttributeName)
+                        }
+                    }
+                }
+            }
+            State::SelfClosingStartTag => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => {
+                            self.current_tag_self_closing = true
+                            return self.emit_tag_to(State::Data)
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            return self.reconsume_in(State::BeforeAttributeName)
+                        }
+                    }
+                }
+            }
+            State::CommentStart => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => return self.to(State::CommentStartDash)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push('\u{fffd}')
+                            return self.to(State::Comment)
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.emit_current_comment()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.current_comment.push(c)
+                            return self.to(State::Comment)
+                        }
+                    }
+                }
+            }
+            State::CommentStartDash => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => return self.to(State::CommentEnd)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push_str("-\u{fffd}")
+                            return self.to(State::Comment)
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.emit_current_comment()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.current_comment.push('-')
+                            self.current_comment.push(c)
+                            return self.to(State::Comment)
+                        }
+                    }
+                }
+            }
+            State::Comment => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '<' => {
+                            self.current_comment.push(c)
+                            return self.to(State::CommentLessThanSign)
+                        }
+                        '-' => return self.to(State::CommentEndDash)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push('\u{fffd}')
+                        }
+                        _ => self.current_comment.push(c)
+                    }
+                }
+            }
+            State::CommentLessThanSign => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '!' => {
+                            self.current_comment.push(c)
+                            return self.to(State::CommentLessThanSignBang)
+                        }
+                        '<' => self.current_comment.push(c)
+                        _ => return self.reconsume_in(State::Comment)
+                    }
+                }
+            }
+            State::CommentLessThanSignBang => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => return self.to(State::CommentLessThanSignBangDash)
+                        _ => return self.reconsume_in(State::Comment)
+                    }
+                }
+            }
+            State::CommentLessThanSignBangDash => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => return self.to(State::CommentLessThanSignBangDashDash)
+                        _ => return self.reconsume_in(State::CommentEndDash)
+                    }
+                }
+            }
+            State::CommentLessThanSignBangDashDash => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => return self.reconsume_in(State::CommentEnd)
+                        _ => {
+                            self.bad_char_error()
+                            return self.reconsume_in(State::CommentEnd)
+                        }
+                    }
+                }
+            }
+            State::CommentEndDash => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => return self.to(State::CommentEnd)
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push_str("-\u{fffd}")
+                            return self.to(State::Comment)
+                        }
+                        _ => {
+                            self.current_comment.push('-')
+                            self.current_comment.push(c)
+                            return self.to(State::Comment)
+                        }
+                    }
+                }
+            }
+            State::CommentEnd => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => {
+                            self.emit_current_comment()
+                            return self.to(State::Data)
+                        }
+                        '!' => return self.to(State::CommentEndBang)
+                        '-' => self.current_comment.push('-')
+                        _ => {
+                            self.current_comment.push_str("--")
+                            return self.reconsume_in(State::Comment)
+                        }
+                    }
+                }
+            }
+            State::CommentEndBang => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '-' => {
+                            self.current_comment.push_str("--!")
+                            return self.to(State::CommentEndDash)
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.emit_current_comment()
+                            return self.to(State::Data)
+                        }
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push_str("--!\u{fffd}")
+                            return self.to(State::Comment)
+                        }
+                        _ => {
+                            self.current_comment.push_str("--!")
+                            self.current_comment.push(c)
+                            return self.to(State::Comment)
+                        }
+                    }
+                }
+            }
+            State::Doctype => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(State::BeforeDoctypeName)
+                        '>' => return self.reconsume_in(State::BeforeDoctypeName)
+                        _ => {
+                            self.bad_char_error()
+                            return self.reconsume_in(State::BeforeDoctypeName)
+                        }
+                    }
+                }
+            }
+            State::BeforeDoctypeName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_doctype = Doctype::new()
+                            option_push(&mut self.current_doctype.name, '\u{fffd}')
+                            return self.to(State::DoctypeName)
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.current_doctype = Doctype::new()
+                            self.current_doctype.force_quirks = true
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.current_doctype = Doctype::new()
+                            option_push(&mut self.current_doctype.name, c.to_ascii_lowercase())
+                            return self.to(State::DoctypeName)
+                        }
+                    }
+                }
+            }
+            State::DoctypeName => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {
+                            self.temp_buf.clear()
+                            return self.to(State::AfterDoctypeName)
+                        }
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        '\0' => {
+                            self.bad_char_error()
+                            option_push(&mut self.current_doctype.name, '\u{fffd}')
+                        }
+                        _ => option_push(&mut self.current_doctype.name, c.to_ascii_lowercase())
+                    }
+                }
+            }
+            State::AfterDoctypeName => {
+                loop {
+                    let Some(is_public) = self.eat(input, "public", true) else {
+                        return ProcessResult::Suspend
+                    }
+                    if is_public {
+                        return self.to(State::AfterDoctypeKeyword(DoctypeIdKind::Public))
+                    }
+                    let Some(is_system) = self.eat(input, "system", true) else {
+                        return ProcessResult::Suspend
+                    }
+                    if is_system {
+                        return self.to(State::AfterDoctypeKeyword(DoctypeIdKind::System))
+                    }
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::AfterDoctypeKeyword(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(
+                            State::BeforeDoctypeIdentifier(kind),
+                        )
+                        '"' => {
+                            self.bad_char_error()
+                            self.clear_doctype_id(kind)
+                            return self.to(State::DoctypeIdentifierDoubleQuoted(kind))
+                        }
+                        '\'' => {
+                            self.bad_char_error()
+                            self.clear_doctype_id(kind)
+                            return self.to(State::DoctypeIdentifierSingleQuoted(kind))
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::BeforeDoctypeIdentifier(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '"' => {
+                            self.clear_doctype_id(kind)
+                            return self.to(State::DoctypeIdentifierDoubleQuoted(kind))
+                        }
+                        '\'' => {
+                            self.clear_doctype_id(kind)
+                            return self.to(State::DoctypeIdentifierSingleQuoted(kind))
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::DoctypeIdentifierDoubleQuoted(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '"' => return self.to(State::AfterDoctypeIdentifier(kind))
+                        '\0' => {
+                            self.bad_char_error()
+                            self.push_doctype_id(kind, '\u{fffd}')
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => self.push_doctype_id(kind, c)
+                    }
+                }
+            }
+            State::DoctypeIdentifierSingleQuoted(kind) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\'' => return self.to(State::AfterDoctypeIdentifier(kind))
+                        '\0' => {
+                            self.bad_char_error()
+                            self.push_doctype_id(kind, '\u{fffd}')
+                        }
+                        '>' => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => self.push_doctype_id(kind, c)
+                    }
+                }
+            }
+            State::AfterDoctypeIdentifier(DoctypeIdKind::Public) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => return self.to(
+                            State::BetweenDoctypePublicAndSystemIdentifiers,
+                        )
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        '"' => {
+                            self.bad_char_error()
+                            self.clear_doctype_id(DoctypeIdKind::System)
+                            return self.to(
+                                State::DoctypeIdentifierDoubleQuoted(DoctypeIdKind::System),
+                            )
+                        }
+                        '\'' => {
+                            self.bad_char_error()
+                            self.clear_doctype_id(DoctypeIdKind::System)
+                            return self.to(
+                                State::DoctypeIdentifierSingleQuoted(DoctypeIdKind::System),
+                            )
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::AfterDoctypeIdentifier(DoctypeIdKind::System) => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::BetweenDoctypePublicAndSystemIdentifiers => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '\t' | '\n' | '\x0C' | ' ' => {}
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        '"' => {
+                            self.clear_doctype_id(DoctypeIdKind::System)
+                            return self.to(
+                                State::DoctypeIdentifierDoubleQuoted(DoctypeIdKind::System),
+                            )
+                        }
+                        '\'' => {
+                            self.clear_doctype_id(DoctypeIdKind::System)
+                            return self.to(
+                                State::DoctypeIdentifierSingleQuoted(DoctypeIdKind::System),
+                            )
+                        }
+                        _ => {
+                            self.bad_char_error()
+                            self.current_doctype.force_quirks = true
+                            return self.reconsume_in(State::BogusDoctype)
+                        }
+                    }
+                }
+            }
+            State::BogusDoctype => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => {
+                            self.emit_current_doctype()
+                            return self.to(State::Data)
+                        }
+                        '\0' => self.bad_char_error()
+                        _ => {}
+                    }
+                }
+            }
+            State::BogusComment => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        '>' => {
+                            self.emit_current_comment()
+                            return self.to(State::Data)
+                        }
+                        '\0' => {
+                            self.bad_char_error()
+                            self.current_comment.push('\u{fffd}')
+                        }
+                        _ => self.current_comment.push(c)
+                    }
+                }
+            }
+            State::MarkupDeclarationOpen => {
+                loop {
+                    let Some(dashes) = self.eat(input, "--", false) else {
+                        return ProcessResult::Suspend
+                    }
+                    if dashes {
+                        self.current_comment.clear()
+                        return self.to(State::CommentStart)
+                    }
+                    let Some(doctype) = self.eat(input, "doctype", true) else {
+                        return ProcessResult::Suspend
+                    }
+                    if doctype {
+                        return self.to(State::Doctype)
+                    }
+                    if self.sink.adjusted_current_node_present_but_not_in_html_namespace() {
+                        let Some(cdata) = self.eat(input, "[CDATA[", false) else {
+                            return ProcessResult::Suspend
+                        }
+                        if cdata {
+                            self.temp_buf.clear()
+                            return self.to(State::CdataSection)
+                        }
+                    }
+                    self.bad_char_error()
+                    self.current_comment.clear()
+                    return self.to(State::BogusComment)
+                }
+            }
+            State::CdataSection => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        ']' => return self.to(State::CdataSectionBracket)
+                        '\0' => {
+                            self.emit_temp_buf()
+                            self.emit_char('\0')
+                        }
+                        _ => self.temp_buf.push(c)
+                    }
+                }
+            }
+            State::CdataSectionBracket => {
+                let Some(c) = self.get_char(input) else {
+                    return ProcessResult::Suspend
+                }
+                match c {
+                    ']' => self.to(State::CdataSectionEnd)
+                    _ => {
+                        self.temp_buf.push(']')
+                        self.reconsume_in(State::CdataSection)
+                    }
+                }
+            }
+            State::CdataSectionEnd => {
+                loop {
+                    let Some(c) = self.get_char(input) else {
+                        return ProcessResult::Suspend
+                    }
+                    match c {
+                        ']' => self.temp_buf.push(']')
+                        '>' => {
+                            self.emit_temp_buf()
+                            return self.to(State::Data)
+                        }
+                        _ => {
+                            self.temp_buf.push(']')
+                            self.temp_buf.push(']')
+                            return self.reconsume_in(State::CdataSection)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn eof_step(&mut self) -> ProcessResult {
+        match self.state {
+            State::Data | State::RawData(RawKind::Rcdata) | State::RawData(
+                RawKind::Rawtext,
+            ) | State::RawData(RawKind::ScriptData) | State::Plaintext => {
+                self.eof()
+            }
+            State::TagName | State::RawData(
+                RawKind::ScriptDataEscaped(_),
+            ) | State::BeforeAttributeName | State::AttributeName | State::AfterAttributeName | State::AttributeValue(
+                _,
+            ) | State::AfterAttributeValueQuoted | State::SelfClosingStartTag | State::ScriptDataEscapedDash(
+                _,
+            ) | State::ScriptDataEscapedDashDash(_) => {
+                self.bad_eof_error()
+                self.to(State::Data)
+            }
+            State::BeforeAttributeValue => self.reconsume_in(
+                State::AttributeValue(AttrValueKind::Unquoted),
+            )
+            State::TagOpen => {
+                self.bad_eof_error()
+                self.emit_char('<')
+                self.to(State::Data)
+            }
+            State::EndTagOpen => {
+                self.bad_eof_error()
+                self.emit_char('<')
+                self.emit_char('/')
+                self.to(State::Data)
+            }
+            State::RawLessThanSign(RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped)) => {
+                self.to(State::RawData(RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped)))
+            }
+            State::RawLessThanSign(kind) => {
+                self.emit_char('<')
+                self.to(State::RawData(kind))
+            }
+            State::RawEndTagOpen(kind) => {
+                self.emit_char('<')
+                self.emit_char('/')
+                self.to(State::RawData(kind))
+            }
+            State::RawEndTagName(kind) => {
+                self.emit_char('<')
+                self.emit_char('/')
+                self.emit_temp_buf()
+                self.to(State::RawData(kind))
+            }
+            State::ScriptDataEscapeStart(kind) => self.to(
+                State::RawData(RawKind::ScriptDataEscaped(kind)),
+            )
+            State::ScriptDataEscapeStartDash => self.to(State::RawData(RawKind::ScriptData))
+            State::ScriptDataDoubleEscapeEnd => {
+                self.to(State::RawData(RawKind::ScriptDataEscaped(ScriptEscapeKind::DoubleEscaped)))
+            }
+            State::CommentStart | State::CommentStartDash | State::Comment | State::CommentEndDash | State::CommentEnd | State::CommentEndBang => {
+                self.bad_eof_error()
+                self.emit_current_comment()
+                self.to(State::Data)
+            }
+            State::CommentLessThanSign | State::CommentLessThanSignBang => self.reconsume_in(
+                State::Comment,
+            )
+            State::CommentLessThanSignBangDash => self.reconsume_in(State::CommentEndDash)
+            State::CommentLessThanSignBangDashDash => self.reconsume_in(State::CommentEnd)
+            State::Doctype | State::BeforeDoctypeName => {
+                self.bad_eof_error()
+                self.current_doctype = Doctype::new()
+                self.current_doctype.force_quirks = true
+                self.emit_current_doctype()
+                self.to(State::Data)
+            }
+            State::DoctypeName | State::AfterDoctypeName | State::AfterDoctypeKeyword(
+                _,
+            ) | State::BeforeDoctypeIdentifier(_) | State::DoctypeIdentifierDoubleQuoted(
+                _,
+            ) | State::DoctypeIdentifierSingleQuoted(_) | State::AfterDoctypeIdentifier(
+                _,
+            ) | State::BetweenDoctypePublicAndSystemIdentifiers => {
+                self.bad_eof_error()
+                self.current_doctype.force_quirks = true
+                self.emit_current_doctype()
+                self.to(State::Data)
+            }
+            State::BogusDoctype => {
+                self.emit_current_doctype()
+                self.to(State::Data)
+            }
+            State::BogusComment => {
+                self.emit_current_comment()
+                self.to(State::Data)
+            }
+            State::MarkupDeclarationOpen => {
+                self.bad_char_error()
+                self.to(State::BogusComment)
+            }
+            State::CdataSection => {
+                self.emit_temp_buf()
+                self.bad_eof_error()
+                self.to(State::Data)
+            }
+            State::CdataSectionBracket => {
+                self.temp_buf.push(']')
+                self.to(State::CdataSection)
+            }
+            State::CdataSectionEnd => {
+                self.temp_buf.push(']')
+                self.temp_buf.push(']')
+                self.to(State::CdataSection)
+            }
+        }
+    }
+}

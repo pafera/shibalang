@@ -1,0 +1,146 @@
+// Lifetimes written in a const's qualified path are lowered and related.
+trait Cn<'a> {
+    const N: usize
+    const S: &'a str
+}
+
+struct X {}
+
+impl<'a> Cn<'a> for X {
+    const N: usize = 1
+    const S: &'a str = "x"
+}
+
+// Rejected: `'a` returned as `'static` (b25).
+fn b25<'a>() -> &'static str {
+    <X as Cn<'a>>::S
+//~ E0805 16:5
+}
+
+// Rejected: through a bound (b26).
+fn b26<'a, T>() -> &'static str  where T: Cn<'a> {
+    <T as Cn<'a>>::S
+//~ E0805 22:5
+}
+
+// Rejected: through `T::S` (b27).
+fn b27<'a, T>() -> &'static str  where T: Cn<'a> {
+    T::S
+//~ E0805 28:5
+}
+
+// Accepted: the lifetimes agree (b25ok, b26ok, u6ok).
+fn ok25<'a>() -> &'a str {
+    <X as Cn<'a>>::S
+}
+
+fn ok26<'a, T>() -> &'a str  where T: Cn<'a> {
+    <T as Cn<'a>>::S
+}
+
+fn ok27<'a, T>() -> &'a str  where T: Cn<'a> {
+    T::S
+}
+
+fn ok6<T>() -> usize where T: Cn<'static> {
+    <T as Cn<'static>>::N
+}
+
+struct Y {}
+
+impl Cn<'static> for Y {
+    const N: usize = 2
+    const S: &'static str = "y"
+}
+
+struct Hh<'a> {
+    s: &'a str
+}
+
+impl<'a> Cn<'a> for Hh<'a> {
+    const N: usize = 3
+    const S: &'a str = "h"
+}
+
+// Rejected: the only impl is `Cn<'static>` (c08).
+fn c08<'a>() -> usize {
+    <Y as Cn<'a>>::N
+//~ E0805 67:5
+}
+
+// Rejected: the bound is `Cn<'a>`, the path `Cn<'static>` (c22).
+fn c22<'a, T>() -> &'static str  where T: Cn<'a> {
+    <T as Cn<'static>>::S
+//~ E0805 73:5
+}
+
+// Rejected: `Hh<'b>` implements `Cn<'b>` only (c28, c29).
+fn c28<'b>(_h: Hh<'b>) -> &'static str {
+    Hh::<'b>::S
+//~ E0805 79:5
+}
+
+fn c29<'b>(_h: Hh<'b>) -> &'static str {
+    <Hh<'b> as Cn<'_>>::S
+//~ E0805 84:5
+}
+
+// Rejected: a const read through `Self` is read at `Self`'s lifetimes (c30, c31, c32).
+impl<'a> Hh<'a> {
+    fn g30(&self) -> &'static str {
+        Self::S
+//~ E0805 91:9
+    }
+
+    fn g30ok(&self) -> &'a str {
+        Self::S
+    }
+}
+
+struct Hs<'b> {
+    s: &'b str
+}
+
+impl Cn<'static> for Hs<'static> {
+    const N: usize = 3
+    const S: &'static str = "h"
+}
+
+impl<'a> Hs<'a> {
+    fn g31(&self) -> usize {
+        let _ = self.s
+        Self::N
+//~ E0805 112:9
+    }
+}
+
+trait Gg {
+    fn gg(&self) -> &'static str
+    fn ggok(&self) -> usize
+}
+
+impl<'a> Gg for Hh<'a> {
+    fn gg(&self) -> &'static str {
+        Self::S
+//~ E0805 124:9
+    }
+
+    fn ggok(&self) -> usize {
+        Self::S.len()
+    }
+}
+
+// Accepted: the lifetimes agree (c08ok, c28ok, c29ok).
+fn ok08() -> usize {
+    <Y as Cn<'static>>::N
+}
+
+fn ok28<'b>(_h: Hh<'b>) -> &'b str {
+    Hh::<'b>::S
+}
+
+fn ok29<'b>(_h: Hh<'b>) -> &'b str {
+    <Hh<'b> as Cn<'_>>::S
+}
+
+fn main() {}

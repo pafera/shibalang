@@ -1,0 +1,101 @@
+//! stdout:
+//! 32 32 32
+//! 0 1 5
+//! 20 10
+//! 7 8
+//! exit: 0
+// `T::f()` and `Self::f()` take `Self` from `T`, not the expected type.
+trait Tag {
+    fn tag() -> i64
+}
+
+impl Tag for i32 {
+    fn tag() -> i64 {
+        32
+    }
+}
+
+fn a<T>(_x: &T) -> i64 where T: Tag {
+    T::tag()
+}
+
+fn b<T>() -> i64 where T: Tag {
+    let v = T::tag()
+    v
+}
+
+fn c<T>(_x: &T) -> i64 where T: Tag {
+    T::tag()
+}
+
+trait Mk {
+    fn mk(x: i64) -> Self
+    fn tg2(x: i64) -> i64
+}
+
+impl Mk for i32 {
+    fn mk(x: i64) -> i32 {
+        1
+    }
+    fn tg2(x: i64) -> i64 {
+        x
+    }
+}
+
+fn d<T>() -> String where T: Default + std::fmt::Debug {
+    format("{:?}", T::default())
+}
+
+fn m<T>() -> T where T: Mk {
+    T::mk(1)
+}
+
+fn t2<T>() -> i64 where T: Mk {
+    T::tg2(5)
+}
+
+trait Desc {
+    fn tag() -> i64
+    fn desc(&self) -> i64 {
+        Self::tag() * 10
+    }
+}
+
+impl Desc for i32 {
+    fn tag() -> i64 {
+        1
+    }
+}
+
+impl Desc for i64 {
+    fn tag() -> i64 {
+        2
+    }
+}
+
+trait Gen {
+    fn gen<U>(u: U) -> i64 where U: Into<i64>
+}
+
+impl Gen for i32 {
+    fn gen<U>(u: U) -> i64 where U: Into<i64> {
+        u.into() + 1
+    }
+}
+
+impl Gen for i64 {
+    fn gen<U>(u: U) -> i64 where U: Into<i64> {
+        u.into() + 2
+    }
+}
+
+fn g<T>(_x: T) -> i64 where T: Gen {
+    T::gen::<i32>(6)
+}
+
+fn main() {
+    println("{} {} {}", a(&1i32), b::<i32>(), c(&1i32))
+    println("{} {} {}", d::<i32>(), m::<i32>(), t2::<i32>())
+    println("{} {}", 5i64.desc(), 5i32.desc())
+    println("{} {}", g(1i32), g(1i64))
+}

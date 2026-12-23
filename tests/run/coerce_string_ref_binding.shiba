@@ -1,0 +1,25 @@
+//! stdout:
+//! 3
+//! 5
+//! 5
+
+fn len_of(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    let s = String::from("abc")
+    let r = &s
+    println(format("{}", len_of(r)))
+    let args = vec_of()
+    let arg = &args[0]
+    println(format("{}", len_of(arg)))
+    let typed: &String = &args[0]
+    println(format("{}", len_of(typed)))
+}
+
+fn vec_of() -> Vec<String> {
+    let mut v = Vec::new()
+    v.push(String::from("hello"))
+    v
+}

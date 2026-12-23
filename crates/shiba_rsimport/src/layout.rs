@@ -1,0 +1,1229 @@
+//! Which shiba packages a Cargo package becomes, and what each file turns into
+//! (docs/design/importer.md §5.2, §5.3).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+
+use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
+use crate::consts::{Items, Outcome};
+use crate::edits::Edits;
+use crate::manifest::{self, DepOut, ManifestOut};
+use crate::names::Crate;
+use crate::oracle::{self, Unformatted};
+use crate::tree::{self, Module, Root};
+use crate::{
+    behaviour, deps, paths, rules, Error, Extension, Finding, Imported, Kind, Options, OutFile,
+    Package, Source, Within,
+};
+
+/// One shiba package being laid out.
+struct Plan {
+    /// Index into the project's packages.
+    cargo: usize,
+    name: String,
+    dir: PathBuf,
+    library: bool,
+    /// The names of its `src/bin/` programs.
+    bins: Vec<String>,
+    modules: Vec<Placed>,
+    deps: Vec<DepOut>,
+}
+
+/// A module and the integration test it belongs to.
+struct Placed {
+    module: Module,
+    /// The test's module name in the package.
+    test: Option<String>,
+    /// Where in the plan's modules its crate root is.
+    walk: usize,
+}
+
+pub fn build(
+    source: &Path,
+    project: &Project,
+    options: &Options,
+    mut findings: Vec<Finding>,
+) -> Result<Imported, Error> {
+    let mut layout = Layout {
+        source,
+        findings: &mut findings,
+        names: BTreeSet::new(),
+        dirs: project
+            .packages
+            .iter()
+            .map(|package| package.dir.clone())
+            .filter(|dir| *dir != Path::new(""))
+            .collect(),
+        plans: Vec::new(),
+    };
+    // Libraries first: programs give way to them on a name.
+    let parts: Vec<Parts> = project.packages.iter().map(|p| layout.parts(p)).collect();
+    for (index, (package, parts)) in project.packages.iter().zip(&parts).enumerate() {
+        layout.library(index, package, parts);
+    }
+    for (index, (package, parts)) in project.packages.iter().zip(parts).enumerate() {
+        layout.programs(index, package, parts);
+        layout.tests(index, package);
+    }
+    layout.dependencies(&project.packages);
+    let plans = layout.plans;
+    if plans.is_empty() {
+        return Err(Error::Project(
+            "the project has no library and no program".to_string(),
+        ));
+    }
+
+    let profiles = manifest::profiles(&project.profiles, &mut findings);
+    let mut out = Imported::default();
+    let mut files = Files::new(source, &project.packages, &plans, &mut findings);
+    let mut seen = BTreeSet::new();
+    let (items, roots) = items(source, &project.packages, &plans);
+    for (at, plan) in plans.iter().enumerate() {
+        let package = &project.packages[plan.cargo];
+        let mut summary = Package {
+            name: plan.name.clone(),
+            dir: plan.dir.clone(),
+            cargo: package.name.clone(),
+            files: plan.modules.len(),
+            lines: 0,
+            tests: 0,
+            unmapped: Vec::new(),
+            rules: BTreeMap::new(),
+            compared: 0,
+            skipped: 0,
+            formatted: 0,
+            crates: BTreeMap::new(),
+            externs: BTreeMap::new(),
+            sources: Vec::new(),
+        };
+        if seen.insert(plan.cargo) {
+            summary.unmapped = unmapped(&package.deps);
+        }
+        let crates = files.names(plan, package);
+        summary.externs = (crates.crates.iter())
+            .filter(|(head, _)| crates.package(head).is_some())
+            .map(|(head, package)| (head.clone(), package.clone()))
+            .collect();
+        let names = Names {
+            crates,
+            items: &items,
+            roots: &roots[at],
+        };
+        files.modules(plan, package, &names, &mut summary);
+        files.differences(package, &summary);
+        let text = manifest::write(&ManifestOut {
+            name: &plan.name,
+            version: &package.version,
+            description: package.description.as_deref(),
+            license: package.license.as_deref(),
+            shibac: &options.shibac,
+            deps: plan.deps.clone(),
+            features: package.features.clone().into_iter().collect(),
+            bins: plan.bins.clone(),
+            profiles: if plan.library { "" } else { &profiles },
+        })
+        .map_err(Error::Internal)?;
+        files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
+        out.packages.push(summary);
+    }
+    out.hangs = files.stuck;
+    let extensions = files.extensions;
+    out.files = files
+        .out
+        .into_iter()
+        .map(|(path, contents)| OutFile { path, contents })
+        .collect();
+    let (types, mut said): (Vec<_>, Vec<_>) = (extensions.into_iter())
+        .map(|other| ((other.ty, other.method), other.finding))
+        .unzip();
+    within(source, &mut findings);
+    within(source, &mut said);
+    out.extensions = (types.into_iter().zip(said))
+        .map(|((ty, method), finding)| Extension {
+            ty,
+            method,
+            finding,
+        })
+        .collect();
+    out.findings = findings;
+    Ok(out)
+}
+
+/// The words of a line, which formatting keeps.
+pub fn words(line: &str) -> BTreeSet<String> {
+    line.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Note the function each finding is in.
+fn within(source: &Path, findings: &mut [Finding]) {
+    struct Functions(Vec<(String, std::ops::RangeInclusive<usize>)>);
+    impl Functions {
+        fn add(&mut self, name: &syn::Ident, item: &impl Spanned) {
+            let lines = name.span().start().line..=item.span().end().line;
+            self.0.push((name.to_string(), lines));
+        }
+    }
+    impl<'ast> Visit<'ast> for Functions {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.add(&item.sig.ident, item);
+            visit::visit_item_fn(self, item);
+        }
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            self.add(&item.sig.ident, item);
+            visit::visit_impl_item_fn(self, item);
+        }
+        fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+            self.add(&item.sig.ident, item);
+            visit::visit_trait_item_fn(self, item);
+        }
+    }
+    let mut files: HashMap<PathBuf, (String, Functions)> = HashMap::new();
+    for found in findings.iter_mut().filter(|found| found.line > 0) {
+        let (text, functions) = files.entry(found.file.clone()).or_insert_with(|| {
+            let mut functions = Functions(Vec::new());
+            let text = tree::read(source, &found.file).unwrap_or_default();
+            if let Ok(file) = tree::parse(&text, syn::parse_file) {
+                functions.visit_file(&file);
+            }
+            (text, functions)
+        });
+        let around = (functions.0.iter()).rposition(|(_, lines)| lines.contains(&found.line));
+        found.within = around.map(|at| {
+            let name = &functions.0[at].0;
+            let code = |line: usize| text.lines().nth(line - 1).unwrap_or("").trim();
+            let own = words(code(found.line));
+            let start = *functions.0[at].1.start();
+            Within {
+                name: name.clone(),
+                same: (start..found.line)
+                    .filter(|line| words(code(*line)) == own)
+                    .count(),
+                nth: functions.0[..at]
+                    .iter()
+                    .filter(|(other, _)| other == name)
+                    .count(),
+                code: (text.lines().nth(found.line - 1).unwrap_or("").trim()).to_string(),
+            }
+        });
+    }
+}
+
+/// What a package's rules know of names.
+struct Names<'a> {
+    crates: Crate,
+    items: &'a Items,
+    /// By walk, the number of its crate root.
+    roots: &'a HashMap<usize, usize>,
+}
+
+/// The constants of the whole project, and each plan's crate roots by walk.
+fn items(
+    source: &Path,
+    packages: &[CargoPackage],
+    plans: &[Plan],
+) -> (Items, Vec<HashMap<usize, usize>>) {
+    let mut items = Items::default();
+    let mut roots: Vec<HashMap<usize, usize>> = Vec::new();
+    let mut count = 0;
+    for plan in plans {
+        let mut own = HashMap::new();
+        for placed in &plan.modules {
+            let root = *own.entry(placed.walk).or_insert_with(|| {
+                count += 1;
+                count
+            });
+            if let Ok(text) = tree::read(source, &placed.module.rust) {
+                let place = (root, placed.module.path.clone());
+                items.add(&placed.module.rust, &text, &place);
+                items.put(place, plan.dir.join(&placed.module.out));
+            }
+        }
+        roots.push(own);
+    }
+    // A library's own root is its first walk.
+    let library: HashMap<&Path, usize> = plans
+        .iter()
+        .zip(&roots)
+        .filter(|(plan, _)| plan.library)
+        .filter_map(|(plan, own)| {
+            let root = own.get(&plan.modules.first()?.walk)?;
+            Some((packages[plan.cargo].dir.as_path(), *root))
+        })
+        .collect();
+    for (plan, own) in plans.iter().zip(&roots) {
+        let package = &packages[plan.cargo];
+        let mut links: Vec<(String, usize)> = Vec::new();
+        if let (Some(lib), Some(root)) = (&package.lib, library.get(package.dir.as_path())) {
+            links.push((lib.name.clone(), *root));
+        }
+        for dep in &package.deps {
+            let Some(path) = &dep.path else {
+                continue;
+            };
+            let Some(root) = library.get(path.as_path()) else {
+                continue;
+            };
+            let lib = packages.iter().find(|package| package.dir == *path);
+            let name = match lib.and_then(|package| package.lib.as_ref()) {
+                Some(lib) if !dep.renamed => lib.name.clone(),
+                _ => dep.key.replace('-', "_"),
+            };
+            links.push((name, *root));
+        }
+        for from in own.values() {
+            for (name, to) in links.iter().filter(|(_, to)| to != from) {
+                items.link(*from, name, *to);
+            }
+        }
+    }
+    items.choose();
+    (items, roots)
+}
+
+/// A shiba package name: lower case, `_` for anything else.
+fn package_name(name: &str) -> String {
+    let mut out: String = name
+        .to_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    if !out.starts_with(|ch: char| ch.is_ascii_lowercase()) {
+        out.insert(0, 'p');
+    }
+    if shiba_pkg::is_reserved_mount(&out) {
+        out.push('_');
+    }
+    out
+}
+
+fn unmapped(deps: &[Dep]) -> Vec<Unmapped> {
+    let mut found: Vec<Unmapped> = Vec::new();
+    for dep in deps.iter().filter(|dep| dep.path.is_none()) {
+        let new = Unmapped {
+            name: dep.package.clone(),
+            dev: dep.dev,
+            target: dep.target.clone(),
+        };
+        if !found.contains(&new) {
+            found.push(new);
+        }
+    }
+    found.sort_by(|a, b| (a.dev, &a.name).cmp(&(b.dev, &b.name)));
+    found
+}
+
+/// The programs of one Cargo package, by the shiba package each goes to.
+struct Parts {
+    /// The program at the root of the program package.
+    primary: Option<Target>,
+    /// Programs of one file, beside it in `src/bin/`.
+    beside: Vec<Target>,
+    /// Programs with modules of their own: a package each, since the files of
+    /// one shiba package share one module tree.
+    apart: Vec<Target>,
+}
+
+impl Parts {
+    fn packages(&self) -> usize {
+        usize::from(self.primary.is_some() || !self.beside.is_empty()) + self.apart.len()
+    }
+}
+
+struct Layout<'a> {
+    source: &'a Path,
+    findings: &'a mut Vec<Finding>,
+    names: BTreeSet<String>,
+    dirs: BTreeSet<PathBuf>,
+    plans: Vec<Plan>,
+}
+
+impl Layout<'_> {
+    fn parts(&mut self, package: &CargoPackage) -> Parts {
+        let mut parts = Parts {
+            primary: None,
+            beside: Vec::new(),
+            apart: Vec::new(),
+        };
+        for bin in &package.bins {
+            if !self.source.join(&bin.path).is_file() || !paths::inside(self.source, &bin.path) {
+                self.findings.push(Finding::new(
+                    Kind::NotConverted,
+                    &bin.path,
+                    0,
+                    format!("the program `{}` has no such file in the project", bin.name),
+                ));
+                continue;
+            }
+            // Only whether it has modules matters here; the real walk reports.
+            let root = Root {
+                rust: bin.path.clone(),
+                out: PathBuf::from("root"),
+                children: PathBuf::new(),
+            };
+            let alone = tree::walk(self.source, &root, &mut Vec::new()).len() == 1;
+            if bin.name == package.name || (!alone && parts.primary.is_none()) {
+                if let Some(other) = parts.primary.replace(bin.clone()) {
+                    parts.apart.push(other);
+                }
+            } else if alone {
+                parts.beside.push(bin.clone());
+            } else {
+                parts.apart.push(bin.clone());
+            }
+        }
+        parts
+    }
+
+    fn library(&mut self, cargo: usize, package: &CargoPackage, parts: &Parts) {
+        let Some(lib) = &package.lib else {
+            return;
+        };
+        let dir = if package.dir == Path::new("") && parts.packages() > 0 {
+            self.directory(PathBuf::from(&package.name))
+        } else {
+            package.dir.clone()
+        };
+        let name = self.name(&package_name(&lib.name), "_lib");
+        if name != lib.name {
+            self.findings.push(Finding::new(
+                Kind::Manifest,
+                &package.dir.join("Cargo.toml"),
+                0,
+                format!("the library `{}` is the package `{name}`; paths that start with its name change", lib.name),
+            ));
+        }
+        let root = Root {
+            rust: lib.path.clone(),
+            out: PathBuf::from("src/lib.shiba"),
+            children: PathBuf::from("src"),
+        };
+        let modules = self.walk(&root, None, 0);
+        self.plans.push(Plan {
+            cargo,
+            name,
+            dir,
+            library: true,
+            bins: Vec::new(),
+            modules,
+            deps: Vec::new(),
+        });
+    }
+
+    fn programs(&mut self, cargo: usize, package: &CargoPackage, parts: Parts) {
+        let several = package.lib.is_some() || parts.packages() > 1;
+        let stem = if package.dir == Path::new("") {
+            package.name.clone()
+        } else {
+            package.dir.to_string_lossy().into_owned()
+        };
+        if parts.primary.is_some() || !parts.beside.is_empty() {
+            let dir = if package.lib.is_some() {
+                self.directory(PathBuf::from(format!("{stem}-bin")))
+            } else if package.dir == Path::new("") && several {
+                self.directory(PathBuf::from(&stem))
+            } else {
+                package.dir.clone()
+            };
+            self.program(cargo, package, dir, parts.primary.as_ref(), &parts.beside);
+        }
+        for bin in &parts.apart {
+            let dir = self.directory(PathBuf::from(format!(
+                "{stem}-bin-{}",
+                package_name(&bin.name)
+            )));
+            self.program(cargo, package, dir, Some(bin), &[]);
+        }
+        if package.lib.is_none() && parts.packages() == 0 {
+            self.findings.push(Finding::new(
+                Kind::NotConverted,
+                &package.dir.join("Cargo.toml"),
+                0,
+                format!("`{}` has no library and no program", package.name),
+            ));
+        }
+    }
+
+    /// A package of programs. `main` keeps its exact name: as `src/main.shiba`
+    /// when the package has that name, else as a `[[bin]]`.
+    fn program(
+        &mut self,
+        cargo: usize,
+        package: &CargoPackage,
+        dir: PathBuf,
+        main: Option<&Target>,
+        beside: &[Target],
+    ) {
+        let wanted = main.map_or(&package.name, |main| &main.name);
+        let name = self.name(&package_name(wanted), "_bin");
+        let mut bins = Vec::new();
+        let mut modules = Vec::new();
+        for bin in main.into_iter().chain(beside) {
+            let own = main.is_some_and(|main| main.path == bin.path) && bin.name == name;
+            // The name is a file name too, and shiba allows only these.
+            let plain: String = bin
+                .name
+                .chars()
+                .map(|ch| match ch {
+                    '-' | '_' => ch,
+                    _ if ch.is_ascii_alphanumeric() => ch,
+                    _ => '_',
+                })
+                .collect();
+            if plain != bin.name {
+                self.findings.push(Finding::new(
+                    Kind::Manifest,
+                    &package.dir.join("Cargo.toml"),
+                    0,
+                    format!("the program `{}` is called `{plain}`", bin.name),
+                ));
+            }
+            let out = if own {
+                PathBuf::from("src/main.shiba")
+            } else {
+                let path = PathBuf::from(format!("src/bin/{plain}.shiba"));
+                bins.push(plain);
+                path
+            };
+            let root = Root {
+                rust: bin.path.clone(),
+                out,
+                children: PathBuf::from("src"),
+            };
+            let walk = modules.len();
+            modules.extend(self.walk(&root, None, walk));
+        }
+        self.plans.push(Plan {
+            cargo,
+            name,
+            dir,
+            library: false,
+            bins,
+            modules,
+            deps: Vec::new(),
+        });
+    }
+
+    /// Integration tests become `#[cfg(test)]` modules, by their `_tests`
+    /// name, of the library or else the first program.
+    fn tests(&mut self, cargo: usize, package: &CargoPackage) {
+        let Some(at) = self.plans.iter().position(|plan| plan.cargo == cargo) else {
+            return;
+        };
+        for test in &package.tests {
+            if !paths::inside(self.source, &test.path) {
+                self.findings.push(Finding::new(
+                    Kind::NotConverted,
+                    &test.path,
+                    0,
+                    "an integration test outside the project",
+                ));
+                continue;
+            }
+            let mut name: String = test
+                .name
+                .to_lowercase()
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect();
+            if !name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_') {
+                name.insert_str(0, "t_");
+            }
+            if !name.ends_with("_tests") {
+                name.push_str("_tests");
+            }
+            let children = |name: &str| Path::new("src").join(name);
+            let taken = |name: &str| {
+                self.plans[at].modules.iter().any(|placed| {
+                    placed.module.out == children(name).with_extension("shiba")
+                        || placed.module.out.starts_with(children(name))
+                })
+            };
+            while taken(&name) {
+                name.insert_str(0, "it_");
+            }
+            let root = Root {
+                rust: test.path.clone(),
+                out: children(&name).with_extension("shiba"),
+                children: children(&name),
+            };
+            let walk = self.plans[at].modules.len();
+            let modules = self.walk(&root, Some(&name), walk);
+            self.plans[at].modules.extend(modules);
+        }
+    }
+
+    fn walk(&mut self, root: &Root, test: Option<&str>, walk: usize) -> Vec<Placed> {
+        tree::walk(self.source, root, self.findings)
+            .into_iter()
+            .map(|module| Placed {
+                module,
+                test: test.map(str::to_string),
+                walk,
+            })
+            .collect()
+    }
+
+    /// `name`, or with `suffix` and then a number when it is taken.
+    fn name(&mut self, name: &str, suffix: &str) -> String {
+        let mut found = name.to_string();
+        let mut count = 1;
+        while !self.names.insert(found.clone()) {
+            found = if count == 1 {
+                format!("{name}{suffix}")
+            } else {
+                format!("{name}{suffix}{count}")
+            };
+            count += 1;
+        }
+        found
+    }
+
+    fn directory(&mut self, dir: PathBuf) -> PathBuf {
+        let mut found = dir.clone();
+        let mut count = 2;
+        while !self.dirs.insert(found.clone()) {
+            found = PathBuf::from(format!("{}-{count}", dir.display()));
+            count += 1;
+        }
+        found
+    }
+
+    /// Path dependencies between the plans.
+    fn dependencies(&mut self, packages: &[CargoPackage]) {
+        let library: HashMap<&Path, usize> = self
+            .plans
+            .iter()
+            .enumerate()
+            .filter(|(_, plan)| plan.library)
+            .map(|(at, plan)| (packages[plan.cargo].dir.as_path(), at))
+            .collect();
+        // Which plan depends on which, to keep the graph free of cycles.
+        let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.plans.len()];
+        let mut found: Vec<(usize, usize, &Dep)> = Vec::new();
+        for (at, plan) in self.plans.iter().enumerate() {
+            let package = &packages[plan.cargo];
+            if let Some(own) = library.get(package.dir.as_path()).filter(|own| **own != at) {
+                edges[at].insert(*own);
+            }
+            for dep in &package.deps {
+                let Some(path) = &dep.path else {
+                    continue;
+                };
+                match library.get(path.as_path()) {
+                    // Cargo lets a crate dev-depend on itself.
+                    Some(to) if *to != at => found.push((at, *to, dep)),
+                    Some(_) => {}
+                    None => self.findings.push(Finding::new(
+                        Kind::Manifest,
+                        &package.dir.join("Cargo.toml"),
+                        0,
+                        format!("`{}` has no library to depend on", dep.key),
+                    )),
+                }
+            }
+        }
+        for (at, to, _) in found.iter().filter(|(_, _, dep)| !dep.dev) {
+            edges[*at].insert(*to);
+        }
+        // Normal dependencies first, so a dev one never displaces one.
+        found.sort_by_key(|(at, _, dep)| (*at, dep.dev));
+        for at in 0..self.plans.len() {
+            let package = &packages[self.plans[at].cargo];
+            let own = library.get(package.dir.as_path()).filter(|own| **own != at);
+            if let (Some(own), Some(lib)) = (own, &package.lib) {
+                let dep = self.link(at, *own, &lib.name, Vec::new(), false);
+                self.reserved(&package.dir.join("Cargo.toml"), &lib.name);
+                self.plans[at].deps.push(dep);
+            }
+        }
+        for (at, to, dep) in found {
+            let package = &packages[self.plans[at].cargo];
+            let target = &packages[self.plans[to].cargo];
+            let place = package.dir.join("Cargo.toml");
+            if dep.dev && !edges[at].contains(&to) {
+                if reaches(&edges, to, at) {
+                    self.findings.push(Finding::new(
+                        Kind::Manifest,
+                        &place,
+                        0,
+                        format!(
+                            "the dev-dependency `{}` depends on this package, which shiba does \
+                             not allow; left out",
+                            dep.key
+                        ),
+                    ));
+                    continue;
+                }
+                edges[at].insert(to);
+            }
+            // The name the code uses: the key when it renames, else the library's.
+            let name = match &target.lib {
+                Some(lib) if !dep.renamed => lib.name.clone(),
+                _ => dep.key.replace('-', "_"),
+            };
+            self.reserved(&place, &name);
+            let (known, lost): (Vec<String>, Vec<String>) = dep
+                .features
+                .iter()
+                .cloned()
+                .partition(|feature| target.features.contains_key(feature));
+            for feature in lost {
+                self.findings.push(Finding::new(
+                    Kind::Manifest,
+                    &place,
+                    0,
+                    format!("`{}` has no feature `{feature}` here", dep.key),
+                ));
+            }
+            let link = self.link(at, to, &name, known, dep.dev);
+            let deps = &mut self.plans[at].deps;
+            match deps.iter_mut().find(|other| other.key == link.key) {
+                Some(other) => {
+                    for feature in link.features {
+                        if !other.features.contains(&feature) {
+                            other.features.push(feature);
+                        }
+                    }
+                }
+                None => deps.push(link),
+            }
+        }
+    }
+
+    fn reserved(&mut self, manifest: &Path, name: &str) {
+        if TABLES.contains(&name) {
+            let text = format!("shiba.toml keeps the name `{name}` for itself: the library is `{name}_lib` here, so write `{name}_lib::` for `{name}::`");
+            self.findings
+                .push(Finding::new(Kind::Manifest, manifest, 0, text));
+        }
+    }
+
+    fn link(&self, at: usize, to: usize, name: &str, features: Vec<String>, dev: bool) -> DepOut {
+        let mut key = package_name(name);
+        // Tables of `[dependencies]` in shiba.toml.
+        if TABLES.contains(&key.as_str()) {
+            key.push_str("_lib");
+        }
+        let target = &self.plans[to];
+        DepOut {
+            package: (target.name != key).then(|| target.name.clone()),
+            path: paths::relative(&self.plans[at].dir, &target.dir),
+            key,
+            features,
+            dev,
+        }
+    }
+}
+
+const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
+
+/// Whether `from` leads to `to`.
+fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![from];
+    while let Some(at) = queue.pop() {
+        if at == to {
+            return true;
+        }
+        if seen.insert(at) {
+            queue.extend(&edges[at]);
+        }
+    }
+    false
+}
+
+fn lower(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// The files of the output, and what is where.
+struct Files<'a> {
+    source: &'a Path,
+    findings: &'a mut Vec<Finding>,
+    out: BTreeMap<PathBuf, Vec<u8>>,
+    extensions: Vec<Extension>,
+    /// The iteration order was said.
+    hashed: bool,
+    /// Each converted file's places, with the package's index.
+    converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>,
+    /// Source directories whose contents move, longest first.
+    moved: Vec<(PathBuf, PathBuf)>,
+    /// Where each asset went.
+    assets: HashMap<PathBuf, PathBuf>,
+    /// Lower-case paths in use, since some file systems ignore case.
+    taken: BTreeSet<String>,
+    /// A parser thread is stuck: parse nothing more, or each would hold a core.
+    stuck: bool,
+}
+
+impl<'a> Files<'a> {
+    fn new(
+        source: &'a Path,
+        packages: &[CargoPackage],
+        plans: &[Plan],
+        findings: &'a mut Vec<Finding>,
+    ) -> Files<'a> {
+        let mut converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>> = HashMap::new();
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut taken = BTreeSet::from(["port.md".to_string(), "port-rest.md".to_string()]);
+        for plan in plans {
+            for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE] {
+                taken.insert(lower(&plan.dir.join(name)));
+            }
+            let src = packages[plan.cargo].dir.join("src");
+            if !moved.iter().any(|(from, _)| *from == src) {
+                moved.push((src, plan.dir.join("src")));
+            }
+            for placed in &plan.modules {
+                taken.insert(lower(&plan.dir.join(&placed.module.out)));
+                let places = converted.entry(placed.module.rust.clone()).or_default();
+                places.push((plan.dir.clone(), plan.dir.join(&placed.module.out)));
+            }
+        }
+        moved.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+        let mut twice: Vec<&PathBuf> = converted
+            .iter()
+            .filter(|(_, places)| places.len() > 1)
+            .map(|(rust, _)| rust)
+            .collect();
+        twice.sort();
+        for rust in twice {
+            findings.push(Finding::new(
+                Kind::Check,
+                rust,
+                0,
+                format!(
+                    "is a module of {} crates, so it was copied into each: keep them the same",
+                    converted[rust].len()
+                ),
+            ));
+        }
+        Files {
+            source,
+            findings,
+            out: BTreeMap::new(),
+            extensions: Vec::new(),
+            hashed: false,
+            converted,
+            moved,
+            assets: HashMap::new(),
+            taken,
+            stuck: false,
+        }
+    }
+
+    fn add(&mut self, path: PathBuf, contents: Vec<u8>) {
+        self.out.insert(path, contents);
+    }
+
+    /// What a crate's stand-in does otherwise, once for each package.
+    fn differences(&mut self, package: &CargoPackage, summary: &Package) {
+        for name in summary.crates.keys() {
+            let Some(entry) = deps::table().get(name) else {
+                continue;
+            };
+            let has = |feature: &String| {
+                (package.deps.iter())
+                    .any(|dep| dep.package == *name && dep.features.contains(feature))
+            };
+            let without = entry.without.iter().filter(|(feature, _)| !has(feature));
+            for text in entry.differs.iter().chain(without.map(|(_, text)| text)) {
+                let found = Finding::new(
+                    Kind::Check,
+                    &package.dir.join("Cargo.toml"),
+                    0,
+                    text.clone(),
+                );
+                if !self.findings.contains(&found) {
+                    self.findings.push(found);
+                }
+            }
+        }
+    }
+
+    /// What the names of the crate `plan` holds stand for.
+    fn names(&self, plan: &Plan, package: &CargoPackage) -> Crate {
+        let mut crates = Crate {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            ..Crate::default()
+        };
+        for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
+            let head = dep.key.replace('-', "_");
+            crates.crates.insert(head, dep.package.clone());
+        }
+        for placed in &plan.modules {
+            let Ok(text) = tree::read(self.source, &placed.module.rust) else {
+                continue;
+            };
+            if let Ok(file) = tree::parse(&text, syn::parse_file) {
+                // One in the root is seen in every file.
+                let root = placed.module.path.is_empty();
+                for (name, alias, _) in deps::extern_crates(&file).into_iter().filter(|_| root) {
+                    if let (Some(alias), Some(package)) = (alias, crates.crates.get(&name)) {
+                        crates.crates.insert(alias, package.clone());
+                    }
+                }
+                crates.add(&file, text.parse().unwrap_or_default());
+            }
+        }
+        crates
+    }
+
+    /// Convert the modules of `plan`, putting inlined ones into their parents.
+    fn modules(
+        &mut self,
+        plan: &Plan,
+        package: &CargoPackage,
+        names: &Names<'_>,
+        summary: &mut Package,
+    ) {
+        let mut inlined: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+        // A child comes after its parent, so it is ready first this way.
+        for (at, placed) in plan.modules.iter().enumerate().rev() {
+            let rust = &placed.module.rust;
+            let Some(mut text) = self.module(plan, placed, package, names, summary) else {
+                // Already reported by the walk.
+                let bytes = std::fs::read(self.source.join(rust)).unwrap_or_default();
+                self.add(plan.dir.join(&placed.module.out), bytes);
+                continue;
+            };
+            if let Some(children) = inlined.remove(&at) {
+                match tree::inline(&text, &children) {
+                    Some(new) => {
+                        *summary
+                            .rules
+                            .entry("R6 modules put into their parent")
+                            .or_default() += children.len();
+                        text = new;
+                    }
+                    None => self.finding(
+                        rust,
+                        0,
+                        "importer bug: its modules were not put into it".to_string(),
+                    ),
+                }
+            }
+            if let Some(place) = placed.module.inline {
+                // The parent's index is within its own walk.
+                let parent = placed.walk + place.parent;
+                inlined.entry(parent).or_default().push((place.nth, text));
+                continue;
+            }
+            let text = self.finish(rust, text, summary);
+            self.add(plan.dir.join(&placed.module.out), text.into_bytes());
+        }
+    }
+
+    /// Compare how both languages read `text`, then format it.
+    fn finish(&mut self, rust: &Path, text: String, summary: &mut Package) -> String {
+        let Ok(file) = tree::parse(&text, syn::parse_file) else {
+            return text;
+        };
+        if self.stuck {
+            self.finding(
+                rust,
+                0,
+                "not compared or formatted, since shiba's parser got stuck on an earlier file"
+                    .to_string(),
+            );
+            return text;
+        }
+        let Some(parsed) = oracle::parse_within_limit(&text) else {
+            self.stuck = true;
+            self.finding(
+                rust,
+                0,
+                "shiba's parser does not finish on this file, so `shibac check` hangs: look for \
+                 a closure parameter like `|&mut S { .. }|` over several lines"
+                    .to_string(),
+            );
+            return text;
+        };
+        let verdict = oracle::compare(&file, &parsed);
+        summary.compared += verdict.compared;
+        summary.skipped += verdict.skipped;
+        for name in verdict.differ {
+            self.findings.push(Finding::new(
+                Kind::Check,
+                rust,
+                0,
+                format!("`fn {name}`: shiba reads its statements differently from Rust; compare it line by line"),
+            ));
+        }
+        match oracle::format(&parsed) {
+            Ok(text) => {
+                summary.formatted += 1;
+                text
+            }
+            Err(Unformatted::Errors) => text,
+            Err(Unformatted::Endless) => {
+                self.stuck = true;
+                self.finding(
+                    rust,
+                    0,
+                    "not formatted: shiba's parser does not finish on the result".to_string(),
+                );
+                text
+            }
+            Err(Unformatted::Changed) => {
+                self.finding(
+                    rust,
+                    0,
+                    "not formatted: `shibac fmt` rewrites more than its layout".to_string(),
+                );
+                text
+            }
+        }
+    }
+
+    /// One module's text, rewritten. `None` when it cannot be read.
+    fn module(
+        &mut self,
+        plan: &Plan,
+        placed: &Placed,
+        package: &CargoPackage,
+        known: &Names<'_>,
+        summary: &mut Package,
+    ) -> Option<String> {
+        let rust = &placed.module.rust;
+        let out = plan.dir.join(&placed.module.out);
+        let text = tree::read(self.source, rust).ok()?;
+        summary.lines += text.lines().count();
+        let crates = &known.crates;
+        for (package, item, _) in deps::sites(&text, crates) {
+            let used = summary.crates.entry(package).or_default();
+            *used.items.entry(item).or_default() += 1;
+            used.files.insert(rust.clone());
+        }
+        let place = (known.roots[&placed.walk], placed.module.path.clone());
+        let (differ, extended) =
+            behaviour::find(&text, crates, &known.items.asyncs, package.edition);
+        for (mut line, what) in differ {
+            let mut file = rust.as_path();
+            if what == behaviour::HASHED {
+                if std::mem::replace(&mut self.hashed, true) {
+                    continue;
+                }
+                (file, line) = (Path::new(""), 0);
+            }
+            self.findings
+                .push(Finding::new(Kind::Check, file, line, what));
+        }
+        for (ty, method, own, line) in extended {
+            let text = format!("`{own}::{method}` on `{ty}`: `{ty}` has its own `{method}`, which a call by name takes");
+            self.extensions.push(Extension {
+                ty,
+                method,
+                finding: Finding::new(Kind::Check, rust, line, text),
+            });
+        }
+        let own = plan.dir.join(&placed.module.out);
+        let (names, mut uses) = known.items.links(&text, &place, crates);
+        uses.remove(&own);
+        summary.sources.push(Source {
+            rust: rust.clone(),
+            out: own,
+            inlined: placed.module.inline.is_some(),
+            names,
+            uses,
+        });
+        let text = if package.edition < 2021 {
+            rules::plain_messages(&text).unwrap_or(text)
+        } else {
+            text
+        };
+        let mut done = Outcome::default();
+        let text = known
+            .items
+            .rewrite(&text, &place, &mut done)
+            .unwrap_or(text);
+        for (rule, times) in done.counts {
+            *summary.rules.entry(rule).or_default() += times;
+        }
+        for (line, what) in done.findings {
+            self.finding(rust, line, what);
+        }
+        let Some(names) = tree::names(&text) else {
+            return Some(text);
+        };
+        summary.tests += names.tests;
+        let mut edits = Edits::default();
+        for include in names.includes {
+            let what = format!("`{}!`", include.name);
+            if include.name == "include" {
+                self.finding(
+                    rust,
+                    include.line,
+                    format!("{what} pastes code, which shiba cannot"),
+                );
+                continue;
+            }
+            let Some((value, range)) = include.literal else {
+                self.finding(
+                    rust,
+                    include.line,
+                    format!(
+                        "{what} does not name its file with one literal; the file was not copied"
+                    ),
+                );
+                continue;
+            };
+            let Some(target) = self.included(plan, rust, include.line, &what, &value) else {
+                continue;
+            };
+            let from = out.parent().unwrap_or(Path::new(""));
+            let path = paths::relative(from, &target);
+            if path != value {
+                edits.replace(range, format!("{path:?}"));
+            }
+        }
+        if let Some(test) = &placed.test {
+            let lib = package.lib.as_ref().map(|lib| lib.name.as_str());
+            for (name, line) in names.whole {
+                if Some(name.as_str()) == lib {
+                    self.finding(
+                        rust,
+                        line,
+                        format!("`{name}` is this package now: drop the line and write its paths from `crate`"),
+                    );
+                }
+            }
+            for (name, range) in names.heads {
+                // The test was a crate of its own, using the library by name.
+                if Some(name.as_str()) == lib {
+                    edits.replace(range, "crate");
+                } else if name == "crate" {
+                    edits.replace(range, format!("crate::{test}"));
+                }
+            }
+        }
+        let text = edits.apply(&text).unwrap_or(text);
+        match rules::rewrite(&text, crates) {
+            None => Some(text),
+            Some(Err(why)) => {
+                self.finding(
+                    rust,
+                    0,
+                    format!("importer bug: left as it was, since {why}"),
+                );
+                Some(text)
+            }
+            Some(Ok(new)) => {
+                for (rule, times) in new.counts {
+                    *summary.rules.entry(rule).or_default() += times;
+                }
+                for ((package, name), times) in new.dropped {
+                    let used = summary.crates.entry(package).or_default();
+                    *used.dropped.entry(name).or_default() += times;
+                    used.files.insert(rust.clone());
+                }
+                for (line, what) in new.findings {
+                    self.finding(rust, line, what);
+                }
+                for (line, what) in new.differ {
+                    self.findings
+                        .push(Finding::new(Kind::Check, rust, line, what));
+                }
+                Some(new.text)
+            }
+        }
+    }
+
+    /// Where the file `value` names from `rust` is in the output, copied there
+    /// unless it is a converted module.
+    fn included(
+        &mut self,
+        plan: &Plan,
+        rust: &Path,
+        line: usize,
+        what: &str,
+        value: &str,
+    ) -> Option<PathBuf> {
+        let file =
+            paths::normalize(&rust.parent().unwrap_or(Path::new("")).join(value)).filter(|file| {
+                // A missing file is not an escape.
+                !self.source.join(file).exists() || paths::inside(self.source, file)
+            });
+        let Some(file) = file else {
+            self.finding(
+                rust,
+                line,
+                format!("{what} reads `{value}`, outside the project; not copied"),
+            );
+            return None;
+        };
+        if let Some(places) = self.converted.get(&file) {
+            let own = places.iter().find(|(dir, _)| *dir == plan.dir);
+            let place = own.or(places.first()).map(|(_, out)| out.clone());
+            self.findings.push(Finding::new(
+                Kind::Check,
+                rust,
+                line,
+                format!(
+                    "{what} reads `{value}`, now shiba source: what searches its text may change"
+                ),
+            ));
+            return place;
+        }
+        if let Some(place) = self.assets.get(&file) {
+            return Some(place.clone());
+        }
+        let Ok(contents) = std::fs::read(self.source.join(&file)) else {
+            self.finding(
+                rust,
+                line,
+                format!("{what} reads `{value}`, which is missing"),
+            );
+            return None;
+        };
+        let mut place = self
+            .moved
+            .iter()
+            .find_map(|(from, to)| file.strip_prefix(from).ok().map(|rest| to.join(rest)))
+            .unwrap_or_else(|| file.clone());
+        let wanted = place.clone();
+        while !self.taken.insert(lower(&place)) {
+            let name = place.file_name().unwrap_or_default().to_string_lossy();
+            let name = format!("imported-{name}");
+            place.set_file_name(name);
+        }
+        if place != wanted {
+            self.findings.push(Finding::new(
+                Kind::Check,
+                rust,
+                line,
+                format!(
+                    "{what} reads `{value}`, now `{}`: the import writes that name itself",
+                    place.display()
+                ),
+            ));
+        }
+        self.assets.insert(file, place.clone());
+        self.add(place.clone(), contents);
+        Some(place)
+    }
+
+    fn finding(&mut self, file: &Path, line: usize, text: String) {
+        self.findings
+            .push(Finding::new(Kind::NotConverted, file, line, text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package_name;
+
+    #[test]
+    fn package_names_are_ones_the_manifest_accepts() {
+        assert_eq!(package_name("My-App.x"), "my_app_x");
+        assert_eq!(package_name("7zip"), "p7zip");
+        assert_eq!(package_name("time"), "time_");
+    }
+}

@@ -1,0 +1,19 @@
+//! stdout:
+//! a1truec2.5 x + y
+//! 8
+//! 16
+//! exit: 0
+
+fn check(n: i32) -> i32 {
+    debug_assert!(n >= 0);
+    debug_assert!(n < 100, "n was {}", n);
+    debug_assert_eq!(n % 2, 0, "odd: {}", n);
+    debug_assert_ne!(n, 13);
+    n * 2
+}
+
+fn main() {
+    println!("{} {}", concat!("a", 1, true, 'c', 2.5), stringify!(x + y));
+    println!("{}", check(4));
+    println!("{}", check(8));
+}

@@ -1,0 +1,7 @@
+//! `#[derive(Deserialize)]` cannot rebuild a tuple struct.
+
+#[derive(Deserialize)] //~ E0505 3:10
+pub struct Pair(i64, i64)
+
+fn main() {
+}

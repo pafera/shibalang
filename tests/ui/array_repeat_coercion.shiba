@@ -1,0 +1,39 @@
+// A repeat expression's value is checked at the expected element
+// type, as an array literal's element is — once, not first at its own type.
+use std::fmt::Display
+
+// rustc accepts and prints 7; before, the value was checked at its own
+// type first, so this was E0710.
+fn boxed_dyn() -> usize {
+    let a: [Box<dyn Display>; 1] = [Box::new(7); 1]
+    println("{}", a[0])
+    a.len()
+}
+
+// `&1` unsizes to `&dyn Display`; rustc prints `1 1`.
+fn ref_dyn() -> usize {
+    let a: [&dyn Display; 2] = [&1; 2]
+    println("{} {}", a[0], a[1])
+    a.len()
+}
+
+// Accepts: an item reified to a `fn` pointer keeps the representation.
+fn id(s: &str) -> &str {
+    s
+}
+
+fn repeated_item(s: &str) -> &str {
+    let a: [fn(&str) -> &str; 3] = [id; 3]
+    a[0](s)
+}
+
+// Accepts: a repeat with no expected element type keeps the value's own type.
+fn inferred(s: &str) -> &str {
+    let a = [id; 3]
+    a[0](s)
+}
+
+fn main() {
+    println("{} {}", repeated_item("a"), inferred("b"))
+    println("{} {}", boxed_dyn(), ref_dyn())
+}

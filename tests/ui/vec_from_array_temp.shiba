@@ -1,0 +1,93 @@
+// A `&` argument tied to the result only by a bound (`Vec::from`'s
+// `S: Into<Vec<T>>`, `From::from`'s `Self`) lends what it points to: the
+// result holds `path`, not the array temporary. The region check still
+// rejects an impl that does hold the temporary (`R`).
+pub struct W<T> { pub v: Vec<T> }
+impl<T, const N: usize> From<&[T; N]> for W<T> where T: Clone { fn from(u: &[T; N]) -> W<T> { W { v: u.to_vec() } } }
+impl<T> From<&[T]> for W<T> where T: Clone { fn from(u: &[T]) -> W<T> { W { v: u.to_vec() } } }
+
+pub struct R<'a, T> { pub s: &'a [T] }
+impl<'a, T, const N: usize> From<&'a [T; N]> for R<'a, T> { fn from(u: &'a [T; N]) -> R<'a, T> { R { s: u } } }
+impl<'a, T> From<&'a [T]> for R<'a, T> { fn from(u: &'a [T]) -> R<'a, T> { R { s: u } } }
+
+fn take(a: &Vec<&str>) -> usize { a.len() }
+
+fn vec_len(path: &str) -> usize {
+    let args: Vec<&str> = Vec::from(&["q", path])
+    args.len()
+}
+
+fn vec_taken(path: &str) -> usize {
+    let args: Vec<&str> = Vec::from(&["q", path])
+    take(&args)
+}
+
+fn vec_slice(path: &str) -> usize {
+    let args: Vec<&str> = Vec::from(&["q", path][..])
+    args.len()
+}
+
+fn vec_qualified(path: &str) -> usize {
+    let args: Vec<&str> = <Vec<&str> as From<&[&str; 2]>>::from(&["q", path])
+    args.len()
+}
+
+fn own(path: &str) -> usize {
+    let w: W<&str> = W::from(&["q", path])
+    w.v.len()
+}
+
+fn held(path: &str) -> usize {
+    let r: R<&str> = R::from(&["q", path]) //~ E0805 41:30
+    r.s.len()
+}
+
+fn held_slice(path: &str) -> usize {
+    let r = ["q", path].as_slice() //~ E0805 46:13
+    r.len()
+}
+
+fn held_slice_ok(path: &str) -> usize {
+    let a = ["q", path]
+    let r = a.as_slice()
+    r.len()
+}
+
+pub struct H<'a> { pub s: &'a [i32] }
+impl<'a> From<&'a Vec<i32>> for H<'a> { fn from(u: &'a Vec<i32>) -> H<'a> { H { s: u } } }
+fn mk<S, T>(s: S) -> T where T: From<S> { T::from(s) }
+
+pub trait Conv<O> { fn conv(self) -> O }
+impl<'a> Conv<Vec<&'a i32>> for &'a Vec<i32> { fn conv(self) -> Vec<&'a i32> { vec![&self[0]] } }
+fn via<S, T>(s: S) -> Vec<T> where S: Conv<Vec<T>> { s.conv() }
+
+// A `&mut` while the impl's result holds the `&`.
+fn held_mk() -> usize {
+    let mut v = vec![1]
+    let h: H = mk(&v)
+    v.push(2)
+//~ E0802 68:5
+    h.s.len()
+}
+
+fn held_into() -> usize {
+    let mut v = vec![1]
+    let h: H = (&v).into()
+    v.push(2)
+//~ E0802 76:5
+    h.s.len()
+}
+
+fn held_conv() -> usize {
+    let mut v = vec![1]
+    let r: Vec<&i32> = via(&v)
+    v.push(2)
+//~ E0802 84:5
+    r.len()
+}
+
+fn main() {
+    println("{} {} {} {} {}", vec_len("x"), vec_taken("x"), vec_slice("x"), vec_qualified("x"), own("x"))
+    println("{} {} {}", held("x"), held_slice("x"), held_slice_ok("x"))
+    println("{} {} {}", held_mk(), held_into(), held_conv())
+}

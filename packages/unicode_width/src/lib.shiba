@@ -1,0 +1,494 @@
+//! Display width of `char` and `str` as `unicode-width` 0.2.0 (default `cjk`
+//! feature, Unicode 15.1.0) computes it: the same 3-level trie, the same
+//! reverse scan carrying the next character's state, so the same ligature,
+//! emoji-sequence and `\r\n` rules.
+use pkg::tables::*
+
+/// The Unicode version the tables are from.
+pub const UNICODE_VERSION: (u8, u8, u8) = (15, 1, 0)
+
+// WidthInfo state (the crate's `WidthInfo(u16)` constants).
+const DEFAULT: u16 = 0
+
+const LINE_FEED: u16 = 0b0000000000000001
+
+const EMOJI_MODIFIER: u16 = 0b0000000000000010
+
+const REGIONAL_INDICATOR: u16 = 0b0000000000000011
+
+const SEVERAL_REGIONAL_INDICATOR: u16 = 0b0000000000000100
+
+const EMOJI_PRESENTATION: u16 = 0b0000000000000101
+
+const ZWJ_EMOJI_PRESENTATION: u16 = 0b0001000000000110
+
+const VS16_ZWJ_EMOJI_PRESENTATION: u16 = 0b1001000000000110
+
+const KEYCAP_ZWJ_EMOJI_PRESENTATION: u16 = 0b0001000000000111
+
+const VS16_KEYCAP_ZWJ_EMOJI_PRESENTATION: u16 = 0b1001000000000111
+
+const REGIONAL_INDICATOR_ZWJ_PRESENTATION: u16 = 0b0000000000001001
+
+const EVEN_REGIONAL_INDICATOR_ZWJ_PRESENTATION: u16 = 0b0000000000001010
+
+const ODD_REGIONAL_INDICATOR_ZWJ_PRESENTATION: u16 = 0b0000000000001011
+
+const TAG_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000010000
+
+const TAG_D1_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000010001
+
+const TAG_D2_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000010010
+
+const TAG_D3_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000010011
+
+const TAG_A1_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011001
+
+const TAG_A2_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011010
+
+const TAG_A3_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011011
+
+const TAG_A4_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011100
+
+const TAG_A5_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011101
+
+const TAG_A6_END_ZWJ_EMOJI_PRESENTATION: u16 = 0b0000000000011110
+
+const VARIATION_SELECTOR_15: u16 = 0b0100000000000000
+
+const VARIATION_SELECTOR_16: u16 = 0b1000000000000000
+
+const JOINING_GROUP_ALEF: u16 = 0b0011000011111111
+
+const COMBINING_LONG_SOLIDUS_OVERLAY: u16 = 0b0011110011111111
+
+const SOLIDUS_OVERLAY_ALEF: u16 = 0b0011100011111111
+
+const HEBREW_LETTER_LAMED: u16 = 0b0011100000000000
+
+const ZWJ_HEBREW_LETTER_LAMED: u16 = 0b0011110000000000
+
+const BUGINESE_LETTER_YA: u16 = 0b0011100000000001
+
+const ZWJ_BUGINESE_LETTER_YA: u16 = 0b0011110000000001
+
+const BUGINESE_VOWEL_SIGN_I_ZWJ_LETTER_YA: u16 = 0b0011110000000010
+
+const TIFINAGH_CONSONANT: u16 = 0b0011100000000011
+
+const ZWJ_TIFINAGH_CONSONANT: u16 = 0b0011110000000011
+
+const TIFINAGH_JOINER_CONSONANT: u16 = 0b0011110000000100
+
+const LISU_TONE_LETTER_MYA_NA_JEU: u16 = 0b0011110000000101
+
+const OLD_TURKIC_LETTER_ORKHON_I: u16 = 0b0011100000000110
+
+const ZWJ_OLD_TURKIC_LETTER_ORKHON_I: u16 = 0b0011110000000110
+
+const KHMER_COENG_ELIGIBLE_LETTER: u16 = 0b0011110000000111
+
+fn is_ligature_transparent_info(info: u16) -> bool {
+    (info & 0b0000_1000_0000_0000) == 0b0000_1000_0000_0000
+}
+
+fn set_zwj_bit(info: u16) -> u16 {
+    info | 0b0000_0100_0000_0000
+}
+
+fn is_emoji_presentation(info: u16) -> bool {
+    (info & 0b1000_0000_0000_0000) == 0b1000_0000_0000_0000
+}
+
+fn is_zwj_emoji_presentation(info: u16) -> bool {
+    (info & 0b1011_0000_0000_0000) == 0b1001_0000_0000_0000
+}
+
+fn set_emoji_presentation(info: u16) -> u16 {
+    if (info & 0b0010_0000_0000_0000) == 0b0010_0000_0000_0000 ||
+        (info & 0b1001_0000_0000_0000) == 0b0001_0000_0000_0000 {
+        info | 0b1000_0000_0000_0000
+    } else {
+        VARIATION_SELECTOR_16
+    }
+}
+
+fn unset_emoji_presentation(info: u16) -> u16 {
+    if (info & 0b0010_0000_0000_0000) == 0b0010_0000_0000_0000 {
+        info & 0b0111_1111_1111_1111
+    } else {
+        DEFAULT
+    }
+}
+
+fn is_text_presentation(info: u16) -> bool {
+    (info & 0b0100_0000_0000_0000) == 0b0100_0000_0000_0000
+}
+
+fn set_text_presentation(info: u16) -> u16 {
+    if (info & 0b0010_0000_0000_0000) == 0b0010_0000_0000_0000 {
+        info | 0b0100_0000_0000_0000
+    } else {
+        0b0100_0000_0000_0000
+    }
+}
+
+fn unset_text_presentation(info: u16) -> u16 {
+    info & 0b1011_1111_1111_1111
+}
+
+/// Trie lookup: `(width, state)`; the `cjk` layout reads the CJK root.
+fn lookup_width<const CJK: bool>(c: char) -> (u8, u16) {
+    let cp = c as usize
+    let t1 = if CJK {
+        WIDTH_ROOT_CJK[cp >> 13]
+    } else {
+        WIDTH_ROOT[cp >> 13]
+    }
+    let t2 = WIDTH_MIDDLE[t1 as usize * 64 + ((cp >> 7) & 0x3F)]
+    let packed = WIDTH_LEAVES[t2 as usize * 32 + ((cp >> 2) & 0x1F)]
+    let width = (packed >> 2 * (cp & 0b11)) & 0b11
+    if width < 3 {
+        return (width, DEFAULT)
+    }
+    match c {
+        '\u{A}' => (1, LINE_FEED)
+        '\u{338}' if CJK => (0, COMBINING_LONG_SOLIDUS_OVERLAY)
+        '\u{5DC}' => (1, HEBREW_LETTER_LAMED)
+        '\u{622}'..='\u{882}' => (1, JOINING_GROUP_ALEF)
+        '\u{1780}'..='\u{17AF}' => (1, KHMER_COENG_ELIGIBLE_LETTER)
+        '\u{17D8}' => (3, DEFAULT)
+        '\u{1A10}' => (1, BUGINESE_LETTER_YA)
+        '\u{2D31}'..='\u{2D6F}' => (1, TIFINAGH_CONSONANT)
+        '\u{A4FC}'..='\u{A4FD}' => (1, LISU_TONE_LETTER_MYA_NA_JEU)
+        '\u{FE0E}' if !CJK => (0, VARIATION_SELECTOR_15)
+        '\u{FE0F}' => (0, VARIATION_SELECTOR_16)
+        '\u{10C03}' => (1, OLD_TURKIC_LETTER_ORKHON_I)
+        '\u{1F1E6}'..='\u{1F1FF}' => (1, REGIONAL_INDICATOR)
+        '\u{1F3FB}'..='\u{1F3FF}' => (2, EMOJI_MODIFIER)
+        _ => (2, EMOJI_PRESENTATION)
+    }
+}
+
+fn single_width<const CJK: bool>(c: char) -> Option<usize> {
+    if c < '\u{7F}' {
+        if c >= '\u{20}' {
+            Some(1)
+        } else {
+            None
+        }
+    } else if c >= '\u{A0}' {
+        Some(lookup_width::<CJK>(c).0 as usize)
+    } else {
+        None
+    }
+}
+
+/// Width of one char as a terminal shows it (ambiguous = 1), `None` for a
+/// control character: `UnicodeWidthChar::width`.
+pub fn char_width(c: char) -> Option<usize> {
+    single_width::<false>(c)
+}
+
+/// As `char_width` with ambiguous characters 2 wide: `width_cjk`.
+pub fn char_width_cjk(c: char) -> Option<usize> {
+    single_width::<true>(c)
+}
+
+fn width_in_str<const CJK: bool>(c: char, next: u16) -> (i32, u16) {
+    let mut next_info = next
+    if is_emoji_presentation(next_info) {
+        if starts_emoji_presentation_seq(c) {
+            let width = if is_zwj_emoji_presentation(next_info) {
+                0
+            } else {
+                2
+            }
+            return (width, EMOJI_PRESENTATION)
+        } else {
+            next_info = unset_emoji_presentation(next_info)
+        }
+    }
+    if CJK && (next_info == COMBINING_LONG_SOLIDUS_OVERLAY || next_info == SOLIDUS_OVERLAY_ALEF) &&
+        (c == '<' || c == '=' || c == '>') {
+        return (2, DEFAULT)
+    }
+    if c <= '\u{A0}' {
+        return match c {
+            '\n' => (1, LINE_FEED)
+            '\r' if next_info == LINE_FEED => (0, DEFAULT)
+            _ => (1, DEFAULT)
+        }
+    }
+    if next_info != DEFAULT {
+        if c == '\u{FE0F}' {
+            return (0, set_emoji_presentation(next_info))
+        }
+        if !CJK {
+            if c == '\u{FE0E}' {
+                return (0, set_text_presentation(next_info))
+            }
+            if is_text_presentation(next_info) {
+                if starts_non_ideographic_text_presentation_seq(c) {
+                    return (1, DEFAULT)
+                } else {
+                    next_info = unset_text_presentation(next_info)
+                }
+            }
+        }
+        if is_ligature_transparent_info(next_info) {
+            if c == '\u{200D}' {
+                return (0, set_zwj_bit(next_info))
+            } else if is_ligature_transparent(c) {
+                return (0, next_info)
+            }
+        }
+        if let Some(hit) = special::<CJK>(c, next_info) {
+            return hit
+        }
+    }
+    let ret = lookup_width::<CJK>(c)
+    (i32::from(ret.0), ret.1)
+}
+
+/// The `match (next_info, c)` of the crate: a state-specific result, if any.
+fn special<const CJK: bool>(c: char, next_info: u16) -> Option<(i32, u16)> {
+    match (next_info, c) {
+        (COMBINING_LONG_SOLIDUS_OVERLAY, _) if CJK && is_solidus_transparent(c) => {
+            Some((i32::from(lookup_width::<true>(c).0), COMBINING_LONG_SOLIDUS_OVERLAY))
+        }
+        (JOINING_GROUP_ALEF, '\u{0338}') if CJK => Some((0, SOLIDUS_OVERLAY_ALEF))
+        // Arabic Lam-Alef ligature
+        (
+            JOINING_GROUP_ALEF,
+            '\u{644}' | '\u{6B5}'..='\u{6B8}' | '\u{76A}' | '\u{8A6}' | '\u{8C7}',
+        ) => {
+            Some((0, DEFAULT))
+        }
+        (
+            SOLIDUS_OVERLAY_ALEF,
+            '\u{644}' | '\u{6B5}'..='\u{6B8}' | '\u{76A}' | '\u{8A6}' | '\u{8C7}',
+        ) => {
+            if CJK {
+                Some((0, DEFAULT))
+            } else {
+                None
+            }
+        }
+        (JOINING_GROUP_ALEF, _) if is_transparent_zero_width(c) => Some((0, JOINING_GROUP_ALEF))
+        // Hebrew Alef-ZWJ-Lamed ligature
+        (ZWJ_HEBREW_LETTER_LAMED, '\u{05D0}') => Some((0, DEFAULT))
+        // Khmer coeng signs
+        (KHMER_COENG_ELIGIBLE_LETTER, '\u{17D2}') => Some((-1, DEFAULT))
+        // Buginese <a, -i> ZWJ ya ligature
+        (ZWJ_BUGINESE_LETTER_YA, '\u{1A17}') => Some((0, BUGINESE_VOWEL_SIGN_I_ZWJ_LETTER_YA))
+        (BUGINESE_VOWEL_SIGN_I_ZWJ_LETTER_YA, '\u{1A15}') => Some((0, DEFAULT))
+        // Tifinagh bi-consonants
+        (TIFINAGH_CONSONANT | ZWJ_TIFINAGH_CONSONANT, '\u{2D7F}') => {
+            Some((1, TIFINAGH_JOINER_CONSONANT))
+        }
+        (ZWJ_TIFINAGH_CONSONANT, '\u{2D31}'..='\u{2D65}' | '\u{2D6F}') => Some((0, DEFAULT))
+        (TIFINAGH_JOINER_CONSONANT, '\u{2D31}'..='\u{2D65}' | '\u{2D6F}') => Some((-1, DEFAULT))
+        // Lisu tone letter combinations
+        (LISU_TONE_LETTER_MYA_NA_JEU, '\u{A4F8}'..='\u{A4FB}') => Some((0, DEFAULT))
+        // Old Turkic ligature
+        (ZWJ_OLD_TURKIC_LETTER_ORKHON_I, '\u{10C32}') => Some((0, DEFAULT))
+        // Emoji modifier
+        (EMOJI_MODIFIER, _) if is_emoji_modifier_base(c) => Some((0, EMOJI_PRESENTATION))
+        // Regional indicator
+        (REGIONAL_INDICATOR | SEVERAL_REGIONAL_INDICATOR, '\u{1F1E6}'..='\u{1F1FF}') => {
+            Some((1, SEVERAL_REGIONAL_INDICATOR))
+        }
+        // ZWJ emoji
+        (
+            EMOJI_PRESENTATION | SEVERAL_REGIONAL_INDICATOR | EVEN_REGIONAL_INDICATOR_ZWJ_PRESENTATION | ODD_REGIONAL_INDICATOR_ZWJ_PRESENTATION | EMOJI_MODIFIER,
+            '\u{200D}',
+        ) => Some((0, ZWJ_EMOJI_PRESENTATION))
+        (ZWJ_EMOJI_PRESENTATION, '\u{20E3}') => Some((0, KEYCAP_ZWJ_EMOJI_PRESENTATION))
+        (VS16_ZWJ_EMOJI_PRESENTATION, _) if starts_emoji_presentation_seq(c) => {
+            Some((0, EMOJI_PRESENTATION))
+        }
+        (VS16_KEYCAP_ZWJ_EMOJI_PRESENTATION, '0'..='9' | '#' | '*') => {
+            Some((0, EMOJI_PRESENTATION))
+        }
+        (ZWJ_EMOJI_PRESENTATION, '\u{1F1E6}'..='\u{1F1FF}') => {
+            Some((1, REGIONAL_INDICATOR_ZWJ_PRESENTATION))
+        }
+        (
+            REGIONAL_INDICATOR_ZWJ_PRESENTATION | ODD_REGIONAL_INDICATOR_ZWJ_PRESENTATION,
+            '\u{1F1E6}'..='\u{1F1FF}',
+        ) => Some((-1, EVEN_REGIONAL_INDICATOR_ZWJ_PRESENTATION))
+        (EVEN_REGIONAL_INDICATOR_ZWJ_PRESENTATION, '\u{1F1E6}'..='\u{1F1FF}') => {
+            Some((3, ODD_REGIONAL_INDICATOR_ZWJ_PRESENTATION))
+        }
+        (ZWJ_EMOJI_PRESENTATION, '\u{1F3FB}'..='\u{1F3FF}') => Some((0, EMOJI_MODIFIER))
+        (ZWJ_EMOJI_PRESENTATION, '\u{E007F}') => Some((0, TAG_END_ZWJ_EMOJI_PRESENTATION))
+        (TAG_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A1_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_A1_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A2_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_A2_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A3_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_A3_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A4_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_A4_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A5_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_A5_END_ZWJ_EMOJI_PRESENTATION, '\u{E0061}'..='\u{E007A}') => {
+            Some((0, TAG_A6_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (
+            TAG_END_ZWJ_EMOJI_PRESENTATION | TAG_A1_END_ZWJ_EMOJI_PRESENTATION | TAG_A2_END_ZWJ_EMOJI_PRESENTATION | TAG_A3_END_ZWJ_EMOJI_PRESENTATION | TAG_A4_END_ZWJ_EMOJI_PRESENTATION,
+            '\u{E0030}'..='\u{E0039}',
+        ) => Some((0, TAG_D1_END_ZWJ_EMOJI_PRESENTATION))
+        (TAG_D1_END_ZWJ_EMOJI_PRESENTATION, '\u{E0030}'..='\u{E0039}') => {
+            Some((0, TAG_D2_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (TAG_D2_END_ZWJ_EMOJI_PRESENTATION, '\u{E0030}'..='\u{E0039}') => {
+            Some((0, TAG_D3_END_ZWJ_EMOJI_PRESENTATION))
+        }
+        (
+            TAG_A3_END_ZWJ_EMOJI_PRESENTATION | TAG_A4_END_ZWJ_EMOJI_PRESENTATION | TAG_A5_END_ZWJ_EMOJI_PRESENTATION | TAG_A6_END_ZWJ_EMOJI_PRESENTATION | TAG_D3_END_ZWJ_EMOJI_PRESENTATION,
+            '\u{1F3F4}',
+        ) => Some((0, EMOJI_PRESENTATION))
+        (ZWJ_EMOJI_PRESENTATION, _) if lookup_width::<CJK>(c).1 == EMOJI_PRESENTATION => {
+            Some((0, EMOJI_PRESENTATION))
+        }
+        _ => None
+    }
+}
+
+fn str_width_impl<const CJK: bool>(s: &str) -> usize {
+    let mut sum: i64 = 0
+    let mut info = DEFAULT
+    for c in s.chars().rev() {
+        let (add, next) = width_in_str::<CJK>(c, info)
+        sum += i64::from(add)
+        info = next
+    }
+    usize::saturating_from(sum)
+}
+
+/// Width of a string, `UnicodeWidthStr::width`: ligatures, emoji sequences and
+/// `\r\n` (1) count as the crate counts them, not as the sum of the chars.
+pub fn str_width(s: &str) -> usize {
+    str_width_impl::<false>(s)
+}
+
+/// As `str_width` with ambiguous characters 2 wide: `width_cjk`.
+pub fn str_width_cjk(s: &str) -> usize {
+    str_width_impl::<true>(s)
+}
+
+/// Whether `cp` is inside one of the inclusive `lo, hi` pairs of `table`.
+fn in_ranges(table: &[u32], cp: u32) -> bool {
+    let mut lo = 0
+    let mut hi = table.len() / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cp < table[mid * 2] {
+            hi = mid
+        } else if cp > table[mid * 2 + 1] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `bottom` is inside one of the inclusive `lo, hi` byte pairs of `leaf`.
+fn in_byte_ranges(leaf: &[u8], bottom: u8) -> bool {
+    let mut lo = 0
+    let mut hi = leaf.len() / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if bottom < leaf[mid * 2] {
+            hi = mid
+        } else if bottom > leaf[mid * 2 + 1] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Zero-width with `Joining_Type=Transparent` (used by the Alef-Lam ligatures).
+fn is_transparent_zero_width(c: char) -> bool {
+    if lookup_width::<false>(c).0 != 0 {
+        false
+    } else {
+        !in_ranges(&NON_TRANSPARENT_ZERO_WIDTHS, c as u32)
+    }
+}
+
+/// Default-ignorable combining mark or ZWJ: does not interrupt non-Arabic ligatures.
+fn is_ligature_transparent(c: char) -> bool {
+    match c {
+        '\u{34F}' | '\u{17B4}'..='\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' => true
+        _ => false
+    }
+}
+
+/// Transparent to U+0338 COMBINING LONG SOLIDUS OVERLAY.
+fn is_solidus_transparent(c: char) -> bool {
+    is_ligature_transparent(c) || in_ranges(&SOLIDUS_TRANSPARENT, c as u32)
+}
+
+/// Whether `c` followed by U+FE0F is an emoji presentation sequence.
+fn starts_emoji_presentation_seq(c: char) -> bool {
+    let cp = c as u32
+    let leaf: usize = match cp >> 10 {
+        0x0 => 0
+        0x8 => 1
+        0x9 => 2
+        0xA => 3
+        0xC => 4
+        0x7C => 5
+        0x7D => 6
+        _ => return false
+    }
+    let byte = EMOJI_PRESENTATION_LEAVES[leaf * 128 + ((cp >> 3) & 0x7F) as usize]
+    ((byte >> (cp & 7)) & 1) == 1
+}
+
+/// Default-emoji-presentation, non-ideographic base of a U+FE0E text sequence.
+fn starts_non_ideographic_text_presentation_seq(c: char) -> bool {
+    let cp = c as u32
+    let bottom = (cp & 0xFF) as u8
+    match cp >> 8 {
+        0x23 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_0, bottom)
+        0x25 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_1, bottom)
+        0x26 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_2, bottom)
+        0x27 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_3, bottom)
+        0x2B => in_byte_ranges(&TEXT_PRESENTATION_LEAF_4, bottom)
+        0x1F0 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_5, bottom)
+        0x1F3 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_6, bottom)
+        0x1F4 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_7, bottom)
+        0x1F5 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_8, bottom)
+        0x1F6 => in_byte_ranges(&TEXT_PRESENTATION_LEAF_9, bottom)
+        _ => false
+    }
+}
+
+/// `Emoji_Modifier_Base`.
+fn is_emoji_modifier_base(c: char) -> bool {
+    let cp = c as u32
+    let bottom = (cp & 0xFF) as u8
+    match cp >> 8 {
+        0x26 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_0, bottom)
+        0x27 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_1, bottom)
+        0x1F3 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_2, bottom)
+        0x1F4 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_3, bottom)
+        0x1F5 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_4, bottom)
+        0x1F6 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_5, bottom)
+        0x1F9 => in_byte_ranges(&EMOJI_MODIFIER_LEAF_6, bottom)
+        0x1FA => in_byte_ranges(&EMOJI_MODIFIER_LEAF_7, bottom)
+        _ => false
+    }
+}

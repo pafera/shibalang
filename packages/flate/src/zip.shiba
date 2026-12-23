@@ -1,0 +1,994 @@
+// ! ZIP archives: PKWARE APPNOTE 6.3, stored and deflated entries, data
+// ! descriptors, UTF-8 names and ZIP64 records.
+// !
+// ! `Writer` streams one entry at a time through any `io::Write`; `Archive` reads an archive in memory
+// ! (what `fs::read` returns) or, through a `ReadAt`, one that is not.
+use std::intrinsics
+use std::io
+
+use pkg::Deflater
+use pkg::FlateError
+use pkg::ZipError
+use pkg::crc32::Crc32
+use pkg::deflate::deflate
+use pkg::source::ReadAt
+use pkg::source::Source
+use pkg::source::copy_to
+use pkg::source::fetch
+use pkg::source::inflate_to
+
+/// How an entry's bytes are stored.
+pub enum Method {
+    /// The bytes are the file.
+    Stored
+    /// The bytes are a raw DEFLATE stream.
+    Deflated
+}
+
+/// One entry of an archive.
+pub struct Entry {
+    /// The path, with `/` separators.
+    pub name: String
+    /// The uncompressed length.
+    pub size: u64
+    /// The stored length.
+    pub compressed: u64
+    /// How the bytes are stored.
+    pub method: Method
+    /// The CRC-32 of the uncompressed bytes.
+    pub crc: u32
+    /// The modification time, as DOS time and date packed together.
+    pub mtime: u32
+    /// Where the entry's local header starts.
+    pub offset: u64
+    /// Whether the entry names a directory.
+    pub is_dir: bool
+    /// Whether the entry is a symbolic link (its bytes are the target).
+    pub is_symlink: bool
+    /// The Unix mode, type bits included (`mode & 0o170000`: FIFO, device,
+    /// socket); 0 when the archive records none.
+    pub mode: u32
+}
+
+/// Bytes buffered to decide store versus deflate.
+const TRIAL_BYTES: usize = 65536
+
+/// A trial must shrink below this percentage to be worth deflating.
+const MIN_RATIO_PERCENT: u64 = 95
+
+/// The largest size a 32-bit ZIP field carries.
+const ZIP32_MAX: u64 = 4294967295
+
+/// Extensions whose bytes are already compressed, so deflating them spends
+/// time to make the entry no smaller. Not "is media": `wav`, `bmp` and `tiff`
+/// are raw and deflate well.
+const PRECOMPRESSED: [&'static str; 89] = [
+    "zip", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "7z", "rar", "lz", "lzma", "lz4",
+    "br", "cab", "arj", "lzh", "apk", "jar", "war", "epub", "docx", "xlsx", "pptx", "odt", "ods",
+    "odp", "cbz", "jpg", "jpeg", "jpe", "png", "gif", "webp", "avif", "heic", "heif", "jxl", "jp2",
+    "j2k", "mp3", "aac", "m4a", "m4b", "m4p", "ogg", "oga", "opus", "wma", "flac", "ape", "wv",
+    "mp2", "amr", "ra", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "f4v", "3gp",
+    "3g2", "mpg", "mpeg", "m2v", "vob", "ogv", "rm", "rmvb", "divx", "ts", "mts", "m2ts", "av1",
+    "h264", "h265", "hevc", "woff", "woff2", "pdf", "dmg", "iso", "crx", "xpi",
+]
+
+/// Whether `name`'s bytes are already compressed, by extension.
+pub fn is_already_compressed(name: &str) -> bool {
+    let base = match name.rfind('/') {
+        Some(at) => &name[at + 1..]
+        None => name
+    }
+    let ext = match base.rfind('.') {
+        Some(at) => &base[at + 1..]
+        None => ""
+    }
+    if ext.is_empty() {
+        return false
+    }
+    let folded = ext.to_lowercase()
+    for &item in &PRECOMPRESSED {
+        if item == folded {
+            return true
+        }
+    }
+    false
+}
+
+/// A client-supplied archive name, reduced to something a header may carry:
+/// no control characters, separators or quotes, at most 120 bytes, `.zip`
+/// appended; `files.zip` when nothing is left.
+pub fn safe_archive_name(requested: &str) -> String {
+    let mut cleaned = String::new()
+    for ch in requested.chars() {
+        if cleaned.len() >= 120 {
+            break
+        }
+        let code = ch as u32
+        if code < 32 || code == 127 {
+            continue
+        }
+        if ch == '/' || ch == '\\' || ch == '"' {
+            continue
+        }
+        cleaned.push(ch)
+    }
+    let trimmed = cleaned.trim().trim_matches('.')
+    if trimmed.is_empty() {
+        return "files.zip".to_string()
+    }
+    if trimmed.to_lowercase().ends_with(".zip") {
+        return trimmed.to_string()
+    }
+    format("{trimmed}.zip")
+}
+
+/// A `Write` that keeps its bytes: what `Writer::new` writes through.
+pub struct Memory { bytes: Vec<u8> }
+
+impl Memory {
+    /// The bytes written.
+    pub fn into_vec(self) -> Vec<u8> {
+        self.bytes
+    }
+    /// The bytes written so far.
+    pub fn as_slice(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+}
+
+impl io::Write for Memory {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.bytes.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// A streaming ZIP writer: entries go to `W` as they are written, each with a
+/// data descriptor, so nothing is held but the central directory and, for
+/// the first 64 KiB of a deflated entry, the bytes that decide its method.
+pub struct Writer<W> {
+    out: Option<W>
+    central: Vec<u8>
+    name: String
+    want: Method
+    stored: bool
+    mtime: u32
+    entry_at: u64
+    offset: u64
+    count: u64
+    open: bool
+    begun: bool
+    large: bool
+    any64: bool
+    version: u32
+    flags: u32
+    max_version: u32
+    force_zip64: bool
+    crc: Crc32
+    size: u64
+    compressed: u64
+    trial: Vec<u8>
+    encoder: Option<Deflater>
+}
+
+impl Writer<Memory> {
+    /// An empty archive in memory; `finish` returns the `Memory`.
+    pub fn new() -> Writer<Memory> {
+        Writer::to(Memory { bytes: Vec::new() })
+    }
+}
+
+impl<W> Writer<W> where W: io::Write {
+    /// An empty archive written through `out`.
+    pub fn to(out: W) -> Writer<W> {
+        Writer {
+            out: Some(out),
+            central: Vec::new(),
+            name: String::new(),
+            want: Method::Stored,
+            stored: true,
+            mtime: 0,
+            entry_at: 0,
+            offset: 0,
+            count: 0,
+            open: false,
+            begun: false,
+            large: false,
+            any64: false,
+            version: 10,
+            flags: 8,
+            max_version: 10,
+            force_zip64: false,
+            crc: Crc32::new(),
+            size: 0,
+            compressed: 0,
+            trial: Vec::new(),
+            encoder: None,
+        }
+    }
+    /// Write ZIP64 records for every entry and the end, even when the archive
+    /// is small, so the ZIP64 path can be tested without a four-gigabyte file.
+    pub fn force_zip64(&mut self, on: bool) {
+        self.force_zip64 = on
+    }
+    /// Start an entry. The previous one, if any, is ended first. An entry of
+    /// 4 GiB or more needs `force_zip64` or `start_file_sized`.
+    pub fn start_file(&mut self, name: &str, method: Method, mtime: u32) -> Result<(), ZipError> {
+        self.start_file_sized(name, method, mtime, 0)
+    }
+    /// `start_file` for an entry expected to hold `size` bytes: from 4 GiB up
+    /// its records are ZIP64.
+    pub fn start_file_sized(&mut self, name: &str, method: Method, mtime: u32, size: u64) -> Result<
+        (),
+        ZipError,
+    > {
+        if self.open {
+            self.end_file()?
+        }
+        if name.is_empty() {
+            return Err(ZipError::new("an entry needs a name"))
+        }
+        // The length field is 16 bits.
+        if name.len() > 65535 {
+            return Err(ZipError::new("an entry name is longer than 65535 bytes"))
+        }
+        if self.out.is_none() {
+            return Err(ZipError::new("the archive is finished"))
+        }
+        self.name = name.to_string()
+        self.mtime = mtime
+        self.want = method
+        self.large = self.force_zip64 || size >= ZIP32_MAX
+        self.entry_at = self.offset
+        self.crc = Crc32::new()
+        self.size = 0
+        self.compressed = 0
+        self.trial = Vec::new()
+        self.encoder = None
+        self.begun = false
+        self.stored = true
+        self.open = true
+        Ok(())
+    }
+    /// Write bytes to the open entry.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), ZipError> {
+        if !self.open {
+            return Err(ZipError::new("no entry is open"))
+        }
+        if !self.large && self.size + bytes.len() as u64 >= ZIP32_MAX {
+            return Err(
+                ZipError::new("an entry of 4 GiB needs ZIP64: size it with start_file_sized"),
+            )
+        }
+        self.crc.update(bytes)
+        self.size += bytes.len() as u64
+        if self.begun {
+            return self.body(bytes)
+        }
+        self.trial.extend_from_slice(bytes)
+        if self.trial.len() >= TRIAL_BYTES {
+            self.begin()?
+        }
+        Ok(())
+    }
+    /// End the open entry, writing its tail and its data descriptor.
+    pub fn end_file(&mut self) -> Result<(), ZipError> {
+        if !self.open {
+            return Err(ZipError::new("no entry is open"))
+        }
+        if !self.begun {
+            self.begin()?
+        }
+        if let Some(mut encoder) = self.encoder.take() {
+            let mut packed = Vec::new()
+            if encoder.finish(&mut packed).is_err() {
+                return Err(ZipError::new("the entry could not be compressed"))
+            }
+            self.emit_body(packed.as_slice())?
+        }
+        let sum = std::mem::replace(&mut self.crc, Crc32::new()).finish()
+        let mut tail = Vec::new()
+        u32le(&mut tail, 134695760)
+        u32le(&mut tail, sum)
+        if self.large {
+            u64le(&mut tail, self.compressed)
+            u64le(&mut tail, self.size)
+        } else {
+            u32le(&mut tail, self.compressed as u32)
+            u32le(&mut tail, self.size as u32)
+        }
+        self.emit(tail.as_slice())?
+        let is_dir = self.name.ends_with("/")
+        let method_byte = if self.stored {
+            0
+        } else {
+            8
+        }
+        let offset_large = self.entry_at >= ZIP32_MAX
+        let mut extra = Vec::new()
+        if self.large || offset_large {
+            let mut sizes = Vec::new()
+            if self.large {
+                u64le(&mut sizes, self.size)
+                u64le(&mut sizes, self.compressed)
+            }
+            if offset_large {
+                u64le(&mut sizes, self.entry_at)
+            }
+            u16le(&mut extra, 1)
+            u16le(&mut extra, sizes.len() as u32)
+            extra.extend_from_slice(sizes.as_slice())
+            self.any64 = true
+        }
+        let mut record = Vec::new()
+        u32le(&mut record, 33639248)
+        u16le(&mut record, 768 | self.version)
+        u16le(&mut record, self.version)
+        u16le(&mut record, self.flags)
+        u16le(&mut record, method_byte)
+        u16le(&mut record, dos_time(self.mtime) as u32)
+        u16le(&mut record, dos_date(self.mtime) as u32)
+        u32le(&mut record, sum)
+        u32le(
+            &mut record,
+            if self.large {
+                4294967295
+            } else {
+                self.compressed as u32
+            },
+        )
+        u32le(
+            &mut record,
+            if self.large {
+                4294967295
+            } else {
+                self.size as u32
+            },
+        )
+        u16le(&mut record, self.name.len() as u32)
+        u16le(&mut record, extra.len() as u32)
+        u16le(&mut record, 0)
+        u16le(&mut record, 0)
+        u16le(&mut record, 0)
+        let mode: u32 = if is_dir {
+            16877
+        } else {
+            33188
+        }
+        u32le(&mut record, mode << 16)
+        u32le(
+            &mut record,
+            if offset_large {
+                4294967295
+            } else {
+                self.entry_at as u32
+            },
+        )
+        record.extend_from_slice(self.name.as_bytes())
+        record.extend_from_slice(extra.as_slice())
+        self.central.extend_from_slice(record.as_slice())
+        self.count += 1
+        self.open = false
+        self.trial = Vec::new()
+        Ok(())
+    }
+    /// End the archive: write the central directory and the end records, and
+    /// give back the writer it wrote through.
+    pub fn finish(&mut self) -> Result<W, ZipError> {
+        if self.open {
+            self.end_file()?
+        }
+        let directory_offset = self.offset
+        let directory = std::mem::take(&mut self.central)
+        self.emit(directory.as_slice())?
+        let directory_size = directory.len() as u64
+        // An all-ones field is the ZIP64 sentinel, so it needs the records too.
+        let big = directory_offset >= ZIP32_MAX || directory_size >= ZIP32_MAX
+        let needs64 = self.force_zip64 || self.any64 || self.count >= 65535 || big
+        let mut end = Vec::new()
+        if needs64 {
+            let record_at = self.offset
+            u32le(&mut end, 101075792)
+            u64le(&mut end, 44)
+            u16le(&mut end, self.max_version)
+            u16le(&mut end, self.max_version)
+            u32le(&mut end, 0)
+            u32le(&mut end, 0)
+            u64le(&mut end, self.count)
+            u64le(&mut end, self.count)
+            u64le(&mut end, directory_size)
+            u64le(&mut end, directory_offset)
+            u32le(&mut end, 117853008)
+            u32le(&mut end, 0)
+            u64le(&mut end, record_at)
+            u32le(&mut end, 1)
+        }
+        u32le(&mut end, 101010256)
+        u16le(&mut end, 0)
+        u16le(&mut end, 0)
+        let entries = if needs64 {
+            65535
+        } else {
+            self.count as u32
+        }
+        u16le(&mut end, entries)
+        u16le(&mut end, entries)
+        u32le(
+            &mut end,
+            if needs64 {
+                4294967295
+            } else {
+                directory_size as u32
+            },
+        )
+        u32le(
+            &mut end,
+            if needs64 {
+                4294967295
+            } else {
+                directory_offset as u32
+            },
+        )
+        u16le(&mut end, 0)
+        self.emit(end.as_slice())?
+        let Some(mut out) = self.out.take() else {
+            return Err(ZipError::new("the archive is finished"))
+        }
+        if out.flush().is_err() {
+            return Err(ZipError::new("the archive could not be written"))
+        }
+        Ok(out)
+    }
+    /// Write `bytes` through, counting them.
+    fn emit(&mut self, bytes: &[u8]) -> Result<(), ZipError> {
+        let Some(out) = self.out.as_mut() else {
+            return Err(ZipError::new("the archive is finished"))
+        }
+        if out.write_all(bytes).is_err() {
+            return Err(ZipError::new("the archive could not be written"))
+        }
+        self.offset += bytes.len() as u64
+        Ok(())
+    }
+    /// Write stored or compressed entry bytes, counting them.
+    fn emit_body(&mut self, bytes: &[u8]) -> Result<(), ZipError> {
+        self.emit(bytes)?
+        self.compressed += bytes.len() as u64
+        if !self.large && self.compressed >= ZIP32_MAX {
+            return Err(
+                ZipError::new("an entry of 4 GiB needs ZIP64: size it with start_file_sized"),
+            )
+        }
+        Ok(())
+    }
+    /// Choose the method from the trial bytes and write the local header and
+    /// the bytes held so far.
+    fn begin(&mut self) -> Result<(), ZipError> {
+        let is_dir = self.name.ends_with("/")
+        let mut deflate_it = false
+        if !is_dir && !self.trial.is_empty() {
+            if let Method::Deflated = self.want {
+                if !is_already_compressed(&self.name) {
+                    let packed = deflate(self.trial.as_slice(), 6)
+                    deflate_it = packed.len() as u64 * 100 < self.trial.len() as u64 *
+                        MIN_RATIO_PERCENT
+                }
+            }
+        }
+        self.stored = !deflate_it
+        // As the `zip` crate: 10 stored, 20 deflated, 45 with ZIP64; the UTF-8 flag only for a non-ASCII name.
+        self.version = if self.large {
+            45
+        } else if deflate_it {
+            20
+        } else {
+            10
+        }
+        self.max_version = self.max_version.max(self.version)
+        self.flags = if self.name.is_ascii() {
+            8
+        } else {
+            2056
+        }
+        let mut header = Vec::new()
+        u32le(&mut header, 67324752)
+        u16le(&mut header, self.version)
+        u16le(&mut header, self.flags)
+        u16le(
+            &mut header,
+            if deflate_it {
+                8
+            } else {
+                0
+            },
+        )
+        u16le(&mut header, dos_time(self.mtime) as u32)
+        u16le(&mut header, dos_date(self.mtime) as u32)
+        u32le(&mut header, 0)
+        u32le(&mut header, 0)
+        u32le(&mut header, 0)
+        u16le(&mut header, self.name.len() as u32)
+        if self.large {
+            u16le(&mut header, 20)
+        } else {
+            u16le(&mut header, 0)
+        }
+        header.extend_from_slice(self.name.as_bytes())
+        if self.large {
+            u16le(&mut header, 1)
+            u16le(&mut header, 16)
+            u64le(&mut header, 0)
+            u64le(&mut header, 0)
+        }
+        self.emit(header.as_slice())?
+        self.begun = true
+        if deflate_it {
+            self.encoder = Some(Deflater::new(6))
+        }
+        let held = std::mem::take(&mut self.trial)
+        if held.is_empty() {
+            return Ok(())
+        }
+        self.body(held.as_slice())
+    }
+    /// Write entry bytes the method has chosen: stored or pushed to the
+    /// deflater.
+    fn body(&mut self, bytes: &[u8]) -> Result<(), ZipError> {
+        let Some(encoder) = self.encoder.as_mut() else {
+            return self.emit_body(bytes)
+        }
+        let mut packed = Vec::new()
+        if encoder.push(bytes, &mut packed).is_err() {
+            return Err(ZipError::new("the entry could not be compressed"))
+        }
+        self.emit_body(packed.as_slice())
+    }
+}
+
+/// An archive, in memory or behind a `ReadAt`.
+pub struct Archive {
+    source: Source
+    entries: Vec<Entry>
+}
+
+/// The largest central directory read: it is held in memory.
+const MAX_DIRECTORY: u64 = 1073741824
+
+/// The end record and the longest comment that may follow it.
+const TAIL: u64 = 65557
+
+impl Archive {
+    /// Read the central directory of `bytes`.
+    pub fn new(bytes: &[u8]) -> Result<Archive, ZipError> {
+        Archive::parse(Source::memory(bytes))
+    }
+    /// Read the central directory through `reader`; entries are read from it
+    /// as they are asked for, so the archive is never in memory whole.
+    pub fn from_reader(reader: Box<dyn ReadAt>) -> Result<Archive, ZipError> {
+        Archive::parse(Source::reader(reader))
+    }
+    fn parse(source: Source) -> Result<Archive, ZipError> {
+        let length = source.size()
+        let mut tail_length = TAIL
+        if tail_length > length {
+            tail_length = length
+        }
+        let tail_at = length - tail_length
+        let tail_bytes = fetch(&source, tail_at, tail_length as usize).ok_or_else(
+            fn() { ZipError::new("the archive could not be read") },
+        )?
+        let tail = tail_bytes.as_slice()
+        let end = find_eocd(tail).ok_or_else(
+            fn() { ZipError::new("no end-of-central-directory record") },
+        )?
+        let mut count = read16(tail, end + 10) as u64
+        let mut directory_size = read32(tail, end + 12) as u64
+        let mut directory_offset = read32(tail, end + 16) as u64
+        let needs64 = count == 65535 || directory_offset == 4294967295 ||
+            directory_size == 4294967295
+        if needs64 {
+            if end >= 20 && read32(tail, end - 20) == 117853008 {
+                let at = read64(tail, end - 20 + 8)
+                if length >= 56 && at <= length - 56 {
+                    if let Some(record) = fetch(&source, at, 56) {
+                        if read32(record.as_slice(), 0) == 101075792 {
+                            count = read64(record.as_slice(), 32)
+                            directory_size = read64(record.as_slice(), 40)
+                            directory_offset = read64(record.as_slice(), 48)
+                        }
+                    }
+                }
+            }
+        }
+        if directory_offset > length || directory_size > length - directory_offset {
+            return Err(ZipError::new("the central directory runs past the archive"))
+        }
+        if directory_size > MAX_DIRECTORY {
+            return Err(ZipError::new("the central directory is too large"))
+        }
+        let directory = fetch(&source, directory_offset, directory_size as usize).ok_or_else(
+            fn() { ZipError::new("the archive could not be read") },
+        )?
+        // From here `bytes` is the directory alone, and `at` an offset in it.
+        let bytes = directory.as_slice()
+        let mut entries = Vec::new()
+        let mut at = 0
+        let mut i = 0
+        while i < count && at + 46 <= bytes.len() {
+            if read32(bytes, at) != 33639248 {
+                return Err(ZipError::new("a central directory record is malformed"))
+            }
+            let flags = read16(bytes, at + 8)
+            let method = read16(bytes, at + 10)
+            let mtime = read16(bytes, at + 12)
+            let crc = read32(bytes, at + 16)
+            let mut compressed = read32(bytes, at + 20) as u64
+            let mut size = read32(bytes, at + 24) as u64
+            let name_length = read16(bytes, at + 28) as usize
+            let extra_length = read16(bytes, at + 30) as usize
+            let external = read32(bytes, at + 38)
+            let mut offset = read32(bytes, at + 42) as u64
+            let name_at = at + 46
+            if name_at + name_length > bytes.len() {
+                return Err(ZipError::new("a central directory name is cut short"))
+            }
+            let Ok(name) = String::from_utf8(
+                bytes.slice(name_at, name_at + name_length).to_vec(),
+            ) else {
+                return Err(ZipError::new("an entry name is not UTF-8"))
+            }
+            if extra_length > bytes.len() - name_at - name_length {
+                return Err(ZipError::new("a central directory extra field is cut short"))
+            }
+            if (flags & 1) != 0 {
+                return Err(ZipError::new("an entry is encrypted"))
+            }
+            if method != 0 && method != 8 {
+                return Err(ZipError::new("an entry uses a method other than stored or deflate"))
+            }
+            let extra = bytes.slice(name_at + name_length, name_at + name_length + extra_length)
+            let zip64 = zip64_extra(extra).unwrap_or_default()
+            let mut next = 0
+            if size == 4294967295 && next < zip64.len() {
+                size = zip64[next]
+                next += 1
+            }
+            if compressed == 4294967295 && next < zip64.len() {
+                compressed = zip64[next]
+                next += 1
+            }
+            if offset == 4294967295 && next < zip64.len() {
+                offset = zip64[next]
+                next += 1
+            }
+            let mode = external >> 16
+            let is_dir = name.ends_with("/")
+            let is_symlink = (mode & 61440) == 40960
+            entries.push(
+                Entry {
+                    name,
+                    size,
+                    compressed,
+                    method: if method == 8 {
+                        Method::Deflated
+                    } else {
+                        Method::Stored
+                    },
+                    crc,
+                    mtime: mtime as u32,
+                    offset,
+                    is_dir,
+                    is_symlink,
+                    mode,
+                },
+            )
+            at = name_at + name_length + extra_length + read16(bytes, at + 32) as usize
+            i += 1
+        }
+        Ok(
+            Archive {
+                source,
+                entries,
+            },
+        )
+    }
+    /// How many entries the archive holds.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Whether the archive is empty.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    /// The entry at `index`.
+    pub fn entry(&self, index: usize) -> &Entry {
+        &self.entries[index]
+    }
+    /// Where the data of `entry` starts, having checked its local header.
+    fn data_start(&self, entry: &Entry) -> Result<u64, ZipError> {
+        let length = self.source.size()
+        if length < 30 || entry.offset > length - 30 {
+            return Err(ZipError::new("an entry's local header is missing"))
+        }
+        let header = fetch(&self.source, entry.offset, 30).ok_or_else(
+            fn() { ZipError::new("the archive could not be read") },
+        )?
+        if read32(header.as_slice(), 0) != 67324752 {
+            return Err(ZipError::new("an entry's local header is missing"))
+        }
+        let name_length = read16(header.as_slice(), 26) as u64
+        let extra_length = read16(header.as_slice(), 28) as u64
+        let start = entry.offset + 30 + name_length + extra_length
+        if start > length || entry.compressed > length - start {
+            return Err(ZipError::new("an entry runs past the archive"))
+        }
+        Ok(start)
+    }
+    /// The bytes of the entry at `index`, refusing more than `limit` bytes.
+    pub fn read(&self, index: usize, limit: usize) -> Result<Vec<u8>, ZipError> {
+        let mut plain: Vec<u8> = Vec::new()
+        let mut sink = Collect { out: &mut plain }
+        match self.extract(index, limit as u64, &mut sink) {
+            Ok(_) => Ok(plain)
+            Err(why) => Err(why)
+        }
+    }
+    /// Write the entry at `index` to `out`, a chunk at a time, refusing more
+    /// than `limit` bytes; how many were written. The CRC is checked at the
+    /// end, so a caller that keeps the output must wait for `Ok`.
+    pub fn extract<W>(&self, index: usize, limit: u64, out: &mut W) -> Result<
+        u64,
+        ZipError,
+    > where W: io::Write {
+        let entry = &self.entries[index]
+        let start = self.data_start(entry)?
+        let mut written = entry.compressed
+        let crc = match entry.method {
+            Method::Stored => {
+                if entry.compressed > limit {
+                    return Err(ZipError::new("the output limit was reached"))
+                }
+                copy_to(&self.source, start, entry.compressed, out).map_err(
+                    fn(why) { ZipError::new(why.message()) },
+                )?
+            }
+            Method::Deflated => {
+                match inflate_to(&self.source, start, entry.compressed, limit, out) {
+                    Ok(found) => {
+                        written = found.written
+                        found.crc
+                    }
+                    Err(why) => return Err(ZipError::new(why.message()))
+                }
+            }
+        }
+        if crc != entry.crc {
+            return Err(ZipError::new("an entry's CRC-32 does not match"))
+        }
+        Ok(written)
+    }
+}
+
+/// A `Write` that appends to a vector.
+struct Collect<'a> { out: &'a mut Vec<u8> }
+
+impl<'a> io::Write for Collect<'a> {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.out.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// A relative path that is safe to extract, or `None`. It looks at the name
+/// alone: a caller that creates symbolic links must also refuse to write
+/// through a link made earlier in the same archive (`evil -> /etc`, then
+/// `evil/cron.d/x`), and check each link with [`safe_link_target`].
+pub fn safe_relative_name(name: &str) -> Option<String> {
+    if name.is_empty() || name.starts_with("/") {
+        return None
+    }
+    let mut cleaned = String::new()
+    let mut at = 0
+    let bytes = name.as_bytes()
+    while at < bytes.len() {
+        if bytes[at] == 0 || bytes[at] == b'\\' {
+            return None
+        }
+        at += 1
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            return None
+        }
+        // A Windows drive prefix (`C:`) on the first part is absolute there.
+        let head = part.as_bytes()
+        if cleaned.is_empty() && head.len() >= 2 && head[1] == b':' && is_letter(head[0]) {
+            return None
+        }
+        if !cleaned.is_empty() {
+            cleaned.push('/')
+        }
+        cleaned.push_str(part)
+    }
+    if cleaned.is_empty() {
+        return None
+    }
+    Some(cleaned)
+}
+
+/// Where a symbolic link `name` (a safe entry name) may point, as a path
+/// relative to the extraction root, or `None` if `target` is absolute, has a
+/// drive prefix, a backslash or NUL, or climbs out of the root with `..`.
+pub fn safe_link_target(name: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.starts_with("/") {
+        return None
+    }
+    for &byte in target.as_bytes() {
+        if byte == 0 || byte == b'\\' {
+            return None
+        }
+    }
+    let mut parts: Vec<&str> = Vec::new()
+    let mut dirs: Vec<&str> = name.split("/").collect()
+    dirs.pop()
+    for part in dirs {
+        if !part.is_empty() && part != "." {
+            parts.push(part)
+        }
+    }
+    let mut first = true
+    for part in target.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.pop().is_none() {
+                return None
+            }
+            first = false
+            continue
+        }
+        let head = part.as_bytes()
+        if first && head.len() >= 2 && head[1] == b':' && is_letter(head[0]) {
+            return None
+        }
+        first = false
+        parts.push(part)
+    }
+    if parts.is_empty() {
+        return None
+    }
+    Some(parts.join("/"))
+}
+
+fn is_letter(byte: u8) -> bool {
+    (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z')
+}
+
+/// Where the end-of-central-directory record starts.
+fn find_eocd(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 22 {
+        return None
+    }
+    let mut at = bytes.len() - 22
+    let lowest = if bytes.len() > 65557 {
+        bytes.len() - 65557
+    } else {
+        0
+    }
+    loop {
+        if read32(bytes, at) == 101010256 {
+            return Some(at)
+        }
+        if at == lowest {
+            return None
+        }
+        at -= 1
+    }
+}
+
+/// The 64-bit values of an entry's ZIP64 extra field, in the order the entry
+/// needed them.
+fn zip64_extra(extra: &[u8]) -> Option<Vec<u64>> {
+    let mut at = 0
+    while at + 4 <= extra.len() {
+        let id = read16(extra, at)
+        let size = read16(extra, at + 2) as usize
+        if at + 4 + size > extra.len() {
+            return None
+        }
+        if id == 1 {
+            let mut values = Vec::new()
+            let mut inner = at + 4
+            while inner + 8 <= at + 4 + size {
+                values.push(read64(extra, inner))
+                inner += 8
+            }
+            return Some(values)
+        }
+        at = at + 4 + size
+    }
+    None
+}
+
+fn u16le(out: &mut Vec<u8>, value: u32) {
+    out.push((value & 255) as u8)
+    out.push(((value >> 8) & 255) as u8)
+}
+
+fn u32le(out: &mut Vec<u8>, value: u32) {
+    u16le(out, value)
+    u16le(out, value >> 16)
+}
+
+fn u64le(out: &mut Vec<u8>, value: u64) {
+    u32le(out, value as u32)
+    u32le(out, (value >> 32) as u32)
+}
+
+fn read16(bytes: &[u8], at: usize) -> u16 {
+    bytes[at] as u16 | ((bytes[at + 1] as u16) << 8)
+}
+
+fn read32(bytes: &[u8], at: usize) -> u32 {
+    let low = read16(bytes, at) as u32
+    let high = read16(bytes, at + 2) as u32
+    low | (high << 16)
+}
+
+fn read64(bytes: &[u8], at: usize) -> u64 {
+    let low = read32(bytes, at) as u64
+    let high = read32(bytes, at + 4) as u64
+    low | (high << 32)
+}
+
+/// The DOS time half of `seconds` (unix time).
+fn dos_time(seconds: u32) -> u16 {
+    let day = seconds % 86400
+    let hours = day / 3600
+    let minutes = day % 3600 / 60
+    let secs = day % 60
+    ((hours << 11) | (minutes << 5) | secs / 2) as u16
+}
+
+/// The DOS date half of `seconds` (unix time).
+fn dos_date(seconds: u32) -> u16 {
+    let days = (seconds / 86400) as i64
+    let parts = civil_from_days(days)
+    let year = parts[0] - 1980
+    if year < 0 {
+        return 33
+    }
+    let packed = (year << 9) | (parts[1] << 5) | parts[2]
+    packed as u16
+}
+
+/// The year, month and day of a day count since 1970-01-01.
+fn civil_from_days(days: i64) -> [i64; 3] {
+    let z = days + 719468
+    let era = if z >= 0 {
+        z / 146097
+    } else {
+        (z - 146096) / 146097
+    }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 {
+        mp + 3
+    } else {
+        mp - 9
+    }
+    let year = if m <= 2 {
+        y + 1
+    } else {
+        y
+    }
+    [year, m, d]
+}

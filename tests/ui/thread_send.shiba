@@ -1,0 +1,62 @@
+// `thread::spawn` takes only what may cross threads (`Send`) and owns what it
+// uses (`Static`).
+use std::cell::Cell
+use std::marker::Static
+use std::ops::Deref
+use std::rc::Rc
+use std::sync::Mutex
+use std::thread
+
+fn relay<T>(value: T) -> thread::JoinHandle<T> where T: Static {
+    thread::spawn(move fn() -> T { value }) //~ E0747 11:5
+    //~ E0747 11:5
+}
+
+fn relay_sent<T>(value: T) -> thread::JoinHandle<T> where T: Send + Static {
+    thread::spawn(move fn() -> T { value })
+//~ W0008 16:19
+//~ fix: move fn()
+}
+
+// A binding peeled from a shared `&'static` stays `'static`; one peeled from
+// `&'static mut` is a reborrow and is not.
+fn peel_shared(slot: &'static Option<i32>) {
+    if let Some(value) = slot {
+        let ok = thread::spawn(move fn() -> i32 { *value })
+    }
+}
+
+fn peel_mut(slot: &'static mut Option<i32>) {
+    match slot {
+        Some(value) => {
+            let smuggled = thread::spawn(move fn() -> i32 { *value }) //~ E0748 32:28
+        }
+        None => {}
+    }
+}
+
+fn main() {
+    let rc = Rc::new(1)
+    let a = thread::spawn(move fn() -> i32 { *rc.deref() }) //~ E0747 40:13
+    let cell = Arc::new(Cell::new(1))
+    let b = thread::spawn(move fn() -> i32 { cell.get().get() }) //~ E0747 42:13
+    // The inner `get` reaches `i32`, which has none (the pointer rule
+    // lets `Cell::get` through, as rustc's does -- rustc rejects this line
+    // too, with E0689).
+    //~ E0715 42:57
+    let raw = 0 as *mut u8
+    let c = thread::spawn(move fn() -> usize { raw as usize }) //~ E0747 48:13
+    let text = String::from("borrowed")
+    let d = thread::spawn(fn() -> usize { text.len() }) //~ E0748 50:13
+    let view = text.as_str()
+    let e = thread::spawn(move fn() -> usize { view.len() }) //~ E0748 52:13
+    // A body's `'_` is inferred, here `'static` (rustc accepts).
+    let job: Box<dyn Fn() -> i32 + Send + '_> = Box::new(fn() -> i32 { 1 })
+    let f = thread::spawn(move fn() -> i32 { job() })
+    let back = thread::spawn(move fn() -> Rc<i32> { Rc::new(2) }) //~ E0747 56:16
+    let name = "static text"
+    let g = thread::spawn(move fn() -> usize { name.len() })
+    let lock = Arc::new(Mutex::new(Cell::new(1)))
+    let h = thread::spawn(move fn() -> i32 { lock.get().lock().value().get() })
+    let i = relay_sent(String::from("sent"))
+}

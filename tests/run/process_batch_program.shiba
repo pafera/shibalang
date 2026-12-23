@@ -1,0 +1,45 @@
+//! wasm: skip process spawning (a P0007 stub on wasm32-wasip1)
+//! stdout:
+//! hello one two words
+//! percent %SHIBA_Z18_PROBE%
+//! status 7
+//! exit: 0
+// a `.cmd`/`.bat` program runs on Windows, as Rust's
+// `std::process::Command` runs one: the runtime hands it to `cmd.exe` with
+// Rust's batch command line, so the arguments arrive whole and a `%VAR%` in an
+// argument is not expanded by cmd. The batch writes its own lines, so the
+// stdout block is the same on every host, where a `.sh` twin with the same name
+// runs instead. The exit code proves a batch failure propagates.
+use std::env
+use std::fs
+use std::process::Command
+use std::time::SystemTime
+
+fn main() {
+    let windows = env::consts::OS == "windows"
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_z18_batch_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    let suffix = if windows {
+        "cmd"
+    } else {
+        "sh"
+    }
+    let program = root.join(format("fake.{suffix}").as_str())
+    let body = if windows {
+        "@echo off\r\necho hello %~1 %~2\r\necho percent %~3\r\nexit /b 7\r\n"
+    } else {
+        "#!/bin/sh\necho hello $1 $2\necho percent $3\nexit 7\n"
+    }
+    fs::write(program.as_path(), body).unwrap()
+    if !windows {
+        fs::set_permissions(program.as_path(), fs::Permissions::from_mode(0o755)).unwrap()
+    }
+    let mut command = Command::new(program.as_str())
+    command.arg("one").arg("two words").arg("%SHIBA_Z18_PROBE%").env("SHIBA_Z18_PROBE", "expanded")
+    let out = command.output().unwrap()
+    let text = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+    print("{text}")
+    println("status {}", out.status.code().unwrap())
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

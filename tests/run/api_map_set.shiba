@@ -1,0 +1,117 @@
+//! stdout:
+//! {} 0 true
+//! {"a": 2, "b": 15, "c": 14, "d": 1, "e": 3} 5
+//! 15
+//! a=2
+//! b=15
+//! c=14
+//! d=1
+//! e=3
+//! [102, 115, 114, 101, 103]
+//! ["a", "b", "c", "d", "e"]
+//! {"b": 15, "c": 14}
+//! Some(15) None
+//! {} true {"c": 14}
+//! {"again": 1}
+//! [("c", 14)]
+//! {1: 1, 2: 4, 3: 9}
+//! {2: "aa", 1: "b"}
+//! 167 Some(6) None
+//! {1, 2, 3, 4, 5} {4, 5, 6, 7, 8}
+//! [1, 2, 3, 4, 5, 6, 7, 8]
+//! [4, 5]
+//! [1, 2, 3]
+//! [1, 2, 3, 6, 7, 8]
+//! false false
+//! true false 4
+//! true false
+//! {"x", "y", "z"} 3
+//! {} {2, 3, 4, 5} true
+//! [2, 3, 4, 5]
+//! {}
+//! exit: 0
+fn main() {
+    let mut m: Map<String, i32> = Map::new()
+    println("{m:?} {} {}", m.len(), m.is_empty())
+    *m.entry(String::from("a")).or_insert(0) += 1
+    *m.entry(String::from("a")).or_insert(0) += 1
+    *m.entry(String::from("b")).or_insert(10) += 5
+    m.entry(String::from("c")).or_insert_with(fn() -> i32 { 7 })
+    m.entry(String::from("c")).and_modify(fn(v: &mut i32) { *v *= 2 }).or_insert(0)
+    m.entry(String::from("d")).and_modify(fn(v: &mut i32) { *v *= 2 }).or_insert(1)
+    *m.entry(String::from("e")).or_default() += 3
+    println("{m:?} {}", m.len())
+    println("{}", m[&String::from("b")])
+    // iteration is in insertion order
+    for (k, v) in m.iter() {
+        println("{k}={v}")
+    }
+    for (_, v) in m.iter_mut() {
+        *v += 100
+    }
+    println("{:?}", m.values().collect::<Vec<&i32>>())
+    println("{:?}", m.keys().collect::<Vec<&String>>())
+    for v in m.values_mut() {
+        *v -= 100
+    }
+    m.retain(fn(k: &String, v: &mut i32) -> bool { *v > 3 })
+    println("{m:?}")
+    println("{:?} {:?}", m.remove(&String::from("b")), m.remove(&String::from("zz")))
+    let copy = m.clone()
+    m.clear()
+    println("{m:?} {} {copy:?}", m.is_empty())
+    m.insert(String::from("again"), 1)
+    println("{m:?}")
+    // owning iteration
+    let mut pairs: Vec<(String, i32)> = Vec::new()
+    for (k, v) in copy {
+        pairs.push((k, v))
+    }
+    println("{pairs:?}")
+    // collect and from pairs
+    let squares: Map<i32, i32> = (1i32..4).map(fn(i: i32) -> (i32, i32) { (i, i * i) }).collect()
+    println("{squares:?}")
+    let by_len: Map<usize, String> = vec!["aa", "b"].iter().map(fn(s: &&str) -> (usize, String) { ((**s).len(), String::from(*s)) }).collect()
+    println("{by_len:?}")
+    // integer keys, many entries, removal reuse
+    let mut big: Map<i32, i32> = Map::new()
+    let mut i = 0
+    while i < 500 {
+        big.insert(i, i * 2)
+        i += 1
+    }
+    i = 0
+    while i < 500 {
+        if i % 3 != 0 {
+            let gone = big.remove(&i)
+        }
+        i += 1
+    }
+    println("{} {:?} {:?}", big.len(), big.get(&3), big.get(&4))
+    // sets
+    let mut a: Set<i32> = Set::new()
+    let mut b: Set<i32> = Set::new()
+    for x in 1i32..6 {
+        a.insert(x)
+    }
+    for x in 4i32..9 {
+        b.insert(x)
+    }
+    println("{a:?} {b:?}")
+    println("{:?}", a.union(&b).collect::<Vec<&i32>>())
+    println("{:?}", a.intersection(&b).collect::<Vec<&i32>>())
+    println("{:?}", a.difference(&b).collect::<Vec<&i32>>())
+    println("{:?}", a.symmetric_difference(&b).collect::<Vec<&i32>>())
+    println("{} {}", a.is_subset(&b), a.is_disjoint(&b))
+    println("{} {} {}", a.remove(&1), a.remove(&1), a.len())
+    println("{} {}", a.contains(&2), a.contains(&1))
+    let words: Set<String> = "x y x z y".split(' ').map(fn(w: &str) -> String { String::from(w) }).collect()
+    println("{words:?} {}", words.len())
+    let cloned = a.clone()
+    a.clear()
+    println("{a:?} {cloned:?} {}", a.is_empty())
+    let ids: Vec<i32> = cloned.into_iter().collect()
+    println("{ids:?}")
+    let e: Set<i32> = Set::default()
+    println("{e:?}")
+}

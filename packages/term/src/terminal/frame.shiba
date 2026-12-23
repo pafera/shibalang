@@ -1,0 +1,103 @@
+//! The `Frame` a draw callback receives.
+//!
+//! ratatui's `Frame` borrows the terminal's current buffer and the area the
+//! viewport covers; a widget renders into it and the terminal diffs the result
+//! afterwards. shiba has no way to hold that borrow across a callback, so this
+//! `Frame` owns its buffer and `Terminal::draw` moves it in and out — the
+//! observable behaviour is the same, and the callback signature does not have
+//! to mention a lifetime.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Buffer
+use pkg::layout::Position
+use pkg::layout::Rect
+use pkg::widget::StatefulWidget
+use pkg::widget::Widget
+
+/// What a draw callback is handed.
+pub struct Frame {
+    /// Where the callback asked for the cursor, if anywhere.
+    pub cursor_position: Option<Position>
+    /// The buffer being drawn into.
+    pub buffer: Buffer
+    /// The area the viewport covers: what `area()` returns.
+    pub viewport_area: Rect
+    /// How many frames this terminal has drawn, as ratatui counts them.
+    pub count: usize
+}
+
+impl Frame {
+    /// A frame over `buffer` covering `viewport_area`.
+    pub fn new(buffer: Buffer, viewport_area: Rect) -> Frame {
+        Frame {
+            cursor_position: None,
+            buffer,
+            viewport_area,
+            count: 0,
+        }
+    }
+    /// The area this frame covers.
+    ///
+    /// Build a layout from this rather than assuming `(0, 0)`: a `Fixed` or
+    /// `Inline` viewport starts partway down the screen.
+    pub fn area(&self) -> Rect {
+        self.viewport_area
+    }
+    /// The buffer, for a caller that needs to write cells directly.
+    pub fn buffer_mut(&mut self) -> &mut Buffer {
+        &mut self.buffer
+    }
+    /// Draw `widget` across `area`.
+    pub fn render_widget<W>(&mut self, widget: W, area: Rect) where W: Widget {
+        widget.render(area, &mut self.buffer)
+    }
+    /// Draw `widget` across `area`, using `state` for its selection.
+    pub fn render_stateful_widget<W, S>(
+        &mut self,
+        widget: W,
+        area: Rect,
+        state: &mut S,
+    ) where W: StatefulWidget<S> {
+        widget.render_stateful(area, &mut self.buffer, state)
+    }
+    /// Ask for the cursor at `position`.
+    ///
+    /// The terminal shows the cursor there after the frame is painted, and
+    /// hides it when a frame asks for nowhere — so a frame that draws an input
+    /// box gets a visible cursor without touching the terminal itself.
+    pub fn set_cursor_position<P>(&mut self, position: P) where P: Into<Position> {
+        self.cursor_position = Some(position.into())
+    }
+    /// Take the cursor request, leaving the frame asking for nowhere.
+    pub fn take_cursor_position(&mut self) -> Option<Position> {
+        let taken = self.cursor_position
+        self.cursor_position = None
+        taken
+    }
+}
+
+/// A `Vec` of the cells of `buffer`'s first `rows` rows, for `draw_lines`.
+pub fn flat_rows(buffer: &Buffer, rows: u16) -> Vec<(u16, u16, pkg::buffer::Cell)> {
+    let mut out: Vec<(u16, u16, pkg::buffer::Cell)> = Vec::new()
+    let mut y = 0
+    while y < rows && y < buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push((x, y, buffer.get(x, y).clone()))
+        }
+        y += 1
+    }
+    out
+}
+
+/// A description of a frame, for a test that wants to know what was drawn.
+pub fn describe(frame: &Frame) -> String {
+    format(
+        "{}x{}@({},{})",
+        frame.viewport_area.width,
+        frame.viewport_area.height,
+        frame.viewport_area.x,
+        frame.viewport_area.y,
+    )
+}

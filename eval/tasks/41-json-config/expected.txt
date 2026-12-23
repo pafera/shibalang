@@ -1,0 +1,7 @@
+{"server-name":"alpha","port":9000,"debug":false,"owner":"ann"} roundtrip=true
+{"server-name":"beta","port":8080,"debug":false} roundtrip=true
+{"server-name":"gamma","port":8080,"debug":true} roundtrip=true
+error
+{"server-name":"delta","port":7,"debug":false} roundtrip=true
+error
+error

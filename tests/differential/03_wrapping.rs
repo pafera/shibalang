@@ -1,0 +1,35 @@
+fn main() {
+    println!("{}", 250u8.wrapping_add(10));
+    println!("{}", 5u8.wrapping_sub(10));
+    println!("{}", 200u8.wrapping_mul(3));
+    println!("{}", i32::MAX.wrapping_add(1));
+    println!("{}", i32::MIN.wrapping_sub(1));
+    println!("{}", i32::MIN.wrapping_neg());
+    println!("{}", i32::MIN.wrapping_abs());
+    println!("{:?}", 250u8.checked_add(10));
+    println!("{:?}", 250u8.checked_add(5));
+    println!("{:?}", 5u32.checked_sub(6));
+    println!("{:?}", i32::MIN.checked_div(-1));
+    println!("{:?}", 7i32.checked_div(0));
+    println!("{:?}", 7i32.checked_rem(0));
+    println!("{:?}", i64::MAX.checked_mul(2));
+    println!("{}", 250u8.saturating_add(10));
+    println!("{}", 5u8.saturating_sub(10));
+    println!("{}", i32::MAX.saturating_add(1));
+    println!("{}", i32::MIN.saturating_sub(1));
+    println!("{}", 2u64.pow(40));
+    println!("{}", (-7i32).rem_euclid(3));
+    println!("{}", (-7i32).div_euclid(3));
+    println!("{}", -7i32 / 2);
+    println!("{}", -7i32 % 3);
+    println!("{}", 0xF0u8.count_ones());
+    println!("{}", 1u32.leading_zeros());
+    println!("{}", 8u32.trailing_zeros());
+    println!("{}", 0x12u8.rotate_left(4));
+    println!("{}", 0x12345678u32.swap_bytes());
+    println!("{}", (-5i32).abs());
+    println!("{}", (-5i32).signum());
+    println!("{}", u32::MAX.wrapping_mul(u32::MAX));
+    println!("{}", i16::MAX.wrapping_add(i16::MAX));
+    println!("{}", u64::MAX.wrapping_add(2));
+}

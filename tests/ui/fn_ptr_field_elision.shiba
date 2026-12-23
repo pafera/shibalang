@@ -1,0 +1,23 @@
+// A `fn` type in a field binds its own elided lifetimes; its result
+// borrows from its one input reference, and needs one to elide from.
+struct Args {
+    words: Vec<String>
+}
+
+fn first_word(a: &Args) -> &str {
+    &a.words[0]
+}
+
+struct Picker {
+    pick: fn(&Args) -> &str
+}
+
+fn main() {
+    let p = Picker { pick: first_word }
+    let w = {
+        let a2 = Args { words: vec!["x".to_string()] }
+        (p.pick)(&a2)
+//~ E0805 19:18
+    }
+    println("{w}")
+}

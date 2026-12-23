@@ -1,0 +1,19 @@
+//! stdout:
+//! 2 2 4 4 2 Some(4)
+//! exit: 0
+
+fn main() {
+    let v = vec![1, 2, 3, 4];
+    let (a, b): (Vec<i32>, Vec<i32>) = v.iter().partition(|&&n| n % 2 == 0);
+    let (x, y): (Vec<i32>, Vec<i32>) = v.iter().map(|&n| (n, n * 2)).unzip();
+    let f: Vec<i32> = vec![vec![1], vec![2]].into_iter().flatten().collect();
+    println!(
+        "{} {} {} {} {} {:?}",
+        a.len(),
+        b.len(),
+        x.len(),
+        y.len(),
+        f.len(),
+        v.last()
+    );
+}

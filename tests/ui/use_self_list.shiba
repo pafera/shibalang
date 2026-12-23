@@ -1,0 +1,9 @@
+// `use a::{self, B}` is two `use` items: a W0006 spelling.
+use std::sync::{self, Mutex} //~ W0006 2:17
+//~ fix: use std::sync use std::sync::Mutex
+
+fn main() {
+    let lock = Mutex::new(1)
+    let shared = sync::Arc::new(lock)
+    println("{}", *shared.lock())
+}

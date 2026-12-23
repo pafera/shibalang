@@ -1,0 +1,43 @@
+use std::collections::{HashMap, HashSet, BTreeMap}
+struct Opt { name: &'static str, help: String, kind: K }
+enum K { A, B }
+static T: [(&'static str, i64); 2] = [("a", 1), ("b", 2)]
+const TC: &[&str] = &["x", "y"]
+fn lk(x: &str) -> Option<&'static str> { if x == "a" { Some("A") } else { None } }
+fn nm(o: &Opt) -> &'static str { o.name }
+fn k1(o: &[Opt]) -> Vec<&'static str> { o.iter().map(fn(x) { x.name }).collect() }
+fn k2(o: &[Opt]) -> Vec<&'static str> { let mut v = o.iter().map(fn(x) { x.name }).collect::<Vec<_>>(); v.sort(); v }
+fn k3(o: &[String]) -> HashSet<&'static str> { o.iter().filter_map(fn(x) { lk(x) }).collect() }
+fn k4(o: &[String]) -> Vec<&'static str> { o.iter().filter_map(fn(x) { lk(x.as_str()) }).collect() }
+fn k5(o: &[Opt]) -> HashMap<&'static str, String> { o.iter().map(fn(x) { (x.name, x.help.clone()) }).collect() }
+fn k6(o: &[Opt]) -> HashMap<&'static str, &str> { o.iter().map(fn(x) { (x.name, x.help.as_str()) }).collect() }
+fn k7(p: &str) -> Vec<&'static str> { T.iter().filter(fn(t) { t.0.starts_with(p) }).map(fn(t) { t.0 }).collect() }
+fn k8(p: &str) -> Vec<&'static str> { TC.iter().copied().filter(fn(t) { t.starts_with(p) }).collect() }
+fn k9(p: &str) -> Option<&'static (&'static str, i64)> { T.iter().find(fn(t) { t.0 == p }) }
+fn k10(o: &[Opt]) -> Vec<&'static str> { o.iter().map(nm).collect() }
+fn k11(o: &[Opt]) -> Vec<&'static str> { let mut v = Vec::new(); for x in o { v.push(x.name) }; v }
+fn k12(o: &[Opt]) -> Vec<&'static str> { let mut v = vec![]; v.extend(o.iter().map(fn(x) { x.name })); v }
+fn k13(p: &str) -> Vec<&'static str> { p.split(',').map(fn(x) { match x { "a" => "A", _ => "B" } }).collect() }
+fn k14(p: &str) -> Vec<&'static str> { p.split(',').filter_map(lk).collect() }
+fn k15(o: &[Opt]) -> Option<&'static str> { o.iter().map(fn(x) { x.name }).max() }
+fn k16(o: &[Opt]) -> Vec<(&'static str, usize)> { o.iter().enumerate().map(fn(p) { (p.1.name, p.0) }).collect() }
+fn k17(o: &BTreeMap<String, &'static str>) -> Vec<&'static str> { o.values().copied().collect() }
+fn k18(o: &BTreeMap<&'static str, String>) -> Vec<&'static str> { o.keys().copied().collect() }
+fn k19(o: &[Opt], q: &str) -> Result<Vec<&'static str>, String> { o.iter().map(fn(x) { if x.help == q { Ok(x.name) } else { Err(q.to_string()) } }).collect() }
+fn k20(o: &[Opt]) -> Vec<&'static str> { o.iter().flat_map(fn(x) { vec![x.name, "z"] }).collect() }
+fn k21(o: &[Vec<&'static str>]) -> Vec<&'static str> { o.iter().flatten().copied().collect() }
+fn k22(o: &[&'static str], e: &[&'static str]) -> Vec<&'static str> { o.iter().chain(e.iter()).copied().collect() }
+fn k23(o: &[&'static str]) -> Vec<&'static str> { o.to_vec() }
+fn k24(o: &[&'static str], q: &str) -> Vec<&'static str> { o.iter().filter(fn(x) { **x != q }).cloned().collect() }
+fn k25(o: &[Opt]) -> Vec<&'static str> { o.iter().map(fn(x) { match x.kind { K::A => "a", K::B => x.name } }).collect() }
+fn k26(o: &[Opt], d: &str) -> &'static str { o.iter().find(fn(x) { x.help == d }).map(fn(x) { x.name }).unwrap_or("none") }
+fn k27(q: &str) -> impl Iterator<Item = &'static str> + '_ { T.iter().map(fn(t) { t.0 }).filter(move fn(x) { x.starts_with(q) }) }
+fn k28(o: &[Opt]) -> impl Iterator<Item = &'static str> + '_ { o.iter().map(fn(x) { x.name }) }
+fn k29(o: &[Opt]) -> Box<dyn Iterator<Item = &'static str> + '_> { Box::new(o.iter().map(fn(x) { x.name })) }
+fn k30(o: &[Opt]) -> HashMap<&'static str, usize> { let mut m = HashMap::new(); for x in o { *m.entry(x.name).or_insert(0) += 1 }; m }
+fn k31(s: &str) -> Vec<&'static str> { let w = s.split(' ').collect::<Vec<_>>(); w.iter().filter_map(fn(x) { lk(x) }).collect() }
+fn k32(s: &str) -> Vec<&'static str> { let w: HashSet<&str> = s.split(' ').collect(); T.iter().map(fn(t) { t.0 }).filter(fn(t) { w.contains(t) }).collect() }
+fn k33(s: &str) -> Option<&'static str> { T.iter().find_map(fn(t) { if t.0 == s { Some(t.0) } else { None } }) }
+fn k34(s: &str) -> Option<&'static str> { let i = T.iter().position(fn(t) { t.0 == s })?; T.get(i).map(fn(t) { t.0 }) }
+fn k35(o: &[Opt]) -> Vec<&'static str> { o.iter().fold(Vec::new(), fn(mut a, x) { a.push(x.name); a }) }
+fn main() {}

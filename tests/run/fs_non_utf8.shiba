@@ -1,0 +1,132 @@
+//! windows: skip Windows file names are UTF-16: a name that is not UTF-8 cannot exist
+//! stdout:
+//! lossy a�b 5
+//! truncated � 3
+//! os true true
+//! found true
+//! renamed true
+//! gone true
+//! listed 1 true
+//! tree gone true
+//! read_link true true
+//! long link 1000 true
+//! exit: 0
+//! wasm: skip wasi-libc refuses a name that is not UTF-8
+// A name that is not UTF-8 is still a name: `file_name_os` and `path_os` hand
+// back its exact bytes, and so does `file_name`. macOS refuses to
+// create such a name (EILSEQ), so the walk uses a plain one there.
+
+use std::env
+use std::ffi::OsString
+use std::fs
+use std::path::AsPath
+use std::string::String
+use std::time::SystemTime
+
+fn main() {
+    let plain = [97u8, 255u8, 98u8]
+    let view: &[u8] = &plain
+    let text = String::from_utf8_lossy(view)
+    println("lossy {text} {}", text.len())
+    // A truncated three-byte sequence is one replacement, not two.
+    let cut = [226u8, 130u8]
+    let cut_view: &[u8] = &cut
+    let lost = String::from_utf8_lossy(cut_view)
+    println("truncated {lost} {}", lost.len())
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_non_utf8_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    let prefix = root.as_str().as_bytes().len()
+    let mut name = OsString::from_bytes(root.as_str().as_bytes())
+    name.push("/")
+    name.push(&[98u8, 97u8, 100u8, 255u8, 110u8, 97u8, 109u8, 101u8])
+    println(
+        "os {} {}",
+        name.as_bytes().len() == prefix + 9,
+        name.to_str().is_none(),
+    )
+    match fs::write(name.as_os_str(), "x") {
+        Ok(_) => {}
+        Err(_) => {
+            fs::write(root.join("bad_name").as_path(), "x").unwrap()
+        }
+    }
+    let mut entries = fs::read_dir(root.as_str()).unwrap()
+    let mut found = false
+    loop {
+        match entries.next() {
+            Some(entry) => {
+                let entry = entry.unwrap()
+                let bytes = entry.file_name_os().as_bytes()
+                if bytes.len() == 8 {
+                    found = true
+                    let target = root.join("good")
+                    fs::rename(entry.path_os(), target.as_path()).unwrap()
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("found {found}")
+    let good = root.join("good")
+    println("renamed {}", fs::exists(good.as_path()))
+    fs::remove_file(good.as_path()).unwrap()
+    println("gone {}", !fs::exists(good.as_path()))
+    // A directory `d\xff` holding `f\xfe`: `read_dir` lists exactly that file
+    // and `remove_dir_all` deletes the tree. macOS refuses both names, so it
+    // walks `d`/`f` there.
+    let mut dir = OsString::from_bytes(root.as_str().as_bytes())
+    dir.push("/")
+    dir.push(&[100u8, 255u8])
+    let odd_leaf = [102u8, 254u8]
+    let plain_leaf = [102u8]
+    let mut leaf: &[u8] = &odd_leaf
+    if fs::create_dir(&dir).is_err() {
+        dir = OsString::from_bytes(root.as_str().as_bytes())
+        dir.push("/")
+        dir.push(&[100u8])
+        fs::create_dir(&dir).unwrap()
+        leaf = &plain_leaf
+    }
+    let mut file = OsString::from_bytes(dir.as_bytes())
+    file.push("/")
+    file.push(leaf)
+    fs::write(&file, "y").unwrap()
+    let mut listed = 0
+    let mut exact = false
+    let mut walk = fs::read_dir(&dir).unwrap()
+    loop {
+        match walk.next() {
+            Some(entry) => {
+                listed = listed + 1
+                exact = entry.unwrap().path_os().into_vec() == file.as_bytes().to_vec()
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("listed {listed} {exact}")
+    fs::remove_dir_all(&dir).unwrap()
+    println("tree gone {}", fs::symlink_metadata(&dir).is_err())
+    // A link's target comes back byte for byte, with valid text beside it.
+    let link = root.join("link")
+    let target_array = [100u8, 255u8]
+    let target_bytes: &[u8] = &target_array
+    fs::symlink(OsString::from_bytes(target_bytes), link.as_path()).unwrap()
+    let target = fs::read_link(link.as_path()).unwrap()
+    println(
+        "read_link {} {}",
+        target.path_bytes().to_vec() == target_bytes.to_vec(),
+        String::from_utf8(target.as_str().as_bytes().to_vec()).is_ok(),
+    )
+    // A target longer than the first buffer is read whole.
+    let long = "x".repeat(1000)
+    let long_link = root.join("long")
+    fs::symlink(long.as_str(), long_link.as_path()).unwrap()
+    let long_target = fs::read_link(long_link.as_path()).unwrap()
+    println("long link {} {}", long_target.as_str().len(), long_target.as_str() == long.as_str())
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

@@ -1,0 +1,35 @@
+// Definite initialization. A binding read on a path that never assigned
+// it is E0807, and an immutable binding assigned twice is E0808.
+
+// One arm assigns: the other path reaches the read uninitialized.
+fn one_arm(c: bool) -> i32 {
+    let x: i32
+    if c {
+        x = 1
+    }
+    let total = x + 1 //~ E0807 10:17
+    total
+}
+
+// A loop may run no times, so the assignment inside it does not count.
+fn in_loop(n: i32) -> i32 {
+    let mut x: i32
+    for i in 0..n {
+        x = i
+    }
+    let total = x + 1 //~ E0807 20:17
+    total
+}
+
+// The binding is not `mut`, so it takes one assignment.
+fn twice() -> i32 {
+    let x: i32
+    x = 1
+    x = 2 //~ E0808 28:5
+    //~ fix: mut
+    x
+}
+
+fn main() {
+    println("{}", one_arm(true) + in_loop(1) + twice())
+}

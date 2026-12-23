@@ -1,0 +1,2 @@
+// ! The primitives the standard security handler needs: MD5, RC4 and AES
+// ! (128 and 256, CBC and ECB). SHA-256/384/512 come from `digest`.

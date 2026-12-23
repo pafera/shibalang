@@ -1,0 +1,72 @@
+//! wasm: skip processes and sockets
+//! windows: skip spawns processes, uses sockets and Unix permission bits
+//! stdout:
+//! FileType { is_file: true, is_dir: false, is_symlink: false, .. }
+//! FileType { is_file: false, is_dir: true, is_symlink: false, .. }
+//! Permissions(FilePermissions { mode: 0o000640 })
+//! true true
+//! true true
+//! true true
+//! stdout: "a\n", stderr: "" }
+//! stdout: [97, 255], stderr: "" }
+//! Child { stdin: Some(ChildStdin { .. }), stdout: Some(ChildStdout { .. }), stderr: None, .. }
+//! ok
+// std handles implement `Debug`, as Rust's do.
+use std::fs
+use std::fs::File
+use std::net::TcpListener
+use std::net::UdpSocket
+use std::process
+use std::process::Command
+use std::process::Stdio
+
+fn out(script: &str) -> String {
+    let output = Command::new("sh").args(&["-c", script]).output().unwrap()
+    let text = format("{output:?}")
+    text[text.find("stdout").unwrap()..].to_string()
+}
+
+fn main() {
+    let root = format("/tmp/shiba_debug_handles_{}", process::id())
+    let path = format("{root}/f")
+    fs::create_dir_all(root.as_str()).unwrap()
+    fs::write(path.as_str(), "x").unwrap()
+    println("{:?}", fs::metadata(path.as_str()).unwrap().file_type())
+    println("{:?}", fs::metadata(root.as_str()).unwrap().file_type())
+    let mut mode = fs::metadata(path.as_str()).unwrap().permissions()
+    mode.set_mode(0o640)
+    println("{mode:?}")
+    let file = format("{:?}", File::open(path.as_str()).unwrap())
+    println("{} {}", file.starts_with("File { fd: "), file.ends_with(" }"))
+    let dir = fs::read_dir(root.as_str()).unwrap()
+    let shown = format("{dir:?}") == format("ReadDir({root:?})")
+    let mut entries = 0
+    for entry in dir {
+        if format("{:?}", entry.unwrap()) == format("DirEntry({path:?})") {
+            entries += 1
+        }
+    }
+    println("{shown} {}", entries == 1)
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap()
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap()
+    let tcp_addr = tcp.local_addr().unwrap()
+    let udp_addr = udp.local_addr().unwrap()
+    println(
+        "{} {}",
+        format("{tcp:?}").starts_with(format("TcpListener {{ addr: {tcp_addr}, fd: ").as_str()),
+        format("{udp:?}").starts_with(format("UdpSocket {{ addr: {udp_addr}, fd: ").as_str()),
+    )
+    println("{}", out("echo a"))
+    println("{}", out("printf 'a\\377'"))
+    let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(
+        Stdio::piped(),
+    ).spawn().unwrap()
+    println("{child:?}")
+    drop(child.stdin.take())
+    child.wait().unwrap()
+    let missing = format("{root}/none")
+    File::open(missing.as_str()).unwrap_err()
+    fs::read_dir(missing.as_str()).unwrap_err()
+    fs::remove_dir_all(root.as_str()).unwrap()
+    println("ok")
+}

@@ -1,0 +1,170 @@
+//! `size_hint` of collection, adapter and `char` iterators; output is rustc's.
+//! stdout:
+//! (1, Some(1))
+//! (4, Some(4)) (4, Some(4)) (4, Some(4))
+//! (4, Some(4)) (4, Some(4))
+//! (3, Some(3))
+//! (3, Some(3))
+//! (2, Some(2))
+//! (3, Some(3)) (3, Some(3))
+//! (3, Some(3))
+//! (3, Some(3)) (3, Some(3))
+//! (3, Some(3)) (3, Some(3))
+//! (1, Some(1)) (1, Some(1))
+//! (2, Some(2)) (2, Some(2))
+//! (7, Some(7)) (6, Some(6)) (0, Some(0))
+//! (4, Some(4)) (3, Some(3)) (0, Some(0))
+//! (3, Some(3)) (2, Some(2)) (0, Some(0))
+//! (1, Some(1)) (0, Some(0)) (0, Some(0))
+//! true (0, Some(0))
+//! (2, Some(6))
+//! (2, Some(5))
+//! (0, None)
+//! (1, None)
+//! (0, Some(0))
+//! (0, None)
+//! (1, None)
+//! (0, Some(2))
+//! (0, None)
+//! (0, None)
+//! (1, None) (0, Some(0))
+//! (0, Some(2))
+//! (0, Some(2))
+//! (4, Some(6))
+//! (0, Some(2))
+//! (0, Some(4))
+//! (0, Some(6))
+//! (4, Some(7)) (0, Some(3)) (1, Some(4)) (0, Some(7))
+//! (3, Some(6)) (0, Some(1)) (0, Some(3)) (0, Some(6))
+//! (3, Some(5)) (0, Some(0)) (0, Some(2)) (0, Some(5))
+//! (2, Some(2)) (2, Some(2)) (2, Some(2)) (6, Some(6)) (1, Some(1))
+//! (1, Some(1)) (1, Some(1)) (1, Some(1)) (5, Some(5)) (0, Some(0))
+//! (0, Some(0)) (0, Some(0)) (0, Some(0)) (4, Some(4)) (0, Some(0))
+//! (4, Some(4)) (3, Some(3))
+//! (2, Some(2)) (3, Some(3))
+//! (3, Some(3))
+//! (3, Some(3))
+//! (4, Some(4)) (2, Some(2))
+//! (0, None)
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque}
+
+fn maps() {
+    let mut m: HashMap<i32, i32> = HashMap::new()
+    for k in 0..4 {
+        m.insert(k, k)
+    }
+    println("{:?} {:?} {:?}", m.iter().size_hint(), m.keys().size_hint(), m.values().size_hint())
+    println("{:?} {:?}", m.iter_mut().size_hint(), m.values_mut().size_hint())
+    let mut it = m.iter()
+    it.next()
+    println("{:?}", it.size_hint())
+    m.remove(&1)
+    let mut it = m.keys()
+    println("{:?}", it.size_hint())
+    it.next()
+    println("{:?}", it.size_hint())
+    println("{:?} {:?}", m.clone().into_iter().size_hint(), m.clone().into_keys().size_hint())
+    println("{:?}", m.into_values().size_hint())
+    let s: HashSet<i32> = [1, 2, 3].into_iter().collect()
+    println("{:?} {:?}", s.iter().size_hint(), s.clone().into_iter().size_hint())
+    let b: BTreeSet<i32> = [1, 2, 3].into_iter().collect()
+    println("{:?} {:?}", b.iter().size_hint(), b.into_iter().size_hint())
+    let bm: BTreeMap<i32, i32> = [(1, 1)].into_iter().collect()
+    println("{:?} {:?}", bm.iter().size_hint(), bm.keys().size_hint())
+    let q: VecDeque<i32> = [1, 2].into_iter().collect()
+    println("{:?} {:?}", q.iter().size_hint(), q.into_iter().size_hint())
+    for step in [1usize, 2, 3, 10] {
+        let mut a = (0..7).step_by(step)
+        let first = a.size_hint()
+        a.next()
+        println("{first:?} {:?} {:?}", a.size_hint(), (0..0).step_by(step).size_hint())
+    }
+    println("{} {:?}", [1].iter().cycle().size_hint() == (usize::MAX, None), [0u8; 0].iter().cycle().size_hint())
+    let mut c = "héllo".char_indices()
+    println("{:?}", c.size_hint())
+    c.next()
+    println("{:?}", c.size_hint())
+    let v = vec![vec![1, 2], vec![3]]
+    let mut f = v.iter().flatten()
+    println("{:?}", f.size_hint())
+    f.next()
+    println("{:?}", f.size_hint())
+    f.next()
+    f.next()
+    println("{:?}", f.size_hint())
+    let mut g = v.iter().flat_map(fn(x) { x.iter() })
+    println("{:?}", g.size_hint())
+    g.next()
+    println("{:?}", g.size_hint())
+    println("{:?}", v[0].iter().map_while(fn(x) { Some(x) }).size_hint())
+    println("{:?}", "a b".split(' ').size_hint())
+    println("{:?}", std::iter::from_fn(fn() { Some(1) }).size_hint())
+    println(
+        "{:?} {:?}",
+        std::iter::successors(Some(1), fn(_) { None }).size_hint(),
+        std::iter::successors(None::<i32>, fn(_) { None }).size_hint(),
+    )
+    println("{:?}", v[0].iter().scan(0, fn(_, x) { Some(*x) }).size_hint())
+    println(
+        "{:?}",
+        v[0].iter().fuse().skip_while(fn(_) { false }).inspect(fn(_) { () }).size_hint(),
+    )
+}
+
+fn sets() {
+    let a: HashSet<i32> = [1, 2, 3, 4].into_iter().collect()
+    let b: HashSet<i32> = [3, 4].into_iter().collect()
+    println("{:?}", a.union(&b).size_hint())
+    println("{:?}", a.intersection(&b).size_hint())
+    println("{:?}", a.difference(&b).size_hint())
+    println("{:?}", a.symmetric_difference(&b).size_hint())
+    let x: BTreeSet<i32> = [1, 2, 3, 4].into_iter().collect()
+    let y: BTreeSet<i32> = [3, 4, 5].into_iter().collect()
+    let mut u = x.union(&y)
+    let mut i = x.intersection(&y)
+    let mut d = x.difference(&y)
+    let mut s = x.symmetric_difference(&y)
+    for _ in 0..3 {
+        println("{:?} {:?} {:?} {:?}", u.size_hint(), i.size_hint(), d.size_hint(), s.size_hint())
+        u.next()
+        i.next()
+        d.next()
+        s.next()
+    }
+    let mut l = 'İ'.to_lowercase()
+    let mut up = 'ß'.to_uppercase()
+    let mut e = '\n'.escape_default()
+    let mut eu = 'a'.escape_unicode()
+    let mut ed = 'a'.escape_debug()
+    for _ in 0..3 {
+        println(
+            "{:?} {:?} {:?} {:?} {:?}",
+            l.size_hint(),
+            up.size_hint(),
+            e.size_hint(),
+            eu.size_hint(),
+            ed.size_hint(),
+        )
+        l.next()
+        up.next()
+        e.next()
+        eu.next()
+        ed.next()
+    }
+    let v = [1, 2, 3, 4, 5]
+    println("{:?} {:?}", v.windows(2).size_hint(), v.chunks(2).size_hint())
+    println("{:?} {:?}", v.chunks_exact(2).size_hint(), v.rchunks(2).size_hint())
+    println("{:?}", v.iter().rev().step_by(2).size_hint())
+    let w = vec![1, 2, 3]
+    let boxed: Box<dyn Iterator<Item = i32>> = Box::new(w.clone().into_iter())
+    println("{:?}", boxed.size_hint())
+    println("{:?} {:?}", std::iter::once(1).chain(w.clone()).size_hint(), "ab".bytes().size_hint())
+    println("{:?}", "a\nb".lines().size_hint())
+}
+
+fn main() {
+    println("{:?}", 'é'.escape_debug().size_hint())
+    maps()
+    sets()
+}

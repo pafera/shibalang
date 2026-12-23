@@ -1,0 +1,104 @@
+//! stdout:
+//! [2, 3, 6] 3
+//! start 0
+//! drop 0
+//! drop 20
+//! drop 10
+//! start 1
+//! else 1
+//! drop 11
+//! drop 30
+//! drop 40
+//! arm 1
+//! drop 41
+//! pre 0
+//! drop 50
+//! post 0
+//! pre 1
+//! drop 55
+//! drop 51
+//! pre 2
+//! drop 60
+//! drop 61
+//! drop 52
+//! exit: 0
+//! An `if`/`match` whose value is unused (a loop body's tail) drops
+//! each branch's value as Rust's `f();` would, whatever branch comes first.
+use std::collections::HashSet
+use std::ops::Drop
+
+struct Noisy {
+    id: i64
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn make(id: i64) -> Noisy {
+    Noisy { id: id }
+}
+
+fn main() {
+    let mut v: Vec<i64> = Vec::new()
+    let mut s: HashSet<i64> = HashSet::new()
+    for w in ["a", "b"] {
+        if w == "a" {
+            s.insert(1)
+        } else {
+            v.push(2)
+        }
+    }
+    for w in ["a", "b"] {
+        if w == "a" {
+            v.push(3)
+        } else {
+            s.insert(4)
+        }
+    }
+    for n in 0..3 {
+        match n {
+            0 => s.insert(5)
+            1 => v.push(6)
+            _ => {
+                if n == 2 {
+                    v.len()
+                } else {
+                    v.push(7)
+                }
+            }
+        }
+    }
+    println("{:?} {}", v, s.len())
+    for n in 0..2 {
+        let outer = make(10 + n)
+        println("start {}", n)
+        if n == 0 {
+            let inner = make(20)
+            make(n)
+        } else {
+            println("else {}", n)
+        }
+    }
+    for n in 0..2 {
+        let outer = make(40 + n)
+        match n {
+            0 => make(30)
+            _ => println("arm {}", n)
+        }
+    }
+    for n in 0..3 {
+        let x = make(50 + n)
+        println("pre {}", n)
+        match n {
+            0 => x
+            1 => Noisy { id: 55 }
+            _ => [make(60), make(61)]
+        }
+        if n == 0 {
+            println("post {}", n)
+        }
+    }
+}

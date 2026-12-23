@@ -1,0 +1,21 @@
+// An impl's lifetimes are the obligation's: an impl for `W<'static>`
+// is not `W<'a>`'s, and a bound's `&'static str` is not `&'a str`.
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl<T> Len for Vec<T> where T: Len { fn sl(&self) -> &'static str { self[0].sl() } }
+trait Make<T> { fn make(&self, x: T) -> &'static str }
+fn long<G: Get<&'static str>>(g: G) -> &'static str { g.get() }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+struct E<'a> { w: W<'a> }
+
+fn by_bound(s: &str) -> &'static str { long(W { x: s }) } //~ E0805 14:40
+fn by_method(s: &str) -> &'static str { W { x: s }.sl() } //~ E0805 15:41
+fn nested(s: &str) -> &'static str { usel(vec![W { x: s }]) } //~ E0805 16:38
+fn by_object(s: &str) -> usize { let w = W { x: s }; let d: &dyn Len = &w; d.sl().len() } //~ E0805 17:72
+fn by_field(e: &E) -> &'static str { e.w.sl() } //~ E0805 18:38
+fn by_param<M: Make<W<'static>>>(m: M, x: &str) -> &'static str { m.make(W { x }) } //~ E0805 19:67
+fn opaque(s: &str) -> impl Len { W { x: s } } //~ E0805 20:34
+fn main() {}

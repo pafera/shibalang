@@ -1,0 +1,62 @@
+// A closure that is only `FnMut` because its body assigns an upvar is
+// rustc's E0594 at each assigned place, not one E0744 at the call.
+// `shibac explain E0594` maps rustc's code to E0809.
+fn call(f: impl Fn()) {
+    f()
+}
+
+// One place, one error.
+fn plain() {
+    let mut a = 0
+    call(fn() { a = 1 }) //~ E0809 11:17
+}
+
+// A compound assignment is an assignment too.
+fn compound() {
+    let mut a = 0
+    call(fn() { a += 1 }) //~ E0809 17:17
+}
+
+// `move` does not make the closure `Fn`.
+fn moved() {
+    let mut a = 0
+    call(move fn() { a = 1 }) //~ E0809 23:22
+}
+
+// A `&mut self` method writes its receiver: rustc's E0596, shibac's E0809.
+fn method() {
+    let mut v: Vec<i32> = Vec::new()
+    call(fn() { v.push(2) }) //~ E0809 29:17
+}
+
+// A destructuring assignment reports one error per assigned place.
+fn destructure() {
+    let mut a = 0
+    let mut b = 0
+    call(fn() { (a, b) = (1, 2) }) //~ E0809 36:18
+    //~ E0809 36:21
+}
+
+// A field of a captured struct.
+struct S {
+    x: i32
+}
+
+fn field() {
+    let mut s = S { x: 0 }
+    call(fn() { s.x = 1 }) //~ E0809 47:17
+}
+
+// A write through a captured `&mut` writes what it points at.
+fn through_ref(r: &mut i32) {
+    call(fn() { *r = 1 }) //~ E0809 52:17
+}
+
+// Kept: a closure stored first is rustc's E0525, which shibac does not map.
+fn stored() {
+    let mut a = 0
+    let c = fn() { a = 1 }
+    call(c) //~ E0744 59:5
+}
+
+fn main() {}

@@ -1,0 +1,48 @@
+[package]
+name = "shiba_driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# `shibac` turns it on by default.
+llvm = ["shiba_codegen_llvm/llvm"]
+
+[dependencies]
+postcard.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+siphasher.workspace = true
+shiba_ast.workspace = true
+shiba_borrowck.workspace = true
+shiba_codegen.workspace = true
+shiba_codegen_llvm.workspace = true
+shiba_cimport.workspace = true
+shiba_diag.workspace = true
+shiba_fmt.workspace = true
+shiba_hir.workspace = true
+shiba_lexer.workspace = true
+shiba_link.workspace = true
+shiba_mono.workspace = true
+shiba_parser.workspace = true
+shiba_pkg.workspace = true
+shiba_resolve.workspace = true
+shiba_sir.workspace = true
+shiba_span.workspace = true
+shiba_typeck.workspace = true
+shiba_types.workspace = true
+target-lexicon.workspace = true
+
+[dev-dependencies]
+shiba_eval.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "main"
+path = "tests/main.rs"

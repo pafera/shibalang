@@ -1,0 +1,32 @@
+//! stdout:
+//! hello, world HeLLo, WorLd Some(("Hello", "World")) Some(7) true dlroW ,olleH Some(", World") 12 2 2
+//! A true 7
+//! 5
+//! exit: 0
+
+fn main() {
+    let t = "  Hello, World  ";
+    let s = t.trim();
+    println!(
+        "{} {} {:?} {:?} {} {} {:?} {} {} {}",
+        s.to_lowercase(),
+        s.replace("l", "L"),
+        s.split_once(", "),
+        s.find("World"),
+        s.starts_with("He"),
+        s.chars().rev().collect::<String>(),
+        s.strip_prefix("Hello"),
+        s.char_indices().count(),
+        s.bytes().filter(|b| b.is_ascii_uppercase()).count(),
+        s.split(',').map(|p| p.trim()).collect::<Vec<_>>().len()
+    );
+    let n: u8 = b'a';
+    println!(
+        "{} {} {}",
+        (n as char).to_ascii_uppercase(),
+        'x'.is_alphanumeric(),
+        "7".parse::<u8>().unwrap_or(0)
+    );
+    let r = "ab".repeat(2) + &"c".to_owned();
+    println!("{}", r.len());
+}

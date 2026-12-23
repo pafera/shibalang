@@ -1,0 +1,50 @@
+//! stdout:
+//! b b x b x
+// An item's declared bounds and the caller's own hold where its pointer
+// is made: `'b: 'a` lets `second` return `'a`, `'a: 'static` is a fact, and
+// `'a: 'b` is met by choosing `'a` to be the caller's `'b`.
+fn second<'a, 'b>(_a: &'a str, b: &'b str) -> &'b str {
+    b
+}
+
+fn a05<'a, 'b: 'a>(a: &'a str, b: &'b str) -> &'a str {
+    let fs: Vec<fn(&'a str, &'b str) -> &'a str> = vec![second]
+    (fs[0])(a, b)
+}
+
+fn a05b<'a, 'b: 'a>(a: &'a str, b: &'b str) -> &'a str {
+    let f: fn(&'a str, &'b str) -> &'a str = second
+    f(a, b)
+}
+
+fn es<'a: 'static>(s: &'a str) -> &'static str {
+    s
+}
+
+fn a28() -> &'static str {
+    let g: fn(&'static str) -> &'static str = es
+    let v: Vec<fn(&'static str) -> &'static str> = vec![es]
+    (v[0])(g("x"))
+}
+
+fn eb<'a: 'b, 'b>(out: &mut &'b str, x: &'a str) {
+    *out = x
+}
+
+fn a29<'b>(out: &mut &'b str, x: &'b str) {
+    let v: Vec<fn(&mut &'b str, &'b str)> = vec![eb]
+    (v[0])(out, x)
+}
+
+fn a29b<'b>(out: &mut &'b str, x: &'b str) {
+    let f: fn(&mut &'b str, &'b str) = eb
+    f(out, x)
+}
+
+fn main() {
+    let mut o = "a"
+    a29(&mut o, "x")
+    let mut p = "a"
+    a29b(&mut p, "b")
+    println("{} {} {} {p} {o}", a05("a", "b"), a05b("a", "b"), a28())
+}

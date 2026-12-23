@@ -1,0 +1,9 @@
+// A callable local named `format` is what `format!(..)` reaches, before and
+// after the `!` is deleted, so the fix keeps the meaning.
+fn main() {
+    let format = fn(text: &str, n: i32) { n }
+    let n = format!("{}", 1) //~ W0006 5:19
+    //~ fix:
+    println("{n}")
+    //~ fix-ok
+}

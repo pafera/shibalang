@@ -1,0 +1,78 @@
+//! stdout:
+//! 0
+//! 2
+//! 0
+//! 2
+//! 0
+//! 2
+//! a
+//! 0
+//! 0
+//! exit: 0
+// An elided lifetime written in a `static`'s or `const`'s type is
+// `'static` (Rust's rule), so `&NO_ALIASES` — an `&'static [(&'static str,
+// &'static str); N]` — unsizes to the `&'static [(&'static str, &'static str)]`
+// field it is given to, for `N = 0` as for `N = 2`.
+
+struct Spec {
+    name: &'static str
+    aliases: &'static [(&'static str, &'static str)]
+}
+
+static NO_ALIASES: [(&str, &str); 0] = []
+static TWO: [(&str, &str); 2] = [("a", "b"), ("c", "d")]
+static S: Spec = Spec { name: "x", aliases: &NO_ALIASES }
+static T: Spec = Spec { name: "x", aliases: &TWO }
+
+const C_NO_ALIASES: [(&str, &str); 0] = []
+const C_TWO: [(&str, &str); 2] = [("a", "b"), ("c", "d")]
+const CS: Spec = Spec { name: "x", aliases: &C_NO_ALIASES }
+const CT: Spec = Spec { name: "x", aliases: &C_TWO }
+
+// An associated const's elided lifetime is `'static` too.
+struct Registry;
+
+impl Registry {
+    const EMPTY: [(&str, &str); 0] = []
+}
+
+static FROM_ASSOC: Spec = Spec { name: "x", aliases: &Registry::EMPTY }
+
+// The elided lifetime of a `static`'s own type is `'static`, so the `&str`
+// elements are the `&'static str` ones a `&'static [&'static str]` wants.
+static ELEMENTS: [&str; 2] = ["a", "b"]
+static ELEMENT_SLICE: &[&str] = &ELEMENTS
+
+// A written `'_` is the same elision, so it is `'static` here too.
+static UNDERSCORED: [(&'_ str, &'_ str); 0] = []
+static FROM_UNDERSCORED: Spec = Spec { name: "x", aliases: &UNDERSCORED }
+
+// ...but `dyn Fn(&str)` sugar has its own binder, so an elided lifetime in the
+// argument list is higher-ranked even here: this is `Arc<dyn for<'a> Fn(&'a
+// str) -> usize + Send + Sync>`, which `new_hook` returns unchanged.
+use std::sync::Arc
+
+type Hook = Arc<dyn Fn(&str) -> usize + Send + Sync>
+
+static HOOKS: std::sync::LazyLock<Vec<(&'static str, Hook)>> =
+    std::sync::LazyLock::new(new_hooks)
+
+fn new_hooks() -> Vec<(&'static str, Hook)> {
+    Vec::new()
+}
+
+fn first(x: &'static [&'static str]) -> &'static str {
+    x[0]
+}
+
+fn main() {
+    println("{}", S.aliases.len())
+    println("{}", T.aliases.len())
+    println("{}", CS.aliases.len())
+    println("{}", CT.aliases.len())
+    println("{}", FROM_ASSOC.aliases.len())
+    println("{}", ELEMENT_SLICE.len())
+    println("{}", first(ELEMENT_SLICE))
+    println("{}", FROM_UNDERSCORED.aliases.len())
+    println("{}", HOOKS.len())
+}

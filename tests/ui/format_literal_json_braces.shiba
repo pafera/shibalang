@@ -1,0 +1,9 @@
+// A brace that opens no hole is doubled; with escapes in the literal the
+// fix rewrites the whole template, and the inline `{id}` stays a hole.
+fn main() {
+    let id = 7
+    let a = format("{\"v\":{id}}")
+//~ E0730 5:20
+//~ fix: "{{\"v\":{id}}}"
+    println("{a}")
+}

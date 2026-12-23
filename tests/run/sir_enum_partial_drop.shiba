@@ -1,0 +1,89 @@
+//! stdout:
+//! arm A 1
+//! drop 2
+//! drop 1
+//! take 4
+//! drop 4
+//! iter 0
+//! take 10
+//! drop 10
+//! drop 11
+//! iter 1
+//! take 13
+//! drop 13
+//! iter 2
+//! take 14
+//! drop 14
+//! end
+//! drop 6
+//! drop 3
+//! exit: 0
+use std::ops::Drop
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+enum E {
+    A(N, N)
+    B(N, N)
+    C(i64, N)
+    D(N)
+}
+
+fn take(n: N) {
+    println("take {}", n.id)
+}
+
+fn pick(i: i32) -> E {
+    if i == 0 {
+        return E::A(N { id: 10 }, N { id: 11 })
+    }
+    if i == 1 {
+        return E::D(N { id: 13 })
+    }
+    E::C(0, N { id: 14 })
+}
+
+fn main() {
+    let a = E::A(N { id: 1 }, N { id: 2 })
+    match a {
+        E::A(x, y) => { println("arm A {}", x.id) }
+        E::B(x, y) => { println("arm B") }
+        E::C(_, z) => {}
+        E::D(z) => {}
+    }
+    let b = E::B(N { id: 3 }, N { id: 4 })
+    match b {
+        E::A(x, _) => { take(x) }
+        E::B(_, y) => { take(y) }
+        E::C(_, z) => { take(z) }
+        E::D(z) => { take(z) }
+    }
+    // A pointer-sized integer where another variant holds an `N`.
+    let c = E::C(4242, N { id: 6 })
+    match c {
+        E::D(z) => { take(z) }
+        _ => {}
+    }
+    // Moves out of one variant in a loop leave the others' flags alone.
+    let mut i = 0
+    while i < 3 {
+        println("iter {i}")
+        let e = pick(i)
+        i += 1
+        match e {
+            E::A(x, _) => { take(x) }
+            E::D(z) => { take(z) }
+            E::C(_, z) => { take(z) }
+            _ => {}
+        }
+    }
+    println("end")
+}

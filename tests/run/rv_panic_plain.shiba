@@ -1,0 +1,7 @@
+//! stdout:
+//! 1
+//! exit: 134
+fn main() {
+    println("{}", 1)
+    panic("x") //~ P0007 here
+}

@@ -1,0 +1,59 @@
+// An array literal, an `if` and a `match` join their elements as a
+// least upper bound, so a `fn` item's own `for<'x>` pointer and an instance
+// `fn(&'a str) -> &'a str` have none (rustc E0308, shibac's E0710).
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn id2<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+// a03: an item and a pointer instance, no expected type.
+fn a03<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let a = [id, h] //~ E0710 14:18
+    a[0](s)
+}
+
+// The same pair with an expected type coerces, as rustc accepts.
+fn a03b<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let a: [fn(&'a str) -> &'a str; 2] = [id, h]
+    a[0](s)
+}
+
+// Two items join: both are `for<'x>`, so they have a LUB.
+fn a03c<'a>(s: &'a str) -> &'a str {
+    let a = [id, id2]
+    a[0](s)
+}
+
+// `if` and `match` join the same way.
+fn if_item_pointer<'a>(s: &'a str, h: fn(&'a str) -> &'a str, b: bool) -> &'a str {
+    let g = if b { id } else { h } //~ E0710 32:30
+    g(s)
+}
+
+fn match_item_pointer<'a>(s: &'a str, h: fn(&'a str) -> &'a str, b: bool) -> &'a str {
+    let g = match b { //~ E0710 39:18
+        true => id
+        false => h
+    }
+    g(s)
+}
+
+// A tuple does not join, so this stays accepted, as rustc has it.
+fn tuple_ok<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let t = (id, h)
+    t.0(s)
+}
+
+// A third element meets the pointer the first two joined as, so the same
+// mismatch must not be reported twice (rustc reports one E0308).
+fn a03d<'a>(s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let a = [id, h, id2] //~ E0710 53:18
+    a[0](s)
+}
+
+fn main() {
+    let _ = (a03b, a03c, a03d, tuple_ok)
+}

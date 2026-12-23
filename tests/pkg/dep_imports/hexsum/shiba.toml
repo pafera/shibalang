@@ -1,0 +1,7 @@
+[package]
+name = "hexsum"
+version = "0.1.0"
+
+[dependencies]
+digest = { path = "../../../../packages/digest" }
+encoding = { path = "../../../../packages/encoding" }

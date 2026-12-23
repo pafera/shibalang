@@ -1,0 +1,32 @@
+//! stdout:
+//! 0 0 0
+//! 0 h 0
+//! exit: 0
+// serde container `#[json(default)]`: every field falls back to `Default`
+// when absent (a field's own `default = "path"` still wins).
+use std::json
+
+#[derive(Serialize, Deserialize)]
+#[json(default)]
+pub struct Profile {
+    pub nickname: String
+    pub host: String
+    pub port: i64
+}
+
+fn main() {
+    println(
+        "{}",
+        match json::from_str::<Profile>("{}") {
+            Ok(p) => format("{} {} {}", p.nickname.len(), p.host.len(), p.port)
+            Err(e) => format("ERR {}", e.message())
+        },
+    )
+    println(
+        "{}",
+        match json::from_str::<Profile>("{\"host\":\"h\"}") {
+            Ok(p) => format("{} {} {}", p.nickname.len(), p.host, p.port)
+            Err(e) => format("ERR {}", e.message())
+        },
+    )
+}

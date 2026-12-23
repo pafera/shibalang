@@ -1,0 +1,115 @@
+// `match e { Ok(v) => v, Err(x) => return Err(C(x)) }` is
+// `.map_err(C)?` when the arm hands the error itself to `C` — no closure, so
+// nothing moves and no `From` conversion is skipped.
+enum E {
+    Network(String)
+}
+
+impl From<String> for E {
+    fn from(s: String) -> E {
+        E::Network(s)
+    }
+}
+
+fn make(s: String) -> E {
+    E::Network(s)
+}
+
+fn get() -> Result<i32, String> {
+    Ok(1)
+}
+
+fn ok(r: Result<i32, E>) -> bool {
+    match r {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+
+// An enum variant: `.map_err(E::Network)?`.
+fn variant() -> Result<i32, E> {
+    let r = match get() {
+//~ W0008 31:19
+//~ fix: 
+        Ok(v) => v
+        Err(e) => return Err(E::Network(e))
+    }
+    Ok(r)
+}
+
+// A free function: `.map_err(make)?`.
+fn via_fn() -> Result<i32, E> {
+    let r = match get() {
+//~ W0008 42:19
+//~ fix: 
+        Ok(v) => v
+        Err(e) => return Err(make(e))
+    }
+    Ok(r)
+}
+
+// Not the shorthand: the error is reformatted, so a closure is needed.
+fn formatted() -> Result<i32, E> {
+    let r = match get() {
+//~ W0008 53:19
+//~ fix: 
+        Ok(v) => v
+        Err(e) => return Err(E::Network(format("{e}")))
+    }
+    Ok(r)
+}
+
+// Not at all: the arm has a statement besides the return.
+fn with_stmt() -> Result<i32, E> {
+    let r = match get() {
+        Ok(v) => v
+        Err(e) => {
+            let n = e.len()
+            let _ = n
+            return Err(E::Network(e))
+        }
+    }
+    Ok(r)
+}
+
+// Not at all: `?` would need a `From` conversion the arm does not make.
+fn converted() -> Result<i32, E> {
+    let r = match get() {
+        Ok(v) => v
+        Err(e) => return Err(e.into())
+    }
+    Ok(r)
+}
+
+// Not at all: the scrutinee binds by reference, so the arm's `e` is a `&String`
+// and `E::Network` takes a `String`.
+fn by_ref() -> Result<i32, E> {
+    let r = match &get() {
+        Ok(v) => *v
+        Err(e) => return Err(E::Network(e.clone()))
+    }
+    Ok(r)
+}
+
+// Not at all, the same shape through `as_ref()`.
+fn through_ref() -> Result<i32, E> {
+    let r = match get().as_ref() {
+        Ok(v) => *v
+        Err(e) => return Err(E::Network(e.clone()))
+    }
+    Ok(r)
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {} {}",
+        ok(variant()),
+        ok(via_fn()),
+        ok(formatted()),
+        ok(with_stmt()),
+        ok(converted()),
+        ok(by_ref()),
+        ok(through_ref())
+    )
+}
+//~ fix-ok

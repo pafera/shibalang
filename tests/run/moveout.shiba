@@ -1,0 +1,21 @@
+//! stdout:
+//! hi
+//! exit: 0
+use std::io
+
+struct Holder {
+    text: String
+}
+
+impl Holder {
+    fn finish(self) -> String {
+        self.text
+    }
+}
+
+fn main() {
+    let holder = Holder { text: String::from("hi") }
+    let text = holder.finish()
+    io::write(io::stdout_fd(), text.as_str())
+    io::write(io::stdout_fd(), "\n")
+}

@@ -1,0 +1,26 @@
+//! `-ldl -lpthread -lm`, and only off Windows.
+//!
+//! miniaudio loads its backends with `dlopen` and runs its device thread on
+//! pthreads, which older glibc keeps in libdl and libpthread. On Windows it uses
+//! `LoadLibraryW` and Win32 threads, and the math is in the CRT, so there is no
+//! `dl.lib`, `pthread.lib` or `m.lib` to link. An entry in `shiba.toml`'s `link`
+//! is passed to every target's link, so the flags come from here, where
+//! `SHIBA_TARGET` says which target this build is for (`packages/keyring`'s shape).
+use std::env
+
+fn main() {
+    // The script reads no file but itself; naming it lets a build keep
+    // the replay record for the package this script belongs to.
+    println("shiba:rerun-if-changed=build.shiba")
+    // A build that names no target is the host's.
+    let windows = match env::var("SHIBA_TARGET") {
+        Ok(target) => target.contains("windows"),
+        Err(_) => cfg!(target_os = "windows")
+    }
+    if windows {
+        return
+    }
+    println("shiba:link-lib=dl")
+    println("shiba:link-lib=pthread")
+    println("shiba:link-lib=m")
+}

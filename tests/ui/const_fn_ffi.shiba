@@ -1,0 +1,30 @@
+// A `const fn` cannot call a foreign function, read a `static` or call
+// a function that is not a `const fn` (E0752).
+
+extern "c" {
+    fn abs(x: i32) -> i32
+}
+
+static LIMIT: i32 = 10
+
+fn plain(x: i32) -> i32 {
+    x + 1
+}
+
+const fn magnitude(x: i32) -> i32 {
+    unsafe {
+        abs(x) //~ E0752 16:9
+    }
+}
+
+const fn limit() -> i32 {
+    LIMIT //~ E0752 21:5
+}
+
+const fn next(x: i32) -> i32 {
+    plain(x) //~ E0752 25:5
+}
+
+fn main() {
+    println("{} {} {}", magnitude(-1), limit(), next(1))
+}

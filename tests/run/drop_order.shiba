@@ -1,0 +1,22 @@
+//! stdout:
+//! start
+//! drop second
+//! drop first
+//! exit: 0
+use std::ops::Drop
+
+struct Noisy {
+    name: &'static str
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("{}", self.name)
+    }
+}
+
+fn main() {
+    let first = Noisy { name: "drop first" }
+    let second = Noisy { name: "drop second" }
+    println("start")
+}

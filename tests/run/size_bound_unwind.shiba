@@ -1,0 +1,66 @@
+//! panic: unwind
+//! stdout:
+//! 18446744073709551615
+//! drop 7
+//! true
+//! outer 4
+//! drop in a vtable
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// With a type near the bound in the program, a panic still drops, as
+// does a vtable, what nothing else in the program drops.
+use std::mem::forget
+
+const MAX: usize = usize::MAX
+
+const HUGE: [(); MAX] = [(); MAX]
+
+struct Loud<T> { x: T }
+
+impl<T> Drop for Loud<T> where T: Display {
+    fn drop(&mut self) {
+        println("drop {}", self.x)
+    }
+}
+
+trait Shape {
+    fn sides(&self) -> u8
+}
+
+struct Square<T> { x: Loud<T> }
+
+impl<T> Shape for Square<T> where T: Display {
+    fn sides(&self) -> u8 {
+        4
+    }
+}
+
+struct Outer<T> { x: T }
+
+impl<T> Drop for Outer<T> {
+    fn drop(&mut self) {
+        let shape: Box<dyn Shape> = Box::new(Square { x: Loud { x: "in a vtable" } })
+        println("outer {}", shape.sides())
+    }
+}
+
+fn kept<T>(x: T) -> T {
+    x
+}
+
+fn boom() {
+    panic("boom")
+}
+
+fn main() {
+    println("{}", HUGE.len())
+    forget(kept(Outer { x: 1u8 }))
+    let unwound = std::thread::spawn(
+        fn() {
+            let x = Loud { x: 7u8 }
+            boom()
+            forget(x)
+        },
+    ).join()
+    println("{}", unwound.is_err())
+    drop(Outer { x: 2u8 })
+}

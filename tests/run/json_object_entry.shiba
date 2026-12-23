@@ -1,0 +1,30 @@
+//! `Object::entry`, `iter_mut`, `shift_remove`; output is serde_json's.
+//! stdout:
+//! {"b":10,"a":2,"c":"x","d":[true]}
+//! {"b":10,"a":41,"c":"x","d":[true]}
+//! Some("41")
+//! None
+//! {"b":10,"c":"x","d":[true]}
+use std::json
+use std::json::Object
+use std::json::Value
+
+fn main() {
+    let mut m = Object::new()
+    m.insert("b".to_string(), json!(1))
+    m.entry("a").or_insert(json!(2))
+    m.entry("a").or_insert(json!(3))
+    m.entry("c".to_string()).or_insert_with(fn() -> Value { json!("x") })
+    m.entry("b").and_modify(fn(v: &mut Value) { *v = json!(10) }).or_insert(json!(0))
+    *m.entry("d").or_insert(Value::Null) = json!([true])
+    println("{}", Value::Object(m.clone()))
+    for (k, v) in m.iter_mut() {
+        if k == "a" {
+            *v = json!(k.len() + 40)
+        }
+    }
+    println("{}", Value::Object(m.clone()))
+    println("{:?}", m.shift_remove("a").map(fn(v: Value) -> String { v.to_string() }))
+    println("{:?}", m.shift_remove("zz").map(fn(v: Value) -> String { v.to_string() }))
+    println("{}", Value::Object(m))
+}

@@ -1,0 +1,33 @@
+//! stdout:
+//! 5 5
+//! 6 3
+//! exit: 0
+// `.as_str()` where a `&str` is expected is canonical: it is what Rust
+// accepts and costs nothing at run time, so no `W0006` is reported for any of
+// the calls below. A method receiver keeps it too.
+struct U {
+    name: String
+}
+
+fn len(s: &str) -> usize {
+    s.len()
+}
+
+fn via(r: &String, u: &U) -> usize {
+    len(r.as_str()) + len(u.name.as_str())
+}
+
+// A call written right before `.as_str()` is borrowed too.
+fn made(u: &U) -> usize {
+    len(format("{}!", u.name).as_str()) + len(u.name.clone().as_str())
+}
+
+fn main() {
+    let s = "abc".to_string()
+    let u = U { name: "de" }
+    let keep = s.as_str().len() + len(s.clone().as_str())
+    let mut t = String::new()
+    t += "x"
+    println("{via} {made}", via = via(&s, &u), made = made(&u))
+    println("{keep} {direct}", keep = keep, direct = s.as_str().len())
+}

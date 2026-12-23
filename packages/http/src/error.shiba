@@ -1,0 +1,209 @@
+//! The client's typed error: a kind to classify on, and the text to show.
+use std::fmt::Display
+use std::fmt::Formatter
+use std::io
+
+/// Which limit ran out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TimeoutKind {
+    /// Opening the connection: TCP connect, proxy tunnel and TLS handshake.
+    Connect
+    /// From the request written to the first byte of the response.
+    FirstByte
+    /// Between two reads (or writes) once the response has started.
+    Idle
+    /// The whole exchange, from `send` to the end of the body.
+    Total
+}
+
+/// What went wrong, coarse enough to decide a retry on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ErrorKind {
+    /// The host name did not resolve (or the connector screened every
+    /// address away).
+    Dns
+    /// The TCP connect failed: refused, unreachable, reset while connecting.
+    Connect
+    /// The TLS handshake failed or the certificate was refused.
+    Tls
+    /// A limit ran out.
+    Timeout(TimeoutKind)
+    /// The connection closed or reset before the response was complete.
+    Reset
+    /// The proxy answered the tunnel request with this status.
+    Proxy(u16)
+    /// The peer broke HTTP/1.1 framing or syntax.
+    Protocol
+    /// The response head, a trailer block or the body passed a limit.
+    TooLarge
+    /// The `CancelToken` was cancelled, or the response aborted.
+    Cancelled
+    /// The request itself is unusable: bad URL, scheme, header, or a body
+    /// reader that failed. Nothing was sent.
+    Invalid
+}
+
+/// Where in the exchange an error happened, so callers need not read `message`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Phase {
+    /// Not known (a cancel or a limit that fired between phases).
+    Unknown
+    /// The request itself was refused before any I/O.
+    Request
+    Resolve
+    Connect
+    /// The proxy's `CONNECT` tunnel.
+    Tunnel
+    Tls
+    WriteRequest
+    /// The status line and header fields.
+    ReadHead
+    /// A chunk-size line, or the end of a chunked body without its last chunk.
+    ReadBodyChunkSize
+    /// Chunk data (and the CRLF after it), or a read-to-close body.
+    ReadBodyData
+    /// A `Content-Length` body.
+    ReadBodyLength
+    ReadTrailers
+}
+
+/// Why a request failed.
+#[derive(Clone, Debug)]
+pub struct HttpError {
+    pub kind: ErrorKind
+    pub message: String
+    /// The URL of the hop that failed.
+    pub url: String
+    /// Whether the connection came from the pool.
+    pub reused: bool
+    /// Whether any request byte reached the socket (a retry may then
+    /// repeat a side effect).
+    pub sent: bool
+    /// Whether any response byte arrived.
+    pub responded: bool
+    /// The OS error under the failure, when there was one.
+    pub io: Option<io::ErrorKind>
+    /// The `errno` under the failure (`ECONNRESET`, `EINVAL`, ..), when there was one.
+    pub os_error: Option<i32>
+    /// Where it happened.
+    pub phase: Phase
+}
+
+/// The phase a kind implies on its own.
+fn phase_of(kind: ErrorKind) -> Phase {
+    match kind {
+        ErrorKind::Dns => Phase::Resolve
+        ErrorKind::Connect => Phase::Connect
+        ErrorKind::Tls => Phase::Tls
+        ErrorKind::Proxy(_) => Phase::Tunnel
+        ErrorKind::Invalid => Phase::Request
+        _ => Phase::Unknown
+    }
+}
+
+impl HttpError {
+    pub fn new(kind: ErrorKind, message: &str) -> HttpError {
+        HttpError {
+            kind,
+            message: message.to_string(),
+            url: String::new(),
+            reused: false,
+            sent: false,
+            responded: false,
+            io: None,
+            os_error: None,
+            phase: phase_of(kind),
+        }
+    }
+    /// An error from an I/O failure, with its kind kept.
+    pub fn from_io(kind: ErrorKind, context: &str, error: &io::Error) -> HttpError {
+        let mut made = HttpError::new(kind, &format("{context}: {error}"))
+        made.io = Some(error.kind())
+        made.os_error = error.raw_os_error()
+        made
+    }
+    /// The same error, in `phase` unless it already has one.
+    pub fn during(mut self, phase: Phase) -> HttpError {
+        if self.phase == Phase::Unknown {
+            self.phase = phase
+        }
+        self
+    }
+    /// Dns, Connect or Tls: the request never reached the server, so it is
+    /// safe to repeat (reqwest's `is_connect`).
+    pub fn is_connect(&self) -> bool {
+        match self.kind {
+            ErrorKind::Dns | ErrorKind::Connect | ErrorKind::Tls => true
+            ErrorKind::Timeout(TimeoutKind::Connect) => true
+            _ => false
+        }
+    }
+    pub fn is_timeout(&self) -> bool {
+        match self.kind {
+            ErrorKind::Timeout(_) => true
+            _ => false
+        }
+    }
+    /// A connection that broke mid-exchange: reset, closed early, or a
+    /// stalled read (the stream-reconnect class).
+    pub fn is_reset(&self) -> bool {
+        match self.kind {
+            ErrorKind::Reset => true
+            ErrorKind::Timeout(TimeoutKind::FirstByte) | ErrorKind::Timeout(
+                TimeoutKind::Idle,
+            ) => true
+            _ => false
+        }
+    }
+    /// Whether a fresh attempt may succeed: connect-class errors, timeouts,
+    /// resets, and a proxy's 502/503/504. Cancelled, Invalid, Protocol,
+    /// TooLarge and other proxy statuses (407: credentials) are final.
+    pub fn is_retryable(&self) -> bool {
+        match self.kind {
+            ErrorKind::Dns | ErrorKind::Connect | ErrorKind::Tls | ErrorKind::Reset => true
+            ErrorKind::Timeout(_) => true
+            ErrorKind::Proxy(status) => status == 502 || status == 503 || status == 504
+            _ => false
+        }
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.kind == ErrorKind::Cancelled
+    }
+    /// The same error naming `url`.
+    pub fn at(mut self, url: &str) -> HttpError {
+        if self.url.is_empty() {
+            self.url = url.to_string()
+        }
+        self
+    }
+    /// The `io::Error` this reads as through `io::Read`: `TimedOut`,
+    /// `ConnectionReset`, `UnexpectedEof` (the peer closed cleanly too early),
+    /// `ConnectionRefused`, `InvalidData` for a broken or oversized response and
+    /// `Other` for a cancel. Never `Interrupted`: `read_to_end` and friends retry
+    /// that forever on an error that does not go away.
+    pub fn to_io(&self) -> io::Error {
+        let kind = match self.kind {
+            ErrorKind::Timeout(_) => io::ErrorKind::TimedOut
+            ErrorKind::Reset => match self.io {
+                Some(_) => io::ErrorKind::ConnectionReset
+                None => io::ErrorKind::UnexpectedEof
+            }
+            ErrorKind::Cancelled => io::ErrorKind::Other
+            ErrorKind::Connect => io::ErrorKind::ConnectionRefused
+            _ => io::ErrorKind::InvalidData
+        }
+        io::Error::new(kind, &self.message)
+    }
+}
+
+impl Display for HttpError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.url.is_empty() {
+            formatter.write_str(&self.message)
+        } else {
+            formatter.write_str(&format("{} ({})", self.message, self.url))
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}

@@ -1,0 +1,213 @@
+//! An inline viewport: a bottom region the program draws in, with everything
+//! above it going to the terminal's own scrollback.
+//!
+//! It works like ratatui's `Viewport::Inline`: the program owns the last `height` rows and a finished
+//! entry is pushed *above* them with `insert_before`, so it lands in the
+//! terminal's native scroll buffer and `copy-mode`/scrolling keeps working.
+//! Nothing here reads the terminal — the caller passes the size it knows — so
+//! the whole thing is testable.
+use std::string::String
+use std::vec::Vec
+
+use pkg::frame::GridFrame
+use pkg::frame::diff_with
+use pkg::frame::sync_wrap
+use pkg::frame::text
+use pkg::grid::Grid
+use pkg::layout::Rect
+
+/// The escapes that switch to the alternate screen.
+pub const ALT_SCREEN_ENTER: &str = "\u{1b}[?1049h"
+
+/// The escapes that switch back.
+pub const ALT_SCREEN_LEAVE: &str = "\u{1b}[?1049l"
+
+/// Where a viewport draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Viewport {
+    /// The whole terminal.
+    Fullscreen
+    /// The bottom `height` rows; everything above is scrollback.
+    Inline(u16)
+    /// Exactly this rect, which the caller manages.
+    Fixed(Rect)
+}
+
+/// A bottom region of a terminal, with the frames it paints.
+pub struct Inline {
+    /// The terminal's width.
+    pub width: u16
+    /// The terminal's height.
+    pub height: u16
+    /// How many rows this viewport owns.
+    pub rows: u16
+    /// The grid last painted, for the next diff.
+    previous: Grid
+}
+
+impl Inline {
+    /// A viewport over a `width` by `height` terminal, owning `rows` rows at
+    /// the bottom.
+    ///
+    /// The row count is clamped to the terminal: asking for more than there is
+    /// would put the top of the viewport above the screen. One row is always
+    /// left free above an inline viewport, because `insert_before` needs
+    /// somewhere to write — the rule `compute_viewport_height` follows.
+    pub fn new(width: u16, height: u16, rows: u16) -> Inline {
+        let room = height.saturating_sub(1)
+        let rows = if rows > room {
+            room
+        } else {
+            rows
+        }
+        Inline {
+            width,
+            height,
+            rows,
+            previous: Grid::new(width, rows),
+        }
+    }
+    /// The area the viewport draws in: the bottom `rows` rows.
+    pub fn area(&self) -> Rect {
+        Rect::new(0, self.height.saturating_sub(self.rows), self.width, self.rows)
+    }
+    /// The area above the viewport, which is scrollback.
+    pub fn scrollback(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height.saturating_sub(self.rows))
+    }
+    /// The current grid, for a caller to draw into.
+    pub fn grid(&self) -> &Grid {
+        &self.previous
+    }
+    /// Replace the grid and return the escapes that paint it.
+    ///
+    /// The diff addresses cells from the grid's own top left, so the escapes
+    /// are rebased onto the viewport's top row before they go out.
+    pub fn draw(&mut self, next: Grid, sync: bool) -> Vec<u8> {
+        let bytes = diff_with(&self.previous, &next, pkg::color::Depth::TrueColor)
+        self.previous = next
+        sync_wrap(&rebase(bytes, self.area().y), sync)
+    }
+    /// The escapes that push `lines` above the viewport, into scrollback.
+    ///
+    /// Each line is clipped to the terminal's width. `insert_before` scrolls
+    /// the viewport down as it writes, so the caller's cursor stays where it
+    /// was relative to the viewport.
+    pub fn append_lines(&mut self, lines: &[String]) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(lines.len() * (self.width as usize + 16))
+        for line in lines {
+            text(&mut out, "\u{1b}[L")
+            text(&mut out, &pkg::text::clip(line, self.width as usize))
+            text(&mut out, "\u{1b}[M")
+        }
+        out
+    }
+    /// Grow or shrink the viewport, re-clamping to the terminal and starting a
+    /// fresh grid so the next frame repaints every row.
+    pub fn resize(&mut self, width: u16, height: u16, rows: u16) {
+        self.width = width
+        self.height = height
+        let room = height.saturating_sub(1)
+        self.rows = if rows > room {
+            room
+        } else {
+            rows
+        }
+        self.previous = Grid::new(width, self.rows)
+    }
+    /// The escapes that switch to the alternate screen, for a fullscreen view.
+    pub fn enter_alt_screen() -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new()
+        text(&mut out, ALT_SCREEN_ENTER)
+        out
+    }
+    /// The escapes that switch back, which restores the scrollback.
+    pub fn leave_alt_screen() -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new()
+        text(&mut out, ALT_SCREEN_LEAVE)
+        out
+    }
+}
+
+/// Rewrite every `CSI <row> ; <col> H` in `bytes` so its row is `offset` lower.
+///
+/// A grid diff is relative to its own top-left, but the escapes address the
+/// terminal, so an inline viewport has to shift them down to where it draws.
+fn rebase(bytes: Vec<u8>, offset: u16) -> Vec<u8> {
+    if offset == 0 {
+        return bytes
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() + 16)
+    let mut index = 0
+    while index < bytes.len() {
+        let byte = bytes[index]
+        if byte == 0x1b && index + 1 < bytes.len() && bytes[index + 1] == 0x5b {
+            // Collect the parameter bytes up to the final one.
+            let start = index + 2
+            let mut end = start
+            while end < bytes.len() && !(bytes[end] >= 0x40 && bytes[end] <= 0x7e) {
+                end += 1
+            }
+            if end < bytes.len() && bytes[end] == 0x48 {
+                let row = leading_number(&bytes[start..end])
+                out.push(0x1b)
+                out.push(0x5b)
+                text(&mut out, &format("{}", row.saturating_add(offset)))
+                out.push(0x3b)
+                text(&mut out, &format("{}", trailing_number(&bytes[start..end])))
+                out.push(0x48)
+                index = end + 1
+                continue
+            }
+        }
+        out.push(byte)
+        index += 1
+    }
+    out
+}
+
+/// The number before the first `;` in a cursor-position parameter list.
+fn leading_number(params: &[u8]) -> u16 {
+    let mut value: u16 = 0
+    for byte in params {
+        if *byte == 0x3b {
+            break
+        }
+        if *byte >= 0x30 && *byte <= 0x39 {
+            value = value.saturating_mul(10).saturating_add(u16::from(*byte - 0x30))
+        }
+    }
+    value
+}
+
+/// The number after the first `;`, or 1 when there is none.
+fn trailing_number(params: &[u8]) -> u16 {
+    let mut value: u16 = 0
+    let mut seen = false
+    let mut after = false
+    for byte in params {
+        if *byte == 0x3b {
+            after = true
+            continue
+        }
+        if after && *byte >= 0x30 && *byte <= 0x39 {
+            value = value.saturating_mul(10).saturating_add(u16::from(*byte - 0x30))
+            seen = true
+        }
+    }
+    if seen {
+        return value
+    }
+    1
+}
+
+/// The frame a viewport of `viewport` draws, as bytes.
+pub fn paint(previous: &Grid, next: &Grid, viewport: &Inline, sync: bool) -> Vec<u8> {
+    let bytes = diff_with(previous, next, pkg::color::Depth::TrueColor)
+    sync_wrap(&rebase(bytes, viewport.area().y), sync)
+}
+
+/// A `Frame` over `grid`, for callers that build one directly.
+pub fn frame(grid: Grid) -> GridFrame {
+    GridFrame::new(grid)
+}

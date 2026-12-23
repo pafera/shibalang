@@ -1,0 +1,29 @@
+trait Shape {
+    type Unit
+    fn area(&self) -> i32
+    fn name(&self) -> i32
+    fn scale(&mut self, by: i32) -> i32
+    fn label(&self) -> i32 {
+        0
+    }
+}
+
+struct Square {
+    side: i32
+}
+
+impl Shape for Square { //~ E0740 15:1
+    fn area(&mut self) -> i32 { //~ E0742 16:5
+        self.side = 0
+        self.side
+    }
+    fn scale(&mut self, by: String) -> String { //~ E0742 20:5
+        by //~ E0742 20:5
+    }
+    fn extra(&self) -> i32 { //~ E0741 23:5
+        2
+    }
+}
+
+fn main() {
+}

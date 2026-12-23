@@ -1,0 +1,78 @@
+//! stdout:
+//! true
+//! true
+//! true true
+//! 0
+//! true
+//! 3
+// What rustc accepts next to a type too big for the target: one byte
+// below the bound, a pointer to such a type, an array of no bytes, a type or a
+// function nothing sizes or calls.
+use std::mem::size_of
+
+const TOP: usize = if usize::BITS == 64 {
+    1 << 61
+} else {
+    1 << 31
+}
+
+struct Big { x: [u64; TOP] }
+
+enum Fits {
+    A([u8; TOP - 2])
+    B
+}
+
+type Alias = [u8; TOP]
+
+const BELOW: usize = size_of::<[u8; TOP - 1]>()
+
+const NONE: Option<&Big> = None
+
+struct Table
+
+impl Table {
+    const UNUSED: usize = size_of::<[u8; TOP]>()
+}
+
+trait Sized2 {
+    const N: usize = size_of::<[u8; TOP]>()
+}
+
+impl Sized2 for u8 {
+    const N: usize = 3
+}
+
+fn uncalled() {
+    let _x: [u8; TOP] = todo()
+}
+
+fn uninstantiated<T>() -> usize {
+    size_of::<[T; TOP]>()
+}
+
+fn same(b: &Big) -> &Big {
+    &*b
+}
+
+fn length(b: &[u64; TOP]) -> usize {
+    b.len()
+}
+
+fn trait_const<T>() -> usize where T: Sized2 {
+    T::N
+}
+
+fn main() {
+    println("{}", BELOW == TOP - 1)
+    println("{}", size_of::<Fits>() == TOP - 1)
+    let word = size_of::<usize>()
+    println("{} {}", size_of::<&Big>() == word, size_of::<Option<&Big>>() == word)
+    println("{}", size_of::<[(); usize::MAX]>() + uninstantiated::<()>())
+    println("{}", NONE.is_none())
+    println("{}", trait_const::<u8>())
+    if NONE.is_some() {
+        println("{}", length(todo()))
+        let _ = same(todo())
+    }
+}

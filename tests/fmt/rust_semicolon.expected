@@ -1,0 +1,13 @@
+use std::collections::BTreeMap
+
+const X: i64 = 1
+
+struct U
+
+fn main() {
+    let a = X
+    let b = 2
+    let c = 3
+    println("{a} {b} {c}")
+    return
+}

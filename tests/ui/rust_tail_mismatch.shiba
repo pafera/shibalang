@@ -1,0 +1,17 @@
+// A tail of the wrong type is the mismatch it is; a value ending a body
+// that returns `()` is also `E0320`.
+fn wrong() -> i32 {
+    true
+//~ E0710 4:5
+}
+
+fn stray() {
+    1
+//~ E0320 9:5
+//~ E0710 9:5
+}
+
+fn main() {
+    println("{}", wrong())
+    stray()
+}

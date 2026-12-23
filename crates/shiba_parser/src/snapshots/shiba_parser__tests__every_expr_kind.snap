@@ -1,0 +1,1762 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"fn every_expression(x: i32, p: *const i32) {\\n    let lit = 42\\n    let path = LIMIT\\n    let unary = -x\\n    let binary = x + 1\\n    let assign = 0\\n    assign += 1\\n    let call = f(x)\\n    let method = x.abs()\\n    let field = s.x\\n    let tuple_field = pair.0\\n    let index = list[0]\\n    let tried = result?\\n    let cast = x as i64\\n    let reference = &x\\n    let mutable_reference = &mut x\\n    let deref = *p\\n    let tuple = (1, 2)\\n    let array = [1, 2]\\n    let repeat = [0; 4]\\n    let record = Point { x: 1 }\\n    let block = { 1 }\\n    let condition = if x { 1 } else { 0 }\\n    let matched = match x { _ => { } }\\n    let looping = loop { break }\\n    let whiling = while x { }\\n    let foring = for i in 0..x { }\\n    let closure = fn() { }\\n    let unsafe_block = unsafe { }\\n    let ranged = 0..x\\n    loop {\\n        continue\\n    }\\n    return x\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 145,
+      "span": "0:0..837",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Fn": {
+          "name": {
+            "name": "every_expression",
+            "span": "0:3..19"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:19..19"
+          },
+          "params": [
+            {
+              "Named": {
+                "name": {
+                  "name": "x",
+                  "span": "0:20..21"
+                },
+                "ty": {
+                  "id": 0,
+                  "span": "0:23..26",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "i32",
+                            "span": "0:23..26"
+                          }
+                        ],
+                        "span": "0:23..26"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:20..26"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "p",
+                  "span": "0:28..29"
+                },
+                "ty": {
+                  "id": 2,
+                  "span": "0:31..41",
+                  "kind": {
+                    "Ptr": [
+                      "Not",
+                      {
+                        "id": 1,
+                        "span": "0:38..41",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "i32",
+                                  "span": "0:38..41"
+                                }
+                              ],
+                              "span": "0:38..41"
+                            },
+                            []
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:28..41"
+              }
+            }
+          ],
+          "ret": null,
+          "where_": [],
+          "body": {
+            "id": 144,
+            "span": "0:43..837",
+            "stmts": [
+              {
+                "id": 5,
+                "span": "0:49..62",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 3,
+                      "span": "0:53..56",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "lit",
+                            "span": "0:53..56"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 4,
+                      "span": "0:59..61",
+                      "kind": {
+                        "Lit": {
+                          "Int": {
+                            "value": 42,
+                            "suffix": null
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 8,
+                "span": "0:66..83",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 6,
+                      "span": "0:70..74",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "path",
+                            "span": "0:70..74"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 7,
+                      "span": "0:77..82",
+                      "kind": {
+                        "Path": [
+                          {
+                            "segments": [
+                              {
+                                "name": "LIMIT",
+                                "span": "0:77..82"
+                              }
+                            ],
+                            "span": "0:77..82"
+                          },
+                          null
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 12,
+                "span": "0:87..102",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 9,
+                      "span": "0:91..96",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "unary",
+                            "span": "0:91..96"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 11,
+                      "span": "0:99..101",
+                      "kind": {
+                        "Unary": [
+                          "Neg",
+                          {
+                            "id": 10,
+                            "span": "0:100..101",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:100..101"
+                                    }
+                                  ],
+                                  "span": "0:100..101"
+                                },
+                                null
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 17,
+                "span": "0:106..125",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 13,
+                      "span": "0:110..116",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "binary",
+                            "span": "0:110..116"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 16,
+                      "span": "0:119..124",
+                      "kind": {
+                        "Binary": [
+                          "Add",
+                          {
+                            "id": 14,
+                            "span": "0:119..120",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:119..120"
+                                    }
+                                  ],
+                                  "span": "0:119..120"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 15,
+                            "span": "0:123..124",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 1,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 20,
+                "span": "0:129..144",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 18,
+                      "span": "0:133..139",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "assign",
+                            "span": "0:133..139"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 19,
+                      "span": "0:142..143",
+                      "kind": {
+                        "Lit": {
+                          "Int": {
+                            "value": 0,
+                            "suffix": null
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 24,
+                "span": "0:148..160",
+                "kind": {
+                  "Expr": {
+                    "id": 23,
+                    "span": "0:148..159",
+                    "kind": {
+                      "Assign": [
+                        "AddAssign",
+                        {
+                          "id": 21,
+                          "span": "0:148..154",
+                          "kind": {
+                            "Path": [
+                              {
+                                "segments": [
+                                  {
+                                    "name": "assign",
+                                    "span": "0:148..154"
+                                  }
+                                ],
+                                "span": "0:148..154"
+                              },
+                              null
+                            ]
+                          }
+                        },
+                        {
+                          "id": 22,
+                          "span": "0:158..159",
+                          "kind": {
+                            "Lit": {
+                              "Int": {
+                                "value": 1,
+                                "suffix": null
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "id": 29,
+                "span": "0:164..180",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 25,
+                      "span": "0:168..172",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "call",
+                            "span": "0:168..172"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 28,
+                      "span": "0:175..179",
+                      "kind": {
+                        "Call": [
+                          {
+                            "id": 26,
+                            "span": "0:175..176",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "f",
+                                      "span": "0:175..176"
+                                    }
+                                  ],
+                                  "span": "0:175..176"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          [
+                            {
+                              "id": 27,
+                              "span": "0:177..178",
+                              "kind": {
+                                "Path": [
+                                  {
+                                    "segments": [
+                                      {
+                                        "name": "x",
+                                        "span": "0:177..178"
+                                      }
+                                    ],
+                                    "span": "0:177..178"
+                                  },
+                                  null
+                                ]
+                              }
+                            }
+                          ]
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 33,
+                "span": "0:184..205",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 30,
+                      "span": "0:188..194",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "method",
+                            "span": "0:188..194"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 32,
+                      "span": "0:197..204",
+                      "kind": {
+                        "MethodCall": [
+                          {
+                            "id": 31,
+                            "span": "0:197..198",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:197..198"
+                                    }
+                                  ],
+                                  "span": "0:197..198"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "name": "abs",
+                            "span": "0:199..202"
+                          },
+                          null,
+                          []
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 37,
+                "span": "0:209..225",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 34,
+                      "span": "0:213..218",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "field",
+                            "span": "0:213..218"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 36,
+                      "span": "0:221..224",
+                      "kind": {
+                        "Field": [
+                          {
+                            "id": 35,
+                            "span": "0:221..222",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "s",
+                                      "span": "0:221..222"
+                                    }
+                                  ],
+                                  "span": "0:221..222"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "name": "x",
+                            "span": "0:223..224"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 41,
+                "span": "0:229..254",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 38,
+                      "span": "0:233..244",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "tuple_field",
+                            "span": "0:233..244"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 40,
+                      "span": "0:247..253",
+                      "kind": {
+                        "TupleField": [
+                          {
+                            "id": 39,
+                            "span": "0:247..251",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "pair",
+                                      "span": "0:247..251"
+                                    }
+                                  ],
+                                  "span": "0:247..251"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          0
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 46,
+                "span": "0:258..278",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 42,
+                      "span": "0:262..267",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "index",
+                            "span": "0:262..267"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 45,
+                      "span": "0:270..277",
+                      "kind": {
+                        "Index": [
+                          {
+                            "id": 43,
+                            "span": "0:270..274",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "list",
+                                      "span": "0:270..274"
+                                    }
+                                  ],
+                                  "span": "0:270..274"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 44,
+                            "span": "0:275..276",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 0,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 50,
+                "span": "0:282..302",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 47,
+                      "span": "0:286..291",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "tried",
+                            "span": "0:286..291"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 49,
+                      "span": "0:294..301",
+                      "kind": {
+                        "Try": {
+                          "id": 48,
+                          "span": "0:294..300",
+                          "kind": {
+                            "Path": [
+                              {
+                                "segments": [
+                                  {
+                                    "name": "result",
+                                    "span": "0:294..300"
+                                  }
+                                ],
+                                "span": "0:294..300"
+                              },
+                              null
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 55,
+                "span": "0:306..326",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 51,
+                      "span": "0:310..314",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "cast",
+                            "span": "0:310..314"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 54,
+                      "span": "0:317..325",
+                      "kind": {
+                        "Cast": [
+                          {
+                            "id": 52,
+                            "span": "0:317..318",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:317..318"
+                                    }
+                                  ],
+                                  "span": "0:317..318"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 53,
+                            "span": "0:322..325",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "i64",
+                                      "span": "0:322..325"
+                                    }
+                                  ],
+                                  "span": "0:322..325"
+                                },
+                                []
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 59,
+                "span": "0:330..349",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 56,
+                      "span": "0:334..343",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "reference",
+                            "span": "0:334..343"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 58,
+                      "span": "0:346..348",
+                      "kind": {
+                        "Ref": [
+                          "Not",
+                          {
+                            "id": 57,
+                            "span": "0:347..348",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:347..348"
+                                    }
+                                  ],
+                                  "span": "0:347..348"
+                                },
+                                null
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 63,
+                "span": "0:353..384",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 60,
+                      "span": "0:357..374",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "mutable_reference",
+                            "span": "0:357..374"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 62,
+                      "span": "0:377..383",
+                      "kind": {
+                        "Ref": [
+                          "Mut",
+                          {
+                            "id": 61,
+                            "span": "0:382..383",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:382..383"
+                                    }
+                                  ],
+                                  "span": "0:382..383"
+                                },
+                                null
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 67,
+                "span": "0:388..403",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 64,
+                      "span": "0:392..397",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "deref",
+                            "span": "0:392..397"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 66,
+                      "span": "0:400..402",
+                      "kind": {
+                        "Deref": {
+                          "id": 65,
+                          "span": "0:401..402",
+                          "kind": {
+                            "Path": [
+                              {
+                                "segments": [
+                                  {
+                                    "name": "p",
+                                    "span": "0:401..402"
+                                  }
+                                ],
+                                "span": "0:401..402"
+                              },
+                              null
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 72,
+                "span": "0:407..426",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 68,
+                      "span": "0:411..416",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "tuple",
+                            "span": "0:411..416"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 71,
+                      "span": "0:419..425",
+                      "kind": {
+                        "Tuple": [
+                          {
+                            "id": 69,
+                            "span": "0:420..421",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 1,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": 70,
+                            "span": "0:423..424",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 2,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 77,
+                "span": "0:430..449",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 73,
+                      "span": "0:434..439",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "array",
+                            "span": "0:434..439"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 76,
+                      "span": "0:442..448",
+                      "kind": {
+                        "Array": [
+                          {
+                            "id": 74,
+                            "span": "0:443..444",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 1,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": 75,
+                            "span": "0:446..447",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 2,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 82,
+                "span": "0:453..473",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 78,
+                      "span": "0:457..463",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "repeat",
+                            "span": "0:457..463"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 81,
+                      "span": "0:466..472",
+                      "kind": {
+                        "ArrayRepeat": [
+                          {
+                            "id": 79,
+                            "span": "0:467..468",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 0,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": 80,
+                            "span": "0:470..471",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 4,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 86,
+                "span": "0:477..505",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 83,
+                      "span": "0:481..487",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "record",
+                            "span": "0:481..487"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 85,
+                      "span": "0:490..504",
+                      "kind": {
+                        "StructLit": [
+                          {
+                            "segments": [
+                              {
+                                "name": "Point",
+                                "span": "0:490..495"
+                              }
+                            ],
+                            "span": "0:490..495"
+                          },
+                          null,
+                          [
+                            [
+                              {
+                                "name": "x",
+                                "span": "0:498..499"
+                              },
+                              {
+                                "id": 84,
+                                "span": "0:501..502",
+                                "kind": {
+                                  "Lit": {
+                                    "Int": {
+                                      "value": 1,
+                                      "suffix": null
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          ],
+                          null
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 91,
+                "span": "0:509..527",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 87,
+                      "span": "0:513..518",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "block",
+                            "span": "0:513..518"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 90,
+                      "span": "0:521..526",
+                      "kind": {
+                        "Block": {
+                          "id": 89,
+                          "span": "0:521..526",
+                          "stmts": [],
+                          "tail": {
+                            "id": 88,
+                            "span": "0:523..524",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 1,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 100,
+                "span": "0:531..569",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 92,
+                      "span": "0:535..544",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "condition",
+                            "span": "0:535..544"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 99,
+                      "span": "0:547..568",
+                      "kind": {
+                        "If": [
+                          {
+                            "id": 93,
+                            "span": "0:550..551",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:550..551"
+                                    }
+                                  ],
+                                  "span": "0:550..551"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 95,
+                            "span": "0:552..557",
+                            "stmts": [],
+                            "tail": {
+                              "id": 94,
+                              "span": "0:554..555",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 1,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": 98,
+                            "span": "0:563..568",
+                            "kind": {
+                              "Block": {
+                                "id": 97,
+                                "span": "0:563..568",
+                                "stmts": [],
+                                "tail": {
+                                  "id": 96,
+                                  "span": "0:565..566",
+                                  "kind": {
+                                    "Lit": {
+                                      "Int": {
+                                        "value": 0,
+                                        "suffix": null
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 106,
+                "span": "0:573..608",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 101,
+                      "span": "0:577..584",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "matched",
+                            "span": "0:577..584"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 105,
+                      "span": "0:587..607",
+                      "kind": {
+                        "Match": [
+                          {
+                            "id": 102,
+                            "span": "0:593..594",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:593..594"
+                                    }
+                                  ],
+                                  "span": "0:593..594"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          [
+                            {
+                              "pat": {
+                                "id": 103,
+                                "span": "0:597..598",
+                                "kind": "Wild"
+                              },
+                              "guard": null,
+                              "body": {
+                                "id": 104,
+                                "span": "0:602..605",
+                                "stmts": [],
+                                "tail": null
+                              },
+                              "span": "0:597..605"
+                            }
+                          ]
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 111,
+                "span": "0:612..641",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 107,
+                      "span": "0:616..623",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "looping",
+                            "span": "0:616..623"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 110,
+                      "span": "0:626..640",
+                      "kind": {
+                        "Loop": [
+                          null,
+                          {
+                            "id": 109,
+                            "span": "0:631..640",
+                            "stmts": [],
+                            "tail": {
+                              "id": 108,
+                              "span": "0:633..638",
+                              "kind": {
+                                "Break": [
+                                  null,
+                                  null
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 116,
+                "span": "0:645..671",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 112,
+                      "span": "0:649..656",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "whiling",
+                            "span": "0:649..656"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 115,
+                      "span": "0:659..670",
+                      "kind": {
+                        "While": [
+                          null,
+                          {
+                            "id": 113,
+                            "span": "0:665..666",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:665..666"
+                                    }
+                                  ],
+                                  "span": "0:665..666"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 114,
+                            "span": "0:667..670",
+                            "stmts": [],
+                            "tail": null
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 124,
+                "span": "0:675..706",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 117,
+                      "span": "0:679..685",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "foring",
+                            "span": "0:679..685"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 123,
+                      "span": "0:688..705",
+                      "kind": {
+                        "For": [
+                          null,
+                          {
+                            "id": 118,
+                            "span": "0:692..693",
+                            "kind": {
+                              "Bind": [
+                                "No",
+                                "Not",
+                                {
+                                  "name": "i",
+                                  "span": "0:692..693"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          {
+                            "id": 121,
+                            "span": "0:697..701",
+                            "kind": {
+                              "Range": [
+                                {
+                                  "id": 119,
+                                  "span": "0:697..698",
+                                  "kind": {
+                                    "Lit": {
+                                      "Int": {
+                                        "value": 0,
+                                        "suffix": null
+                                      }
+                                    }
+                                  }
+                                },
+                                {
+                                  "id": 120,
+                                  "span": "0:700..701",
+                                  "kind": {
+                                    "Path": [
+                                      {
+                                        "segments": [
+                                          {
+                                            "name": "x",
+                                            "span": "0:700..701"
+                                          }
+                                        ],
+                                        "span": "0:700..701"
+                                      },
+                                      null
+                                    ]
+                                  }
+                                },
+                                false
+                              ]
+                            }
+                          },
+                          {
+                            "id": 122,
+                            "span": "0:702..705",
+                            "stmts": [],
+                            "tail": null
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 128,
+                "span": "0:710..733",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 125,
+                      "span": "0:714..721",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "closure",
+                            "span": "0:714..721"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 127,
+                      "span": "0:724..732",
+                      "kind": {
+                        "Closure": [
+                          false,
+                          [],
+                          null,
+                          {
+                            "id": 126,
+                            "span": "0:729..732",
+                            "stmts": [],
+                            "tail": null
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 132,
+                "span": "0:737..767",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 129,
+                      "span": "0:741..753",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "unsafe_block",
+                            "span": "0:741..753"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 131,
+                      "span": "0:756..766",
+                      "kind": {
+                        "Unsafe": {
+                          "id": 130,
+                          "span": "0:763..766",
+                          "stmts": [],
+                          "tail": null
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 137,
+                "span": "0:771..789",
+                "kind": {
+                  "Let": [
+                    {
+                      "id": 133,
+                      "span": "0:775..781",
+                      "kind": {
+                        "Bind": [
+                          "No",
+                          "Not",
+                          {
+                            "name": "ranged",
+                            "span": "0:775..781"
+                          },
+                          null
+                        ]
+                      }
+                    },
+                    null,
+                    {
+                      "id": 136,
+                      "span": "0:784..788",
+                      "kind": {
+                        "Range": [
+                          {
+                            "id": 134,
+                            "span": "0:784..785",
+                            "kind": {
+                              "Lit": {
+                                "Int": {
+                                  "value": 0,
+                                  "suffix": null
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "id": 135,
+                            "span": "0:787..788",
+                            "kind": {
+                              "Path": [
+                                {
+                                  "segments": [
+                                    {
+                                      "name": "x",
+                                      "span": "0:787..788"
+                                    }
+                                  ],
+                                  "span": "0:787..788"
+                                },
+                                null
+                              ]
+                            }
+                          },
+                          false
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": 141,
+                "span": "0:793..823",
+                "kind": {
+                  "Expr": {
+                    "id": 140,
+                    "span": "0:793..822",
+                    "kind": {
+                      "Loop": [
+                        null,
+                        {
+                          "id": 139,
+                          "span": "0:798..822",
+                          "stmts": [],
+                          "tail": {
+                            "id": 138,
+                            "span": "0:808..816",
+                            "kind": {
+                              "Continue": null
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "tail": {
+              "id": 143,
+              "span": "0:827..835",
+              "kind": {
+                "Return": {
+                  "id": 142,
+                  "span": "0:834..835",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "x",
+                            "span": "0:834..835"
+                          }
+                        ],
+                        "span": "0:834..835"
+                      },
+                      null
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "is_unsafe": false,
+          "abi": null,
+          "span": "0:0..837"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

@@ -1,0 +1,147 @@
+//! windows: skip asserts env::current_dir().is_absolute(); std::path::Path::is_absolute is Unix-only (leading "/") until std gets Windows paths
+//! stdout:
+//! 3 9
+//! 9
+//! 2
+//! 1 4 7
+//! 4 1.5 9223372036854775807
+//! hello 5 false
+//! line=one
+//! line=two
+//! line=three
+//! 6 "alpha\n"
+//! 0
+//! 5
+//! 0
+//! here
+//! true
+//! true
+//! exit: 0
+// `BinaryHeap`, the C type aliases, `OsStr`/`OsString`, `BufReader`/`BufWriter`
+// and `std::env`'s three new calls. The `chdir` case writes a file by a
+// relative name and reads it back by the absolute one, so no path is printed.
+
+use std::cell::RefCell
+use std::collections::BinaryHeap
+use std::env
+use std::ffi
+use std::fs
+use std::io
+use std::rc::Rc
+use std::time::SystemTime
+
+struct Text {
+    bytes: Vec<u8>
+    position: usize
+}
+
+impl io::Read for Text {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let left = self.bytes.len() - self.position
+        if left == 0 {
+            return Ok(0)
+        }
+        let mut take = left
+        if take > buffer.len() {
+            take = buffer.len()
+        }
+        let mut index = 0
+        while index < take {
+            buffer[index] = self.bytes.as_slice()[self.position + index]
+            index = index + 1
+        }
+        self.position += take
+        Ok(take)
+    }
+}
+
+struct Sink {
+    target: Rc<RefCell<Vec<u8>>>
+}
+
+impl io::Write for Sink {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let mut store = self.target.borrow_mut()
+        store.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+fn text(bytes: &str) -> Text {
+    Text { bytes: bytes.as_bytes().to_vec(), position: 0 }
+}
+
+fn main() {
+    let mut heap: BinaryHeap<i64> = BinaryHeap::new()
+    heap.push(3)
+    heap.push(9)
+    heap.push(5)
+    println("{} {}", heap.len(), *heap.peek().unwrap())
+    println("{}", heap.pop().unwrap())
+    let mut counted = 0
+    for value in heap.iter() {
+        counted = counted + 1
+    }
+    println("{counted}")
+    let mut items: Vec<i64> = Vec::new()
+    items.push(4)
+    items.push(1)
+    items.push(7)
+    let sorted = BinaryHeap::from(items).into_sorted_vec()
+    println(
+        "{} {} {}",
+        sorted.as_slice()[0],
+        sorted.as_slice()[1],
+        sorted.as_slice()[2],
+    )
+    let width: ffi::CInt = 4
+    let ratio: ffi::CDouble = 1.5
+    println("{width} {ratio} {}", i64::MAX)
+    let name = ffi::OsString::from_bytes("hello".as_bytes())
+    println(
+        "{} {} {}",
+        name.to_str().unwrap(),
+        name.as_os_str().len(),
+        name.as_os_str().is_empty(),
+    )
+    let mut lines = io::BufReader::new(text("one\ntwo\nthree")).lines()
+    loop {
+        match lines.next() {
+            Some(line) => {
+                println("line={}", line.unwrap())
+            }
+            None => {
+                break
+            }
+        }
+    }
+    let mut reader = io::BufReader::new(text("alpha\nbeta"))
+    let mut first = String::new()
+    let count = reader.read_line(&mut first).unwrap()
+    println("{count} {first:?}")
+    let store: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()))
+    let mut writer = io::BufWriter::new(Sink { target: store.clone() })
+    writer.write_all("hello".as_bytes()).unwrap()
+    println("{}", store.borrow().len())
+    writer.flush().unwrap()
+    println("{}", store.borrow().len())
+    let input = io::stdin()
+    let locked = input.lock()
+    println("{}", input.fd())
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_env_{stamp}")
+    fs::create_dir_all(root.as_str()).unwrap()
+    env::set_current_dir(root.as_str()).unwrap()
+    fs::write("marker.txt", "here").unwrap()
+    let placed = format("{root}/marker.txt")
+    println("{}", fs::read_to_string(placed.as_str()).unwrap())
+    let mut saw_path = false
+    for (name, _) in env::vars() {
+        if name == "PATH" {
+            saw_path = true
+        }
+    }
+    println("{saw_path}")
+    println("{}", env::current_dir().unwrap().is_absolute())
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

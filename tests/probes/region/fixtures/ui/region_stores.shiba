@@ -1,0 +1,16 @@
+// What a place holds is what is put in it, and a
+// place behind `&mut` or a `Cell` keeps its type's lifetimes exactly.
+use std::cell::{Cell, RefCell}
+use std::collections::HashMap
+use std::sync::Mutex
+static M: Mutex<Vec<&str>> = Mutex::new(Vec::new())
+
+fn in_static(s: &str) { M.lock().unwrap().push(s) } //~ E0805 8:25
+fn collected(v: &Vec<String>) -> &'static String { let w: Vec<&'static String> = v.iter().collect(); w[0] } //~ E0805 9:82
+fn threaded(v: &Vec<String>) { let w: Vec<&'static String> = v.iter().collect(); std::thread::spawn(move fn() { println("{}", w[0]) }); } //~ E0805 10:62
+fn entry() -> usize { let mut m: HashMap<i64, &str> = HashMap::new(); { let s = String::from("z"); m.entry(1).or_insert(s.as_str()); }; m.len() } //~ E0805 11:121
+fn vec<'a, 'b>(v: &'b mut Vec<&'a str>) -> &'b mut Vec<&'static str> { v } //~ E0805 12:72
+fn cell<'a>(c: &Cell<&'static str>, s: &'a str) { let d: &Cell<&'a str> = c; d.set(s) } //~ E0805 13:75
+fn refcell<'a>(c: &RefCell<&'static str>, s: &'a str) { let d: &RefCell<&'a str> = c; *d.borrow_mut() = s } //~ E0805 14:84
+fn cells<'a>(x: Vec<Cell<&'static str>>) -> Vec<Cell<&'a str>> { x } //~ E0805 15:64
+fn main() {}

@@ -1,0 +1,72 @@
+# `cargo nextest run --profile quick` (or `sh scripts/ci.sh quick`): the suite
+# without its costliest differentials, for iterating. Measured 125 s and
+# 1,611 CPU-s against 315 s and 3,599 CPU-s for everything. The full suite
+# still gates a merge.
+[profile.quick]
+default-filter = '''
+not (
+    test(fix_on_every_fixture)
+    | test(through_llvm_with_lto)
+    | test(every_wasm_fixture)
+    | test(fe_fmt_roundtrip)
+    | test(/^sanitize::/)
+    | test(/^packages::canonical_and_green::(image|pdf|html2text)$/)
+)
+'''
+
+# A wedged test is killed, not waited on. The slowest legit tests took
+# 239-268 s in a loaded run (`run::every_fixture_*::shard_2`,
+# `fz_mutation::mutated_fixtures_never_crash_the_compiler`); every other test
+# is under 120 s. A test reports SLOW each 60 s and is killed at 10 min; the
+# heavy ones at 20 min. `quick` inherits both.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.default.overrides]]
+filter = 'test(/^run::every_/) | test(/^fz_/)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# On Windows one `fix_property` shard costs 872 CPU-s (256 s alone, four threads); the four run together in the
+# gate and passed 10 min. `lazy_select_..` (299 s loaded, then over 600 s) and `borrowck_work_..` (597 s) sit at the
+# limit too. CPU-bound, not wedged.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(/^fix_property::fix_on_every_fixture/) | test(=lazy::tests::lazy_select_loads_every_std_module_mono_reaches) | test(=tests::borrowck_work_grows_linearly_with_the_body)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The package suites each spawn `shibac test` and the http one times sockets
+# (a cancel p95 under 50 ms): at load 15-20 it failed once, 21 s alone and 2x
+# 172 passed under 32 busy loops. Four at a time keeps the machine's load down.
+[test-groups.packages]
+max-threads = 4
+
+[[profile.default.overrides]]
+filter = 'test(/^packages::canonical_and_green::/)'
+test-group = 'packages'
+
+# On Windows http runs alone. Its cancel limit (p95 under 50 ms) holds three times out of three on a quiet
+# 8-thread machine and is 52-250 ms beside the rest of the suite, so there it would measure the suite.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(=packages::canonical_and_green::http)'
+threads-required = 'num-test-threads'
+
+# The longest tests start first. Unordered, `shibac::main`'s ran last:
+# the 4 `fix_property` shards (~220 s each in the suite) began at ~230 s and
+# CPU sat 60% idle from 240 s on, the daemon and eval tests waiting on
+# processes, not cores. Higher runs first; the rest keep their order.
+# Measured 599 s unordered, 376-393 s with both tiers.
+[[profile.default.overrides]]
+filter = 'test(/^fix_property::fix_on_every_fixture/) | test(=eval::fake_model_run_reports_exact_metrics) | test(=daemon::served_builds_match_in_process_ones) | test(=daemon::a_served_test_changed_matches_an_in_process_one) | test(/^checkspeed::/)'
+priority = 100
+
+# Four at a time, so they need a head start: after a compiler edit every package rebuilds (637 s summed), and
+# queued last they ran alone for 130 s. `http` times sockets: it stays last, where the machine is quieter.
+[[profile.default.overrides]]
+filter = 'test(/^packages::canonical_and_green::/) & !test(=packages::canonical_and_green::http)'
+priority = 95
+
+# The CPU-bound fixture loops fill the cores the tier above leaves idle.
+[[profile.default.overrides]]
+filter = 'test(/^run::every_/) | test(/^lazy::tests::/) | test(/^packages::canonical_and_green::(image|audio|cli)$/)'
+priority = 90

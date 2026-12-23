@@ -1,0 +1,11 @@
+// A struct literal names a struct.
+enum E { A }
+
+type Pr = (u8, u8)
+
+fn main() {
+    let e = E {}
+//~ E0701 7:13
+    let p = Pr {}
+//~ E0701 9:13
+}

@@ -1,0 +1,16 @@
+// One mismatch per mistake, and no inference variable in the message.
+
+fn f() -> i32 {
+    let x: i32 = "s" //~ E0710 4:18
+    x
+}
+
+fn main() {
+    let n = 5
+    if n { //~ E0710 10:8
+        println("{}", f())
+    }
+    while 1 { //~ E0710 13:11
+    }
+    let b = 2 && true //~ E0710 15:13
+}

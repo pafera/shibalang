@@ -1,0 +1,36 @@
+// A closure writing through a captured raw pointer does not write the pointer.
+struct S {
+    x: i32
+}
+
+fn ok_write(p: *mut i32) {
+    let c = fn() { unsafe { *p = 1 } }
+    c()
+    c()
+}
+
+fn ok_field(s: *mut S) {
+    let c = fn() { unsafe { (*s).x = 1 } }
+    c()
+}
+
+fn ok_move(p: *mut i32) {
+    let c = move fn() { unsafe { *p = 1 } }
+    c()
+}
+
+fn ok_through_ref(pp: &mut *mut i32) {
+    let c = fn() { unsafe { **pp = 1 } }
+    c()
+}
+
+fn bad_const(p: *const i32) {
+    let c = fn() { unsafe { *p = 1 } } //~ E0809 28:29
+    c()
+}
+
+fn bad_assign(mut p: *mut i32, q: *mut i32) {
+    let c = fn() { p = q }
+    c() //~ E0809 34:5
+//~ fix: mut
+}

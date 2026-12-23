@@ -1,0 +1,47 @@
+//! stdout:
+//! three three three three three
+//! exit: 0
+// An `eq` that changes its answer: the entry still writes its own slot.
+use std::cell::Cell
+use std::collections::Entry
+use std::collections::Map
+use std::hash::Hash
+use std::hash::Hasher
+use std::rc::Rc
+
+struct K {
+    n: i64
+    same: Rc<Cell<bool>>
+}
+
+impl Hash for K {
+    fn hash<H>(&self, h: &mut H) where H: Hasher {
+        h.write_u8(1)
+    }
+}
+
+impl PartialEq for K {
+    fn eq(&self, o: &K) -> bool {
+        self.n == o.n || self.same.get()
+    }
+}
+
+impl Eq for K {}
+
+fn main() {
+    let f = Rc::new(Cell::new(false))
+    let mut m: Map<K, String> = Map::new()
+    m.insert(K { n: 1, same: f.clone() }, "one one one one one one one one".to_string())
+    m.insert(K { n: 2, same: f.clone() }, "two two two two two two two two".to_string())
+    let gone = m.remove(&K { n: 2, same: f.clone() })
+    drop(gone)
+    match m.entry(K { n: 3, same: f.clone() }) {
+        Entry::Vacant(e) => {
+            f.set(true)
+            let r = e.insert("three three three three three".to_string())
+            println("{r}")
+            r.push_str("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+        }
+        Entry::Occupied(_) => println("occ")
+    }
+}

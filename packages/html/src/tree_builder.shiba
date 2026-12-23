@@ -1,0 +1,2510 @@
+//! The HTML5 tree builder: a port of html5ever 0.38's `tree_builder/mod.rs` and
+//! `rules.rs` (document parsing; no fragment context, scripting off, as
+//! html2text 0.16.7 runs it), building a `Dom` the way html2text's rcdom does.
+use pkg::atoms_table::Atom
+use pkg::dom::Attr
+use pkg::dom::Dom
+use pkg::dom::NodeId
+use pkg::dom::NodeOrText
+use pkg::dom::Ns
+use pkg::dom::QualName
+use pkg::dom::QuirksMode
+use pkg::tb_data::adjust_foreign_attribute
+use pkg::tb_data::adjust_svg_attribute
+use pkg::tb_data::adjust_svg_tag_name
+use pkg::tb_data::doctype_quirks
+use pkg::tokenizer::atom_of
+use pkg::types::RawKind
+use pkg::types::Tag
+use pkg::types::TagKind
+use pkg::types::Token
+use pkg::types::TokenSink
+use pkg::types::TokenSinkResult
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InsertionMode {
+    Initial
+    BeforeHtml
+    BeforeHead
+    InHead
+    InHeadNoscript
+    AfterHead
+    InBody
+    Text
+    InTable
+    InTableText
+    InCaption
+    InColumnGroup
+    InTableBody
+    InRow
+    InCell
+    InTemplate
+    AfterBody
+    InFrameset
+    AfterFrameset
+    AfterAfterBody
+    AfterAfterFrameset
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SplitStatus {
+    NotSplit
+    Whitespace
+    NotWhitespace
+}
+
+/// A tag as the tree builder sees it: attributes carry qualified names.
+#[derive(Clone, Debug)]
+struct TbTag {
+    kind: TagKind
+    name: String
+    atom: Atom
+    self_closing: bool
+    attrs: Vec<Attr>
+}
+
+impl TbTag {
+    fn is_start(&self) -> bool {
+        self.kind == TagKind::StartTag
+    }
+    fn is_end(&self) -> bool {
+        self.kind == TagKind::EndTag
+    }
+    /// `equiv_modulo_attr_order` (names are unique per tag, so a multiset test).
+    fn equiv(&self, other: &TbTag) -> bool {
+        if self.kind != other.kind || self.name != other.name ||
+            self.attrs.len() != other.attrs.len() {
+            return false
+        }
+        for a in &self.attrs {
+            let mut found = false
+            for b in &other.attrs {
+                if a.name == b.name && a.value == b.value {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                return false
+            }
+        }
+        true
+    }
+    /// The value of the first no-namespace attribute called `name`.
+    fn get_attribute(&self, name: &str) -> Option<&String> {
+        for a in &self.attrs {
+            if a.name.ns == Ns::None && a.name.local == name {
+                return Some(&a.value)
+            }
+        }
+        None
+    }
+}
+
+enum TbToken {
+    Tag(TbTag)
+    Comment(String)
+    Characters(SplitStatus, String)
+    NullCharacter
+    Eof
+}
+
+enum ProcessResult {
+    Done
+    DoneAckSelfClosing
+    SplitWhitespace(String)
+    Reprocess(InsertionMode, TbToken)
+    Script
+    ToPlaintext
+    ToRawData(RawKind)
+    EncodingIndicator(String)
+}
+
+enum FormatEntry {
+    Element(NodeId, TbTag)
+    Marker
+}
+
+enum InsertionPoint {
+    LastChild(NodeId)
+    TableFosterParenting(NodeId, NodeId)
+}
+
+enum Bookmark {
+    Replace(NodeId)
+    InsertAfter(NodeId)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Default
+    ListItem
+    Button
+    Table
+}
+
+fn is_ascii_ws(c: char) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0C'
+}
+
+fn any_not_whitespace(s: &str) -> bool {
+    for b in s.as_bytes() {
+        let c = *b
+        if !(c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 0x0C) {
+            return true
+        }
+    }
+    false
+}
+
+fn mathml_text_integration_point(ns: Ns, a: Atom) -> bool {
+    ns == Ns::MathMl &&
+        match a {
+            Atom::Mi | Atom::Mo | Atom::Mn | Atom::Ms | Atom::Mtext => true
+            _ => false
+        }
+}
+
+fn svg_html_integration_point(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Svg &&
+        match a {
+            Atom::Foreignobject | Atom::Desc | Atom::Title => true
+            _ => false
+        }
+}
+
+fn html_default_scope(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html &&
+        match a {
+            Atom::Applet | Atom::Caption | Atom::Html | Atom::Table | Atom::Td | Atom::Th | Atom::Marquee | Atom::Object | Atom::Select | Atom::Template => true
+            _ => false
+        }
+}
+
+fn scope_set(scope: Scope, ns: Ns, a: Atom) -> bool {
+    match scope {
+        Scope::Default => html_default_scope(ns, a) || mathml_text_integration_point(ns, a) ||
+            svg_html_integration_point(ns, a)
+        Scope::ListItem => (ns == Ns::Html && (a == Atom::Ol || a == Atom::Ul)) ||
+            scope_set(Scope::Default, ns, a)
+        Scope::Button => (ns == Ns::Html && a == Atom::Button) || scope_set(Scope::Default, ns, a)
+        Scope::Table => ns == Ns::Html &&
+            (a == Atom::Html || a == Atom::Table || a == Atom::Template)
+    }
+}
+
+fn table_body_context(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html &&
+        match a {
+            Atom::Tbody | Atom::Tfoot | Atom::Thead | Atom::Template | Atom::Html => true
+            _ => false
+        }
+}
+
+fn table_row_context(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html && (a == Atom::Tr || a == Atom::Template || a == Atom::Html)
+}
+
+fn td_th(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html && (a == Atom::Td || a == Atom::Th)
+}
+
+fn cursory_implied_end(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html &&
+        match a {
+            Atom::Dd | Atom::Dt | Atom::Li | Atom::Option | Atom::Optgroup | Atom::P | Atom::Rb | Atom::Rp | Atom::Rt | Atom::Rtc => true
+            _ => false
+        }
+}
+
+fn thorough_implied_end(ns: Ns, a: Atom) -> bool {
+    cursory_implied_end(ns, a) ||
+        (ns == Ns::Html &&
+            match a {
+                Atom::Caption | Atom::Colgroup | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr => true
+                _ => false
+            })
+}
+
+fn heading_tag(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html &&
+        match a {
+            Atom::H1 | Atom::H2 | Atom::H3 | Atom::H4 | Atom::H5 | Atom::H6 => true
+            _ => false
+        }
+}
+
+fn special_tag(ns: Ns, a: Atom) -> bool {
+    ns == Ns::Html &&
+        match a {
+            Atom::Address | Atom::Applet | Atom::Area | Atom::Article | Atom::Aside | Atom::Base | Atom::Basefont | Atom::Bgsound | Atom::Blockquote | Atom::Body | Atom::Br | Atom::Button | Atom::Caption | Atom::Center | Atom::Col | Atom::Colgroup | Atom::Dd | Atom::Details | Atom::Dir | Atom::Div | Atom::Dl | Atom::Dt | Atom::Embed | Atom::Fieldset | Atom::Figcaption | Atom::Figure | Atom::Footer | Atom::Form | Atom::Frame | Atom::Frameset | Atom::H1 | Atom::H2 | Atom::H3 | Atom::H4 | Atom::H5 | Atom::H6 | Atom::Head | Atom::Header | Atom::Hgroup | Atom::Hr | Atom::Html | Atom::Iframe | Atom::Img | Atom::Input | Atom::Isindex | Atom::Li | Atom::Link | Atom::Listing | Atom::Main | Atom::Marquee | Atom::Menu | Atom::Meta | Atom::Nav | Atom::Noembed | Atom::Noframes | Atom::Noscript | Atom::Object | Atom::Ol | Atom::P | Atom::Param | Atom::Plaintext | Atom::Pre | Atom::Script | Atom::Section | Atom::Select | Atom::Source | Atom::Style | Atom::Summary | Atom::Table | Atom::Tbody | Atom::Td | Atom::Template | Atom::Textarea | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Title | Atom::Tr | Atom::Track | Atom::Ul | Atom::Wbr | Atom::Xmp => true
+            _ => false
+        }
+}
+
+fn is_charset_at(b: &[u8], pos: usize) -> bool {
+    let w = b"charset"
+    for i in 0..7 {
+        let c = b[pos + i]
+        let l = if c >= b'A' && c <= b'Z' {
+            c + 32
+        } else {
+            c
+        }
+        if l != w[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// `extract_a_character_encoding_from_a_meta_element`. html5ever indexes past the
+/// end when `charset` (plus spaces) ends the value and panics; that is `None` here.
+pub(package) fn extract_meta_encoding(input: &str) -> Option<String> {
+    let b = input.as_bytes()
+    let n = b.len()
+    let mut pos = 0
+    loop {
+        loop {
+            if pos + 7 > n {
+                return None
+            }
+            if is_charset_at(b, pos) {
+                break
+            }
+            pos += 1
+        }
+        pos += 7
+        while pos < n && is_ascii_ws(b[pos] as char) {
+            pos += 1
+        }
+        if pos >= n {
+            return None
+        }
+        if b[pos] == b'=' {
+            break
+        }
+    }
+    pos += 1
+    while pos < n && is_ascii_ws(b[pos] as char) {
+        pos += 1
+    }
+    if pos >= n {
+        return None
+    }
+    let q = b[pos]
+    if q == b'"' || q == b'\'' {
+        let mut e = pos + 1
+        while e < n && b[e] != q {
+            e += 1
+        }
+        if e >= n {
+            return None
+        }
+        return Some(String::from_utf8_lossy(&b[pos + 1..e]))
+    }
+    let mut e = pos
+    while e < n && !is_ascii_ws(b[e] as char) && b[e] != b';' {
+        e += 1
+    }
+    Some(String::from_utf8_lossy(&b[pos..e]))
+}
+
+fn convert_tag(t: Tag) -> TbTag {
+    let mut attrs: Vec<Attr> = Vec::with_capacity(t.attrs.len())
+    for a in t.attrs {
+        attrs.push(Attr { name: QualName::plain(a.name), value: a.value })
+    }
+    TbTag { kind: t.kind, name: t.name, atom: t.atom, self_closing: t.self_closing, attrs }
+}
+
+const ATOM_COUNT: usize = 125
+
+/// The tree builder; it is the tokenizer's `TokenSink`.
+pub struct TreeBuilder {
+    pub(package) dom: Dom
+    mode: InsertionMode
+    orig_mode: Option<InsertionMode>
+    template_modes: Vec<InsertionMode>
+    pending_table_text: Vec<(SplitStatus, String)>
+    quirks_mode: QuirksMode
+    open_elems: Vec<NodeId>
+    /// HTML elements on `open_elems` per atom: a name absent from the stack is not in scope.
+    open_counts: Vec<u32>
+    active_formatting: Vec<FormatEntry>
+    head_elem: Option<NodeId>
+    form_elem: Option<NodeId>
+    frameset_ok: bool
+    ignore_lf: bool
+    foster_parenting: bool
+    /// Steps per insertion mode (index 21: foreign content), for the coverage test.
+    pub(package) mode_hits: Vec<u64>
+}
+
+impl TreeBuilder {
+    pub fn new() -> TreeBuilder {
+        TreeBuilder {
+            dom: Dom::new(),
+            mode: InsertionMode::Initial,
+            orig_mode: None,
+            template_modes: Vec::new(),
+            pending_table_text: Vec::new(),
+            quirks_mode: QuirksMode::NoQuirks,
+            open_elems: Vec::new(),
+            open_counts: vec![0; ATOM_COUNT],
+            active_formatting: Vec::new(),
+            head_elem: None,
+            form_elem: None,
+            frameset_ok: true,
+            ignore_lf: false,
+            foster_parenting: false,
+            mode_hits: vec![0; 22],
+        }
+    }
+    pub fn into_dom(self) -> Dom {
+        self.dom
+    }
+    // ---- the stack of open elements (counts kept in step) ----
+    fn count(&mut self, id: NodeId, up: bool) {
+        let (ns, a) = self.dom.ns_atom(id)
+        if ns == Ns::Html {
+            let i = a.index()
+            if up {
+                self.open_counts[i] += 1
+            } else {
+                self.open_counts[i] -= 1
+            }
+        }
+    }
+    fn push(&mut self, id: NodeId) {
+        self.count(id, true)
+        self.open_elems.push(id)
+    }
+    fn pop(&mut self) -> Option<NodeId> {
+        let id = self.open_elems.pop()?
+        self.count(id, false)
+        Some(id)
+    }
+    fn truncate(&mut self, n: usize) {
+        while self.open_elems.len() > n {
+            self.pop()
+        }
+    }
+    fn stack_remove(&mut self, i: usize) {
+        let id = self.open_elems.remove(i)
+        self.count(id, false)
+    }
+    fn stack_insert(&mut self, i: usize, id: NodeId) {
+        self.count(id, true)
+        self.open_elems.insert(i, id)
+    }
+    fn stack_set(&mut self, i: usize, id: NodeId) {
+        let old = self.open_elems[i]
+        self.count(old, false)
+        self.count(id, true)
+        self.open_elems[i] = id
+    }
+    fn stack_position(&self, id: NodeId) -> Option<usize> {
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            if self.open_elems[i] == id {
+                return Some(i)
+            }
+        }
+        None
+    }
+    fn remove_from_stack(&mut self, id: NodeId) {
+        if let Some(i) = self.stack_position(id) {
+            self.stack_remove(i)
+        }
+    }
+    // ---- names ----
+    /// The current node; the document (no element) when the stack is empty.
+    fn current_node(&self) -> NodeId {
+        match self.open_elems.last() {
+            Some(&id) => id
+            None => self.dom.document()
+        }
+    }
+    fn html_elem_named(&self, id: NodeId, a: Atom) -> bool {
+        self.dom.ns_atom(id) == (Ns::Html, a)
+    }
+    /// `html_elem_named` for a tag name, which may be outside the atom table.
+    fn html_elem_named_tag(&self, id: NodeId, a: Atom, name: &str) -> bool {
+        let (ns, ea) = self.dom.ns_atom(id)
+        if ns != Ns::Html {
+            return false
+        }
+        if a != Atom::Other {
+            ea == a
+        } else {
+            ea == Atom::Other && self.dom.local_name(id) == name
+        }
+    }
+    fn current_node_named(&self, a: Atom) -> bool {
+        self.html_elem_named(self.current_node(), a)
+    }
+    fn in_html_elem_named(&self, a: Atom) -> bool {
+        self.open_counts[a.index()] > 0
+    }
+    fn in_scope_named(&self, scope: Scope, a: Atom) -> bool {
+        if !self.in_html_elem_named(a) {
+            return false
+        }
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let (ns, ea) = self.dom.ns_atom(self.open_elems[i])
+            if ns == Ns::Html && ea == a {
+                return true
+            }
+            if scope_set(scope, ns, ea) {
+                return false
+            }
+        }
+        false
+    }
+    fn in_scope_node(&self, scope: Scope, id: NodeId) -> bool {
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let e = self.open_elems[i]
+            if e == id {
+                return true
+            }
+            let (ns, ea) = self.dom.ns_atom(e)
+            if scope_set(scope, ns, ea) {
+                return false
+            }
+        }
+        false
+    }
+    /// In scope: an element of `set` (0 headings, 1 td/th, 2 table/tbody/tfoot).
+    fn in_scope_set(&self, scope: Scope, set: u32) -> bool {
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let (ns, ea) = self.dom.ns_atom(self.open_elems[i])
+            let hit = match set {
+                0 => heading_tag(ns, ea)
+                1 => td_th(ns, ea)
+                _ => ns == Ns::Html && (ea == Atom::Table || ea == Atom::Tbody || ea == Atom::Tfoot)
+            }
+            if hit {
+                return true
+            }
+            if scope_set(scope, ns, ea) {
+                return false
+            }
+        }
+        false
+    }
+    // ---- implied end tags, popping ----
+    /// Pop while the current node is in `set` (0 cursory, 1 thorough, 2 cursory
+    /// except `except`).
+    fn generate_implied_end(&mut self, set: u32, except: Atom) {
+        loop {
+            let Some(&last) = self.open_elems.last() else {
+                return
+            }
+            let (ns, a) = self.dom.ns_atom(last)
+            let hit = match set {
+                0 => cursory_implied_end(ns, a)
+                1 => thorough_implied_end(ns, a)
+                _ => cursory_implied_end(ns, a) && !(ns == Ns::Html && a == except)
+            }
+            if !hit {
+                return
+            }
+            self.pop()
+        }
+    }
+    fn generate_implied_end_except(&mut self, except: Atom) {
+        self.generate_implied_end(2, except)
+    }
+    /// Pop until the current node is in the table (0), table-body (1) or row (2) context.
+    fn pop_until_current(&mut self, ctx: u32) {
+        while let Some(&last) = self.open_elems.last() {
+            let (ns, a) = self.dom.ns_atom(last)
+            let hit = match ctx {
+                0 => scope_set(Scope::Table, ns, a)
+                1 => table_body_context(ns, a)
+                _ => table_row_context(ns, a)
+            }
+            if hit {
+                return
+            }
+            self.pop()
+        }
+    }
+    fn pop_until_named(&mut self, a: Atom) -> usize {
+        let mut n = 0
+        loop {
+            n += 1
+            let Some(e) = self.pop() else {
+                break
+            }
+            if self.html_elem_named(e, a) {
+                break
+            }
+        }
+        n
+    }
+    fn pop_until_heading_or_cell(&mut self, cell: bool) {
+        while let Some(e) = self.pop() {
+            let (ns, a) = self.dom.ns_atom(e)
+            if (cell && td_th(ns, a)) || (!cell && heading_tag(ns, a)) {
+                break
+            }
+        }
+    }
+    fn expect_to_close(&mut self, a: Atom) {
+        let _ = self.pop_until_named(a)
+    }
+    fn close_p_element(&mut self) {
+        self.generate_implied_end_except(Atom::P)
+        self.expect_to_close(Atom::P)
+    }
+    fn close_p_element_in_button_scope(&mut self) {
+        if self.in_scope_named(Scope::Button, Atom::P) {
+            self.close_p_element()
+        }
+    }
+    fn close_the_cell(&mut self) {
+        self.generate_implied_end(0, Atom::Other)
+        self.pop_until_heading_or_cell(true)
+        self.clear_active_formatting_to_marker()
+    }
+    // ---- active formatting elements ----
+    fn position_in_active_formatting(&self, id: NodeId) -> Option<usize> {
+        for (i, e) in self.active_formatting.iter().enumerate() {
+            if let FormatEntry::Element(h, _) = e {
+                if *h == id {
+                    return Some(i)
+                }
+            }
+        }
+        None
+    }
+    fn clear_active_formatting_to_marker(&mut self) {
+        loop {
+            if let None | Some(FormatEntry::Marker) = self.active_formatting.pop() {
+                break
+            }
+        }
+    }
+    fn is_marker_or_open(&self, i: usize) -> bool {
+        match &self.active_formatting[i] {
+            FormatEntry::Marker => true
+            FormatEntry::Element(h, _) => self.stack_position(*h).is_some()
+        }
+    }
+    fn reconstruct_active_formatting_elements(&mut self) {
+        let n = self.active_formatting.len()
+        if n == 0 || self.is_marker_or_open(n - 1) {
+            return
+        }
+        let mut entry = n - 1
+        loop {
+            if entry == 0 {
+                break
+            }
+            entry -= 1
+            if self.is_marker_or_open(entry) {
+                entry += 1
+                break
+            }
+        }
+        loop {
+            let FormatEntry::Element(_, t) = &self.active_formatting[entry] else {
+                return
+            }
+            let tag = t.clone()
+            let e = self.insert_element(true, Ns::Html, tag.name.clone(), tag.attrs.clone())
+            self.active_formatting[entry] = FormatEntry::Element(e, tag)
+            if entry == self.active_formatting.len() - 1 {
+                break
+            }
+            entry += 1
+        }
+    }
+    fn create_formatting_element_for(&mut self, tag: TbTag) {
+        let mut first_match: Option<usize> = None
+        let mut matches = 0
+        let mut i = self.active_formatting.len()
+        while i > 0 {
+            i -= 1
+            let FormatEntry::Element(_, old) = &self.active_formatting[i] else {
+                break
+            }
+            if tag.equiv(old) {
+                first_match = Some(i)
+                matches += 1
+            }
+        }
+        if matches >= 3 {
+            if let Some(f) = first_match {
+                let _ = self.active_formatting.remove(f)
+            }
+        }
+        let e = self.insert_element(true, Ns::Html, tag.name.clone(), tag.attrs.clone())
+        self.active_formatting.push(FormatEntry::Element(e, tag))
+    }
+    /// The last entry after the last marker whose tag is the HTML element `a`.
+    fn formatting_entry_named(&self, a: Atom) -> Option<(usize, NodeId, TbTag)> {
+        let mut i = self.active_formatting.len()
+        while i > 0 {
+            i -= 1
+            let FormatEntry::Element(h, t) = &self.active_formatting[i] else {
+                return None
+            }
+            if t.atom == a {
+                return Some((i, *h, t.clone()))
+            }
+        }
+        None
+    }
+    fn adoption_agency(&mut self, subject: Atom, subject_name: &str) {
+        // 1.
+        let cur = self.current_node()
+        if self.current_node_named(subject) && self.position_in_active_formatting(cur).is_none() {
+            self.pop()
+            return
+        }
+        // 2. 3. 4.
+        for _ in 0..8 {
+            // 5.
+            let Some((fmt_elem_index, fmt_elem, fmt_elem_tag)) = self.formatting_entry_named(
+                subject,
+            ) else {
+                return self.process_end_tag_in_body(subject, subject_name)
+            }
+            let Some(fmt_elem_stack_index) = self.stack_position(fmt_elem) else {
+                self.active_formatting.remove(fmt_elem_index)
+                return
+            }
+            // 7.
+            if !self.in_scope_node(Scope::Default, fmt_elem) {
+                return
+            }
+            // 9.
+            let mut furthest: Option<usize> = None
+            for i in fmt_elem_stack_index..self.open_elems.len() {
+                let (ns, a) = self.dom.ns_atom(self.open_elems[i])
+                if special_tag(ns, a) {
+                    furthest = Some(i)
+                    break
+                }
+            }
+            let Some(furthest_block_index) = furthest else {
+                // 10.
+                self.truncate(fmt_elem_stack_index)
+                self.active_formatting.remove(fmt_elem_index)
+                return
+            }
+            let furthest_block = self.open_elems[furthest_block_index]
+            // 11.
+            let common_ancestor = self.open_elems[fmt_elem_stack_index - 1]
+            // 12.
+            let mut bookmark = Bookmark::Replace(fmt_elem)
+            // 13.
+            let mut node_index = furthest_block_index
+            let mut last_node = furthest_block
+            let mut inner_counter = 0
+            loop {
+                inner_counter += 1
+                node_index -= 1
+                let mut node = self.open_elems[node_index]
+                if node == fmt_elem {
+                    break
+                }
+                if inner_counter > 3 {
+                    if let Some(p) = self.position_in_active_formatting(node) {
+                        self.active_formatting.remove(p)
+                    }
+                    self.stack_remove(node_index)
+                    continue
+                }
+                let Some(node_formatting_index) = self.position_in_active_formatting(node) else {
+                    self.stack_remove(node_index)
+                    continue
+                }
+                let FormatEntry::Element(
+                    _,
+                    t,
+                ) = &self.active_formatting[node_formatting_index] else {
+                    return
+                }
+                let tag = t.clone()
+                let new_element = self.dom.create_element(
+                    QualName { prefix: None, ns: Ns::Html, local: tag.name.clone() },
+                    tag.attrs.clone(),
+                )
+                self.stack_set(node_index, new_element)
+                self.active_formatting[node_formatting_index] = FormatEntry::Element(
+                    new_element,
+                    tag,
+                )
+                node = new_element
+                if last_node == furthest_block {
+                    bookmark = Bookmark::InsertAfter(node)
+                }
+                self.dom.remove_from_parent(last_node)
+                self.dom.append(node, NodeOrText::AppendNode(last_node))
+                last_node = node
+            }
+            // 14.
+            self.dom.remove_from_parent(last_node)
+            self.insert_appropriately(NodeOrText::AppendNode(last_node), Some(common_ancestor))
+            // 15.
+            let new_element = self.dom.create_element(
+                QualName { prefix: None, ns: Ns::Html, local: fmt_elem_tag.name.clone() },
+                fmt_elem_tag.attrs.clone(),
+            )
+            let new_entry = FormatEntry::Element(new_element, fmt_elem_tag)
+            // 16. 17.
+            self.dom.reparent_children(furthest_block, new_element)
+            self.dom.append(furthest_block, NodeOrText::AppendNode(new_element))
+            // 18.
+            match bookmark {
+                Bookmark::Replace(to_replace) => {
+                    if let Some(i) = self.position_in_active_formatting(to_replace) {
+                        self.active_formatting[i] = new_entry
+                    }
+                }
+                Bookmark::InsertAfter(previous) => {
+                    if let Some(i) = self.position_in_active_formatting(previous) {
+                        self.active_formatting.insert(i + 1, new_entry)
+                    }
+                    if let Some(old) = self.position_in_active_formatting(fmt_elem) {
+                        let _ = self.active_formatting.remove(old)
+                    }
+                }
+            }
+            // 19.
+            self.remove_from_stack(fmt_elem)
+            if let Some(i) = self.stack_position(furthest_block) {
+                self.stack_insert(i + 1, new_element)
+            }
+        }
+    }
+    fn handle_misnested_a_tags(&mut self) {
+        let Some((_, node, _)) = self.formatting_entry_named(Atom::A) else {
+            return
+        }
+        // The entry's tag is `a`; html5ever checks the element, which is the same.
+        if !self.html_elem_named(node, Atom::A) {
+            return
+        }
+        self.adoption_agency(Atom::A, "a")
+        if let Some(i) = self.position_in_active_formatting(node) {
+            self.active_formatting.remove(i)
+        }
+        self.remove_from_stack(node)
+    }
+    fn process_end_tag_in_body(&mut self, a: Atom, name: &str) {
+        let mut match_idx: Option<usize> = None
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let e = self.open_elems[i]
+            if self.html_elem_named_tag(e, a, name) {
+                match_idx = Some(i)
+                break
+            }
+            let (ns, ea) = self.dom.ns_atom(e)
+            if special_tag(ns, ea) {
+                return
+            }
+        }
+        let Some(m) = match_idx else {
+            return
+        }
+        self.generate_implied_end_except(a)
+        self.truncate(m)
+    }
+    // ---- inserting ----
+    fn appropriate_place_for_insertion(&self, override_target: Option<NodeId>) -> InsertionPoint {
+        let target = match override_target {
+            Some(t) => t
+            None => self.current_node()
+        }
+        let (tns, ta) = self.dom.ns_atom(target)
+        let foster_target = tns == Ns::Html &&
+            match ta {
+                Atom::Table | Atom::Tbody | Atom::Tfoot | Atom::Thead | Atom::Tr => true
+                _ => false
+            }
+        if !(self.foster_parenting && foster_target) {
+            if tns == Ns::Html && ta == Atom::Template {
+                if let Some(c) = self.dom.template_contents(target) {
+                    return InsertionPoint::LastChild(c)
+                }
+            }
+            return InsertionPoint::LastChild(target)
+        }
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let e = self.open_elems[i]
+            if self.html_elem_named(e, Atom::Template) {
+                if let Some(c) = self.dom.template_contents(e) {
+                    return InsertionPoint::LastChild(c)
+                }
+            } else if self.html_elem_named(e, Atom::Table) && i > 0 {
+                return InsertionPoint::TableFosterParenting(e, self.open_elems[i - 1])
+            }
+        }
+        InsertionPoint::LastChild(self.html_elem())
+    }
+    fn insert_at(&mut self, p: InsertionPoint, child: NodeOrText) {
+        match p {
+            InsertionPoint::LastChild(parent) => self.dom.append(parent, child)
+            InsertionPoint::TableFosterParenting(
+                element,
+                prev,
+            ) => self.dom.append_based_on_parent_node(element, prev, child)
+        }
+    }
+    fn insert_appropriately(&mut self, child: NodeOrText, override_target: Option<NodeId>) {
+        let p = self.appropriate_place_for_insertion(override_target)
+        self.insert_at(p, child)
+    }
+    fn html_elem(&self) -> NodeId {
+        match self.open_elems.first() {
+            Some(&id) => id
+            None => self.dom.document()
+        }
+    }
+    fn body_elem(&self) -> Option<NodeId> {
+        if self.open_elems.len() <= 1 {
+            return None
+        }
+        let n = self.open_elems[1]
+        if self.html_elem_named(n, Atom::Body) {
+            Some(n)
+        } else {
+            None
+        }
+    }
+    fn create_root(&mut self, attrs: Vec<Attr>) {
+        let e = self.dom.create_element(
+            QualName { prefix: None, ns: Ns::Html, local: "html".to_string() },
+            attrs,
+        )
+        self.push(e)
+        let doc = self.dom.document()
+        self.dom.append(doc, NodeOrText::AppendNode(e))
+    }
+    /// `insert_element` (`push`: also push it on the stack). Form association is a no-op in rcdom.
+    fn insert_element(&mut self, push: bool, ns: Ns, name: String, attrs: Vec<Attr>) -> NodeId {
+        let e = self.dom.create_element(QualName { prefix: None, ns, local: name }, attrs)
+        let p = self.appropriate_place_for_insertion(None)
+        self.insert_at(p, NodeOrText::AppendNode(e))
+        if push {
+            self.push(e)
+        }
+        e
+    }
+    fn insert_element_for(&mut self, tag: TbTag) -> NodeId {
+        self.insert_element(true, Ns::Html, tag.name, tag.attrs)
+    }
+    fn insert_and_pop_element_for(&mut self, tag: TbTag) -> NodeId {
+        self.insert_element(false, Ns::Html, tag.name, tag.attrs)
+    }
+    fn insert_phantom(&mut self, name: &str) -> NodeId {
+        self.insert_element(true, Ns::Html, name.to_string(), Vec::new())
+    }
+    fn append_text(&mut self, text: String) -> ProcessResult {
+        self.insert_appropriately(NodeOrText::AppendText(text), None)
+        ProcessResult::Done
+    }
+    fn append_comment(&mut self, text: String) -> ProcessResult {
+        let c = self.dom.create_comment(text)
+        self.insert_appropriately(NodeOrText::AppendNode(c), None)
+        ProcessResult::Done
+    }
+    fn append_comment_to_doc(&mut self, text: String) -> ProcessResult {
+        let c = self.dom.create_comment(text)
+        let doc = self.dom.document()
+        self.dom.append(doc, NodeOrText::AppendNode(c))
+        ProcessResult::Done
+    }
+    fn append_comment_to_html(&mut self, text: String) -> ProcessResult {
+        let c = self.dom.create_comment(text)
+        let h = self.html_elem()
+        self.dom.append(h, NodeOrText::AppendNode(c))
+        ProcessResult::Done
+    }
+    fn set_quirks_mode(&mut self, m: QuirksMode) {
+        self.quirks_mode = m
+        self.dom.quirks_mode = m
+    }
+    fn to_raw_text_mode(&mut self, k: RawKind) -> ProcessResult {
+        self.orig_mode = Some(self.mode)
+        self.mode = InsertionMode::Text
+        ProcessResult::ToRawData(k)
+    }
+    fn parse_raw_data(&mut self, tag: TbTag, k: RawKind) -> ProcessResult {
+        self.insert_element_for(tag)
+        self.to_raw_text_mode(k)
+    }
+    fn is_type_hidden(&self, tag: &TbTag) -> bool {
+        for a in &tag.attrs {
+            if a.name.ns == Ns::None && a.name.local == "type" {
+                return a.value.eq_ignore_ascii_case("hidden")
+            }
+        }
+        false
+    }
+    fn foster_parent_in_body(&mut self, token: TbToken) -> ProcessResult {
+        self.foster_parenting = true
+        let r = self.step(InsertionMode::InBody, token)
+        self.foster_parenting = false
+        r
+    }
+    fn process_chars_in_table(&mut self, token: TbToken) -> ProcessResult {
+        let (ns, a) = self.dom.ns_atom(self.current_node())
+        let table_outer = ns == Ns::Html &&
+            match a {
+                Atom::Table | Atom::Tbody | Atom::Tfoot | Atom::Thead | Atom::Tr => true
+                _ => false
+            }
+        if table_outer {
+            self.orig_mode = Some(self.mode)
+            ProcessResult::Reprocess(InsertionMode::InTableText, token)
+        } else {
+            self.foster_parent_in_body(token)
+        }
+    }
+    fn reset_insertion_mode(&self) -> InsertionMode {
+        let mut i = self.open_elems.len()
+        while i > 0 {
+            i -= 1
+            let last = i == 0
+            let (ns, a) = self.dom.ns_atom(self.open_elems[i])
+            if ns != Ns::Html {
+                continue
+            }
+            match a {
+                Atom::Td | Atom::Th => {
+                    if !last {
+                        return InsertionMode::InCell
+                    }
+                }
+                Atom::Tr => return InsertionMode::InRow
+                Atom::Tbody | Atom::Thead | Atom::Tfoot => return InsertionMode::InTableBody
+                Atom::Caption => return InsertionMode::InCaption
+                Atom::Colgroup => return InsertionMode::InColumnGroup
+                Atom::Table => return InsertionMode::InTable
+                Atom::Template => {
+                    return match self.template_modes.last() {
+                        Some(&m) => m
+                        None => InsertionMode::InBody
+                    }
+                }
+                Atom::Head => {
+                    if !last {
+                        return InsertionMode::InHead
+                    }
+                }
+                Atom::Body => return InsertionMode::InBody
+                Atom::Frameset => return InsertionMode::InFrameset
+                Atom::Html => {
+                    return if self.head_elem.is_none() {
+                        InsertionMode::BeforeHead
+                    } else {
+                        InsertionMode::AfterHead
+                    }
+                }
+                _ => {}
+            }
+        }
+        InsertionMode::InBody
+    }
+    // ---- foreign content ----
+    fn is_foreign(&self, token: &TbToken) -> bool {
+        if let TbToken::Eof = token {
+            return false
+        }
+        if self.open_elems.is_empty() {
+            return false
+        }
+        let cur = self.current_node()
+        let (ns, a) = self.dom.ns_atom(cur)
+        if ns == Ns::Html {
+            return false
+        }
+        if mathml_text_integration_point(ns, a) {
+            match token {
+                TbToken::Characters(_, _) | TbToken::NullCharacter => return false
+                TbToken::Tag(t) => {
+                    if t.is_start() && t.atom != Atom::Mglyph && t.atom != Atom::Malignmark {
+                        return false
+                    }
+                }
+                _ => {}
+            }
+        }
+        if svg_html_integration_point(ns, a) {
+            match token {
+                TbToken::Characters(_, _) | TbToken::NullCharacter => return false
+                TbToken::Tag(t) => {
+                    if t.is_start() {
+                        return false
+                    }
+                }
+                _ => {}
+            }
+        }
+        if ns == Ns::MathMl && a == Atom::AnnotationXml {
+            match token {
+                TbToken::Tag(t) => {
+                    if t.is_start() {
+                        if t.atom == Atom::Svg {
+                            return false
+                        }
+                        return !self.dom.is_annotation_point(cur)
+                    }
+                }
+                TbToken::Characters(
+                    _,
+                    _,
+                ) | TbToken::NullCharacter => return !self.dom.is_annotation_point(cur)
+                _ => {}
+            }
+        }
+        true
+    }
+    fn adjust_attributes(tag: &mut TbTag, svg: bool, mathml: bool) {
+        for a in &mut tag.attrs {
+            if svg {
+                if let Some(n) = adjust_svg_attribute(&a.name.local) {
+                    a.name = QualName::plain(n.to_string())
+                }
+            }
+            if mathml && a.name.local == "definitionurl" {
+                a.name = QualName::plain("definitionURL".to_string())
+            }
+            if let Some(q) = adjust_foreign_attribute(&a.name.local) {
+                a.name = q
+            }
+        }
+    }
+    fn enter_foreign(&mut self, mut tag: TbTag, ns: Ns) -> ProcessResult {
+        TreeBuilder::adjust_attributes(&mut tag, ns == Ns::Svg, ns == Ns::MathMl)
+        if tag.self_closing {
+            self.insert_element(false, ns, tag.name, tag.attrs)
+            ProcessResult::DoneAckSelfClosing
+        } else {
+            self.insert_element(true, ns, tag.name, tag.attrs)
+            ProcessResult::Done
+        }
+    }
+    fn foreign_start_tag(&mut self, mut tag: TbTag) -> ProcessResult {
+        let (ns, _) = self.dom.ns_atom(self.current_node())
+        if ns == Ns::Svg {
+            if let Some(n) = adjust_svg_tag_name(&tag.name) {
+                tag.name = n.to_string()
+            }
+        }
+        TreeBuilder::adjust_attributes(&mut tag, ns == Ns::Svg, ns == Ns::MathMl)
+        if tag.self_closing {
+            self.insert_element(false, ns, tag.name, tag.attrs)
+            ProcessResult::DoneAckSelfClosing
+        } else {
+            self.insert_element(true, ns, tag.name, tag.attrs)
+            ProcessResult::Done
+        }
+    }
+    fn unexpected_start_tag_in_foreign_content(&mut self, tag: TbTag) -> ProcessResult {
+        loop {
+            let Some(&last) = self.open_elems.last() else {
+                break
+            }
+            let (ns, a) = self.dom.ns_atom(last)
+            if ns == Ns::Html || mathml_text_integration_point(ns, a) ||
+                svg_html_integration_point(ns, a) {
+                break
+            }
+            self.pop()
+        }
+        let m = self.mode
+        self.step(m, TbToken::Tag(tag))
+    }
+    fn step_foreign(&mut self, token: TbToken) -> ProcessResult {
+        self.mode_hits[21] += 1
+        match token {
+            TbToken::NullCharacter => self.append_text("\u{fffd}".to_string())
+            TbToken::Characters(_, text) => {
+                if any_not_whitespace(&text) {
+                    self.frameset_ok = false
+                }
+                self.append_text(text)
+            }
+            TbToken::Comment(text) => self.append_comment(text)
+            TbToken::Tag(tag) => {
+                if tag.is_start() {
+                    let breakout = match tag.atom {
+                        Atom::B | Atom::Big | Atom::Blockquote | Atom::Body | Atom::Br | Atom::Center | Atom::Code | Atom::Dd | Atom::Div | Atom::Dl | Atom::Dt | Atom::Em | Atom::Embed | Atom::H1 | Atom::H2 | Atom::H3 | Atom::H4 | Atom::H5 | Atom::H6 | Atom::Head | Atom::Hr | Atom::I | Atom::Img | Atom::Li | Atom::Listing | Atom::Menu | Atom::Meta | Atom::Nobr | Atom::Ol | Atom::P | Atom::Pre | Atom::Ruby | Atom::S | Atom::Small | Atom::Span | Atom::Strong | Atom::Strike | Atom::Sub | Atom::Sup | Atom::Table | Atom::Tt | Atom::U | Atom::Ul | Atom::Var => true
+                        Atom::Font => {
+                            let mut bad = false
+                            for a in &tag.attrs {
+                                if a.name.ns == Ns::None &&
+                                    (a.name.local == "color" || a.name.local == "face" ||
+                                        a.name.local == "size") {
+                                    bad = true
+                                }
+                            }
+                            bad
+                        }
+                        _ => false
+                    }
+                    if breakout {
+                        return self.unexpected_start_tag_in_foreign_content(tag)
+                    }
+                    return self.foreign_start_tag(tag)
+                }
+                if tag.atom == Atom::Br || tag.atom == Atom::P {
+                    return self.unexpected_start_tag_in_foreign_content(tag)
+                }
+                let mut first = true
+                let mut idx = self.open_elems.len() - 1
+                loop {
+                    if idx == 0 {
+                        return ProcessResult::Done
+                    }
+                    let e = self.open_elems[idx]
+                    let (ns, _) = self.dom.ns_atom(e)
+                    let html = ns == Ns::Html
+                    let eq = self.dom.local_name(e).eq_ignore_ascii_case(&tag.name)
+                    if !first && html {
+                        let m = self.mode
+                        return self.step(m, TbToken::Tag(tag))
+                    }
+                    if eq {
+                        self.truncate(idx)
+                        return ProcessResult::Done
+                    }
+                    first = false
+                    idx -= 1
+                }
+            }
+            TbToken::Eof => ProcessResult::Done
+        }
+    }
+    // ---- driving ----
+    fn process_to_completion(&mut self, first: TbToken) -> TokenSinkResult {
+        // Runs of one whitespace class, split eagerly: processing the rest of a
+        // split text run by run is what html5ever's re-splitting amounts to.
+        let mut more: Vec<TbToken> = Vec::new()
+        let mut next = 0
+        let mut token = first
+        loop {
+            let result = if self.is_foreign(&token) {
+                self.step_foreign(token)
+            } else {
+                let m = self.mode
+                self.step(m, token)
+            }
+            match result {
+                ProcessResult::Done | ProcessResult::DoneAckSelfClosing => {
+                    if next >= more.len() {
+                        return TokenSinkResult::Continue
+                    }
+                    token = std::mem::replace(&mut more[next], TbToken::Eof)
+                    next += 1
+                }
+                ProcessResult::Reprocess(m, t) => {
+                    self.mode = m
+                    token = t
+                }
+                ProcessResult::SplitWhitespace(buf) => {
+                    // Only the first token is unsplit, so `more` is used up here.
+                    more = split_runs(&buf)
+                    if more.is_empty() {
+                        return TokenSinkResult::Continue
+                    }
+                    token = std::mem::replace(&mut more[0], TbToken::Eof)
+                    next = 1
+                }
+                ProcessResult::Script => return TokenSinkResult::Script
+                ProcessResult::ToPlaintext => return TokenSinkResult::Plaintext
+                ProcessResult::ToRawData(k) => return TokenSinkResult::RawData(k)
+                ProcessResult::EncodingIndicator(e) => return TokenSinkResult::EncodingIndicator(e)
+            }
+        }
+    }
+}
+
+impl TreeBuilder {
+    // ---- the insertion modes (`rules.rs`) ----
+    fn step(&mut self, mode: InsertionMode, token: TbToken) -> ProcessResult {
+        self.mode_hits[mode_index(mode)] += 1
+        match mode {
+            InsertionMode::Initial => self.step_initial(token)
+            InsertionMode::BeforeHtml => self.step_before_html(token)
+            InsertionMode::BeforeHead => self.step_before_head(token)
+            InsertionMode::InHead => self.step_in_head(token)
+            InsertionMode::InHeadNoscript => self.step_in_head_noscript(token)
+            InsertionMode::AfterHead => self.step_after_head(token)
+            InsertionMode::InBody => self.step_in_body(token)
+            InsertionMode::Text => self.step_text(token)
+            InsertionMode::InTable => self.step_in_table(token)
+            InsertionMode::InTableText => self.step_in_table_text(token)
+            InsertionMode::InCaption => self.step_in_caption(token)
+            InsertionMode::InColumnGroup => self.step_in_column_group(token)
+            InsertionMode::InTableBody => self.step_in_table_body(token)
+            InsertionMode::InRow => self.step_in_row(token)
+            InsertionMode::InCell => self.step_in_cell(token)
+            InsertionMode::InTemplate => self.step_in_template(token)
+            InsertionMode::AfterBody => self.step_after_body(token)
+            InsertionMode::InFrameset => self.step_in_frameset(token)
+            InsertionMode::AfterFrameset => self.step_after_frameset(token)
+            InsertionMode::AfterAfterBody => self.step_after_after_body(token)
+            InsertionMode::AfterAfterFrameset => self.step_after_after_frameset(token)
+        }
+    }
+    fn step_initial(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, _) => ProcessResult::Done
+            TbToken::Comment(text) => self.append_comment_to_doc(text)
+            t => {
+                self.set_quirks_mode(QuirksMode::Quirks)
+                ProcessResult::Reprocess(InsertionMode::BeforeHtml, t)
+            }
+        }
+    }
+    fn step_before_html(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Comment(text) => self.append_comment_to_doc(text)
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, _) => ProcessResult::Done
+            TbToken::Tag(tag) => {
+                if tag.is_start() && tag.atom == Atom::Html {
+                    self.create_root(tag.attrs)
+                    self.mode = InsertionMode::BeforeHead
+                    return ProcessResult::Done
+                }
+                if tag.is_end() &&
+                    !match tag.atom {
+                        Atom::Head | Atom::Body | Atom::Html | Atom::Br => true
+                        _ => false
+                    } {
+                    return ProcessResult::Done
+                }
+                self.create_root(Vec::new())
+                ProcessResult::Reprocess(InsertionMode::BeforeHead, TbToken::Tag(tag))
+            }
+            t => {
+                self.create_root(Vec::new())
+                ProcessResult::Reprocess(InsertionMode::BeforeHead, t)
+            }
+        }
+    }
+    fn step_before_head(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, _) => ProcessResult::Done
+            TbToken::Comment(text) => self.append_comment(text)
+            TbToken::Tag(tag) => {
+                if tag.is_start() && tag.atom == Atom::Html {
+                    return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                }
+                if tag.is_start() && tag.atom == Atom::Head {
+                    self.head_elem = Some(self.insert_element_for(tag))
+                    self.mode = InsertionMode::InHead
+                    return ProcessResult::Done
+                }
+                if tag.is_end() &&
+                    !match tag.atom {
+                        Atom::Head | Atom::Body | Atom::Html | Atom::Br => true
+                        _ => false
+                    } {
+                    return ProcessResult::Done
+                }
+                self.head_elem = Some(self.insert_phantom("head"))
+                ProcessResult::Reprocess(InsertionMode::InHead, TbToken::Tag(tag))
+            }
+            t => {
+                self.head_elem = Some(self.insert_phantom("head"))
+                ProcessResult::Reprocess(InsertionMode::InHead, t)
+            }
+        }
+    }
+    fn step_in_head(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(
+                SplitStatus::NotSplit,
+                text,
+            ) => return ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => return self.append_text(text)
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Tag(tag) => tag
+            t => {
+                self.pop()
+                return ProcessResult::Reprocess(InsertionMode::AfterHead, t)
+            }
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Html => return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                Atom::Base | Atom::Basefont | Atom::Bgsound | Atom::Link | Atom::Meta => {
+                    let charset = match tag.get_attribute("charset") {
+                        Some(c) => Some(c.clone())
+                        None => None
+                    }
+                    let content_type = match tag.get_attribute("http-equiv") {
+                        Some(v) => v.eq_ignore_ascii_case("content-type")
+                        None => false
+                    }
+                    let content = match tag.get_attribute("content") {
+                        Some(c) => Some(c.clone())
+                        None => None
+                    }
+                    self.insert_and_pop_element_for(tag)
+                    if let Some(c) = charset {
+                        return ProcessResult::EncodingIndicator(c)
+                    }
+                    if content_type {
+                        if let Some(c) = content {
+                            if let Some(e) = extract_meta_encoding(&c) {
+                                return ProcessResult::EncodingIndicator(e)
+                            }
+                        }
+                    }
+                    return ProcessResult::DoneAckSelfClosing
+                }
+                Atom::Title => return self.parse_raw_data(tag, RawKind::Rcdata)
+                Atom::Noframes | Atom::Style | Atom::Noscript => {
+                    // Scripting is off: `<noscript>` holds markup.
+                    if tag.atom == Atom::Noscript {
+                        self.insert_element_for(tag)
+                        self.mode = InsertionMode::InHeadNoscript
+                        return ProcessResult::Done
+                    }
+                    return self.parse_raw_data(tag, RawKind::Rawtext)
+                }
+                Atom::Script => {
+                    let e = self.dom.create_element(
+                        QualName { prefix: None, ns: Ns::Html, local: "script".to_string() },
+                        tag.attrs,
+                    )
+                    self.insert_appropriately(NodeOrText::AppendNode(e), None)
+                    self.push(e)
+                    return self.to_raw_text_mode(RawKind::ScriptData)
+                }
+                Atom::Template => {
+                    self.active_formatting.push(FormatEntry::Marker)
+                    self.frameset_ok = false
+                    self.mode = InsertionMode::InTemplate
+                    self.template_modes.push(InsertionMode::InTemplate)
+                    // A declarative shadow root never attaches in rcdom: html5ever
+                    // pushes and pops a detached template first, with the same tree.
+                    self.insert_element_for(tag)
+                    return ProcessResult::Done
+                }
+                Atom::Head => return ProcessResult::Done
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Head => {
+                    self.pop()
+                    self.mode = InsertionMode::AfterHead
+                    return ProcessResult::Done
+                }
+                Atom::Body | Atom::Html | Atom::Br => {}
+                Atom::Template => {
+                    if self.in_html_elem_named(Atom::Template) {
+                        self.generate_implied_end(1, Atom::Other)
+                        self.expect_to_close(Atom::Template)
+                        self.clear_active_formatting_to_marker()
+                        self.template_modes.pop()
+                        self.mode = self.reset_insertion_mode()
+                    }
+                    return ProcessResult::Done
+                }
+                _ => return ProcessResult::Done
+            }
+        }
+        self.pop()
+        ProcessResult::Reprocess(InsertionMode::AfterHead, TbToken::Tag(tag))
+    }
+    fn step_in_head_noscript(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(
+                SplitStatus::NotSplit,
+                text,
+            ) => return ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => return self.step(
+                InsertionMode::InHead,
+                TbToken::Characters(SplitStatus::Whitespace, text),
+            )
+            TbToken::Comment(text) => return self.step(
+                InsertionMode::InHead,
+                TbToken::Comment(text),
+            )
+            TbToken::Tag(tag) => tag
+            t => {
+                self.pop()
+                return ProcessResult::Reprocess(InsertionMode::InHead, t)
+            }
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Html => return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                Atom::Basefont | Atom::Bgsound | Atom::Link | Atom::Meta | Atom::Noframes | Atom::Style => {
+                    return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                }
+                Atom::Head | Atom::Noscript => return ProcessResult::Done
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Noscript => {
+                    self.pop()
+                    self.mode = InsertionMode::InHead
+                    return ProcessResult::Done
+                }
+                Atom::Br => {}
+                _ => return ProcessResult::Done
+            }
+        }
+        self.pop()
+        ProcessResult::Reprocess(InsertionMode::InHead, TbToken::Tag(tag))
+    }
+    fn step_after_head(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(
+                SplitStatus::NotSplit,
+                text,
+            ) => return ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => return self.append_text(text)
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Tag(tag) => tag
+            t => {
+                self.insert_phantom("body")
+                return ProcessResult::Reprocess(InsertionMode::InBody, t)
+            }
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Html => return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                Atom::Body => {
+                    self.insert_element_for(tag)
+                    self.frameset_ok = false
+                    self.mode = InsertionMode::InBody
+                    return ProcessResult::Done
+                }
+                Atom::Frameset => {
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InFrameset
+                    return ProcessResult::Done
+                }
+                Atom::Base | Atom::Basefont | Atom::Bgsound | Atom::Link | Atom::Meta | Atom::Noframes | Atom::Script | Atom::Style | Atom::Template | Atom::Title => {
+                    let Some(head) = self.head_elem else {
+                        return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                    }
+                    self.push(head)
+                    let r = self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                    self.remove_from_stack(head)
+                    return r
+                }
+                Atom::Head => return ProcessResult::Done
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Template => return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                Atom::Body | Atom::Html | Atom::Br => {}
+                _ => return ProcessResult::Done
+            }
+        }
+        self.insert_phantom("body")
+        ProcessResult::Reprocess(InsertionMode::InBody, TbToken::Tag(tag))
+    }
+    fn step_in_body(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::NullCharacter => return ProcessResult::Done
+            TbToken::Characters(_, text) => {
+                self.reconstruct_active_formatting_elements()
+                if any_not_whitespace(&text) {
+                    self.frameset_ok = false
+                }
+                return self.append_text(text)
+            }
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Eof => {
+                if !self.template_modes.is_empty() {
+                    return self.step(InsertionMode::InTemplate, TbToken::Eof)
+                }
+                return ProcessResult::Done
+            }
+            TbToken::Tag(tag) => tag
+        }
+        if tag.is_start() {
+            self.in_body_start(tag)
+        } else {
+            self.in_body_end(tag)
+        }
+    }
+    fn in_body_start(&mut self, mut tag: TbTag) -> ProcessResult {
+        match tag.atom {
+            Atom::Html => {
+                if !self.in_html_elem_named(Atom::Template) {
+                    let top = self.html_elem()
+                    self.dom.add_attrs_if_missing(top, tag.attrs)
+                }
+                ProcessResult::Done
+            }
+            Atom::Base | Atom::Basefont | Atom::Bgsound | Atom::Link | Atom::Meta | Atom::Noframes | Atom::Script | Atom::Style | Atom::Template | Atom::Title => {
+                self.step(InsertionMode::InHead, TbToken::Tag(tag))
+            }
+            Atom::Body => {
+                if let Some(b) = self.body_elem() {
+                    if self.open_elems.len() != 1 && !self.in_html_elem_named(Atom::Template) {
+                        self.frameset_ok = false
+                        self.dom.add_attrs_if_missing(b, tag.attrs)
+                    }
+                }
+                ProcessResult::Done
+            }
+            Atom::Frameset => {
+                if !self.frameset_ok {
+                    return ProcessResult::Done
+                }
+                let Some(body) = self.body_elem() else {
+                    return ProcessResult::Done
+                }
+                self.dom.remove_from_parent(body)
+                self.truncate(1)
+                self.insert_element_for(tag)
+                self.mode = InsertionMode::InFrameset
+                ProcessResult::Done
+            }
+            Atom::Address | Atom::Article | Atom::Aside | Atom::Blockquote | Atom::Center | Atom::Details | Atom::Dialog | Atom::Dir | Atom::Div | Atom::Dl | Atom::Fieldset | Atom::Figcaption | Atom::Figure | Atom::Footer | Atom::Header | Atom::Hgroup | Atom::Main | Atom::Nav | Atom::Ol | Atom::P | Atom::Search | Atom::Section | Atom::Summary | Atom::Ul | Atom::Menu => {
+                self.close_p_element_in_button_scope()
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::H1 | Atom::H2 | Atom::H3 | Atom::H4 | Atom::H5 | Atom::H6 => {
+                self.close_p_element_in_button_scope()
+                let (ns, a) = self.dom.ns_atom(self.current_node())
+                if heading_tag(ns, a) {
+                    self.pop()
+                }
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Pre | Atom::Listing => {
+                self.close_p_element_in_button_scope()
+                self.insert_element_for(tag)
+                self.ignore_lf = true
+                self.frameset_ok = false
+                ProcessResult::Done
+            }
+            Atom::Form => {
+                let in_template = self.in_html_elem_named(Atom::Template)
+                if self.form_elem.is_some() && !in_template {
+                    return ProcessResult::Done
+                }
+                self.close_p_element_in_button_scope()
+                let e = self.insert_element_for(tag)
+                if !self.in_html_elem_named(Atom::Template) {
+                    self.form_elem = Some(e)
+                }
+                ProcessResult::Done
+            }
+            Atom::Li | Atom::Dd | Atom::Dt => {
+                let list = tag.atom == Atom::Li
+                self.frameset_ok = false
+                let mut to_close: Option<Atom> = None
+                let mut i = self.open_elems.len()
+                while i > 0 {
+                    i -= 1
+                    let (ns, a) = self.dom.ns_atom(self.open_elems[i])
+                    let can_close = ns == Ns::Html &&
+                        if list {
+                            a == Atom::Li
+                        } else {
+                            a == Atom::Dd || a == Atom::Dt
+                        }
+                    if can_close {
+                        to_close = Some(a)
+                        break
+                    }
+                    if special_tag(ns, a) &&
+                        !(ns == Ns::Html &&
+                            (a == Atom::Address || a == Atom::Div || a == Atom::P)) {
+                        break
+                    }
+                }
+                if let Some(a) = to_close {
+                    self.generate_implied_end_except(a)
+                    self.expect_to_close(a)
+                }
+                self.close_p_element_in_button_scope()
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Plaintext => {
+                self.close_p_element_in_button_scope()
+                self.insert_element_for(tag)
+                ProcessResult::ToPlaintext
+            }
+            Atom::Button => {
+                if self.in_scope_named(Scope::Default, Atom::Button) {
+                    self.generate_implied_end(0, Atom::Other)
+                    self.pop_until_named(Atom::Button)
+                }
+                self.reconstruct_active_formatting_elements()
+                self.insert_element_for(tag)
+                self.frameset_ok = false
+                ProcessResult::Done
+            }
+            Atom::A => {
+                self.handle_misnested_a_tags()
+                self.reconstruct_active_formatting_elements()
+                self.create_formatting_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::B | Atom::Big | Atom::Code | Atom::Em | Atom::Font | Atom::I | Atom::S | Atom::Small | Atom::Strike | Atom::Strong | Atom::Tt | Atom::U => {
+                self.reconstruct_active_formatting_elements()
+                self.create_formatting_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Nobr => {
+                self.reconstruct_active_formatting_elements()
+                if self.in_scope_named(Scope::Default, Atom::Nobr) {
+                    self.adoption_agency(Atom::Nobr, "nobr")
+                    self.reconstruct_active_formatting_elements()
+                }
+                self.create_formatting_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Applet | Atom::Marquee | Atom::Object => {
+                self.reconstruct_active_formatting_elements()
+                self.insert_element_for(tag)
+                self.active_formatting.push(FormatEntry::Marker)
+                self.frameset_ok = false
+                ProcessResult::Done
+            }
+            Atom::Table => {
+                if self.quirks_mode != QuirksMode::Quirks {
+                    self.close_p_element_in_button_scope()
+                }
+                self.insert_element_for(tag)
+                self.frameset_ok = false
+                self.mode = InsertionMode::InTable
+                ProcessResult::Done
+            }
+            Atom::Area | Atom::Br | Atom::Embed | Atom::Img | Atom::Keygen | Atom::Wbr => {
+                self.reconstruct_active_formatting_elements()
+                self.insert_and_pop_element_for(tag)
+                self.frameset_ok = false
+                ProcessResult::DoneAckSelfClosing
+            }
+            Atom::Input => {
+                if self.in_scope_named(Scope::Default, Atom::Select) {
+                    self.pop_until_named(Atom::Select)
+                }
+                let hidden = self.is_type_hidden(&tag)
+                self.reconstruct_active_formatting_elements()
+                self.insert_and_pop_element_for(tag)
+                if !hidden {
+                    self.frameset_ok = false
+                }
+                ProcessResult::DoneAckSelfClosing
+            }
+            Atom::Param | Atom::Source | Atom::Track => {
+                self.insert_and_pop_element_for(tag)
+                ProcessResult::DoneAckSelfClosing
+            }
+            Atom::Hr => {
+                self.close_p_element_in_button_scope()
+                if self.in_scope_named(Scope::Default, Atom::Select) {
+                    self.generate_implied_end(0, Atom::Other)
+                }
+                self.insert_and_pop_element_for(tag)
+                self.frameset_ok = false
+                ProcessResult::DoneAckSelfClosing
+            }
+            Atom::Image => {
+                tag.name = "img".to_string()
+                tag.atom = Atom::Img
+                self.step(InsertionMode::InBody, TbToken::Tag(tag))
+            }
+            Atom::Textarea => {
+                self.ignore_lf = true
+                self.frameset_ok = false
+                self.parse_raw_data(tag, RawKind::Rcdata)
+            }
+            Atom::Xmp => {
+                self.close_p_element_in_button_scope()
+                self.reconstruct_active_formatting_elements()
+                self.frameset_ok = false
+                self.parse_raw_data(tag, RawKind::Rawtext)
+            }
+            Atom::Iframe => {
+                self.frameset_ok = false
+                self.parse_raw_data(tag, RawKind::Rawtext)
+            }
+            Atom::Noembed => self.parse_raw_data(tag, RawKind::Rawtext)
+            Atom::Select => {
+                if self.in_scope_named(Scope::Default, Atom::Select) {
+                    self.pop_until_named(Atom::Select)
+                } else {
+                    self.reconstruct_active_formatting_elements()
+                    self.insert_element_for(tag)
+                    self.frameset_ok = false
+                }
+                ProcessResult::Done
+            }
+            Atom::Option => {
+                if self.in_scope_named(Scope::Default, Atom::Select) {
+                    self.generate_implied_end_except(Atom::Optgroup)
+                } else if self.current_node_named(Atom::Option) {
+                    self.pop()
+                }
+                self.reconstruct_active_formatting_elements()
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Optgroup => {
+                if self.in_scope_named(Scope::Default, Atom::Select) {
+                    self.generate_implied_end(0, Atom::Other)
+                } else if self.current_node_named(Atom::Option) {
+                    self.pop()
+                }
+                self.reconstruct_active_formatting_elements()
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Rb | Atom::Rtc => {
+                if self.in_scope_named(Scope::Default, Atom::Ruby) {
+                    self.generate_implied_end(0, Atom::Other)
+                }
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Rp | Atom::Rt => {
+                if self.in_scope_named(Scope::Default, Atom::Ruby) {
+                    self.generate_implied_end_except(Atom::Rtc)
+                }
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+            Atom::Math => self.enter_foreign(tag, Ns::MathMl)
+            Atom::Svg => self.enter_foreign(tag, Ns::Svg)
+            Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Frame | Atom::Head | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr => ProcessResult::Done
+            _ => {
+                self.reconstruct_active_formatting_elements()
+                self.insert_element_for(tag)
+                ProcessResult::Done
+            }
+        }
+    }
+    fn in_body_end(&mut self, mut tag: TbTag) -> ProcessResult {
+        match tag.atom {
+            Atom::Template => self.step(InsertionMode::InHead, TbToken::Tag(tag))
+            Atom::Body => {
+                if self.in_scope_named(Scope::Default, Atom::Body) {
+                    self.mode = InsertionMode::AfterBody
+                }
+                ProcessResult::Done
+            }
+            Atom::Html => {
+                if self.in_scope_named(Scope::Default, Atom::Body) {
+                    ProcessResult::Reprocess(InsertionMode::AfterBody, TbToken::Tag(tag))
+                } else {
+                    ProcessResult::Done
+                }
+            }
+            Atom::Address | Atom::Article | Atom::Aside | Atom::Blockquote | Atom::Button | Atom::Center | Atom::Details | Atom::Dialog | Atom::Dir | Atom::Div | Atom::Dl | Atom::Fieldset | Atom::Figcaption | Atom::Figure | Atom::Footer | Atom::Header | Atom::Hgroup | Atom::Listing | Atom::Main | Atom::Menu | Atom::Nav | Atom::Ol | Atom::Pre | Atom::Search | Atom::Section | Atom::Select | Atom::Summary | Atom::Ul => {
+                if self.in_scope_named(Scope::Default, tag.atom) {
+                    self.generate_implied_end(0, Atom::Other)
+                    self.expect_to_close(tag.atom)
+                }
+                ProcessResult::Done
+            }
+            Atom::Form => {
+                if !self.in_html_elem_named(Atom::Template) {
+                    let Some(node) = self.form_elem.take() else {
+                        return ProcessResult::Done
+                    }
+                    if !self.in_scope_node(Scope::Default, node) {
+                        return ProcessResult::Done
+                    }
+                    self.generate_implied_end(0, Atom::Other)
+                    self.remove_from_stack(node)
+                } else {
+                    if !self.in_scope_named(Scope::Default, Atom::Form) {
+                        return ProcessResult::Done
+                    }
+                    self.generate_implied_end(0, Atom::Other)
+                    self.pop_until_named(Atom::Form)
+                }
+                ProcessResult::Done
+            }
+            Atom::P => {
+                if !self.in_scope_named(Scope::Button, Atom::P) {
+                    self.insert_phantom("p")
+                }
+                self.close_p_element()
+                ProcessResult::Done
+            }
+            Atom::Li | Atom::Dd | Atom::Dt => {
+                let in_scope = if tag.atom == Atom::Li {
+                    self.in_scope_named(Scope::ListItem, Atom::Li)
+                } else {
+                    self.in_scope_named(Scope::Default, tag.atom)
+                }
+                if in_scope {
+                    self.generate_implied_end_except(tag.atom)
+                    self.expect_to_close(tag.atom)
+                }
+                ProcessResult::Done
+            }
+            Atom::H1 | Atom::H2 | Atom::H3 | Atom::H4 | Atom::H5 | Atom::H6 => {
+                if self.in_scope_set(Scope::Default, 0) {
+                    self.generate_implied_end(0, Atom::Other)
+                    self.pop_until_heading_or_cell(false)
+                }
+                ProcessResult::Done
+            }
+            Atom::A | Atom::B | Atom::Big | Atom::Code | Atom::Em | Atom::Font | Atom::I | Atom::Nobr | Atom::S | Atom::Small | Atom::Strike | Atom::Strong | Atom::Tt | Atom::U => {
+                self.adoption_agency(tag.atom, &tag.name)
+                ProcessResult::Done
+            }
+            Atom::Applet | Atom::Marquee | Atom::Object => {
+                if self.in_scope_named(Scope::Default, tag.atom) {
+                    self.generate_implied_end(0, Atom::Other)
+                    self.expect_to_close(tag.atom)
+                    self.clear_active_formatting_to_marker()
+                }
+                ProcessResult::Done
+            }
+            Atom::Br => {
+                tag.kind = TagKind::StartTag
+                tag.attrs = Vec::new()
+                self.step(InsertionMode::InBody, TbToken::Tag(tag))
+            }
+            _ => {
+                self.process_end_tag_in_body(tag.atom, &tag.name)
+                ProcessResult::Done
+            }
+        }
+    }
+    fn step_text(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(_, text) => self.append_text(text)
+            TbToken::Eof => {
+                self.pop()
+                let m = self.orig_mode.take().unwrap_or(InsertionMode::InBody)
+                ProcessResult::Reprocess(m, TbToken::Eof)
+            }
+            TbToken::Tag(tag) => {
+                if tag.is_end() {
+                    self.pop()
+                    self.mode = self.orig_mode.take().unwrap_or(InsertionMode::InBody)
+                    if tag.atom == Atom::Script {
+                        return ProcessResult::Script
+                    }
+                }
+                ProcessResult::Done
+            }
+            _ => ProcessResult::Done
+        }
+    }
+    fn step_in_table(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::NullCharacter => return self.process_chars_in_table(TbToken::NullCharacter)
+            TbToken::Characters(s, text) => return self.process_chars_in_table(
+                TbToken::Characters(s, text),
+            )
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Eof => return self.step(InsertionMode::InBody, TbToken::Eof)
+            TbToken::Tag(tag) => tag
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Caption => {
+                    self.pop_until_current(0)
+                    self.active_formatting.push(FormatEntry::Marker)
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InCaption
+                    return ProcessResult::Done
+                }
+                Atom::Colgroup => {
+                    self.pop_until_current(0)
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InColumnGroup
+                    return ProcessResult::Done
+                }
+                Atom::Col => {
+                    self.pop_until_current(0)
+                    self.insert_phantom("colgroup")
+                    return ProcessResult::Reprocess(InsertionMode::InColumnGroup, TbToken::Tag(tag))
+                }
+                Atom::Tbody | Atom::Tfoot | Atom::Thead => {
+                    self.pop_until_current(0)
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InTableBody
+                    return ProcessResult::Done
+                }
+                Atom::Td | Atom::Th | Atom::Tr => {
+                    self.pop_until_current(0)
+                    self.insert_phantom("tbody")
+                    return ProcessResult::Reprocess(InsertionMode::InTableBody, TbToken::Tag(tag))
+                }
+                Atom::Table => {
+                    if self.in_scope_named(Scope::Table, Atom::Table) {
+                        self.pop_until_named(Atom::Table)
+                        let m = self.reset_insertion_mode()
+                        return ProcessResult::Reprocess(m, TbToken::Tag(tag))
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Style | Atom::Script | Atom::Template => {
+                    return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                }
+                Atom::Input => {
+                    if self.is_type_hidden(&tag) {
+                        self.insert_and_pop_element_for(tag)
+                        return ProcessResult::DoneAckSelfClosing
+                    }
+                    return self.foster_parent_in_body(TbToken::Tag(tag))
+                }
+                Atom::Form => {
+                    if !self.in_html_elem_named(Atom::Template) && self.form_elem.is_none() {
+                        self.form_elem = Some(self.insert_and_pop_element_for(tag))
+                    }
+                    return ProcessResult::Done
+                }
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Table => {
+                    if self.in_scope_named(Scope::Table, Atom::Table) {
+                        self.pop_until_named(Atom::Table)
+                        self.mode = self.reset_insertion_mode()
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Body | Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Html | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr => return ProcessResult::Done
+                Atom::Template => return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                _ => {}
+            }
+        }
+        self.foster_parent_in_body(TbToken::Tag(tag))
+    }
+    fn step_in_table_text(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::NullCharacter => return ProcessResult::Done
+            TbToken::Characters(split, text) => {
+                self.pending_table_text.push((split, text))
+                return ProcessResult::Done
+            }
+            _ => {}
+        }
+        let pending = std::mem::take(&mut self.pending_table_text)
+        let mut contains_nonspace = false
+        for (split, text) in &pending {
+            let ns = match split {
+                SplitStatus::Whitespace => false
+                SplitStatus::NotWhitespace => true
+                SplitStatus::NotSplit => any_not_whitespace(text)
+            }
+            if ns {
+                contains_nonspace = true
+                break
+            }
+        }
+        if contains_nonspace {
+            for (split, text) in pending {
+                self.foster_parent_in_body(TbToken::Characters(split, text))
+            }
+        } else {
+            for (_, text) in pending {
+                self.append_text(text)
+            }
+        }
+        let m = self.orig_mode.take().unwrap_or(InsertionMode::InTable)
+        ProcessResult::Reprocess(m, token)
+    }
+    fn step_in_caption(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Tag(tag) => tag
+            t => return self.step(InsertionMode::InBody, t)
+        }
+        let closes = if tag.is_start() {
+            match tag.atom {
+                Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr => true
+                _ => false
+            }
+        } else {
+            tag.atom == Atom::Table || tag.atom == Atom::Caption
+        }
+        if closes {
+            if !self.in_scope_named(Scope::Table, Atom::Caption) {
+                return ProcessResult::Done
+            }
+            self.generate_implied_end(0, Atom::Other)
+            self.expect_to_close(Atom::Caption)
+            self.clear_active_formatting_to_marker()
+            if tag.is_end() && tag.atom == Atom::Caption {
+                self.mode = InsertionMode::InTable
+                return ProcessResult::Done
+            }
+            return ProcessResult::Reprocess(InsertionMode::InTable, TbToken::Tag(tag))
+        }
+        if tag.is_end() {
+            if let Atom::Body | Atom::Col | Atom::Colgroup | Atom::Html | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr = tag.atom {
+                return ProcessResult::Done
+            }
+        }
+        self.step(InsertionMode::InBody, TbToken::Tag(tag))
+    }
+    fn step_in_column_group(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(
+                SplitStatus::NotSplit,
+                text,
+            ) => return ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => return self.append_text(text)
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Eof => return self.step(InsertionMode::InBody, TbToken::Eof)
+            TbToken::Tag(tag) => tag
+            t => return self.column_group_anything_else(t)
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Html => return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                Atom::Col => {
+                    self.insert_and_pop_element_for(tag)
+                    return ProcessResult::DoneAckSelfClosing
+                }
+                Atom::Template => return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Colgroup => {
+                    if self.current_node_named(Atom::Colgroup) {
+                        self.pop()
+                        self.mode = InsertionMode::InTable
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Col => return ProcessResult::Done
+                Atom::Template => return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                _ => {}
+            }
+        }
+        self.column_group_anything_else(TbToken::Tag(tag))
+    }
+    fn column_group_anything_else(&mut self, token: TbToken) -> ProcessResult {
+        if self.current_node_named(Atom::Colgroup) {
+            self.pop()
+            ProcessResult::Reprocess(InsertionMode::InTable, token)
+        } else {
+            ProcessResult::Done
+        }
+    }
+    fn step_in_table_body(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Tag(tag) => tag
+            t => return self.step(InsertionMode::InTable, t)
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Tr => {
+                    self.pop_until_current(1)
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InRow
+                    return ProcessResult::Done
+                }
+                Atom::Th | Atom::Td => {
+                    self.pop_until_current(1)
+                    self.insert_phantom("tr")
+                    return ProcessResult::Reprocess(InsertionMode::InRow, TbToken::Tag(tag))
+                }
+                Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Tbody | Atom::Tfoot | Atom::Thead => {
+                    return self.table_body_leave(tag)
+                }
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Tbody | Atom::Tfoot | Atom::Thead => {
+                    if self.in_scope_named(Scope::Table, tag.atom) {
+                        self.pop_until_current(1)
+                        self.pop()
+                        self.mode = InsertionMode::InTable
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Table => return self.table_body_leave(tag)
+                Atom::Body | Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Html | Atom::Td | Atom::Th | Atom::Tr => return ProcessResult::Done
+                _ => {}
+            }
+        }
+        self.step(InsertionMode::InTable, TbToken::Tag(tag))
+    }
+    /// html5ever's set here is table, tbody, tfoot (no thead).
+    fn table_body_leave(&mut self, tag: TbTag) -> ProcessResult {
+        if self.in_scope_set(Scope::Table, 2) {
+            self.pop_until_current(1)
+            self.pop()
+            ProcessResult::Reprocess(InsertionMode::InTable, TbToken::Tag(tag))
+        } else {
+            ProcessResult::Done
+        }
+    }
+    fn row_leave(&mut self, tag: TbTag) -> ProcessResult {
+        if self.in_scope_named(Scope::Table, Atom::Tr) {
+            self.pop_until_current(2)
+            self.pop()
+            ProcessResult::Reprocess(InsertionMode::InTableBody, TbToken::Tag(tag))
+        } else {
+            ProcessResult::Done
+        }
+    }
+    fn step_in_row(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Tag(tag) => tag
+            t => return self.step(InsertionMode::InTable, t)
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Th | Atom::Td => {
+                    self.pop_until_current(2)
+                    self.insert_element_for(tag)
+                    self.mode = InsertionMode::InCell
+                    self.active_formatting.push(FormatEntry::Marker)
+                    return ProcessResult::Done
+                }
+                Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Tbody | Atom::Tfoot | Atom::Thead | Atom::Tr => {
+                    return self.row_leave(tag)
+                }
+                _ => {}
+            }
+        } else {
+            match tag.atom {
+                Atom::Tr => {
+                    if self.in_scope_named(Scope::Table, Atom::Tr) {
+                        self.pop_until_current(2)
+                        self.pop()
+                        self.mode = InsertionMode::InTableBody
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Table => return self.row_leave(tag)
+                Atom::Tbody | Atom::Tfoot | Atom::Thead => {
+                    if self.in_scope_named(Scope::Table, tag.atom) {
+                        return self.row_leave(tag)
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Body | Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Html | Atom::Td | Atom::Th => {
+                    return ProcessResult::Done
+                }
+                _ => {}
+            }
+        }
+        self.step(InsertionMode::InTable, TbToken::Tag(tag))
+    }
+    fn step_in_cell(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Tag(tag) => tag
+            t => return self.step(InsertionMode::InBody, t)
+        }
+        if tag.is_start() {
+            if let Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Tbody | Atom::Td | Atom::Tfoot | Atom::Th | Atom::Thead | Atom::Tr = tag.atom {
+                if self.in_scope_set(Scope::Table, 1) {
+                    self.close_the_cell()
+                    return ProcessResult::Reprocess(InsertionMode::InRow, TbToken::Tag(tag))
+                }
+                return ProcessResult::Done
+            }
+        } else {
+            match tag.atom {
+                Atom::Td | Atom::Th => {
+                    if self.in_scope_named(Scope::Table, tag.atom) {
+                        self.generate_implied_end(0, Atom::Other)
+                        self.expect_to_close(tag.atom)
+                        self.clear_active_formatting_to_marker()
+                        self.mode = InsertionMode::InRow
+                    }
+                    return ProcessResult::Done
+                }
+                Atom::Body | Atom::Caption | Atom::Col | Atom::Colgroup | Atom::Html => return ProcessResult::Done
+                Atom::Table | Atom::Tbody | Atom::Tfoot | Atom::Thead | Atom::Tr => {
+                    if self.in_scope_named(Scope::Table, tag.atom) {
+                        self.close_the_cell()
+                        return ProcessResult::Reprocess(InsertionMode::InRow, TbToken::Tag(tag))
+                    }
+                    return ProcessResult::Done
+                }
+                _ => {}
+            }
+        }
+        self.step(InsertionMode::InBody, TbToken::Tag(tag))
+    }
+    fn template_switch(&mut self, m: InsertionMode, token: TbToken) -> ProcessResult {
+        self.template_modes.pop()
+        self.template_modes.push(m)
+        ProcessResult::Reprocess(m, token)
+    }
+    fn step_in_template(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(s, t) => return self.step(
+                InsertionMode::InBody,
+                TbToken::Characters(s, t),
+            )
+            TbToken::Comment(t) => return self.step(InsertionMode::InBody, TbToken::Comment(t))
+            TbToken::Eof => {
+                if !self.in_html_elem_named(Atom::Template) {
+                    return ProcessResult::Done
+                }
+                self.pop_until_named(Atom::Template)
+                self.clear_active_formatting_to_marker()
+                self.template_modes.pop()
+                self.mode = self.reset_insertion_mode()
+                return ProcessResult::Reprocess(self.reset_insertion_mode(), TbToken::Eof)
+            }
+            TbToken::NullCharacter => return ProcessResult::Done
+            TbToken::Tag(tag) => tag
+        }
+        if tag.is_end() {
+            if tag.atom == Atom::Template {
+                return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+            }
+            return ProcessResult::Done
+        }
+        match tag.atom {
+            Atom::Base | Atom::Basefont | Atom::Bgsound | Atom::Link | Atom::Meta | Atom::Noframes | Atom::Script | Atom::Style | Atom::Template | Atom::Title => {
+                self.step(InsertionMode::InHead, TbToken::Tag(tag))
+            }
+            Atom::Caption | Atom::Colgroup | Atom::Tbody | Atom::Tfoot | Atom::Thead => {
+                self.template_switch(InsertionMode::InTable, TbToken::Tag(tag))
+            }
+            Atom::Col => self.template_switch(InsertionMode::InColumnGroup, TbToken::Tag(tag))
+            Atom::Tr => self.template_switch(InsertionMode::InTableBody, TbToken::Tag(tag))
+            Atom::Td | Atom::Th => self.template_switch(InsertionMode::InRow, TbToken::Tag(tag))
+            _ => self.template_switch(InsertionMode::InBody, TbToken::Tag(tag))
+        }
+    }
+    fn step_after_body(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => self.step(
+                InsertionMode::InBody,
+                TbToken::Characters(SplitStatus::Whitespace, text),
+            )
+            TbToken::Comment(text) => self.append_comment_to_html(text)
+            TbToken::Eof => ProcessResult::Done
+            TbToken::Tag(tag) => {
+                if tag.atom == Atom::Html {
+                    if tag.is_start() {
+                        return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                    }
+                    self.mode = InsertionMode::AfterAfterBody
+                    return ProcessResult::Done
+                }
+                ProcessResult::Reprocess(InsertionMode::InBody, TbToken::Tag(tag))
+            }
+            t => ProcessResult::Reprocess(InsertionMode::InBody, t)
+        }
+    }
+    fn step_in_frameset(&mut self, token: TbToken) -> ProcessResult {
+        let tag = match token {
+            TbToken::Characters(
+                SplitStatus::NotSplit,
+                text,
+            ) => return ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => return self.append_text(text)
+            TbToken::Comment(text) => return self.append_comment(text)
+            TbToken::Tag(tag) => tag
+            _ => return ProcessResult::Done
+        }
+        if tag.is_start() {
+            match tag.atom {
+                Atom::Html => self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                Atom::Frameset => {
+                    self.insert_element_for(tag)
+                    ProcessResult::Done
+                }
+                Atom::Frame => {
+                    self.insert_and_pop_element_for(tag)
+                    ProcessResult::DoneAckSelfClosing
+                }
+                Atom::Noframes => self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                _ => ProcessResult::Done
+            }
+        } else {
+            if tag.atom == Atom::Frameset && self.open_elems.len() != 1 {
+                self.pop()
+                if !self.current_node_named(Atom::Frameset) {
+                    self.mode = InsertionMode::AfterFrameset
+                }
+            }
+            ProcessResult::Done
+        }
+    }
+    fn step_after_frameset(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => self.append_text(text)
+            TbToken::Comment(text) => self.append_comment(text)
+            TbToken::Tag(tag) => {
+                if tag.is_start() && tag.atom == Atom::Html {
+                    return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                }
+                if tag.is_end() && tag.atom == Atom::Html {
+                    self.mode = InsertionMode::AfterAfterFrameset
+                    return ProcessResult::Done
+                }
+                if tag.is_start() && tag.atom == Atom::Noframes {
+                    return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                }
+                ProcessResult::Done
+            }
+            _ => ProcessResult::Done
+        }
+    }
+    fn step_after_after_body(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => self.step(
+                InsertionMode::InBody,
+                TbToken::Characters(SplitStatus::Whitespace, text),
+            )
+            TbToken::Comment(text) => self.append_comment_to_doc(text)
+            TbToken::Eof => ProcessResult::Done
+            TbToken::Tag(tag) => {
+                if tag.is_start() && tag.atom == Atom::Html {
+                    return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                }
+                ProcessResult::Reprocess(InsertionMode::InBody, TbToken::Tag(tag))
+            }
+            t => ProcessResult::Reprocess(InsertionMode::InBody, t)
+        }
+    }
+    fn step_after_after_frameset(&mut self, token: TbToken) -> ProcessResult {
+        match token {
+            TbToken::Characters(SplitStatus::NotSplit, text) => ProcessResult::SplitWhitespace(text)
+            TbToken::Characters(SplitStatus::Whitespace, text) => self.step(
+                InsertionMode::InBody,
+                TbToken::Characters(SplitStatus::Whitespace, text),
+            )
+            TbToken::Comment(text) => self.append_comment_to_doc(text)
+            TbToken::Tag(tag) => {
+                if tag.is_start() && tag.atom == Atom::Html {
+                    return self.step(InsertionMode::InBody, TbToken::Tag(tag))
+                }
+                if tag.is_start() && tag.atom == Atom::Noframes {
+                    return self.step(InsertionMode::InHead, TbToken::Tag(tag))
+                }
+                ProcessResult::Done
+            }
+            _ => ProcessResult::Done
+        }
+    }
+}
+
+fn mode_index(m: InsertionMode) -> usize {
+    match m {
+        InsertionMode::Initial => 0
+        InsertionMode::BeforeHtml => 1
+        InsertionMode::BeforeHead => 2
+        InsertionMode::InHead => 3
+        InsertionMode::InHeadNoscript => 4
+        InsertionMode::AfterHead => 5
+        InsertionMode::InBody => 6
+        InsertionMode::Text => 7
+        InsertionMode::InTable => 8
+        InsertionMode::InTableText => 9
+        InsertionMode::InCaption => 10
+        InsertionMode::InColumnGroup => 11
+        InsertionMode::InTableBody => 12
+        InsertionMode::InRow => 13
+        InsertionMode::InCell => 14
+        InsertionMode::InTemplate => 15
+        InsertionMode::AfterBody => 16
+        InsertionMode::InFrameset => 17
+        InsertionMode::AfterFrameset => 18
+        InsertionMode::AfterAfterBody => 19
+        InsertionMode::AfterAfterFrameset => 20
+    }
+}
+
+/// `pop_front_char_run(is_ascii_whitespace)` until empty.
+fn split_runs(buf: &str) -> Vec<TbToken> {
+    let mut out: Vec<TbToken> = Vec::new()
+    let b = buf.as_bytes()
+    let mut i = 0
+    while i < b.len() {
+        let ws = is_ascii_ws(b[i] as char)
+        let mut j = i + 1
+        while j < b.len() && is_ascii_ws(b[j] as char) == ws {
+            j += 1
+        }
+        let status = if ws {
+            SplitStatus::Whitespace
+        } else {
+            SplitStatus::NotWhitespace
+        }
+        out.push(TbToken::Characters(status, buf[i..j].to_string()))
+        i = j
+    }
+    out
+}
+
+impl TokenSink for TreeBuilder {
+    fn process_token(&mut self, token: Token, _line: u64) -> TokenSinkResult {
+        let ignore_lf = self.ignore_lf
+        self.ignore_lf = false
+        let t = match token {
+            Token::ParseError(_) => return TokenSinkResult::Continue
+            Token::Doctype(dt) => {
+                if self.mode == InsertionMode::Initial {
+                    let q = doctype_quirks(&dt)
+                    let name = dt.name.unwrap_or(String::new())
+                    let public_id = dt.public_id.unwrap_or(String::new())
+                    let system_id = dt.system_id.unwrap_or(String::new())
+                    self.dom.append_doctype_to_document(name, public_id, system_id)
+                    self.set_quirks_mode(q)
+                    self.mode = InsertionMode::BeforeHtml
+                }
+                return TokenSinkResult::Continue
+            }
+            Token::Tag(x) => TbToken::Tag(convert_tag(x))
+            Token::Comment(x) => TbToken::Comment(x)
+            Token::NullCharacter => TbToken::NullCharacter
+            Token::EOF => TbToken::Eof
+            Token::Characters(x) => {
+                let s = if ignore_lf && x.starts_with("\n") {
+                    x[1..].to_string()
+                } else {
+                    x
+                }
+                if s.is_empty() {
+                    return TokenSinkResult::Continue
+                }
+                TbToken::Characters(SplitStatus::NotSplit, s)
+            }
+        }
+        self.process_to_completion(t)
+    }
+    fn end(&mut self) {
+        self.truncate(0)
+    }
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        !self.open_elems.is_empty() && self.dom.ns_atom(self.current_node()).0 != Ns::Html
+    }
+}

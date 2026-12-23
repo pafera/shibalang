@@ -1,0 +1,5 @@
+// A `static`'s or `const`'s body is checked as a function's is.
+static F: fn(&str) -> &'static str = id //~ E0805 2:1
+fn id(x: &str) -> &str { x }
+const G: fn(&str) -> &'static str = id //~ E0805 4:1
+fn main() {}

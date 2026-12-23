@@ -1,0 +1,62 @@
+use std::boxed::Box
+use std::rc::Rc
+
+trait Speak {
+    fn say(&self) -> String
+}
+
+trait Other {
+    fn other(&self) -> i32
+}
+
+struct Dog {}
+
+impl Speak for Dog {
+    fn say(&self) -> String {
+        "woof"
+    }
+}
+
+fn main() {
+    let a = Box::new(5) as Box<dyn Speak>
+//~ E0744 21:13
+    let b = Box::new(Dog {}) as Box<dyn Other>
+//~ E0744 23:13
+    let c = Box::new(Dog {}) as Rc<dyn Speak>
+//~ E0718 25:13
+    let d = Box::new(1u8) as Box<u16>
+//~ E0718 27:13
+    let e = Box::new(Dog {}) as Box<dyn Clone>
+//~ E0743 29:13
+    let dog = Dog {}
+    let f = &dog as Box<dyn Speak>
+//~ E0718 32:13
+    let g = Dog {} as Box<dyn Speak>
+//~ E0718 34:13
+    let h = Box::new(Dog {}) as Box<dyn Speak + Send + Other>
+//~ E0744 36:13
+}
+
+fn signatures() {
+    let a = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(u8) -> i32>
+//~ E0744 41:13
+    let b = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(i32) -> String>
+//~ E0744 43:13
+    let c = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn Fn(i32, i32) -> i32>
+//~ E0814 45:13
+    let d: Box<dyn Fn(u8) -> i32> = Box::new(fn(x: i32) -> i32 { x + 1 })
+//~ E0710 47:37
+    let e = Box::new(fn(x: i32) -> i32 { x + 1 }) as Box<dyn FnMut(i32) -> i64>
+//~ E0744 49:13
+    let f = Box::new(fn() {}) as Box<dyn Fn(i32)>
+//~ E0814 51:13
+    // A `!` output is an associated-type equality, not a coercion.
+    let g = Box::new(fn(x: i32) -> ! { panic("boom") }) as Box<dyn Fn(i32) -> i32>
+//~ E0815 54:13
+    let h: Box<dyn Fn(i32) -> i32> = Box::new(fn(x: i32) -> ! { panic("boom") })
+//~ E0815 56:38
+    let i = Box::new(fn(x: i32) -> ! { panic("boom") }) as Box<dyn Fn(i32)>
+//~ E0815 58:13
+    // The same body written `-> i32` never returns either, and is accepted.
+    let j = Box::new(fn(x: i32) -> i32 { panic("boom") }) as Box<dyn Fn(i32) -> i32>
+}

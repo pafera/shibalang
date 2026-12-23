@@ -1,0 +1,890 @@
+use std::collections::Map
+use std::fs
+use std::json
+// ! Goldens from the real pdf-extract 0.12.0 (fixtures/text.json, made by tools/gen_pdf_text.rs),
+// ! the limits this port adds, and a fuzz run that must never panic or hang.
+use std::time::Instant
+
+use digest::sha256::sha256
+use digest::to_hex
+
+use pkg::ExtractError
+use pkg::cmap
+use pkg::extract::MAX_PAGE_OPS
+use pkg::extract_text_by_pages
+use pkg::extract_text_by_pages_with_cancel
+
+fn unhex(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16).unwrap()
+        let lo = (bytes[i + 1] as char).to_digit(16).unwrap()
+        out.push((hi * 16 + lo) as u8)
+        i += 2
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef"
+    let mut out = String::new()
+    for b in bytes {
+        out.push(digits[(*b >> 4) as usize] as char)
+        out.push(digits[(*b & 15) as usize] as char)
+    }
+    out
+}
+
+/// The edit recipes of the golden files.
+fn apply(mut data: Vec<u8>, edits: &Vec<json::Value>) -> Vec<u8> {
+    for edit in edits {
+        let kind = edit.at(0).unwrap().as_str().unwrap()
+        let n = fn(i: usize) -> usize { edit.at(i).unwrap().as_u64().unwrap() as usize }
+        if kind == "trunc" {
+            data.truncate(n(1))
+        } else if kind == "set" {
+            if n(1) < data.len() {
+                data[n(1)] = n(2) as u8
+            }
+        } else if kind == "xor" {
+            if n(1) < data.len() {
+                data[n(1)] = data[n(1)] ^ n(2) as u8
+            }
+        } else if kind == "ins" {
+            let at = n(1).min(data.len())
+            let bytes = unhex(edit.at(2).unwrap().as_str().unwrap())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(bytes.as_slice())
+            out.extend_from_slice(data.slice(at, data.len()))
+            data = out
+        } else if kind == "del" {
+            let at = n(1).min(data.len())
+            let end = (at + n(2)).min(data.len())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(data.slice(end, data.len()))
+            data = out
+        }
+    }
+    data
+}
+
+fn golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/text.json").unwrap()).unwrap()
+}
+
+/// The pages, or the failure as the golden spells it: `err:<Display>` or `panic`.
+fn outcome(input: &[u8]) -> Result<Vec<String>, String> {
+    match extract_text_by_pages(input) {
+        Ok(pages) => Ok(pages)
+        Err(ExtractError::Output(why)) => Err(format("err:{why}"))
+        Err(ExtractError::Unsupported(site)) => Err(format("panic:{site}"))
+    }
+}
+
+fn check_expect(got: &Result<Vec<String>, String>, want: &json::Value) -> Result<(), String> {
+    if let Some(pages) = want.get_array("ok") {
+        let mut wanted: Vec<String> = Vec::new()
+        for p in pages {
+            wanted.push(p.as_str().unwrap().to_string())
+        }
+        return match got {
+            Ok(have) => {
+                if *have == wanted {
+                    Ok(())
+                } else {
+                    Err(format("ok: got {have:?}, want {wanted:?}"))
+                }
+            }
+            Err(why) => Err(format("ok: got {why}, want {wanted:?}"))
+        }
+    }
+    let expected = match want.get_str("err") {
+        Some(text) => format("err:{text}")
+        None => "panic".to_string()
+    }
+    match got {
+        Ok(have) => Err(format("{expected}: got ok {have:?}"))
+        Err(why) => {
+            if *why == expected || (expected == "panic" && why.starts_with("panic")) {
+                Ok(())
+            } else {
+                Err(format("got {why}, want {expected}"))
+            }
+        }
+    }
+}
+
+#[test]
+fn goldens_match_pdf_extract() {
+    let doc = golden()
+    let cases = doc.get_array("cases").unwrap()
+    let mut bases: Map<String, Vec<u8>> = Map::new()
+    let mut failures: Vec<String> = Vec::new()
+    let mut panics_matched = 0
+    for case in cases {
+        let name = case.get_str("name").unwrap()
+        let input: Vec<u8> = if let Some(text) = case.get_str("txt") {
+            text.as_bytes().to_vec()
+        } else if let Some(h) = case.get_str("pdf") {
+            unhex(h)
+        } else if let Some(path) = case.get_str("file") {
+            fs::read(&format("fixtures/{path}")).unwrap()
+        } else {
+            let base = bases.get(&case.get_str("base").unwrap().to_string()).unwrap().clone()
+            apply(base, case.get_array("mut").unwrap())
+        }
+        let got = outcome(input.as_slice())
+        if case.get("expect").unwrap().get("panic").is_some() && got.is_err() {
+            panics_matched += 1
+        }
+        if let Err(why) = check_expect(&got, case.get("expect").unwrap()) {
+            failures.push(format("{name}: {why}"))
+        }
+        bases.insert(name.to_string(), input)
+    }
+    println("cases {}, panics matched {panics_matched}, failures {}", cases.len(), failures.len())
+    for f in failures.iter().take(40) {
+        println("FAIL {f}")
+    }
+    assert_eq(failures.len(), 0)
+}
+
+fn cmap_summary(map: &Map<u32, Vec<u8>>) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new()
+    for (k, v) in map.iter() {
+        out.push((*k, hex(v.as_slice())))
+    }
+    out.sort()
+    out
+}
+
+fn check_cmap_case(case: &json::Value) -> Result<(), String> {
+    let input: Vec<u8> = match case.get_str("txt") {
+        Some(t) => t.as_bytes().to_vec()
+        None => unhex(case.get_str("text").unwrap())
+    }
+    let want = case.get("expect").unwrap()
+    let unicode = case.get_str("kind").unwrap() == "unicode"
+    let ok = want.get("ok")
+    if unicode {
+        let got = cmap::get_unicode_map(input.as_slice())
+        return match (got, ok) {
+            (Ok(map), Some(list)) => {
+                let mut wanted: Vec<(u32, String)> = Vec::new()
+                for item in list.as_array().unwrap() {
+                    wanted.push(
+                        (
+                            item.at(0).unwrap().as_u64().unwrap() as u32,
+                            item.at(1).unwrap().as_str().unwrap().to_string(),
+                        ),
+                    )
+                }
+                if cmap_summary(&map) == wanted {
+                    Ok(())
+                } else {
+                    Err("unicode map differs".to_string())
+                }
+            }
+            (Err(_), None) => Ok(())
+            (Ok(_), None) => Err("expected failure, got a map".to_string())
+            (Err(why), Some(_)) => Err(format("expected a map, got {why}"))
+        }
+    }
+    let got = cmap::get_byte_mapping(input.as_slice())
+    match (got, ok) {
+        (Ok(m), Some(want_ok)) => {
+            let mut space: Vec<(u32, u32, u32)> = Vec::new()
+            for c in want_ok.get_array("codespace").unwrap() {
+                space.push(
+                    (
+                        c.at(0).unwrap().as_u64().unwrap() as u32,
+                        c.at(1).unwrap().as_u64().unwrap() as u32,
+                        c.at(2).unwrap().as_u64().unwrap() as u32,
+                    ),
+                )
+            }
+            let mut cids: Vec<(u32, u32, u32)> = Vec::new()
+            for c in want_ok.get_array("cid").unwrap() {
+                cids.push(
+                    (
+                        c.at(0).unwrap().as_u64().unwrap() as u32,
+                        c.at(1).unwrap().as_u64().unwrap() as u32,
+                        c.at(2).unwrap().as_u64().unwrap() as u32,
+                    ),
+                )
+            }
+            let mut have_space: Vec<(u32, u32, u32)> = Vec::new()
+            for c in m.codespace.iter() {
+                have_space.push((c.width, c.start, c.end))
+            }
+            let mut have_cids: Vec<(u32, u32, u32)> = Vec::new()
+            for c in m.cid.iter() {
+                have_cids.push((c.lo, c.hi, c.dst))
+            }
+            if have_space == space && have_cids == cids {
+                Ok(())
+            } else {
+                Err("byte mapping differs".to_string())
+            }
+        }
+        (Err(_), None) => Ok(())
+        (Ok(_), None) => Err("expected failure, got a mapping".to_string())
+        (Err(why), Some(_)) => Err(format("expected a mapping, got {why}"))
+    }
+}
+
+#[test]
+fn cmap_goldens_match_adobe_cmap_parser() {
+    let doc = golden()
+    let cases = doc.get_array("cmap").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    for case in cases {
+        if let Err(why) = check_cmap_case(case) {
+            failures.push(format("{}: {why}", case.get_str("name").unwrap()))
+        }
+    }
+    println("cmap cases {}, failures {}", cases.len(), failures.len())
+    for f in failures.iter().take(40) {
+        println("FAIL {f}")
+    }
+    assert_eq(failures.len(), 0)
+}
+
+/// With `PDF_LIST=<file of paths>`: one line per file, `path|kind pages sha256`, in the
+/// format of `gen_pdf_text child-hash`, to diff against the crate's.
+#[test]
+fn compare_real_files() {
+    let Ok(list) = std::env::var("PDF_LIST") else {
+        return
+    }
+    let mut lines: Vec<String> = Vec::new()
+    for path in fs::read_to_string(&list).unwrap().lines() {
+        let data = fs::read(path).unwrap()
+        let line = match extract_text_by_pages(data.as_slice()) {
+            Ok(pages) => {
+                let mut all: Vec<u8> = Vec::new()
+                for page in pages.iter() {
+                    all.extend_from_slice(page.as_bytes())
+                    all.push(0)
+                }
+                format("ok {} {}", pages.len(), to_hex(&sha256(all.as_slice())))
+            }
+            Err(ExtractError::Output(why)) => format("err {why}")
+            Err(ExtractError::Unsupported(_)) => "panic".to_string()
+        }
+        lines.push(format("{path}|{line}"))
+    }
+    fs::write(&format("{list}.shiba"), lines.join("\n") + "\n").unwrap()
+}
+
+// ---- Limits this port adds and the places pdf-extract panics ----
+/// A classic PDF from `(number, body)` objects.
+fn pdf_of(objs: &Vec<(u32, String)>) -> Vec<u8> {
+    let mut out: Vec<u8> = b"%PDF-1.4\n".to_vec()
+    let mut offsets: Vec<(u32, usize)> = Vec::new()
+    let mut max = 0
+    for (n, body) in objs {
+        offsets.push((*n, out.len()))
+        out.extend_from_slice(format("{n} 0 obj\n{body}\nendobj\n").as_bytes())
+        if *n > max {
+            max = *n
+        }
+    }
+    let start = out.len()
+    out.extend_from_slice(format("xref\n0 {}\n0000000000 65535 f \n", max + 1).as_bytes())
+    for n in 1..max + 1 {
+        let mut line = "0000000000 65535 f \n".to_string()
+        for (m, at) in offsets.iter() {
+            if *m == n {
+                line = format("{at:010} 00000 n \n")
+            }
+        }
+        out.extend_from_slice(line.as_bytes())
+    }
+    out.extend_from_slice(
+        format(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+            max + 1,
+        ).as_bytes(),
+    )
+    out
+}
+
+fn stream_of(extra: &str, data: &str) -> String {
+    format("<< {extra} /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// A page whose content is `content`, with `/F1` Helvetica, `/XObject` entries `xobjects`
+/// and the extra objects `more`.
+fn page_pdf(content: &str, xobjects: &str, more: Vec<(u32, String)>) -> Vec<u8> {
+    let mut objs: Vec<(u32, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_string()),
+        (
+            3,
+            format(
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << {xobjects} >> >> >>",
+            ),
+        ),
+        (4, stream_of("", content)),
+        (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()),
+    ]
+    for item in more {
+        objs.push(item)
+    }
+    pdf_of(&objs)
+}
+
+fn form_of(resources: &str, body: &str) -> String {
+    stream_of(
+        &format(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << {resources} /Font << /F1 5 0 R >> >>",
+        ),
+        body,
+    )
+}
+
+fn unsupported(data: &[u8]) -> Option<String> {
+    match extract_text_by_pages(data) {
+        Err(ExtractError::Unsupported(site)) => Some(site)
+        _ => None
+    }
+}
+
+#[test]
+fn self_referencing_form_is_capped() {
+    let data = page_pdf(
+        "/Fm1 Do",
+        "/Fm1 10 0 R",
+        vec![(10, form_of("/XObject << /Fm1 10 0 R >>", "BT /F1 12 Tf (x) Tj ET /Fm1 Do"))],
+    )
+    assert_eq(unsupported(data.as_slice()), Some("form recursion".to_string()))
+}
+
+/// `n` forms inside one another: the page's `Do` is depth 1.
+fn chain_pdf(n: u32) -> Vec<u8> {
+    let mut more: Vec<(u32, String)> = Vec::new()
+    for i in 0..n {
+        let body = if i + 1 < n {
+            format("/Fm{} Do", i + 1)
+        } else {
+            "BT /F1 12 Tf (deepest) Tj ET".to_string()
+        }
+        more.push((10 + i, form_of(&format("/XObject << /Fm{} {} 0 R >>", i + 1, 11 + i), &body)))
+    }
+    page_pdf("/Fm0 Do", "/Fm0 10 0 R", more)
+}
+
+#[test]
+fn form_depth_cap_is_64() {
+    let ok = extract_text_by_pages(chain_pdf(64).as_slice()).unwrap()
+    assert(ok[0].contains("deepest"), "64 nested forms read")
+    assert_eq(unsupported(chain_pdf(65).as_slice()), Some("form recursion".to_string()))
+}
+
+#[test]
+fn form_fan_out_hits_the_work_budget() {
+    // 40 levels, each form calling the next twice: 2^40 operations without a budget.
+    let mut more: Vec<(u32, String)> = Vec::new()
+    for i in 0..40u32 {
+        let body = if i + 1 < 40 {
+            format("/Fm{} Do /Fm{} Do", i + 1, i + 1)
+        } else {
+            "q Q".to_string()
+        }
+        more.push((10 + i, form_of(&format("/XObject << /Fm{} {} 0 R >>", i + 1, 11 + i), &body)))
+    }
+    let data = page_pdf("/Fm0 Do", "/Fm0 10 0 R", more)
+    assert_eq(unsupported(data.as_slice()), Some("work budget".to_string()))
+}
+
+// ---- Decoded bytes, operation count and cancel ----
+/// `page_pdf` with object 4 (the page content) and `more` as raw bytes.
+fn bin_pdf(contents: &str, xobjects: &str, more: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+    let mut objs: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec()),
+        (
+            3,
+            format(
+                "<< /Type /Page /Parent 2 0 R /Contents {contents} /Resources << /Font << /F1 5 0 R >> /XObject << {xobjects} >> >> >>",
+            ).into_bytes(),
+        ),
+        (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+    ]
+    for item in more {
+        objs.push(item)
+    }
+    let mut out: Vec<u8> = b"%PDF-1.4\n".to_vec()
+    let mut offsets: Vec<(u32, usize)> = Vec::new()
+    let mut max = 0
+    for (n, body) in &objs {
+        offsets.push((*n, out.len()))
+        out.extend_from_slice(format("{n} 0 obj\n").as_bytes())
+        out.extend_from_slice(body.as_slice())
+        out.extend_from_slice(b"\nendobj\n")
+        max = max.max(*n)
+    }
+    let start = out.len()
+    out.extend_from_slice(format("xref\n0 {}\n0000000000 65535 f \n", max + 1).as_bytes())
+    for n in 1..max + 1 {
+        let mut line = "0000000000 65535 f \n".to_string()
+        for (m, at) in offsets.iter() {
+            if *m == n {
+                line = format("{at:010} 00000 n \n")
+            }
+        }
+        out.extend_from_slice(line.as_bytes())
+    }
+    out.extend_from_slice(
+        format(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+            max + 1,
+        ).as_bytes(),
+    )
+    out
+}
+
+/// A stream object holding `data` with `extra` dictionary entries.
+fn bin_stream(extra: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format("<< {extra} /Length {} >>\nstream\n", data.len()).into_bytes()
+    out.extend_from_slice(data)
+    out.extend_from_slice(b"\nendstream")
+    out
+}
+
+/// Bits written least significant first, as deflate packs them.
+struct BitOut {
+    out: Vec<u8>
+    acc: u64
+    n: u32
+}
+
+impl BitOut {
+    fn put(&mut self, value: u64, count: u32) {
+        self.acc |= value << self.n
+        self.n += count
+        while self.n >= 8 {
+            self.out.push(self.acc as u8)
+            self.acc = self.acc >> 8
+            self.n -= 8
+        }
+    }
+}
+
+/// About `size` spaces (valid, empty content) as zlib at deflate's best ratio
+/// (1032:1, built directly: one dynamic block of length-258 matches, two bits each).
+fn bomb(size: usize) -> Vec<u8> {
+    let mut w = BitOut { out: vec![0x78u8, 0x01], acc: 0, n: 0 }
+    w.put(1, 1)
+    w.put(2, 2)
+    // 286 literal/length codes, 2 distance codes, 18 code-length codes.
+    w.put(29, 5)
+    w.put(1, 5)
+    w.put(14, 4)
+    // Code-length code lengths in RFC 1951 order: 18 -> 1 bit, 1 and 2 -> 2 bits.
+    for len in [0u64, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2] {
+        w.put(len, 3)
+    }
+    // ' ' -> 2 bits (10), 256 -> 2 bits (11), 285 -> 1 bit (0); distances 0 and 1 -> 1 bit.
+    for (code, extra) in [
+        (18u64, 21u64),
+        (2, 0),
+        (18, 127),
+        (18, 74),
+        (2, 0),
+        (18, 17),
+        (1, 0),
+        (1, 0),
+        (1, 0),
+    ] {
+        match code {
+            18 => {
+                w.put(0, 1)
+                w.put(extra, 7)
+            }
+            1 => w.put(1, 2)
+            _ => w.put(3, 2)
+        }
+    }
+    w.put(1, 2)
+    let matches = (size - 1) / 258
+    let mut bits = 2 * matches
+    while bits > 0 {
+        let step = bits.min(32)
+        w.put(0, step as u32)
+        bits -= step
+    }
+    w.put(3, 2)
+    if w.n > 0 {
+        w.put(0, 8 - w.n)
+    }
+    let total = (1 + 258 * matches) as u64
+    let a = (1 + 32 * total) % 65521
+    let b = (total + 32 * (total * (total + 1) / 2)) % 65521
+    let check = (b << 16) | a
+    w.out.extend_from_slice(
+        &[(check >> 24) as u8, (check >> 16) as u8, (check >> 8) as u8, check as u8],
+    )
+    w.out
+}
+
+/// Unsupported's site; fails (rather than hangs) past a minute (debug build).
+fn quick(data: &[u8]) -> Option<String> {
+    let start = std::time::Instant::now()
+    let got = unsupported(data)
+    let spent = start.elapsed()
+    assert(spent < std::time::Duration::from_secs(60), &format("took {spent:?}"))
+    got
+}
+
+#[test]
+fn flate_bomb_content_is_capped() {
+    let packed = bomb(512 << 20)
+    assert(packed.len() < (600 << 10), &format("{} bytes", packed.len()))
+    let data = bin_pdf(
+        "6 0 R",
+        "",
+        vec![(6, bin_stream("/Filter /FlateDecode", packed.as_slice()))],
+    )
+    assert_eq(quick(data.as_slice()), Some("work budget".to_string()))
+}
+
+#[test]
+fn duplicate_content_refs_count_every_time() {
+    // 40 MiB decoded, named 16 times: 640 MiB without the per-page count.
+    let packed = bomb(40 << 20)
+    let mut refs = "[".to_string()
+    for _ in 0..16 {
+        refs.push_str("6 0 R ")
+    }
+    refs.push(']')
+    let data = bin_pdf(&refs, "", vec![(6, bin_stream("/Filter /FlateDecode", packed.as_slice()))])
+    assert_eq(quick(data.as_slice()), Some("work budget".to_string()))
+    let once = bin_pdf(
+        "6 0 R",
+        "",
+        vec![(6, bin_stream("/Filter /FlateDecode", packed.as_slice()))],
+    )
+    assert_eq(extract_text_by_pages(once.as_slice()).unwrap(), vec!["".to_string()])
+}
+
+#[test]
+fn form_redraw_bomb_decodes_once_and_is_capped() {
+    // A 30 MiB form drawn 100,000 times fits the page only if decoded (and charged) once.
+    let packed = bomb(30 << 20)
+    let mut page = String::new()
+    for _ in 0..100000 {
+        page.push_str("/Fm0 Do ")
+    }
+    let form = bin_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode",
+        packed.as_slice(),
+    )
+    let data = bin_pdf(
+        "6 0 R",
+        "/Fm0 10 0 R",
+        vec![(6, bin_stream("", page.as_bytes())), (10, form)],
+    )
+    assert_eq(quick(data.as_slice()), None)
+    // Each of those draws draws another form 1,000 times: 10^8 draws stop at the budget.
+    let mut fan = String::new()
+    for _ in 0..1000 {
+        fan.push_str("/Fm1 Do ")
+    }
+    let outer = form_of("/XObject << /Fm1 11 0 R >>", &fan).into_bytes()
+    let data = bin_pdf(
+        "6 0 R",
+        "/Fm0 10 0 R",
+        vec![(6, bin_stream("", page.as_bytes())), (10, outer), (11, form_of("", "").into_bytes())],
+    )
+    assert_eq(quick(data.as_slice()), Some("work budget".to_string()))
+}
+
+#[test]
+fn operation_count_is_capped() {
+    let mut content: Vec<u8> = Vec::new()
+    for _ in 0..MAX_PAGE_OPS / 4 + 1 {
+        content.extend_from_slice(b"q\nQ\nq\nQ\n")
+    }
+    let packed = flate::zlib::compress(content.as_slice(), 9)
+    let data = bin_pdf(
+        "6 0 R",
+        "",
+        vec![(6, bin_stream("/Filter /FlateDecode", packed.as_slice()))],
+    )
+    assert_eq(quick(data.as_slice()), Some("work budget".to_string()))
+}
+
+#[test]
+fn font_streams_are_charged() {
+    // A ToUnicode CMap that inflates to 512 MiB.
+    let packed = bomb(512 << 20)
+    let mut more: Vec<(u32, Vec<u8>)> = Vec::new()
+    more.push((6, bin_stream("", b"BT /F2 12 Tf (a) Tj ET")))
+    more.push(
+        (7, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 8 0 R >>".to_vec()),
+    )
+    more.push((8, bin_stream("/Filter /FlateDecode", packed.as_slice())))
+    let mut data = bin_pdf("6 0 R", "", more)
+    let at = find(data.as_slice(), b"/F1 5 0 R").unwrap()
+    data.splice(at..at + 9, b"/F2 7 0 R".iter().cloned())
+    assert_eq(quick(data.as_slice()), Some("work budget".to_string()))
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(fn(w) { w == needle })
+}
+
+#[test]
+fn cancel_stops_extraction() {
+    let data = page_pdf("BT /F1 12 Tf (x) Tj ET", "", Vec::new())
+    let stop = fn() -> bool { true }
+    match extract_text_by_pages_with_cancel(data.as_slice(), &stop) {
+        Err(ExtractError::Unsupported(site)) => assert_eq(site, "cancelled".to_string())
+        other => panic(&format("{other:?}"))
+    }
+    let go = fn() -> bool { false }
+    assert_eq(
+        extract_text_by_pages_with_cancel(data.as_slice(), &go).unwrap(),
+        extract_text_by_pages(data.as_slice()).unwrap(),
+    )
+}
+
+#[test]
+fn resource_parent_cycle_is_bounded() {
+    let objs: Vec<(u32, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_string(),
+        ),
+        (3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_string()),
+        (4, stream_of("", "q Q")),
+    ]
+    assert_eq(unsupported(pdf_of(&objs).as_slice()), Some("parent chain".to_string()))
+}
+
+#[test]
+fn cmap_limits() {
+    // a range of 2^32 codes, a bfrange count past the tokens, arrays nested 600 deep
+    let huge = cmap::get_unicode_map(b"1 beginbfrange <00000000> <FFFFFFFF> <0041> endbfrange")
+    assert(huge.is_err(), "2^32 codes")
+    let wide = cmap::get_unicode_map(
+        b"1 beginbfrange <00000000> <0000FFFF> <0041> endbfrange",
+    ).unwrap()
+    assert_eq(wide.len(), 65536)
+    let mut deep = String::new()
+    for _ in 0..600 {
+        deep.push('[')
+    }
+    deep.push_str(" 1 beginbfchar <41> <0061> endbfchar")
+    let _ = cmap::get_unicode_map(deep.as_bytes())
+    let mut parens = String::new()
+    for _ in 0..600 {
+        parens.push('(')
+    }
+    let _ = cmap::get_unicode_map(parens.as_bytes())
+}
+
+#[test]
+fn error_texts() {
+    use pkg::OutputError
+    assert_eq(
+        format("{}", OutputError::FormatError("x".to_string())),
+        "Formating error: x".to_string(),
+    )
+    assert_eq(format("{}", OutputError::IoError("x".to_string())), "IO error: x".to_string())
+    assert_eq(
+        format("{}", OutputError::PdfError(pkg::Error::ReferenceLimit)),
+        "PDF error: dereferencing object reached limit, may indicate a reference cycle".to_string(),
+    )
+    let Err(ExtractError::Output(why)) = extract_text_by_pages(b"not a pdf") else {
+        panic("expected an output error")
+    }
+    assert(format("{why}").starts_with("PDF error: "), "load error")
+}
+
+#[test]
+fn empty_and_pageless_documents() {
+    assert_eq(
+        extract_text_by_pages(page_pdf("", "", Vec::new()).as_slice()).unwrap(),
+        vec!["".to_string()],
+    )
+    let objs: Vec<(u32, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (2, "<< /Type /Pages /Kids [] /Count 0 >>".to_string()),
+    ]
+    assert_eq(extract_text_by_pages(pdf_of(&objs).as_slice()).unwrap().len(), 0)
+}
+
+// ---- Fuzz and bench ----
+struct Rng(u64)
+
+impl Rng {
+    /// xorshift64.
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x.wrapping_shl(13)
+        x ^= x >> 7
+        x ^= x.wrapping_shl(17)
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn mutate(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    for _ in 0..1 + rng.below(3) {
+        if data.is_empty() {
+            break
+        }
+        let at = rng.below(data.len())
+        match rng.below(6) {
+            0 => {
+                let bit = rng.below(8) as u32
+                data[at] = data[at] ^ (1u8 << bit)
+            }
+            1 => {
+                data.truncate(1 + at)
+            }
+            2 => {
+                // a length or count: turn a digit into another
+                let mut i = at
+                while i < data.len() && !(data[i] >= b'0' && data[i] <= b'9') {
+                    i += 1
+                }
+                if i < data.len() {
+                    data[i] = b'0' + rng.below(10) as u8
+                }
+            }
+            3 => {
+                data[at] = rng.below(256) as u8
+            }
+            4 => {
+                data.remove(at)
+            }
+            _ => {
+                let junk = b"()<>[]/ 0\\#%"[rng.below(12)]
+                data.insert(at, junk)
+            }
+        }
+    }
+    data
+}
+
+#[test]
+fn fuzz_never_panics_or_hangs() {
+    let doc = golden()
+    let mut pdfs: Vec<Vec<u8>> = Vec::new()
+    let mut cmaps: Vec<Vec<u8>> = Vec::new()
+    for case in doc.get_array("cases").unwrap() {
+        if let Some(text) = case.get_str("txt") {
+            pdfs.push(text.as_bytes().to_vec())
+        }
+    }
+    for case in doc.get_array("cmap").unwrap() {
+        if let Some(text) = case.get_str("txt") {
+            cmaps.push(text.as_bytes().to_vec())
+        }
+    }
+    let mut rng = Rng(0x9E3779B97F4A7C15)
+    let mut worst_us = 0
+    let mut results = [0usize; 3]
+    for i in 0..20000 {
+        let t = Instant::now()
+        if i % 10 == 9 {
+            let pick = rng.below(cmaps.len())
+            let input = mutate(&mut rng, cmaps[pick].as_slice())
+            let _ = cmap::get_unicode_map(input.as_slice())
+            let _ = cmap::get_byte_mapping(input.as_slice())
+        } else {
+            let pick = rng.below(pdfs.len())
+            let input = mutate(&mut rng, pdfs[pick].as_slice())
+            match extract_text_by_pages(input.as_slice()) {
+                Ok(_) => results[0] += 1
+                Err(ExtractError::Output(_)) => results[1] += 1
+                Err(ExtractError::Unsupported(_)) => results[2] += 1
+            }
+        }
+        let us = t.elapsed().as_micros()
+        if us > worst_us {
+            worst_us = us
+        }
+        assert(us < 2_000_000, "one input took over 2 s")
+    }
+    println("fuzz: ok/err/unsupported {results:?}, worst {worst_us} us")
+}
+
+/// 6000 lines of kerned Helvetica text on one page (`gen_pdf_text child-bench` reads the same).
+fn bench_pdf() -> Vec<u8> {
+    let mut c = String::new()
+    for i in 0..6000 {
+        let y = 760 - i % 60 * 12
+        c.push_str(
+            &format(
+                "BT /F1 10 Tf 72 {y} Td [(The quick brown fox ) -20 (jumps over ) 15 (the lazy dog {i})] TJ ET\n",
+            ),
+        )
+    }
+    let objs: Vec<(u32, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_string()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        ),
+        (4, stream_of("", &c)),
+        (
+            5,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        ),
+    ]
+    pdf_of(&objs)
+}
+
+#[test]
+fn bench_text_throughput() {
+    let data = bench_pdf()
+    let t = Instant::now()
+    let mut runs = 0
+    let mut chars = 0
+    while t.elapsed().as_millis() < 1000 {
+        let pages = extract_text_by_pages(data.as_slice()).unwrap()
+        chars += pages[0].len()
+        runs += 1
+    }
+    let secs = t.elapsed().as_micros() as f64 / 1000000.0
+    let mbs = (runs * data.len()) as f64 / 1048576.0 / secs
+    println(
+        "bench: extract {mbs:.2} MB/s of PDF ({} bytes, {runs} runs, {} text bytes)",
+        data.len(),
+        chars / runs,
+    )
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(mbs > 0.2, "extraction below 0.2 MB/s")
+    }
+}
+
+#[bench]
+pub fn extract_kerned_page(b: &mut Bencher) {
+    let data = bench_pdf()
+    b.iter(
+        fn() -> i64 {
+            let pages = extract_text_by_pages(data.as_slice()).unwrap()
+            black_box(pages[0].len() as i64)
+        },
+    )
+}
+
+#[test]
+fn empty_flate_stream_ends() {
+    // a valid zlib stream of no data once looped forever in the read model
+    let z: Vec<u8> = vec![120, 156, 3, 0, 0, 0, 0, 1]
+    assert_eq(pkg::object::decompress_zlib(z.as_slice(), None).unwrap().len(), 0)
+}

@@ -1,0 +1,18 @@
+// A block's `use` binds its names until the block ends.
+enum Kind {
+    Small
+    Big
+}
+
+fn main() {
+    {
+        use Kind::*
+        let k = Small
+        match k {
+            Big => println("big")
+            _ => println("other")
+        }
+    }
+    let j = Small
+//~ E0409 16:13
+}

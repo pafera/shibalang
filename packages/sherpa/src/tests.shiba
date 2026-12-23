@@ -1,0 +1,143 @@
+//! The gate tests: nothing here needs sherpa-onnx or a model.
+use std::path::Path
+use std::path::PathBuf
+
+use pkg::Recognition
+use pkg::SherpaError
+use pkg::Token
+
+fn tok(text: &str, start: f32, dur: f32) -> Token {
+    Token { text: text.to_string(), start_secs: start, duration_secs: dur }
+}
+
+#[test]
+fn loading_a_missing_library_is_an_error_naming_it() {
+    let path = "/nonexistent/shiba-sherpa/libsherpa-onnx-c-api.dylib"
+    match pkg::load(Path::new(path), "2.0.4") {
+        Err(SherpaError::Load(m)) => assert(m.contains(path), "message names the path")
+        other => panic(&format("unexpected {other:?}"))
+    }
+}
+
+/// A tiny dylib that exports only `SherpaOnnxGetVersionStr` -> "0.0.0".
+#[test]
+fn a_library_of_the_wrong_version_is_refused() {
+    let dir = unique_dir()
+    std::fs::create_dir_all(&dir).unwrap()
+    let src = dir.join("v.c")
+    let lib = dir.join("libv.dylib")
+    std::fs::write(
+        &src,
+        "const char *SherpaOnnxGetVersionStr(void) { return \"0.0.0\"; }\n",
+    ).unwrap()
+    let built = std::process::Command::new("cc").arg("-shared").arg("-o").arg(
+        lib.to_str().unwrap(),
+    ).arg(src.to_str().unwrap()).status()
+    match built {
+        Ok(s) if s.success() => {}
+        _ => {
+            println("skipped: no working cc")
+            return
+        }
+    }
+    match pkg::load(&lib, "2.0.4") {
+        Err(SherpaError::Load(m)) => {
+            assert(m.contains("0.0.0 is not the pinned 2.0.4"), &format("refused: {m}"))
+        }
+        other => panic(&format("unexpected {other:?}"))
+    }
+    let _ = std::fs::remove_dir_all(&dir)
+}
+
+fn unique_dir() -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(
+        std::time::SystemTime::UNIX_EPOCH,
+    ).unwrap().as_nanos_u64()
+    std::env::temp_dir().join(format("shiba-sherpa-test-{}-{nanos}", std::process::id()))
+}
+
+#[test]
+fn a_decode_before_load_is_an_error_not_a_crash() {
+    let cfg = pkg::TransducerConfig {
+        encoder: PathBuf::from("e"),
+        decoder: PathBuf::from("d"),
+        joiner: PathBuf::from("j"),
+        tokens: PathBuf::from("t"),
+        model_type: "nemo_transducer".to_string(),
+        num_threads: 1,
+    }
+    match pkg::OfflineRecognizer::transducer(&cfg) {
+        Err(SherpaError::Model(m)) => assert(m.contains("not loaded"), &format("message: {m}"))
+        other => panic(&format("unexpected {:?}", other.is_ok()))
+    }
+}
+
+#[test]
+fn words_join_tokens_at_leading_spaces() {
+    let rec = Recognition {
+        text: " Well, I don't".to_string(),
+        tokens: vec![
+            tok(" Well", 0.40, 0.16),
+            tok(",", 0.56, 0.08),
+            tok(" I", 0.72, 0.08),
+            tok(" don", 0.88, 0.08),
+            tok("'", 0.96, 0.04),
+            tok("t", 1.00, 0.08),
+        ],
+    }
+    let w = pkg::words(&rec)
+    assert_eq(w.len(), 3)
+    assert_eq(w[0].0, "Well,".to_string())
+    assert(
+        w[0].1 == 0.40 && w[0].2 > 0.63 && w[0].2 < 0.65,
+        &format("Well, spans {} {}", w[0].1, w[0].2),
+    )
+    assert_eq(w[1].0, "I".to_string())
+    assert_eq(w[2].0, "don't".to_string())
+    assert(
+        w[2].1 == 0.88 && w[2].2 > 1.07 && w[2].2 < 1.09,
+        &format("don't spans {} {}", w[2].1, w[2].2),
+    )
+}
+
+/// Parakeet emits a bare `▁` before digits and `$` (tokens as the model gave them for "In 2024 ... for $15.").
+#[test]
+fn a_whitespace_token_ends_the_word() {
+    let rec = Recognition {
+        text: "In 2024 I for$15.".to_string(),
+        tokens: vec![
+            tok(" In", 0.00, 0.24),
+            tok(" ", 0.24, 0.08),
+            tok("2", 0.32, 0.16),
+            tok("0", 0.48, 0.24),
+            tok("2", 0.72, 0.24),
+            tok("4", 0.96, 0.24),
+            tok(" I", 1.28, 0.16),
+            tok(" for", 2.24, 0.16),
+            tok(" ", 2.40, 0.08),
+            tok("$", 2.48, 0.16),
+            tok("1", 2.64, 0.16),
+            tok("5", 2.80, 0.24),
+            tok(".", 3.20, 0.32),
+        ],
+    }
+    let w: Vec<String> = pkg::words(&rec).iter().map(fn(w) -> String { w.0.clone() }).collect()
+    let want: Vec<String> = vec!["In", "2024", "I", "for", "$15."].iter().map(
+        fn(s) -> String { s.to_string() },
+    ).collect()
+    assert_eq(w, want)
+    assert_eq(pkg::words(&rec)[1].1, 0.32)
+}
+
+fn need_send<T>() where T: Send {}
+
+#[test]
+fn a_recognizer_is_send() {
+    need_send::<pkg::OfflineRecognizer>()
+}
+
+#[test]
+fn words_of_no_tokens_is_empty() {
+    let rec = Recognition { text: String::new(), tokens: Vec::new() }
+    assert(pkg::words(&rec).is_empty(), "empty")
+}

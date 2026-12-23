@@ -1,0 +1,44 @@
+// `byte_step_slice` (a `str` sliced at an index stepped by 1) and
+// `poll_select` (`recv_timeout` beside `is_cancelled`): warnings, no fix.
+use std::sync::CancelToken
+use std::sync::mpsc::Receiver
+use std::time::Duration
+
+fn stepped(s: &str) -> usize {
+    let mut i = 0
+    let mut n = 0
+    while i < s.len() {
+        n += s[i..].len() //~ W0008 11:14
+//~ note: char_indices
+        i += 1
+    }
+    n
+}
+
+fn polled(rx: &Receiver<i32>, cancel: &CancelToken) {
+    loop { //~ W0008 19:5
+//~ note: Select
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(_) => {}
+            Err(_) => {}
+        }
+        if cancel.is_cancelled() {
+            return
+        }
+    }
+}
+
+// Not flagged: bytes, and a step that is not the slice's start.
+fn bytes(s: &str) -> usize {
+    let mut i = 0
+    let mut n = 0
+    while i < s.len() {
+        n += s.as_bytes()[i..].len()
+        i += 1
+    }
+    n
+}
+
+fn main() {
+    println("{}", stepped("abc") + bytes("abc"))
+}

@@ -1,0 +1,95 @@
+//! stdout:
+//! 14
+//! 18
+//! 3
+//! 3
+//! 7 7
+//! 7 7
+//! 9 9
+
+// Field access and method calls autoderef through any chain of `&`, `Box`
+// and user `Deref` (SPEC §3.6).
+
+use std::ops::Deref
+use std::ops::DerefMut
+use std::rc::Rc
+
+struct Node {
+    value: i64
+}
+
+impl Node {
+    fn total(&self) -> i64 {
+        self.value
+    }
+
+    fn bump(&mut self) {
+        self.value += 1
+    }
+}
+
+struct Pair(i64, i64)
+
+struct Wrap {
+    inner: Box<Node>
+}
+
+impl Deref for Wrap {
+    type Target = Box<Node>
+    fn deref(&self) -> &Box<Node> {
+        &self.inner
+    }
+}
+
+impl DerefMut for Wrap {
+    fn deref_mut(&mut self) -> &mut Box<Node> {
+        &mut self.inner
+    }
+}
+
+struct Outer {
+    w: Wrap
+}
+
+impl Deref for Outer {
+    type Target = Wrap
+    fn deref(&self) -> &Wrap {
+        &self.w
+    }
+}
+
+fn read(n: &Box<Node>) -> i64 {
+    n.value + n.total()
+}
+
+fn read2(n: &&Box<Box<Node>>) -> i64 {
+    n.value
+}
+
+fn pair(p: &Box<Pair>) -> i64 {
+    p.0 + p.1
+}
+
+fn bump(n: &mut Box<Node>) {
+    n.value += 10
+    n.bump()
+}
+
+fn main() {
+    let mut n = Box::new(Node { value: 7 })
+    println(format("{}", read(&n)))
+    bump(&mut n)
+    println(format("{}", n.value))
+    let bb = Box::new(Box::new(Node { value: 3 }))
+    println(format("{}", read2(&&bb)))
+    println(format("{}", pair(&Box::new(Pair(1, 2)))))
+    let mut w = Wrap { inner: Box::new(Node { value: 5 }) }
+    w.value += 1
+    w.bump()
+    println(format("{} {}", w.value, w.total()))
+    let o = Outer { w: w }
+    println(format("{} {}", o.value, o.total()))
+    let r = Rc::new(Box::new(Node { value: 9 }))
+    let rr = &r
+    println(format("{} {}", rr.value, rr.total()))
+}

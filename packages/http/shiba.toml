@@ -1,0 +1,11 @@
+[package]
+name = "http"
+version = "0.3.1"
+description = "a blocking HTTP/1.1 client and server, with server-sent events and WebSockets"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+tls = { path = "../tls" }
+flate = { path = "../flate" }
+digest = { path = "../digest" }
+b64 = { path = "../encoding", package = "encoding" }

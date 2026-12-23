@@ -1,0 +1,40 @@
+// `if let`, `while let` and `let ... else` are canonical: no diagnostic.
+fn pick(a: Option<i32>, b: Option<i32>, flag: bool) -> i32 {
+    if let Some(x) = a {
+        x
+    } else if let Some(y) = b && y > 0 {
+        y
+    } else if flag {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() {
+    if let Some(x) = Some(1) {
+        println("{x}")
+    }
+    let mut step = Some(1)
+    'outer: while let Some(v) = step {
+        if v > 5 {
+            break 'outer
+        }
+        step = None
+    }
+    let Some(y) = Some(2) else {
+        return
+    }
+    let (Some(a), Some(b)) = (Some(1), Some(2)) else {
+        panic("none")
+    }
+    let mut items = vec![1, 2]
+    if items.len() > 5 {
+        println("many")
+    } else if let Some(last) = items.pop() {
+        items.push(last)
+    } else {
+        items.clear()
+    }
+    println("{y} {a} {b} {}", pick(None, Some(4), false))
+}

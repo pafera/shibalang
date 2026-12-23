@@ -1,0 +1,13 @@
+// A binding peeled from `&mut &V` is shared, so its payload cannot be written.
+
+enum V {
+    Num(i64)
+}
+
+fn main() {
+    let v = V::Num(1)
+    let mut r = &v
+    match &mut r {
+        V::Num(n) => { *n = 1 } //~ E0809 11:24
+    }
+}

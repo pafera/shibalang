@@ -1,0 +1,213 @@
+use std::collections::Map
+// ! The lossless document against results recorded from toml_edit 0.25.
+use std::include::include_str
+use std::json
+
+use pkg::Document
+use pkg::Value
+
+const EDIT: &'static str = include_str("../tests/data/toml_edit.json")
+
+fn to_value(v: &json::Value) -> Value {
+    match v {
+        json::Value::Null => Value::Boolean(false)
+        json::Value::Bool(b) => Value::Boolean(*b)
+        json::Value::Number(n) => if n.is_f64() {
+            Value::Float(n.as_f64())
+        } else {
+            Value::Integer(n.as_i64().unwrap())
+        }
+        json::Value::String(s) => Value::String(s.clone())
+        json::Value::Array(items) => Value::Array(items.iter().map(fn(i) { to_value(i) }).collect())
+        json::Value::Object(members) => {
+            let mut table = Map::new()
+            for (key, member) in members.iter() {
+                table.insert(key.clone(), to_value(member))
+            }
+            Value::Table(table)
+        }
+    }
+}
+
+#[test]
+fn oracle_edit_vectors() {
+    let doc = json::parse(EDIT).unwrap()
+    let cases = doc.get_array("cases").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    let mut count = 0
+    for case in cases {
+        count += 1
+        let kind = case.get_str("kind").unwrap()
+        let label = case.get_str("label").unwrap_or("(error)")
+        let input = case.get("input").unwrap()
+        let expected = case.get("expected").unwrap()
+        if kind == "roundtrip" {
+            let text = input.as_str().unwrap()
+            match Document::parse(text) {
+                Ok(d) => {
+                    let got = d.to_string()
+                    let want = expected.get_str("to_string").unwrap()
+                    if got != want {
+                        failures.push(format("{label}: got {got:?}, want {want:?}"))
+                    }
+                    if (got == text) != expected.get_bool("identical").unwrap() {
+                        failures.push(format("{label}: identical flag"))
+                    }
+                }
+                Err(e) => failures.push(format("{label}: {e}"))
+            }
+        } else if kind == "parse_error" {
+            match Document::parse(input.as_str().unwrap()) {
+                Ok(_) => failures.push(format("{:?}: accepted", input.as_str().unwrap()))
+                Err(e) => {
+                    let line = expected.get_i64("line").unwrap() as usize
+                    let col = expected.get_i64("col").unwrap() as usize
+                    if e.line != line || e.col != col ||
+                        e.message != expected.get_str("message").unwrap() {
+                        failures.push(
+                            format(
+                                "{:?}: got {}:{} {}",
+                                input.as_str().unwrap(),
+                                e.line,
+                                e.col,
+                                e.message,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else if kind == "merge" {
+            let mut d = Document::parse(input.get_str("existing").unwrap()).unwrap()
+            let fresh = Document::parse(input.get_str("fresh").unwrap()).unwrap()
+            d.merge_top_from(&fresh)
+            for key in input.get_array("remove").unwrap() {
+                d.remove_top(key.as_str().unwrap())
+            }
+            let got = d.to_string()
+            let want = expected.as_str().unwrap()
+            if got != want {
+                failures.push(format("{label}: got {got:?}, want {want:?}"))
+            }
+        } else if kind == "edit" {
+            let mut d = Document::parse(input.get_str("doc").unwrap()).unwrap()
+            for op in input.get_array("ops").unwrap() {
+                let path: Vec<&str> = op.get_array("path").unwrap().iter().map(
+                    fn(p) { p.as_str().unwrap() },
+                ).collect()
+                if op.get_str("op") == Some("set") {
+                    d.set(path.as_slice(), to_value(op.get("value").unwrap())).unwrap()
+                } else {
+                    d.remove(path.as_slice())
+                }
+            }
+            let got = d.to_string()
+            let want = expected.as_str().unwrap()
+            if got != want {
+                failures.push(format("{label}: got {got:?}, want {want:?}"))
+            }
+        }
+    }
+    assert(failures.is_empty(), &format("{count} toml_edit cases\n{}", failures.join("\n")))
+}
+
+// ---- Depth budget, set into inline tables, CRLF in strings ----
+fn dotted(parts: usize) -> String {
+    "a".repeat(1).to_string() + &".a".repeat(parts - 1)
+}
+
+#[test]
+fn key_paths_and_nesting_have_a_depth_limit() {
+    // toml 1.x: 80 parts or levels pass, 81 fail; no stack overflow at 3000.
+    for count in [80usize, 81, 3000] {
+        let key = dotted(count)
+        let want_ok = count <= 80
+        assert_eq(crate_parse(&format("{key} = 1\n")), want_ok)
+        assert_eq(crate_parse(&format("[{key}]\nx = 1\n")), want_ok)
+        assert_eq(crate_parse(&format("[[{key}]]\n")), want_ok)
+        assert_eq(crate_parse(&format("t = {{ {key} = 1 }}\n")), want_ok)
+        assert_eq(crate_doc(&format("{key} = 1\n")), want_ok)
+        assert_eq(crate_parse(&format("a = {}{}\n", "[".repeat(count), "]".repeat(count))), want_ok)
+        let inline = format("a = {}1{}\n", "{a=".repeat(count), "}".repeat(count))
+        assert_eq(crate_parse(&inline), want_ok)
+    }
+    // Arrays and inline tables share one budget: 40 of each is 80 levels.
+    let mixed = fn(pairs: usize) -> String {
+        format("a = {}1{}\n", "[{a=".repeat(pairs), "}]".repeat(pairs))
+    }
+    assert(crate_parse(&mixed(40)), "80 mixed levels")
+    assert(!crate_parse(&mixed(41)), "82 mixed levels")
+}
+
+fn crate_parse(text: &str) -> bool {
+    pkg::parse(text).is_ok()
+}
+
+fn crate_doc(text: &str) -> bool {
+    Document::parse(text).is_ok()
+}
+
+#[test]
+fn set_into_an_inline_table_edits_it_or_errors() {
+    // Expected strings are toml_edit 0.25's.
+    let cases = vec![
+        ("a = { b = 1 }\n", vec!["a", "c"], "a = { b = 1 , c = 2 }\n"),
+        ("a = {b = 1}\n", vec!["a", "c"], "a = {b = 1, c = 2 }\n"),
+        ("a = { b = 1, }\n", vec!["a", "c"], "a = { b = 1, c = 2 , }\n"),
+        ("a = {}\n", vec!["a", "c"], "a = { c = 2 }\n"),
+        ("a = { b = 1 }\n", vec!["a", "b"], "a = { b = 2 }\n"),
+        ("a = { b = { c = 1 } }\n", vec!["a", "b", "d"], "a = { b = { c = 1 , d = 2 } }\n"),
+        ("a = { b = 1 }\n", vec!["a", "x", "y"], "a = { b = 1 , x = { y = 2 } }\n"),
+        ("a = { b = 1 }\n", vec!["a", "x", "y", "z"], "a = { b = 1 , x = { y = { z = 2 } } }\n"),
+        ("[t]\na = { b = 1 }\n", vec!["t", "a", "c"], "[t]\na = { b = 1 , c = 2 }\n"),
+    ]
+    for (text, path, want) in cases {
+        let mut doc = Document::parse(text).unwrap()
+        doc.set(path.as_slice(), Value::Integer(2)).unwrap()
+        assert_eq(doc.to_string().as_str(), want)
+        assert_eq(doc.get(path.as_slice()).unwrap(), Value::Integer(2))
+    }
+    // A table set under an inline table stays inline; a scalar parent is an error.
+    let mut doc = Document::parse("a = { b = 1 }\n").unwrap()
+    let mut inner = Map::new()
+    inner.insert("y".to_string(), Value::Integer(2))
+    doc.set_table(&["a", "x"], Value::Table(inner)).unwrap()
+    assert_eq(doc.to_string().as_str(), "a = { b = 1 , x = { y = 2 } }\n")
+    assert(doc.set(&["a", "b", "c"], Value::Integer(3)).is_err(), "an integer is no table")
+}
+
+#[test]
+fn crlf_inside_strings_is_kept_and_outside_is_lf() {
+    // Expected strings are toml_edit 0.25's and toml 1.x's values.
+    let cases = vec![
+        ("k = \"\"\"a\r\nb\"\"\"\n", "k = \"\"\"a\r\nb\"\"\"\n", "a\r\nb"),
+        ("k = '''a\r\nb'''\r\n", "k = '''a\r\nb'''\n", "a\r\nb"),
+        ("k = '''\r\na\r\nb'''\r\n", "k = '''\r\na\r\nb'''\n", "a\r\nb"),
+        ("k = \"\"\"a\\\r\n   b\"\"\"\r\n", "k = \"\"\"a\\\r\n   b\"\"\"\n", "ab"),
+        ("# c\r\nk = \"\"\"x\r\n\"\"\" # d\r\n", "# c\nk = \"\"\"x\r\n\"\"\" # d\n", "x\r\n"),
+    ]
+    for (text, printed, value) in cases {
+        let doc = Document::parse(text).unwrap()
+        assert_eq(doc.to_string().as_str(), printed)
+        assert_eq(doc.get(&["k"]).unwrap(), Value::String(value.to_string()))
+        assert_eq(pkg::parse(text).unwrap().get("k").unwrap().as_str().unwrap(), value)
+    }
+    // An edit elsewhere leaves the string's bytes alone.
+    let mut doc = Document::parse("k = \"\"\"a\r\nb\"\"\"\r\nn = 1\r\n").unwrap()
+    doc.set(&["n"], Value::Integer(2)).unwrap()
+    assert_eq(doc.to_string().as_str(), "k = \"\"\"a\r\nb\"\"\"\nn = 2\n")
+}
+
+#[test]
+fn dotted_prefixes_and_inline_nesting_share_one_depth_budget() {
+    // 79-part prefixes nested 80 deep built a ~6400-level tree.
+    let pre = "k.".repeat(40)
+    let deep = fn(n: usize) -> String {
+        format("a = {}1{}\n", format("{{{pre}x = ").repeat(n), "}".repeat(n))
+    }
+    assert(crate_parse(&deep(1)), "41 levels")
+    assert(!crate_parse(&deep(3)), "123 levels")
+    assert(!crate_parse(&deep(80)), "3280 levels")
+    assert(!crate_doc(&deep(80)), "3280 levels, document")
+    let top = format("{pre}x = {{ {pre}y = 1 }}\n")
+    assert(crate_parse(&top), "81 levels via top-level prefix")
+}

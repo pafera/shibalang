@@ -1,0 +1,5 @@
+[package]
+name = "encoding"
+version = "0.1.0"
+description = "hex, base64, base32 and percent encodings"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

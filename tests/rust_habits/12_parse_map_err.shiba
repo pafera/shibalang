@@ -1,0 +1,11 @@
+//! stdout:
+//! Ok(5)
+//! exit: 0
+
+fn f(s: &str) -> Result<i64, String> {
+    let n = s.trim().parse::<i64>().map_err(|e| e.to_string())?;
+    Ok(n + 1)
+}
+fn main() {
+    println!("{:?}", f("4"));
+}

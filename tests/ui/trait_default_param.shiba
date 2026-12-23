@@ -1,0 +1,66 @@
+// An `impl Tr for X` that leaves a defaulted parameter out means
+// `Tr<i32>`, so a method written for another type is rejected. rustc E0053;
+// shibac E0742.
+trait Tr<B = i32> {
+    fn go(&self, b: B) -> B
+}
+
+struct X
+
+impl Tr for X {
+    fn go(&self, b: u8) -> u8 { b }
+//~ E0742 11:5
+//~ E0742 11:5
+}
+
+// The nearest sound program: the same impl written for the default's type.
+trait Tr2<B = i32> {
+    fn put(&self, b: B) -> B
+}
+
+impl Tr2 for X {
+    fn put(&self, b: i32) -> i32 { b }
+}
+
+// And one written with the parameter given explicitly.
+impl Tr2<u8> for X {
+    fn put(&self, b: u8) -> u8 { b }
+}
+
+// `dyn Tr3` passes no self type, so a `Self` default has none to take: rustc
+// E0393, shibac E0702.
+trait Tr3<B = Self> {
+    fn me(&self) -> i32
+}
+
+impl Tr3 for X {
+    fn me(&self) -> i32 { 1 }
+}
+
+fn bad(t: &dyn Tr3) -> i32 {
+//~ E0702 40:16
+    t.me()
+}
+
+// The nearest sound program: the parameter given.
+fn good(t: &dyn Tr3<u8>) -> i32 {
+    t.me()
+}
+
+impl Tr3<u8> for X {
+    fn me(&self) -> i32 { 2 }
+}
+
+// A parameter sharing the index of the trait's `Self` is not `Self`: E0053.
+trait Tr5<A, B = A> {
+    fn put(&self, b: B) -> A
+}
+
+impl<P, Q, R> Tr5<R> for (P, Q) {
+    fn put(&self, b: (P, Q)) -> R { loop {} }
+//~ E0742 60:5
+}
+
+fn main() {
+    let _ = X.put(1)
+}

@@ -1,0 +1,30 @@
+//! Rust's commas between fields, variants and match arms are `W0006`.
+
+struct P { x: i64, y: i64 } //~ W0006 3:18
+//~ fix:
+
+struct Q {
+    a: i64, //~ W0006 7:11
+    //~ fix:
+}
+
+enum E {
+    A, //~ W0006 12:6
+    //~ fix:
+    B { r: i64, }, //~ W0006 14:15
+    //~ fix:
+    //~ W0006 14:18
+    //~ fix:
+}
+
+fn main() {
+    let e = E::A
+    match e {
+        E::A => { println("a") }, //~ W0006 23:33
+        //~ fix:
+        E::B { r: r } => { println("{r}") }
+    }
+    let p = P { x: 1, y: 2 }
+    let q = Q { a: p.x + p.y }
+    println("{}", q.a)
+}

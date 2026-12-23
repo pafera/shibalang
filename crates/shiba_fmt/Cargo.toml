@@ -1,0 +1,18 @@
+[package]
+name = "shiba_fmt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+shiba_ast.workspace = true
+shiba_diag.workspace = true
+shiba_lexer.workspace = true
+shiba_span.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+shiba_parser.workspace = true

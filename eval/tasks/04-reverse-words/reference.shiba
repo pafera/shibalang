@@ -1,0 +1,10 @@
+use std::io
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let mut words: Vec<&str> = text.split_whitespace().collect()
+        words.reverse()
+        println("{}", words.join(" "))
+    }
+}

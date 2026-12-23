@@ -1,0 +1,134 @@
+//! stdout:
+//! 9 3 4 5 2
+//! 6 2
+//! 2 0 0 1 0 3 5
+//! 3 4
+//! 7 255
+//! 9223372036854775807
+//! 2
+// An associated function or const through a type alias.
+use std::collections::HashMap
+
+type V = Vec<i64>
+
+type VS = Vec<String>
+
+type M<T> = HashMap<String, T>
+
+type Arr<const N: usize> = Buf<N>
+
+struct Buf<const N: usize> { a: [u8; N] }
+
+impl<const N: usize> Buf<N> {
+    fn new() -> Buf<N> {
+        Buf { a: [0; N] }
+    }
+    fn size() -> usize {
+        N
+    }
+}
+
+type Pr<A> = (A, A)
+
+trait Mk<X> {
+    fn make(x: X) -> Self
+    fn twice(x: X) -> i64 {
+        2
+    }
+}
+
+struct O { n: i64 }
+
+type OA = O
+
+impl Mk<i64> for O {
+    fn make(x: i64) -> O {
+        O { n: x }
+    }
+}
+
+impl Mk<&str> for O {
+    fn make(x: &str) -> O {
+        O { n: x.len() as i64 }
+    }
+}
+
+impl O {
+    fn conv<T>(&self, t: T) -> T {
+        t
+    }
+}
+
+trait Deft {
+    const L: i64 = 6
+}
+
+impl Deft for O {}
+
+type I = i64
+
+struct S { x: i64 }
+
+impl S {
+    const N: i64 = 9
+    fn s() -> S {
+        S { x: 3 }
+    }
+    fn get(&self) -> i64 {
+        self.x
+    }
+}
+
+type B = S
+
+type C = B
+
+mod m {
+    pub struct P { v: i64 }
+
+    impl P {
+        pub fn vis() -> P {
+            P { v: 2 }
+        }
+        pub fn v(self) -> i64 {
+            self.v
+        }
+    }
+
+    pub type Q = P
+}
+
+fn main() {
+    let g: fn(&S) -> i64 = C::get
+    println(
+        "{} {} {} {} {}",
+        B::N,
+        C::s().x,
+        g(&S { x: 4 }),
+        B::get(&S { x: 5 }),
+        m::Q::v(m::Q::vis()),
+    )
+    println("{} {}", OA::L, OA::twice(1))
+    let v = V::from(vec![1, 2])
+    let w = V::new()
+    let s = VS::with_capacity(2)
+    let mut m = M::new()
+    m.insert("a".to_string(), 2_u8)
+    let m2 = M::<u16>::new()
+    let b: Arr<3> = Arr::new()
+    println(
+        "{} {} {} {} {} {} {}",
+        v.len(),
+        w.len(),
+        s.len(),
+        m.len(),
+        m2.len(),
+        b.a.len(),
+        Arr::<5>::size(),
+    )
+    println("{} {}", OA::make(3).n, OA::make("four").n)
+    println("{} {}", OA::conv::<u8>(&OA::make(1), 7), I::from_str_radix("ff", 16).unwrap())
+    println("{}", I::MAX)
+    let f = vec!["a", "b"].into_iter().map(OA::make).map(fn(o) { o.n }).sum::<i64>()
+    println("{f}")
+}

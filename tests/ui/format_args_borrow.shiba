@@ -1,0 +1,8 @@
+// A hole's borrow lasts until the text is formatted, so a later argument
+// cannot change what it borrows. A name in a hole is read last.
+fn main() {
+    let mut v = vec![1, 2]
+    println("{:?} {:?}", v.first(), v.pop())
+//~ E0802 5:37
+    println("{v:?} {:?}", v.pop())
+}

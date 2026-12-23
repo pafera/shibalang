@@ -1,0 +1,6 @@
+// A misspelt import names the std item it is near.
+
+use std::collections::Hashmap //~ E0405 3:1
+use std::sync::Mutx //~ E0405 4:1
+
+fn main() {}

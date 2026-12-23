@@ -1,0 +1,33 @@
+//! stdout:
+//! 0
+//! 12
+//! 12
+//! exit: 0
+enum Shape {
+    Empty
+    Circle(i32)
+    Rect {
+        w: i32
+        h: i32
+    }
+}
+
+fn area(shape: Shape) -> i32 {
+    match shape {
+        Shape::Empty => {
+            0
+        }
+        Shape::Circle(r) => {
+            r * r * 3
+        }
+        Shape::Rect { w, h } => {
+            w * h
+        }
+    }
+}
+
+fn main() {
+    println("{}", area(Shape::Empty))
+    println("{}", area(Shape::Circle(2)))
+    println("{}", area(Shape::Rect { w: 3, h: 4 }))
+}

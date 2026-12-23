@@ -1,0 +1,24 @@
+//! `&X`'s own trait impl comes before `X`'s `&mut self`; without one,
+//! `&mut self` through `&` is still refused.
+struct F {
+    n: i32,
+//~ W0006 4:11
+//~ fix: 
+}
+trait W {
+    fn w(&mut self) -> i32
+}
+impl W for F {
+    fn w(&mut self) -> i32 {
+        self.n
+    }
+}
+
+fn go(f: &F) -> i32 {
+    f.w()
+//~ E0809 18:5
+}
+
+fn main() {
+    println("{}", go(&F { n: 1 }))
+}

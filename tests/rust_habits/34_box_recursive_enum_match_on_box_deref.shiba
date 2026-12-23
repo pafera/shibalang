@@ -1,0 +1,24 @@
+//! stdout:
+//! -1 Add(Num(1), Neg(Num(2)))
+//! exit: 0
+
+#[derive(Debug)]
+enum Expr {
+    Num(i64),
+    Add(Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+}
+fn eval(e: &Expr) -> i64 {
+    match e {
+        Expr::Num(n) => *n,
+        Expr::Add(a, b) => eval(a) + eval(b),
+        Expr::Neg(x) => -eval(x),
+    }
+}
+fn main() {
+    let e = Expr::Add(
+        Box::new(Expr::Num(1)),
+        Box::new(Expr::Neg(Box::new(Expr::Num(2)))),
+    );
+    println!("{} {:?}", eval(&e), e);
+}

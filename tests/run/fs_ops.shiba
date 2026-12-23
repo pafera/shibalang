@@ -1,0 +1,126 @@
+//! windows: skip creates a symlink, which needs Developer Mode or privilege on Windows (also Unix modes/errnos)
+//! stdout:
+//! canonical true true
+//! read_link true
+//! hard true 2
+//! noreplace AlreadyExists true true
+//! modified true 1700000000 123456789
+//! atime kept true true
+//! space true
+//! copy 2 384
+//! dir_mode 448
+//! unreadable exists true
+//! outside true
+//! env true true
+//! exit: 0
+//! wasm: skip symlinks (wasip1 has none)
+// The file-system operations, each under a fresh directory in
+// `env::temp_dir()`.
+
+use std::env
+use std::fs
+use std::thread
+use std::time::Duration
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_fs_ops_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    let inner = root.join("a")
+    fs::create_dir(inner.as_path()).unwrap()
+    let deep = inner.join("b")
+    fs::create_dir(deep.as_path()).unwrap()
+    // `..` and a symbolic link both resolve to the same canonical path.
+    let dotted = root.join("a/../a")
+    let canonical = fs::canonicalize(dotted.as_path()).unwrap()
+    let plain = fs::canonicalize(inner.as_path()).unwrap()
+    let linked = root.join("link_to_a")
+    fs::symlink(inner.as_str(), linked.as_str()).unwrap()
+    let through_link = fs::canonicalize(linked.as_path()).unwrap()
+    println(
+        "canonical {} {}",
+        canonical.as_str() == plain.as_str(),
+        through_link.as_str() == plain.as_str(),
+    )
+    let target = fs::read_link(linked.as_path()).unwrap()
+    println("read_link {}", target.as_str() == inner.as_str())
+    // A hard link is a second name for the same bytes.
+    let file = root.join("hard.txt")
+    fs::write(file.as_str(), "hi").unwrap()
+    let second = root.join("hard2.txt")
+    fs::hard_link(file.as_path(), second.as_path()).unwrap()
+    let inodes = fs::metadata(file.as_str()).unwrap().nlink()
+    println("hard {} {inodes}", fs::read_to_string(second.as_str()).unwrap() == "hi")
+    // `rename_noreplace` refuses to replace, and leaves both files alone.
+    let from = root.join("from.txt")
+    let to = root.join("to.txt")
+    fs::write(from.as_str(), "one").unwrap()
+    fs::write(to.as_str(), "two").unwrap()
+    let refused = fs::rename_noreplace(from.as_path(), to.as_path())
+    let error = refused.unwrap_err()
+    println(
+        "noreplace {:?} {} {}",
+        error.kind(),
+        fs::read_to_string(from.as_str()).unwrap() == "one",
+        fs::read_to_string(to.as_str()).unwrap() == "two",
+    )
+    // Seconds and nanoseconds survive a round trip through the file system.
+    let stamp_time = SystemTime::from_epoch(Duration::new(1700000000, 123456789))
+    let atime = fs::metadata(file.as_str()).unwrap().accessed().duration_since_epoch().as_nanos_u64()
+    thread::sleep(Duration::from_millis(20))
+    fs::set_modified(file.as_str(), stamp_time).unwrap()
+    let after_path = fs::metadata(file.as_str()).unwrap().accessed().duration_since_epoch().as_nanos_u64()
+    // The open file's `set_modified` leaves the access time alone too.
+    let handle = fs::File::open(file.as_str()).unwrap()
+    let atime_fd = handle.metadata().unwrap().accessed().duration_since_epoch().as_nanos_u64()
+    thread::sleep(Duration::from_millis(20))
+    handle.set_modified(stamp_time).unwrap()
+    let after_fd = handle.metadata().unwrap().accessed().duration_since_epoch().as_nanos_u64()
+    let when = fs::metadata(file.as_str()).unwrap().modified()
+    let since = when.duration_since_epoch()
+    println(
+        "modified {} {} {}",
+        since.as_secs() == 1700000000,
+        since.as_secs(),
+        since.subsec_nanos(),
+    )
+    println("atime kept {} {}", after_path == atime, after_fd == atime_fd)
+    let space = fs::available_space(root.as_path()).unwrap()
+    println("space {}", space.total > 0)
+    // A copy keeps the permission bits.
+    fs::set_permissions(file.as_str(), fs::Permissions::from_mode(384)).unwrap()
+    let copied = root.join("copy.txt")
+    let count = fs::copy(file.as_path(), copied.as_path()).unwrap()
+    let mode = fs::metadata(copied.as_str()).unwrap().mode().bit_and(511)
+    println("copy {count} {mode}")
+    let secret = root.join("secret")
+    fs::create_dir_with_mode(secret.as_str(), 448).unwrap()
+    let secret_mode = fs::metadata(secret.as_str()).unwrap().mode().bit_and(511)
+    println("dir_mode {secret_mode}")
+    // `exists` asks `stat`, so a file nobody may read still exists.
+    let locked = root.join("locked.txt")
+    fs::write(locked.as_str(), "x").unwrap()
+    fs::set_permissions(locked.as_str(), fs::Permissions::from_mode(0)).unwrap()
+    println("unreadable exists {}", fs::exists(locked.as_path()))
+    // Emptying a tree unlinks a link to an outside directory; it never
+    // follows it.
+    let outside = env::temp_dir().join(format("shiba_fs_outside_{stamp}").as_str())
+    fs::create_dir(outside.as_path()).unwrap()
+    let keep = outside.join("keep.txt")
+    fs::write(keep.as_str(), "kept").unwrap()
+    let doomed = root.join("doomed")
+    fs::create_dir(doomed.as_path()).unwrap()
+    let escape = doomed.join("escape")
+    fs::symlink(outside.as_str(), escape.as_str()).unwrap()
+    fs::remove_dir_all(doomed.as_path()).unwrap()
+    println("outside {}", fs::read_to_string(keep.as_str()).unwrap() == "kept")
+    let temporary = env::temp_dir()
+    println(
+        "env {} {}",
+        temporary.as_str().len() > 0,
+        env::home_dir().is_some(),
+    )
+    fs::remove_dir_all(outside.as_path()).unwrap()
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

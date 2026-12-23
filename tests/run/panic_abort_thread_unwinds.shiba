@@ -1,0 +1,40 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! stdout:
+//! panicked true
+//! drops 1
+//! poisoned true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::sync::Arc
+use std::sync::Mutex
+use std::thread
+
+static mut DROPS: i32 = 0
+
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+/// Under the default `panic = "abort"` a panicking spawned thread
+/// unwinds: its values drop and the lock it held is released and poisoned.
+fn main() {
+    let lock = Arc::new(Mutex::new(0i32))
+    let held = lock.clone()
+    let handle = thread::spawn(move fn() -> i32 {
+        let kept = Tracked { id: 1 }
+        let mut guard = held.get().lock()
+        *guard.value_mut() = kept.id
+        panic("boom")
+    })
+    println("panicked {}", handle.join().is_err())
+    println("drops {}", unsafe { DROPS })
+    println("poisoned {}", lock.get().is_poisoned())
+}

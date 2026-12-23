@@ -1,0 +1,6 @@
+// `std::i16`: Rust's deprecated constant module; `i16::MAX` is the spelling to prefer.
+/// The smallest `i16`.
+pub const MIN: i16 = i16::MIN
+
+/// The largest `i16`.
+pub const MAX: i16 = i16::MAX

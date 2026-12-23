@@ -1,0 +1,48 @@
+// A `'static` destination does not make a generic call's result
+// borrow nothing: the local's loan still flows through.
+fn wrap<T>(x: T) -> Option<T> {
+    Some(x)
+}
+
+fn t01() {
+    let mut o: Option<&'static str> = None
+    if true {
+        let s = format("secret-{}", 42)
+        o = wrap(s.as_str())
+//~ E0805 11:9
+    }
+    println("{}", o.unwrap())
+}
+
+fn t03() {
+    let mut v: Vec<&'static str> = Vec::new()
+    if true {
+        let names = vec![format("secret-{}", 1), format("secret-{}", 2)]
+        v = names.iter().map(fn(x) { x.as_str() }).collect()
+//~ E0805 21:9
+    }
+    println("{}", v[0])
+}
+
+fn t04() {
+    let mut v: Vec<&'static str> = Vec::new()
+    if true {
+        let s = format("secret-{} more words", 1)
+        v = s.split(" ").collect()
+//~ E0805 31:13
+    }
+    println("{}", v[0])
+}
+
+fn t14() -> Option<&'static str> {
+    let s = format("secret-{}", 42)
+    wrap(s.as_str())
+//~ E0805 39:10
+}
+
+fn main() {
+    t01()
+    t03()
+    t04()
+    println("{}", t14().unwrap())
+}

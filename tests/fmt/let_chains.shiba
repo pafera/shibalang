@@ -1,0 +1,26 @@
+// Let-chains print their parts joined with ` && `.
+fn pick(a: Option<i64>, b: Option<i64>, flag: bool) -> i64 {
+    if let Some(x) = a   &&   let Some(y) = b {
+        x + y
+    } else if flag && let Some(y) = b && (y > 0 || flag) { y }
+    else if let Some(x) = a && x > 0 && let Some(z) = Some(x) {
+        // a comment in the branch
+        z
+    } else {
+        -1
+    }
+}
+
+fn main() {
+    let mut step = Some(1)
+    let other = Some(2)
+    'outer: while let Some(v) = step&&let Some(w) = other {
+        step = None // done
+    }
+    while step.is_none() && let Some(w) = other { break }
+    if let Some(p) = (Point { x: Some(1) }).x && let Some(q) = other { println("{p} {q}") }
+}
+
+struct Point {
+    x: Option<i64>
+}

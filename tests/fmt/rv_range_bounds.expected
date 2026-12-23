@@ -1,0 +1,20 @@
+const LIMIT: i32 = 10
+
+const TOP: i32 = 20
+
+fn f(x: i32) -> i32 {
+    match x {
+        i32::MIN..=-1 => {
+            1
+        }
+        0 | LIMIT..TOP => {
+            2
+        }
+        0x10..=i32::MAX => {
+            3
+        }
+        _ => {
+            4
+        }
+    }
+}

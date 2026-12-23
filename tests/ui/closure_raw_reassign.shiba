@@ -1,0 +1,28 @@
+// A cast closure holds `*r`, not `r`: reassigning `r` is fine, writing `*r` is not.
+fn ok_reassign<'a>(mut r: &'a mut i32, o: &'a mut i32) {
+    let mut c = fn() { unsafe { *(r as *mut i32) = 1 } }
+    r = o
+    c()
+}
+
+fn ok_reassign_twice<'a>(mut r: &'a mut i32, o: &'a mut i32, p: &'a mut i32) {
+    let mut c = fn() { let _q = r as *mut i32 }
+    r = o
+    c()
+    r = p
+    c()
+}
+
+fn bad_write(r: &mut i32) {
+    let mut c = fn() { unsafe { *(r as *mut i32) = 1 } }
+    *r = 2
+//~ E0804 18:5
+    c()
+}
+
+fn bad_move(r: &mut i32) {
+    let mut c = fn() { unsafe { *(r as *mut i32) = 1 } }
+    let _q = r
+//~ E0804 25:14
+    c()
+}

@@ -1,0 +1,61 @@
+//! windows: skip creates a symlink, which needs Developer Mode or privilege on Windows (also Unix modes/errnos)
+//! stdout:
+//! read hello
+//! link true
+//! missing NotFound
+//! separator InvalidInput
+//! closed 10000
+//! exit: 0
+//! wasm: skip dirfd (Dir is Unsupported on wasm32-wasip1)
+// `open_file_at` opens a file by name relative to the open directory and
+// refuses a symbolic link at it (`ELOOP`); every `Dir` closes its descriptor.
+
+use std::fs
+use std::io::Read
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_dir_at_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    fs::write(format!("{root}/f").as_str(), "hello").unwrap()
+    fs::symlink("f", format!("{root}/link").as_str()).unwrap()
+    let dir = fs::Dir::open(root.as_str()).unwrap()
+    let mut file = dir.open_file_at("f").unwrap()
+    let mut text = String::new()
+    file.read_to_string(&mut text).unwrap()
+    println("read {text}")
+    match dir.open_file_at("link") {
+        Ok(_) => {
+            println("link followed")
+        }
+        Err(error) => {
+            let eloop = if std::env::consts::OS == "linux" { 40 } else { 62 }
+            println("link {}", error.raw_os_error() == Some(eloop))
+        }
+    }
+    match dir.open_file_at("gone") {
+        Ok(_) => {
+            println("missing opened")
+        }
+        Err(error) => {
+            println("missing {:?}", error.kind())
+        }
+    }
+    match dir.open_file_at("../f") {
+        Ok(_) => {
+            println("separator opened")
+        }
+        Err(error) => {
+            println("separator {:?}", error.kind())
+        }
+    }
+    let mut index = 0
+    while index < 10000 {
+        let opened = fs::Dir::open(root.as_str()).unwrap()
+        let _ = opened.metadata().unwrap()
+        index += 1
+    }
+    println("closed {index}")
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

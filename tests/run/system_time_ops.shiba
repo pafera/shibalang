@@ -1,0 +1,15 @@
+//! stdout:
+//! SystemTime { tv_sec: 5, tv_nsec: 0 } SystemTime { tv_sec: 3, tv_nsec: 0 }
+//! true
+//! exit: 0
+// `SystemTime` and `Duration` add and subtract.
+use std::time::{Duration, UNIX_EPOCH}
+
+fn main() {
+    let t = UNIX_EPOCH + Duration::from_secs(5)
+    let mut u = t - Duration::from_secs(2)
+    println("{t:?} {u:?}")
+    u += Duration::from_secs(1)
+    u -= Duration::from_secs(4)
+    println("{}", u == UNIX_EPOCH)
+}

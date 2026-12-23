@@ -1,0 +1,64 @@
+//! stdout:
+//! first ECHO a
+//! lost 0
+//! second ECHO b
+//! again 0
+//! third ECHO c
+//! open 1
+//! stopped
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// A handler that panics ends its connection, which the peer sees closed, and
+// not its worker: the one worker here goes on serving, twice over.
+use std::io::Read
+use std::io::Write
+use std::net::Server
+use std::net::Step
+use std::net::TcpListener
+use std::net::TcpStream
+
+fn handle(conn: &mut TcpStream) -> Step {
+    let mut buffer = [0u8; 64]
+    let got = match conn.read(&mut buffer) {
+        Ok(got) => got
+        Err(_) => return Step::Close
+    }
+    if got == 0 {
+        return Step::Close
+    }
+    if buffer[0] == b'p' {
+        panic("handler failed")
+    }
+    let mut answer: Vec<u8> = "ECHO ".as_bytes().to_vec()
+    answer.extend_from_slice(&buffer[0..got])
+    match conn.write_all(&answer) {
+        Ok(_) => Step::Keep
+        Err(_) => Step::Close
+    }
+}
+
+fn ask(stream: &mut TcpStream, text: &str) -> String {
+    stream.write_all(text.as_bytes()).unwrap()
+    let mut buffer = [0u8; 64]
+    let got = stream.read(&mut buffer).unwrap_or(0)
+    String::from_utf8(buffer[0..got].to_vec()).unwrap()
+}
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let handle = Server::with_fn(listener, handle).workers(1).start().unwrap()
+    let addr = handle.local_addr().unwrap()
+    let mut first = TcpStream::connect_addr(addr).unwrap()
+    println("first {}", ask(&mut first, "a"))
+    // The panicking request's connection is closed: the read ends at once.
+    println("lost {}", ask(&mut first, "p").len())
+    let mut second = TcpStream::connect_addr(addr).unwrap()
+    println("second {}", ask(&mut second, "b"))
+    println("again {}", ask(&mut second, "p").len())
+    let mut third = TcpStream::connect_addr(addr).unwrap()
+    println("third {}", ask(&mut third, "c"))
+    println("open {}", handle.connections())
+    handle.shutdown()
+    handle.clone().join()
+    println("stopped")
+}

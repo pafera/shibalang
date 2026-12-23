@@ -1,0 +1,72 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! kept true 1
+//! moved true 1
+//! after true 1
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::marker::Static
+use std::thread
+
+static mut DROPS: i32 = 0
+
+/// A value whose drops are counted, captured by a boxed `FnOnce`.
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+fn boom(n: i32) -> i32 {
+    if n > 0 {
+        panic("boom")
+    }
+    n
+}
+
+/// Run `body` on a thread and report whether it panicked and how many
+/// `Tracked` values it dropped.
+fn run<F>(name: &str, body: F) where F: FnOnce() -> i32 + Send + Static {
+    let before = unsafe { DROPS }
+    let result = thread::spawn::<F, i32>(body).join()
+    println("{name} {} {}", result.is_err(), unsafe { DROPS } - before)
+}
+
+fn main() {
+    // An `Fn` closure called through `dyn FnOnce`: the call shim drops its
+    // environment, and must still do so when the body panics.
+    run("kept", fn() -> i32 {
+        let t = Tracked { id: 1 }
+        let job: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 {
+            let held = &t
+            boom(held.id)
+        })
+        job()
+    })
+    // A closure that consumes its environment drops it itself.
+    run("moved", fn() -> i32 {
+        let t = Tracked { id: 2 }
+        let job: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 {
+            let held = t
+            boom(held.id)
+        })
+        job()
+    })
+    // A panic after the call returned drops and frees nothing twice.
+    run("after", fn() -> i32 {
+        let t = Tracked { id: 0 }
+        let job: Box<dyn FnOnce() -> i32> = Box::new(move fn() -> i32 {
+            let held = &t
+            boom(held.id)
+        })
+        let value = job()
+        boom(value + 1)
+    })
+}

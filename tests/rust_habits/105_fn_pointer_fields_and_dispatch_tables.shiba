@@ -1,0 +1,86 @@
+//! stdout:
+//! wait 10ms
+//! count 2s
+//! alpha true
+//! [true, true]
+//! Ok(6)
+//! Ok(11)
+//! plain 3
+//! named true
+//! exit: 0
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+struct Args {
+    n: u64,
+    words: Vec<String>,
+}
+
+struct ToolSpec {
+    name: &'static str,
+    call: fn(&Args) -> Duration,
+}
+
+fn wait(a: &Args) -> Duration {
+    Duration::from_millis(a.n * 2)
+}
+
+fn count(a: &Args) -> Duration {
+    Duration::from_secs(a.words.len() as u64)
+}
+
+static TABLE: &[ToolSpec] = &[
+    ToolSpec { name: "wait", call: wait },
+    ToolSpec { name: "count", call: count },
+];
+
+fn first_word(a: &Args) -> &str {
+    &a.words[0]
+}
+
+struct Picker {
+    pick: fn(&Args) -> &str,
+    check: Box<dyn Fn(&str) -> bool>,
+}
+
+struct Ctx {
+    total: u64,
+}
+
+fn bump(c: &mut Ctx, a: &Args) -> Result<u64, String> {
+    c.total += a.n;
+    Ok(c.total)
+}
+
+type Handler = fn(&mut Ctx, &Args) -> Result<u64, String>;
+
+enum Op {
+    Plain(fn(&str) -> usize),
+    Named { f: fn(&str) -> bool },
+}
+
+fn main() {
+    let args = Args { n: 5, words: vec!["alpha".to_string(), "beta".to_string()] };
+    for spec in TABLE.iter() {
+        println!("{} {:?}", spec.name, (spec.call)(&args));
+    }
+    let p = Picker { pick: first_word, check: Box::new(|s: &str| s.len() > 3) };
+    let w = (p.pick)(&args);
+    println!("{} {}", w, (p.check)(w));
+    let filters: Vec<fn(&str) -> bool> = vec![|s| s.starts_with('a'), |s| s.ends_with('a')];
+    println!("{:?}", filters.iter().map(|f| f("alpha")).collect::<Vec<_>>());
+    let mut handlers: HashMap<&'static str, fn(&mut Ctx, &Args) -> Result<u64, String>> = HashMap::new();
+    handlers.insert("bump", bump);
+    let h: Handler = bump;
+    let mut ctx = Ctx { total: 1 };
+    println!("{:?}", handlers["bump"](&mut ctx, &args));
+    println!("{:?}", h(&mut ctx, &args));
+    let ops = [Op::Plain(str::len), Op::Named { f: |s| s.is_empty() }];
+    for op in &ops {
+        match op {
+            Op::Plain(f) => println!("plain {}", f("abc")),
+            Op::Named { f } => println!("named {}", f("")),
+        }
+    }
+}

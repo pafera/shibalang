@@ -1,0 +1,22 @@
+//! stdout:
+//! true true true
+//! true true true
+//! true true true
+//! true true true
+//! true true true
+//! true false
+//! exit: 0
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let s: &[i32] = &v;
+    let a = [1, 2, 3];
+    let mut m = vec![1, 2, 3];
+    let ms: &mut [i32] = &mut m;
+    println!("{} {} {}", v == [1, 2, 3], s == &[1, 2, 3], v == s);
+    println!("{} {} {}", s == v, v == &a, a == s);
+    println!("{} {} {}", s == a, *s == a, a == *s);
+    println!("{} {} {}", v == *s, *s == v, v != [1, 2]);
+    println!("{} {} {}", ms == v, v == ms, a == ms);
+    println!("{} {}", ms == a, v == [0; 0]);
+}

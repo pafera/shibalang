@@ -1,0 +1,112 @@
+//! stdout:
+//! ok 123
+//! ok 7
+//! ok 0
+//! ok 2147483647
+//! error: number too large to fit in target type
+//! ok -2147483648
+//! error: number too small to fit in target type
+//! error: cannot parse integer from empty string
+//! error: invalid digit found in string
+//! error: invalid digit found in string
+//! error: invalid digit found in string
+//! error: invalid digit found in string
+//! error: invalid digit found in string
+//! ok 255
+//! error: number too large to fit in target type
+//! error: invalid digit found in string
+//! error: invalid digit found in string
+//! ok 18446744073709551615
+//! error: number too large to fit in target type
+//! ok -9223372036854775808
+//! error: number too large to fit in target type
+//! ok 1.5
+//! ok 0.01
+//! ok 0.5
+//! ok inf
+//! error: invalid float literal
+//! error: invalid float literal
+//! ok true
+//! error: provided string was not `true` or `false`
+//! ok 'x'
+//! error: too many characters in string
+//! error: cannot parse char from empty string
+//! ok 'é'
+//! ok (3, 4)
+//! error: expected `x,y`
+//! error: invalid digit found in string
+//! 4000 owned
+//! Ok(5)
+//! Ok(42)
+//! exit: 0
+use std::convert::FromStr
+use std::num::ParseError
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+impl FromStr for Point {
+    fn from_str(text: &str) -> Result<Point, ParseError> {
+        let (left, right) = match text.split_once(",") {
+            Some(pair) => { pair }
+            None => { return Err(ParseError::custom("expected `x,y`")) }
+        }
+        let x = left.trim().parse::<i32>()?
+        let y = right.trim().parse::<i32>()?
+        Ok(Point { x: x, y: y })
+    }
+}
+
+fn describe<T, E>(result: Result<T, E>) -> String where T: Debug, E: Display {
+    match result {
+        Ok(value) => { format("ok {value:?}") }
+        Err(error) => { format("error: {error}") }
+    }
+}
+
+fn main() {
+    println("{}", describe("123".parse::<i32>()))
+    println("{}", describe("+7".parse::<i32>()))
+    println("{}", describe("-0".parse::<i32>()))
+    println("{}", describe("2147483647".parse::<i32>()))
+    println("{}", describe("2147483648".parse::<i32>()))
+    println("{}", describe("-2147483648".parse::<i32>()))
+    println("{}", describe("-2147483649".parse::<i32>()))
+    println("{}", describe("".parse::<i32>()))
+    println("{}", describe("-".parse::<i32>()))
+    println("{}", describe("+".parse::<u8>()))
+    println("{}", describe("12x".parse::<i32>()))
+    println("{}", describe(" 12".parse::<i32>()))
+    println("{}", describe("1_000".parse::<i32>()))
+    println("{}", describe("255".parse::<u8>()))
+    println("{}", describe("256".parse::<u8>()))
+    println("{}", describe("-1".parse::<u8>()))
+    println("{}", describe("99999999999999999999999x".parse::<u64>()))
+    println("{}", describe("18446744073709551615".parse::<u64>()))
+    println("{}", describe("18446744073709551616".parse::<u64>()))
+    println("{}", describe("-9223372036854775808".parse::<i64>()))
+    println("{}", describe("9223372036854775808".parse::<i64>()))
+    println("{}", describe("1.5".parse::<f64>()))
+    println("{}", describe("1e-2".parse::<f64>()))
+    println("{}", describe(".5".parse::<f64>()))
+    println("{}", describe("inf".parse::<f64>()))
+    println("{}", describe("1.5x".parse::<f32>()))
+    println("{}", describe("0x10".parse::<f64>()))
+    println("{}", describe("true".parse::<bool>()))
+    println("{}", describe("True".parse::<bool>()))
+    println("{}", describe("x".parse::<char>()))
+    println("{}", describe("xy".parse::<char>()))
+    println("{}", describe("".parse::<char>()))
+    println("{}", describe("é".parse::<char>()))
+    println("{}", describe("3, 4".parse::<Point>().map(fn(p: Point) -> (i32, i32) { (p.x, p.y) })))
+    println("{}", describe("3;4".parse::<Point>().map(fn(p: Point) -> i32 { p.x })))
+    println("{}", describe("3,x".parse::<Point>().map(fn(p: Point) -> i32 { p.x })))
+    let n: u16 = "4000".parse().unwrap()
+    let s: String = "owned".parse().unwrap()
+    println("{n} {s}")
+    println("{:?}", i32::from_str("5"))
+    let owned = String::from("42")
+    println("{:?}", owned.parse::<i64>())
+}

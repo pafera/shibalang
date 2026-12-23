@@ -1,0 +1,21 @@
+//! stdout:
+//! 1 2
+//! 3 4
+struct P<T> {
+    x: T,
+    y: i32,
+}
+impl<T> P<T> {
+    fn new(x: T) -> Self {
+        Self { x, y: 2 }
+    }
+    fn with_y(x: T, y: i32) -> Self {
+        Self { x: x, y: y }
+    }
+}
+fn main() {
+    let a = P::new(1)
+    println!("{} {}", a.x, a.y)
+    let b = P::with_y(3, 4)
+    println!("{} {}", b.x, b.y)
+}

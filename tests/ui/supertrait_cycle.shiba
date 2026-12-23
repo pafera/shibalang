@@ -1,0 +1,19 @@
+// Traits that require each other, or themselves, are `E0757`
+// (Rust's E0391), once per loop.
+trait A: B {} //~ E0757 3:1
+
+trait B: A {}
+
+trait Own: Own {} //~ E0757 7:1
+
+trait C: D {} //~ E0757 9:1
+
+trait D: E {}
+
+trait E: C {}
+
+trait Base {}
+
+trait Fine: Base {}
+
+fn main() {}

@@ -1,0 +1,29 @@
+use std::sync::Mutex
+
+pub struct Store { entries: Mutex<Map<String, i64>> }
+
+impl Store {
+    pub fn new() -> Store {
+        Store { entries: Mutex::new(Map::new()) }
+    }
+    pub fn put(&self, key: &str, value: i64) {
+        let mut entries = self.entries.lock()
+        let _ = entries.insert(key.to_string(), value)
+    }
+    pub fn lookup(&self, key: &str) -> Option<i64> {
+        let entries = self.entries.lock()
+        entries.get(&key.to_string()).copied()
+    }
+    pub fn keys(&self) -> Vec<String> {
+        let entries = self.entries.lock()
+        let mut keys: Vec<String> = entries.keys().map(
+            fn(k: &String) -> String { k.clone() },
+        ).collect()
+        keys.sort()
+        keys
+    }
+    pub fn values(&self) -> Vec<i64> {
+        let entries = self.entries.lock()
+        entries.values().copied().collect()
+    }
+}

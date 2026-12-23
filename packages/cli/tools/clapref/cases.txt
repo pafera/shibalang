@@ -1,0 +1,244 @@
+a|--model --bogus
+a|--model -x
+a|--model -1
+a|--model -1.5
+a|--model -0.5
+a|--model --verbose
+a|-m -v
+a|-m -1
+a|--model
+a|--top-k -1
+a|--top-k -1.5
+a|--top-k 0
+a|--top-k 101
+a|--top-k abc
+a|--top-k 99999999999
+a|--top-k
+a|--top-k 5
+a|--temp -0.5
+a|--temp 3
+a|--temp abc
+a|--temp 1.5
+a|--mode fats
+a|--mode xyz
+a|--mode
+a|--mode --verbose
+a|--mode=slow
+a|--level -3
+a|--level 9
+a|--level -9
+a|--level x
+a|--level -x
+a|--hy -x
+a|--hy --bogus
+a|--hy -1
+a|--hy --verbose
+a|--hy
+a|--verbose --quiet
+a|--quiet --verbose
+a|-q -v
+a|-v -q
+a|--model m --quiet --verbose
+a|--verbose --model m --quiet
+a|--out x
+a|--model m --out x
+a|-v --out x
+a|--out x --format json
+a|--format yaml
+a|--out x --format yaml
+a|--top-k 0 --verbose --quiet
+a|--verbose --quiet --top-k 0
+a|--verbose --out x --top-k 0
+a|--bogus
+a|--bogus=1
+a|--verbose --bogus
+a|--model m --bogus
+a|-z
+a|-vz
+a|--verbos
+a|--mod x
+a|--verbose=1
+a|--verbose=
+a|--verbose --verbose
+a|--model a --model b
+a|--top-k 1 --top-k 2
+a|-vv
+a|f1 f2 --bogus
+a|-- --bogus
+a|--model=--x
+a|--model=-1
+a|-m-1
+a|-mfoo
+a|-m=foo
+a|--top-k=-1
+a|--top-k=abc
+a|--help
+a|-h
+a|--version
+a|-V
+a|--version --bogus
+a|--bogus --help
+a|--format
+a|--format --verbose
+a|--format -1
+a|--level
+a|--level --verbose
+a|--level -1.5
+a|--level 1.5
+a|--temp
+a|--temp --verbose
+b|
+b|x
+b|--build
+b|--build x
+b|--run x
+b|--build --run x
+b|--run --build x
+b|-v
+b|-v x
+b|-v --build
+b|--name n
+b|--name n x
+b|--name n --run
+b|--run --name n
+b|--name n --run x
+b|--bogus
+b|--build --bogus
+b|-v --bogus
+b|--build x y
+b|--build x --bogus
+b|--name
+b|--name --build
+b|--name -1
+b|--name -x
+b|--build --name -1 x
+b|-v --run --name n
+b|--version
+b|--help
+c|
+c|-v
+c|--bogus
+c|-v --bogus
+c|p --bogus
+c|--cfg a
+c|-v --cfg a
+c|--cfg a --bogus
+c|--must a --bogus
+c|--must a p q
+c|-v --must a --bogus
+c|--must=a --must=b
+c|-v -v --must a
+c|--mus a
+c|--must
+c|--must a --verbose=1
+c|-v --mod x
+c|-v --mus a
+c|-v --must a -q
+c|-q --must a -v
+c|--must a -q -v
+c|-q --verbose=1
+c|-q --must=a --verbose=1
+c|-q --must a --mus a
+c|-v -v
+c|-q -v
+c|-q --must a --bogus
+d|--bogus
+d|-v --bogus
+d|p --bogus
+d|p q --bogus
+d|p q r --bogus
+d|-v p q -x
+d|--verbos
+d|-v --verbos
+d|--verbose=1
+a|-v --mod x
+a|-v --mode
+a|-v --verbos
+a|-v -q --model m
+a|--model m -v -q --out x
+a|-q --model m -v --format json
+a|--out x --verbose=1
+a|-v f1 --bogus
+a|-v f1 f2 -x
+c|-q --must a -v --bogus
+a|--model m --verbose=1
+a|--format json --verbose=1
+a|--top-k 5 --verbose=1
+a|-q --model m --verbose=1
+a|--out x --format json --verbose=1
+a|-q --out x --verbose=1
+a|-q --top-k 5 --verbose=1
+a|--out x --bogus
+a|--out x --quiet=1
+a|f1 --verbose=1
+a|--model m f1 --verbose=1
+a|--model --
+a|--model --help
+a|--model -h
+a|--model -V
+a|--model -vx
+a|--model -xv
+a|--model --mod
+a|--model --verbose=1
+a|--model --bogus=1
+a|--model -
+a|--model -inf
+a|--level -inf
+a|--level -.5
+a|--level -1e3
+a|--level -1_0
+a|--level --5
+a|--level -5.
+a|-v --model -z
+a|--model m -x
+a|-vx
+a|-v -1
+a|-1
+a|-1.5
+a|--model -q
+a|--top-k -x
+a|--mode -x
+a|--model=
+a|--hy -q
+a|--hy --
+a|--level -
+a|-m
+a|-m -h
+a|-vm
+a|--model -m
+a|--top-k -vq
+e|--bogus
+e|-x
+e|--must a --bogus
+e|--must a extra
+e|--must a -- extra
+e|-v -x
+e|
+e|-v
+e|--mus a
+a|-v -z
+c|-v -z
+a|--model m -z
+a|--verbose --verbose=1 
+a|--model --top-k=5
+a|--model --mode=fast
+a|--model --top-k=abc
+a|--model -vq
+f|--bogus
+f|
+f|--must a x
+a|--help=x
+a|--version=x
+a|--model m --help=x
+a|--help=
+a|-v --help=x
+a|file --help=x
+b|--help=x
+b|--version=x
+b|--build --help=x
+g|--help=x
+g|--version=x
+a|--model m -v --help=x
+a|-v -q --help=x
+a|--model=m --help=x
+b|--run --help=x

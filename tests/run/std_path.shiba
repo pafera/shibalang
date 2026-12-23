@@ -1,0 +1,96 @@
+//! windows: skip Unix path rules (`/a/b` absolute, `/` separator); Windows has no root without a prefix, as in Rust
+//! stdout:
+//! parent /a/b name c.txt ext txt stem c
+//! absolute true relative false empty false
+//! joined /a/b/c.txt/d
+//! joined root /other
+//! pushed /a/b/c.txt
+//! popped true then /a/b
+//! pop at root false
+//! extension rs -> /a/b/c.rs
+//! extension gone -> /a/b/c
+//! no extension None None
+//! hidden .gitignore None
+//! components [/] [a] [b] [c.txt]
+//! root components [/]
+//! repeated [a] [b]
+//! display /a/b/c.txt
+//! to_str Some("/a/b/c.txt")
+//! exists true false
+//! exit: 0
+use std::fs
+use std::path::Path
+use std::path::PathBuf
+use std::time::SystemTime
+
+fn main() {
+    let path = Path::new("/a/b/c.txt")
+    println(
+        "parent {} name {} ext {} stem {}",
+        path.parent().unwrap(),
+        path.file_name().unwrap(),
+        path.extension().unwrap(),
+        path.file_stem().unwrap(),
+    )
+    println(
+        "absolute {} relative {} empty {}",
+        path.is_absolute(),
+        path.is_relative(),
+        path.is_empty(),
+    )
+    println("joined {}", path.join("d"))
+    // An absolute component replaces the whole path.
+    println("joined root {}", path.join("/other"))
+    let mut owned = PathBuf::from("/a/b")
+    owned.push("c.txt")
+    println("pushed {}", owned.as_str())
+    let popped = owned.pop()
+    println("popped {popped} then {}", owned.as_str())
+    println("pop at root {}", PathBuf::from("/").pop())
+    println("extension rs -> {}", path.with_extension("rs"))
+    println("extension gone -> {}", path.with_extension(""))
+    let bare = Path::new("/a/b/c")
+    println(
+        "no extension {:?} {:?}",
+        bare.extension(),
+        Path::new("/a/b").extension(),
+    )
+    // A leading dot names a hidden file, not an extension.
+    let hidden = Path::new(".gitignore")
+    println("hidden {} {:?}", hidden.file_stem().unwrap(), hidden.extension())
+    print("components")
+    for part in path.components() {
+        print(" [{}]", part.as_str())
+    }
+    print("\n")
+    print("root components")
+    for part in Path::new("/").components() {
+        print(" [{}]", part.as_str())
+    }
+    print("\n")
+    print("repeated")
+    for part in Path::new("a//b").components() {
+        print(" [{}]", part.as_str())
+    }
+    print("\n")
+    println("display {}", path.display())
+    println("to_str {:?}", path.to_str())
+    // `fs` takes any `AsPath`: `&str`, `PathBuf` or `Path`.
+    // One file per run, so concurrent runs of this fixture do not race.
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let owned = format("/tmp/shiba-path-fixture_{stamp}.txt")
+    let file = owned.as_str()
+    match fs::write(file, "text") {
+        Ok(_) => {}
+        Err(error) => {
+            println("write failed: {error}")
+        }
+    }
+    let saved = PathBuf::from(file)
+    println(
+        "exists {} {}",
+        fs::exists(saved.as_path()),
+        fs::exists("/tmp/shiba-path-no-such-file"),
+    )
+    let _ = fs::remove_file(file)
+}

@@ -1,0 +1,11 @@
+# Windows checkouts must stay byte-identical to macOS/Linux ones (snapshots,
+# `shibac fmt`, content hashes compare bytes). Binary fixtures are untouched.
+*.rs eol=lf
+*.shiba eol=lf
+*.sh eol=lf
+*.c eol=lf
+*.h eol=lf
+*.toml eol=lf
+*.md eol=lf
+*.snap eol=lf
+*.py eol=lf

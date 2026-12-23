@@ -1,0 +1,69 @@
+//! stdout:
+//! 4
+//! 5
+//! 6
+//! 7
+//! 8
+//! 1 2
+//! 10
+//! 7
+//! 4
+//! exit: 0
+// A callee reached through `&` and then a nested smart pointer is
+// called through the inner one. Peeling must not stop at the `&`:
+// `&Arc<Box<dyn Fn>>` would then type-check and call the address of
+// the `Arc`, which crashes.
+use std::rc::Rc
+use std::sync::Arc
+
+struct Holder {
+    cb: Arc<Box<dyn Fn(i32) -> i32>>
+}
+
+impl Holder {
+    fn call(&self, x: i32) -> i32 {
+        (self.cb)(x)
+    }
+}
+
+fn main() {
+    let a: Arc<Box<dyn Fn(i32) -> i32>> = Arc::new(Box::new(|v: i32| v + 1))
+    let ra = &a
+    println("{}", ra(3))
+
+    let r: Rc<Box<dyn Fn(i32) -> i32>> = Rc::new(Box::new(|v: i32| v + 2))
+    let rr = &r
+    println("{}", rr(3))
+
+    let b: Arc<dyn Fn(i32) -> i32> = Arc::new(|v: i32| v + 3)
+    let rb = &b
+    let rrb = &rb
+    println("{}", rrb(3))
+
+    let c: Box<Box<dyn Fn(i32) -> i32>> = Box::new(Box::new(|v: i32| v + 4))
+    let rc = &c
+    println("{}", rc(3))
+
+    let d: Arc<Arc<dyn Fn(i32) -> i32>> = Arc::new(Arc::new(|v: i32| v + 5))
+    let rd = &d
+    println("{}", rd(3))
+
+    // A `FnMut` through `&mut` and two `Box`es keeps its captured counter.
+    let mut n = 0
+    let mut e: Box<Box<dyn FnMut() -> i32>> = Box::new(Box::new(move || {
+        n = n + 1
+        n
+    }))
+    let re = &mut e
+    println("{} {}", re(), re())
+
+    // A field holding `Arc<Box<dyn Fn>>`, called through `&self`.
+    let h = Holder { cb: Arc::new(Box::new(|v: i32| v + 7)) }
+    println("{}", h.call(3))
+
+    // A temporary `&` in front of the chain is peeled too.
+    let x: Box<Box<dyn Fn(i32) -> i32>> = Box::new(Box::new(|v: i32| v + 4))
+    println("{}", (&x)(3))
+    let y: Arc<Box<dyn Fn(i32) -> i32>> = Arc::new(Box::new(|v: i32| v + 1))
+    println("{}", (&y)(3))
+}

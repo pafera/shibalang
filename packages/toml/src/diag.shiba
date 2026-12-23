@@ -1,0 +1,745 @@
+// ! The first error `toml_parser` 1.1 reports for an unquoted scalar (numbers, booleans, `inf`,
+// ! `nan`, bare words), as byte offsets into the token. A port of its `decoder/scalar.rs`; the
+// ! scanner asks it only when it already knows the token is bad, or to place errors exactly.
+/// `(start, end, message)` relative to the token.
+pub type Found = (usize, usize, String)
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Float
+    Int
+    Bool
+    DateTime
+}
+
+struct Sink { first: Option<Found> }
+
+impl Sink {
+    fn report(&mut self, start: usize, end: usize, description: &str, expected: Option<&[&str]>) {
+        if self.first.is_some() {
+            return
+        }
+        let mut message = String::from(description)
+        if let Some(list) = expected {
+            message.push_str(", expected ")
+            if list.is_empty() {
+                message.push_str("nothing")
+            }
+            let mut i = 0
+            for item in list {
+                if i > 0 {
+                    message.push_str(", ")
+                }
+                message.push_str(item)
+                i += 1
+            }
+        }
+        self.first = Some((start, end, message))
+    }
+}
+
+struct Raw<'a> {
+    s: &'a str
+    b: &'a [u8]
+}
+
+const NOTHING: &'static [&'static str] = &[]
+
+/// The first error in decoding `raw` as an unquoted scalar, if any.
+pub fn scalar_error(raw: &str) -> Option<Found> {
+    let r = Raw {
+        s: raw,
+        b: raw.as_bytes(),
+    }
+    let mut sink = Sink { first: None }
+    decode(&r, &mut sink)
+    sink.first
+}
+
+fn has_space(s: &str) -> bool {
+    s.as_bytes().contains(&b' ')
+}
+
+fn decode(r: &Raw, e: &mut Sink) {
+    if r.b.is_empty() {
+        return invalid(r, e)
+    }
+    let first = r.b[0]
+    if !first.is_ascii_digit() && has_space(r.s) {
+        return invalid(r, e)
+    }
+    match first {
+        b'+' | b'-' => sign_prefix(r, 1, e)
+        b'_' => date_float_int(r, 0, e)
+        b'0' => zero_prefix(r, 0, false, e)
+        b'1'..=b'9' => date_float_int(r, 0, e)
+        b'.' => {
+            if ensure_float(r, 0, e) {
+                float_or_int(r, 0, Kind::Float, e)
+            }
+        }
+        b't' | b'T' => symbol(r, "true", Kind::Bool, e)
+        b'f' | b'F' => symbol(r, "false", Kind::Bool, e)
+        b'i' | b'I' => symbol(r, "inf", Kind::Float, e)
+        b'n' | b'N' => symbol(r, "nan", Kind::Float, e)
+        _ => invalid(r, e)
+    }
+}
+
+fn describe(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bool => "invalid boolean"
+        Kind::Float => "invalid float"
+        Kind::DateTime => "invalid date-time"
+        Kind::Int => "invalid integer number"
+    }
+}
+
+fn sign_prefix(r: &Raw, from: usize, e: &mut Sink) {
+    let mut v = from
+    loop {
+        if v >= r.b.len() {
+            return invalid(r, e)
+        }
+        let c = r.b[v]
+        if c != b'+' && c != b'-' {
+            break
+        }
+        e.report(v, v + 1, "redundant numeric sign", Some(NOTHING))
+        v += 1
+    }
+    match r.b[v] {
+        b'_' => date_float_int(r, v, e)
+        b'0' => zero_prefix(r, v, true, e)
+        b'1'..=b'9' => date_float_int(r, v, e)
+        b'.' => {
+            if ensure_float(r, 0, e) {
+                float_or_int(r, 0, Kind::Float, e)
+            }
+        }
+        b'i' | b'I' => signed_symbol(r, v, "inf", "`inf`", e)
+        b'n' | b'N' => signed_symbol(r, v, "nan", "`nan`", e)
+        _ => invalid(r, e)
+    }
+}
+
+fn signed_symbol(r: &Raw, v: usize, symbol: &str, shown: &str, e: &mut Sink) {
+    if &r.s[v..] != symbol {
+        e.report(v, r.b.len(), "invalid float", Some(&[shown]))
+    }
+}
+
+fn zero_prefix(r: &Raw, v: usize, signed: bool, e: &mut Sink) {
+    if r.b.len() - v == 1 {
+        return float_or_int(r, 0, Kind::Int, e)
+    }
+    let radix = r.b[v + 1]
+    let (name, lower) = match radix {
+        b'x' | b'X' => ("0x", b'x')
+        b'o' | b'O' => ("0o", b'o')
+        b'b' | b'B' => ("0b", b'b')
+        b'd' | b'D' => ("0d", b'd')
+        _ => return date_float_int(r, v, e)
+    }
+    if has_space(&r.s[v..]) {
+        return invalid(r, e)
+    }
+    if signed {
+        e.report(0, 1, "integers with a radix cannot be signed", Some(NOTHING))
+    }
+    if lower == b'd' {
+        e.report(0, 2, "redundant integer number prefix", Some(NOTHING))
+    } else if radix != lower {
+        let shown = format("`{name}`")
+        e.report(v, v + 2, "radix must be lowercase", Some(&[shown.as_str()]))
+    }
+    if radixed_ok(r, v + 2, lower, e) {
+        float_or_int(r, v + 2, Kind::Int, e)
+    }
+}
+
+fn digit_in(c: u8, radix: u8) -> bool {
+    match radix {
+        b'x' => c.is_ascii_hexdigit()
+        b'o' => c >= b'0' && c <= b'7'
+        b'b' => c == b'0' || c == b'1'
+        _ => c.is_ascii_digit()
+    }
+}
+
+fn radixed_ok(r: &Raw, from: usize, radix: u8, e: &mut Sink) -> bool {
+    let mut ok = true
+    let mut v = from
+    if v < r.b.len() && (r.b[v] == b'+' || r.b[v] == b'-') {
+        let mut pos = 0
+        while pos < r.b.len() && r.b[pos] != b'+' && r.b[pos] != b'-' {
+            pos += 1
+        }
+        e.report(pos, pos + 1, "unexpected sign", Some(NOTHING))
+        ok = false
+        v += 1
+    }
+    let name = match radix {
+        b'x' => "invalid hexadecimal number"
+        b'o' => "invalid octal number"
+        b'b' => "invalid binary number"
+        _ => "invalid integer number"
+    }
+    for (index, c) in r.s[v..].char_indices() {
+        let valid = c.is_ascii() && digit_in(c as u8, radix)
+        if !valid && c != '_' {
+            e.report(v + index, v + index, name, None)
+            ok = false
+        }
+    }
+    ok
+}
+
+fn date_float_int(r: &Raw, v: usize, e: &mut Sink) {
+    let mut digit_end = v
+    while digit_end < r.b.len() && r.b[digit_end].is_ascii_digit() {
+        digit_end += 1
+    }
+    if digit_end >= r.b.len() {
+        if no_leading_zero(r, v, e) {
+            float_or_int(r, 0, Kind::Int, e)
+        }
+        return
+    }
+    let rest = &r.s[digit_end..]
+    if rest.starts_with('-') || rest.starts_with(':') {
+        return
+    }
+    if has_space(rest) {
+        return invalid(r, e)
+    }
+    if rest.as_bytes().iter().any(fn(c: &u8) -> bool { *c == b'.' || *c == b'e' || *c == b'E' }) {
+        if ensure_float(r, v, e) {
+            float_or_int(r, 0, Kind::Float, e)
+        }
+    } else if rest.starts_with('_') {
+        if no_leading_zero(r, v, e) {
+            float_or_int(r, 0, Kind::Int, e)
+        }
+    } else {
+        invalid(r, e)
+    }
+}
+
+fn no_leading_zero(r: &Raw, v: usize, e: &mut Sink) -> bool {
+    if r.b[v] == b'0' {
+        e.report(v, v + 1, "unexpected leading zero", Some(NOTHING))
+        return false
+    }
+    true
+}
+
+fn ensure_float(r: &Raw, from: usize, e: &mut Sink) -> bool {
+    let mut v = from
+    let mut ok = true
+    ok = dec_uint(r, &mut v, false, "invalid mantissa", e) && ok
+    if v < r.b.len() && r.b[v] == b'.' {
+        v += 1
+        ok = dec_uint(r, &mut v, true, "invalid fraction", e) && ok
+    }
+    if v < r.b.len() && (r.b[v] == b'e' || r.b[v] == b'E') {
+        v += 1
+        if v < r.b.len() && (r.b[v] == b'+' || r.b[v] == b'-') {
+            v += 1
+        }
+        ok = dec_uint(r, &mut v, true, "invalid exponent", e) && ok
+    }
+    if v < r.b.len() {
+        e.report(v, r.b.len(), "invalid float", Some(NOTHING))
+        ok = false
+    }
+    ok
+}
+
+fn dec_uint(r: &Raw, v: &mut usize, zero_prefix: bool, description: &str, e: &mut Sink) -> bool {
+    let start = *v
+    let mut digits = 0
+    while *v < r.b.len() {
+        let c = r.b[*v]
+        if c.is_ascii_digit() {
+            digits += 1
+        } else if c != b'_' {
+            break
+        }
+        *v += 1
+    }
+    if digits == 0 {
+        e.report(start, start, description, Some(&["digits"]))
+        return false
+    }
+    if digits > 1 && start < r.b.len() && r.b[start] == b'0' && !zero_prefix {
+        e.report(start, start + 1, "unexpected leading zero", Some(NOTHING))
+        return false
+    }
+    true
+}
+
+/// Underscore placement over `raw[from..]`; digits are decimal for a float, hex for an integer.
+fn float_or_int(r: &Raw, from: usize, kind: Kind, e: &mut Sink) {
+    let any_digit = fn(c: u8) -> bool {
+        if kind == Kind::Float {
+            c.is_ascii_digit()
+        } else {
+            c.is_ascii_hexdigit()
+        }
+    }
+    let n = r.b.len()
+    let mut at = from
+    while at < n {
+        let mut sep = at
+        while sep < n && r.b[sep] != b'_' {
+            sep += 1
+        }
+        if sep >= n {
+            break
+        }
+        let mut bad = false
+        if sep > at {
+            if !any_digit(r.b[sep - 1]) {
+                bad = true
+            }
+        } else if at == from {
+            bad = true
+        }
+        if sep + 1 < n {
+            if !any_digit(r.b[sep + 1]) {
+                bad = true
+            }
+        } else {
+            bad = true
+        }
+        if bad {
+            e.report(sep, sep + 1, "`_` may only go between digits", Some(NOTHING))
+        }
+        at = sep + 1
+    }
+}
+
+fn symbol(r: &Raw, symbol: &str, kind: Kind, e: &mut Sink) {
+    if r.s != symbol {
+        if has_space(r.s) {
+            return invalid(r, e)
+        }
+        let shown = format("`{symbol}`")
+        e.report(0, r.b.len(), describe(kind), Some(&[shown.as_str()]))
+    }
+}
+
+fn invalid(r: &Raw, e: &mut Sink) {
+    let (description, expected): (&str, &str) = if r.s.ends_with("'''") {
+        ("missing opening quote", "`'''`")
+    } else if r.s.ends_with("\"\"\"") {
+        ("missing opening quote", "`\"\"\"`")
+    } else if r.s.ends_with('\'') {
+        ("missing opening quote", "`'`")
+    } else if r.s.ends_with('"') {
+        ("missing opening quote", "`\"`")
+    } else {
+        ("string values must be quoted", "literal string")
+    }
+    if description == "missing opening quote" {
+        e.report(0, 0, description, Some(&[expected]))
+    } else {
+        e.report(0, r.b.len(), description, Some(&[expected]))
+    }
+}
+
+// ---- strings and keys ------------------------------------------------------
+const ESCAPES: &'static [&'static str] = &[
+    "`b`", "`e`", "`f`", "`n`", "`r`", "`\\`", "`\"`", "`x`", "`u`", "`U`",
+]
+
+const KEY_CHARS: &'static [&'static str] = &["letters", "numbers", "`-`", "`_`"]
+
+/// A byte `toml` accepts unescaped in a basic string.
+fn basic_ok(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == 0x21 || (c >= 0x23 && c <= 0x5B) || (c >= 0x5D && c <= 0x7E) ||
+        c >= 0x80
+}
+
+fn literal_ok(c: u8) -> bool {
+    c == 0x09 || (c >= 0x20 && c <= 0x26) || (c >= 0x28 && c <= 0x7E) || c >= 0x80
+}
+
+fn run(b: &[u8], mut at: usize, end: usize, pred: fn(u8) -> bool) -> usize {
+    while at < end && pred(b[at]) {
+        at += 1
+    }
+    at
+}
+
+fn strip_newline(b: &[u8], at: usize) -> usize {
+    if at < b.len() && b[at] == b'\n' {
+        return at + 1
+    }
+    if at + 1 < b.len() && b[at] == b'\r' && b[at + 1] == b'\n' {
+        return at + 2
+    }
+    at
+}
+
+/// The error in a decoded unquoted key.
+pub fn key_error(raw: &str) -> Option<Found> {
+    let mut sink = Sink { first: None }
+    let b = raw.as_bytes()
+    if b.is_empty() {
+        sink.report(0, 0, "unquoted keys cannot be empty", Some(KEY_CHARS))
+    }
+    let mut i = 0
+    let mut span: Option<(usize, usize)> = None
+    while i < b.len() {
+        let c = b[i]
+        let ok = c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
+        if !ok {
+            span = match span {
+                Some((s, e)) => {
+                    if i == e {
+                        Some((s, i + 1))
+                    } else {
+                        sink.report(s, e, "invalid unquoted key", Some(KEY_CHARS))
+                        Some((i, i + 1))
+                    }
+                }
+                None => Some((i, i + 1))
+            }
+        }
+        i += 1
+    }
+    if let Some((s, e)) = span {
+        sink.report(s, e, "invalid unquoted key", Some(KEY_CHARS))
+    }
+    sink.first
+}
+
+/// The error in a decoded string token (`"..."`, `'...'`, `"""..."""`, `'''...'''`).
+pub fn string_error(raw: &str) -> Option<Found> {
+    let mut sink = Sink { first: None }
+    let b = raw.as_bytes()
+    if raw.starts_with("\"\"\"") {
+        ml_basic(b, &mut sink)
+    } else if raw.starts_with("'''") {
+        ml_literal(b, &mut sink)
+    } else if raw.starts_with('"') {
+        basic(b, &mut sink)
+    } else {
+        literal(b, &mut sink)
+    }
+    sink.first
+}
+
+fn basic(b: &[u8], e: &mut Sink) {
+    let n = b.len()
+    let mut at = 1
+    if b.is_empty() || b[0] != b'"' {
+        e.report(0, 0, "invalid basic string", Some(&["`\"`"]))
+        at = 0
+    }
+    let mut end = n
+    if end > at && b[end - 1] == b'"' {
+        end -= 1
+    } else {
+        e.report(n, n, "invalid basic string", Some(&["`\"`"]))
+    }
+    at = run(b, at, end, basic_ok)
+    while at < end {
+        if b[at] == b'\\' {
+            at = escape(b, at + 1, end, e)
+        } else {
+            let from = at
+            // the bytes up to the next valid or escape byte
+            at += 1
+            while at < end && !basic_ok(b[at]) && b[at] != b'\\' {
+                at += 1
+            }
+            e.report(
+                from,
+                at,
+                "invalid basic string",
+                Some(&["non-double-quote visible characters", "`\\`"]),
+            )
+        }
+        at = run(b, at, end, basic_ok)
+    }
+}
+
+/// The escape after a backslash at `at - 1`; the offset after it.
+fn escape(b: &[u8], at: usize, end: usize, e: &mut Sink) -> usize {
+    if at >= end {
+        e.report(at, at, "missing escaped value", Some(ESCAPES))
+        return at
+    }
+    match b[at] {
+        b'b' | b'e' | b'f' | b'n' | b'r' | b't' | b'\\' | b'"' => at + 1
+        b'x' => hex_escape(b, at + 1, end, 2, e)
+        b'u' => hex_escape(b, at + 1, end, 4, e)
+        b'U' => hex_escape(b, at + 1, end, 8, e)
+        _ => {
+            e.report(at, at, "missing escaped value", Some(ESCAPES))
+            at
+        }
+    }
+}
+
+fn hex_escape(b: &[u8], at: usize, end: usize, digits: usize, e: &mut Sink) -> usize {
+    let mut got = 0
+    while got < digits && at + got < end && b[at + got].is_ascii_hexdigit() {
+        got += 1
+    }
+    if got != digits {
+        e.report(
+            at + got,
+            at + got,
+            "too few unicode value digits",
+            Some(&["unicode hexadecimal value"]),
+        )
+        return at + got
+    }
+    let mut value: u32 = 0
+    for k in 0..digits {
+        let d = (b[at + k] as char).to_digit(16).unwrap_or(0)
+        if value > (u32::MAX - d) / 16 {
+            value = u32::MAX
+        } else {
+            value = value * 16 + d
+        }
+    }
+    if char::from_u32(value).is_none() || (digits == 8 && value > 0x10FFFF) {
+        e.report(at, at, "invalid value", Some(&["unicode hexadecimal value"]))
+    }
+    at + digits
+}
+
+fn literal(b: &[u8], e: &mut Sink) {
+    let n = b.len()
+    let mut at = 1
+    if b.is_empty() || b[0] != b'\'' {
+        e.report(0, 0, "invalid literal string", Some(&["`'`"]))
+        at = 0
+    }
+    let mut end = n
+    if end > at && b[end - 1] == b'\'' {
+        end -= 1
+    } else {
+        e.report(n, n, "invalid literal string", Some(&["`'`"]))
+    }
+    let mut i = at
+    while i < end {
+        if !literal_ok(b[i]) {
+            e.report(i, i, "invalid literal string", Some(&["non-single-quote visible characters"]))
+        }
+        i += 1
+    }
+}
+
+fn ml_literal(b: &[u8], e: &mut Sink) {
+    let n = b.len()
+    let at = strip_newline(b, 3)
+    let mut end = n
+    if end >= at + 3 && b[end - 3] == b'\'' && b[end - 2] == b'\'' && b[end - 1] == b'\'' {
+        end -= 3
+    } else {
+        e.report(n, n, "invalid multi-line literal string", Some(&["`'`"]))
+        while end > at && b[end - 1] == b'\'' {
+            end -= 1
+        }
+    }
+    let mut i = at
+    while i < end {
+        let c = b[i]
+        if c == b'\'' || c == b'\n' {} else if c == b'\r' {
+            if !(i + 1 < end && b[i + 1] == b'\n') {
+                e.report(
+                    i + 1,
+                    i + 1,
+                    "carriage return must be followed by newline",
+                    Some(&["newline"]),
+                )
+            }
+        } else if !literal_ok(c) {
+            e.report(
+                i,
+                i,
+                "invalid multi-line literal string",
+                Some(&["non-single-quote characters"]),
+            )
+        }
+        i += 1
+    }
+}
+
+fn mlb_ok(c: u8) -> bool {
+    basic_ok(c) || c == b'"' || c == b'\n'
+}
+
+fn ml_basic(b: &[u8], e: &mut Sink) {
+    let n = b.len()
+    let at = strip_newline(b, 3)
+    let mut end = n
+    if end >= at + 3 && b[end - 3] == b'"' && b[end - 2] == b'"' && b[end - 1] == b'"' {
+        end -= 3
+    } else {
+        e.report(n, n, "invalid multi-line basic string", Some(&["`\"`"]))
+    }
+    let mut at = run(b, at, end, mlb_ok)
+    while at < end {
+        let c = b[at]
+        if c == b'\\' {
+            at += 1
+            if at < end && (b[at] == b' ' || b[at] == b'\t' || b[at] == b'\r' || b[at] == b'\n') {
+                at = escaped_newline(b, at, end, e)
+            } else {
+                at = escape(b, at, end, e)
+            }
+        } else if c == b'\r' {
+            if at + 1 < end && b[at + 1] == b'\n' {
+                at += 2
+            } else {
+                e.report(
+                    at + 1,
+                    at + 1,
+                    "carriage return must be followed by newline",
+                    Some(&["newline"]),
+                )
+                at += 1
+            }
+        } else {
+            let from = at
+            at += 1
+            while at < end && !(mlb_ok(b[at]) || b[at] == b'\\' || b[at] == b'\r') {
+                at += 1
+            }
+            e.report(from, at, "invalid multi-line basic string", Some(&["`\\`", "characters"]))
+        }
+        at = run(b, at, end, mlb_ok)
+    }
+}
+
+fn escaped_newline(b: &[u8], from: usize, end: usize, e: &mut Sink) -> usize {
+    let mut at = from
+    while at < end && (b[at] == b' ' || b[at] == b'\t') {
+        at += 1
+    }
+    if at < end && b[at] == b'\n' {
+        at += 1
+    } else if at < end && b[at] == b'\r' {
+        at += 1
+        if at < end && b[at] == b'\n' {
+            at += 1
+        } else {
+            e.report(at, at, "carriage return must be followed by newline", Some(&["newline"]))
+        }
+    } else {
+        e.report(at, at, "invalid multi-line basic string", Some(&["newline"]))
+    }
+    loop {
+        let before = at
+        while at < end && (b[at] == b' ' || b[at] == b'\t' || b[at] == b'\n') {
+            at += 1
+        }
+        if at < end && b[at] == b'\r' {
+            if at + 1 < end && b[at + 1] == b'\n' {
+                at += 2
+            } else {
+                e.report(
+                    at + 1,
+                    at + 1,
+                    "carriage return must be followed by newline",
+                    Some(&["newline"]),
+                )
+                at += 1
+            }
+        }
+        if at == before {
+            break
+        }
+    }
+    at
+}
+
+/// The extent of a basic (`"`) or literal (`'`) string token starting at `start`, as the lexer
+/// reads it: a string may end at a newline unclosed.
+pub fn string_end(b: &[u8], start: usize) -> usize {
+    let n = b.len()
+    let q = b[start]
+    let ml = start + 2 < n && b[start + 1] == q && b[start + 2] == q
+    let mut i = start +
+        if ml {
+            3
+        } else {
+            1
+        }
+    if q == b'\'' {
+        if ml {
+            // up to and including the first `'''`, then up to two more quotes
+            while i + 2 < n && !(b[i] == b'\'' && b[i + 1] == b'\'' && b[i + 2] == b'\'') {
+                i += 1
+            }
+            if i + 2 >= n {
+                return n
+            }
+            i += 3
+            let mut extra = 0
+            while extra < 2 && i < n && b[i] == b'\'' {
+                i += 1
+                extra += 1
+            }
+            return i
+        }
+        while i < n && b[i] != b'\'' && b[i] != b'\n' {
+            i += 1
+        }
+        if i < n && b[i] == b'\'' {
+            return i + 1
+        }
+        return i
+    }
+    if ml {
+        loop {
+            if i >= n {
+                return n
+            }
+            if b[i] == b'"' && i + 2 < n + 0 && b[i + 1] == b'"' && b[i + 2] == b'"' {
+                i += 3
+                let mut extra = 0
+                while extra < 2 && i < n && b[i] == b'"' {
+                    i += 1
+                    extra += 1
+                }
+                return i
+            }
+            if b[i] == b'\\' {
+                i += 1
+                if i < n && (b[i] == b'\\' || b[i] == b'"') {
+                    i += 1
+                }
+                continue
+            }
+            i += 1
+        }
+    }
+    loop {
+        if i >= n {
+            return n
+        }
+        let c = b[i]
+        if c == b'"' {
+            return i + 1
+        }
+        if c == b'\n' {
+            return i
+        }
+        if c == b'\\' {
+            i += 1
+            if i < n && (b[i] == b'\\' || b[i] == b'"') {
+                i += 1
+            }
+            continue
+        }
+        i += 1
+    }
+}

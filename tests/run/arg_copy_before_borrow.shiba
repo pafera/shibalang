@@ -1,0 +1,93 @@
+//! stdout:
+//! 3
+//! 3
+//! 1
+//! 3
+//! 3
+//! 5
+//! 1 2
+//! 9
+//! 4
+//! exit: 0
+// A `Copy` place read as an argument is copied when that argument runs,
+// before a later argument's `&mut` of the same local, and before a receiver's
+// two-phase `&mut` activates.
+#[derive(Clone, Copy)]
+struct Rect {
+    w: u32
+}
+
+struct Buf {
+    area: Rect,
+    cells: Vec<u32>
+}
+
+impl Rect {
+    fn shift(self, b: &mut Buf) {
+        b.cells.push(self.w)
+    }
+}
+
+impl Buf {
+    fn set(&mut self, w: u32) {
+        self.cells.push(w)
+    }
+}
+
+struct Pair(Rect, u32)
+
+struct Hook {
+    f: fn(u32, &mut u32)
+}
+
+fn bump(a: u32, b: &mut u32) {
+    *b += a
+}
+
+fn render(area: Rect, buf: &mut Buf) {
+    buf.cells.push(area.w)
+}
+
+fn inc(a: u32, b: &mut u32) {
+    *b += a
+}
+
+fn pair(a: u32, b: u32) {
+    println("{} {}", a, b)
+}
+
+fn buf() -> Buf {
+    Buf { area: Rect { w: 3 }, cells: Vec::new() }
+}
+
+fn main() {
+    let mut b = buf()
+    render(b.area, &mut b)
+    println("{}", b.cells[0])
+    let mut b = buf()
+    b.set(b.area.w)
+    println("{}", b.cells[0])
+    let mut x = 1u32
+    inc(x, &mut x)
+    println("{}", x - 1)
+    let mut b = buf()
+    b.area.shift(&mut b)
+    println("{}", b.cells[0])
+    let mut b = buf()
+    let t = (b.area, &mut b)
+    t.1.set(t.0.w)
+    println("{}", b.cells[0])
+    let mut b = buf()
+    let p = Pair(b.area, 5)
+    b.set(p.1)
+    println("{}", b.cells[0])
+    let mut y = 1u32
+    pair(y, { y += 1; y })
+    let mut v: Vec<u32> = vec![9]
+    v.push(v[0])
+    println("{}", v[1])
+    let h = Hook { f: bump }
+    let mut z = 2u32
+    h.f(z, &mut z)
+    println("{}", z)
+}

@@ -1,0 +1,24 @@
+//! stdout:
+//! 42
+//! 42
+//! 7
+
+struct P {
+    a: i64
+    b: Box<i64>
+}
+
+fn get(x: &i64) -> i64 {
+    *x
+}
+
+fn main() {
+    let bx = Box::new(42)
+    let r = &bx
+    println(format("{}", get(r)))
+    println(format("{}", get(&bx)))
+    let p = P { a: 1, b: Box::new(7) }
+    match &p {
+        P { a: _, b: b } => { println(format("{}", get(b))) }
+    }
+}

@@ -1,0 +1,50 @@
+// The borrows of a long chain are still held, first and last (rustc E0502
+// and a lifetime error).
+fn first() {
+    let mut a: Vec<i64> = vec![1]
+    let b: Vec<i64> = vec![2]
+    let all = a.iter().chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(
+        b.iter(),
+    ).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(
+        b.iter(),
+    ).chain(b.iter())
+    a.push(3)
+//~ E0802 11:5
+    for x in all {
+        println("{x}")
+    }
+}
+
+fn last() {
+    let mut a: Vec<i64> = vec![1]
+    let b: Vec<i64> = vec![2]
+    let all = b.iter().chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(
+        b.iter(),
+    ).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(b.iter()).chain(
+        b.iter(),
+    ).chain(b.iter()).chain(a.iter())
+    a.push(3)
+//~ E0802 26:5
+    for x in all {
+        println("{x}")
+    }
+}
+
+fn other<'a, 'b>(a: &'a Vec<i64>, b: &'b Vec<i64>) -> &'a i64 {
+    let mut all = a.iter().chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(
+        a.iter(),
+    ).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(
+        a.iter(),
+    ).chain(a.iter()).chain(b.iter())
+    all.next().unwrap()
+//~ E0805 39:5
+}
+
+fn same<'a>(a: &'a Vec<i64>) -> &'a i64 {
+    let mut all = a.iter().chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(
+        a.iter(),
+    ).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(a.iter()).chain(
+        a.iter(),
+    ).chain(a.iter())
+    all.next().unwrap()
+}

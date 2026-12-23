@@ -1,0 +1,26 @@
+//! stdout:
+//! 2 1 a:2 b:1 7 3
+// The nearest sound uses of an entry: its value used before the map is
+// touched again.
+use std::collections::HashMap
+
+fn bump<'a>(m: &'a mut HashMap<String, i64>, k: &str) -> &'a mut i64 {
+    m.entry(k.to_string()).or_insert(0)
+}
+
+fn main() {
+    let mut m: HashMap<String, i64> = HashMap::new()
+    for word in ["a", "b", "a"] {
+        *m.entry(word.to_string()).or_insert(0) += 1
+    }
+    let a = *m.entry("a".to_string()).or_default()
+    let n = m.entry("b".to_string()).and_modify(fn(v) { *v *= 1 }).or_insert(9)
+    let one = *n
+    let mut parts = Vec::new()
+    for k in ["a", "b"] {
+        parts.push(format("{k}:{}", m[k]))
+    }
+    let seven = *m.entry("c".to_string()).or_insert_with(fn() { 7 })
+    *bump(&mut m, "d") += 3
+    println("{a} {one} {} {seven} {}", parts.join(" "), m["d"])
+}

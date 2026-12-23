@@ -1,0 +1,268 @@
+//! Wrapping and truncating styled text.
+use std::string::String
+use std::vec::Vec
+
+use pkg::Color
+use pkg::Line
+use pkg::Span
+use pkg::Style
+use pkg::truncate
+use pkg::truncate_line_to_width
+use pkg::truncate_lines_to_width
+use pkg::word_wrap_text
+use pkg::wrap_plain_lines
+use pkg::wrap_styled_lines
+
+/// The display width of a line, measured the way a terminal would.
+fn line_width(line: &Line) -> usize {
+    line.width()
+}
+
+/// The text of a line with the styles dropped.
+fn line_text(line: &Line) -> String {
+    let mut out = String::new()
+    for span in &line.spans {
+        out.push_str(&span.content)
+    }
+    out
+}
+
+#[test]
+fn wrap_plain_lines_wraps_long_line_into_chunks() {
+    let mut src: Vec<String> = Vec::new()
+    src.push(repeat("a", 30))
+    let rows = wrap_plain_lines(&src, 10)
+    assert_eq(rows.len(), 3)
+    for row in &rows {
+        assert_eq(line_text(row).chars().count(), 10)
+    }
+}
+
+#[test]
+fn wrap_plain_lines_preserves_short_and_empty_lines() {
+    let mut src: Vec<String> = Vec::new()
+    src.push("short")
+    src.push(String::new())
+    src.push("also short")
+    let rows = wrap_plain_lines(&src, 80)
+    assert_eq(rows.len(), 3)
+}
+
+#[test]
+fn wrap_plain_lines_passes_through_when_width_too_small() {
+    let mut src: Vec<String> = Vec::new()
+    src.push("really long")
+    let rows = wrap_plain_lines(&src, 3)
+    assert_eq(rows.len(), 1)
+}
+
+#[test]
+fn wrap_styled_lines_wraps_single_span_with_style_preserved() {
+    let style = Style::new().fg(Color::Red)
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::from(Span::styled(&repeat("x", 25), style)))
+    let rows = wrap_styled_lines(lines, 10)
+    assert_eq(rows.len(), 3)
+    for row in &rows {
+        assert_eq(row.spans[0].style, style)
+    }
+}
+
+#[test]
+fn wrap_styled_lines_keeps_gutter_on_continuations() {
+    let plain = Style::new()
+    let mut spans: Vec<Span> = Vec::new()
+    spans.push(Span::styled("\u{258c} ", plain))
+    spans.push(Span::styled("INFO  ", plain))
+    spans.push(Span::styled(&repeat("y", 30), plain))
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::from(spans))
+    let rows = wrap_styled_lines(lines, 18)
+    assert_eq(rows.len(), 3)
+    assert_eq(rows[0].spans[0].content, String::from("\u{258c} "))
+    for index in 1..rows.len() {
+        assert_eq(rows[index].spans.len(), 2)
+        assert(
+            rows[index].spans[0].content.starts_with("\u{258c} "),
+            "continuation prefix should start with the gutter",
+        )
+        // The prefix is the gutter plus a pad as wide as the label, so every
+        // row is the same width.
+        assert_eq(line_text(&rows[index]).chars().count(), 20)
+    }
+}
+
+#[test]
+fn word_wrap_running_remainder_stays_in_sync() {
+    let mut texts: Vec<&str> = Vec::new()
+    texts.push("alpha  beta   gamma delta  epsilon zeta eta theta iota kappa")
+    texts.push("中文 mixed 文字  with  wide   chars and a verylongunbrokenword here")
+    for text in texts {
+        for max_width in 4..24 {
+            let rows = word_wrap_text(text, max_width)
+            for item in &rows {
+                let width = measure(item)
+                assert(
+                    width <= max_width,
+                    &format("row {:?} is {width} cells, over width {max_width}", *item),
+                )
+            }
+            // Concatenating the rows must give back every non-whitespace
+            // character: a wrap that loses or duplicates one is a bug the
+            // width check cannot see.
+            let mut got = String::new()
+            for row in &rows {
+                for character in row.chars() {
+                    if !character.is_whitespace() {
+                        got.push(character)
+                    }
+                }
+            }
+            let mut want = String::new()
+            for character in text.chars() {
+                if !character.is_whitespace() {
+                    want.push(character)
+                }
+            }
+            assert_eq(got, want)
+        }
+    }
+}
+
+#[test]
+fn truncate_cjk_wide_chars() {
+    // "中文" is two cells each, four in total.
+    assert_eq(truncate("中文", 4), String::from("中文"))
+    // Width 3: the first CJK char (2 cells) plus the ellipsis (1).
+    assert_eq(truncate("中文", 3), String::from("中\u{2026}"))
+    // Width 5: "a" plus "中文".
+    assert_eq(truncate("a中文", 5), String::from("a中文"))
+    // Width 4: "a" plus "中" plus the ellipsis.
+    assert_eq(truncate("a中文", 4), String::from("a中\u{2026}"))
+    // Not enough room for anything useful.
+    assert_eq(truncate("中文", 1), String::new())
+    assert_eq(truncate("中文", 0), String::new())
+    // "hello" (5) + "中" (2) + "文" (2) = 9, then "w" would make 11 with the
+    // ellipsis, so the result is 5 + 2 + 2 + 1 = 10 cells.
+    assert_eq(truncate("hello中文world", 10), String::from("hello中文\u{2026}"))
+}
+
+// ---- extras: the fns the row also lists, which the Rust tests skip --------
+#[test]
+fn wrap_log_lines_is_the_styled_wrapper() {
+    let style = Style::new().fg(Color::Green)
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::from(Span::styled(&repeat("z", 20), style)))
+    let rows = pkg::wrap_log_lines(lines, 5)
+    assert_eq(rows.len(), 4)
+    assert_eq(rows[0].spans[0].style, style)
+}
+
+#[test]
+fn a_line_that_fits_is_returned_untouched() {
+    let style = Style::new().fg(Color::Blue)
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::from(Span::styled("short", style)))
+    let rows = wrap_styled_lines(lines, 80)
+    assert_eq(rows.len(), 1)
+    assert_eq(rows[0].spans[0].style, style)
+}
+
+#[test]
+fn a_zero_width_keeps_the_text_whole() {
+    // `word_wrap_text` at width 0 cannot break anything, so it returns the
+    // input rather than an empty vector — losing the text would be worse than
+    // overflowing.
+    let rows = word_wrap_text("hello", 0)
+    assert_eq(rows.len(), 1)
+    assert_eq(rows[0], String::from("hello"))
+}
+
+#[test]
+fn a_long_unbroken_word_is_broken_at_the_width() {
+    let rows = word_wrap_text("abcdefghij", 4)
+    assert_eq(rows.len(), 3)
+    assert_eq(rows[0], String::from("abcd"))
+    assert_eq(rows[1], String::from("efgh"))
+    assert_eq(rows[2], String::from("ij"))
+}
+
+#[test]
+fn continuation_rows_drop_the_leading_whitespace() {
+    let rows = word_wrap_text("aaaa bbbb cccc", 4)
+    assert_eq(rows.len(), 3)
+    assert_eq(rows[0], String::from("aaaa"))
+    assert_eq(rows[1], String::from("bbbb"))
+    assert_eq(rows[2], String::from("cccc"))
+}
+
+#[test]
+fn truncating_a_line_flattens_it_to_the_first_span_style() {
+    let red = Style::new().fg(Color::Red)
+    let blue = Style::new().fg(Color::Blue)
+    let mut spans: Vec<Span> = Vec::new()
+    spans.push(Span::styled("abc", red))
+    spans.push(Span::styled("def", blue))
+    let line = Line::from(spans)
+    let short = truncate_line_to_width(line, 4)
+    assert_eq(short.spans.len(), 1)
+    assert_eq(short.spans[0].style, red)
+    assert_eq(short.spans[0].content, String::from("abc\u{2026}"))
+}
+
+#[test]
+fn a_line_that_fits_is_not_flattened() {
+    let red = Style::new().fg(Color::Red)
+    let blue = Style::new().fg(Color::Blue)
+    let mut spans: Vec<Span> = Vec::new()
+    spans.push(Span::styled("ab", red))
+    spans.push(Span::styled("cd", blue))
+    let line = Line::from(spans)
+    let same = truncate_line_to_width(line, 4)
+    assert_eq(same.spans.len(), 2)
+    assert_eq(same.spans[1].style, blue)
+}
+
+#[test]
+fn truncating_every_line_maps_over_the_list() {
+    let red = Style::new().fg(Color::Red)
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::from(Span::styled("abcdefgh", red)))
+    lines.push(Line::from(Span::styled("ab", red)))
+    let out = truncate_lines_to_width(lines, 4)
+    assert_eq(out.len(), 2)
+    assert_eq(out[0].spans[0].content, String::from("abc\u{2026}"))
+    assert_eq(out[1].spans[0].content, String::from("ab"))
+}
+
+#[test]
+fn a_wrapped_row_never_exceeds_its_width_in_cells() {
+    // A mixed-width line must still fit, because the break is measured in
+    // display cells while the overflow test counts characters.
+    let rows = wrap_styled_lines(
+        {
+            let mut lines: Vec<Line> = Vec::new()
+            lines.push(Line::from(Span::raw("中文中文中文中文中文")))
+            lines
+        },
+        8,
+    )
+    for (index, row) in rows.iter().enumerate() {
+        let width = line_width(row)
+        assert(width <= 8, &format("row {index} is {width} cells, over width 8"))
+    }
+}
+
+/// `text` repeated `count` times.
+fn repeat(text: &str, count: usize) -> String {
+    let mut out = String::new()
+    for index in 0..count {
+        out.push_str(text)
+    }
+    out
+}
+
+/// The display width of `text`.
+fn measure(text: &str) -> usize {
+    pkg::measure(text)
+}

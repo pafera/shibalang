@@ -1,0 +1,96 @@
+//! stdout:
+//! 2
+//! 3
+//! 2
+//! 4
+//! 2
+//! 3
+//! 3
+//! 2
+//! exit: 0
+// `v[0] = v[1]` and `v[0] += v[1]`: Rust evaluates the right side into a
+// temporary before the left side's `&mut` borrow.
+use std::collections::HashMap
+use std::ops::{Index, IndexMut}
+
+struct P {
+    x: i32
+}
+
+struct W {
+    v: Vec<i32>
+}
+
+impl Index<usize> for W {
+    type Output = i32
+    fn index(&self, i: usize) -> &i32 {
+        &self.v[i]
+    }
+}
+
+impl IndexMut<usize> for W {
+    fn index_mut(&mut self, i: usize) -> &mut i32 {
+        &mut self.v[i]
+    }
+}
+
+fn assign() -> i32 {
+    let mut v = vec![1, 2]
+    v[0] = v[1]
+    v[0]
+}
+
+fn add_assign() -> i32 {
+    let mut v = vec![1, 2]
+    v[0] += v[1]
+    v[0]
+}
+
+fn field() -> i32 {
+    let mut v = vec![P { x: 1 }, P { x: 2 }]
+    v[0].x = v[1].x
+    v[0].x
+}
+
+fn times_self() -> i32 {
+    let mut v = vec![2, 3]
+    v[0] *= v[0]
+    v[0]
+}
+
+fn user_index() -> i32 {
+    let mut w = W { v: vec![1, 2] }
+    w[0] = w[1]
+    w[0]
+}
+
+fn user_index_add() -> i32 {
+    let mut w = W { v: vec![1, 2] }
+    w[0] += w[1]
+    w[0]
+}
+
+fn hash_map() -> i32 {
+    let mut m: HashMap<i32, i32> = HashMap::new()
+    m.insert(1, 2)
+    m.insert(2, 3)
+    *m.get_mut(&1).unwrap() = m[&2]
+    m[&1]
+}
+
+fn by_ref(v: &mut Vec<i32>) -> i32 {
+    v[0] = v[1]
+    v[0]
+}
+
+fn main() {
+    println("{}", assign())
+    println("{}", add_assign())
+    println("{}", field())
+    println("{}", times_self())
+    println("{}", user_index())
+    println("{}", user_index_add())
+    println("{}", hash_map())
+    let mut v = vec![1, 2]
+    println("{}", by_ref(&mut v))
+}

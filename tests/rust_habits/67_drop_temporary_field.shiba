@@ -1,0 +1,60 @@
+//! stdout:
+//! close db
+//! host db
+//! drop config server
+//! len 6
+//! drop config literal
+//! name literal
+//! drop config server
+//! port 8080
+//! drop config server
+//! prefix
+//! upper SERVER
+//! drop config server
+//! exit: 0
+
+struct Conn(String, u32);
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        println!("close {}", self.0);
+    }
+}
+
+struct Config {
+    name: String,
+    port: u16,
+}
+
+impl Drop for Config {
+    fn drop(&mut self) {
+        println!("drop config {}", self.name);
+    }
+}
+
+fn load() -> Config {
+    Config {
+        name: String::from("server"),
+        port: 8080,
+    }
+}
+
+fn main() {
+    let host = Conn(String::from("db"), 5432).0.clone();
+    println!("host {}", host);
+    let len = load().name.len();
+    println!("len {}", len);
+    let name = Config {
+        name: String::from("literal"),
+        port: 1,
+    }
+    .name
+    .clone();
+    println!("name {}", name);
+    let port = load().port;
+    println!("port {}", port);
+    if load().name.starts_with("ser") {
+        println!("prefix");
+    }
+    println!("upper {}", load().name.to_uppercase());
+}

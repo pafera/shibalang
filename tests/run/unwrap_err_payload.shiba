@@ -1,0 +1,22 @@
+//! stdout:
+//! ok 7
+//! exit: 134
+//! stderr: called `Result::unwrap()` on an `Err` value: Bad { code: 3 }
+// As in Rust, `unwrap` on an `Err` needs `E: Debug` and prints the error.
+#[derive(Debug)]
+struct Bad {
+    code: i32
+}
+
+fn parse(text: &str) -> Result<i32, Bad> {
+    if text == "7" {
+        Ok(7)
+    } else {
+        Err(Bad { code: 3 })
+    }
+}
+
+fn main() {
+    println("ok {}", parse("7").unwrap())
+    println("{}", parse("x").unwrap())
+}

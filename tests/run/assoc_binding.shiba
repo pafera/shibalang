@@ -1,0 +1,15 @@
+//! stdout:
+//! Some(7)
+//! Some('a')
+
+fn first_of<I, T>(iter: I) -> Option<T> where I: Iterator<Item = T> {
+    let mut iter = iter
+    iter.next()
+}
+
+fn main() {
+    let mut numbers = Vec::new()
+    numbers.push(7)
+    println("{:?}", first_of(numbers.into_iter()))
+    println("{:?}", first_of("abc".chars()))
+}

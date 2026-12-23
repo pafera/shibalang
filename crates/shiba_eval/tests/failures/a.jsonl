@@ -1,0 +1,9 @@
+{"type":"mode","mode":"normal","sessionId":"a"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"shibac build"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Exit code 1\nerror[E0710]: unknown name `x`\n  --> src/main.shiba:3:5","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls && shibac check"}},{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"/x"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"Exit code 1\nerror[E0710]: unknown name `x`\nerror[E0710]: unknown name `y`"}],"is_error":true},{"type":"tool_result","tool_use_id":"t3","content":"error[E0999]: not a shibac call","is_error":false}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"./target/release/shibac --strict run"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t4","content":"warning[W0006]: trailing_return\nhello","is_error":false}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"shibac fmt"}},{"type":"tool_use","id":"t6","name":"Bash","input":{"command":"cargo build -p shibac"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t5","content":"","is_error":false},{"type":"tool_result","tool_use_id":"t6","content":"Exit code 101\nerror[E0308]: from cargo","is_error":true}]}}

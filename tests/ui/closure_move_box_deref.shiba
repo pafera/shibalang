@@ -1,0 +1,12 @@
+// Moving `*b` out of a captured `Box` makes the closure `FnOnce`
+// (rustc E0382), so a second call is a use of a moved value.
+fn twice() {
+    let b = Box::new(String::from("a"))
+    let f = move fn() -> String { *b }
+    println("{}", f())
+    println("{}", f()) //~ E0801 7:19
+}
+
+fn main() {
+    twice()
+}

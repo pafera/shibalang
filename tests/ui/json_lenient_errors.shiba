@@ -1,0 +1,63 @@
+//! `#[json(lenient)]` belongs on a struct or a field and `#[json(error = "...")]`
+//! on a field; `error` beside `lenient`, `skip` or `flatten` is refused, and a
+//! lenient field needs a default.
+#[derive(Deserialize)]
+pub enum Kind {
+    #[json(lenient)] //~ E0507 6:12
+    A
+}
+
+#[derive(Deserialize)]
+#[json(error = "bad")] //~ E0507 11:8
+pub struct Whole {
+    n: i64
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Inner {
+    a: i64
+}
+
+#[derive(Deserialize)] //~ E0505 21:10
+pub struct Skipped {
+    #[json(error = "bad", skip)]
+    n: i64
+}
+
+#[derive(Deserialize)] //~ E0505 27:10
+pub struct Both {
+    #[json(error = "bad", lenient)]
+    n: i64
+}
+
+#[derive(Deserialize)] //~ E0505 33:10
+pub struct Flat {
+    #[json(lenient, flatten)]
+    inner: Inner
+}
+
+#[derive(Deserialize)]
+pub struct Number {
+    #[json(error = 3)] //~ E0507 41:12
+    n: i64
+}
+
+pub struct NoDefault {
+    a: i64
+}
+
+impl std::json::Deserialize for NoDefault {
+    fn from_json(value: &std::json::Value) -> Result<NoDefault, std::json::JsonError> {
+        Ok(NoDefault { a: 0 })
+    }
+}
+
+#[derive(Deserialize)] //~ E0744 55:10
+//~ fix: #[derive(Default)]
+pub struct Needs {
+    #[json(lenient)]
+    field: NoDefault
+}
+
+fn main() {
+}

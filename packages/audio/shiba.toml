@@ -1,0 +1,10 @@
+[package]
+name = "audio"
+version = "0.1.0"
+description = "MP3 decoding, playback and microphone capture through vendored miniaudio"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c.shiba_audio]
+header = "csrc/shiba_audio.h"
+include = ["csrc"]
+sources = ["csrc/miniaudio_impl.c", "csrc/shiba_audio.c"]

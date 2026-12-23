@@ -1,0 +1,29 @@
+//! stdout:
+//! hello, file
+//! true
+//! exit: 0
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    // One file per run, so concurrent runs of this fixture do not race.
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let owned = format("/tmp/shiba_fs_roundtrip_{stamp}.txt")
+    let path = owned.as_str()
+    match fs::write(path, "hello, file") {
+        Ok(_) => {}
+        Err(_) => {
+            println("write failed")
+        }
+    }
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            println("{}", text.as_str())
+        }
+        Err(_) => {
+            println("read failed")
+        }
+    }
+    println("{}", fs::exists(path))
+    let _ = fs::remove_file(path)
+}

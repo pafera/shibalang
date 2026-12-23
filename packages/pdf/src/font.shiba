@@ -1,0 +1,1001 @@
+// ! pdf-extract 0.12.0 `lib.rs` 79-1240: object helpers, encodings, fonts and functions.
+// !
+// ! Every Rust panic site is `Err(site)` (`Fail`); the caller reports `Unsupported`.
+use std::cell::Cell
+use std::collections::Map
+
+use pkg::Document
+use pkg::cmap
+use pkg::embedded
+use pkg::object::Dictionary
+use pkg::object::Object
+use pkg::object::Stream
+use pkg::tables
+
+/// A place where pdf-extract panics (owned: the borrow checker reads a `&'static` error as a borrow).
+pub type Fail = String
+
+pub type R<T> = Result<T, Fail>
+
+/// `PDFDocEncoding` (`lib.rs:121`): the PDFDocEncoding code of each byte.
+pub static PDF_DOC: [u16; 256] = [
+    0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b,
+    0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0015, 0x0016, 0x0017,
+    0x02d8, 0x02c7, 0x02c6, 0x02d9, 0x02dd, 0x02db, 0x02da, 0x02dc, 0x0020, 0x0021, 0x0022, 0x0023,
+    0x0024, 0x0025, 0x0026, 0x0027, 0x0028, 0x0029, 0x002a, 0x002b, 0x002c, 0x002d, 0x002e, 0x002f,
+    0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037, 0x0038, 0x0039, 0x003a, 0x003b,
+    0x003c, 0x003d, 0x003e, 0x003f, 0x0040, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047,
+    0x0048, 0x0049, 0x004a, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f, 0x0050, 0x0051, 0x0052, 0x0053,
+    0x0054, 0x0055, 0x0056, 0x0057, 0x0058, 0x0059, 0x005a, 0x005b, 0x005c, 0x005d, 0x005e, 0x005f,
+    0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0068, 0x0069, 0x006a, 0x006b,
+    0x006c, 0x006d, 0x006e, 0x006f, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0075, 0x0076, 0x0077,
+    0x0078, 0x0079, 0x007a, 0x007b, 0x007c, 0x007d, 0x007e, 0x0000, 0x2022, 0x2020, 0x2021, 0x2026,
+    0x2014, 0x2013, 0x0192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018,
+    0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x0141, 0x0152, 0x0160, 0x0178, 0x017d, 0x0131, 0x0142,
+    0x0153, 0x0161, 0x017e, 0x0000, 0x20ac, 0x00a1, 0x00a2, 0x00a3, 0x00a4, 0x00a5, 0x00a6, 0x00a7,
+    0x00a8, 0x00a9, 0x00aa, 0x00ab, 0x00ac, 0x0000, 0x00ae, 0x00af, 0x00b0, 0x00b1, 0x00b2, 0x00b3,
+    0x00b4, 0x00b5, 0x00b6, 0x00b7, 0x00b8, 0x00b9, 0x00ba, 0x00bb, 0x00bc, 0x00bd, 0x00be, 0x00bf,
+    0x00c0, 0x00c1, 0x00c2, 0x00c3, 0x00c4, 0x00c5, 0x00c6, 0x00c7, 0x00c8, 0x00c9, 0x00ca, 0x00cb,
+    0x00cc, 0x00cd, 0x00ce, 0x00cf, 0x00d0, 0x00d1, 0x00d2, 0x00d3, 0x00d4, 0x00d5, 0x00d6, 0x00d7,
+    0x00d8, 0x00d9, 0x00da, 0x00db, 0x00dc, 0x00dd, 0x00de, 0x00df, 0x00e0, 0x00e1, 0x00e2, 0x00e3,
+    0x00e4, 0x00e5, 0x00e6, 0x00e7, 0x00e8, 0x00e9, 0x00ea, 0x00eb, 0x00ec, 0x00ed, 0x00ee, 0x00ef,
+    0x00f0, 0x00f1, 0x00f2, 0x00f3, 0x00f4, 0x00f5, 0x00f6, 0x00f7, 0x00f8, 0x00f9, 0x00fa, 0x00fb,
+    0x00fc, 0x00fd, 0x00fe, 0x00ff,
+]
+
+/// Rust's `binary_search_by_key` over a name table (the tables are sorted, but the
+/// crate's answer is what its search returns).
+fn search(names: &[&str], codes: &[u16], name: &str) -> Option<u16> {
+    let key = name.as_bytes()
+    let mut size = names.len()
+    if size == 0 {
+        return None
+    }
+    let mut base: usize = 0
+    while size > 1 {
+        let half = size / 2
+        let mid = base + half
+        if names[mid].as_bytes() <= key {
+            base = mid
+        }
+        size -= half
+    }
+    if names[base].as_bytes() == key {
+        return Some(codes[base])
+    }
+    None
+}
+
+/// `glyphnames::name_to_unicode`.
+pub fn name_to_unicode(name: &str) -> Option<u16> {
+    search(&tables::GLYPH_NAMES, &tables::GLYPH_CODES, name)
+}
+
+/// `zapfglyphnames::zapfdigbats_names_to_unicode`.
+pub fn zapf_to_unicode(name: &str) -> Option<u16> {
+    search(&tables::ZAPF_NAMES, &tables::ZAPF_CODES, name)
+}
+
+/// `String::from_utf16`.
+pub fn from_utf16(units: &[u16]) -> R<String> {
+    let mut out = String::new()
+    let mut i = 0
+    while i < units.len() {
+        let u = units[i] as u32
+        if u >= 0xD800 && u <= 0xDBFF {
+            if i + 1 < units.len() && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF {
+                let c = 0x10000 + (u - 0xD800 << 10) + (units[i + 1] as u32 - 0xDC00)
+                out.push(char::from_u32(c).unwrap())
+                i += 2
+                continue
+            }
+            return Err("utf16".to_string())
+        }
+        if u >= 0xDC00 && u <= 0xDFFF {
+            return Err("utf16".to_string())
+        }
+        out.push(char::from_u32(u).unwrap())
+        i += 1
+    }
+    Ok(out)
+}
+
+/// `pdf_to_utf8`.
+pub fn pdf_to_utf8(s: &[u8]) -> R<String> {
+    let mut units: Vec<u16> = Vec::new()
+    if s.len() > 2 && s[0] == 0xfe && s[1] == 0xff {
+        let body = &s[2..]
+        if body.len() % 2 != 0 {
+            return Err("utf16 odd".to_string())
+        }
+        let mut i = 0
+        while i < body.len() {
+            units.push(((body[i] as u16) << 8) | body[i + 1] as u16)
+            i += 2
+        }
+    } else {
+        for b in s {
+            units.push(PDF_DOC[*b as usize])
+        }
+    }
+    from_utf16(units.as_slice())
+}
+
+/// `to_utf8` of one byte.
+fn byte_text(encoding: &[u16], b: u8) -> R<String> {
+    from_utf16(&[encoding[b as usize]])
+}
+
+pub fn deref<'a>(doc: &'a Document, o: &'a Object) -> R<&'a Object> {
+    match o {
+        Object::Reference(r) => match doc.get_object(*r) {
+            Ok(found) => Ok(found)
+            Err(_) => Err("missing object reference".to_string())
+        }
+        _ => Ok(o)
+    }
+}
+
+/// `dict.get(key).ok()`.
+pub fn dget<'a>(d: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+    d.get(key).ok()
+}
+
+/// `maybe_get_obj`.
+pub fn mgo<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> R<Option<&'a Object>> {
+    match d.get(key) {
+        Ok(o) => Ok(Some(deref(doc, o)?))
+        Err(_) => Ok(None)
+    }
+}
+
+/// `f64::from_obj`.
+pub fn num_of(o: &Object) -> Option<f64> {
+    match o {
+        Object::Integer(i) => Some(*i as f64)
+        Object::Real(f) => Some(*f as f64)
+        _ => None
+    }
+}
+
+/// `as_num`.
+pub fn as_num(o: &Object) -> R<f64> {
+    match num_of(o) {
+        Some(v) => Ok(v)
+        None => Err("not a number".to_string())
+    }
+}
+
+pub fn int_of(o: &Object) -> Option<i64> {
+    match o {
+        Object::Integer(i) => Some(*i)
+        _ => None
+    }
+}
+
+/// `&Dictionary::from_obj`.
+pub fn dict_of<'a>(doc: &'a Document, o: &'a Object) -> R<Option<&'a Dictionary>> {
+    Ok(deref(doc, o)?.as_dict().ok())
+}
+
+/// `get::<&Dictionary>`.
+pub fn get_dict<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> R<&'a Dictionary> {
+    let o = dget(d, key).ok_or_else(fn() { "missing key".to_string() })?
+    match dict_of(doc, o)? {
+        Some(found) => Ok(found)
+        None => Err("wrong type".to_string())
+    }
+}
+
+/// `get::<&Stream>`.
+pub fn get_stream<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> R<&'a Stream> {
+    let o = dget(d, key).ok_or_else(fn() { "missing key".to_string() })?
+    match deref(doc, o)?.as_stream() {
+        Ok(found) => Ok(found)
+        Err(_) => Err("wrong type".to_string())
+    }
+}
+
+/// `Vec<f64>::from_obj`, the first `limit` elements when it is a fixed array
+/// (`[f64; N]` reads exactly N and panics on fewer).
+fn floats_of(doc: &Document, o: &Object, limit: Option<usize>) -> R<Option<Vec<f64>>> {
+    let Ok(items) = deref(doc, o)?.as_array() else {
+        return Ok(None)
+    }
+    let mut out: Vec<f64> = Vec::new()
+    for item in items {
+        if let Some(n) = limit {
+            if out.len() == n {
+                break
+            }
+        }
+        out.push(as_num(item)?)
+    }
+    if let Some(n) = limit {
+        if out.len() < n {
+            return Err("array length".to_string())
+        }
+    }
+    Ok(Some(out))
+}
+
+pub fn vec_f64(doc: &Document, o: &Object) -> R<Option<Vec<f64>>> {
+    floats_of(doc, o, None)
+}
+
+fn vec_i64(doc: &Document, o: &Object) -> R<Option<Vec<i64>>> {
+    let Ok(items) = deref(doc, o)?.as_array() else {
+        return Ok(None)
+    }
+    let mut out: Vec<i64> = Vec::new()
+    for item in items {
+        let Some(i) = int_of(item) else {
+            return Err("wrong type".to_string())
+        }
+        out.push(i)
+    }
+    Ok(Some(out))
+}
+
+/// `get::<T>` for a required `[f64; N]` or `Vec<f64>`.
+fn need_floats(doc: &Document, d: &Dictionary, key: &[u8], limit: Option<usize>) -> R<Vec<f64>> {
+    let o = dget(d, key).ok_or_else(fn() { "missing key".to_string() })?
+    match floats_of(doc, o, limit)? {
+        Some(v) => Ok(v)
+        None => Err("wrong type".to_string())
+    }
+}
+
+/// `get::<Option<[f64; N]>>` or `Option<Vec<f64>>`.
+fn opt_floats(doc: &Document, d: &Dictionary, key: &[u8], limit: Option<usize>) -> R<()> {
+    if let Some(o) = dget(d, key) {
+        floats_of(doc, o, limit)?
+    }
+    Ok(())
+}
+
+/// `get_name_string`.
+pub fn name_string(doc: &Document, d: &Dictionary, key: &[u8]) -> R<String> {
+    let o = dget(d, key).ok_or_else(fn() { "deref".to_string() })?
+    match deref(doc, o)?.as_name() {
+        Ok(n) => pdf_to_utf8(n)
+        Err(_) => Err("name".to_string())
+    }
+}
+
+/// A page's work: operations, shown bytes and every decoded stream byte
+/// (duplicates and fonts too) count against `limit`.
+pub struct Meter {
+    work: Cell<u64>
+    limit: u64
+}
+
+impl Meter {
+    pub fn new(limit: u64) -> Meter {
+        Meter { work: Cell::new(0), limit }
+    }
+    pub fn used(&self) -> u64 {
+        self.work.get()
+    }
+    pub fn tick(&self, n: u64) -> R<()> {
+        let work = self.work.get().saturating_add(n)
+        self.work.set(work)
+        if work > self.limit {
+            return Err("work budget".to_string())
+        }
+        Ok(())
+    }
+    /// Bytes the page may still decode.
+    pub fn left(&self) -> usize {
+        usize::saturating_from(self.limit.saturating_sub(self.work.get()))
+    }
+}
+
+/// `get_contents`, decoding at most what `meter` has left and charging it.
+pub fn get_contents(s: &Stream, meter: &Meter) -> R<Vec<u8>> {
+    if s.filters().is_ok() {
+        match s.decompressed_content_max(meter.left()) {
+            Ok(Some(data)) => {
+                meter.tick(data.len() as u64)?
+                return Ok(data)
+            }
+            Ok(None) => {
+                return Err("work budget".to_string())
+            }
+            Err(_) => {}
+        }
+    }
+    meter.tick(s.content.len() as u64)?
+    Ok(s.content.clone())
+}
+
+/// `encoding_to_unicode_table`.
+fn encoding_table(name: &[u8]) -> R<Vec<u16>> {
+    if name == b"MacRomanEncoding" {
+        return Ok(tables::ENC_MAC_ROMAN.to_vec())
+    }
+    if name == b"MacExpertEncoding" {
+        return Ok(tables::ENC_MAC_EXPERT.to_vec())
+    }
+    if name == b"WinAnsiEncoding" {
+        return Ok(tables::ENC_WIN_ANSI.to_vec())
+    }
+    Err("unexpected encoding".to_string())
+}
+
+/// `get_unicode_map`.
+fn get_unicode_map(doc: &Document, font: &Dictionary, meter: &Meter) -> R<Option<Map<
+    u32,
+    String,
+>>> {
+    match mgo(doc, font, b"ToUnicode")? {
+        Some(Object::Stream(stream)) => {
+            let contents = get_contents(stream, meter)?
+            let cm = cmap::get_unicode_map(contents.as_slice())?
+            let mut unicode: Map<u32, String> = Map::new()
+            for (k, v) in cm.iter() {
+                if v.len() % 2 != 0 {
+                    return Err("cmap odd length".to_string())
+                }
+                let mut be: Vec<u16> = Vec::new()
+                let mut i = 0
+                while i < v.len() {
+                    be.push(((v[i] as u16) << 8) | v[i + 1] as u16)
+                    i += 2
+                }
+                if be.len() == 1 && be[0] >= 0xd800 && be[0] <= 0xdfff {
+                    continue
+                }
+                unicode.insert(*k, from_utf16(be.as_slice())?)
+            }
+            Ok(Some(unicode))
+        }
+        None => Ok(None)
+        Some(Object::Name(name)) => {
+            if pdf_to_utf8(name.as_slice())? != "Identity-H" {
+                return Err("unsupported ToUnicode name".to_string())
+            }
+            Ok(None)
+        }
+        _ => Err("unsupported cmap".to_string())
+    }
+}
+
+/// Which `PdfFont` a font dictionary made.
+#[derive(Clone, Copy, PartialEq)]
+pub enum FontKind {
+    Simple
+    Type3
+    Cid
+}
+
+/// `PdfSimpleFont`, `PdfType3Font` and `PdfCIDFont`.
+pub struct Font {
+    pub kind: FontKind
+    pub encoding: Option<Vec<u16>>
+    pub unicode_map: Option<Map<u32, String>>
+    pub widths: Map<u32, f64>
+    pub missing_width: f64
+    pub default_width: f64
+    pub codespace: Vec<cmap::CodeRange>
+    pub cid: Vec<cmap::CidRange>
+}
+
+impl Font {
+    /// `get_width`.
+    pub fn get_width(&self, id: u32) -> R<f64> {
+        match self.widths.get(&id) {
+            Some(w) => Ok(*w)
+            None => match self.kind {
+                FontKind::Simple => Ok(self.missing_width)
+                FontKind::Type3 => Err("missing width".to_string())
+                FontKind::Cid => Ok(self.default_width)
+            }
+        }
+    }
+    /// `next_char`: the code and its byte length, from `pos`.
+    pub fn next_char(&self, s: &[u8], pos: &mut usize) -> Option<(u32, u8)> {
+        if *pos >= s.len() {
+            return None
+        }
+        if self.kind != FontKind::Cid {
+            let c = s[*pos] as u32
+            *pos += 1
+            return Some((c, 1))
+        }
+        let mut c = s[*pos] as u32
+        *pos += 1
+        let mut code: Option<(u32, u32)> = None
+        let mut width: u32 = 1
+        'outer: while width <= 4 {
+            for range in self.codespace.iter() {
+                if c >= range.start && c <= range.end && range.width == width {
+                    code = Some((c, width))
+                    break 'outer
+                }
+            }
+            if *pos >= s.len() {
+                return None
+            }
+            let next = s[*pos] as u32
+            *pos += 1
+            c = c.wrapping_shl(8) | next
+            width += 1
+        }
+        let code = code?
+        for range in self.cid.iter() {
+            if code.0 >= range.lo && code.0 <= range.hi {
+                return Some((code.0.wrapping_add(range.dst), code.1 as u8))
+            }
+        }
+        None
+    }
+    /// `decode_char`.
+    pub fn decode_char(&self, ch: u32) -> R<String> {
+        if self.kind == FontKind::Cid {
+            if let Some(map) = &self.unicode_map {
+                if let Some(s) = map.get(&ch) {
+                    return Ok(s.clone())
+                }
+            }
+            return Ok(String::new())
+        }
+        let b = ch as u8
+        if let Some(map) = &self.unicode_map {
+            return match map.get(&ch) {
+                Some(s) => Ok(s.clone())
+                None => match &self.encoding {
+                    Some(enc) => byte_text(enc.as_slice(), b)
+                    None => Err("missing unicode map and encoding".to_string())
+                }
+            }
+        }
+        match &self.encoding {
+            Some(enc) => byte_text(enc.as_slice(), b)
+            None => byte_text(&PDF_DOC, b)
+        }
+    }
+}
+
+fn blank(kind: FontKind) -> Font {
+    Font {
+        kind,
+        encoding: None,
+        unicode_map: None,
+        widths: Map::new(),
+        missing_width: 0.0,
+        default_width: 0.0,
+        codespace: Vec::new(),
+        cid: Vec::new(),
+    }
+}
+
+/// `make_font`.
+pub fn make_font(doc: &Document, font: &Dictionary, meter: &Meter) -> R<Font> {
+    let subtype = name_string(doc, font, b"Subtype")?
+    if subtype == "Type0" {
+        new_cid(doc, font, meter)
+    } else if subtype == "Type3" {
+        new_type3(doc, font, meter)
+    } else {
+        new_simple(doc, font, meter)
+    }
+}
+
+/// The `/Differences` code arithmetic: `table[code as usize]`.
+fn set_table(table: &mut Vec<u16>, code: i64, unicode: u16) -> R<()> {
+    if code < 0 || code >= table.len() as i64 {
+        return Err("encoding index".to_string())
+    }
+    table[code as usize] = unicode
+    Ok(())
+}
+
+/// `FirstChar`/`Widths` into a width map, then the `assert_eq!` on the last char.
+fn fill_widths(map: &mut Map<u32, f64>, first: i64, last: i64, widths: Vec<f64>) -> R<()> {
+    let mut i: i64 = 0
+    for w in widths {
+        map.insert(first.wrapping_add(i) as u32, w)
+        i += 1
+    }
+    if first.wrapping_add(i).wrapping_sub(1) != last {
+        return Err("widths assert".to_string())
+    }
+    Ok(())
+}
+
+fn new_simple(doc: &Document, font: &Dictionary, meter: &Meter) -> R<Font> {
+    let base_name = name_string(doc, font, b"BaseFont")?
+    let subtype = name_string(doc, font, b"Subtype")?
+    let encoding: Option<&Object> = match dget(font, b"Encoding") {
+        Some(o) => Some(deref(doc, o)?)
+        None => None
+    }
+    let descriptor: Option<&Dictionary> = match dget(font, b"FontDescriptor") {
+        Some(o) => dict_of(doc, o)?
+        None => None
+    }
+    let mut type1: Option<Vec<(u32, Vec<u8>)>> = None
+    let mut unicode_map: Option<Map<u32, String>> = None
+    if let Some(descriptor) = descriptor {
+        if subtype == "Type1" {
+            if let Some(Object::Stream(s)) = mgo(doc, descriptor, b"FontFile")? {
+                let bytes = get_contents(s, meter)?
+                type1 = embedded::type1_encoding_map(bytes.as_slice())?
+            }
+        } else if subtype == "TrueType" {
+            mgo(doc, descriptor, b"FontFile2")?
+        }
+        let ff3: Option<&Object> = match dget(descriptor, b"FontFile3") {
+            Some(o) => Some(deref(doc, o)?)
+            None => None
+        }
+        if let Some(Object::Stream(s)) = ff3 {
+            let sub = name_string(doc, &s.dict, b"Subtype")?
+            let bytes = get_contents(s, meter)?
+            if sub == "Type1C" {
+                unicode_map = embedded::cff_unicode_map(bytes.as_slice())?
+            }
+        }
+        mgo(doc, descriptor, b"CharSet")?
+    }
+    let mut unicode_map = match unicode_map {
+        Some(mut map) => {
+            if let Some(extra) = get_unicode_map(doc, font, meter)? {
+                for (k, v) in extra.iter() {
+                    map.insert(*k, v.clone())
+                }
+            }
+            Some(map)
+        }
+        None => get_unicode_map(doc, font, meter)?
+    }
+    let mut table: Option<Vec<u16>> = None
+    match encoding {
+        Some(Object::Name(name)) => {
+            table = Some(encoding_table(name.as_slice())?)
+        }
+        Some(Object::Dictionary(enc)) => {
+            let mut t = match mgo(doc, enc, b"BaseEncoding")? {
+                Some(Object::Name(base)) => encoding_table(base.as_slice())?
+                _ => PDF_DOC.to_vec()
+            }
+            if let Some(Object::Array(diffs)) = mgo(doc, enc, b"Differences")? {
+                let mut code: i64 = 0
+                for o in diffs {
+                    match deref(doc, o)? {
+                        Object::Integer(i) => {
+                            code = *i
+                        }
+                        Object::Name(n) => {
+                            let name = pdf_to_utf8(n.as_slice())?
+                            match name_to_unicode(&name) {
+                                Some(unicode) => {
+                                    set_table(&mut t, code, unicode)?
+                                    if let Some(map) = &mut unicode_map {
+                                        let key = code as u32
+                                        let text = from_utf16(&[unicode])?
+                                        if !map.contains_key(&key) {
+                                            map.insert(key, text)
+                                        }
+                                    }
+                                }
+                                None => {
+                                    if let Some(map) = &mut unicode_map {
+                                        if base_name.contains("FontAwesome") {
+                                            let key = code as u32
+                                            if map.contains_key(&key) {
+                                                return Err(
+                                                    "unexpected entry in unicode map".to_string(),
+                                                )
+                                            }
+                                            map.insert(key, String::new())
+                                        }
+                                    }
+                                }
+                            }
+                            code = code.wrapping_add(1)
+                        }
+                        _ => {
+                            return Err("wrong type".to_string())
+                        }
+                    }
+                }
+            }
+            table = Some(t)
+        }
+        None => {
+            if let Some(entries) = type1 {
+                let mut t = PDF_DOC.to_vec()
+                for (code, name) in entries.iter() {
+                    if let Some(unicode) = name_to_unicode(&pdf_to_utf8(name.as_slice())?) {
+                        set_table(&mut t, *code as i64, unicode)?
+                    }
+                }
+                table = Some(t)
+            } else if subtype == "TrueType" {
+                table = Some(tables::ENC_WIN_ANSI.to_vec())
+            }
+        }
+        _ => {
+            return Err("encoding type".to_string())
+        }
+    }
+    let first = match mgo(doc, font, b"FirstChar")? {
+        Some(o) => int_of(o)
+        None => None
+    }
+    let last = match mgo(doc, font, b"LastChar")? {
+        Some(o) => int_of(o)
+        None => None
+    }
+    let widths = match mgo(doc, font, b"Widths")? {
+        Some(o) => vec_f64(doc, o)?
+        None => None
+    }
+    let mut width_map: Map<u32, f64> = Map::new()
+    match (first, last, widths) {
+        (Some(first), Some(last), Some(widths)) => {
+            fill_widths(&mut width_map, first, last, widths)?
+        }
+        _ => {
+            for fi in 0..14 {
+                if tables::CORE_NAMES[fi] != base_name.as_str() {
+                    continue
+                }
+                let from = tables::CORE_START[fi]
+                let to = tables::CORE_START[fi + 1]
+                if let Some(enc) = &table {
+                    for k in from..to {
+                        let c = tables::CORE_GLYPH[k]
+                        if c < 0 {
+                            return Err("glyph name".to_string())
+                        }
+                        for (i, &item) in enc.iter().enumerate() {
+                            if item as i32 == c {
+                                width_map.insert(i as u32, tables::CORE_WIDTH[k])
+                            }
+                        }
+                    }
+                } else {
+                    let mut t: Vec<u16> = vec![0; 256]
+                    for k in from..to {
+                        let code = tables::CORE_CODE[k]
+                        if code != -1 {
+                            let u = if base_name == "ZapfDingbats" {
+                                tables::CORE_ZAPF[k]
+                            } else {
+                                tables::CORE_GLYPH[k]
+                            }
+                            if u < 0 {
+                                return Err("bad name".to_string())
+                            }
+                            t[code as usize] = u as u16
+                        }
+                    }
+                    for k in from..to {
+                        width_map.insert(tables::CORE_CODE[k] as i64 as u32, tables::CORE_WIDTH[k])
+                    }
+                    table = Some(t)
+                }
+            }
+        }
+    }
+    let missing_width = match dget(font, b"MissingWidth") {
+        Some(o) => num_of(o).unwrap_or(0.0)
+        None => 0.0
+    }
+    let mut f = blank(FontKind::Simple)
+    f.encoding = table
+    f.unicode_map = unicode_map
+    f.widths = width_map
+    f.missing_width = missing_width
+    Ok(f)
+}
+
+fn new_type3(doc: &Document, font: &Dictionary, meter: &Meter) -> R<Font> {
+    let unicode_map = get_unicode_map(doc, font, meter)?
+    let encoding: Option<&Object> = match dget(font, b"Encoding") {
+        Some(o) => Some(deref(doc, o)?)
+        None => None
+    }
+    let table = match encoding {
+        Some(Object::Name(name)) => encoding_table(name.as_slice())?
+        Some(Object::Dictionary(enc)) => {
+            let mut t = match mgo(doc, enc, b"BaseEncoding")? {
+                Some(Object::Name(base)) => encoding_table(base.as_slice())?
+                _ => PDF_DOC.to_vec()
+            }
+            if let Some(Object::Array(diffs)) = mgo(doc, enc, b"Differences")? {
+                let mut code: i64 = 0
+                for o in diffs {
+                    match o {
+                        Object::Integer(i) => {
+                            code = *i
+                        }
+                        Object::Name(n) => {
+                            let name = pdf_to_utf8(n.as_slice())?
+                            if let Some(unicode) = name_to_unicode(&name) {
+                                set_table(&mut t, code, unicode)?
+                            }
+                            code = code.wrapping_add(1)
+                        }
+                        _ => {
+                            return Err("wrong type".to_string())
+                        }
+                    }
+                }
+            }
+            t
+        }
+        _ => {
+            return Err("type3 encoding".to_string())
+        }
+    }
+    let Some(o) = dget(font, b"FirstChar") else {
+        return Err("FirstChar".to_string())
+    }
+    let first = int_of(o).ok_or_else(fn() { "wrong type".to_string() })?
+    let Some(o) = dget(font, b"LastChar") else {
+        return Err("LastChar".to_string())
+    }
+    let last = int_of(o).ok_or_else(fn() { "wrong type".to_string() })?
+    let widths = need_floats(doc, font, b"Widths", None)?
+    let mut width_map: Map<u32, f64> = Map::new()
+    fill_widths(&mut width_map, first, last, widths)?
+    let mut f = blank(FontKind::Type3)
+    f.encoding = Some(table)
+    f.unicode_map = unicode_map
+    f.widths = width_map
+    Ok(f)
+}
+
+fn new_cid(doc: &Document, font: &Dictionary, meter: &Meter) -> R<Font> {
+    name_string(doc, font, b"BaseFont")?
+    let Some(Object::Array(descendants)) = mgo(doc, font, b"DescendantFonts")? else {
+        return Err("Descendant fonts required".to_string())
+    }
+    if descendants.is_empty() {
+        return Err("descendants index".to_string())
+    }
+    let ciddict = deref(doc, &descendants[0])?.as_dict().map_err(
+        fn(_) { "should be CID dict".to_string() },
+    )?
+    let encoding = mgo(doc, font, b"Encoding")?.ok_or_else(
+        fn() { "Encoding required in type0 fonts".to_string() },
+    )?
+    let mapping = match encoding {
+        Object::Name(name) => {
+            let n = pdf_to_utf8(name.as_slice())?
+            if n == "Identity-H" || n == "Identity-V" {
+                cmap::ByteMapping {
+                    codespace: vec![cmap::CodeRange { width: 2, start: 0, end: 0xffff }],
+                    cid: vec![cmap::CidRange { lo: 0, hi: 0xffff, dst: 0 }],
+                }
+            } else {
+                return Err("unsupported encoding".to_string())
+            }
+        }
+        Object::Stream(stream) => {
+            let contents = get_contents(stream, meter)?
+            cmap::get_byte_mapping(contents.as_slice())?
+        }
+        _ => {
+            return Err("unsupported encoding".to_string())
+        }
+    }
+    let unicode_map = get_unicode_map(doc, font, meter)?
+    let descriptor = mgo(doc, ciddict, b"FontDescriptor")?.ok_or_else(
+        fn() { "required".to_string() },
+    )?
+    if descriptor.as_dict().is_err() {
+        return Err("must be dict".to_string())
+    }
+    let default_width = match dget(ciddict, b"DW") {
+        Some(o) => int_of(o).unwrap_or(1000)
+        None => 1000
+    }
+    let mut w: Option<Vec<&Object>> = None
+    if let Some(o) = dget(ciddict, b"W") {
+        if let Ok(items) = deref(doc, o)?.as_array() {
+            let mut v: Vec<&Object> = Vec::new()
+            for item in items {
+                v.push(deref(doc, item)?)
+            }
+            w = Some(v)
+        }
+    }
+    let mut widths: Map<u32, f64> = Map::new()
+    if let Some(w) = w {
+        let mut i: usize = 0
+        while i < w.len() {
+            if i + 1 >= w.len() {
+                return Err("W index".to_string())
+            }
+            if let Object::Array(wa) = w[i + 1] {
+                let cid = int_of(w[i]).ok_or_else(fn() { "id should be num".to_string() })?
+                let mut j: i64 = 0
+                for item in wa {
+                    widths.insert(cid.wrapping_add(j) as u32, as_num(item)?)
+                    j += 1
+                }
+                i += 2
+            } else {
+                if int_of(w[i]).is_none() {
+                    return Err("first should be num".to_string())
+                }
+                i += 3
+            }
+        }
+    }
+    let mut f = blank(FontKind::Cid)
+    f.unicode_map = unicode_map
+    f.widths = widths
+    f.default_width = default_width as f64
+    f.codespace = mapping.codespace
+    f.cid = mapping.cid
+    Ok(f)
+}
+
+/// `Function::new`: only where it panics.
+fn check_function(doc: &Document, obj: &Object) -> R<()> {
+    let dict = match obj {
+        Object::Dictionary(d) => d
+        Object::Stream(s) => &s.dict
+        _ => {
+            return Err("function".to_string())
+        }
+    }
+    let Some(o) = dget(dict, b"FunctionType") else {
+        return Err("FunctionType".to_string())
+    }
+    let ft = int_of(o).ok_or_else(fn() { "wrong type".to_string() })?
+    if ft == 0 {
+        if let Object::Stream(_) = obj {} else {
+            return Err("function stream".to_string())
+        }
+        need_floats(doc, dict, b"Range", None)?
+        need_floats(doc, dict, b"Domain", None)?
+        let Some(o) = dget(dict, b"Size") else {
+            return Err("Size".to_string())
+        }
+        if let None = vec_i64(doc, o)? {
+            return Err("wrong type".to_string())
+        }
+        let Some(o) = dget(dict, b"BitsPerSample") else {
+            return Err("BitsPerSample".to_string())
+        }
+        if int_of(o).is_none() {
+            return Err("wrong type".to_string())
+        }
+        opt_floats(doc, dict, b"Encode", None)?
+        opt_floats(doc, dict, b"Decode", None)?
+    } else if ft == 2 {
+        opt_floats(doc, dict, b"C0", None)?
+        opt_floats(doc, dict, b"C1", None)?
+        let Some(o) = dget(dict, b"N") else {
+            return Err("N".to_string())
+        }
+        if num_of(o).is_none() {
+            return Err("wrong type".to_string())
+        }
+    } else if ft == 4 {
+        if let Object::Stream(_) = obj {} else {
+            return Err("type 4 functions should be streams".to_string())
+        }
+    } else if ft != 3 {
+        return Err("unhandled function type".to_string())
+    }
+    Ok(())
+}
+
+/// The `Cal*` dictionaries of `make_colorspace`.
+fn check_cal(doc: &Document, kind: &str, item: &Object) -> R<()> {
+    let dict = item.as_dict().map_err(fn(_) { "second arg must be a dict".to_string() })?
+    need_floats(doc, dict, b"WhitePoint", Some(3))?
+    opt_floats(doc, dict, b"BackPoint", Some(3))?
+    if kind == "CalGray" {
+        if let Some(o) = dget(dict, b"Gamma") {
+            let _ = num_of(o)
+        }
+    } else if kind == "CalRGB" {
+        opt_floats(doc, dict, b"Gamma", Some(3))?
+        opt_floats(doc, dict, b"Matrix", None)?
+    } else {
+        opt_floats(doc, dict, b"Range", Some(4))?
+    }
+    Ok(())
+}
+
+fn item<'a>(items: &'a Vec<Object>, i: usize) -> R<&'a Object> {
+    if i < items.len() {
+        Ok(&items[i])
+    } else {
+        Err("array index".to_string())
+    }
+}
+
+fn first_name(items: &Vec<Object>) -> R<String> {
+    match item(items, 0)?.as_name() {
+        Ok(n) => pdf_to_utf8(n)
+        Err(_) => Err("first arg must be a name".to_string())
+    }
+}
+
+/// `make_colorspace`: whether the space is `Pattern` (the only thing the rest reads).
+pub fn make_colorspace(doc: &Document, name: &[u8], resources: &Dictionary) -> R<bool> {
+    if name == b"DeviceGray" || name == b"DeviceRGB" || name == b"DeviceCMYK" {
+        return Ok(false)
+    }
+    if name == b"Pattern" {
+        return Ok(true)
+    }
+    let colorspaces = get_dict(doc, resources, b"ColorSpace")?
+    let cs = mgo(doc, colorspaces, name)?.ok_or_else(fn() { "missing colorspace".to_string() })?
+    if let Ok(items) = cs.as_array() {
+        let cs_name = first_name(items)?
+        let kind = cs_name.as_str()
+        if kind == "Separation" {
+            match item(items, 1)?.as_name() {
+                Ok(n) => {
+                    pdf_to_utf8(n)?
+                }
+                Err(_) => {
+                    return Err("second arg must be a name".to_string())
+                }
+            }
+            match deref(doc, item(items, 2)?)? {
+                Object::Name(n) => {
+                    let n = n.as_slice()
+                    if n != b"DeviceGray" && n != b"DeviceRGB" && n != b"DeviceCMYK" {
+                        return Err("unexpected color space name".to_string())
+                    }
+                }
+                Object::Array(alt) => {
+                    let alt_name = first_name(alt)?
+                    let alt_kind = alt_name.as_str()
+                    if alt_kind == "ICCBased" {
+                        if deref(doc, item(alt, 1)?)?.as_stream().is_err() {
+                            return Err("ICCBased stream".to_string())
+                        }
+                    } else if alt_kind == "CalGray" || alt_kind == "CalRGB" || alt_kind == "Lab" {
+                        check_cal(doc, alt_kind, item(alt, 1)?)?
+                    } else {
+                        return Err("Unexpected color space name".to_string())
+                    }
+                }
+                _ => {
+                    return Err("Alternate space should be name or array".to_string())
+                }
+            }
+            check_function(doc, deref(doc, item(items, 3)?)?)?
+            return Ok(false)
+        }
+        if kind == "ICCBased" {
+            if deref(doc, item(items, 1)?)?.as_stream().is_err() {
+                return Err("ICCBased stream".to_string())
+            }
+            return Ok(false)
+        }
+        if kind == "CalGray" || kind == "CalRGB" || kind == "Lab" {
+            check_cal(doc, kind, item(items, 1)?)?
+            return Ok(false)
+        }
+        if kind == "Pattern" {
+            return Ok(true)
+        }
+        if kind == "DeviceGray" || kind == "DeviceRGB" || kind == "DeviceCMYK" ||
+            kind == "DeviceN" {
+            return Ok(false)
+        }
+        return Err("color_space".to_string())
+    }
+    if let Ok(n) = cs.as_name() {
+        let text = pdf_to_utf8(n)?
+        if text == "DeviceRGB" || text == "DeviceGray" {
+            return Ok(false)
+        }
+        return Err("color space name".to_string())
+    }
+    Err("color space".to_string())
+}

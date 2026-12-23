@@ -1,0 +1,181 @@
+use std::io
+use std::option::Option
+use std::result::Result
+use std::time::Duration
+
+/// The signal calls the platform provides.
+extern "c" {
+    /// The platform's number for the `which`th signal, or -1.
+    fn shiba_rt_signal_number(which: i32) -> i32
+    /// Catch signal `sig` (a platform number): its handler writes to a pipe.
+    fn shiba_rt_signal_catch(sig: i32) -> i32
+    /// Give signal `sig` its default disposition again.
+    fn shiba_rt_signal_reset(sig: i32) -> i32
+    /// Wait up to `timeout_ms` for a caught signal: its index, or -1.
+    fn shiba_rt_signal_next(timeout_ms: i32) -> i32
+}
+
+/// A signal a program can catch.
+#[derive(Debug, Clone, Copy)]
+pub enum Signal {
+    /// `SIGINT`: what Ctrl-C sends.
+    Interrupt
+    /// `SIGTERM`: the polite shutdown request.
+    Terminate
+    /// `SIGHUP`.
+    Hangup
+    /// `SIGUSR1`.
+    User1
+    /// `SIGUSR2`.
+    User2
+    /// `SIGCHLD`: a child changed state.
+    Child
+    /// `SIGWINCH`: the terminal was resized.
+    WindowChange
+    /// `SIGCONT`: the process was resumed after a stop.
+    Continue
+}
+
+impl Signal {
+    /// The index the runtime knows this signal by.
+    fn which(&self) -> i32 {
+        match self {
+            Signal::Interrupt => {
+                0
+            }
+            Signal::Terminate => {
+                1
+            }
+            Signal::Hangup => {
+                2
+            }
+            Signal::User1 => {
+                3
+            }
+            Signal::User2 => {
+                4
+            }
+            Signal::Child => {
+                5
+            }
+            Signal::WindowChange => {
+                6
+            }
+            Signal::Continue => {
+                7
+            }
+        }
+    }
+    /// The signal the runtime's index names, when it names one.
+    fn of(index: i32) -> Option<Signal> {
+        match index {
+            0 => {
+                Some(Signal::Interrupt)
+            }
+            1 => {
+                Some(Signal::Terminate)
+            }
+            2 => {
+                Some(Signal::Hangup)
+            }
+            3 => {
+                Some(Signal::User1)
+            }
+            4 => {
+                Some(Signal::User2)
+            }
+            5 => {
+                Some(Signal::Child)
+            }
+            6 => {
+                Some(Signal::WindowChange)
+            }
+            7 => {
+                Some(Signal::Continue)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The platform's number for the signal, or -1.
+    fn number(&self) -> i32 {
+        unsafe {
+            shiba_rt_signal_number(self.which())
+        }
+    }
+}
+
+/// Catch every signal of `signals`; `Signals` then hands them out.
+///
+/// A program that catches a signal no longer dies from it: the handler writes
+/// one byte to a pipe and the program reads it with `Signals`.
+pub fn catch(signals: &[Signal]) -> Result<Signals, io::Error> {
+    let mut index = 0
+    while index < signals.len() {
+        let number = signals[index].number()
+        if number < 0 {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "the platform has no such signal"),
+            )
+        }
+        let code = unsafe {
+            shiba_rt_signal_catch(number)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        index += 1
+    }
+    Ok(Signals {})
+}
+
+/// Give `signal` its default disposition again.
+pub fn reset(signal: Signal) {
+    let number = signal.number()
+    if number >= 0 {
+        unsafe {
+            let _code = shiba_rt_signal_reset(number)
+        }
+    }
+}
+
+/// The signals `catch` installed, one at a time.
+///
+/// `Signals` is `Send` and `Sync` — it only reads the process-wide pipe — so
+/// a thread may park on `wait` while the rest of the program runs.
+pub struct Signals {}
+
+impl Signals {
+    /// The next caught signal, waiting as long as it takes.
+    pub fn wait(&self) -> Signal {
+        loop {
+            let index = unsafe {
+                shiba_rt_signal_next(-1)
+            }
+            if let Some(signal) = Signal::of(index) {
+                return signal
+            }
+        }
+    }
+    /// The next caught signal, or `None` when `limit` passes first.
+    pub fn wait_timeout(&self, limit: Duration) -> Option<Signal> {
+        let millis = limit.saturating_millis_ceil()
+        let capped = if millis > 2147483647 {
+            2147483647
+        } else {
+            millis as i32
+        }
+        let index = unsafe {
+            shiba_rt_signal_next(capped)
+        }
+        Signal::of(index)
+    }
+    /// The next caught signal, or `None` when there is none right now.
+    pub fn try_next(&self) -> Option<Signal> {
+        let index = unsafe {
+            shiba_rt_signal_next(0)
+        }
+        Signal::of(index)
+    }
+}

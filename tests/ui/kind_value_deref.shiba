@@ -1,0 +1,31 @@
+// `io::Error::kind` gives the kind itself, as in Rust. A `*` or `&`
+// left from when it gave a reference is a spelling (rustc: E0614, E0277).
+use std::io
+use std::io::ErrorKind
+
+fn missing(e: &io::Error) -> bool {
+    *e.kind() == ErrorKind::NotFound
+//~ W0006 7:5
+//~ fix: 
+}
+
+fn missing_ref(e: &io::Error) -> bool {
+    e.kind() == &ErrorKind::NotFound
+//~ W0006 13:17
+//~ fix: 
+}
+
+fn no_method(e: &io::Error) {
+    e.kind().nosuch()
+//~ E0715 19:14
+}
+
+fn number(n: i32) -> i32 {
+    *n
+//~ E0710 24:5
+}
+
+fn main() {
+    let e = io::Error::from(ErrorKind::NotFound)
+    println("{} {}", missing(&e), missing_ref(&e))
+}

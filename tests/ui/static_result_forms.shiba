@@ -1,0 +1,70 @@
+// An explicit `'static` in a callee's or a fn pointer's return type
+// carries no input region, so binding the `'static` part of a result ends the
+// loan. Rustc accepts every form here.
+fn sfn(b: &[u8]) -> Option<&'static str> {
+    if b.len() > 0 { Some("yes") } else { None }
+}
+
+fn get(b: &[u8]) -> Result<&u8, &'static str> {
+    match b.first() {
+        Some(found) => Ok(found)
+        None => Err("empty")
+    }
+}
+
+enum PErr {
+    Bad(&'static str)
+}
+
+fn parse(b: &[u8]) -> Result<u8, PErr> {
+    match b.first() {
+        Some(found) => Ok(*found)
+        None => Err(PErr::Bad("empty"))
+    }
+}
+
+// Through a fn pointer, whose signature the checker reads as the callee's.
+fn through_pointer() -> Option<&'static str> {
+    let p: fn(&[u8]) -> Option<&'static str> = sfn
+    let v = vec![1u8]
+    let kept = p(&v)
+    drop(v)
+    kept
+}
+
+// The named call was accepted before the pointer form.
+fn named_call() -> Option<&'static str> {
+    let v = vec![1u8]
+    let kept = sfn(&v)
+    drop(v)
+    kept
+}
+
+// A `&'static` arm out of a result whose other arm borrows the argument.
+fn static_arm() -> &'static str {
+    let w = vec![1u8]
+    let e: &'static str = match get(&w) {
+        Ok(_) => "fine"
+        Err(e) => e
+    }
+    drop(w)
+    e
+}
+
+// The error-enum form is accepted too.
+fn error_enum() -> &'static str {
+    let u = vec![1u8]
+    let bad: &'static str = match parse(&u) {
+        Ok(_) => "fine"
+        Err(PErr::Bad(m)) => m
+    }
+    drop(u)
+    bad
+}
+
+fn main() {
+    println("{:?}", through_pointer())
+    println("{:?}", named_call())
+    println("{}", static_arm())
+    println("{}", error_enum())
+}

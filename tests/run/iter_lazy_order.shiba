@@ -1,0 +1,115 @@
+//! stdout:
+//! map 0
+//! map 1
+//! [0, 10]
+//! map 1
+//! filter 2
+//! map 2
+//! filter 4
+//! got 4
+//! map 3
+//! filter 6
+//! map 4
+//! filter 8
+//! got 8
+//! [0, 3, 6]
+//! [3, 4, 5]
+//! [2, 4, 6]
+//! [(0, 10), (1, 11), (2, 12)]
+//! [1, 2, 3, 100, 200]
+//! [100, 200]
+//! inspect 1
+//! inspect 2
+//! inspect 3
+//! [1, 2]
+//! [2, 3]
+//! [4, 16, 36]
+//! nat 0
+//! nat 1
+//! nat 2
+//! [0, 2]
+//! 5
+//! Some(7)
+//! [0, 1, 2, 3, 4, 5] 6
+//! exit: 0
+use std::iter_ext::IterExt
+
+/// The natural numbers, without end.
+struct Naturals {
+    next: u64
+}
+
+impl Iterator for Naturals {
+    type Item = u64
+    fn next(&mut self) -> Option<u64> {
+        let value = self.next
+        println("nat {value}")
+        self.next += 1
+        Some(value)
+    }
+}
+
+fn loud_times_ten(x: i64) -> i64 {
+    println("map {x}")
+    x * 10
+}
+
+fn loud_double(x: i64) -> i64 {
+    println("map {x}")
+    x * 2
+}
+
+fn loud_multiple_of_four(x: &i64) -> bool {
+    println("filter {}", *x)
+    *x % 4 == 0
+}
+
+fn square_if_even(x: i64) -> Option<i64> {
+    if x % 2 == 0 {
+        return Some(x * x)
+    }
+    None
+}
+
+fn main() {
+    // `take(2)` pulls two values, so `map` runs twice.
+    let first: Vec<i64> = (0i64..1000).map(loud_times_ten).take(2).collect()
+    println("{first:?}")
+    // Each value goes through the whole chain before the next is pulled.
+    let chained = (1i64..100).map(loud_double).filter(loud_multiple_of_four)
+    let mut seen = 0
+    for x in chained {
+        println("got {x}")
+        seen += 1
+        if seen == 2 {
+            break
+        }
+    }
+    // Ranges that never end in practice: only what is asked for is computed.
+    let endless = 0i64..i64::MAX
+    println("{:?}", endless.step_by(3).take(3).collect::<Vec<i64>>())
+    println("{:?}", (0i64..i64::MAX).skip(3).take(3).collect::<Vec<i64>>())
+    println("{:?}", (1i64..i64::MAX).filter(fn(x: &i64) -> bool { *x % 2 == 0 }).take(3).collect::<Vec<i64>>())
+    println("{:?}", (0usize..i64::MAX as usize).zip(10i64..i64::MAX).take(3).collect::<Vec<(usize, i64)>>())
+    let tail: Vec<i64> = vec![100, 200]
+    println("{:?}", (1i64..4).chain(tail.clone().into_iter()).collect::<Vec<i64>>())
+    println("{:?}", (1i64..4).skip(5).chain(tail.into_iter()).take(2).collect::<Vec<i64>>())
+    let small: Vec<i64> = (1i64..i64::MAX).inspect(fn(x: &i64) { println("inspect {}", *x) }).take_while(fn(x: &i64) -> bool { *x < 3 }).collect()
+    println("{small:?}")
+    println("{:?}", (0i64..i64::MAX).skip_while(fn(x: &i64) -> bool { *x < 2 }).take(2).collect::<Vec<i64>>())
+    println("{:?}", (1i64..i64::MAX).filter_map(square_if_even).take(3).collect::<Vec<i64>>())
+    // A user iterator that never ends.
+    let nat = Naturals { next: 0 }
+    println("{:?}", nat.step_by(2).take(2).collect::<Vec<u64>>())
+    // Consumers stop early too.
+    let mut pairs = (0i64..i64::MAX).enumerate()
+    println("{:?}", pairs.position(fn(pair: (usize, i64)) -> bool { pair.1 == 5 }).unwrap())
+    println("{:?}", (0i64..i64::MAX).map(fn(x: i64) -> i64 { x + 1 }).find(fn(x: &i64) -> bool { *x == 7 }))
+    let mut counter = 0
+    let count_up = fn(x: i64) -> i64 {
+        counter += 1
+        x
+    }
+    let counted: Vec<i64> = (0i64..i64::MAX).map(count_up).take(6).collect()
+    println("{counted:?} {counter}")
+}

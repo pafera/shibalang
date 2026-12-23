@@ -1,0 +1,57 @@
+//! No length here is large alone: the arrays nest through structs, a
+//! generic struct or generic functions.
+use std::mem::size_of
+
+struct A { x: [u64; 1 << 19] }
+
+struct B { x: [A; 1 << 19] }
+
+struct C { x: [B; 1 << 19] }
+
+struct D { x: [C; 4] }
+
+struct Wrap<T> { x: [T; 1 << 16] }
+
+fn small<T>() -> usize {
+    size_of::<[T; 1 << 16]>()
+//~ E1021 16:5
+}
+
+fn once<T>() -> usize {
+    small::<[T; 1 << 16]>()
+}
+
+fn twice<T>() -> usize {
+    once::<[T; 1 << 16]>()
+}
+
+fn cube<const N: usize>() -> usize {
+    size_of::<[[[[u16; N]; N]; N]; N]>()
+//~ E1021 29:5
+}
+
+fn nested() -> usize {
+    size_of::<D>()
+//~ E1021 34:5
+}
+
+fn fits() -> usize {
+    size_of::<[C; 1]>()
+}
+
+fn argument() -> Vec<[C; 4]> {
+    Vec::new()
+}
+
+fn wrapped() -> usize {
+    size_of::<Wrap<Wrap<Wrap<Wrap<u8>>>>>()
+//~ E1021 47:5
+}
+
+fn main() {
+//~ E1021 51:1
+    let _ = nested() + fits() + wrapped()
+    let _ = argument()
+    let _ = twice::<[u8; 1 << 16]>()
+    let _ = cube::<65536>()
+}

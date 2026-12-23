@@ -1,0 +1,762 @@
+//! Usage errors against a real clap 4.6 binary (tools/clapref, tests/clap_cases.txt).
+use std::include::include_str
+
+use pkg::BASE
+use pkg::Flag
+use pkg::Group
+use pkg::Kind
+use pkg::SPEC_BASE
+use pkg::Shell
+use pkg::Spec
+
+static A: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "model",
+            long: "model",
+            short: "m",
+            kind: Kind::Str,
+            help: "Model.",
+            ..BASE
+        },
+        Flag {
+            id: "top_k",
+            long: "top-k",
+            kind: Kind::Uint,
+            min: 1,
+            max: 100,
+            value_name: "N",
+            help: "Top-k.",
+            ..BASE
+        },
+        Flag {
+            id: "temp",
+            long: "temp",
+            kind: Kind::Float,
+            lo: 0.0,
+            hi: 2.0,
+            value_name: "T",
+            help: "Temperature.",
+            ..BASE
+        },
+        Flag {
+            id: "mode",
+            long: "mode",
+            kind: Kind::Str,
+            values: &["fast", "slow", "balanced"],
+            help: "Mode.",
+            ..BASE
+        },
+        Flag {
+            id: "level",
+            long: "level",
+            kind: Kind::Int,
+            min: -5,
+            max: 5,
+            value_name: "L",
+            allow_negative: true,
+            help: "Level.",
+            ..BASE
+        },
+        Flag {
+            id: "hy",
+            long: "hy",
+            kind: Kind::Str,
+            value_name: "X",
+            allow_hyphen: true,
+            help: "Hyphen ok.",
+            ..BASE
+        },
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            help: "Verbose.",
+            ..BASE
+        },
+        Flag {
+            id: "quiet",
+            long: "quiet",
+            short: "q",
+            conflicts: &["verbose"],
+            help: "Quiet.",
+            ..BASE
+        },
+        Flag {
+            id: "out",
+            long: "out",
+            kind: Kind::Str,
+            value_name: "PATH",
+            requires: &["format"],
+            help: "Output.",
+            ..BASE
+        },
+        Flag {
+            id: "format",
+            long: "format",
+            kind: Kind::Str,
+            values: &["json", "text"],
+            help: "Format.",
+            ..BASE
+        },
+        Flag {
+            id: "pos",
+            kind: Kind::Str,
+            many: true,
+            value_name: "FILES",
+            help: "Inputs.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static B: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            help: "Verbose.",
+            ..BASE
+        },
+        Flag {
+            id: "build",
+            long: "build",
+            help: "Build.",
+            ..BASE
+        },
+        Flag {
+            id: "run",
+            long: "run",
+            help: "Run.",
+            ..BASE
+        },
+        Flag {
+            id: "name",
+            long: "name",
+            kind: Kind::Str,
+            value_name: "NAME",
+            help: "Name.",
+            ..BASE
+        },
+        Flag {
+            id: "input",
+            kind: Kind::Str,
+            required: true,
+            value_name: "INPUT",
+            help: "Input.",
+            ..BASE
+        },
+    ],
+    groups: &[
+        Group {
+            id: "action",
+            args: &["build", "run"],
+            multiple: false,
+            required: true,
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static C: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            help: "Verbose.",
+            ..BASE
+        },
+        Flag {
+            id: "quiet",
+            long: "quiet",
+            short: "q",
+            conflicts: &["verbose"],
+            help: "Quiet.",
+            ..BASE
+        },
+        Flag {
+            id: "must",
+            long: "must",
+            kind: Kind::Str,
+            required: true,
+            value_name: "X",
+            help: "Must.",
+            ..BASE
+        },
+        Flag {
+            id: "cfg",
+            long: "cfg",
+            kind: Kind::Str,
+            value_name: "C",
+            requires: &["must"],
+            help: "Cfg.",
+            ..BASE
+        },
+        Flag {
+            id: "path",
+            kind: Kind::Str,
+            value_name: "PATH",
+            help: "Path.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static D: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            help: "Verbose.",
+            ..BASE
+        },
+        Flag {
+            id: "path",
+            kind: Kind::Str,
+            value_name: "PATH",
+            help: "Path.",
+            ..BASE
+        },
+        Flag {
+            id: "files",
+            kind: Kind::Str,
+            many: true,
+            value_name: "FILES",
+            help: "Files.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static E: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            help: "Verbose.",
+            ..BASE
+        },
+        Flag {
+            id: "must",
+            long: "must",
+            kind: Kind::Str,
+            required: true,
+            value_name: "X",
+            help: "Must.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static F: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    flags: &[
+        Flag {
+            id: "must",
+            long: "must",
+            kind: Kind::Str,
+            required: true,
+            value_name: "X",
+            help: "Must.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+static G: Spec = Spec {
+    name: "tool",
+    version: "1.2.3",
+    about: "A tool",
+    long_about: "A tool.\n\nLong.",
+    flags: &[
+        Flag {
+            id: "alpha",
+            long: "alpha",
+            short: "a",
+            kind: Kind::Str,
+            value_name: "ALPHA",
+            visible_aliases: &["alp"],
+            aliases: &["al"],
+            help: "Alpha's [value]: $HOME",
+            ..BASE
+        },
+        Flag {
+            id: "beta",
+            long: "beta",
+            short: "b",
+            conflicts: &["alpha"],
+            help: "Beta flag",
+            ..BASE
+        },
+        Flag {
+            id: "count",
+            short: "c",
+            kind: Kind::Count,
+            help: "Count.",
+            ..BASE
+        },
+        Flag {
+            id: "delta",
+            long: "delta",
+            kind: Kind::Str,
+            many: true,
+            delim: ",",
+            value_name: "D",
+            help: "Delta.",
+            ..BASE
+        },
+        Flag {
+            id: "eps",
+            long: "eps",
+            kind: Kind::Str,
+            optional: true,
+            missing: "1",
+            value_name: "E",
+            help: "Eps.",
+            ..BASE
+        },
+        Flag {
+            id: "ghost",
+            long: "ghost",
+            hide: true,
+            help: "Ghost.",
+            ..BASE
+        },
+        Flag {
+            id: "mode",
+            long: "mode",
+            kind: Kind::Str,
+            values: &["fast", "slow"],
+            value_name: "MODE",
+            help: "Mode.",
+            ..BASE
+        },
+        Flag {
+            id: "plain",
+            long: "plain",
+            ..BASE
+        },
+        Flag {
+            id: "vis",
+            long: "vis",
+            visible_aliases: &["visible"],
+            help: "Vis.",
+            ..BASE
+        },
+        Flag {
+            id: "src",
+            kind: Kind::Str,
+            required: true,
+            value_name: "SRC",
+            help: "Source.",
+            ..BASE
+        },
+        Flag {
+            id: "rest",
+            kind: Kind::Str,
+            many: true,
+            values: &["x", "y"],
+            value_name: "REST",
+            help: "Rest.",
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+fn spec_of(letter: &str) -> &'static Spec {
+    match letter {
+        "a" => &A
+        "b" => &B
+        "c" => &C
+        "d" => &D
+        "e" => &E
+        "f" => &F
+        _ => &G
+    }
+}
+
+const CASES: &'static str = include_str("../tests/clap_cases.txt")
+
+/// `(args, exit, output)` of the case starting at the `##CASE` line `head`.
+fn run_case(head: &str, out: &str, code: i32) -> Option<String> {
+    let mut parts = head.split('\t')
+    let letter = parts.next().unwrap()
+    let mut args: Vec<String> = Vec::new()
+    for p in parts {
+        args.push(p.to_string())
+    }
+    let spec = spec_of(letter)
+    let (got, got_code) = match pkg::parse_with_env(&args, spec, &[]) {
+        Ok(_) => (String::from("OK\n"), 0)
+        Err(e) => (e.message.clone(), e.exit_code)
+    }
+    if got == out && got_code == code {
+        return None
+    }
+    Some(format("{head:?}\n--- clap ({code})\n{out}--- here ({got_code})\n{got}"))
+}
+
+#[test]
+fn usage_errors_match_a_real_clap_binary() {
+    let mut head = String::new()
+    let mut out = String::new()
+    let mut n = 0
+    let mut bad: Vec<String> = Vec::new()
+    for line in CASES.lines() {
+        if let Some(h) = line.strip_prefix("##CASE ") {
+            head = h.to_string()
+            out = String::new()
+        } else if let Some(c) = line.strip_prefix("##EXIT ") {
+            n += 1
+            if let Some(d) = run_case(&head, &out, c.parse::<i32>().unwrap()) {
+                bad.push(d)
+            }
+        } else {
+            out.push_str(line)
+            out.push('\n')
+        }
+    }
+    assert(n >= 200, "case count")
+    if !bad.is_empty() {
+        panic(format("{} of {n} differ:\n{}", bad.len(), bad.join("\n")).as_str())
+    }
+}
+
+fn complete_fixture(letter: &str, shell: &str) -> &'static str {
+    match (letter, shell) {
+        ("a", "bash") => include_str("../tests/complete_a_bash.txt")
+        ("a", "zsh") => include_str("../tests/complete_a_zsh.txt")
+        ("a", "fish") => include_str("../tests/complete_a_fish.txt")
+        ("a", "elvish") => include_str("../tests/complete_a_elvish.txt")
+        ("a", "powershell") => include_str("../tests/complete_a_powershell.txt")
+        ("b", "bash") => include_str("../tests/complete_b_bash.txt")
+        ("b", "zsh") => include_str("../tests/complete_b_zsh.txt")
+        ("b", "fish") => include_str("../tests/complete_b_fish.txt")
+        ("b", "elvish") => include_str("../tests/complete_b_elvish.txt")
+        ("b", "powershell") => include_str("../tests/complete_b_powershell.txt")
+        ("g", "bash") => include_str("../tests/complete_g_bash.txt")
+        ("g", "zsh") => include_str("../tests/complete_g_zsh.txt")
+        ("g", "fish") => include_str("../tests/complete_g_fish.txt")
+        ("g", "elvish") => include_str("../tests/complete_g_elvish.txt")
+        ("g", "powershell") => include_str("../tests/complete_g_powershell.txt")
+        _ => panic("no fixture")
+    }
+}
+
+#[test]
+fn completions_match_clap_complete() {
+    let shells = [
+        ("bash", Shell::Bash),
+        ("zsh", Shell::Zsh),
+        ("fish", Shell::Fish),
+        ("elvish", Shell::Elvish),
+        ("powershell", Shell::PowerShell),
+    ]
+    let mut bad: Vec<String> = Vec::new()
+    for letter in ["a", "b", "g"] {
+        for (name, shell) in shells.iter() {
+            let got = pkg::completions(spec_of(letter), *shell).unwrap()
+            if got != complete_fixture(letter, name) {
+                bad.push(
+                    format(
+                        "{letter} {name}\n--- clap\n{}--- here\n{got}",
+                        complete_fixture(letter, name),
+                    ),
+                )
+            }
+        }
+    }
+    if !bad.is_empty() {
+        panic(format("{} differ:\n{}", bad.len(), bad.join("\n")).as_str())
+    }
+}
+
+fn even(raw: &str) -> Result<(), String> {
+    match raw.parse::<u32>() {
+        Ok(n) if n % 2 == 0 => Ok(())
+        Ok(n) => Err(format("{n} is odd"))
+        Err(e) => Err(e.to_string())
+    }
+}
+
+static P: Spec = Spec {
+    name: "p",
+    exit_code: 64,
+    flags: &[
+        Flag {
+            id: "a",
+            long: "a",
+            conflicts: &["b"],
+            ..BASE
+        },
+        Flag {
+            id: "b",
+            long: "b",
+            ..BASE
+        },
+        Flag {
+            id: "n",
+            long: "n",
+            kind: Kind::Str,
+            parser: Some(even),
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+#[test]
+fn a_value_parser_runs_inside_parse_before_conflicts_and_the_exit_code_is_configurable() {
+    let args: Vec<String> = ["--a", "--b", "--n", "3"].iter().map(fn(s) { s.to_string() }).collect()
+    let e = pkg::parse_with_env(&args, &P, &[]).err().unwrap()
+    assert_eq(e.kind, pkg::ErrorKind::ValueValidation)
+    assert_eq(e.exit_code, 64)
+    assert(e.message.starts_with("error: invalid value '3' for '--n <N>': 3 is odd\n"), "text")
+    let args: Vec<String> = ["--n", "x"].iter().map(fn(s) { s.to_string() }).collect()
+    let e = pkg::parse_with_env(&args, &P, &[]).err().unwrap()
+    assert(e.message.contains("invalid digit found in string"), "inner error")
+    let args: Vec<String> = ["--a", "--b"].iter().map(fn(s) { s.to_string() }).collect()
+    let e = pkg::parse_with_env(&args, &P, &[]).err().unwrap()
+    assert_eq((e.kind, e.exit_code), (pkg::ErrorKind::Conflict, 64))
+    let args: Vec<String> = ["--n", "4"].iter().map(fn(s) { s.to_string() }).collect()
+    assert(pkg::parse_with_env(&args, &P, &[]).is_ok(), "accepted")
+    let args: Vec<String> = ["--help"].iter().map(fn(s) { s.to_string() }).collect()
+    assert_eq(pkg::parse_with_env(&args, &P, &[]).err().unwrap().exit_code, 0)
+}
+
+// ---- The constructs of a real command line -------------------------------
+/// The command line of a real program, reduced to one row per construct it relies
+/// on: a multi-member `ArgGroup` named by `requires`, `conflicts_with_all`, a
+/// `visible_alias`, `num_args = 0..=1` with `default_missing_value`, `value_enum`
+/// choices, an `env` fallback and a custom `value_parser`.
+static CLAP_GAP: Spec = Spec {
+    name: "shibacode",
+    exit_code: 2,
+    groups: &[
+        Group {
+            id: "headless_mode",
+            args: &["headless", "print", "prompt_file"],
+            multiple: true,
+            required: false,
+        },
+    ],
+    flags: &[
+        // `-p` implies headless without setting the literal flag (UX-7), which is
+        // why `requires` names the GROUP and not `headless`.
+        Flag { id: "headless", long: "headless", ..BASE },
+        Flag { id: "print", long: "print", short: "p", ..BASE },
+        Flag { id: "prompt_file", long: "prompt-file", kind: Kind::Str, ..BASE },
+        Flag {
+            id: "max_turns",
+            long: "max-turns",
+            kind: Kind::Uint,
+            value_name: "N",
+            requires: &["headless_mode"],
+            ..BASE
+        },
+        Flag {
+            id: "resume",
+            long: "resume",
+            kind: Kind::Str,
+            optional: true,
+            missing: "",
+            ..BASE
+        },
+        Flag { id: "new", long: "new", conflicts: &["resume"], ..BASE },
+        Flag {
+            id: "gui",
+            long: "gui",
+            conflicts: &["headless", "print", "prompt_file"],
+            ..BASE
+        },
+        Flag {
+            id: "auto_approve",
+            long: "auto-approve",
+            visible_aliases: &["agent-mode"],
+            ..BASE
+        },
+        Flag {
+            id: "result_format",
+            long: "result-format",
+            kind: Kind::Str,
+            values: &["text", "json"],
+            ..BASE
+        },
+        Flag { id: "server_url", long: "server-url", kind: Kind::Str, env: "LLAMA_URL", ..BASE },
+        Flag {
+            id: "sound_volume",
+            long: "sound-volume",
+            kind: Kind::Uint,
+            value_name: "N",
+            parser: Some(below_hundred),
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+fn below_hundred(raw: &str) -> Result<(), String> {
+    match raw.parse::<u32>() {
+        Ok(n) if n <= 100 => Ok(())
+        Ok(n) => Err(format("{n} is above 100"))
+        Err(e) => Err(e.to_string())
+    }
+}
+
+fn gap_args(words: &[&str]) -> Vec<String> {
+    words.iter().map(fn(s) { s.to_string() }).collect()
+}
+
+#[test]
+fn requires_naming_a_multi_member_group_accepts_any_member() {
+    // `-p` is a member of `headless_mode`, so `--max-turns` is satisfied by it.
+    let args = gap_args(&["-p", "--max-turns", "4"])
+    let m = match pkg::parse(&args, &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("-p must satisfy headless_mode: {}", e.message))
+    }
+    assert_eq(m.value_u64("max_turns"), Some(4))
+    // `--prompt-file` is the third member.
+    let args = gap_args(&["--prompt-file", "p.txt", "--max-turns", "2"])
+    assert(pkg::parse(&args, &CLAP_GAP).is_ok(), "prompt_file is a member")
+    // None of them: clap lists the group by its members.
+    let args = gap_args(&["--max-turns", "4"])
+    let e = match pkg::parse(&args, &CLAP_GAP) {
+        Ok(_) => panic("--max-turns with no headless member must be refused")
+        Err(e) => e
+    }
+    assert_eq(e.kind, pkg::ErrorKind::MissingRequired)
+    assert_eq(e.exit_code, 2)
+    assert(
+        e.message.contains("<--headless|--print|--prompt-file <PROMPT_FILE>>"),
+        &format("the group is listed by its members: {}", e.message),
+    )
+}
+
+#[test]
+fn conflicts_with_all_names_every_member() {
+    for member in ["--headless", "-p", "--prompt-file"] {
+        let words: Vec<&str> = if member == "--prompt-file" {
+            vec![member, "p.txt", "--gui"]
+        } else {
+            vec![member, "--gui"]
+        }
+        let e = match pkg::parse(&gap_args(&words), &CLAP_GAP) {
+            Ok(_) => panic(&format("{member} with --gui must conflict"))
+            Err(e) => e
+        }
+        assert(e.kind == pkg::ErrorKind::Conflict, member)
+    }
+    assert(pkg::parse(&gap_args(&["--gui"]), &CLAP_GAP).is_ok(), "--gui alone is fine")
+}
+
+#[test]
+fn a_visible_alias_is_accepted_and_listed_in_help() {
+    let args = gap_args(&["--agent-mode"])
+    let m = match pkg::parse(&args, &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("--agent-mode must reach auto_approve: {}", e.message))
+    }
+    assert(m.flag("auto_approve"), "the alias sets its flag")
+    let help = pkg::help(&CLAP_GAP, 100)
+    // clap renders a visible alias as `[aliases: <name>]` under the flag.
+    assert(help.contains("[aliases: agent-mode]"), &format("help lists the alias: {help}"))
+}
+
+#[test]
+fn num_args_zero_or_one_takes_the_missing_value_when_none_follows() {
+    // With a value.
+    let m = match pkg::parse(&gap_args(&["--resume", "s.json"]), &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("--resume with a value: {}", e.message))
+    }
+    assert_eq(m.value("resume"), Some("s.json"))
+    // Without one: the default_missing_value (""), not an error.
+    let m = match pkg::parse(&gap_args(&["--resume"]), &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("--resume alone takes the missing value: {}", e.message))
+    }
+    assert_eq(m.value("resume"), Some(""))
+}
+
+#[test]
+fn a_value_enum_rejects_a_spelling_it_does_not_list() {
+    let m = match pkg::parse(&gap_args(&["--result-format", "json"]), &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("json is a listed choice: {}", e.message))
+    }
+    assert_eq(m.value("result_format"), Some("json"))
+    let e = match pkg::parse(&gap_args(&["--result-format", "yaml"]), &CLAP_GAP) {
+        Ok(_) => panic("yaml is not a listed choice")
+        Err(e) => e
+    }
+    assert(
+        e.message.contains("possible values: text, json"),
+        &format("clap names the choices: {}", e.message),
+    )
+}
+
+#[test]
+fn env_fills_a_flag_the_command_line_left_out() {
+    let env: Vec<(&str, &str)> = vec![("LLAMA_URL", "http://localhost:9999")]
+    let m = match pkg::parse_with_env(&[], &CLAP_GAP, &env) {
+        Ok(m) => m
+        Err(e) => panic(&format("env must fill server_url: {}", e.message))
+    }
+    assert_eq(m.value("server_url"), Some("http://localhost:9999"))
+    assert_eq(m.source("server_url"), Some(pkg::Source::Env))
+    // The command line wins over the environment.
+    let args = gap_args(&["--server-url", "http://cli"])
+    let m = match pkg::parse_with_env(&args, &CLAP_GAP, &env) {
+        Ok(m) => m
+        Err(e) => panic(&format("the command line wins: {}", e.message))
+    }
+    assert_eq(m.value("server_url"), Some("http://cli"))
+}
+
+#[test]
+fn a_converting_value_parser_bounds_a_number() {
+    let m = match pkg::parse(&gap_args(&["--sound-volume", "40"]), &CLAP_GAP) {
+        Ok(m) => m
+        Err(e) => panic(&format("40 is in range: {}", e.message))
+    }
+    assert_eq(m.value_u64("sound_volume"), Some(40))
+    let e = match pkg::parse(&gap_args(&["--sound-volume", "140"]), &CLAP_GAP) {
+        Ok(_) => panic("140 is above the parser's bound")
+        Err(e) => e
+    }
+    assert_eq(e.kind, pkg::ErrorKind::ValueValidation)
+    assert(
+        e.message.starts_with(
+            "error: invalid value '140' for '--sound-volume <N>': 140 is above 100",
+        ),
+        &format("clap's invalid-value text: {}", e.message),
+    )
+}

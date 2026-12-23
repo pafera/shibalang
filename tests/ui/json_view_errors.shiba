@@ -1,0 +1,56 @@
+//! A `view(...)` names fields the struct has, once each, under a
+//! `Serialize` derive, on a struct.
+
+#[derive(Serialize)]
+#[json(view(a(x, missing)))] //~ E0507 5:18
+pub struct Unknown {
+    x: i64
+}
+
+#[derive(Serialize)]
+#[json(view(a(x)), view(a(y)))] //~ E0507 11:25
+pub struct Twice {
+    x: i64
+    y: i64
+}
+
+#[derive(Deserialize)]
+#[json(view(a(x)))] //~ E0505 18:13
+pub struct NoSerialize {
+    x: i64
+}
+
+#[derive(Serialize)]
+#[json(view(a(x, x = "again")))] //~ E0507 24:18
+pub struct Repeated {
+    x: i64
+}
+
+#[derive(Serialize)]
+#[json(view(a(A)))] //~ E0507 30:8
+pub enum Kind {
+    A
+}
+
+#[derive(Serialize)]
+#[json(view(a))] //~ E0507 36:8
+#[json(view = "b")] //~ E0507 37:8
+pub struct Malformed {
+    #[json(view(a(x)))] //~ E0507 39:12
+    x: i64
+}
+
+#[derive(Serialize)]
+pub struct Inner {
+    a: i64
+}
+
+#[derive(Serialize)]
+#[json(view(a(inner = "i")))] //~ E0507 49:15
+pub struct Flat {
+    #[json(flatten)]
+    inner: Inner
+}
+
+fn main() {
+}

@@ -1,0 +1,13 @@
+// `stat` is the call a file finder spends its time in, and the runtime
+// benchmarks were all arithmetic. Same work in all three languages.
+use std::fs
+
+fn main() {
+    let mut total: u64 = 0
+    for index in 0..200000 {
+        if let Ok(found) = fs::metadata("/") {
+            total += found.len()
+        }
+    }
+    println("{total}")
+}

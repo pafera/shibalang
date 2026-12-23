@@ -1,0 +1,15 @@
+complete -c tool -s m -l model -d 'Model.' -r
+complete -c tool -l top-k -d 'Top-k.' -r
+complete -c tool -l temp -d 'Temperature.' -r
+complete -c tool -l mode -d 'Mode.' -r -f -a "fast\t''
+slow\t''
+balanced\t''"
+complete -c tool -l level -d 'Level.' -r
+complete -c tool -l hy -d 'Hyphen ok.' -r
+complete -c tool -l out -d 'Output.' -r
+complete -c tool -l format -d 'Format.' -r -f -a "json\t''
+text\t''"
+complete -c tool -s v -l verbose -d 'Verbose.'
+complete -c tool -s q -l quiet -d 'Quiet.'
+complete -c tool -s h -l help -d 'Print help'
+complete -c tool -s V -l version -d 'Print version'

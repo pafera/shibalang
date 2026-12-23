@@ -1,0 +1,6 @@
+// An `async` block is reported but not rewritten: a block is not an
+// expression the fix can drop (E0755).
+fn main() {
+    let f = async { 1 } //~ E0755 4:13
+    println("{}", f + 0)
+}

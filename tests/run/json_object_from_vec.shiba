@@ -1,0 +1,40 @@
+//! stdout:
+//! {"a":1,"b":"x"}
+//! {"k":true}
+//! {"a":1,"b":[true,null]}
+//! {"z":2}
+//! 7 300 -1
+//! exit: 0
+// `Object::from(Vec<(K, Value)>)` beside the array impl `json!` uses.
+// `Type::from` with several `From` impls selects by the argument's type, not
+// by declaration order, so neither impl shadows the other.
+use std::json
+
+struct Unit { n: i64 }
+
+impl From<[i64; 2]> for Unit {
+    fn from(value: [i64; 2]) -> Unit { Unit { n: value[0] + value[1] } }
+}
+
+impl From<Vec<i64>> for Unit {
+    fn from(value: Vec<i64>) -> Unit { Unit { n: value.len() as i64 * 100 } }
+}
+
+impl From<bool> for Unit {
+    fn from(value: bool) -> Unit { Unit { n: if value { -1 } else { 0 } } }
+}
+
+fn main() {
+    let mut pairs: Vec<(String, json::Value)> = Vec::new()
+    pairs.push((String::from("a"), json::Value::from(1)))
+    pairs.push((String::from("b"), json::Value::from("x")))
+    let built: json::Object = json::Object::from(pairs)
+    println("{}", json::to_string(&json::Value::Object(built)))
+    let keyed = json::Object::from(vec![("k", json::Value::from(true))])
+    println("{}", json::to_string(&json::Value::Object(keyed)))
+    let literal = json!({"a": 1, "b": [true, null]})
+    println("{}", json::to_string(&literal))
+    let array = json::Object::from([("z", json::Value::from(2))])
+    println("{}", json::to_string(&json::Value::Object(array)))
+    println("{} {} {}", Unit::from([3, 4]).n, Unit::from(vec![1, 2, 3]).n, Unit::from(true).n)
+}

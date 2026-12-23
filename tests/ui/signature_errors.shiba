@@ -1,0 +1,34 @@
+struct Pair<T> {
+    first: T
+}
+
+struct View { //~ E0704 5:1
+    //~ fix: <'a>
+    data: &[u8]
+}
+
+struct Two<'a, 'b> { //~ E0705 10:11
+    x: &'a u8
+    y: &'b u8
+}
+
+trait Area {
+    fn area(&self) -> f64
+}
+
+fn bad_type(a: Area) { //~ E0701 19:16
+}
+
+fn bad_count(a: Pair<i32, u8>) { //~ E0702 22:17
+}
+
+fn bad_length(a: [u8; 2 - 3]) { //~ E0703 25:23
+}
+
+fn pick(a: &u8, b: &u8) -> &u8 { //~ E0706 28:1
+    //~ fix: <'a>
+    a
+}
+
+fn main() {
+}

@@ -1,0 +1,45 @@
+// A missing derivable trait on a local type whose fields have it
+// gets `#[derive(..)]` as a certain fix.
+use std::collections::HashMap
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+#[derive(Debug)]
+struct Named {
+    name: String
+}
+
+struct Holder {
+    inner: Vec<u8>
+}
+
+struct Locked {
+    m: std::sync::Mutex<i32>
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2 }
+    let q = Point { x: 3, y: 4 }
+    let c = p.clone()
+//~ E0715 26:15
+//~ fix: #[derive(Clone)]
+    println("{q:?}")
+//~ E0732 29:13
+//~ fix: #[derive(Debug)]
+    let n = Named { name: "a".to_string() }
+    let m = n.clone()
+//~ E0715 33:15
+//~ fix: , Clone
+    let same = p == q
+//~ E0715 36:16
+//~ fix: #[derive(PartialEq)]
+    let h: Holder = Default::default()
+//~ E0744 39:21
+//~ fix: #[derive(Default)]
+    let l = Locked { m: std::sync::Mutex::new(0) }
+    let k = l.clone()
+//~ E0715 43:15
+}

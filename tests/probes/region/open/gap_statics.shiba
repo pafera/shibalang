@@ -1,0 +1,9 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+const fn pick<'a>(x: &'a str) -> &'a str { x }
+static A: &str = pick("a")
+static F: fn(&str) -> &'static str = id
+fn id(x: &str) -> &str { x }
+const G: fn(&str) -> &'static str = id
+fn main() {}

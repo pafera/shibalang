@@ -1,0 +1,62 @@
+// `-> impl Trait` is one type the body decides and meets the bounds.
+trait Shape {
+    fn area(&self) -> i32
+}
+
+struct Square {
+    side: i32
+}
+
+struct Circle {
+    r: i32
+}
+
+impl Shape for Square {
+    fn area(&self) -> i32 {
+        self.side * self.side
+    }
+}
+
+impl Shape for Circle {
+    fn area(&self) -> i32 {
+        3 * self.r * self.r
+    }
+}
+
+fn twice(f: impl Fn(i32) -> i32) -> impl Fn(i32) -> i32 {
+    f
+}
+
+fn two(big: bool) -> impl Shape {
+    if big {
+        return Square { side: 2 }
+    }
+    Circle { r: 1 } //~ E0710 34:5
+}
+
+fn not_a_shape() -> impl Shape { //~ E0744 37:21
+    1i32
+}
+
+fn wrong_item() -> impl Iterator<Item = i32> { //~ E0744 41:20
+    0..3i64
+}
+
+// A closure that borrows a local or a by-value parameter cannot leave.
+fn dangling(n: i32) -> impl Fn(i32) -> i32 {
+    fn(x) { x + n } //~ E0805 47:5
+    //~ fix: move
+}
+
+fn evens(v: &Vec<i32>) -> impl Iterator<Item = &i32> {
+    v.iter()
+}
+
+fn main() {
+    let s = two(true)
+    let side = s.side //~ E0716 57:18
+    let v: Vec<i32> = Vec::new()
+    let mut it = evens(&v)
+    drop(v)
+    let n = it.count()
+}

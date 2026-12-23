@@ -1,0 +1,40 @@
+//! stdout:
+//! 2
+//! alias 3
+//! plain false
+//! 40
+//! exit: 0
+// A `cfg` item, `use` or local in scope makes `cfg(..)` an ordinary
+// call, as a user name does anywhere else. `cfg!(..)` stays the builtin.
+mod user {
+    pub fn cfg(n: i32) -> i32 {
+        n + 1
+    }
+
+    pub fn go() -> i32 {
+        cfg(1)
+    }
+}
+
+mod alias {
+    use user::cfg
+
+    pub fn go() -> i32 {
+        cfg(2)
+    }
+}
+
+// No `cfg` above this module, so the call is still the builtin.
+mod plain {
+    pub fn t() -> bool {
+        cfg(test)
+    }
+}
+
+fn main() {
+    println("{}", user::go())
+    println("alias {}", alias::go())
+    println("plain {}", plain::t())
+    let cfg = fn(n: i32) { n * 10 }
+    println("{}", cfg(4))
+}

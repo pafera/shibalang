@@ -1,0 +1,10 @@
+// `json!({..})` is the canonical JSON literal; `json!{..}` is its `W0006` spelling.
+fn main() {
+    let e = 1
+    let a = json!({"k": e, "n": [1, 2], "o": {"x": null}})
+    let b = json!([])
+    let c = json!{"a": e + 1, "b": -1} //~ W0006 6:17
+    //~ fix: json!({"a": e + 1, "b": -1})
+    let key = "k"
+    let d = json!({key: 1}) //~ E0013 9:20
+}

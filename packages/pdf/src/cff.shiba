@@ -1,0 +1,829 @@
+// ! cff-parser 0.2.0: `Table::parse` and what pdf-extract reads from it (the code to SID table
+// ! and `string_by_id`). Charstrings, subroutines and widths never affect that, so only the
+// ! checks `Table::parse` makes on them are kept. Positions are absolute in the input; every
+// ! read is bounds checked and no table is built beyond what the caller indexes.
+use pkg::cff_tables
+
+const MAX_OPERANDS: usize = 48
+
+const FLOAT_LEN: usize = 64
+
+/// cff-parser's `Stream` over `d[base..end]`.
+#[derive(Clone, Copy)]
+struct Stream {
+    base: usize
+    end: usize
+    off: usize
+}
+
+impl Stream {
+    fn new(d: &[u8], base: usize) -> Stream {
+        Stream { base, end: d.len(), off: 0 }
+    }
+    /// `Stream::new_at(data, offset)`.
+    fn new_at(d: &[u8], off: usize) -> Option<Stream> {
+        if off <= d.len() {
+            return Some(Stream { base: 0, end: d.len(), off })
+        }
+        None
+    }
+    fn at_end(&self) -> bool {
+        self.off >= self.end - self.base
+    }
+    /// Unchecked like the crate's; a later read fails instead.
+    fn advance(&mut self, n: usize) {
+        self.off = self.off.saturating_add(n)
+    }
+    /// The absolute start of the `n` bytes.
+    fn read_bytes(&mut self, n: usize) -> Option<usize> {
+        let stop = self.off.checked_add(n)?
+        if stop > self.end - self.base {
+            return None
+        }
+        let at = self.base + self.off
+        self.off = stop
+        Some(at)
+    }
+    fn u8(&mut self, d: &[u8]) -> Option<u8> {
+        let at = self.read_bytes(1)?
+        Some(d[at])
+    }
+    fn u16(&mut self, d: &[u8]) -> Option<u16> {
+        let at = self.read_bytes(2)?
+        Some(be16(d, at))
+    }
+}
+
+fn be16(d: &[u8], at: usize) -> u16 {
+    ((d[at] as u16) << 8) | d[at + 1] as u16
+}
+
+fn f64_to_i32(v: f64) -> i32 {
+    if v != v {
+        return 0
+    }
+    if v >= 2147483647.0 {
+        return i32::MAX
+    }
+    if v <= -2147483648.0 {
+        return i32::MIN
+    }
+    v as i32
+}
+
+/// `usize::try_from(v as i32).ok()`.
+fn to_offset(v: f64) -> Option<usize> {
+    let n = f64_to_i32(v)
+    if n < 0 {
+        return None
+    }
+    Some(n as usize)
+}
+
+// ---- INDEX ----
+/// `Index`: the object data `d[ds..ds + dl]` and the offset array `d[os..os + ol]`.
+#[derive(Clone, Copy)]
+pub struct Index {
+    ds: usize
+    dl: usize
+    os: usize
+    ol: usize
+    osz: usize
+}
+
+fn index_default() -> Index {
+    Index { ds: 0, dl: 0, os: 0, ol: 0, osz: 1 }
+}
+
+impl Index {
+    /// `VarOffsets::len`.
+    fn offsets_len(&self) -> u32 {
+        (self.ol / self.osz) as u32
+    }
+    /// `VarOffsets::get`: the stored offset less one.
+    fn offset(&self, d: &[u8], i: u32) -> Option<u32> {
+        if i >= self.offsets_len() {
+            return None
+        }
+        let at = self.os + i as usize * self.osz
+        let mut n: u32 = 0
+        for k in 0..self.osz {
+            n = (n << 8) | d[at + k] as u32
+        }
+        n.checked_sub(1)
+    }
+    /// `Index::len`.
+    pub fn len(&self) -> u32 {
+        self.offsets_len().saturating_sub(1)
+    }
+    /// `Index::get`: the absolute range of object `i`.
+    pub fn get(&self, d: &[u8], i: u32) -> Option<(usize, usize)> {
+        let next = i.checked_add(1)?
+        let start = self.offset(d, i)? as usize
+        let end = self.offset(d, next)? as usize
+        if start > end || end > self.dl {
+            return None
+        }
+        Some((self.ds + start, self.ds + end))
+    }
+}
+
+/// `OffsetSize::parse` after the one-byte read.
+fn offset_size(s: &mut Stream, d: &[u8]) -> Option<usize> {
+    let b = s.u8(d)?
+    if b >= 1 && b <= 4 {
+        return Some(b as usize)
+    }
+    None
+}
+
+/// The offset array of an INDEX of `count` objects, and its last offset (`None` when 0).
+fn index_head(d: &[u8], count: u32, s: &mut Stream) -> Option<(Index, Option<u32>)> {
+    let osz = offset_size(s, d)?
+    let bytes = (count as u64 + 1) * osz as u64
+    if bytes > u32::MAX as u64 {
+        return None
+    }
+    let os = s.read_bytes(bytes as usize)?
+    let head = Index { ds: 0, dl: 0, os, ol: bytes as usize, osz }
+    let last = head.offset(d, head.offsets_len() - 1)
+    Some((head, last))
+}
+
+/// `parse_index::<u16>`.
+pub fn parse_index(d: &[u8], s: &mut Stream) -> Option<Index> {
+    let count = s.u16(d)? as u32
+    if count == 0 {
+        return Some(index_default())
+    }
+    let (mut index, last) = index_head(d, count, s)?
+    match last {
+        Some(last) => {
+            let ds = s.read_bytes(last as usize)?
+            index.ds = ds
+            index.dl = last as usize
+            Some(index)
+        }
+        None => Some(index_default())
+    }
+}
+
+/// `skip_index::<u16>`.
+fn skip_index(d: &[u8], s: &mut Stream) -> Option<()> {
+    let count = s.u16(d)? as u32
+    if count == 0 {
+        return Some(())
+    }
+    let (_, last) = index_head(d, count, s)?
+    if let Some(last) = last {
+        s.advance(last as usize)
+    }
+    Some(())
+}
+
+// ---- DICT ----
+struct Dict {
+    a: usize
+    b: usize
+    offset: usize
+    ops_at: usize
+    ops: Vec<f64>
+}
+
+fn is_dict_op(b: u8) -> bool {
+    b <= 27 || b == 31 || b == 255
+}
+
+/// `skip_number`: `28` and `29` do not check bounds.
+fn skip_number(b0: u8, s: &mut Stream, d: &[u8]) -> Option<()> {
+    match b0 {
+        28 => s.advance(2)
+        29 => s.advance(4)
+        30 => {
+            while !s.at_end() {
+                let b1 = s.u8(d)?
+                if (b1 >> 4) == 15 || (b1 & 15) == 15 {
+                    break
+                }
+            }
+        }
+        32..=254 => {
+            if b0 >= 247 {
+                s.advance(1)
+            }
+        }
+        _ => {
+            return None
+        }
+    }
+    Some(())
+}
+
+/// One nibble of a real: the next write index.
+fn float_nibble(nibble: u8, mut idx: usize, data: &mut Vec<u8>) -> Option<usize> {
+    if idx == FLOAT_LEN {
+        return None
+    }
+    match nibble {
+        0..=9 => {
+            data.push(b'0' + nibble)
+        }
+        10 => {
+            data.push(b'.')
+        }
+        11 => {
+            data.push(b'E')
+        }
+        12 => {
+            if idx + 1 == FLOAT_LEN {
+                return None
+            }
+            data.push(b'E')
+            data.push(b'-')
+            idx += 1
+        }
+        14 => {
+            data.push(b'-')
+        }
+        _ => {
+            return None
+        }
+    }
+    Some(idx + 1)
+}
+
+/// Rust's `f64::from_str` on text of `0-9 . E -`: its grammar, value by the std parser.
+fn parse_real(text: &[u8]) -> Option<f64> {
+    let mut i = 0
+    let mut norm = String::new()
+    if i < text.len() && text[i] == b'-' {
+        norm.push('-')
+        i += 1
+    }
+    let int_from = i
+    while i < text.len() && text[i] >= b'0' && text[i] <= b'9' {
+        i += 1
+    }
+    let int_to = i
+    let mut frac_from = i
+    let mut frac_to = i
+    if i < text.len() && text[i] == b'.' {
+        i += 1
+        frac_from = i
+        while i < text.len() && text[i] >= b'0' && text[i] <= b'9' {
+            i += 1
+        }
+        frac_to = i
+    }
+    if int_to == int_from && frac_to == frac_from {
+        return None
+    }
+    if int_to == int_from {
+        norm.push('0')
+    }
+    for k in int_from..int_to {
+        norm.push(text[k] as char)
+    }
+    norm.push('.')
+    if frac_to == frac_from {
+        norm.push('0')
+    }
+    for k in frac_from..frac_to {
+        norm.push(text[k] as char)
+    }
+    if i < text.len() {
+        if text[i] != b'E' {
+            return None
+        }
+        i += 1
+        norm.push('e')
+        if i < text.len() && text[i] == b'-' {
+            norm.push('-')
+            i += 1
+        }
+        let exp_from = i
+        while i < text.len() && text[i] >= b'0' && text[i] <= b'9' {
+            norm.push(text[i] as char)
+            i += 1
+        }
+        if i == exp_from || i != text.len() {
+            return None
+        }
+    }
+    match norm.parse::<f64>() {
+        Ok(v) => Some(v)
+        Err(_) => {
+            // Out of range: the std parser gives infinity, or zero below the range.
+            let tiny = norm.contains("e-")
+            let neg = norm.starts_with('-')
+            if tiny {
+                Some(
+                    if neg {
+                        -0.0
+                    } else {
+                        0.0
+                    },
+                )
+            } else if neg {
+                Some(f64::NEG_INFINITY)
+            } else {
+                Some(f64::INFINITY)
+            }
+        }
+    }
+}
+
+fn parse_float(s: &mut Stream, d: &[u8]) -> Option<f64> {
+    let mut data: Vec<u8> = Vec::new()
+    let mut idx = 0
+    loop {
+        let b1 = s.u8(d)?
+        let n1 = b1 >> 4
+        let n2 = b1 & 15
+        if n1 == 15 {
+            break
+        }
+        idx = float_nibble(n1, idx, &mut data)?
+        if n2 == 15 {
+            break
+        }
+        idx = float_nibble(n2, idx, &mut data)?
+    }
+    parse_real(data.as_slice())
+}
+
+/// `parse_number`.
+fn parse_number(b0: u8, s: &mut Stream, d: &[u8]) -> Option<f64> {
+    match b0 {
+        28 => {
+            let n = s.u16(d)? as i16
+            Some(n as f64)
+        }
+        29 => {
+            let at = s.read_bytes(4)?
+            let n = ((be16(d, at) as u32) << 16) | be16(d, at + 2) as u32
+            Some(n as i32 as f64)
+        }
+        30 => parse_float(s, d)
+        32..=246 => Some((b0 as i32 - 139) as f64)
+        247..=250 => {
+            let b1 = s.u8(d)? as i32
+            Some(((b0 as i32 - 247) * 256 + b1 + 108) as f64)
+        }
+        251..=254 => {
+            let b1 = s.u8(d)? as i32
+            Some((-(b0 as i32 - 251) * 256 - b1 - 108) as f64)
+        }
+        _ => None
+    }
+}
+
+impl Dict {
+    fn new(a: usize, b: usize) -> Dict {
+        Dict { a, b, offset: 0, ops_at: 0, ops: Vec::new() }
+    }
+    fn stream(&self, off: usize) -> Option<Stream> {
+        if off <= self.b - self.a {
+            return Some(Stream { base: self.a, end: self.b, off })
+        }
+        None
+    }
+    /// `parse_next`: the next operator, one-byte or `1200 + x`.
+    fn next(&mut self, d: &[u8]) -> Option<u16> {
+        let mut s = self.stream(self.offset)?
+        self.ops_at = self.offset
+        while !s.at_end() {
+            let b = s.u8(d)?
+            if is_dict_op(b) {
+                let mut op = b as u16
+                if b == 12 {
+                    op = 1200 + s.u8(d)? as u16
+                }
+                self.offset = s.off
+                return Some(op)
+            }
+            skip_number(b, &mut s, d)?
+        }
+        None
+    }
+    fn operands(&mut self, d: &[u8]) -> Option<()> {
+        let mut s = self.stream(self.ops_at)?
+        self.ops.clear()
+        while !s.at_end() {
+            let b = s.u8(d)?
+            if is_dict_op(b) {
+                break
+            }
+            let v = parse_number(b, &mut s, d)?
+            self.ops.push(v)
+            if self.ops.len() >= MAX_OPERANDS {
+                break
+            }
+        }
+        Some(())
+    }
+    fn offset_operand(&mut self, d: &[u8]) -> Option<usize> {
+        self.operands(d)?
+        if self.ops.len() == 1 {
+            return to_offset(self.ops[0])
+        }
+        None
+    }
+    /// `parse_range`: absolute start and end.
+    fn range(&mut self, d: &[u8]) -> Option<(usize, usize)> {
+        self.operands(d)?
+        if self.ops.len() == 2 {
+            let len = to_offset(self.ops[0])?
+            let start = to_offset(self.ops[1])?
+            return Some((start, start.checked_add(len)?))
+        }
+        None
+    }
+}
+
+struct TopDict {
+    charset: Option<usize>
+    encoding: Option<usize>
+    char_strings: usize
+    private: Option<(usize, usize)>
+    has_ros: bool
+    fd_array: Option<usize>
+    fd_select: Option<usize>
+}
+
+fn parse_top_dict(d: &[u8], s: &mut Stream) -> Option<TopDict> {
+    let mut top = TopDict {
+        charset: None,
+        encoding: None,
+        char_strings: 0,
+        private: None,
+        has_ros: false,
+        fd_array: None,
+        fd_select: None,
+    }
+    let index = parse_index(d, s)?
+    let (a, b) = index.get(d, 0)?
+    let mut dict = Dict::new(a, b)
+    while let Some(op) = dict.next(d) {
+        match op {
+            15 => {
+                top.charset = dict.offset_operand(d)
+            }
+            16 => {
+                top.encoding = dict.offset_operand(d)
+            }
+            17 => {
+                top.char_strings = dict.offset_operand(d)?
+            }
+            18 => {
+                top.private = dict.range(d)
+            }
+            1207 => {
+                dict.operands(d)?
+            }
+            1230 => {
+                top.has_ros = true
+            }
+            1236 => {
+                top.fd_array = dict.offset_operand(d)
+            }
+            1237 => {
+                top.fd_select = dict.offset_operand(d)
+            }
+            _ => {}
+        }
+    }
+    Some(top)
+}
+
+/// `parse_private_dict`: the local subroutines offset (operator 19).
+fn private_subrs(d: &[u8], a: usize, b: usize) -> Option<usize> {
+    let mut dict = Dict::new(a, b)
+    let mut out: Option<usize> = None
+    while let Some(op) = dict.next(d) {
+        if op == 19 {
+            out = dict.offset_operand(d)
+        }
+    }
+    out
+}
+
+// ---- Charset ----
+#[derive(Clone, Copy)]
+enum Charset {
+    IsoAdobe
+    Expert
+    ExpertSubset
+    Format0(usize, usize)
+    Format1(usize, usize)
+    Format2(usize, usize)
+}
+
+fn parse_charset(d: &[u8], glyphs: u16, s: &mut Stream) -> Option<Charset> {
+    let format = s.u8(d)?
+    let want = glyphs - 1
+    match format {
+        0 => {
+            let at = s.read_bytes(want as usize * 2)?
+            Some(Charset::Format0(at, want as usize))
+        }
+        1 | 2 => {
+            let mut count: usize = 0
+            let mut left_total = want
+            let mut probe = *s
+            while left_total > 0 {
+                probe.advance(2)
+                let step: u16 = if format == 1 {
+                    probe.u8(d)? as u16 + 1
+                } else {
+                    probe.u16(d)?.checked_add(1)?
+                }
+                left_total = left_total.checked_sub(step)?
+                count += 1
+            }
+            if format == 1 {
+                let at = s.read_bytes(count * 3)?
+                Some(Charset::Format1(at, count))
+            } else {
+                let at = s.read_bytes(count * 4)?
+                Some(Charset::Format2(at, count))
+            }
+        }
+        _ => None
+    }
+}
+
+/// `Charset::get_table`, cut to its first `limit` entries (the caller indexes no further).
+/// A format 1/2 range adds `first + 1 ..= first + left` in wrapping u16.
+fn charset_table(d: &[u8], cs: Charset, limit: usize) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::new()
+    match cs {
+        Charset::IsoAdobe => {
+            for i in 0..229 {
+                out.push(i as u16)
+            }
+        }
+        Charset::Expert => {
+            for v in cff_tables::EXPERT_CHARSET.iter() {
+                out.push(*v)
+            }
+        }
+        Charset::ExpertSubset => {
+            for v in cff_tables::EXPERT_SUBSET_CHARSET.iter() {
+                out.push(*v)
+            }
+        }
+        Charset::Format0(at, count) => {
+            let mut i = 0
+            while i < count && out.len() < limit {
+                out.push(be16(d, at + i * 2))
+                i += 1
+            }
+        }
+        Charset::Format1(at, count) => {
+            ranges(d, at, count, 3, limit, &mut out)
+        }
+        Charset::Format2(at, count) => {
+            ranges(d, at, count, 4, limit, &mut out)
+        }
+    }
+    if out.len() > limit {
+        out.truncate(limit)
+    }
+    out
+}
+
+fn ranges(d: &[u8], at: usize, count: usize, size: usize, limit: usize, out: &mut Vec<u16>) {
+    let mut r = 0
+    while r < count && out.len() < limit {
+        let p = at + r * size
+        let first = be16(d, p)
+        let left: u16 = if size == 3 {
+            d[p + 2] as u16
+        } else {
+            be16(d, p + 2)
+        }
+        out.push(first)
+        let from = first.wrapping_add(1) as u32
+        let to = first.wrapping_add(left) as u32
+        let mut x = from
+        while x <= to && out.len() < limit {
+            out.push(x as u16)
+            x += 1
+        }
+        r += 1
+    }
+}
+
+// ---- Encoding ----
+#[derive(Clone, Copy)]
+enum Encoding {
+    Standard
+    Expert
+    Format0(usize, usize)
+    Format1(usize, usize)
+}
+
+fn parse_encoding(d: &[u8], s: &mut Stream) -> Option<Encoding> {
+    let format = s.u8(d)?
+    let has_supplement = (format & 0x80) != 0
+    let count = s.u8(d)? as usize
+    let kind = match format & 0x7f {
+        0 => {
+            let at = s.read_bytes(count)?
+            Encoding::Format0(at, count)
+        }
+        1 => {
+            let at = s.read_bytes(count * 2)?
+            Encoding::Format1(at, count)
+        }
+        _ => {
+            return None
+        }
+    }
+    if has_supplement {
+        let n = s.u8(d)? as usize
+        let _supplements = s.read_bytes(n * 3)?
+    }
+    Some(kind)
+}
+
+pub struct Table {
+    strings: Index
+    encoding: Encoding
+    charset: Charset
+}
+
+/// `Table::parse`.
+pub fn parse(d: &[u8]) -> Option<Table> {
+    let mut s = Stream::new(d, 0)
+    let major = s.u8(d)?
+    s.advance(1)
+    let header_size = s.u8(d)?
+    s.advance(1)
+    if major != 1 {
+        return None
+    }
+    if header_size > 4 {
+        s.advance(header_size as usize - 4)
+    }
+    skip_index(d, &mut s)?
+    let top = parse_top_dict(d, &mut s)?
+    if top.char_strings == 0 {
+        return None
+    }
+    let strings = parse_index(d, &mut s)?
+    parse_index(d, &mut s)?
+    let mut cs = Stream::new_at(d, top.char_strings)?
+    let char_strings = parse_index(d, &mut cs)?
+    let glyphs = char_strings.len()
+    if glyphs == 0 || glyphs > 65535 {
+        return None
+    }
+    let charset = match top.charset {
+        Some(0) => Charset::IsoAdobe
+        Some(1) => Charset::Expert
+        Some(2) => Charset::ExpertSubset
+        Some(offset) => {
+            let mut cs = Stream::new_at(d, offset)?
+            parse_charset(d, glyphs as u16, &mut cs)?
+        }
+        None => Charset::IsoAdobe
+    }
+    let encoding = match top.encoding {
+        Some(0) => Encoding::Standard
+        Some(1) => Encoding::Expert
+        Some(offset) => {
+            let mut es = Stream::new_at(d, offset)?
+            parse_encoding(d, &mut es)?
+        }
+        None => Encoding::Standard
+    }
+    if top.has_ros {
+        cid_metadata(d, &top, glyphs as u16)?
+    } else {
+        sid_metadata(d, &top)?
+    }
+    Some(Table { strings, encoding, charset })
+}
+
+/// `parse_sid_metadata`: only its failures.
+fn sid_metadata(d: &[u8], top: &TopDict) -> Option<()> {
+    let Some((start, end)) = top.private else {
+        return Some(())
+    }
+    if end > d.len() {
+        return None
+    }
+    if let Some(offset) = private_subrs(d, start, end) {
+        if let Some(at) = start.checked_add(offset) {
+            if at > d.len() {
+                return None
+            }
+            let mut s = Stream::new(d, at)
+            let _subrs = parse_index(d, &mut s)?
+        }
+    }
+    Some(())
+}
+
+/// `parse_cid_metadata`: only its failures.
+fn cid_metadata(d: &[u8], top: &TopDict, glyphs: u16) -> Option<()> {
+    let charset = top.charset?
+    let fd_array = top.fd_array?
+    let fd_select = top.fd_select?
+    if charset <= 2 {
+        return None
+    }
+    let mut a = Stream::new_at(d, fd_array)?
+    parse_index(d, &mut a)?
+    let mut f = Stream::new_at(d, fd_select)?
+    match f.u8(d)? {
+        0 => {
+            f.read_bytes(glyphs as usize)?
+        }
+        3 => {}
+        _ => {
+            return None
+        }
+    }
+    Some(())
+}
+
+/// `string_by_id`.
+pub fn string_by_id(d: &[u8], table: &Table, sid: u16) -> Option<String> {
+    let sid = sid as usize
+    if sid < cff_tables::STANDARD_NAMES.len() {
+        return Some(cff_tables::STANDARD_NAMES[sid].to_string())
+    }
+    let (a, b) = table.strings.get(d, (sid - cff_tables::STANDARD_NAMES.len()) as u32)?
+    String::from_utf8(d[a..b].to_vec()).ok()
+}
+
+/// `table.encoding.get_code_to_sid_table(&table.charset)`: (code, SID) with the last
+/// insert per code winning; `Err` where the crate indexes the charset out of range.
+pub fn code_to_sid(d: &[u8], table: &Table) -> Result<Vec<(u8, u16)>, String> {
+    let mut sid: Vec<i32> = Vec::new()
+    for _ in 0..256 {
+        sid.push(-1)
+    }
+    let mut codes: Vec<u8> = Vec::new()
+    match table.encoding {
+        Encoding::Standard => {
+            for i in 0..255 {
+                sid[i] = cff_tables::STANDARD_ENCODING[i] as i32
+            }
+        }
+        Encoding::Expert => {
+            for i in 0..255 {
+                sid[i] = cff_tables::EXPERT_ENCODING[i] as i32
+            }
+        }
+        Encoding::Format0(at, count) => {
+            for i in 0..count {
+                codes.push(d[at + i])
+            }
+        }
+        Encoding::Format1(at, count) => {
+            for r in 0..count {
+                let first = d[at + r * 2]
+                let last = first.saturating_add(d[at + r * 2 + 1])
+                let mut c = first as u32
+                while c <= last as u32 {
+                    codes.push(c as u8)
+                    c += 1
+                }
+            }
+        }
+    }
+    if !codes.is_empty() {
+        let table_sids = charset_table(d, table.charset, codes.len())
+        if table_sids.len() < codes.len() {
+            return Err("charset index".to_string())
+        }
+        for (i, &code) in codes.iter().enumerate() {
+            sid[code as usize] = table_sids[i] as i32
+        }
+    }
+    let mut out: Vec<(u8, u16)> = Vec::new()
+    for c in 0..256 {
+        if sid[c] >= 0 {
+            out.push((c as u8, sid[c] as u16))
+        }
+    }
+    Ok(out)
+}
+
+/// Parse, build the code to SID table and name every SID (`string_by_id(..).unwrap()`),
+/// by code. `Err` is where pdf-extract panics.
+pub fn code_names(d: &[u8]) -> Result<Vec<(u8, String)>, String> {
+    let table = parse(d).ok_or_else(fn() { "cff parse".to_string() })?
+    let mut out: Vec<(u8, String)> = Vec::new()
+    for (code, sid) in code_to_sid(d, &table)? {
+        let Some(name) = string_by_id(d, &table, sid) else {
+            return Err("cff string".to_string())
+        }
+        out.push((code, name))
+    }
+    Ok(out)
+}

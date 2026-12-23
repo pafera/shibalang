@@ -1,0 +1,82 @@
+//! No array here is long: a type doubles, or takes a short array, at
+//! each of many levels, through its arguments or through generic functions.
+use std::mem::size_of
+
+struct P<T>(T, T)
+
+struct W<T> { a: [T; 1000] }
+
+type P8<T> = P<P<P<P<P<P<P<P<T>>>>>>>>
+
+type P32<T> = P8<P8<P8<P8<T>>>>
+
+type P56<T> = P32<P8<P8<P8<T>>>>
+
+fn pairs() -> usize {
+    size_of::<P56<P<P<P<P<P<u8>>>>>>>()
+//~ E1021 16:5
+}
+
+fn fits() -> usize {
+    size_of::<P56<P<P<P<P<u8>>>>>>()
+}
+
+fn arrays() -> usize {
+    size_of::<W<W<W<W<W<W<u64>>>>>>>()
+//~ E1021 25:5
+}
+
+fn local() {
+    let _x: Option<P56<P<P<P<P<P<P<u8>>>>>>>> = None
+//~ E1021 30:9
+}
+
+fn a<T>() -> usize {
+    b::<[T; 999]>()
+}
+
+fn b<T>() -> usize {
+    c::<[T; 999]>()
+}
+
+fn c<T>() -> usize {
+    d::<[T; 999]>()
+}
+
+fn d<T>() -> usize {
+    e::<[T; 999]>()
+}
+
+fn e<T>() -> usize {
+    size_of::<[T; 999]>()
+//~ E1021 51:5
+}
+
+trait Grow {
+    type Out
+}
+
+struct Z<T> { x: T }
+
+impl<T> Grow for Z<T> {
+    type Out = P32<T>
+}
+
+fn associated<T>() -> usize where T: Grow {
+    size_of::<T::Out>()
+//~ E1021 66:5
+}
+
+fn twice<T>() -> usize {
+    four::<(T, T)>()
+}
+
+fn four<T>() -> usize {
+    size_of::<(T, T)>()
+}
+
+fn main() {
+    let _ = pairs() + fits() + arrays() + a::<[u64; 999]>()
+    let _ = twice::<u8>() + associated::<Z<P8<P8<P8<P<P<P<P<u16>>>>>>>>>()
+    local()
+}

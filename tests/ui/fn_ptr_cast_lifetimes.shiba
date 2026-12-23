@@ -1,0 +1,31 @@
+// An `as fn(..)` cast promises no more than its function.
+fn id(x: &str) -> &str {
+    x
+}
+
+fn direct(s: &str) -> &'static str {
+    (id as fn(&str) -> &'static str)(s)
+//~ E0805 7:6
+}
+
+fn bound(s: &str) -> &'static str {
+    let e = id as fn(&str) -> &'static str
+//~ E0805 12:13
+    e(s)
+}
+
+fn value(s: &str) -> &'static str {
+    let f = id
+    let e = f as fn(&str) -> &'static str
+//~ E0805 19:13
+    e(s)
+}
+
+fn arm(c: bool, s: &str) -> &'static str {
+    let e = if c { id as fn(&str) -> &'static str } else { id as fn(&str) -> &'static str }
+//~ E0805 25:20
+//~ E0805 25:60
+    e(s)
+}
+
+fn main() {}

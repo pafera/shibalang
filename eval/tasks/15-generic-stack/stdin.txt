@@ -1,0 +1,19 @@
+push 3
+push 4
+add
+peek
+pop
+pop
+add
+push 10
+dup
+mul
+push -25
+sub
+size
+push 7
+push 2
+sub
+size
+peek
+dup

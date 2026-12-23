@@ -1,0 +1,113 @@
+//! stdout:
+//! AtomicU8
+//! 254 254
+//! 255 0
+//! 0 255
+//! 0 255
+//! 255 5
+//! Ok(5) Err(9)
+//! 9 57
+//! 24 23
+//! 23 2
+//! 100 100
+//! AtomicI8
+//! 126 126
+//! 127 -128
+//! -128 127
+//! -128 127
+//! 127 5
+//! Ok(5) Err(9)
+//! 9 57
+//! 24 23
+//! 23 2
+//! 100 100
+//! AtomicU16
+//! 65534 65534
+//! 65535 0
+//! 0 65535
+//! 0 65535
+//! 65535 5
+//! Ok(5) Err(9)
+//! 9 57
+//! 24 23
+//! 23 2
+//! 100 100
+//! AtomicI16
+//! 32766 32766
+//! 32767 -32768
+//! -32768 32767
+//! -32768 32767
+//! 32767 5
+//! Ok(5) Err(9)
+//! 9 57
+//! 24 23
+//! 23 2
+//! 100 100
+use std::sync::atomic::{AtomicI16, AtomicI8, AtomicU16, AtomicU8}
+// Each 8/16-bit atomic: wrap, CAS, bit ops, min/max.
+fn t_u8() {
+    let a = AtomicU8::new(u8::MAX - 1)
+    println("{} {}", a.load(), a.fetch_add(1))
+    println("{} {}", a.fetch_add(1), a.load())
+    println("{} {}", a.fetch_sub(1), a.load())
+    a.store(u8::MIN)
+    println("{} {}", a.fetch_sub(1), a.load())
+    println("{} {}", a.swap(5), a.load())
+    println("{:?} {:?}", a.compare_exchange(5, 9), a.compare_exchange(5, 7))
+    println("{} {}", a.fetch_or(0x30), a.fetch_and(0x1c))
+    println("{} {}", a.fetch_xor(0x0f), a.load())
+    println("{} {}", a.fetch_min(2), a.fetch_max(100))
+    println("{} {}", a.load(), a.into_inner())
+}
+fn t_i8() {
+    let a = AtomicI8::new(i8::MAX - 1)
+    println("{} {}", a.load(), a.fetch_add(1))
+    println("{} {}", a.fetch_add(1), a.load())
+    println("{} {}", a.fetch_sub(1), a.load())
+    a.store(i8::MIN)
+    println("{} {}", a.fetch_sub(1), a.load())
+    println("{} {}", a.swap(5), a.load())
+    println("{:?} {:?}", a.compare_exchange(5, 9), a.compare_exchange(5, 7))
+    println("{} {}", a.fetch_or(0x30), a.fetch_and(0x1c))
+    println("{} {}", a.fetch_xor(0x0f), a.load())
+    println("{} {}", a.fetch_min(2), a.fetch_max(100))
+    println("{} {}", a.load(), a.into_inner())
+}
+fn t_u16() {
+    let a = AtomicU16::new(u16::MAX - 1)
+    println("{} {}", a.load(), a.fetch_add(1))
+    println("{} {}", a.fetch_add(1), a.load())
+    println("{} {}", a.fetch_sub(1), a.load())
+    a.store(u16::MIN)
+    println("{} {}", a.fetch_sub(1), a.load())
+    println("{} {}", a.swap(5), a.load())
+    println("{:?} {:?}", a.compare_exchange(5, 9), a.compare_exchange(5, 7))
+    println("{} {}", a.fetch_or(0x30), a.fetch_and(0x1c))
+    println("{} {}", a.fetch_xor(0x0f), a.load())
+    println("{} {}", a.fetch_min(2), a.fetch_max(100))
+    println("{} {}", a.load(), a.into_inner())
+}
+fn t_i16() {
+    let a = AtomicI16::new(i16::MAX - 1)
+    println("{} {}", a.load(), a.fetch_add(1))
+    println("{} {}", a.fetch_add(1), a.load())
+    println("{} {}", a.fetch_sub(1), a.load())
+    a.store(i16::MIN)
+    println("{} {}", a.fetch_sub(1), a.load())
+    println("{} {}", a.swap(5), a.load())
+    println("{:?} {:?}", a.compare_exchange(5, 9), a.compare_exchange(5, 7))
+    println("{} {}", a.fetch_or(0x30), a.fetch_and(0x1c))
+    println("{} {}", a.fetch_xor(0x0f), a.load())
+    println("{} {}", a.fetch_min(2), a.fetch_max(100))
+    println("{} {}", a.load(), a.into_inner())
+}
+fn main() {
+    println("AtomicU8")
+    t_u8()
+    println("AtomicI8")
+    t_i8()
+    println("AtomicU16")
+    t_u16()
+    println("AtomicI16")
+    t_i16()
+}

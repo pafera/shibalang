@@ -1,0 +1,9 @@
+//! Integer and float intrinsics on types they have no lowering for.
+use std::intrinsics
+
+fn main() {
+    let a = unsafe { intrinsics::float_sqrt::<i32>(4) } //~ E0745 5:22
+    let b = unsafe { intrinsics::int_count_ones(1.5) } //~ E0745 6:22
+    let c = unsafe { intrinsics::int_count_ones(7u8) }
+    let d = unsafe { intrinsics::needs_drop::<String>() }
+}

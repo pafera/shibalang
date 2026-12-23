@@ -1,0 +1,10 @@
+//! stdout:
+//! a
+//! exit: 0
+// A closure moving `*b` out of a captured `Box` owns the box, so it is
+// `FnOnce` and the move is not E0806.
+fn main() {
+    let b = Box::new(String::from("a"))
+    let f = move fn() -> String { *b }
+    println("{}", f())
+}

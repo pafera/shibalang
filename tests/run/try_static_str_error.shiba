@@ -1,0 +1,14 @@
+//! stdout:
+//! Err("missing") Ok(3)
+// `?` on an error that differs from the function's only by lifetime needs
+// no `From`: it must pass `check` and link.
+const MISSING: &str = "missing"
+
+fn pick(found: Option<i32>) -> Result<i32, &'static str> {
+    let value = found.ok_or(MISSING)?
+    Ok(value + 1)
+}
+
+fn main() {
+    println("{:?} {:?}", pick(None), pick(Some(2)))
+}

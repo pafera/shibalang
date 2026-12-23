@@ -1,0 +1,58 @@
+//! stdout:
+//! [3, 7] [2, 12] [(3, 4)] [3] 10
+//! 1
+//! 2
+//! 3 4
+//! 5
+//! 6
+//! 7
+// A closure parameter written as a pattern (`W0006` `closure_pattern`) is a
+// name the body takes apart; the name avoids the ones the body uses.
+#[derive(Clone)]
+struct Point {
+    x: i32
+    y: i32
+}
+
+struct B {
+    a: i32
+}
+
+fn main() {
+    let pairs = Vec::from(&[(1, 2), (3, 4)])
+    let sums: Vec<i32> = pairs.iter().map(|(a, b)| *a + *b).collect()
+    let prods: Vec<i32> = pairs.iter().map(fn((a, b)) { *a * *b }).collect()
+    let big: Vec<&(i32, i32)> = pairs.iter().filter(|&(a, _)| *a > 1).collect()
+    let points = Vec::from(&[Point { x: 1, y: 2 }])
+    let xs: Vec<i32> = points.iter().map(|Point { x: x, y: y }| {
+        let item = *x
+        item + *y
+    }).collect()
+    let folded = pairs.iter().fold(0, |acc, (a, b): &(i32, i32)| acc + *a + *b)
+    println("{sums:?} {prods:?} {big:?} {xs:?} {folded}")
+    // `&mut P` takes a pattern, over several lines too.
+    let mut v = vec![B { a: 1 }]
+    for x in v.iter_mut().map(|&mut B {
+        a
+    }| a) {
+        println("{x}")
+    }
+    let mut w = vec![B { a: 2 }]
+    for x in w.iter_mut().map(|&mut B { a }| a) {
+        println("{x}")
+    }
+    let mut t = (3, 4)
+    let &mut (c, d) = &mut t
+    println("{c} {d}")
+    let mut o = Some(5)
+    if let &mut Some(e) = &mut o {
+        println("{e}")
+    }
+    let mut r = [6]
+    let &mut [f] = &mut r
+    println("{f}")
+    match &mut 7 {
+        &mut 8 => println("8"),
+        &mut n => println("{n}"),
+    }
+}

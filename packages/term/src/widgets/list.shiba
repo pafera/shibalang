@@ -1,0 +1,334 @@
+//! The `List` widget and its state.
+//!
+//! A list is drawn top to bottom with a highlight row. It has a
+//! highlight symbol, a highlight style, and a `ListState` the caller keeps so
+//! the selection survives a redraw.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Buffer
+use pkg::layout::Rect
+use pkg::style::Style
+use pkg::text_span::Line
+use pkg::text_span::Text
+use pkg::widget::StatefulWidget
+use pkg::widget::Widget
+use pkg::widgets::block::Block
+
+/// One row of a list: one or more lines, with a style of its own.
+#[derive(Clone, Debug)]
+pub struct ListItem {
+    content: Text
+    style: Style
+}
+
+impl ListItem {
+    /// An item holding `content`.
+    pub fn new<T>(content: T) -> ListItem where T: Into<Text> {
+        ListItem {
+            content: content.into(),
+            style: Style::new(),
+        }
+    }
+    /// The same item in `style`.
+    pub fn style(mut self, style: Style) -> ListItem {
+        self.style = style
+        self
+    }
+    /// The item's text.
+    pub fn content(&self) -> &Text {
+        &self.content
+    }
+    /// How many rows the item needs.
+    pub fn height(&self) -> usize {
+        self.content.height()
+    }
+}
+
+impl From<&str> for ListItem {
+    fn from(content: &str) -> ListItem {
+        ListItem::new(content)
+    }
+}
+
+impl From<String> for ListItem {
+    fn from(content: String) -> ListItem {
+        ListItem::new(content)
+    }
+}
+
+impl From<Line> for ListItem {
+    fn from(content: Line) -> ListItem {
+        ListItem::new(content)
+    }
+}
+
+/// Which row is selected, and which row the view starts at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ListState {
+    /// The selected item index, `None` when nothing is selected.
+    pub selected: Option<usize>
+    /// The first item index the view starts at.
+    pub offset: usize
+}
+
+impl ListState {
+    /// A state with nothing selected, at the top.
+    pub fn new() -> ListState {
+        ListState {
+            selected: None,
+            offset: 0,
+        }
+    }
+    /// The same state selecting `selected`.
+    pub fn with_selected(mut self, selected: Option<usize>) -> ListState {
+        self.selected = selected
+        self
+    }
+    /// The same state starting at `offset`.
+    pub fn with_offset(mut self, offset: usize) -> ListState {
+        self.offset = offset
+        self
+    }
+    /// The selected index.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+    /// Select `index`.
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index
+    }
+    /// Select the first item.
+    pub fn select_first(&mut self) {
+        self.selected = Some(0)
+    }
+    /// Select the last of `len` items.
+    pub fn select_last(&mut self, len: usize) {
+        self.selected = Some(len.saturating_sub(1))
+    }
+    /// Select the next item, clamped to `len`.
+    pub fn select_next(&mut self, len: usize) {
+        if len == 0 {
+            return
+        }
+        self.selected = Some(
+            match self.selected {
+                Some(at) => {
+                    let next = at.saturating_add(1)
+                    if next >= len {
+                        len - 1
+                    } else {
+                        next
+                    }
+                }
+                None => 0
+            },
+        )
+    }
+    /// Select the previous item.
+    pub fn select_previous(&mut self) {
+        self.selected = match self.selected {
+            Some(at) => Some(at.saturating_sub(1))
+            None => Some(0)
+        }
+    }
+}
+
+/// A vertical list of items with a highlight row.
+#[derive(Clone, Debug)]
+pub struct List {
+    items: Vec<ListItem>
+    block: Option<Block>
+    style: Style
+    highlight_style: Style
+    highlight_symbol: Option<Line>
+}
+
+impl List {
+    /// A list of `items`.
+    pub fn new<T>(items: Vec<T>) -> List where T: Into<ListItem> {
+        let mut converted: Vec<ListItem> = Vec::with_capacity(items.len())
+        for item in items {
+            converted.push(item.into())
+        }
+        List {
+            items: converted,
+            block: None,
+            style: Style::new(),
+            highlight_style: Style::new(),
+            highlight_symbol: None,
+        }
+    }
+    /// The same list framed by `block`.
+    pub fn block(mut self, block: Block) -> List {
+        self.block = Some(block)
+        self
+    }
+    /// The same list in `style`.
+    pub fn style(mut self, style: Style) -> List {
+        self.style = style
+        self
+    }
+    /// The same list drawing its selected row in `style`.
+    pub fn highlight_style(mut self, style: Style) -> List {
+        self.highlight_style = style
+        self
+    }
+    /// The same list marking its selected row with `symbol`.
+    pub fn highlight_symbol<T>(mut self, symbol: T) -> List where T: Into<Line> {
+        self.highlight_symbol = Some(symbol.into())
+        self
+    }
+    /// The items.
+    pub fn items(&self) -> &Vec<ListItem> {
+        &self.items
+    }
+}
+
+impl Widget for List {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let mut state = ListState::default()
+        self.render_stateful(area, buf, &mut state)
+    }
+}
+
+impl StatefulWidget<ListState> for List {
+    fn render_stateful(&self, area: Rect, buf: &mut Buffer, state: &mut ListState) {
+        buf.set_style(area, self.style)
+        let list_area = match &self.block {
+            Some(block) => {
+                block.render(area, buf)
+                block.inner(area)
+            }
+            None => area
+        }
+        if list_area.is_empty() {
+            return
+        }
+        if self.items.is_empty() {
+            state.selected = None
+            return
+        }
+        // A selection past the end lands on the last item, as ratatui clamps it.
+        if let Some(at) = state.selected {
+            if at >= self.items.len() {
+                state.selected = Some(self.items.len() - 1)
+            }
+        }
+        let symbol = match &self.highlight_symbol {
+            Some(line) => line.clone()
+            None => Line::empty()
+        }
+        let symbol_width = u16::saturating_from(symbol.width())
+        let first = self.first_visible(state.selected, state.offset, list_area.height as usize)
+        state.offset = first
+        let mut row: u16 = 0
+        let mut index = first
+        while index < self.items.len() && row < list_area.height {
+            let item = &self.items[index]
+            let height = u16::saturating_from(item.height())
+            if row.saturating_add(height) > list_area.height {
+                break
+            }
+            let item_style = self.style.patch(item.style)
+            let row_area = Rect::new(
+                list_area.x,
+                list_area.top().saturating_add(row),
+                list_area.width,
+                height,
+            )
+            buf.set_style(row_area, item_style)
+            let content_area = Rect::new(
+                row_area.x.saturating_add(symbol_width),
+                row_area.y,
+                row_area.width.saturating_sub(symbol_width),
+                height,
+            )
+            render_text(&item.content, item_style, content_area, buf)
+            let selected = state.selected == Some(index)
+            if selected {
+                buf.set_style(row_area, self.highlight_style)
+            }
+            if symbol_width > 0 {
+                let at = Rect::new(row_area.x, row_area.y, symbol_width, 1)
+                if selected {
+                    render_text(&Text::from(symbol.clone()), self.highlight_style, at, buf)
+                }
+            }
+            row = row.saturating_add(height)
+            index += 1
+        }
+    }
+}
+
+impl List {
+    /// The first item index to draw, given the selection and the wanted
+    /// offset — ratatui's `get_items_bounds` with no scroll padding.
+    fn first_visible(&self, selected: Option<usize>, offset: usize, max_height: usize) -> usize {
+        let offset = offset.min(self.items.len().saturating_sub(1))
+        let mut first = offset
+        let mut last = offset
+        let mut height = 0
+        for index in offset..self.items.len() {
+            let item_height = self.items[index].height()
+            if height + item_height > max_height {
+                break
+            }
+            height += item_height
+            last += 1
+        }
+        let wanted = match selected {
+            Some(at) => {
+                if at >= self.items.len() {
+                    self.items.len() - 1
+                } else {
+                    at
+                }
+            }
+            None => offset
+        }
+        while wanted >= last && last < self.items.len() {
+            height = height.saturating_add(self.items[last].height())
+            last += 1
+            while height > max_height && first < last {
+                height = height.saturating_sub(self.items[first].height())
+                first += 1
+            }
+        }
+        while wanted < first && first > 0 {
+            first -= 1
+            height = height.saturating_add(self.items[first].height())
+            while height > max_height && last > first {
+                last -= 1
+                height = height.saturating_sub(self.items[last].height())
+            }
+        }
+        first
+    }
+}
+
+/// Draw `text` into `area`, one row per line, cut to the width — the rule a
+/// list item and a table cell share.
+pub fn render_text(text: &Text, style: Style, area: Rect, buf: &mut Buffer) {
+    let mut row: u16 = 0
+    while row < area.height && usize::from(row) < text.lines.len() {
+        let line = &text.lines[row as usize]
+        let mut x = area.left()
+        let mut span_index = 0
+        while span_index < line.spans.len() && x < area.right() {
+            let span = &line.spans[span_index]
+            let span_style = style.patch(text.style).patch(line.style).patch(span.style)
+            let (next, _) = buf.set_stringn(
+                x,
+                area.top().saturating_add(row),
+                &span.content,
+                area.right().saturating_sub(x),
+                span_style,
+            )
+            x = next
+            span_index += 1
+        }
+        row += 1
+    }
+}

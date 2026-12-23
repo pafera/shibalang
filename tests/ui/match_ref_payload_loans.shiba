@@ -1,0 +1,79 @@
+// A binding through `&o` holds only what `o` itself holds on that
+// field, not every loan the owner `o` carries.
+fn show(n: &i32) -> i32 {
+    *n
+}
+
+fn ok_tuple_field() -> i32 {
+    let mut x = 1
+    let o = Some((&x, 1))
+    match &o {
+        Some((_, n)) => {
+            x = 5
+            show(n) + x
+        }
+        _ => 0
+    }
+}
+
+// A tuple field that holds no borrow inherits none.
+fn ok_plain_field() -> i32 {
+    let mut x = 1
+    let o = (&x, 1)
+    let r = &o
+    let n = &r.1
+    x = 5
+    show(n) + x
+}
+
+// The binding names `x`, so writing `x` while it is live is a use after write.
+fn bad_payload() -> i32 {
+    let mut x = 1
+    let o = Some((&x, 1))
+    match &o {
+        Some((m, _)) => {
+            x = 5
+            show(m) + x
+        }
+        _ => 0
+    }
+//~ E0804 35:13
+}
+
+// Repointing the owner would free the binding's referent.
+fn bad_owner_reassigned() -> i32 {
+    let mut x = 1
+    let mut o = Some((&x, 1))
+    match &o {
+        Some((_, n)) => {
+            o = None
+            show(n)
+        }
+        _ => 0
+    }
+//~ E0804 49:13
+}
+
+fn bad_ref_of_ref() -> i32 {
+    let mut x = 1
+    let o = (&x, 1)
+    let r = &o
+    let n = &r.0
+    x = 5
+    show(*n)
+//~ E0804 62:5
+}
+
+fn bad_sibling() -> i32 {
+    let mut x = 1
+    let o = (&x, 1)
+    let r = &o
+    let n = &r.1
+    x = 5
+    show(n) + *r.0
+//~ E0804 72:5
+}
+
+fn main() {
+    println("{} {} {} {} {} {}", ok_tuple_field(), ok_plain_field(), bad_payload(), bad_owner_reassigned(), bad_ref_of_ref(), bad_sibling())
+}

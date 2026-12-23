@@ -1,0 +1,14 @@
+// `Value::from` of a `Serialize` struct is `E0744` with a likely `p.to_json()`; `fix:` lists certain fixes only.
+use std::json::Value
+
+#[derive(Serialize)]
+struct P {
+    a: i64
+}
+
+fn main() {
+    let p = P { a: 1 }
+    let v = Value::from(&p)
+    //~ E0744 11:13
+    println("{}", v.to_string())
+}

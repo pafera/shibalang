@@ -1,0 +1,13 @@
+//! stdout:
+//! 'A' true
+//! 'é'
+//! 65
+//! exit: 0
+fn main() {
+    let letter = 'A'
+    println("{letter:?} {}", letter == 'A')
+    let accented = 'é'
+    println("{accented:?}")
+    let code = letter as u32
+    println("{code}")
+}

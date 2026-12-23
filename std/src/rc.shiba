@@ -1,0 +1,325 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::AsRef
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::mem
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Deref
+use std::ops::Drop
+use std::option::Option
+use std::ptr
+use std::result::Result
+
+/// A shared, reference-counted pointer to a heap value. `pointer` is the
+/// value's address; the strong and weak counts are the `RC_HEAD` bytes
+/// before it, so `Rc<T>` coerces to `Rc<dyn Trait>` as `Box` does. As in
+/// Rust, the `Rc`s together hold one weak count, so the block is freed when
+/// `weak` reaches zero and the value dropped when `strong` does.
+pub struct Rc<T> { pointer: *mut T }
+
+/// The count words before an `Rc`'s value (see `sync::ARC_HEAD`).
+const RC_HEAD: usize = 16
+
+/// `-RC_HEAD` (see `sync::ARC_BACK`).
+const RC_BACK: isize = -16
+
+/// The strong (`at` 0) or weak (`at` 1) count word of `pointer`'s block.
+fn count<T>(pointer: *mut T, at: usize) -> *mut usize where T: ?Sized {
+    ((pointer as *mut u8).offset(RC_BACK) as *mut usize).add(at)
+}
+
+fn get<T>(pointer: *mut T, at: usize) -> usize where T: ?Sized {
+    unsafe {
+        ptr::read(count(pointer, at) as *const usize)
+    }
+}
+
+fn set<T>(pointer: *mut T, at: usize, value: usize) where T: ?Sized {
+    unsafe {
+        ptr::write(count(pointer, at), value)
+    }
+}
+
+/// Drop one weak count of `pointer`'s block; free it at zero.
+fn release_weak<T>(pointer: *mut T) where T: ?Sized {
+    let left = get(pointer, 1).wrapping_sub(1)
+    set(pointer, 1, left)
+    if left == 0 {
+        unsafe {
+            alloc::dealloc((pointer as *mut u8).offset(RC_BACK), 0, RC_HEAD)
+        }
+    }
+}
+
+impl<T> Rc<T> {
+    /// Move `value` onto the heap with a count of one.
+    pub fn new(value: T) -> Rc<T> {
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(RC_HEAD + size_of::<T>(), align)
+        let pointer = block.add(RC_HEAD) as *mut T
+        set(pointer, 0, 1)
+        set(pointer, 1, 1)
+        unsafe {
+            ptr::write(pointer, value)
+        }
+        Rc { pointer }
+    }
+}
+
+/// The value may be `dyn` or `str`, as Rust's `Rc` allows.
+impl<T> Rc<T> where T: ?Sized {
+    /// The number of `Rc`s sharing `this` value.
+    pub fn strong_count(this: &Rc<T>) -> usize {
+        get(this.pointer, 0)
+    }
+    /// The number of `Weak`s of `this` value.
+    pub fn weak_count(this: &Rc<T>) -> usize {
+        get(this.pointer, 1) - 1
+    }
+    /// A `Weak` of `this` value.
+    pub fn downgrade(this: &Rc<T>) -> Weak<T> {
+        set(this.pointer, 1, get(this.pointer, 1) + 1)
+        Weak { pointer: this.pointer }
+    }
+    /// The pointer to the shared value.
+    pub fn as_ptr(this: &Rc<T>) -> *const T {
+        unsafe {
+            this.pointer as *const T
+        }
+    }
+    /// Whether `a` and `b` share one value.
+    pub fn ptr_eq(a: &Rc<T>, b: &Rc<T>) -> bool {
+        a.pointer as *mut u8 as usize == b.pointer as *mut u8 as usize
+    }
+}
+
+impl<T> Rc<T> {
+    /// The value mutably, when no other `Rc` or `Weak` shares it.
+    pub fn get_mut(this: &mut Rc<T>) -> Option<&mut T> {
+        if get(this.pointer, 0) != 1 || get(this.pointer, 1) != 1 {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *this.pointer
+            },
+        )
+    }
+    /// The value, when `this` is its only `Rc`; otherwise `this` back.
+    pub fn try_unwrap(this: Rc<T>) -> Result<T, Rc<T>> {
+        if get(this.pointer, 0) != 1 {
+            return Err(this)
+        }
+        let pointer = this.pointer
+        mem::forget(this)
+        let value = unsafe {
+            ptr::read(pointer as *const T)
+        }
+        set(pointer, 0, 0)
+        release_weak(pointer)
+        Ok(value)
+    }
+    /// The value, when `this` is its only `Rc`; `None` otherwise (and the
+    /// count drops).
+    pub fn into_inner(this: Rc<T>) -> Option<T> {
+        Rc::try_unwrap(this).ok()
+    }
+}
+
+impl<T> Rc<T> where T: Clone {
+    /// The value mutably: cloned into a new `Rc` first when another `Rc`
+    /// shares it, moved into one when only `Weak`s do (they then upgrade to
+    /// `None`), as Rust's `Rc::make_mut`.
+    pub fn make_mut(this: &mut Rc<T>) -> &mut T {
+        if get(this.pointer, 0) != 1 {
+            let fresh = Rc::new(this.deref().clone())
+            *this = fresh
+        } else if get(this.pointer, 1) != 1 {
+            let old = this.pointer
+            let value = unsafe {
+                ptr::read(old as *const T)
+            }
+            set(old, 0, 0)
+            mem::forget(mem::replace(this, Rc::new(value)))
+            release_weak(old)
+        }
+        unsafe {
+            &mut *this.pointer
+        }
+    }
+}
+
+impl<T> Clone for Rc<T> where T: ?Sized {
+    fn clone(&self) -> Rc<T> {
+        set(self.pointer, 0, get(self.pointer, 0) + 1)
+        Rc { pointer: self.pointer }
+    }
+}
+
+/// Rust's `rc.as_ref()`: the shared value, as `&*rc` reads it.
+impl<T> AsRef<T> for Rc<T> where T: ?Sized {
+    fn as_ref(&self) -> &T {
+        self.deref()
+    }
+}
+
+/// rustc `impl<T> From<T> for Rc<T>`. Without it a user's
+/// `impl From<S> for Rc<S>` had nothing to conflict with, so the orphan rule
+/// let it through where rustc says E0119.
+impl<T> From<T> for Rc<T> {
+    fn from(value: T) -> Rc<T> {
+        Rc::new(value)
+    }
+}
+
+impl<T> Deref for Rc<T> where T: ?Sized {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Rc<T> where T: ?Sized {
+    fn drop(&mut self) {
+        let left = get(self.pointer, 0).wrapping_sub(1)
+        set(self.pointer, 0, left)
+        if left == 0 {
+            unsafe {
+                ptr::drop_in_place(self.pointer)
+            }
+            release_weak(self.pointer)
+        }
+    }
+}
+
+/// A non-owning handle to an `Rc`'s value: it keeps the block, not the
+/// value, alive; `upgrade` gives an `Rc` while one still exists.
+pub struct Weak<T> { pointer: *mut T }
+
+/// What `Weak::new` points at: no block.
+const DANGLING: usize = usize::MAX
+
+impl<T> Weak<T> where T: ?Sized {
+    /// A `Weak` of no value: `upgrade` gives `None`.
+    pub const fn new() -> Weak<T> {
+        Weak { pointer: DANGLING as *mut T }
+    }
+    /// An `Rc` of the value, unless every `Rc` of it is gone.
+    pub fn upgrade(&self) -> Option<Rc<T>> {
+        if self.strong_count() == 0 {
+            return None
+        }
+        set(self.pointer, 0, get(self.pointer, 0) + 1)
+        Some(Rc { pointer: self.pointer })
+    }
+    /// The number of `Rc`s of the value.
+    pub fn strong_count(&self) -> usize {
+        if self.pointer as *mut u8 as usize == DANGLING {
+            return 0
+        }
+        get(self.pointer, 0)
+    }
+    /// The number of `Weak`s of the value; 0 once no `Rc` is left.
+    pub fn weak_count(&self) -> usize {
+        if self.strong_count() == 0 {
+            return 0
+        }
+        get(self.pointer, 1) - 1
+    }
+    /// Whether both point at one block (or both are `Weak::new()`).
+    pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+        self.pointer as *mut u8 as usize == other.pointer as *mut u8 as usize
+    }
+}
+
+impl<T> Clone for Weak<T> where T: ?Sized {
+    fn clone(&self) -> Weak<T> {
+        if self.pointer as *mut u8 as usize != DANGLING {
+            set(self.pointer, 1, get(self.pointer, 1) + 1)
+        }
+        Weak { pointer: self.pointer }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Weak<T> where T: ?Sized {
+    fn drop(&mut self) {
+        if self.pointer as *mut u8 as usize != DANGLING {
+            release_weak(self.pointer)
+        }
+    }
+}
+
+impl<T> Debug for Weak<T> where T: ?Sized {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("(Weak)")
+    }
+}
+
+impl<T> Default for Weak<T> where T: ?Sized {
+    fn default() -> Weak<T> {
+        Weak::new()
+    }
+}
+
+impl<T> Display for Rc<T> where T: ?Sized + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self.deref(), formatter)
+    }
+}
+
+impl<T> Debug for Rc<T> where T: ?Sized + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Debug::fmt(self.deref(), formatter)
+    }
+}
+
+impl<T> PartialEq<Rc<T>> for Rc<T> where T: ?Sized + PartialEq<T> {
+    fn eq(&self, other: &Rc<T>) -> bool {
+        self.deref().eq(other.deref())
+    }
+}
+
+impl<T> Eq for Rc<T> where T: ?Sized + Eq {}
+
+impl<T> PartialOrd<Rc<T>> for Rc<T> where T: ?Sized + PartialOrd<T> {
+    fn partial_cmp(&self, other: &Rc<T>) -> Option<Ordering> {
+        self.deref().partial_cmp(other.deref())
+    }
+}
+
+impl<T> Ord for Rc<T> where T: ?Sized + Ord {
+    fn cmp(&self, other: &Rc<T>) -> Ordering {
+        self.deref().cmp(other.deref())
+    }
+}
+
+impl<T> Hash for Rc<T> where T: ?Sized + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.deref().hash(&mut *state)
+    }
+}
+
+impl<T> Default for Rc<T> where T: Default {
+    fn default() -> Rc<T> {
+        Rc::new(T::default())
+    }
+}

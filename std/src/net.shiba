@@ -1,0 +1,2713 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::FromStr
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fs::File
+use std::hash::Hash
+use std::hash::Hasher
+use std::intrinsics
+use std::io
+use std::marker::Send
+use std::marker::Static
+use std::marker::Sync
+use std::mem
+use std::ops::DerefMut
+use std::ops::Drop
+use std::ops::Fn
+use std::option::Option
+use std::ptr
+use std::result::Result
+use std::string::String
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::thread
+use std::time::Duration
+use std::time::Instant
+use std::vec::Vec
+
+/// The socket calls the runtime provides; failures are negative errnos.
+extern "c" {
+    /// Parse the numeric address `text` into a family, 16 address bytes and a port.
+    fn shiba_rt_net_parse(
+        text: *const u8,
+        len: usize,
+        family: *mut u8,
+        ip: *mut u8,
+        port: *mut u16,
+    ) -> i32
+    /// Write the text of an address into `out` (64 bytes), returning its length.
+    fn shiba_rt_net_format(family: u8, ip: *const u8, port: u16, out: *mut u8) -> i32
+    /// Bind a listening TCP socket to `addr`.
+    fn shiba_rt_tcp_bind(addr: *const u8, len: usize) -> i32
+    /// Connect a TCP socket to `addr`.
+    fn shiba_rt_tcp_connect(addr: *const u8, len: usize) -> i32
+    /// Accept a connection on `fd`, storing the peer's address.
+    fn shiba_rt_tcp_accept(fd: i32, family: *mut u8, ip: *mut u8, port: *mut u16) -> i32
+    /// The local (`peer == 0`) or remote address of `fd`.
+    fn shiba_rt_net_addr(fd: i32, peer: i32, family: *mut u8, ip: *mut u8, port: *mut u16) -> i32
+    /// Receive up to `len` bytes from `fd`.
+    fn shiba_rt_net_recv(fd: i32, buffer: *mut u8, len: usize) -> isize
+    /// Send up to `len` bytes to `fd`.
+    fn shiba_rt_net_send(fd: i32, buffer: *const u8, len: usize) -> isize
+    /// Shut down reading (0), writing (1) or both (2).
+    fn shiba_rt_net_shutdown(fd: i32, how: i32) -> i32
+    /// Close `fd`.
+    fn shiba_rt_net_close(fd: i32)
+    /// Set the receive (`which == 0`) or send timeout; 0 seconds and 0
+    /// nanoseconds clear it.
+    fn shiba_rt_net_set_timeout(fd: i32, which: i32, secs: u64, nanos: u32) -> i32
+    /// Turn `O_NONBLOCK` on or off.
+    fn shiba_rt_net_set_nonblocking(fd: i32, on: i32) -> i32
+    /// Bind a UDP socket to `addr`.
+    fn shiba_rt_udp_bind(addr: *const u8, len: usize) -> i32
+    fn shiba_rt_udp_connect(fd: i32, family: u8, ip: *const u8, port: u16) -> i32
+    /// Send a datagram to a parsed address.
+    fn shiba_rt_udp_send_to(
+        fd: i32,
+        buffer: *const u8,
+        len: usize,
+        family: u8,
+        ip: *const u8,
+        port: u16,
+    ) -> isize
+    /// Send a datagram to the address text `addr`.
+    fn shiba_rt_udp_send_to_str(
+        fd: i32,
+        buffer: *const u8,
+        len: usize,
+        addr: *const u8,
+        addr_len: usize,
+    ) -> isize
+    /// Resolve the name `host` into up to 32 addresses, 20 bytes each.
+    fn shiba_rt_lookup_host(host: *const u8, len: usize, port: u16, out: *mut u8, max: i32) -> i32
+    /// Connect to `family`/`ip`/`port`, giving up after `timeout_ms`.
+    fn shiba_rt_tcp_connect_timeout(family: u8, ip: *const u8, port: u16, timeout_ms: i32) -> i32
+    fn shiba_rt_tcp_connect_start(family: u8, ip: *const u8, port: u16) -> i32
+    fn shiba_rt_tcp_connect_finish(fd: i32, timeout_ms: i32) -> i32
+    /// Accept a connection on `fd` if one arrives within `timeout_ms` into
+    /// `accepted`: 1 accepted, 0 timed out, or `-errno`.
+    fn shiba_rt_tcp_accept_timeout(
+        fd: i32,
+        timeout_ms: i32,
+        accepted: *mut i32,
+        family: *mut u8,
+        ip: *mut u8,
+        port: *mut u16,
+    ) -> i32
+    /// Turn `TCP_NODELAY` on or off.
+    fn shiba_rt_net_set_nodelay(fd: i32, on: i32) -> i32
+    /// Whether `TCP_NODELAY` is on.
+    fn shiba_rt_net_nodelay(fd: i32) -> i32
+    /// Read up to `len` bytes from `fd` without taking them.
+    fn shiba_rt_net_peek(fd: i32, buffer: *mut u8, len: usize) -> isize
+    /// A second descriptor for the same socket.
+    fn shiba_rt_net_dup(fd: i32) -> i32
+    /// A new readiness poller.
+    fn shiba_rt_poll_new() -> i32
+    /// A non-blocking pipe: the end to watch, then the end to write.
+    fn shiba_rt_poll_pipe(fds: *mut i32) -> i32
+    /// Make the pipe's read end readable.
+    fn shiba_rt_poll_wake(fd: i32) -> i32
+    /// Take every pending wake out of the pipe.
+    fn shiba_rt_poll_drain(fd: i32) -> i32
+    /// Watch `fd` (`op` 0), change its interest (1) or stop (2).
+    fn shiba_rt_poll_ctl(poller: i32, fd: i32, op: i32, interest: i32, token: u64) -> i32
+    /// Wait for up to `capacity` events: a token and flags each.
+    fn shiba_rt_poll_wait(
+        poller: i32,
+        tokens: *mut u64,
+        flags: *mut u8,
+        capacity: i32,
+        timeout_ms: i32,
+    ) -> i32
+    /// Send `len` bytes of `file` from `offset` on `sock`: the count, or `-errno`.
+    fn shiba_rt_net_send_file(sock: i32, file: i32, offset: i64, len: u64) -> i64
+    /// The `Seat` of the server worker this thread is, or null.
+    fn shiba_rt_net_worker() -> *mut u8
+    fn shiba_rt_net_set_worker(worker: *mut u8)
+    /// Free the large blocks this thread keeps for reuse (`rt.c`).
+    fn shiba_rt_alloc_trim(system: i32)
+    /// Join the IPv4 multicast group `group` on `interface`.
+    fn shiba_rt_udp_join_multicast(fd: i32, group: *const u8, interface: *const u8) -> i32
+    /// Turn `SO_BROADCAST` on or off.
+    fn shiba_rt_udp_set_broadcast(fd: i32, on: i32) -> i32
+    /// Turn `IP_MULTICAST_LOOP` on or off.
+    fn shiba_rt_udp_set_multicast_loop(fd: i32, on: i32) -> i32
+    /// Receive one datagram, storing its sender.
+    fn shiba_rt_udp_recv_from(
+        fd: i32,
+        buffer: *mut u8,
+        len: usize,
+        family: *mut u8,
+        ip: *mut u8,
+        port: *mut u16,
+    ) -> isize
+}
+
+// ---- addresses --------------------------------------------------------------
+/// `value` in lowercase hexadecimal, without leading zeros.
+fn hex(value: u16) -> String {
+    let digits = "0123456789abcdef".as_bytes()
+    if value == 0 {
+        return String::from("0")
+    }
+    let mut out = String::new()
+    let mut started = false
+    let mut shift = 12
+    while shift >= 0 {
+        let digit = ((value >> shift as u32) & 15) as usize
+        if digit != 0 || started {
+            out.push(digits[digit] as char)
+            started = true
+        }
+        shift -= 4
+    }
+    out
+}
+
+/// The value of a hexadecimal digit, or 256 when `byte` is not one.
+fn hex_digit(byte: u8) -> u32 {
+    if byte >= 48 && byte <= 57 {
+        return (byte - 48) as u32
+    }
+    if byte >= 97 && byte <= 102 {
+        return (byte - 87) as u32
+    }
+    if byte >= 65 && byte <= 70 {
+        return (byte - 55) as u32
+    }
+    256
+}
+
+/// An IPv4 address.
+#[derive(Debug, Copy)]
+pub struct Ipv4Addr { octets: [u8; 4] }
+
+impl Clone for Ipv4Addr {
+    fn clone(&self) -> Ipv4Addr {
+        *self
+    }
+}
+
+impl PartialEq<Ipv4Addr> for Ipv4Addr {
+    fn eq(&self, other: &Ipv4Addr) -> bool {
+        self.octets_are(other.octets)
+    }
+}
+
+impl Eq for Ipv4Addr {}
+
+impl PartialOrd<Ipv4Addr> for Ipv4Addr {
+    fn partial_cmp(&self, other: &Ipv4Addr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Ipv4Addr {
+    fn cmp(&self, other: &Ipv4Addr) -> Ordering {
+        for index in 0..4 {
+            if self.octets[index] != other.octets[index] {
+                if self.octets[index] < other.octets[index] {
+                    return Ordering::Less
+                }
+                return Ordering::Greater
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+impl Hash for Ipv4Addr {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write(&self.octets)
+    }
+}
+
+impl Ipv4Addr {
+    /// `127.0.0.1`.
+    pub const LOCALHOST: Ipv4Addr = Ipv4Addr { octets: [127, 0, 0, 1] }
+    /// `0.0.0.0`.
+    pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr { octets: [0, 0, 0, 0] }
+    /// `255.255.255.255`.
+    pub const BROADCAST: Ipv4Addr = Ipv4Addr { octets: [255, 255, 255, 255] }
+    /// The address `a.b.c.d`.
+    pub fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
+        Ipv4Addr { octets: [a, b, c, d] }
+    }
+    /// The four bytes, in order.
+    pub fn octets(&self) -> [u8; 4] {
+        self.octets
+    }
+    /// The address `text` spells, or `None` when it is not `a.b.c.d`.
+    pub fn parse(text: &str) -> Option<Ipv4Addr> {
+        let bytes = text.as_bytes()
+        let mut octets = [0u8; 4]
+        let mut count = 0
+        let mut start = 0
+        let mut index = 0
+        while index <= bytes.len() {
+            let at_end = index == bytes.len()
+            if at_end || bytes[index] == 46 {
+                if index == start || count == 4 {
+                    return None
+                }
+                // A leading zero is an octal spelling in some tools; refuse it.
+                if index - start > 3 || (index - start > 1 && bytes[start] == 48) {
+                    return None
+                }
+                let mut value: u32 = 0
+                let mut at = start
+                while at < index {
+                    let digit = bytes[at]
+                    if digit < 48 || digit > 57 {
+                        return None
+                    }
+                    value = value * 10 + (digit - 48) as u32
+                    at += 1
+                }
+                if value > 255 {
+                    return None
+                }
+                octets[count] = value as u8
+                count += 1
+                start = index + 1
+            }
+            index += 1
+        }
+        if count != 4 {
+            return None
+        }
+        Some(Ipv4Addr { octets })
+    }
+    /// Whether the four bytes equal `wanted`.
+    fn octets_are(&self, wanted: [u8; 4]) -> bool {
+        for index in 0..4 {
+            if self.octets[index] != wanted[index] {
+                return false
+            }
+        }
+        true
+    }
+    /// Whether this is `0.0.0.0`.
+    pub fn is_unspecified(&self) -> bool {
+        self.octets_are([0, 0, 0, 0])
+    }
+    /// Whether this is in `127.0.0.0/8`.
+    pub fn is_loopback(&self) -> bool {
+        self.octets[0] == 127
+    }
+    /// Whether this is in `10/8`, `172.16/12` or `192.168/16` (RFC 1918).
+    pub fn is_private(&self) -> bool {
+        if self.octets[0] == 10 {
+            return true
+        }
+        if self.octets[0] == 172 && self.octets[1] >= 16 && self.octets[1] <= 31 {
+            return true
+        }
+        self.octets[0] == 192 && self.octets[1] == 168
+    }
+    /// Whether this is in `169.254.0.0/16` (RFC 3927).
+    pub fn is_link_local(&self) -> bool {
+        self.octets[0] == 169 && self.octets[1] == 254
+    }
+    /// Whether this is in `224.0.0.0/4` (RFC 5771).
+    pub fn is_multicast(&self) -> bool {
+        self.octets[0] >= 224 && self.octets[0] <= 239
+    }
+    /// Whether this is `255.255.255.255`.
+    pub fn is_broadcast(&self) -> bool {
+        self.octets_are([255, 255, 255, 255])
+    }
+    /// Whether this is in one of the documentation ranges (RFC 5737).
+    pub fn is_documentation(&self) -> bool {
+        if self.octets[0] == 192 && self.octets[1] == 0 && self.octets[2] == 2 {
+            return true
+        }
+        if self.octets[0] == 198 && self.octets[1] == 51 && self.octets[2] == 100 {
+            return true
+        }
+        self.octets[0] == 203 && self.octets[1] == 0 && self.octets[2] == 113
+    }
+    /// Whether this is in `100.64.0.0/10` (RFC 6598, carrier-grade NAT).
+    pub fn is_shared(&self) -> bool {
+        self.octets[0] == 100 && self.octets[1] >= 64 && self.octets[1] <= 127
+    }
+    /// Whether this is in `198.18.0.0/15` (RFC 2544).
+    pub fn is_benchmarking(&self) -> bool {
+        self.octets[0] == 198 && (self.octets[1] == 18 || self.octets[1] == 19)
+    }
+    /// Whether this is in `240.0.0.0/4` (RFC 1112).
+    pub fn is_reserved(&self) -> bool {
+        self.octets[0] >= 240
+    }
+    /// Whether this is an address the internet would route (RFC 6890).
+    pub fn is_global(&self) -> bool {
+        if self.is_unspecified() || self.is_loopback() || self.is_private() {
+            return false
+        }
+        if self.is_link_local() || self.is_broadcast() || self.is_documentation() {
+            return false
+        }
+        if self.is_shared() || self.is_benchmarking() || self.is_reserved() {
+            return false
+        }
+        if self.is_multicast() || self.octets[0] == 0 {
+            return false
+        }
+        // 192.0.0.0/24 is protocol assignment, never a host.
+        if self.octets[0] == 192 && self.octets[1] == 0 && self.octets[2] == 0 {
+            return false
+        }
+        true
+    }
+}
+
+impl Display for Ipv4Addr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(
+            &format("{}.{}.{}.{}", self.octets[0], self.octets[1], self.octets[2], self.octets[3]),
+        )
+    }
+}
+
+/// An IPv6 address.
+#[derive(Debug, Copy)]
+pub struct Ipv6Addr { segments: [u16; 8] }
+
+impl Clone for Ipv6Addr {
+    fn clone(&self) -> Ipv6Addr {
+        *self
+    }
+}
+
+impl PartialEq<Ipv6Addr> for Ipv6Addr {
+    fn eq(&self, other: &Ipv6Addr) -> bool {
+        self.segments_are(other.segments)
+    }
+}
+
+impl Eq for Ipv6Addr {}
+
+impl PartialOrd<Ipv6Addr> for Ipv6Addr {
+    fn partial_cmp(&self, other: &Ipv6Addr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Ipv6Addr {
+    fn cmp(&self, other: &Ipv6Addr) -> Ordering {
+        for index in 0..8 {
+            if self.segments[index] != other.segments[index] {
+                if self.segments[index] < other.segments[index] {
+                    return Ordering::Less
+                }
+                return Ordering::Greater
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+impl Hash for Ipv6Addr {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write(&self.to_bytes())
+    }
+}
+
+impl Ipv6Addr {
+    /// `::1`.
+    pub const LOCALHOST: Ipv6Addr = Ipv6Addr { segments: [0, 0, 0, 0, 0, 0, 0, 1] }
+    /// `::`.
+    pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr { segments: [0, 0, 0, 0, 0, 0, 0, 0] }
+    /// The address the eight segments spell.
+    pub fn new(segments: [u16; 8]) -> Ipv6Addr {
+        Ipv6Addr { segments }
+    }
+    /// The eight segments, in order.
+    pub fn segments(&self) -> [u16; 8] {
+        self.segments
+    }
+    /// The 16 bytes, big-endian.
+    fn to_bytes(&self) -> [u8; 16] {
+        let mut out = [0u8; 16]
+        let mut index = 0
+        while index < 8 {
+            out[index * 2] = (self.segments[index] >> 8) as u8
+            out[index * 2 + 1] = (self.segments[index] & 255) as u8
+            index += 1
+        }
+        out
+    }
+    /// The address 16 bytes spell.
+    fn from_bytes(bytes: &[u8]) -> Ipv6Addr {
+        let mut segments = [0u16; 8]
+        let mut index = 0
+        while index < 8 {
+            segments[index] = bytes[index * 2] as u16 * 256 + bytes[index * 2 + 1] as u16
+            index += 1
+        }
+        Ipv6Addr { segments }
+    }
+    /// The segments `text` spells, with an embedded IPv4 at the end allowed.
+    fn groups(text: &str) -> Option<Vec<u16>> {
+        let mut out: Vec<u16> = Vec::new()
+        if text.len() == 0 {
+            return Some(out)
+        }
+        let bytes = text.as_bytes()
+        let mut start = 0
+        let mut index = 0
+        let mut last = false
+        while index <= bytes.len() {
+            if index == bytes.len() || bytes[index] == 58 {
+                let part = text.slice_range(start, index)
+                if part.len() == 0 {
+                    return None
+                }
+                if index == bytes.len() && part.contains(".") {
+                    let v4 = match Ipv4Addr::parse(part) {
+                        Some(found) => {
+                            found
+                        }
+                        None => {
+                            return None
+                        }
+                    }
+                    let octets = v4.octets()
+                    out.push(octets[0] as u16 * 256 + octets[1] as u16)
+                    out.push(octets[2] as u16 * 256 + octets[3] as u16)
+                } else {
+                    if part.len() > 4 {
+                        return None
+                    }
+                    let part_bytes = part.as_bytes()
+                    let mut value: u32 = 0
+                    let mut at = 0
+                    while at < part_bytes.len() {
+                        let digit = hex_digit(part_bytes[at])
+                        if digit > 15 {
+                            return None
+                        }
+                        value = value * 16 + digit
+                        at += 1
+                    }
+                    out.push(value as u16)
+                }
+                start = index + 1
+            }
+            index += 1
+        }
+        Some(out)
+    }
+    /// The address `text` spells (RFC 4291 text forms, no zone id), or `None`.
+    pub fn parse(text: &str) -> Option<Ipv6Addr> {
+        if text.contains("%") {
+            return None
+        }
+        let mut segments = [0u16; 8]
+        match text.find("::") {
+            Some(at) => {
+                let head = match Ipv6Addr::groups(text.slice_range(0, at)) {
+                    Some(found) => {
+                        found
+                    }
+                    None => {
+                        return None
+                    }
+                }
+                let tail = match Ipv6Addr::groups(text.slice_from(at + 2)) {
+                    Some(found) => {
+                        found
+                    }
+                    None => {
+                        return None
+                    }
+                }
+                // `::` stands for at least one zero segment.
+                if head.len() + tail.len() > 7 {
+                    return None
+                }
+                let mut index = 0
+                while index < head.len() {
+                    segments[index] = head[index]
+                    index += 1
+                }
+                let mut back = 0
+                while back < tail.len() {
+                    segments[7 - back] = tail[tail.len() - 1 - back]
+                    back += 1
+                }
+            }
+            None => {
+                let groups = match Ipv6Addr::groups(text) {
+                    Some(found) => {
+                        found
+                    }
+                    None => {
+                        return None
+                    }
+                }
+                if groups.len() != 8 {
+                    return None
+                }
+                let mut index = 0
+                while index < 8 {
+                    segments[index] = groups[index]
+                    index += 1
+                }
+            }
+        }
+        Some(Ipv6Addr { segments })
+    }
+    /// Whether every segment equals the matching one of `wanted`.
+    fn segments_are(&self, wanted: [u16; 8]) -> bool {
+        for index in 0..8 {
+            if self.segments[index] != wanted[index] {
+                return false
+            }
+        }
+        true
+    }
+    /// Whether every segment is zero.
+    pub fn is_unspecified(&self) -> bool {
+        self.segments_are([0, 0, 0, 0, 0, 0, 0, 0])
+    }
+    /// Whether this is `::1`.
+    pub fn is_loopback(&self) -> bool {
+        self.segments_are([0, 0, 0, 0, 0, 0, 0, 1])
+    }
+    /// Whether this is in `ff00::/8` (RFC 4291).
+    pub fn is_multicast(&self) -> bool {
+        (self.segments[0] >> 8) == 255
+    }
+    /// Whether this is in `fc00::/7` (RFC 4193).
+    pub fn is_unique_local(&self) -> bool {
+        (self.segments[0] & 254) == 252
+    }
+    /// Whether this is in `fe80::/10` (RFC 4291).
+    pub fn is_unicast_link_local(&self) -> bool {
+        (self.segments[0] & 65472) == 65152
+    }
+    /// Whether this is in `2001:db8::/32` (RFC 3849).
+    pub fn is_documentation(&self) -> bool {
+        self.segments[0] == 8193 && self.segments[1] == 3512
+    }
+    /// The IPv4 address this one carries, when it is `::ffff:a.b.c.d`.
+    pub fn to_ipv4_mapped(&self) -> Option<Ipv4Addr> {
+        for index in 0..5 {
+            if self.segments[index] != 0 {
+                return None
+            }
+        }
+        if self.segments[5] != 65535 {
+            return None
+        }
+        Some(
+            Ipv4Addr { octets: [
+                (self.segments[6] >> 8) as u8,
+                (self.segments[6] & 255) as u8,
+                (self.segments[7] >> 8) as u8,
+                (self.segments[7] & 255) as u8,
+            ] },
+        )
+    }
+    /// The IPv4 address this one carries, when it is `::a.b.c.d`.
+    pub fn to_ipv4_compatible(&self) -> Option<Ipv4Addr> {
+        for index in 0..6 {
+            if self.segments[index] != 0 {
+                return None
+            }
+        }
+        Some(
+            Ipv4Addr { octets: [
+                (self.segments[6] >> 8) as u8,
+                (self.segments[6] & 255) as u8,
+                (self.segments[7] >> 8) as u8,
+                (self.segments[7] & 255) as u8,
+            ] },
+        )
+    }
+    /// Whether this is an address the internet would route (RFC 6890).
+    pub fn is_global(&self) -> bool {
+        if self.is_unspecified() || self.is_loopback() || self.is_multicast() {
+            return false
+        }
+        if self.is_unique_local() || self.is_unicast_link_local() {
+            return false
+        }
+        if self.is_documentation() {
+            return false
+        }
+        // `::/96` and `::ffff:0:0/96` carry IPv4 addresses, not v6 ones.
+        if self.segments[0] == 0 && self.segments[1] == 0 && self.segments[2] == 0 {
+            if self.segments[3] == 0 && self.segments[4] == 0 {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl Display for Ipv6Addr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self.to_ipv4_mapped() {
+            Some(v4) => {
+                // `::ffff:255.255.255.255` is 22 bytes.
+                let mut out = [0u8; 22]
+                let prefix = "::ffff:".as_bytes()
+                let mut len = 0
+                while len < prefix.len() {
+                    out[len] = prefix[len]
+                    len += 1
+                }
+                let mut index = 0
+                while index < 4 {
+                    if index > 0 {
+                        out[len] = 46
+                        len += 1
+                    }
+                    let octet = v4.octets[index]
+                    if octet >= 100 {
+                        out[len] = 48 + octet / 100
+                        len += 1
+                    }
+                    if octet >= 10 {
+                        out[len] = 48 + octet / 10 % 10
+                        len += 1
+                    }
+                    out[len] = 48 + octet % 10
+                    len += 1
+                    index += 1
+                }
+                let bytes: &[u8] = &out
+                formatter.pad(
+                    unsafe {
+                        intrinsics::str_from_utf8_unchecked(bytes.slice(0, len))
+                    },
+                )
+                return
+            }
+            None => {}
+        }
+        // RFC 5952: the longest run of two or more zero segments is `::`.
+        let mut best_start = 0
+        let mut best_length = 0
+        let mut index = 0
+        while index < 8 {
+            if self.segments[index] == 0 {
+                let start = index
+                while index < 8 && self.segments[index] == 0 {
+                    index += 1
+                }
+                let length = index - start
+                if length > best_length {
+                    best_length = length
+                    best_start = start
+                }
+            } else {
+                index += 1
+            }
+        }
+        if best_length < 2 {
+            best_start = 0
+            best_length = 0
+        }
+        let mut text = String::new()
+        let mut at = 0
+        while at < 8 {
+            if at == best_start && best_length > 0 {
+                text.push_str("::")
+                at += best_length
+                continue
+            }
+            if text.len() > 0 && !text.ends_with(":") {
+                text.push(':')
+            }
+            text.push_str(&hex(self.segments[at]))
+            at += 1
+        }
+        formatter.pad(&text)
+    }
+}
+
+/// An IPv4 or IPv6 address.
+///
+/// The variants are Rust's `V4` and `V6` (they were `VFour`/`VSix`).
+#[derive(Debug, Copy)]
+pub enum IpAddr {
+    /// An IPv4 address.
+    V4(Ipv4Addr)
+    /// An IPv6 address.
+    V6(Ipv6Addr)
+}
+
+impl IpAddr {
+    /// The address `text` spells, in either family.
+    pub fn parse(text: &str) -> Option<IpAddr> {
+        if let Some(v4) = Ipv4Addr::parse(text) {
+            return Some(IpAddr::V4(v4))
+        }
+        match Ipv6Addr::parse(text) {
+            Some(v6) => {
+                Some(IpAddr::V6(v6))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// Whether this is an address the internet would route.
+    pub fn is_global(&self) -> bool {
+        match self {
+            IpAddr::V4(v4) => {
+                v4.is_global()
+            }
+            IpAddr::V6(v6) => {
+                match v6.to_ipv4_mapped() {
+                    Some(v4) => {
+                        v4.is_global()
+                    }
+                    None => {
+                        v6.is_global()
+                    }
+                }
+            }
+        }
+    }
+    /// Whether this is `0.0.0.0` or `::`.
+    pub fn is_unspecified(&self) -> bool {
+        match self {
+            IpAddr::V4(v4) => {
+                v4.is_unspecified()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_unspecified()
+            }
+        }
+    }
+    /// Whether this is a loopback address.
+    pub fn is_loopback(&self) -> bool {
+        match self {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+            }
+        }
+    }
+    /// Whether this is a multicast address.
+    pub fn is_multicast(&self) -> bool {
+        match self {
+            IpAddr::V4(v4) => {
+                v4.is_multicast()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_multicast()
+            }
+        }
+    }
+    /// The IPv4 address an IPv6 one carries, when it carries one.
+    pub fn to_ipv4_mapped(&self) -> Option<Ipv4Addr> {
+        match self {
+            IpAddr::V4(v4) => {
+                Some(*v4)
+            }
+            IpAddr::V6(v6) => {
+                v6.to_ipv4_mapped()
+            }
+        }
+    }
+}
+
+impl Clone for IpAddr {
+    fn clone(&self) -> IpAddr {
+        *self
+    }
+}
+
+impl PartialEq<IpAddr> for IpAddr {
+    fn eq(&self, other: &IpAddr) -> bool {
+        match self {
+            IpAddr::V4(v4) => {
+                match other {
+                    IpAddr::V4(theirs) => {
+                        *v4 == *theirs
+                    }
+                    IpAddr::V6(_) => {
+                        false
+                    }
+                }
+            }
+            IpAddr::V6(v6) => {
+                match other {
+                    IpAddr::V4(_) => {
+                        false
+                    }
+                    IpAddr::V6(theirs) => {
+                        *v6 == *theirs
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Eq for IpAddr {}
+
+impl PartialOrd<IpAddr> for IpAddr {
+    fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for IpAddr {
+    fn cmp(&self, other: &IpAddr) -> Ordering {
+        match self {
+            IpAddr::V4(v4) => {
+                match other {
+                    IpAddr::V4(theirs) => {
+                        v4.cmp(theirs)
+                    }
+                    IpAddr::V6(_) => {
+                        Ordering::Less
+                    }
+                }
+            }
+            IpAddr::V6(v6) => {
+                match other {
+                    IpAddr::V4(_) => {
+                        Ordering::Greater
+                    }
+                    IpAddr::V6(theirs) => {
+                        v6.cmp(theirs)
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Hash for IpAddr {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        match self {
+            IpAddr::V4(v4) => {
+                v4.hash(state)
+            }
+            IpAddr::V6(v6) => {
+                v6.hash(state)
+            }
+        }
+    }
+}
+
+impl Display for IpAddr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            IpAddr::V4(v4) => {
+                Display::fmt(v4, formatter)
+            }
+            IpAddr::V6(v6) => {
+                Display::fmt(v6, formatter)
+            }
+        }
+    }
+}
+
+/// An IPv4 or IPv6 address with a port.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SocketAddr {
+    family: u8
+    high: u64
+    low: u64
+    port: u16
+}
+
+/// Eight bytes of `bytes` from `start`, big-endian.
+fn pack(bytes: &[u8], start: usize) -> u64 {
+    let mut word: u64 = 0
+    for i in 0..8 {
+        word = word * 256 + bytes[start + i] as u64
+    }
+    word
+}
+
+impl SocketAddr {
+    /// The address the runtime stored as `family`, 16 bytes `ip` and `port`.
+    fn from_raw(family: u8, ip: &[u8], port: u16) -> SocketAddr {
+        SocketAddr {
+            family,
+            high: pack(ip, 0),
+            low: pack(ip, 8),
+            port,
+        }
+    }
+    /// The 16 address bytes, IPv4 in the first four.
+    fn bytes(&self) -> [u8; 16] {
+        let mut out = [0u8; 16]
+        let mut i = 0
+        while i < 8 {
+            let shift = (56 - 8 * i) as u32
+            out[i] = (self.high >> shift) as u8
+            out[i + 8] = (self.low >> shift) as u8
+            i += 1
+        }
+        out
+    }
+    /// Parse a numeric address such as `127.0.0.1:80` or `[::1]:80`. A scope
+    /// id (`[fe80::1%en0]:80`) is `InvalidInput`: Rust's parse refuses one too.
+    pub fn parse(text: &str) -> Result<SocketAddr, io::Error> {
+        if text.find('%').is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid socket address"))
+        }
+        let bytes = text.as_bytes()
+        let mut family: u8 = 0
+        let mut ip = [0u8; 16]
+        let mut port: u16 = 0
+        let view: &mut [u8] = &mut ip
+        let code = unsafe {
+            shiba_rt_net_parse(
+                bytes.as_ptr(),
+                bytes.len(),
+                &mut family as *mut u8,
+                view.as_mut_ptr(),
+                &mut port as *mut u16,
+            )
+        }
+        if code < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid socket address"))
+        }
+        Ok(SocketAddr::from_raw(family, &ip, port))
+    }
+    /// The port number.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    /// Whether this is an IPv4 address.
+    pub fn is_ipv4(&self) -> bool {
+        self.family == 4
+    }
+    /// Whether this is an IPv6 address.
+    pub fn is_ipv6(&self) -> bool {
+        self.family == 6
+    }
+    /// The address `ip` and `port` name.
+    pub fn new(ip: IpAddr, port: u16) -> SocketAddr {
+        match ip {
+            IpAddr::V4(v4) => {
+                // IPv4 in the first four bytes, as the runtime stores it.
+                let mut raw = [0u8; 16]
+                for i in 0..4 {
+                    raw[i] = v4.octets[i]
+                }
+                SocketAddr::from_raw(4, &raw, port)
+            }
+            IpAddr::V6(v6) => {
+                SocketAddr::from_raw(6, &v6.to_bytes(), port)
+            }
+        }
+    }
+    /// The address without its port.
+    pub fn ip_addr(&self) -> IpAddr {
+        let raw = self.bytes()
+        if self.family == 4 {
+            return IpAddr::V4(Ipv4Addr { octets: [raw[0], raw[1], raw[2], raw[3]] })
+        }
+        IpAddr::V6(Ipv6Addr::from_bytes(&raw))
+    }
+    /// The IP address as text, without the port or brackets.
+    pub fn ip(&self) -> String {
+        let text = self.text()
+        let full = text.as_str()
+        let colon = match full.rfind(':') {
+            Some(at) => {
+                at
+            }
+            None => {
+                full.len()
+            }
+        }
+        if self.family == 6 {
+            return String::from(full.slice_range(1, colon - 1))
+        }
+        String::from(full.slice_range(0, colon))
+    }
+    /// The address in `ip:port` or `[ip]:port` form.
+    fn text(&self) -> String {
+        let mut out = [0u8; 64]
+        let view: &mut [u8] = &mut out
+        let raw = self.bytes()
+        let ip: &[u8] = &raw
+        let len = unsafe {
+            shiba_rt_net_format(self.family, ip.as_ptr(), self.port, view.as_mut_ptr())
+        }
+        if len < 0 {
+            return String::from("<invalid address>")
+        }
+        let bytes: &[u8] = &out
+        String::from(
+            unsafe {
+                intrinsics::str_from_utf8_unchecked(bytes.slice(0, len as usize))
+            },
+        )
+    }
+}
+
+impl Display for SocketAddr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&self.text())
+    }
+}
+
+impl Debug for SocketAddr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(&self.text())
+    }
+}
+
+/// The local (`peer == 0`) or remote address of the socket `fd`.
+fn socket_addr(fd: i32, peer: i32) -> Result<SocketAddr, io::Error> {
+    let mut family: u8 = 0
+    let mut ip = [0u8; 16]
+    let mut port: u16 = 0
+    let view: &mut [u8] = &mut ip
+    let code = unsafe {
+        shiba_rt_net_addr(
+            fd,
+            peer,
+            &mut family as *mut u8,
+            view.as_mut_ptr(),
+            &mut port as *mut u16,
+        )
+    }
+    if code < 0 {
+        return Err(io::Error::from_net_code(code))
+    }
+    Ok(SocketAddr::from_raw(family, &ip, port))
+}
+
+/// A count of bytes, or the error a negative `count` encodes.
+fn count_result(count: isize) -> Result<usize, io::Error> {
+    if count < 0 {
+        return Err(io::Error::from_net_code(count as i32))
+    }
+    Ok(count as usize)
+}
+
+/// A TCP socket listening for connections.
+pub struct TcpListener { fd: i32 }
+
+impl Debug for TcpListener {
+    fn fmt(&self, f: &mut Formatter) {
+        match self.local_addr() {
+            Ok(addr) => f.write_str(&format("TcpListener {{ addr: {addr}, fd: {} }}", self.fd))
+            Err(_) => f.write_str(&format("TcpListener {{ fd: {} }}", self.fd))
+        }
+    }
+}
+
+impl TcpListener {
+    /// Listen on `addr` (`host:port`; port 0 picks a free one).
+    pub fn bind(addr: &str) -> Result<TcpListener, io::Error> {
+        let bytes = addr.as_bytes()
+        let fd = unsafe {
+            shiba_rt_tcp_bind(bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(TcpListener { fd })
+    }
+    /// Wait for a connection, returning it and the peer's address.
+    pub fn accept(&self) -> Result<(TcpStream, SocketAddr), io::Error> {
+        let mut family: u8 = 0
+        let mut ip = [0u8; 16]
+        let mut port: u16 = 0
+        let view: &mut [u8] = &mut ip
+        let fd = unsafe {
+            shiba_rt_tcp_accept(
+                self.fd,
+                &mut family as *mut u8,
+                view.as_mut_ptr(),
+                &mut port as *mut u16,
+            )
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        let peer = SocketAddr::from_raw(family, &ip, port)
+        Ok((TcpStream { fd }, peer))
+    }
+    /// Listen on `addr`.
+    pub fn bind_addr(addr: SocketAddr) -> Result<TcpListener, io::Error> {
+        let text = addr.text()
+        TcpListener::bind(&text)
+    }
+    /// Wait up to `limit` for a connection; `None` when none arrived.
+    pub fn accept_timeout(&self, limit: Duration) -> Result<
+        Option<(TcpStream, SocketAddr)>,
+        io::Error,
+    > {
+        let mut family: u8 = 0
+        let mut ip = [0u8; 16]
+        let mut port: u16 = 0
+        let mut fd: i32 = -1
+        let view: &mut [u8] = &mut ip
+        let code = unsafe {
+            shiba_rt_tcp_accept_timeout(
+                self.fd,
+                milliseconds(limit),
+                &mut fd as *mut i32,
+                &mut family as *mut u8,
+                view.as_mut_ptr(),
+                &mut port as *mut u16,
+            )
+        }
+        if code < 0 {
+            return Err(io::Error::from_net_code(code))
+        }
+        if code == 0 {
+            return Ok(None)
+        }
+        Ok(Some((TcpStream { fd }, SocketAddr::from_raw(family, &ip, port))))
+    }
+    /// Make `accept` fail with `WouldBlock` instead of waiting.
+    pub fn set_nonblocking(&self, on: bool) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_net_set_nonblocking(self.fd, on as i32)
+        }
+        unit_result(code)
+    }
+    /// The address this listener is bound to.
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        socket_addr(self.fd, 0)
+    }
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl Drop for TcpListener {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_net_close(self.fd)
+        }
+    }
+}
+
+/// A descriptor a [`Poller`] found ready, under the token it was added with.
+#[derive(Clone, Copy, Debug)]
+pub struct Ready {
+    /// The token given to `Poller::add`.
+    pub token: usize
+    /// A read (or an `accept`) will not wait.
+    pub readable: bool
+    /// A write will not wait.
+    pub writable: bool
+    /// The peer closed its end: a read returns what is left, then 0.
+    pub closed: bool
+    /// An error is pending on the descriptor.
+    pub error: bool
+}
+
+/// Waits on many descriptors at once, so one thread can hold every idle
+/// connection and hand the ready ones to workers (`epoll` on Linux, `kqueue`
+/// on macOS and the BSDs). Level-triggered: a descriptor is reported by every
+/// `wait` for as long as it stays ready. Descriptors come from `fd()` on a
+/// `TcpListener`, `TcpStream` or `UdpSocket`, set non-blocking by the caller;
+/// one that is closed leaves the poller on its own.
+pub struct Poller { fd: i32 }
+
+impl Poller {
+    /// A poller watching nothing.
+    pub fn new() -> Result<Poller, io::Error> {
+        let fd = unsafe {
+            shiba_rt_poll_new()
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(Poller { fd })
+    }
+    /// Watch `fd` for the readiness asked for, reported as `token`.
+    pub fn add(&self, fd: i32, token: usize, readable: bool, writable: bool) -> Result<
+        (),
+        io::Error,
+    > {
+        self.control(fd, 0, token, readable, writable)
+    }
+    /// Change what `fd` is watched for, and its token.
+    pub fn modify(&self, fd: i32, token: usize, readable: bool, writable: bool) -> Result<
+        (),
+        io::Error,
+    > {
+        self.control(fd, 1, token, readable, writable)
+    }
+    /// Watch `fd` like `add`, but report it once, to one waiting thread, and
+    /// then not again until `rearm`: several threads can `wait_one` on one
+    /// poller and no two are handed the same descriptor.
+    pub fn add_once(&self, fd: i32, token: usize, readable: bool, writable: bool) -> Result<
+        (),
+        io::Error,
+    > {
+        self.control_bits(fd, 0, token, readable as i32 + writable as i32 * 2 + 4)
+    }
+    /// Watch a descriptor given to `add_once` again, once it has been reported.
+    pub fn rearm(&self, fd: i32, token: usize, readable: bool, writable: bool) -> Result<
+        (),
+        io::Error,
+    > {
+        self.control_bits(fd, 1, token, readable as i32 + writable as i32 * 2 + 4)
+    }
+    /// `wait` for one descriptor: `None` when `limit` passed first.
+    pub fn wait_one(&self, limit: Option<Duration>) -> Result<Option<Ready>, io::Error> {
+        let mut token = 0u64
+        let mut bits = 0u8
+        let timeout = match limit {
+            Some(limit) => milliseconds(limit)
+            None => -1
+        }
+        let count = unsafe {
+            shiba_rt_poll_wait(self.fd, &mut token as *mut u64, &mut bits as *mut u8, 1, timeout)
+        }
+        if count < 0 {
+            return Err(io::Error::from_net_code(count))
+        }
+        if count == 0 {
+            return Ok(None)
+        }
+        Ok(
+            Some(
+                Ready {
+                    token: token as usize,
+                    readable: (bits & 1) != 0,
+                    writable: (bits & 2) != 0,
+                    closed: (bits & 4) != 0,
+                    error: (bits & 8) != 0,
+                },
+            ),
+        )
+    }
+    /// A way for another thread to end a `wait`: `Waker::wake` makes `wait`
+    /// report `token` as readable until `Waker::reset` is called.
+    pub fn waker(&self, token: usize) -> Result<Waker, io::Error> {
+        let mut fds = [-1i32; 2]
+        let code = unsafe {
+            shiba_rt_poll_pipe(fds.as_mut_ptr())
+        }
+        if code < 0 {
+            return Err(io::Error::from_net_code(code))
+        }
+        let waker = Waker {
+            read: fds[0],
+            write: fds[1],
+        }
+        self.add(waker.read, token, true, false)?
+        Ok(waker)
+    }
+    /// Stop watching `fd`. One that is not watched is not an error.
+    pub fn remove(&self, fd: i32) -> Result<(), io::Error> {
+        self.control(fd, 2, 0, false, false)
+    }
+    /// Wait until something is ready or `limit` passes (`None` waits without
+    /// end), and put what is ready in `out`, cleared first: at most 256 a
+    /// call. On macOS a descriptor ready both ways is two entries.
+    pub fn wait(&self, out: &mut Vec<Ready>, limit: Option<Duration>) -> Result<usize, io::Error> {
+        out.clear()
+        let mut tokens = [0u64; 256]
+        let mut flags = [0u8; 256]
+        let timeout = match limit {
+            Some(limit) => milliseconds(limit)
+            None => -1
+        }
+        let count = unsafe {
+            shiba_rt_poll_wait(self.fd, tokens.as_mut_ptr(), flags.as_mut_ptr(), 256, timeout)
+        }
+        if count < 0 {
+            return Err(io::Error::from_net_code(count))
+        }
+        for index in 0..count as usize {
+            let bits = flags[index]
+            out.push(
+                Ready {
+                    token: tokens[index] as usize,
+                    readable: (bits & 1) != 0,
+                    writable: (bits & 2) != 0,
+                    closed: (bits & 4) != 0,
+                    error: (bits & 8) != 0,
+                },
+            )
+        }
+        Ok(count as usize)
+    }
+    fn control(&self, fd: i32, op: i32, token: usize, readable: bool, writable: bool) -> Result<
+        (),
+        io::Error,
+    > {
+        self.control_bits(fd, op, token, readable as i32 + writable as i32 * 2)
+    }
+    fn control_bits(&self, fd: i32, op: i32, token: usize, interest: i32) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_poll_ctl(self.fd, fd, op, interest, token as u64)
+        }
+        unit_result(code)
+    }
+}
+
+/// Wakes the [`Poller`] it came from (`Poller::waker`), from any thread.
+/// Share it in an `Arc`. Dropping it takes it off the poller.
+pub struct Waker {
+    read: i32
+    write: i32
+}
+
+impl Waker {
+    /// End the poller's current `wait`, or its next one.
+    pub fn wake(&self) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_poll_wake(self.write)
+        }
+        unit_result(code)
+    }
+    /// Forget every `wake` so far, once `wait` has reported the token.
+    pub fn reset(&self) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_poll_drain(self.read)
+        }
+        unit_result(code)
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_net_close(self.read)
+            shiba_rt_net_close(self.write)
+        }
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_net_close(self.fd)
+        }
+    }
+}
+
+/// Which halves of a connection `TcpStream::shutdown` closes.
+pub enum Shutdown {
+    /// No more reading.
+    Read
+    /// No more writing; the peer sees end of stream.
+    Write
+    /// Neither.
+    Both
+}
+
+/// A connected TCP socket.
+#[derive(Debug)]
+pub struct TcpStream { fd: i32 }
+
+impl TcpStream {
+    /// Connect to `addr` (`host:port`), trying each address it resolves to.
+    pub fn connect(addr: &str) -> Result<TcpStream, io::Error> {
+        let bytes = addr.as_bytes()
+        let fd = unsafe {
+            shiba_rt_tcp_connect(bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(TcpStream { fd })
+    }
+    /// Connect to `addr`.
+    pub fn connect_addr(addr: SocketAddr) -> Result<TcpStream, io::Error> {
+        let text = addr.text()
+        TcpStream::connect(&text)
+    }
+    /// Connect to the first address `addr` names that answers, giving up after
+    /// `limit` in total. `addr` is a `SocketAddr`, a `host:port` string, or a
+    /// `(host, port)` pair.
+    pub fn connect_timeout<A>(addr: A, limit: Duration) -> Result<
+        TcpStream,
+        io::Error,
+    > where A: ToSocketAddrs {
+        let addresses = addr.to_socket_addrs()?
+        if addresses.len() == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no addresses to connect to"))
+        }
+        let start = Instant::now()
+        let mut last = io::Error::new(io::ErrorKind::TimedOut, "connection timed out")
+        for index in 0..addresses.len() {
+            let mut remaining = match limit.checked_sub(start.elapsed()) {
+                Some(left) => left
+                None => Duration::zero()
+            }
+            if remaining.is_zero() {
+                remaining = Duration::from_millis(1)
+            }
+            match TcpStream::connect_addr_timeout(addresses[index], remaining) {
+                Ok(stream) => {
+                    return Ok(stream)
+                }
+                Err(error) => {
+                    last = error
+                }
+            }
+        }
+        Err(last)
+    }
+    /// Connect to the one numeric `addr`, giving up after `limit`.
+    fn connect_addr_timeout(addr: SocketAddr, limit: Duration) -> Result<TcpStream, io::Error> {
+        let raw = addr.bytes()
+        let ip: &[u8] = &raw
+        let fd = unsafe {
+            shiba_rt_tcp_connect_timeout(addr.family, ip.as_ptr(), addr.port, milliseconds(limit))
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(TcpStream { fd })
+    }
+    /// Start connecting to `addr` without waiting; `finish_connect` waits.
+    /// Meanwhile another thread may `shutdown` a `try_clone` of the stream
+    /// to abandon the connect, which `finish_connect` then reports as
+    /// `ConnectionAborted`.
+    pub fn begin_connect(addr: SocketAddr) -> Result<TcpStream, io::Error> {
+        let raw = addr.bytes()
+        let ip: &[u8] = &raw
+        let fd = unsafe {
+            shiba_rt_tcp_connect_start(addr.family, ip.as_ptr(), addr.port)
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(TcpStream { fd })
+    }
+    /// Wait for the connect `begin_connect` started, at most `limit` (`None`:
+    /// as long as it takes; `TimedOut` past it), and make the stream blocking.
+    pub fn finish_connect(&self, limit: Option<Duration>) -> Result<(), io::Error> {
+        let millis = match limit {
+            Some(limit) => milliseconds(limit)
+            None => -1
+        }
+        let code = unsafe {
+            shiba_rt_tcp_connect_finish(self.fd, millis)
+        }
+        unit_result(code)
+    }
+    /// Turn Nagle's algorithm off (on) or on (off).
+    pub fn set_nodelay(&self, on: bool) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_net_set_nodelay(self.fd, on as i32)
+        }
+        unit_result(code)
+    }
+    /// Whether Nagle's algorithm is off.
+    pub fn nodelay(&self) -> Result<bool, io::Error> {
+        let code = unsafe {
+            shiba_rt_net_nodelay(self.fd)
+        }
+        if code < 0 {
+            return Err(io::Error::from_net_code(code))
+        }
+        Ok(code != 0)
+    }
+    /// Read up to `buffer.len()` bytes without taking them out of the stream.
+    pub fn peek(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_peek(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+    /// A second handle on the same connection.
+    pub fn try_clone(&self) -> Result<TcpStream, io::Error> {
+        let fd = unsafe {
+            shiba_rt_net_dup(self.fd)
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(TcpStream { fd })
+    }
+    /// Make reads time out after `timeout` (`None`: block forever) with
+    /// `WouldBlock`; a zero duration is `InvalidInput`.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        set_timeout(self.fd, 0, timeout)
+    }
+    /// Make writes time out after `timeout` (`None`: block forever) with
+    /// `WouldBlock`; a zero duration is `InvalidInput`.
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        set_timeout(self.fd, 1, timeout)
+    }
+    /// Make reads and writes fail with `WouldBlock` instead of waiting.
+    pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_net_set_nonblocking(self.fd, nonblocking as i32)
+        }
+        unit_result(code)
+    }
+    /// Close the reading half, the writing half, or both.
+    pub fn shutdown(&self, how: Shutdown) -> Result<(), io::Error> {
+        let mode = match how {
+            Shutdown::Read => {
+                0
+            }
+            Shutdown::Write => {
+                1
+            }
+            Shutdown::Both => {
+                2
+            }
+        }
+        let code = unsafe {
+            shiba_rt_net_shutdown(self.fd, mode)
+        }
+        if code < 0 {
+            return Err(io::Error::from_net_code(code))
+        }
+        Ok(())
+    }
+    /// Send `len` bytes of `file` starting at `offset`, or as many as the
+    /// file has: how many went. The kernel copies them (`sendfile` on Linux
+    /// and macOS; a read and write loop elsewhere, or for a file it will not
+    /// take), and the file's own position is not moved.
+    pub fn send_file(&self, file: &File, offset: u64, len: u64) -> Result<u64, io::Error> {
+        let sent = unsafe {
+            shiba_rt_net_send_file(self.fd, file.fd(), offset as i64, len)
+        }
+        if sent < 0 {
+            return Err(io::Error::from_net_code(sent as i32))
+        }
+        Ok(sent as u64)
+    }
+    /// The address of the remote end.
+    pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
+        socket_addr(self.fd, 1)
+    }
+    /// The address of the local end.
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        socket_addr(self.fd, 0)
+    }
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Send every byte of `bytes` on the socket, looping over short sends and
+    /// `EINTR`. The socket counterpart of `io::try_write`, which takes a file
+    /// descriptor and so cannot write to a Windows socket.
+    pub fn send_all(&self, bytes: &[u8]) -> Result<(), io::Error> {
+        let mut at = 0
+        while at < bytes.len() {
+            let count = unsafe {
+                shiba_rt_net_send(self.fd, bytes.slice(at, bytes.len()).as_ptr(), bytes.len() - at)
+            }
+            if count < 0 {
+                let error = io::Error::from_net_code(count as i32)
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue
+                }
+                return Err(error)
+            }
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"))
+            }
+            at += count as usize
+        }
+        Ok(())
+    }
+}
+
+impl io::Read for TcpStream {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_recv(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+}
+
+impl io::Write for TcpStream {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_send(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+}
+
+impl<'a> io::Read for &'a TcpStream {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_recv(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+}
+
+impl<'a> io::Write for &'a TcpStream {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_send(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+}
+
+/// Set the read (`which == 0`) or write timeout of `fd`.
+fn set_timeout(fd: i32, which: i32, timeout: Option<Duration>) -> Result<(), io::Error> {
+    let code = match timeout {
+        Some(limit) => {
+            if limit.is_zero() {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidInput, "cannot set a 0 duration timeout"),
+                )
+            }
+            // Past what a `timeval` holds (68 years): no timeout.
+            if limit.as_secs() > 2147483647 {
+                unsafe {
+                    shiba_rt_net_set_timeout(fd, which, 0, 0)
+                }
+            } else {
+                unsafe {
+                    shiba_rt_net_set_timeout(fd, which, limit.as_secs(), limit.subsec_nanos())
+                }
+            }
+        }
+        None => {
+            unsafe {
+                shiba_rt_net_set_timeout(fd, which, 0, 0)
+            }
+        }
+    }
+    unit_result(code)
+}
+
+/// `Ok` for a code of 0, else the error a negative errno names.
+fn unit_result(code: i32) -> Result<(), io::Error> {
+    if code < 0 {
+        return Err(io::Error::from_net_code(code))
+    }
+    Ok(())
+}
+
+/// Every address `host` resolves to, with `port`.
+pub fn lookup_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, io::Error> {
+    let bytes = host.as_bytes()
+    // 32 addresses of 20 bytes: a family byte, 16 address bytes, a port.
+    let mut out = [0u8; 640]
+    let count = unsafe {
+        shiba_rt_lookup_host(bytes.as_ptr(), bytes.len(), port, out.as_mut_ptr(), 32)
+    }
+    if count < 0 {
+        return Err(io::Error::from_net_code(count))
+    }
+    let mut list = Vec::new()
+    let mut index = 0
+    while index < count as usize {
+        let at = index * 20
+        let mut ip = [0u8; 16]
+        let mut offset = 0
+        while offset < 16 {
+            ip[offset] = out[at + 1 + offset]
+            offset += 1
+        }
+        list.push(SocketAddr::from_raw(out[at], &ip, port))
+        index += 1
+    }
+    Ok(list)
+}
+
+/// A type that names one or more socket addresses.
+pub trait ToSocketAddrs {
+    /// Every address `self` names, or why it could not be resolved.
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error>
+}
+
+impl ToSocketAddrs for SocketAddr {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        let mut out: Vec<SocketAddr> = Vec::new()
+        out.push(*self)
+        Ok(out)
+    }
+}
+
+impl ToSocketAddrs for &str {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        // A numeric address needs no lookup.
+        if let Ok(addr) = SocketAddr::parse(*self) {
+            let mut out: Vec<SocketAddr> = Vec::new()
+            out.push(addr)
+            return Ok(out)
+        }
+        let (host, port) = split_host_port(*self).ok_or_else(
+            fn() { io::Error::new(io::ErrorKind::InvalidInput, "invalid socket address") },
+        )?
+        lookup_host(host, port)
+    }
+}
+
+impl ToSocketAddrs for &String {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        let text: &str = self.as_str()
+        text.to_socket_addrs()
+    }
+}
+
+impl ToSocketAddrs for (&str, u16) {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        let (host, port) = *self
+        lookup_host(host, port)
+    }
+}
+
+/// The host and port of `text`, which is `host:port` or `[host]:port`.
+fn split_host_port(text: &str) -> Option<(&str, u16)> {
+    let colon = text.rfind(":")?
+    let port = text.slice_from(colon + 1).parse::<u16>().ok()?
+    let mut host = text.slice_range(0, colon)
+    if host.starts_with("[") && host.ends_with("]") {
+        host = host.slice_range(1, host.len() - 1)
+    }
+    if host.is_empty() {
+        return None
+    }
+    Some((host, port))
+}
+
+/// `limit` in whole milliseconds, rounded up so a short wait is never zero.
+fn milliseconds(limit: Duration) -> i32 {
+    let millis = limit.saturating_millis_ceil()
+    if millis > 2147483647 {
+        return 2147483647
+    }
+    millis as i32
+}
+
+impl Drop for TcpStream {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_net_close(self.fd)
+        }
+    }
+}
+
+/// A UDP socket.
+pub struct UdpSocket { fd: i32 }
+
+impl Debug for UdpSocket {
+    fn fmt(&self, f: &mut Formatter) {
+        match self.local_addr() {
+            Ok(addr) => f.write_str(&format("UdpSocket {{ addr: {addr}, fd: {} }}", self.fd))
+            Err(_) => f.write_str(&format("UdpSocket {{ fd: {} }}", self.fd))
+        }
+    }
+}
+
+impl UdpSocket {
+    /// Bind to `addr` (`host:port`; port 0 picks a free one).
+    pub fn bind(addr: &str) -> Result<UdpSocket, io::Error> {
+        let bytes = addr.as_bytes()
+        let fd = unsafe {
+            shiba_rt_udp_bind(bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(io::Error::from_net_code(fd))
+        }
+        Ok(UdpSocket { fd })
+    }
+    /// Send to and receive from the first address `addr` names that connects.
+    pub fn connect<A>(&self, addr: A) -> Result<(), io::Error> where A: ToSocketAddrs {
+        let addresses = addr.to_socket_addrs()?
+        let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no addresses to connect to")
+        for index in 0..addresses.len() {
+            let to = addresses[index]
+            let raw = to.bytes()
+            let ip: &[u8] = &raw
+            let code = unsafe {
+                shiba_rt_udp_connect(self.fd, to.family, ip.as_ptr(), to.port)
+            }
+            if code == 0 {
+                return Ok(())
+            }
+            last = io::Error::from_net_code(code)
+        }
+        Err(last)
+    }
+    /// Send one datagram to the connected address.
+    pub fn send(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_send(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+    /// Receive one datagram from the connected address.
+    pub fn recv(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_net_recv(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        count_result(count)
+    }
+    /// The address this socket is connected to.
+    pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
+        socket_addr(self.fd, 1)
+    }
+    /// Send `buffer` as one datagram to `addr` (`host:port`).
+    pub fn send_to(&self, buffer: &[u8], addr: &str) -> Result<usize, io::Error> {
+        let text = addr.as_bytes()
+        let count = unsafe {
+            shiba_rt_udp_send_to_str(
+                self.fd,
+                buffer.as_ptr(),
+                buffer.len(),
+                text.as_ptr(),
+                text.len(),
+            )
+        }
+        count_result(count)
+    }
+    /// Send `buffer` as one datagram to `addr`.
+    pub fn send_to_addr(&self, buffer: &[u8], addr: SocketAddr) -> Result<usize, io::Error> {
+        let raw = addr.bytes()
+        let ip: &[u8] = &raw
+        let count = unsafe {
+            shiba_rt_udp_send_to(
+                self.fd,
+                buffer.as_ptr(),
+                buffer.len(),
+                addr.family,
+                ip.as_ptr(),
+                addr.port,
+            )
+        }
+        count_result(count)
+    }
+    /// Receive one datagram into `buffer`, returning its length and sender.
+    pub fn recv_from(&self, buffer: &mut [u8]) -> Result<(usize, SocketAddr), io::Error> {
+        let mut family: u8 = 0
+        let mut ip = [0u8; 16]
+        let mut port: u16 = 0
+        let view: &mut [u8] = &mut ip
+        let count = unsafe {
+            shiba_rt_udp_recv_from(
+                self.fd,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut family as *mut u8,
+                view.as_mut_ptr(),
+                &mut port as *mut u16,
+            )
+        }
+        let length = count_result(count)?
+        let from = SocketAddr::from_raw(family, &ip, port)
+        Ok((length, from))
+    }
+    /// Join the IPv4 multicast group `group`, on `interface`.
+    pub fn join_multicast_v4(&self, group: Ipv4Addr, interface: Ipv4Addr) -> Result<(), io::Error> {
+        let group_octets = group.octets()
+        let interface_octets = interface.octets()
+        let code = unsafe {
+            shiba_rt_udp_join_multicast(self.fd, group_octets.as_ptr(), interface_octets.as_ptr())
+        }
+        unit_result(code)
+    }
+    /// Allow sending to a broadcast address.
+    pub fn set_broadcast(&self, on: bool) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_udp_set_broadcast(self.fd, on as i32)
+        }
+        unit_result(code)
+    }
+    /// Whether multicast datagrams loop back to this host.
+    pub fn set_multicast_loop_v4(&self, on: bool) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_udp_set_multicast_loop(self.fd, on as i32)
+        }
+        unit_result(code)
+    }
+    /// Make reads time out after `timeout` (`None`: block forever).
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
+        set_timeout(self.fd, 0, timeout)
+    }
+    /// The address this socket is bound to.
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        socket_addr(self.fd, 0)
+    }
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl Drop for UdpSocket {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_net_close(self.fd)
+        }
+    }
+}
+
+/// The connections a listener accepts, one per `next`; it never ends.
+pub struct Incoming<'a> { listener: &'a TcpListener }
+
+impl<'a> Iterator for Incoming<'a> {
+    type Item = Result<TcpStream, io::Error>
+    fn next(&mut self) -> Option<Result<TcpStream, io::Error>> {
+        match self.listener.accept() {
+            Ok((stream, _)) => {
+                Some(Ok(stream))
+            }
+            Err(error) => {
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+impl TcpListener {
+    /// The connections as they arrive: `for stream in listener.incoming()`.
+    pub fn incoming(&self) -> Incoming {
+        Incoming { listener: self }
+    }
+}
+
+// ---- worker-pool server ---------------------------------------------------
+/// What a [`Service`] wants done with a connection once `serve` returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Wait for the peer to send more, then call `serve` again.
+    Keep
+    /// Drop the connection.
+    Close
+}
+
+/// What a [`Server`] runs on its workers: `on_open` once per accepted socket,
+/// then `on_readable` each time the connection has something to read. Both may
+/// block; one that will for long (a download, a child process, a long poll)
+/// calls [`detach`] first so the pool is not short a worker meanwhile.
+pub trait Service {
+    /// A connection's state between requests. It owns the `TcpStream`: the
+    /// server watches that descriptor, and dropping the state closes it.
+    type Conn
+    /// Take an accepted, blocking socket: its state, or `None` to refuse it.
+    /// A handshake belongs here.
+    fn on_open(&self, stream: TcpStream, peer: SocketAddr) -> Option<Self::Conn>
+    /// The connection is readable (or `has_input`): read one request, answer.
+    fn on_readable(&self, conn: &mut Self::Conn) -> Step
+    /// Whether `conn` holds input it has already taken off the socket, which
+    /// no readiness will announce: `on_readable` is then called again at once.
+    fn has_input(&self, conn: &Self::Conn) -> bool {
+        false
+    }
+}
+
+/// A [`Service`] that is one function over the socket itself.
+pub struct FnService<F> { handler: F }
+
+impl<F> Service for FnService<F> where F: Fn(&mut TcpStream) -> Step {
+    type Conn = TcpStream
+    fn on_open(&self, stream: TcpStream, peer: SocketAddr) -> Option<TcpStream> {
+        Some(stream)
+    }
+    fn on_readable(&self, conn: &mut TcpStream) -> Step {
+        let handler = &self.handler
+        handler(conn)
+    }
+}
+
+/// The poller token of the listener, of the waker, and the first of a slot.
+const LISTENER: usize = 0
+
+const WAKER: usize = 1
+
+const FIRST_SLOT: usize = 2
+
+/// No slot yet: the connection has not been parked.
+const NO_SLOT: usize = usize::MAX
+
+/// A parked connection, or the place of one being served.
+struct Slot<C> {
+    conn: Option<C>
+    fd: i32
+    generation: u32
+    /// Whether `fd` has been added to the poller.
+    armed: bool
+    seen: Instant
+}
+
+struct Table<C> {
+    slots: Vec<Slot<C>>
+    free: Vec<usize>
+    /// Connections accepted and not yet dropped.
+    open: usize
+    /// Whether the listener is armed; not while `open` is at the limit.
+    listening: bool
+    swept: Instant
+}
+
+/// What the workers of one server share.
+struct Shared<S, C> {
+    service: S
+    listener: TcpListener
+    poller: Poller
+    waker: Waker
+    table: Mutex<Table<C>>
+    threads: Mutex<Vec<thread::JoinHandle<()>>>
+    stop: AtomicBool
+    limit: usize
+    idle: Option<Duration>
+    tick: Duration
+}
+
+/// A worker's place in its pool, found by `detach` through a per-thread slot.
+struct Seat {
+    detached: bool
+    replace: Box<dyn Fn()>
+}
+
+/// Take the calling worker out of its [`Server`]'s pool for the rest of the
+/// `on_open` or `on_readable` it is in: another worker is started in its place now,
+/// and this thread ends when the call returns (the connection is kept or
+/// closed as usual). Call it before work that waits for long, so slow
+/// requests cannot hold every worker. False, and nothing happens, on a thread
+/// that is not a server worker.
+pub fn detach() -> bool {
+    let raw = unsafe {
+        shiba_rt_net_worker()
+    } as *mut Seat
+    if raw as usize == 0 {
+        return false
+    }
+    let seat = unsafe {
+        &mut *raw
+    }
+    if !seat.detached {
+        seat.detached = true
+        let replace = &seat.replace
+        replace()
+    }
+    true
+}
+
+/// A TCP server on a fixed pool of workers. Idle connections wait in one
+/// [`Poller`]; a worker takes one that became readable, runs the blocking
+/// [`Service::on_readable`] on it, and parks it again. So a thousand kept-alive
+/// connections cost no threads, and no more requests compute at once than
+/// there are workers.
+pub struct Server<S> {
+    listener: TcpListener
+    service: S
+    workers: usize
+    limit: usize
+    idle: Option<Duration>
+}
+
+impl<F> Server<FnService<F>> where F: Fn(&mut TcpStream) -> Step + Send + Sync + Static {
+    /// A server that calls `handler` each time a connection is readable.
+    pub fn with_fn(listener: TcpListener, handler: F) -> Server<FnService<F>> {
+        Server::new(listener, FnService { handler })
+    }
+}
+
+impl<S, C> Server<S> where S: Service<Conn = C> + Send + Sync + Static, C: Send + Static {
+    /// A server for `listener`: a worker per CPU, 1,024 connections, idle
+    /// ones closed after 60 s.
+    pub fn new(listener: TcpListener, service: S) -> Server<S> {
+        Server {
+            listener,
+            service,
+            workers: thread::available_parallelism(),
+            limit: 1024,
+            idle: Some(Duration::from_secs(60)),
+        }
+    }
+    /// How many workers wait for requests (at least one). Detached workers
+    /// are extra.
+    pub fn workers(self, count: usize) -> Server<S> {
+        let mut this = self
+        this.workers = if count == 0 {
+            1
+        } else {
+            count
+        }
+        this
+    }
+    /// The most connections open at once; past it new ones wait in the
+    /// listener's backlog.
+    pub fn max_connections(self, count: usize) -> Server<S> {
+        let mut this = self
+        this.limit = if count == 0 {
+            1
+        } else {
+            count
+        }
+        this
+    }
+    /// Close a connection that has sent nothing for `limit`; `None` keeps it.
+    pub fn idle_timeout(self, limit: Option<Duration>) -> Server<S> {
+        let mut this = self
+        this.idle = limit
+        this
+    }
+    /// Start the workers and return at once.
+    pub fn start(self) -> Result<ServerHandle<S, C>, io::Error> {
+        let poller = Poller::new()?
+        let waker = poller.waker(WAKER)?
+        self.listener.set_nonblocking(true)?
+        poller.add_once(self.listener.fd(), LISTENER, true, false)?
+        // Often enough to close an idle connection within a quarter of its
+        // limit, and to give a resting worker's kept memory back.
+        let mut tick = Duration::from_secs(5)
+        if let Some(limit) = self.idle {
+            let quarter = limit.saturating_nanos() / 4
+            if quarter < tick.as_nanos_u64() {
+                tick = Duration::from_nanos(
+                    if quarter < 10000000 {
+                        10000000
+                    } else {
+                        quarter
+                    },
+                )
+            }
+        }
+        let count = self.workers
+        let shared = Arc::new(
+            Shared {
+                service: self.service,
+                listener: self.listener,
+                poller,
+                waker,
+                table: Mutex::new(
+                    Table {
+                        slots: Vec::new(),
+                        free: Vec::new(),
+                        open: 0,
+                        listening: true,
+                        swept: Instant::now(),
+                    },
+                ),
+                threads: Mutex::new(Vec::new()),
+                stop: AtomicBool::new(false),
+                limit: self.limit,
+                idle: self.idle,
+                tick,
+            },
+        )
+        for _ in 0..count {
+            start_worker(&shared)
+        }
+        Ok(ServerHandle { shared })
+    }
+    /// Serve until a [`ServerHandle::shutdown`] that nobody can call: forever.
+    /// Use `start` to keep the handle.
+    pub fn run(self) -> Result<(), io::Error> {
+        let handle = self.start()?
+        handle.join()
+        Ok(())
+    }
+}
+
+/// A running [`Server`]. Dropping it leaves the server running.
+pub struct ServerHandle<S, C> { shared: Arc<Shared<S, C>> }
+
+impl<S, C> Clone for ServerHandle<S, C> {
+    fn clone(&self) -> ServerHandle<S, C> {
+        ServerHandle { shared: self.shared.clone() }
+    }
+}
+
+impl<S, C> ServerHandle<S, C> where S: Service<Conn = C> + Send + Sync + Static, C: Send + Static {
+    /// Stop accepting and stop the workers, each after the request it is in;
+    /// from any thread. `join` waits for them.
+    pub fn shutdown(&self) {
+        let state = self.shared.get()
+        state.stop.store(true)
+        let _ = state.waker.wake()
+    }
+    /// Wait for every worker to end, detached ones too, then drop the
+    /// connections that were idle.
+    pub fn join(self) {
+        let state = self.shared.get()
+        loop {
+            let next = state.threads.lock().deref_mut().pop()
+            match next {
+                Some(worker) => {
+                    let _ = worker.join()
+                }
+                None => break
+            }
+        }
+        let parked = mem::replace(&mut state.table.lock().deref_mut().slots, Vec::new())
+        drop(parked)
+    }
+    /// The address the server listens on.
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.shared.get().listener.local_addr()
+    }
+    /// Connections open now: idle ones and those being served.
+    pub fn connections(&self) -> usize {
+        self.shared.get().table.lock().deref_mut().open
+    }
+}
+
+/// Start one worker, and forget the ones that have ended.
+fn start_worker<S, C>(
+    shared: &Arc<Shared<S, C>>,
+) where S: Service<Conn = C> + Send + Sync + Static, C: Send + Static {
+    let state = shared.get()
+    if state.stop.load() {
+        return
+    }
+    let mine = shared.clone()
+    let handle = thread::spawn(move fn() { work(mine) })
+    let mut held = state.threads.lock()
+    let threads = held.deref_mut()
+    let mut index = 0
+    while index < threads.len() {
+        if threads[index].is_finished() {
+            let _ = threads.swap_remove(index).join()
+        } else {
+            index += 1
+        }
+    }
+    threads.push(handle)
+}
+
+/// One worker: wait for a ready descriptor, deal with it, again.
+fn work<S, C>(
+    shared: Arc<Shared<S, C>>,
+) where S: Service<Conn = C> + Send + Sync + Static, C: Send + Static {
+    let state = shared.get()
+    let again = shared.clone()
+    let mut seat = Seat {
+        detached: false,
+        replace: Box::new(move fn() { start_worker(&again) }),
+    }
+    unsafe {
+        shiba_rt_net_set_worker(&mut seat as *mut Seat as *mut u8)
+    }
+    // A handler that panics ends its connection, not its worker.
+    let mut serving = Serving {
+        conn: None,
+        slot: NO_SLOT,
+        open: false,
+    }
+    loop {
+        let panicked = {
+            let mut events: thread::Contained = Box::new(fn() { serve(state, &seat, &mut serving) })
+            thread::contain(&mut events)
+        }
+        if !panicked {
+            break
+        }
+        drop(serving.conn.take())
+        if serving.open {
+            serving.open = false
+            release(state, serving.slot)
+        }
+        if seat.detached {
+            break
+        }
+    }
+    unsafe {
+        shiba_rt_net_set_worker(ptr::null_mut())
+    }
+}
+
+/// The connection a worker is serving, kept where a panic in its handler
+/// leaves it to be closed.
+struct Serving<C> {
+    conn: Option<C>
+    slot: usize
+    /// The connection is counted open and nothing has released it yet.
+    open: bool
+}
+
+/// A worker's events, until the server stops or the worker detaches.
+fn serve<S, C>(
+    state: &Shared<S, C>,
+    seat: &Seat,
+    serving: &mut Serving<C>,
+) where S: Service<Conn = C> {
+    // Whether this worker has rested (and given its kept memory back) since
+    // its last event; then only the idle limit makes it wake.
+    let mut rested = false
+    loop {
+        if state.stop.load() {
+            break
+        }
+        let limit = if rested && state.idle.is_none() {
+            None
+        } else {
+            Some(state.tick)
+        }
+        match state.poller.wait_one(limit) {
+            Err(_) => break
+            Ok(None) => {
+                sweep(state)
+                if !rested {
+                    rested = true
+                    unsafe {
+                        shiba_rt_alloc_trim(0)
+                    }
+                }
+            }
+            Ok(Some(ready)) => {
+                rested = false
+                if ready.token == LISTENER {
+                    accept(state, serving)
+                } else if ready.token != WAKER {
+                    readable(state, ready.token, serving)
+                }
+            }
+        }
+        if seat.detached {
+            break
+        }
+    }
+}
+
+/// Take one connection off the listener and arm it for the next.
+fn accept<S, C>(state: &Shared<S, C>, serving: &mut Serving<C>) where S: Service<Conn = C> {
+    let accepted = state.listener.accept()
+    let mut again = false
+    {
+        let mut held = state.table.lock()
+        let table = held.deref_mut()
+        if accepted.is_ok() {
+            table.open += 1
+        }
+        if table.open < state.limit {
+            again = true
+        } else {
+            table.listening = false
+        }
+    }
+    let pair = match accepted {
+        Ok(pair) => Some(pair)
+        Err(why) => {
+            // Out of descriptors, say: do not spin on a listener that stays ready.
+            match why.kind() {
+                io::ErrorKind::WouldBlock => {}
+                _ => thread::sleep(Duration::from_millis(10))
+            }
+            None
+        }
+    }
+    if again {
+        let _ = state.poller.rearm(state.listener.fd(), LISTENER, true, false)
+    }
+    if let Some((stream, peer)) = pair {
+        // macOS hands the listener's non-blocking mode on.
+        let _ = stream.set_nonblocking(false)
+        let fd = stream.fd()
+        serving.slot = NO_SLOT
+        serving.open = true
+        match state.service.on_open(stream, peer) {
+            Some(conn) => drive(state, conn, fd, NO_SLOT, false, serving)
+            None => {
+                serving.open = false
+                release(state, NO_SLOT)
+            }
+        }
+    }
+}
+
+/// The connection behind `token` is readable: serve it, unless an idle sweep
+/// or another event took it first.
+fn readable<S, C>(
+    state: &Shared<S, C>,
+    token: usize,
+    serving: &mut Serving<C>,
+) where S: Service<Conn = C> {
+    let index = (token as u64 & 4294967295) as usize - FIRST_SLOT
+    let generation = ((token as u64) >> 32) as u32
+    let mut fd = -1
+    let conn = {
+        let mut held = state.table.lock()
+        let table = held.deref_mut()
+        if index < table.slots.len() && table.slots[index].generation == generation {
+            fd = table.slots[index].fd
+            table.slots[index].conn.take()
+        } else {
+            None
+        }
+    }
+    if let Some(conn) = conn {
+        serving.slot = index
+        serving.open = true
+        drive(state, conn, fd, index, true, serving)
+    }
+}
+
+/// Serve `conn` while it has input (`ready`: the socket does), then park it.
+fn drive<S, C>(
+    state: &Shared<S, C>,
+    conn: C,
+    fd: i32,
+    slot: usize,
+    ready: bool,
+    serving: &mut Serving<C>,
+) where S: Service<Conn = C> {
+    serving.conn = Some(conn)
+    let mut ready = ready
+    loop {
+        let step = match serving.conn.as_mut() {
+            Some(conn) => {
+                if state.stop.load() || !(ready || state.service.has_input(conn)) {
+                    break
+                }
+                ready = false
+                state.service.on_readable(conn)
+            }
+            None => break
+        }
+        if let Step::Close = step {
+            drop(serving.conn.take())
+            serving.open = false
+            release(state, slot)
+            return
+        }
+    }
+    // Parked or lost from here on: no handler runs again.
+    serving.open = false
+    let Some(conn) = serving.conn.take() else {
+        return
+    }
+    let mut armed = false
+    let mut index = slot
+    let mut token = 0u64
+    {
+        let mut held = state.table.lock()
+        let table = held.deref_mut()
+        if index == NO_SLOT {
+            index = match table.free.pop() {
+                Some(free) => free
+                None => {
+                    table.slots.push(
+                        Slot {
+                            conn: None,
+                            fd,
+                            generation: 0,
+                            armed: false,
+                            seen: Instant::now(),
+                        },
+                    )
+                    table.slots.len() - 1
+                }
+            }
+        }
+        let place = &mut table.slots[index]
+        armed = place.armed
+        place.armed = true
+        place.fd = fd
+        place.seen = Instant::now()
+        place.conn = Some(conn)
+        token = (index + FIRST_SLOT) as u64 | ((place.generation as u64) << 32)
+    }
+    // Armed only now: the event must find the connection in its slot.
+    let watched = if armed {
+        state.poller.rearm(fd, token as usize, true, false)
+    } else {
+        state.poller.add_once(fd, token as usize, true, false)
+    }
+    if watched.is_err() {
+        let lost = state.table.lock().deref_mut().slots[index].conn.take()
+        if lost.is_some() {
+            drop(lost)
+            release(state, index)
+        }
+    }
+}
+
+/// A connection is gone: free its slot, and listen again if it was the one
+/// that had the server at its limit.
+fn release<S, C>(state: &Shared<S, C>, slot: usize) where S: Service<Conn = C> {
+    let mut again = false
+    {
+        let mut held = state.table.lock()
+        let table = held.deref_mut()
+        if slot != NO_SLOT {
+            let place = &mut table.slots[slot]
+            place.generation += 1
+            place.armed = false
+            table.free.push(slot)
+        }
+        table.open -= 1
+        if !table.listening {
+            table.listening = true
+            again = true
+        }
+    }
+    if again {
+        let _ = state.poller.rearm(state.listener.fd(), LISTENER, true, false)
+    }
+}
+
+/// Close the connections that have been parked for longer than the idle
+/// limit; one worker a tick does it.
+fn sweep<S, C>(state: &Shared<S, C>) where S: Service<Conn = C> {
+    let limit = match state.idle {
+        Some(limit) => limit.saturating_nanos()
+        None => return
+    }
+    let mut closed: Vec<C> = Vec::new()
+    let mut again = false
+    {
+        let mut held = state.table.lock()
+        let table = held.deref_mut()
+        let now = Instant::now()
+        if now.duration_since(table.swept).as_nanos_u64() < state.tick.as_nanos_u64() / 2 {
+            return
+        }
+        table.swept = now
+        for index in 0..table.slots.len() {
+            let place = &mut table.slots[index]
+            if place.conn.is_some() && now.duration_since(place.seen).as_nanos_u64() >= limit {
+                if let Some(conn) = place.conn.take() {
+                    closed.push(conn)
+                }
+                place.generation += 1
+                place.armed = false
+                table.free.push(index)
+                table.open -= 1
+            }
+        }
+        if closed.len() > 0 && !table.listening {
+            table.listening = true
+            again = true
+        }
+    }
+    drop(closed)
+    if again {
+        let _ = state.poller.rearm(state.listener.fd(), LISTENER, true, false)
+    }
+}
+
+/// What parsing an address failed with, as Rust's `AddrParseError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddrParseError {
+    /// Whether a socket address, rather than an IP address, was parsed.
+    socket: bool
+}
+
+impl AddrParseError {
+    /// The error an IP address's parse gives.
+    pub(package) fn ip() -> AddrParseError {
+        AddrParseError { socket: false }
+    }
+    /// The error a socket address's parse gives.
+    pub(package) fn socket() -> AddrParseError {
+        AddrParseError { socket: true }
+    }
+}
+
+impl Display for AddrParseError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.socket {
+            formatter.pad("invalid socket address syntax")
+        } else {
+            formatter.pad("invalid IP address syntax")
+        }
+    }
+}
+
+impl Error for AddrParseError {}
+
+impl FromStr for Ipv4Addr {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<Ipv4Addr, AddrParseError> {
+        match Ipv4Addr::parse(text) {
+            Some(address) => Ok(address)
+            None => Err(AddrParseError::ip())
+        }
+    }
+}
+
+impl FromStr for Ipv6Addr {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<Ipv6Addr, AddrParseError> {
+        match Ipv6Addr::parse(text) {
+            Some(address) => Ok(address)
+            None => Err(AddrParseError::ip())
+        }
+    }
+}
+
+impl FromStr for IpAddr {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<IpAddr, AddrParseError> {
+        match IpAddr::parse(text) {
+            Some(address) => Ok(address)
+            None => Err(AddrParseError::ip())
+        }
+    }
+}
+
+impl FromStr for SocketAddr {
+    type Err = AddrParseError
+    fn from_str(text: &str) -> Result<SocketAddr, AddrParseError> {
+        match SocketAddr::parse(text) {
+            Ok(address) => Ok(address)
+            Err(_) => Err(AddrParseError::socket())
+        }
+    }
+}
+
+impl From<[u8; 4]> for Ipv4Addr {
+    fn from(octets: [u8; 4]) -> Ipv4Addr {
+        Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3])
+    }
+}
+
+impl From<[u16; 8]> for Ipv6Addr {
+    fn from(segments: [u16; 8]) -> Ipv6Addr {
+        Ipv6Addr::new(segments)
+    }
+}
+
+impl From<[u8; 16]> for Ipv6Addr {
+    fn from(octets: [u8; 16]) -> Ipv6Addr {
+        Ipv6Addr::from_bytes(&octets)
+    }
+}
+
+impl From<Ipv4Addr> for IpAddr {
+    fn from(address: Ipv4Addr) -> IpAddr {
+        IpAddr::V4(address)
+    }
+}
+
+impl From<Ipv6Addr> for IpAddr {
+    fn from(address: Ipv6Addr) -> IpAddr {
+        IpAddr::V6(address)
+    }
+}
+
+impl From<[u8; 4]> for IpAddr {
+    fn from(octets: [u8; 4]) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(octets))
+    }
+}
+
+impl From<[u8; 16]> for IpAddr {
+    fn from(octets: [u8; 16]) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::from(octets))
+    }
+}
+
+impl From<[u16; 8]> for IpAddr {
+    fn from(segments: [u16; 8]) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::from(segments))
+    }
+}

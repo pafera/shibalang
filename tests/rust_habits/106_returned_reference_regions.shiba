@@ -1,0 +1,100 @@
+//! stdout:
+//! hello world hello world hello world
+//! hello world abc abc
+//! ["hello world"] 2 1
+//! Some("x") ["yy", "zzz"]
+//! Some("yy") ab
+//! [1, 2, 3] [2]
+//! exit: 0
+
+use std::collections::HashSet;
+
+struct Wrap<'a> {
+    r: &'a str,
+}
+
+impl<'a> Wrap<'a> {
+    fn get(&self) -> &'a str {
+        self.r
+    }
+
+    fn first(&self) -> &str {
+        self.r
+    }
+}
+
+struct Holder<'a> {
+    text: &'a str,
+}
+
+fn inner<'a>(h: &Holder<'a>) -> &'a str {
+    let r = &h;
+    r.text
+}
+
+fn deref_field<'a, 'b>(x: &'a Wrap<'b>) -> &'b str {
+    let r = &x.r;
+    *r
+}
+
+fn reborrow<'a, 'b>(x: &'a &'b str) -> &'b str {
+    &**x
+}
+
+fn outer<'a, 'b>(x: &'a &'b str) -> &'a str {
+    *x
+}
+
+fn push_into<'a>(out: &mut Vec<&'a str>, s: &'a str) {
+    out.push(s);
+}
+
+fn swap_refs<'a>(x: &mut &'a str, y: &mut &'a str) {
+    std::mem::swap(x, y);
+}
+
+fn first_of<'a>(v: &'a [String]) -> Option<&'a String> {
+    v.first()
+}
+
+fn pick<'a>(items: &[&'a String]) -> Vec<&'a String> {
+    items.iter().cloned().filter(|s| s.len() > 1).collect()
+}
+
+fn find<'a>(v: &'a [String], name: &str) -> Option<&'a String> {
+    v.iter().find(|s| s.as_str() == name)
+}
+
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() >= b.len() {
+        a
+    } else {
+        b
+    }
+}
+
+fn main() {
+    let text = String::from("hello world");
+    let w = Wrap { r: &text };
+    let h = Holder { text: &text };
+    println!("{} {} {}", w.get(), w.first(), inner(&h));
+    let s = "abc";
+    println!("{} {} {}", deref_field(&w), reborrow(&s), outer(&s));
+    let mut out = Vec::new();
+    push_into(&mut out, &text);
+    let mut a = "1";
+    let mut b = "2";
+    swap_refs(&mut a, &mut b);
+    println!("{:?} {} {}", out, a, b);
+    let names = vec![String::from("x"), String::from("yy"), String::from("zzz")];
+    let refs: Vec<&String> = names.iter().collect();
+    println!("{:?} {:?}", first_of(&names), pick(&refs));
+    println!("{:?} {}", find(&names, "yy"), longest("ab", "c"));
+    let left: HashSet<i32> = [1, 2].into_iter().collect();
+    let right: HashSet<i32> = [2, 3].into_iter().collect();
+    let mut both: Vec<&i32> = left.union(&right).collect();
+    both.sort();
+    let mut common: Vec<&i32> = left.intersection(&right).collect();
+    common.sort();
+    println!("{:?} {:?}", both, common);
+}

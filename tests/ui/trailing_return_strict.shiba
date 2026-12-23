@@ -1,0 +1,12 @@
+//~ strict
+//~ E0901 1:1
+// `--strict` rejects a `return` that ends a body.
+fn value() -> i32 {
+    return 1
+//~ W0006 5:5
+//~ fix:
+}
+
+fn main() {
+    println("{}", value())
+}

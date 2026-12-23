@@ -1,0 +1,361 @@
+//! Table-driven command-line parsing in clap 4's observable behaviour.
+//!
+//! A program describes its command line once, as a `static` [`Spec`] of plain
+//! [`Flag`] structs (struct-update from [`BASE`] keeps rows short). [`parse`]
+//! walks the arguments in one pass and returns [`Matches`], looked up by flag
+//! id, or a [`UsageError`] whose `message` is clap's text and whose
+//! `exit_code` is `Spec::exit_code` (clap's 2; 0 for `--help`/`--version`). [`help`],
+//! [`help_short`], [`usage`] and [`completions`] are generated from the same table.
+//!
+//! Covered clap attributes: long, short, aliases, visible aliases, hidden,
+//! value name, env, default value, `num_args = 0..=1` with
+//! `default_missing_value`, enums (`value_enum`), integer and float ranges,
+//! `required`, `requires`, `conflicts_with`, groups (`multiple`,
+//! `required`), repeated flags and `Vec` values, `value_delimiter`,
+//! `Count`, positionals (last may repeat), `--`, `trailing_var_arg`,
+//! `allow_hyphen_values`, `allow_negative_numbers`, `--help`/`-h`,
+//! `--version`/`-V`, custom `value_parser` functions (`Flag::parser`). Not
+//! covered: exclusive float bounds, `overrides_with`, `required_unless*`, `required_if*`,
+//! `global`, subcommands, `num_args` above 1, short aliases, case-insensitive
+//! enums, `help_heading`, `hide_short_help`.
+use std::convert::FromStr
+use std::string::String
+
+pub use pkg::complete::Shell
+pub use pkg::complete::completions
+pub use pkg::render::help
+pub use pkg::render::help_short
+pub use pkg::render::usage
+pub use pkg::scan::from_env
+pub use pkg::scan::parse
+pub use pkg::scan::parse_with_env
+
+/// What a flag's value is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// No value; present or not (`ArgAction::SetTrue`).
+    Bool
+    /// No value; counts its occurrences (`ArgAction::Count`).
+    Count
+    /// Any text, or one of `values` when that is not empty.
+    Str
+    /// An `i64` within `min..=max`.
+    Int
+    /// A `u64` within `min..=max`.
+    Uint
+    /// An `f64` within `lo..=hi`.
+    Float
+}
+
+/// One row of the table: a flag, or a positional when `long` and `short` are both empty.
+pub struct Flag {
+    /// The key `Matches` is read by.
+    pub id: &'static str
+    /// `--long` without the dashes; empty for none.
+    pub long: &'static str
+    /// One character for `-s`; empty for none.
+    pub short: &'static str
+    pub kind: Kind
+    /// Help in `-h`; the first paragraph of the doc comment.
+    pub help: &'static str
+    /// Help in `--help`; empty means `help`.
+    pub long_help: &'static str
+    /// `<NAME>` in usage and help; empty derives it from `id`, upper-cased.
+    pub value_name: &'static str
+    /// Environment variable consulted when the flag is not on the command line.
+    pub env: &'static str
+    /// Value used when neither the command line nor the environment gave one.
+    pub default: Option<&'static str>
+    /// `num_args = 0..=1`: the value may be left out.
+    pub optional: bool
+    /// `default_missing_value`, used when `optional` and no value followed.
+    pub missing: &'static str
+    /// Repeatable, collecting every value (`Vec<T>`).
+    pub many: bool
+    /// `value_delimiter`; empty for none.
+    pub delim: &'static str
+    /// Bounds for `Int` and `Uint`, inclusive.
+    pub min: i128
+    pub max: i128
+    /// Bounds for `Float`, inclusive.
+    pub lo: f64
+    pub hi: f64
+    /// The allowed values of a `Str`; empty allows any.
+    pub values: &'static [&'static str]
+    /// Spellings accepted for a value in `values` and stored as it (`#[value(alias = "..")]`):
+    /// `("outside_project", "outside-project")` accepts the snake spelling and keeps the kebab one.
+    pub value_aliases: &'static [(&'static str, &'static str)]
+    /// Ids (flags or groups) that must also be given.
+    pub requires: &'static [&'static str]
+    /// Ids (flags or groups) that must not be given.
+    pub conflicts: &'static [&'static str]
+    /// Extra `--long` spellings, not listed in help.
+    pub aliases: &'static [&'static str]
+    /// Extra `--long` spellings, listed in help.
+    pub visible_aliases: &'static [&'static str]
+    pub hide: bool
+    pub required: bool
+    /// The value may start with `-`.
+    pub allow_hyphen: bool
+    /// The value may be a negative number (`allow_negative_numbers`).
+    pub allow_negative: bool
+    /// A custom `value_parser`: `Err(reason)` is clap's `invalid value '..' for '..': reason`.
+    pub parser: Option<fn(&str) -> Result<(), String>>
+}
+
+/// A flag with every attribute off; `Flag { id: "x", long: "x", ..BASE }`.
+pub const BASE: Flag = Flag {
+    id: "",
+    long: "",
+    short: "",
+    kind: Kind::Bool,
+    help: "",
+    long_help: "",
+    value_name: "",
+    env: "",
+    default: None,
+    optional: false,
+    missing: "",
+    many: false,
+    delim: "",
+    min: -9223372036854775808,
+    max: 18446744073709551615,
+    lo: -1.0e308,
+    hi: 1.0e308,
+    values: &[],
+    value_aliases: &[],
+    requires: &[],
+    conflicts: &[],
+    aliases: &[],
+    visible_aliases: &[],
+    hide: false,
+    required: false,
+    allow_hyphen: false,
+    allow_negative: false,
+    parser: None,
+}
+
+/// `ArgGroup`: ids of flags; `requires`/`conflicts` may name it.
+pub struct Group {
+    pub id: &'static str
+    pub args: &'static [&'static str]
+    /// `false`: at most one member may be given.
+    pub multiple: bool
+    /// At least one member must be given.
+    pub required: bool
+}
+
+/// The whole command line.
+pub struct Spec {
+    pub name: &'static str
+    /// Printed by `--version` as `<name> <version>`; empty drops `-V`/`--version`.
+    pub version: &'static str
+    /// The one-line description, shown by `-h` and by `--help` without `long_about`.
+    pub about: &'static str
+    /// The `--help` preamble, printed as written; empty means `about`.
+    pub long_about: &'static str
+    pub flags: &'static [Flag]
+    pub groups: &'static [Group]
+    /// Everything after the last positional starts is positional, flags included.
+    pub trailing_var_arg: bool
+    /// An argument like `-5` or `-1.5` is a value or positional, not a flag.
+    pub negative_numbers: bool
+    /// The exit code of a usage error (clap: 2); help and version exit 0.
+    pub exit_code: i32
+}
+
+/// The empty spec; `Spec { name: "app", flags: &[..], ..SPEC_BASE }`.
+pub const SPEC_BASE: Spec = Spec {
+    name: "",
+    version: "",
+    about: "",
+    long_about: "",
+    flags: &[],
+    groups: &[],
+    trailing_var_arg: false,
+    negative_numbers: false,
+    exit_code: 2,
+}
+
+impl Spec {
+    /// Checks the names that end up unquoted in generated scripts: the command
+    /// name, flag ids, long names (and aliases) are `[A-Za-z0-9_.-]+`, short
+    /// names one ASCII letter or digit. `completions` refuses a spec that
+    /// fails this; call it once at start-up to fail early.
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_name(self.name) {
+            return Err(format("the command name {:?} is not [A-Za-z0-9_.-]+", self.name))
+        }
+        for f in self.flags.iter() {
+            if !is_name(f.id) {
+                return Err(format("the id {:?} is not [A-Za-z0-9_.-]+", f.id))
+            }
+            if !f.long.is_empty() && !is_name(f.long) {
+                return Err(format("the long name {:?} is not [A-Za-z0-9_.-]+", f.long))
+            }
+            let mut chars = f.short.chars()
+            if let Some(c) = chars.next() {
+                if !c.is_ascii_alphanumeric() || chars.next().is_some() {
+                    return Err(format("the short name {:?} is not one letter or digit", f.short))
+                }
+            }
+            for &a in f.aliases.iter().chain(f.visible_aliases.iter()) {
+                if !is_name(a) {
+                    return Err(format("the alias {a:?} is not [A-Za-z0-9_.-]+"))
+                }
+            }
+        }
+        for g in self.groups.iter() {
+            if !is_name(g.id) {
+                return Err(format("the group id {:?} is not [A-Za-z0-9_.-]+", g.id))
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_name(text: &str) -> bool {
+    !text.is_empty() &&
+        text.bytes().all(
+            fn(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-' },
+        )
+}
+
+/// What `UsageError` reports, as clap's `ErrorKind`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ErrorKind {
+    UnknownArgument
+    /// `--bool=x`, or a surplus value.
+    UnexpectedValue
+    MissingValue
+    /// A value outside the `values` set.
+    InvalidValue
+    /// A value that does not parse or is out of range.
+    ValueValidation
+    /// Conflicting flags, or a flag given twice that cannot repeat.
+    Conflict
+    MissingRequired
+    DisplayHelp
+    DisplayVersion
+}
+
+/// A command line that was refused (or asked for help or the version).
+#[derive(Debug)]
+pub struct UsageError {
+    pub kind: ErrorKind
+    /// Clap's rendering: `error: ..`, usage and the hint, ending in a newline.
+    /// For `DisplayHelp` and `DisplayVersion`, the text to print.
+    pub message: String
+    /// `Spec::exit_code` (2) for an error, 0 for help and version.
+    pub exit_code: i32
+}
+
+impl UsageError {
+    /// `true` for `--help` and `--version`: print `message` to stdout and exit 0.
+    pub fn is_success(&self) -> bool {
+        self.exit_code == 0
+    }
+    /// The error a custom validator reports for the value of flag `id`:
+    /// `invalid value 'v' for '--x <X>': reason`.
+    pub fn invalid_value(spec: &Spec, id: &str, value: &str, reason: &str) -> UsageError {
+        pkg::error::validation(spec, id, value, reason)
+    }
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+/// Where a value came from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Source {
+    Default
+    Env
+    CommandLine
+}
+
+/// One flag that was set.
+pub struct Entry {
+    pub id: &'static str
+    pub values: Vec<String>
+    pub source: Source
+    /// Occurrences on the command line (1 for env and default).
+    pub count: usize
+}
+
+/// The result of a parse: only the flags that were set, in order.
+pub struct Matches { pub entries: Vec<Entry> }
+
+impl Matches {
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        for e in self.entries.iter() {
+            if e.id == id {
+                return Some(e)
+            }
+        }
+        None
+    }
+    /// Whether `id` was set by the command line, the environment or a default.
+    pub fn contains(&self, id: &str) -> bool {
+        self.entry(id).is_some()
+    }
+    /// A `Bool` flag: set on the command line or by a truthy environment variable.
+    pub fn flag(&self, id: &str) -> bool {
+        match self.entry(id) {
+            Some(e) => e.source != Source::Default
+            None => false
+        }
+    }
+    /// How often a `Count` (or any) flag was given.
+    pub fn count(&self, id: &str) -> usize {
+        match self.entry(id) {
+            Some(e) => e.count
+            None => 0
+        }
+    }
+    /// The (last) value of `id`.
+    pub fn value(&self, id: &str) -> Option<&str> {
+        let e = self.entry(id)?
+        match e.values.last() {
+            Some(v) => Some(v.as_str())
+            None => None
+        }
+    }
+    /// Every value of `id`, in order; empty when unset.
+    pub fn values(&self, id: &str) -> Vec<&str> {
+        let mut out = Vec::new()
+        if let Some(e) = self.entry(id) {
+            for v in e.values.iter() {
+                out.push(v.as_str())
+            }
+        }
+        out
+    }
+    /// The value parsed as `T`; `None` when unset or when it does not parse.
+    pub fn value_as<T>(&self, id: &str) -> Option<T> where T: FromStr {
+        self.value(id)?.parse::<T>().ok()
+    }
+    /// The value of an `Int` flag.
+    pub fn value_i64(&self, id: &str) -> Option<i64> {
+        self.value_as::<i64>(id)
+    }
+    /// The value of a `Uint` flag.
+    pub fn value_u64(&self, id: &str) -> Option<u64> {
+        self.value_as::<u64>(id)
+    }
+    /// The value of a `Float` flag.
+    pub fn value_f64(&self, id: &str) -> Option<f64> {
+        self.value_as::<f64>(id)
+    }
+    /// Where `id`'s value came from; `None` when unset.
+    pub fn source(&self, id: &str) -> Option<Source> {
+        match self.entry(id) {
+            Some(e) => Some(e.source)
+            None => None
+        }
+    }
+}

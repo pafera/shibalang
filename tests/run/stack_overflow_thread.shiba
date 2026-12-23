@@ -1,0 +1,21 @@
+//! stdout:
+//! start
+//! exit: 134
+//! env: ASAN_OPTIONS=detect_leaks=0:handle_segv=0:handle_sigbus=0:use_sigaltstack=0
+//! stderr: thread '<unnamed>' has overflowed its stack
+//! stderr: fatal runtime error: stack overflow
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::test::black_box
+use std::thread
+
+// A spawned thread's overflow aborts the process with its own report.
+fn deep(depth: u64) -> u64 {
+    let frame = black_box([depth; 16])
+    deep(frame[3] + 1) + frame[5]
+}
+
+fn main() {
+    println("start")
+    let worker = thread::spawn(move fn() -> u64 { deep(0) })
+    println("{}", worker.join().unwrap())
+}

@@ -1,0 +1,10 @@
+//! stdout:
+//! 5
+//! 104
+//! exit: 0
+fn main() {
+    let text = "hello"
+    let bytes = text.as_bytes()
+    println("{}", bytes.len())
+    println("{}", bytes[0])
+}

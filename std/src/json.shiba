@@ -1,0 +1,4473 @@
+use std::clone::Clone
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::collections::BTreeMap
+use std::collections::Map
+use std::convert::From
+use std::convert::Into
+use std::default::Default
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fmt::format
+use std::fmt::int128_text
+use std::fmt::int_text
+use std::fmt::uint128_text
+use std::fmt::uint_text
+use std::hash::Hasher
+use std::hash::KeyedHasher
+use std::intrinsics
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::iter_ext::Extend
+use std::iter_ext::FromIterator
+use std::mem
+use std::num::parse_float
+use std::num::parse_signed
+use std::num::parse_unsigned
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::Range
+use std::option::Option
+use std::path::Path
+use std::path::PathBuf
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+extern "c" {
+    /// `value` as `d.ddde<n>`: the shortest digits that read back as the same
+    /// `f64` (`places` all ones) or `f32` (all ones but the last bit).
+    fn shiba_rt_fmt_f64_exp(value: f64, places: usize, out: *mut u8, cap: usize) -> usize
+}
+
+/// `places` for the shortest `f64` text.
+const SHORT_F64: usize = usize::MAX
+
+/// `places` for the shortest `f32` text.
+const SHORT_F32: usize = usize::MAX - 1
+
+/// How deep arrays and objects may nest before `parse` gives up.
+const MAX_DEPTH: usize = 128
+
+/// How many members an object scans before it builds an index instead.
+const SCANNED: usize = 8
+
+/// What a [`Number`] holds: an integer exactly as the document wrote it, or a
+/// float.
+#[derive(Clone, Copy)]
+pub enum NumberRepr {
+    Int(i64)
+    UInt(u64)
+    Float(f64)
+}
+
+/// A JSON number, keeping whether the document wrote an integer, so that
+/// `18446744073709551615` reads back as itself and not as a rounded double.
+#[derive(Clone, Copy)]
+pub struct Number {
+    repr: NumberRepr
+    /// Written as an `f32`: its shortest text is the `f32` one.
+    single: bool
+}
+
+impl Number {
+    /// The integer `value`.
+    pub fn from_i64(value: i64) -> Number {
+        Number {
+            repr: NumberRepr::Int(value),
+            single: false,
+        }
+    }
+    /// The integer `value`, which may not fit an `i64`.
+    pub fn from_u64(value: u64) -> Number {
+        Number {
+            repr: NumberRepr::UInt(value),
+            single: false,
+        }
+    }
+    /// The float `value`.
+    pub fn from_f64(value: f64) -> Number {
+        Number {
+            repr: NumberRepr::Float(value),
+            single: false,
+        }
+    }
+    /// The float `value`, written with the shortest text that reads back as
+    /// the same `f32` (`0.7`, not `0.699999988079071`).
+    pub fn from_f32(value: f32) -> Number {
+        Number {
+            repr: NumberRepr::Float(value as f64),
+            single: true,
+        }
+    }
+    /// The number as an `i64`, when it was written as an integer that fits.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self.repr {
+            NumberRepr::Int(whole) => {
+                Some(whole)
+            }
+            NumberRepr::UInt(whole) => {
+                if whole <= i64::MAX as u64 {
+                    Some(whole as i64)
+                } else {
+                    None
+                }
+            }
+            NumberRepr::Float(_) => {
+                None
+            }
+        }
+    }
+    /// The number as a `u64`, when it was written as an integer that fits.
+    pub fn as_u64(&self) -> Option<u64> {
+        match self.repr {
+            NumberRepr::Int(whole) => {
+                if whole >= 0 {
+                    Some(whole as u64)
+                } else {
+                    None
+                }
+            }
+            NumberRepr::UInt(whole) => {
+                Some(whole)
+            }
+            NumberRepr::Float(_) => {
+                None
+            }
+        }
+    }
+    /// The number as a float, rounded when it does not fit one exactly.
+    pub fn as_f64(&self) -> f64 {
+        match self.repr {
+            NumberRepr::Int(whole) => {
+                whole as f64
+            }
+            NumberRepr::UInt(whole) => {
+                whole as f64
+            }
+            NumberRepr::Float(whole) => {
+                whole
+            }
+        }
+    }
+    /// Whether the number was written as an integer that fits an `i64`.
+    pub fn is_i64(&self) -> bool {
+        self.as_i64().is_some()
+    }
+    /// Whether the number was written as an integer that fits a `u64`.
+    pub fn is_u64(&self) -> bool {
+        self.as_u64().is_some()
+    }
+    /// Whether the number was written with a fraction or an exponent.
+    pub fn is_f64(&self) -> bool {
+        match self.repr {
+            NumberRepr::Float(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+}
+
+impl PartialEq<Number> for Number {
+    fn eq(&self, other: &Number) -> bool {
+        match self.repr {
+            NumberRepr::Int(a) => {
+                match other.repr {
+                    NumberRepr::Int(b) => {
+                        a == b
+                    }
+                    NumberRepr::UInt(b) => {
+                        a >= 0 && a as u64 == b
+                    }
+                    NumberRepr::Float(b) => {
+                        float_is_int(b, a)
+                    }
+                }
+            }
+            NumberRepr::UInt(a) => {
+                match other.repr {
+                    NumberRepr::Int(b) => {
+                        b >= 0 && b as u64 == a
+                    }
+                    NumberRepr::UInt(b) => {
+                        a == b
+                    }
+                    NumberRepr::Float(b) => {
+                        float_is_uint(b, a)
+                    }
+                }
+            }
+            NumberRepr::Float(a) => {
+                match other.repr {
+                    NumberRepr::Int(b) => {
+                        float_is_int(a, b)
+                    }
+                    NumberRepr::UInt(b) => {
+                        float_is_uint(a, b)
+                    }
+                    NumberRepr::Float(b) => {
+                        a == b
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `value` is exactly the integer `whole`.
+fn float_is_int(value: f64, whole: i64) -> bool {
+    match whole_number(value) {
+        Some(exact) => {
+            exact == whole
+        }
+        None => {
+            false
+        }
+    }
+}
+
+/// Whether `value` is exactly the integer `whole`.
+fn float_is_uint(value: f64, whole: u64) -> bool {
+    match unsigned_number(value) {
+        Some(exact) => {
+            exact == whole
+        }
+        None => {
+            false
+        }
+    }
+}
+
+impl Debug for Number {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&number_text(self))
+    }
+}
+
+impl Display for Number {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&number_text(self))
+    }
+}
+
+/// A JSON object: its members in the order they were inserted.
+#[derive(Clone)]
+pub struct Object {
+    keys: Vec<String>
+    values: Vec<Value>
+    /// Open-addressed table of position + 1 (0 is empty), keyed by the key's
+    /// hash; built once the object passes `SCANNED` members, empty before.
+    slots: Vec<usize>
+}
+
+/// The hash `Object` indexes `key` by.
+fn key_hash(key: &str) -> usize {
+    let mut state = KeyedHasher::new()
+    state.write(key.as_bytes())
+    state.finish() as usize
+}
+
+impl Object {
+    /// An empty object.
+    pub fn new() -> Object {
+        Object {
+            keys: Vec::new(),
+            values: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+    /// How many members it has.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+    /// Whether it has no members.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+    /// Where `key` is, when it is a member.
+    fn position(&self, key: &str) -> Option<usize> {
+        let keys = self.keys.as_slice()
+        if self.slots.is_empty() {
+            let mut at = 0
+            while at < keys.len() {
+                if keys[at].as_str() == key {
+                    return Some(at)
+                }
+                at += 1
+            }
+            return None
+        }
+        let slots = self.slots.as_slice()
+        let mask = slots.len() - 1
+        let mut slot = key_hash(key) & mask
+        loop {
+            let held = slots[slot]
+            if held == 0 {
+                return None
+            }
+            if keys[held - 1].as_str() == key {
+                return Some(held - 1)
+            }
+            slot = slot + 1 & mask
+        }
+    }
+    /// Index every member in a table at most half full.
+    fn build_slots(&mut self) {
+        let keys = self.keys.as_slice()
+        let mut count = 16
+        while count < keys.len() * 2 {
+            count = count * 2
+        }
+        let mut slots: Vec<usize> = Vec::with_capacity(count)
+        while slots.len() < count {
+            slots.push(0)
+        }
+        let mask = count - 1
+        let mut at = 0
+        while at < keys.len() {
+            let mut slot = key_hash(&keys[at]) & mask
+            while slots[slot] != 0 {
+                slot = slot + 1 & mask
+            }
+            slots[slot] = at + 1
+            at += 1
+        }
+        self.slots = slots
+    }
+    /// The member called `key`.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self.position(key) {
+            Some(at) => {
+                self.values.get(at)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The member called `key`, mutably.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        let at = self.position(key)?
+        self.values.get_mut(at)
+    }
+    /// Whether `key` is a member.
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.position(key).is_some()
+    }
+    /// The member called `key` set to `value`, in the place it already has
+    /// when it has one; the value it had.
+    pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
+        if let Some(at) = self.position(&key) {
+            return Some(mem::replace(&mut self.values[at], value))
+        }
+        self.keys.push(key)
+        self.values.push(value)
+        let count = self.keys.len()
+        if count <= SCANNED {
+            return None
+        }
+        if count * 2 > self.slots.len() {
+            self.build_slots()
+            return None
+        }
+        let mask = self.slots.len() - 1
+        let mut slot = key_hash(&self.keys[count - 1]) & mask
+        while self.slots[slot] != 0 {
+            slot = slot + 1 & mask
+        }
+        self.slots[slot] = count
+        None
+    }
+    /// Take `key` out, keeping the order of the members after it.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        let at = self.position(key)?
+        if !self.slots.is_empty() {
+            self.unindex(at)
+        }
+        self.keys.remove(at)
+        Some(self.values.remove(at))
+    }
+    /// Drop member `at` from the index (backward-shift delete), then move
+    /// every later position down by one, in one pass.
+    fn unindex(&mut self, at: usize) {
+        let mask = self.slots.len() - 1
+        let mut hole = key_hash(&self.keys[at]) & mask
+        while self.slots[hole] != at + 1 {
+            hole = hole + 1 & mask
+        }
+        let mut next = hole + 1 & mask
+        loop {
+            let held = self.slots[next]
+            if held == 0 {
+                break
+            }
+            let home = key_hash(&self.keys[held - 1]) & mask
+            if (intrinsics::int_wrapping_sub(next, home) & mask) >= (intrinsics::int_wrapping_sub(
+                next,
+                hole,
+            ) &
+                mask) {
+                self.slots[hole] = held
+                hole = next
+            }
+            next = next + 1 & mask
+        }
+        self.slots[hole] = 0
+        let mut slot = 0
+        while slot < self.slots.len() {
+            if self.slots[slot] > at + 1 {
+                self.slots[slot] = self.slots[slot] - 1
+            }
+            slot += 1
+        }
+    }
+    /// The place of the member called `key`, present or not.
+    pub fn entry<K>(&mut self, key: K) -> ObjectEntry<'_> where K: Into<String> {
+        ObjectEntry {
+            object: self,
+            key: key.into(),
+        }
+    }
+    /// The members in order, each value mutable.
+    pub fn iter_mut(&mut self) -> ObjectIterMut<'_> {
+        ObjectIterMut {
+            keys: self.keys.as_slice().iter(),
+            values: self.values.iter_mut(),
+        }
+    }
+    /// `remove`, under `serde_json`'s order-keeping name.
+    pub fn shift_remove(&mut self, key: &str) -> Option<Value> {
+        self.remove(key)
+    }
+    /// The members, in order.
+    pub fn iter(&self) -> ObjectIter {
+        ObjectIter {
+            object: self,
+            at: 0,
+        }
+    }
+    /// The member names, in order.
+    pub fn keys(&self) -> ObjectKeys {
+        ObjectKeys {
+            object: self,
+            at: 0,
+        }
+    }
+    /// The member values, in order.
+    pub fn values(&self) -> ObjectValues {
+        ObjectValues {
+            object: self,
+            at: 0,
+        }
+    }
+    /// Reorder the members by key, in byte order (`serde_json::Map`'s order).
+    pub fn sort_keys(&mut self) {
+        let keys = mem::replace(&mut self.keys, Vec::new())
+        let values = mem::replace(&mut self.values, Vec::new())
+        self.slots = Vec::new()
+        let mut entries: Vec<(String, Value)> = Vec::with_capacity(keys.len())
+        for (key, value) in keys.into_iter().zip(values.into_iter()) {
+            entries.push((key, value))
+        }
+        entries.sort_by(
+            fn(a: &(String, Value), b: &(String, Value)) -> Ordering {
+                a.0.as_bytes().cmp(b.0.as_bytes())
+            },
+        )
+        for (key, value) in entries {
+            self.insert(key, value)
+        }
+    }
+    /// Copy every member of `other` in, keeping the place of one that exists.
+    pub fn merge(&mut self, other: &Object) {
+        for (key, value) in other.iter() {
+            self.insert(key.clone(), value.clone())
+        }
+    }
+}
+
+/// [`Object::entry`].
+pub struct ObjectEntry<'a> {
+    object: &'a mut Object
+    key: String
+}
+
+impl<'a> ObjectEntry<'a> {
+    /// The value, `value` put there first when there is none.
+    pub fn or_insert(self, value: Value) -> &'a mut Value {
+        let object = self.object
+        if !object.contains_key(&self.key) {
+            object.insert(self.key.clone(), value)
+        }
+        object.get_mut(&self.key).unwrap()
+    }
+    /// `or_insert`, making the value only when it is needed.
+    pub fn or_insert_with<F>(self, make: F) -> &'a mut Value where F: std::ops::FnOnce() -> Value {
+        let object = self.object
+        if !object.contains_key(&self.key) {
+            object.insert(self.key.clone(), make())
+        }
+        object.get_mut(&self.key).unwrap()
+    }
+    /// Change the value when there is one.
+    pub fn and_modify<F>(self, change: F) -> ObjectEntry<'a> where F: std::ops::FnOnce(&mut Value) {
+        let object = self.object
+        if let Some(value) = object.get_mut(&self.key) {
+            change(value)
+        }
+        ObjectEntry {
+            object,
+            key: self.key,
+        }
+    }
+}
+
+/// [`Object::iter_mut`].
+pub struct ObjectIterMut<'a> {
+    keys: std::slice::Iter<'a, String>
+    values: std::slice::IterMut<'a, Value>
+}
+
+impl<'a> Iterator for ObjectIterMut<'a> {
+    type Item = (&'a String, &'a mut Value)
+    fn next(&mut self) -> Option<(&'a String, &'a mut Value)> {
+        let key = self.keys.next()?
+        let value = self.values.next()?
+        Some((key, value))
+    }
+}
+
+impl Default for Object {
+    fn default() -> Object {
+        Object::new()
+    }
+}
+
+impl PartialEq<Object> for Object {
+    fn eq(&self, other: &Object) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        for (key, value) in self.iter() {
+            match other.get(key) {
+                Some(found) => {
+                    if !value.eq(found) {
+                        return false
+                    }
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Debug for Object {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("{")
+        let mut first = true
+        for (key, value) in self.iter() {
+            if !first {
+                formatter.write_str(", ")
+            }
+            first = false
+            formatter.write_debug(key)
+            formatter.write_str(": ")
+            formatter.write_debug(value)
+        }
+        formatter.write_str("}")
+    }
+}
+
+impl<K> FromIterator<(K, Value)> for Object where K: Into<String> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = (K, Value)> {
+        let mut items: Vec<(K, Value)> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<(K, Value)>) -> Object {
+        let mut out = Object::new()
+        for (key, value) in items {
+            out.insert(key.into(), value)
+        }
+        out
+    }
+}
+
+impl<K> Extend<(K, Value)> for Object where K: Into<String> {
+    fn extend_one(&mut self, item: (K, Value)) {
+        let (key, value) = item
+        let _ = self.insert(key.into(), value)
+    }
+}
+
+impl<K, const N: usize> From<[(K, Value); N]> for Object where K: Into<String> {
+    fn from(value: [(K, Value); N]) -> Object {
+        let mut out = Object::new()
+        for (key, item) in Vec::from(value) {
+            out.insert(key.into(), item)
+        }
+        out
+    }
+}
+
+impl<K> From<Vec<(K, Value)>> for Object where K: Into<String> {
+    fn from(value: Vec<(K, Value)>) -> Object {
+        let mut out = Object::new()
+        for (key, item) in value {
+            out.insert(key.into(), item)
+        }
+        out
+    }
+}
+
+impl IntoIterator for Object {
+    type Item = (String, Value)
+    type IntoIter = ObjectIntoIter
+    fn into_iter(self) -> ObjectIntoIter {
+        let mut keys = self.keys
+        let mut values = self.values
+        keys.reverse()
+        values.reverse()
+        ObjectIntoIter {
+            keys,
+            values,
+        }
+    }
+}
+
+/// An `Object` consumed by `into_iter`, from the last member back.
+pub struct ObjectIntoIter {
+    keys: Vec<String>
+    values: Vec<Value>
+}
+
+impl Iterator for ObjectIntoIter {
+    type Item = (String, Value)
+    fn next(&mut self) -> Option<(String, Value)> {
+        let key = self.keys.pop()?
+        let value = self.values.pop()?
+        Some((key, value))
+    }
+}
+
+/// The members of an `Object`, one at a time, in order.
+pub struct ObjectIter<'a> {
+    object: &'a Object
+    at: usize
+}
+
+impl<'a> Iterator for ObjectIter<'a> {
+    type Item = (&'a String, &'a Value)
+    fn next(&mut self) -> Option<(&'a String, &'a Value)> {
+        if self.at >= self.object.keys.len() {
+            return None
+        }
+        let at = self.at
+        self.at += 1
+        let key = self.object.keys.get(at).unwrap()
+        let value = self.object.values.get(at).unwrap()
+        Some((key, value))
+    }
+}
+
+/// The member names of an `Object`, one at a time, in order.
+pub struct ObjectKeys<'a> {
+    object: &'a Object
+    at: usize
+}
+
+impl<'a> Iterator for ObjectKeys<'a> {
+    type Item = &'a String
+    fn next(&mut self) -> Option<&'a String> {
+        if self.at >= self.object.keys.len() {
+            return None
+        }
+        let at = self.at
+        self.at += 1
+        self.object.keys.get(at)
+    }
+}
+
+/// The member values of an `Object`, one at a time, in order.
+pub struct ObjectValues<'a> {
+    object: &'a Object
+    at: usize
+}
+
+impl<'a> Iterator for ObjectValues<'a> {
+    type Item = &'a Value
+    fn next(&mut self) -> Option<&'a Value> {
+        if self.at >= self.object.values.len() {
+            return None
+        }
+        let at = self.at
+        self.at += 1
+        self.object.values.get(at)
+    }
+}
+
+/// A JSON document.
+pub enum Value {
+    Null
+    Bool(bool)
+    Number(Number)
+    String(String)
+    Array(Vec<Value>)
+    Object(Object)
+}
+
+/// Why a document did not parse.
+pub struct JsonError {
+    message: String
+    line: usize
+    column: usize
+}
+
+impl JsonError {
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    /// The 1-based line of the error.
+    pub fn line(&self) -> usize {
+        self.line
+    }
+    /// The 1-based column (in bytes) of the error.
+    pub fn column(&self) -> usize {
+        self.column
+    }
+}
+
+impl Display for JsonError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.line == 0 {
+            // A value that did not read back has no position to report.
+            formatter.write_str(&self.message)
+            return
+        }
+        formatter.write_str(
+            &format("{} at line {} column {}", self.message, self.line, self.column),
+        )
+    }
+}
+
+impl Debug for JsonError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(
+            &format("JsonError({} at line {} column {})", self.message, self.line, self.column),
+        )
+    }
+}
+
+impl Error for JsonError {}
+
+/// `value` as an `i64`, when it is an integral number in range.
+fn whole_number(value: f64) -> Option<i64> {
+    if value.floor() == value && value >= -9223372036854775808.0 && value < 9223372036854775808.0 {
+        return Some(value as i64)
+    }
+    None
+}
+
+/// `value` as a `u64`, when it is an integral number in range.
+fn unsigned_number(value: f64) -> Option<u64> {
+    if value.floor() == value && value >= 0.0 && value < 18446744073709551616.0 {
+        return Some(value as u64)
+    }
+    None
+}
+
+impl Value {
+    /// Whether the value is `null`.
+    pub fn is_null(&self) -> bool {
+        match self {
+            Value::Null => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Whether the value is a boolean.
+    pub fn is_bool(&self) -> bool {
+        self.as_bool().is_some()
+    }
+    /// Whether the value is a number.
+    pub fn is_number(&self) -> bool {
+        match self {
+            Value::Number(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// Whether the value is a string.
+    pub fn is_string(&self) -> bool {
+        self.as_str().is_some()
+    }
+    /// Whether the value is an array.
+    pub fn is_array(&self) -> bool {
+        self.as_array().is_some()
+    }
+    /// Whether the value is an object.
+    pub fn is_object(&self) -> bool {
+        self.as_object().is_some()
+    }
+    /// The boolean, when the value is one.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(flag) => {
+                Some(*flag)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The number, when the value is one.
+    pub fn as_number(&self) -> Option<&Number> {
+        match self {
+            Value::Number(number) => {
+                Some(number)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The number as a float, when the value is one.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Number(number) => {
+                Some(number.as_f64())
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The number as an `i64`, when it was written as an integer that fits.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Number(number) => {
+                number.as_i64()
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The number as a `u64`, when it was written as an integer that fits.
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Value::Number(number) => {
+                number.as_u64()
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The string, when the value is one.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(text) => {
+                Some(text)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The elements, when the value is an array.
+    pub fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::Array(items) => {
+                Some(items)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The members, when the value is an object.
+    pub fn as_object(&self) -> Option<&Object> {
+        match self {
+            Value::Object(members) => {
+                Some(members)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The member called `key`, when the value is an object that has one.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(members) => {
+                members.get(key)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// Element `index`, when the value is an array that long.
+    pub fn at(&self, index: usize) -> Option<&Value> {
+        match self {
+            Value::Array(items) => {
+                items.get(index)
+            }
+            _ => {
+                None
+            }
+        }
+    }
+    /// The string of the member called `key`.
+    pub fn get_str(&self, key: &str) -> Option<&str> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_str()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The integer of the member called `key`.
+    pub fn get_i64(&self, key: &str) -> Option<i64> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_i64()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The unsigned integer of the member called `key`.
+    pub fn get_u64(&self, key: &str) -> Option<u64> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_u64()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The boolean of the member called `key`.
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_bool()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The array of the member called `key`.
+    pub fn get_array(&self, key: &str) -> Option<&Vec<Value>> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_array()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The object of the member called `key`.
+    pub fn get_object(&self, key: &str) -> Option<&Object> {
+        match self.get(key) {
+            Some(found) => {
+                found.as_object()
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value, leaving `null` behind.
+    pub fn take(&mut self) -> Value {
+        mem::replace(self, Value::Null)
+    }
+    /// The value `path` names, with `/` between members and `~0`/`~1` for a
+    /// literal `~`/`/` (RFC 6901).
+    pub fn pointer(&self, path: &str) -> Option<&Value> {
+        if path.is_empty() {
+            return Some(self)
+        }
+        let body = match path.strip_prefix("/") {
+            Some(body) => {
+                body
+            }
+            None => {
+                return None
+            }
+        }
+        let mut at = self
+        let mut rest = body
+        loop {
+            let (raw, more) = match rest.split_once("/") {
+                Some((head, tail)) => {
+                    (head, Some(tail))
+                }
+                None => {
+                    (rest, None)
+                }
+            }
+            let token = unescape(raw)
+            at = match at {
+                Value::Object(members) => {
+                    match members.get(&token) {
+                        Some(found) => {
+                            found
+                        }
+                        None => {
+                            return None
+                        }
+                    }
+                }
+                Value::Array(items) => {
+                    match array_index(&token) {
+                        Some(index) => {
+                            match items.get(index) {
+                                Some(found) => {
+                                    found
+                                }
+                                None => {
+                                    return None
+                                }
+                            }
+                        }
+                        None => {
+                            return None
+                        }
+                    }
+                }
+                _ => {
+                    return None
+                }
+            }
+            match more {
+                Some(tail) => {
+                    rest = tail
+                }
+                None => {
+                    return Some(at)
+                }
+            }
+        }
+    }
+}
+
+// The mutable accessors and indexing of `serde_json::Value`.
+impl Value {
+    /// The elements, mutably, when the value is an array.
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Value>> {
+        match self {
+            Value::Array(items) => Some(items)
+            _ => None
+        }
+    }
+    /// The members, mutably, when the value is an object.
+    pub fn as_object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Value::Object(members) => Some(members)
+            _ => None
+        }
+    }
+    /// The member called `key`, mutably, when the value is an object.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        match self {
+            Value::Object(members) => members.get_mut(key)
+            _ => None
+        }
+    }
+    /// The value `path` names (RFC 6901), mutably.
+    pub fn pointer_mut(&mut self, path: &str) -> Option<&mut Value> {
+        if path.is_empty() {
+            return Some(self)
+        }
+        let body = path.strip_prefix("/")?
+        let (raw, more) = match body.split_once("/") {
+            Some((head, tail)) => (head, Some(tail))
+            None => (body, None)
+        }
+        let token = unescape(raw)
+        let next = match self {
+            Value::Object(members) => members.get_mut(&token)?
+            Value::Array(items) => items.get_mut(array_index(&token)?)?
+            _ => return None
+        }
+        match more {
+            Some(tail) => next.pointer_mut(&format("/{tail}"))
+            None => Some(next)
+        }
+    }
+}
+
+const NULL_VALUE: Value = Value::Null
+
+/// `value["key"]`: the member, or `null` when there is none.
+impl Index<&str> for Value {
+    type Output = Value
+    fn index(&self, key: &str) -> &Value {
+        match self.get(key) {
+            Some(found) => found
+            None => &NULL_VALUE
+        }
+    }
+}
+
+/// `value["key"] = v`: a `null` becomes an object, and a missing member is
+/// added as `null` first; any other value panics, as serde_json's does.
+impl IndexMut<&str> for Value {
+    fn index_mut(&mut self, key: &str) -> &mut Value {
+        if let Value::Null = self {
+            *self = Value::Object(Object::new())
+        }
+        match self {
+            Value::Object(members) => {
+                if !members.contains_key(key) {
+                    members.insert(String::from(key), Value::Null)
+                }
+                members.get_mut(key).unwrap()
+            }
+            _ => panic("cannot access a key of a JSON value that is not an object")
+        }
+    }
+}
+
+/// `value[i]`: the element, or `null` past the end or on a non-array.
+impl Index<usize> for Value {
+    type Output = Value
+    fn index(&self, index: usize) -> &Value {
+        match self.at(index) {
+            Some(found) => found
+            None => &NULL_VALUE
+        }
+    }
+}
+
+/// `value[i] = v`: panics past the end or on a non-array, as serde_json's.
+impl IndexMut<usize> for Value {
+    fn index_mut(&mut self, index: usize) -> &mut Value {
+        match self {
+            Value::Array(items) => {
+                let len = items.len()
+                match items.get_mut(index) {
+                    Some(found) => found
+                    None => panic(
+                        &format("cannot access index {index} of JSON array of length {len}"),
+                    )
+                }
+            }
+            _ => panic("cannot access an index of a JSON value that is not an array")
+        }
+    }
+}
+
+/// `raw` with the `~1` and `~0` escapes of a JSON pointer resolved.
+fn unescape(raw: &str) -> String {
+    let mut out = String::new()
+    let mut pending = false
+    for c in raw.chars() {
+        if pending {
+            pending = false
+            if c == '0' {
+                out.push('~')
+                continue
+            }
+            if c == '1' {
+                out.push('/')
+                continue
+            }
+            out.push('~')
+        }
+        if c == '~' {
+            pending = true
+        } else {
+            out.push(c)
+        }
+    }
+    if pending {
+        out.push('~')
+    }
+    out
+}
+
+/// The index `token` names in an array, when it names one.
+fn array_index(token: &str) -> Option<usize> {
+    if token.is_empty() || (token.len() > 1 && token.starts_with("0")) {
+        return None
+    }
+    let bytes = token.as_bytes()
+    let mut at = 0
+    let mut value: usize = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte < 48 || byte > 57 {
+            return None
+        }
+        // Past `usize` there is no such element, not an overflow panic.
+        value = match value.checked_mul(10) {
+            Some(shifted) => match shifted.checked_add((byte - 48) as usize) {
+                Some(next) => next
+                None => return None
+            }
+            None => return None
+        }
+        at += 1
+    }
+    Some(value)
+}
+
+impl Clone for Value {
+    fn clone(&self) -> Value {
+        match self {
+            Value::Null => {
+                Value::Null
+            }
+            Value::Bool(flag) => {
+                Value::Bool(*flag)
+            }
+            Value::Number(number) => {
+                Value::Number(*number)
+            }
+            Value::String(text) => {
+                Value::String(text.clone())
+            }
+            Value::Array(items) => {
+                Value::Array(items.clone())
+            }
+            Value::Object(members) => {
+                Value::Object(members.clone())
+            }
+        }
+    }
+}
+
+impl Default for Value {
+    fn default() -> Value {
+        Value::Null
+    }
+}
+
+/// A scalar, string, array, object or `Option` of one that `Value::from` and
+/// `into` turn into a `Value`.
+pub trait IntoValue {
+    /// `self` as a `Value`.
+    fn into_value(self) -> Value
+}
+
+impl<T> From<T> for Value where T: IntoValue {
+    fn from(value: T) -> Value {
+        value.into_value()
+    }
+}
+
+impl IntoValue for bool {
+    fn into_value(self) -> Value {
+        Value::Bool(self)
+    }
+}
+
+impl IntoValue for char {
+    fn into_value(self) -> Value {
+        Value::String(String::from(self.to_string().as_str()))
+    }
+}
+
+impl IntoValue for String {
+    fn into_value(self) -> Value {
+        Value::String(self)
+    }
+}
+
+impl<'a> IntoValue for &'a str {
+    fn into_value(self) -> Value {
+        Value::String(String::from(self))
+    }
+}
+
+impl IntoValue for Vec<Value> {
+    fn into_value(self) -> Value {
+        Value::Array(self)
+    }
+}
+
+impl IntoValue for Object {
+    fn into_value(self) -> Value {
+        Value::Object(self)
+    }
+}
+
+impl IntoValue for f64 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_f64(self))
+    }
+}
+
+impl IntoValue for f32 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_f64(self as f64))
+    }
+}
+
+impl<T> IntoValue for Option<T> where T: IntoValue {
+    fn into_value(self) -> Value {
+        match self {
+            Some(inner) => inner.into_value()
+            None => Value::Null
+        }
+    }
+}
+
+impl IntoValue for i8 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_i64(self as i64))
+    }
+}
+
+impl IntoValue for i16 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_i64(self as i64))
+    }
+}
+
+impl IntoValue for i32 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_i64(self as i64))
+    }
+}
+
+impl IntoValue for i64 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_i64(self as i64))
+    }
+}
+
+impl IntoValue for isize {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_i64(self as i64))
+    }
+}
+
+impl IntoValue for u8 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_u64(self as u64))
+    }
+}
+
+impl IntoValue for u16 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_u64(self as u64))
+    }
+}
+
+impl IntoValue for u32 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_u64(self as u64))
+    }
+}
+
+impl IntoValue for u64 {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_u64(self as u64))
+    }
+}
+
+impl IntoValue for usize {
+    fn into_value(self) -> Value {
+        Value::Number(Number::from_u64(self as u64))
+    }
+}
+
+// A value of each kind by name, for when the kind is not inferred.
+impl Value {
+    /// The integer `whole`.
+    pub fn int(whole: i64) -> Value {
+        Value::Number(Number::from_i64(whole))
+    }
+    /// The integer `whole`, which may not fit an `i64`.
+    pub fn uint(whole: u64) -> Value {
+        Value::Number(Number::from_u64(whole))
+    }
+    /// The float `number`.
+    pub fn float(number: f64) -> Value {
+        Value::Number(Number::from_f64(number))
+    }
+    /// The boolean `flag`.
+    pub fn boolean(flag: bool) -> Value {
+        Value::Bool(flag)
+    }
+    /// The string `text`.
+    pub fn text(text: &str) -> Value {
+        Value::String(String::from(text))
+    }
+    /// The array `items`.
+    pub fn array(items: Vec<Value>) -> Value {
+        Value::Array(items)
+    }
+    /// The object `members`.
+    pub fn object(members: Object) -> Value {
+        Value::Object(members)
+    }
+}
+
+impl PartialEq<Value> for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match self {
+            Value::Null => {
+                other.is_null()
+            }
+            Value::Bool(a) => {
+                match other {
+                    Value::Bool(b) => {
+                        *a == *b
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            }
+            Value::Number(a) => {
+                match other {
+                    Value::Number(b) => {
+                        a.eq(b)
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            }
+            Value::String(a) => {
+                match other {
+                    Value::String(b) => {
+                        a.as_str() == b.as_str()
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            }
+            Value::Array(a) => {
+                match other {
+                    Value::Array(b) => {
+                        if a.len() != b.len() {
+                            return false
+                        }
+                        let mut index = 0
+                        while index < a.len() {
+                            if !a.as_slice()[index].eq(&b.as_slice()[index]) {
+                                return false
+                            }
+                            index += 1
+                        }
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            }
+            Value::Object(a) => {
+                match other {
+                    Value::Object(b) => {
+                        a.eq(b)
+                    }
+                    _ => {
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Debug for Value {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Value::Null => {
+                formatter.write_str("Null")
+            }
+            Value::Bool(flag) => {
+                formatter.write_str("Bool(")
+                formatter.write_debug(flag)
+                formatter.write_str(")")
+            }
+            Value::Number(number) => {
+                formatter.write_str("Number(")
+                formatter.write_str(&number_text(number))
+                formatter.write_str(")")
+            }
+            Value::String(text) => {
+                formatter.write_str("String(")
+                formatter.write_debug(text)
+                formatter.write_str(")")
+            }
+            Value::Array(items) => {
+                formatter.write_str("Array(")
+                formatter.write_debug(items)
+                formatter.write_str(")")
+            }
+            Value::Object(members) => {
+                formatter.write_str("Object(")
+                formatter.write_debug(members)
+                formatter.write_str(")")
+            }
+        }
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&to_string(self))
+    }
+}
+
+// ---- writing ---------------------------------------------------------------
+/// `number` as JSON text: an integer exactly as it was written, a float as the
+/// shortest text that reads back as the same double (or `f32`), `null` for NaN
+/// and infinity.
+fn number_text(number: &Number) -> String {
+    match number.repr {
+        NumberRepr::Int(whole) => {
+            int_text(whole)
+        }
+        NumberRepr::UInt(whole) => {
+            uint_text(whole)
+        }
+        NumberRepr::Float(whole) => {
+            if number.single {
+                single_text(whole as f32)
+            } else {
+                float_text(whole)
+            }
+        }
+    }
+}
+
+/// `number` (finite, not 0) as `serde_json` lays out its shortest text: the
+/// runtime's `d.ddde<n>` digits, plain decimal for a decimal exponent in
+/// `low..=high`, else `d.ddde+n`. `places` picks the `f64` or `f32` shortest.
+fn float_layout(number: f64, places: usize, low: i32, high: i32) -> String {
+    let mut small = [0u8; 64]
+    let view: &mut [u8] = &mut small
+    let needed = unsafe {
+        shiba_rt_fmt_f64_exp(number, places, view.as_mut_ptr(), 64)
+    }
+    let text: &[u8] = &small
+    let mut digits = [0u8; 24]
+    let mut count = 0
+    let mut at = 0
+    let negative = text[0] == 45
+    if negative {
+        at = 1
+    }
+    while at < needed && text[at] != 101 {
+        if text[at] != 46 {
+            digits[count] = text[at]
+            count += 1
+        }
+        at += 1
+    }
+    let mut exp: i32 = 0
+    let mut exp_negative = false
+    at += 1
+    if at < needed && text[at] == 45 {
+        exp_negative = true
+        at += 1
+    }
+    while at < needed {
+        exp = exp * 10 + (text[at] - 48) as i32
+        at += 1
+    }
+    if exp_negative {
+        exp = -exp
+    }
+    let length = count as i32
+    let mut out = String::with_capacity(32)
+    if negative {
+        out.push('-')
+    }
+    if exp >= low && exp <= high {
+        if length - 1 <= exp {
+            for i in 0..count {
+                out.push(digits[i] as char)
+            }
+            for _ in 0..exp + 1 - length {
+                out.push('0')
+            }
+            out.push_str(".0")
+        } else if exp >= 0 {
+            for i in 0..count {
+                if i as i32 == exp + 1 {
+                    out.push('.')
+                }
+                out.push(digits[i] as char)
+            }
+        } else {
+            out.push_str("0.")
+            for _ in 0..-exp - 1 {
+                out.push('0')
+            }
+            for i in 0..count {
+                out.push(digits[i] as char)
+            }
+        }
+        return out
+    }
+    out.push(digits[0] as char)
+    if count > 1 {
+        out.push('.')
+        for i in 1..count {
+            out.push(digits[i] as char)
+        }
+    }
+    out.push('e')
+    if exp >= 0 {
+        out.push('+')
+    }
+    out.push_str(&int_text(exp as i64))
+    out
+}
+
+fn float_text(number: f64) -> String {
+    if number.is_nan() || number.is_infinite() {
+        return String::from("null")
+    }
+    if number == 0.0 {
+        if 1.0 / number < 0.0 {
+            return String::from("-0.0")
+        }
+        return String::from("0.0")
+    }
+    if number.floor() == number && number.abs() < 1000000000000000.0 {
+        let mut text = int_text(number as i64)
+        text.push_str(".0")
+        return text
+    }
+    float_layout(number, SHORT_F64, -5, 15)
+}
+
+fn single_text(number: f32) -> String {
+    if number.is_nan() || number.is_infinite() {
+        return String::from("null")
+    }
+    if number == 0.0 {
+        if (1.0 / number as f64) < 0.0 {
+            return String::from("-0.0")
+        }
+        return String::from("0.0")
+    }
+    if number.floor() == number && number.abs() < 16777216.0 {
+        let mut text = int_text(number as i64)
+        text.push_str(".0")
+        return text
+    }
+    float_layout(number as f64, SHORT_F32, -6, 12)
+}
+
+fn push_quoted(out: &mut String, text: &str) {
+    out.push('"')
+    let bytes = text.as_bytes()
+    let mut run = 0
+    let mut at = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte >= 32 && byte != 34 && byte != 92 {
+            at += 1
+            continue
+        }
+        out.push_str(text.slice_range(run, at))
+        if byte == 34 {
+            out.push_str("\\\"")
+        } else if byte == 92 {
+            out.push_str("\\\\")
+        } else if byte == 10 {
+            out.push_str("\\n")
+        } else if byte == 13 {
+            out.push_str("\\r")
+        } else if byte == 9 {
+            out.push_str("\\t")
+        } else if byte == 8 {
+            out.push_str("\\b")
+        } else if byte == 12 {
+            out.push_str("\\f")
+        } else {
+            let code = byte as u32
+            out.push_str("\\u00")
+            out.push(char::from_digit(code / 16, 16).unwrap())
+            out.push(char::from_digit(code % 16, 16).unwrap())
+        }
+        at += 1
+        run = at
+    }
+    out.push_str(text.slice_from(run))
+    out.push('"')
+}
+
+fn push_indent(out: &mut String, level: usize, indent: &str) {
+    out.push('\n')
+    for count in 0..level {
+        out.push_str(indent)
+    }
+}
+
+/// Append `value` to `out`; `pretty` indents by `indent` per `level`.
+fn write_value(out: &mut String, value: &Value, pretty: bool, level: usize, indent: &str) {
+    match value {
+        Value::Null => {
+            out.push_str("null")
+        }
+        Value::Bool(flag) => {
+            if *flag {
+                out.push_str("true")
+            } else {
+                out.push_str("false")
+            }
+        }
+        Value::Number(number) => {
+            out.push_str(&number_text(number))
+        }
+        Value::String(text) => {
+            push_quoted(&mut *out, text)
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                out.push_str("[]")
+                return
+            }
+            out.push('[')
+            for index in 0..items.len() {
+                if index > 0 {
+                    out.push(',')
+                }
+                if pretty {
+                    push_indent(&mut *out, level + 1, indent)
+                }
+                write_value(&mut *out, &items.as_slice()[index], pretty, level + 1, indent)
+            }
+            if pretty {
+                push_indent(&mut *out, level, indent)
+            }
+            out.push(']')
+        }
+        Value::Object(members) => {
+            if members.is_empty() {
+                out.push_str("{}")
+                return
+            }
+            out.push('{')
+            let keys = members.keys.as_slice()
+            let values = members.values.as_slice()
+            for at in 0..keys.len() {
+                if at > 0 {
+                    out.push(',')
+                }
+                if pretty {
+                    push_indent(&mut *out, level + 1, indent)
+                }
+                push_quoted(&mut *out, &keys[at])
+                out.push(':')
+                if pretty {
+                    out.push(' ')
+                }
+                write_value(&mut *out, &values[at], pretty, level + 1, indent)
+            }
+            if pretty {
+                push_indent(&mut *out, level, indent)
+            }
+            out.push('}')
+        }
+    }
+}
+
+/// `value` as compact JSON text. Infallible, unlike serde_json's
+/// `to_string`: serializing a `Serialize` value cannot fail here.
+/// Object keys come out in insertion order
+/// (declaration order for a derived struct); `Value::sort_keys` gives
+/// `serde_json::Value`'s byte order.
+pub fn to_string<T>(value: &T) -> String where T: Serialize {
+    let mut out = String::new()
+    write_value(&mut out, &value.to_json(), false, 0, "  ")
+    out
+}
+
+/// `value` as JSON text indented by two spaces.
+pub fn pretty(value: &Value) -> String {
+    pretty_with(value, "  ")
+}
+
+/// `value` as JSON text indented by `indent` per level, as serde's
+/// `PrettyFormatter::with_indent`.
+pub fn pretty_with(value: &Value, indent: &str) -> String {
+    let mut out = String::new()
+    write_value(&mut out, value, true, 0, indent)
+    out
+}
+
+/// `value` as JSON text indented by two spaces.
+pub fn to_string_pretty<T>(value: &T) -> String where T: Serialize {
+    let mut out = String::new()
+    write_value(&mut out, &value.to_json(), true, 0, "  ")
+    out
+}
+
+/// A JSON document written straight to a string, for a producer that would
+/// rather not build a `Value` tree.
+pub struct Writer {
+    out: String
+    /// One entry per open container: whether it already holds a value.
+    open: Vec<bool>
+    /// Whether a key was written and its value is next.
+    keyed: bool
+}
+
+impl Writer {
+    /// An empty document.
+    pub fn new() -> Writer {
+        Writer {
+            out: String::new(),
+            open: Vec::new(),
+            keyed: false,
+        }
+    }
+    /// An empty document with room for `bytes` of text, for a producer that
+    /// knows about how long it will be: a document grown from nothing is
+    /// copied each time it doubles.
+    pub fn with_capacity(bytes: usize) -> Writer {
+        Writer {
+            out: String::with_capacity(bytes),
+            open: Vec::new(),
+            keyed: false,
+        }
+    }
+    /// The document written so far.
+    pub fn into_string(self) -> String {
+        self.out
+    }
+    /// The document written so far, as bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.out.into_bytes()
+    }
+    /// Whether a value or a key is next in the container being written.
+    fn start(&mut self) {
+        if self.keyed {
+            self.keyed = false
+            return
+        }
+        if self.open.is_empty() {
+            return
+        }
+        let at = self.open.len() - 1
+        if self.open.as_slice()[at] {
+            self.out.push(',')
+        }
+        self.open[at] = true
+    }
+    /// Open an object; its members follow.
+    pub fn begin_object(&mut self) {
+        self.start()
+        self.out.push('{')
+        self.open.push(false)
+    }
+    /// Close the object being written.
+    pub fn end_object(&mut self) {
+        self.open.pop()
+        self.out.push('}')
+    }
+    /// Open an array; its elements follow.
+    pub fn begin_array(&mut self) {
+        self.start()
+        self.out.push('[')
+        self.open.push(false)
+    }
+    /// Close the array being written.
+    pub fn end_array(&mut self) {
+        self.open.pop()
+        self.out.push(']')
+    }
+    /// Name the member that follows.
+    pub fn key(&mut self, name: &str) {
+        self.start()
+        push_quoted(&mut self.out, name)
+        self.out.push(':')
+        self.keyed = true
+    }
+    /// Write `text` as the next member or element, without the copy
+    /// `value` makes of a `String`.
+    pub fn string(&mut self, text: &str) {
+        self.start()
+        push_quoted(&mut self.out, text)
+    }
+    /// Write `value` as the next member or element.
+    pub fn value<T>(&mut self, value: &T) where T: Serialize {
+        self.start()
+        write_value(&mut self.out, &value.to_json(), false, 0, "  ")
+    }
+    /// Write `json`, already encoded, as the next member or element, byte for
+    /// byte. It must be one JSON value in UTF-8; anything else panics (the
+    /// UTF-8) or yields a malformed document.
+    pub fn raw(&mut self, json: &[u8]) {
+        let text = match std::str::from_utf8(json) {
+            Ok(text) => text
+            Err(_) => panic("Writer::raw: not UTF-8")
+        }
+        self.start()
+        self.out.push_str(text)
+    }
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::new()
+    }
+}
+
+// ---- serializing -----------------------------------------------------------
+/// A value that can be written as JSON.
+pub trait Serialize {
+    /// This value as JSON.
+    fn to_json(&self) -> Value
+    /// This value as JSON, taken by value: `json!` uses it where it may move
+    /// it, so a `Value`, `Object`, `String` or `Vec` is not copied.
+    fn into_json(self) -> Value {
+        self.to_json()
+    }
+}
+
+/// A value that can be read back from JSON.
+pub trait Deserialize {
+    /// This value from JSON, or why the document does not hold one.
+    fn from_json(value: &Value) -> Result<Self, JsonError>
+    /// The members a `flatten` of this type takes from the fields after it, and
+    /// whether only the first found (an enum); `None` takes none.
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        None
+    }
+}
+
+/// `value`'s members no name in `known` reads: what a derived `flatten` sees.
+pub fn unread(value: &Value, known: &[&str]) -> Value {
+    let mut rest = Object::new()
+    if let Some(members) = value.as_object() {
+        for (name, member) in members.iter() {
+            if !known.contains(&name.as_str()) {
+                rest.insert(name.clone(), member.clone())
+            }
+        }
+    }
+    Value::Object(rest)
+}
+
+/// Read a flattened `T` from `rest`. As serde, a struct sees and takes its own
+/// members, an enum the first that names a variant.
+pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where T: Deserialize {
+    let Some((keys, one)) = T::__json_keys() else {
+        return T::from_json(rest).map_err(fn(error: JsonError) { JsonError::at(name, error) })
+    }
+    let mut own = Object::new()
+    let mut other = Object::new()
+    if let Some(members) = rest.as_object() {
+        for (key, member) in members.iter() {
+            if keys.contains(key) && !(one && !own.is_empty()) {
+                own.insert(key.clone(), member.clone())
+            } else {
+                other.insert(key.clone(), member.clone())
+            }
+        }
+    }
+    *rest = Value::Object(other)
+    T::from_json(&Value::Object(own)).map_err(fn(error: JsonError) { JsonError::at(name, error) })
+}
+
+/// The `__json_keys` of a newtype's field, named by its constructor.
+pub fn keys_through<T, U>(make: fn(T) -> U) -> Option<(Vec<String>, bool)> where T: Deserialize {
+    T::__json_keys()
+}
+
+impl JsonError {
+    /// The error a value reports when a document does not hold one; it has no
+    /// position, so `Display` prints the message alone.
+    pub fn of(message: &str) -> JsonError {
+        JsonError {
+            message: String::from(message),
+            line: 0,
+            column: 0,
+        }
+    }
+    /// `inner` named by the field it came from; a nested field path joins, as
+    /// in `field `a.b`:`.
+    pub fn at(field: &str, inner: JsonError) -> JsonError {
+        let message = String::from(inner.message.as_str())
+        let merged = match message.as_str().strip_prefix("field `") {
+            Some(rest) => {
+                match rest.split_once("`") {
+                    Some((path, tail)) => {
+                        format("field `{field}.{path}`{tail}")
+                    }
+                    None => {
+                        format("field `{field}`: {message}")
+                    }
+                }
+            }
+            None => {
+                format("field `{field}`: {message}")
+            }
+        }
+        JsonError {
+            message: merged,
+            line: inner.line,
+            column: inner.column,
+        }
+    }
+}
+
+/// serde's wording for a value of the wrong kind: `invalid type: string "a",
+/// expected an integer`.
+fn mismatch(value: &Value, expected: &str) -> JsonError {
+    let found = match value {
+        Value::Null => String::from("null")
+        Value::Bool(b) => format("boolean `{b}`")
+        Value::Number(_) => {
+            if value.as_i64().is_some() || value.as_u64().is_some() {
+                format("integer `{}`", value.to_string())
+            } else {
+                format("floating point `{}`", value.to_string())
+            }
+        }
+        Value::String(text) => format("string {text:?}")
+        Value::Array(_) => String::from("sequence")
+        Value::Object(_) => String::from("map")
+    }
+    JsonError::of(&format("invalid type: {found}, expected {expected}"))
+}
+
+/// `value` as an integer between `low` and `high`, named `type_name`.
+fn integer(value: &Value, low: i64, high: i64, type_name: &str) -> Result<i64, JsonError> {
+    let Some(number) = value.as_i64() else {
+        if value.as_u64().is_some() {
+            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        }
+        return Err(mismatch(value, "an integer"))
+    }
+    if number < low || number > high {
+        return Err(JsonError::of(&format("integer out of range for {type_name}")))
+    }
+    Ok(number)
+}
+
+/// `value` as an unsigned integer at most `high`, named `type_name`.
+fn unsigned(value: &Value, high: u64, type_name: &str) -> Result<u64, JsonError> {
+    let Some(number) = value.as_u64() else {
+        if value.as_i64().is_some() {
+            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        }
+        if value.is_number() && !value.as_number().unwrap().is_f64() {
+            return Err(JsonError::of(&format("integer out of range for {type_name}")))
+        }
+        return Err(mismatch(value, "an integer"))
+    }
+    if number > high {
+        return Err(JsonError::of(&format("integer out of range for {type_name}")))
+    }
+    Ok(number)
+}
+
+impl Value {
+    /// Reorder the members of every object in this value by key, in byte
+    /// order, in place: what `serde_json::Value` holds.
+    pub fn sort_keys(&mut self) {
+        match self {
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    item.sort_keys()
+                }
+            }
+            Value::Object(members) => {
+                for item in members.values.iter_mut() {
+                    item.sort_keys()
+                }
+                members.sort_keys()
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Serialize for Value {
+    fn to_json(&self) -> Value {
+        self.clone()
+    }
+    fn into_json(self) -> Value {
+        self
+    }
+}
+
+impl Deserialize for Value {
+    fn from_json(value: &Value) -> Result<Value, JsonError> {
+        Ok(value.clone())
+    }
+}
+
+impl Serialize for Number {
+    fn to_json(&self) -> Value {
+        Value::Number(*self)
+    }
+}
+
+impl Deserialize for Number {
+    fn from_json(value: &Value) -> Result<Number, JsonError> {
+        match value {
+            Value::Number(number) => {
+                Ok(*number)
+            }
+            _ => {
+                Err(mismatch(value, "a number"))
+            }
+        }
+    }
+}
+
+impl Serialize for Object {
+    fn to_json(&self) -> Value {
+        Value::Object(self.clone())
+    }
+    fn into_json(self) -> Value {
+        Value::Object(self)
+    }
+}
+
+impl Deserialize for Object {
+    fn from_json(value: &Value) -> Result<Object, JsonError> {
+        match value.as_object() {
+            Some(members) => {
+                Ok(members.clone())
+            }
+            None => {
+                Err(mismatch(value, "an object"))
+            }
+        }
+    }
+}
+
+impl Serialize for bool {
+    fn to_json(&self) -> Value {
+        Value::Bool(*self)
+    }
+}
+
+impl Deserialize for bool {
+    fn from_json(value: &Value) -> Result<bool, JsonError> {
+        match value.as_bool() {
+            Some(flag) => {
+                Ok(flag)
+            }
+            None => {
+                Err(mismatch(value, "a boolean"))
+            }
+        }
+    }
+}
+
+/// A string of the one character, as serde.
+impl Serialize for char {
+    fn to_json(&self) -> Value {
+        let mut text = String::new()
+        text.push(*self)
+        Value::String(text)
+    }
+}
+
+impl Deserialize for char {
+    fn from_json(value: &Value) -> Result<char, JsonError> {
+        if let Some(text) = value.as_str() {
+            let mut chars = text.chars()
+            if let Some(c) = chars.next() {
+                if chars.next().is_none() {
+                    return Ok(c)
+                }
+            }
+        }
+        Err(mismatch(value, "a character"))
+    }
+}
+
+/// `null`, as serde.
+impl Serialize for () {
+    fn to_json(&self) -> Value {
+        Value::Null
+    }
+}
+
+impl Deserialize for () {
+    fn from_json(value: &Value) -> Result<(), JsonError> {
+        if value.is_null() {
+            return Ok(())
+        }
+        Err(mismatch(value, "null"))
+    }
+}
+
+impl Serialize for String {
+    fn to_json(&self) -> Value {
+        Value::String(self.clone())
+    }
+    fn into_json(self) -> Value {
+        Value::String(self)
+    }
+}
+
+impl Serialize for str {
+    fn to_json(&self) -> Value {
+        Value::String(String::from(self))
+    }
+}
+
+impl<'a, T> Serialize for &'a T where T: ?Sized + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
+impl Deserialize for String {
+    fn from_json(value: &Value) -> Result<String, JsonError> {
+        match value.as_str() {
+            Some(text) => {
+                Ok(String::from(text))
+            }
+            None => {
+                Err(mismatch(value, "a string"))
+            }
+        }
+    }
+}
+
+impl Serialize for f64 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_f64(*self))
+    }
+}
+
+impl Deserialize for f64 {
+    fn from_json(value: &Value) -> Result<f64, JsonError> {
+        match value.as_f64() {
+            Some(number) => {
+                Ok(number)
+            }
+            None => {
+                Err(mismatch(value, "a number"))
+            }
+        }
+    }
+}
+
+impl Serialize for f32 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_f32(*self))
+    }
+}
+
+impl Deserialize for f32 {
+    fn from_json(value: &Value) -> Result<f32, JsonError> {
+        match value.as_f64() {
+            Some(number) => {
+                Ok(number as f32)
+            }
+            None => {
+                Err(mismatch(value, "a number"))
+            }
+        }
+    }
+}
+
+impl Serialize for i8 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_i64(*self as i64))
+    }
+}
+
+impl Deserialize for i8 {
+    fn from_json(value: &Value) -> Result<i8, JsonError> {
+        Ok(integer(value, i8::MIN as i64, i8::MAX as i64, "i8")? as i8)
+    }
+}
+
+impl Serialize for i16 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_i64(*self as i64))
+    }
+}
+
+impl Deserialize for i16 {
+    fn from_json(value: &Value) -> Result<i16, JsonError> {
+        Ok(integer(value, i16::MIN as i64, i16::MAX as i64, "i16")? as i16)
+    }
+}
+
+impl Serialize for i32 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_i64(*self as i64))
+    }
+}
+
+impl Deserialize for i32 {
+    fn from_json(value: &Value) -> Result<i32, JsonError> {
+        Ok(integer(value, i32::MIN as i64, i32::MAX as i64, "i32")? as i32)
+    }
+}
+
+impl Serialize for i64 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_i64(*self))
+    }
+}
+
+impl Deserialize for i64 {
+    fn from_json(value: &Value) -> Result<i64, JsonError> {
+        integer(value, i64::MIN, i64::MAX, "i64")
+    }
+}
+
+impl Serialize for isize {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_i64(*self as i64))
+    }
+}
+
+impl Deserialize for isize {
+    fn from_json(value: &Value) -> Result<isize, JsonError> {
+        Ok(integer(value, isize::MIN as i64, isize::MAX as i64, "isize")? as isize)
+    }
+}
+
+impl Serialize for u8 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_u64(*self as u64))
+    }
+}
+
+impl Deserialize for u8 {
+    fn from_json(value: &Value) -> Result<u8, JsonError> {
+        Ok(unsigned(value, u8::MAX as u64, "u8")? as u8)
+    }
+}
+
+impl Serialize for u16 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_u64(*self as u64))
+    }
+}
+
+impl Deserialize for u16 {
+    fn from_json(value: &Value) -> Result<u16, JsonError> {
+        Ok(unsigned(value, u16::MAX as u64, "u16")? as u16)
+    }
+}
+
+impl Serialize for u32 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_u64(*self as u64))
+    }
+}
+
+impl Deserialize for u32 {
+    fn from_json(value: &Value) -> Result<u32, JsonError> {
+        Ok(unsigned(value, u32::MAX as u64, "u32")? as u32)
+    }
+}
+
+impl Serialize for u64 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_u64(*self))
+    }
+}
+
+impl Deserialize for u64 {
+    fn from_json(value: &Value) -> Result<u64, JsonError> {
+        unsigned(value, u64::MAX, "u64")
+    }
+}
+
+impl Serialize for usize {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::from_u64(*self as u64))
+    }
+}
+
+impl Deserialize for usize {
+    fn from_json(value: &Value) -> Result<usize, JsonError> {
+        Ok(unsigned(value, usize::MAX as u64, "usize")? as usize)
+    }
+}
+
+impl<T> Serialize for Vec<T> where T: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        for value in self.iter() {
+            items.push(value.to_json())
+        }
+        Value::Array(items)
+    }
+    fn into_json(self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        for value in self {
+            items.push(value.into_json())
+        }
+        Value::Array(items)
+    }
+}
+
+impl<T> Deserialize for Vec<T> where T: Deserialize {
+    fn from_json(value: &Value) -> Result<Vec<T>, JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        let mut out: Vec<T> = Vec::new()
+        for item in items.iter() {
+            out.push(Deserialize::from_json(item)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<T> Serialize for Option<T> where T: Serialize {
+    fn to_json(&self) -> Value {
+        match self {
+            Some(value) => {
+                value.to_json()
+            }
+            None => {
+                Value::Null
+            }
+        }
+    }
+    fn into_json(self) -> Value {
+        match self {
+            Some(value) => {
+                value.into_json()
+            }
+            None => {
+                Value::Null
+            }
+        }
+    }
+}
+
+impl<T> Deserialize for Option<T> where T: Deserialize {
+    fn from_json(value: &Value) -> Result<Option<T>, JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        Ok(Some(Deserialize::from_json(value)?))
+    }
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        T::__json_keys()
+    }
+}
+
+impl<V> Serialize for Map<String, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(key.clone(), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<String, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<String, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<String, V> = Map::new()
+        for (key, member) in members.iter() {
+            out.insert(key.clone(), Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<String, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(key.clone(), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<String, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<String, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<String, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            out.insert(key.clone(), Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+/// An integer map key as a JSON object key, as serde_json writes it: the
+/// decimal spelling. The impls below are spelled out per key type because
+/// there is no key trait to stay generic over.
+fn int_key(key: i64) -> String {
+    int_text(key)
+}
+
+fn uint_key(key: u64) -> String {
+    uint_text(key)
+}
+
+fn int128_key(key: i128) -> String {
+    int128_text(key)
+}
+
+fn uint128_key(key: u128) -> String {
+    uint128_text(key)
+}
+
+/// Whether `key` is spelled the way serde_json reads an integer map key:
+/// an optional `-` (signed keys only), then `0` or a nonzero digit and
+/// more digits. `+5`, `05`, `-0`, `` and ` 5` are not integer keys there,
+/// though `FromStr` takes some of them.
+fn valid_int_key(key: &str, signed: bool) -> bool {
+    let bytes = key.as_bytes()
+    if bytes.is_empty() {
+        return false
+    }
+    let mut at = 0
+    if bytes[0] == 45 {
+        if !signed || bytes.len() == 1 {
+            return false
+        }
+        at = 1
+        // `-0` reads as the float -0.0 in serde_json, not an integer key.
+        if bytes.len() == 2 && bytes[1] == 48 {
+            return false
+        }
+    } else if bytes[0] == 43 {
+        return false
+    }
+    if bytes.len() - at > 1 && bytes[at] == 48 {
+        return false
+    }
+    while at < bytes.len() {
+        if bytes[at] < 48 || bytes[at] > 57 {
+            return false
+        }
+        at += 1
+    }
+    true
+}
+
+impl<V> Serialize for Map<i8, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<i8, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<i8, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<i8, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i8, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<i16, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<i16, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<i16, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<i16, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i16, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<i32, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<i32, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<i32, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<i32, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i32, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<i64, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<i64, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<i64, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<i64, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i64, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<isize, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<isize, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<isize, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<isize, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<isize, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<u8, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<u8, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<u8, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<u8, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u8, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<u16, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<u16, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<u16, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<u16, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u16, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<u32, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<u32, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<u32, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<u32, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u32, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<u64, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<u64, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<u64, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<u64, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u64, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<usize, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<usize, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<usize, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<usize, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<usize, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<i8, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<i8, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<i8, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<i8, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i8, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<i16, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<i16, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<i16, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<i16, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i16, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<i32, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<i32, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<i32, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<i32, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i32, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<i64, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<i64, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<i64, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<i64, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i64, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<isize, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int_key(*key as i64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<isize, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<isize, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<isize, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<isize, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<u8, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<u8, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<u8, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<u8, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u8, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<u16, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<u16, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<u16, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<u16, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u16, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<u32, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<u32, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<u32, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<u32, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u32, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<u64, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<u64, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<u64, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<u64, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u64, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<usize, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint_key(*key as u64), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<usize, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<usize, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<usize, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<usize, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<i128, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int128_key(*key), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<i128, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<i128, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<i128, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i128, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for Map<u128, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint128_key(*key), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<u128, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<Map<u128, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: Map<u128, V> = Map::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u128, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<i128, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(int128_key(*key), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<i128, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<i128, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<i128, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), true) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<i128, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl<V> Serialize for BTreeMap<u128, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(uint128_key(*key), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<u128, V> where V: Deserialize {
+    fn from_json(value: &Value) -> Result<BTreeMap<u128, V>, JsonError> {
+        let members = match value.as_object() {
+            Some(members) => {
+                members
+            }
+            None => {
+                return Err(JsonError::of("expected an object"))
+            }
+        }
+        let mut out: BTreeMap<u128, V> = BTreeMap::new()
+        for (key, member) in members.iter() {
+            if !valid_int_key(key.as_str(), false) {
+                return Err(mismatch(value, "an integer key"))
+            }
+            let parsed: Result<u128, _> = std::str::FromStr::from_str(key.as_str())
+            let key = match parsed {
+                Ok(key) => {
+                    key
+                }
+                Err(_) => {
+                    return Err(mismatch(value, "an integer key"))
+                }
+            }
+            out.insert(key, Deserialize::from_json(member)?)
+        }
+        Ok(out)
+    }
+}
+
+impl Serialize for PathBuf {
+    fn to_json(&self) -> Value {
+        Value::String(self.to_string_lossy())
+    }
+}
+
+impl Deserialize for PathBuf {
+    fn from_json(value: &Value) -> Result<PathBuf, JsonError> {
+        match value.as_str() {
+            Some(text) => Ok(PathBuf::from(text))
+            None => Err(mismatch(value, "a string"))
+        }
+    }
+}
+
+impl<'a> Serialize for Path<'a> {
+    fn to_json(&self) -> Value {
+        Value::String(String::from(self.as_str()))
+    }
+}
+
+impl<T> Serialize for Box<T> where T: ?Sized + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
+impl<T> Deserialize for Box<T> where T: Deserialize {
+    fn from_json(value: &Value) -> Result<Box<T>, JsonError> {
+        Ok(Box::new(Deserialize::from_json(value)?))
+    }
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        T::__json_keys()
+    }
+}
+
+impl<A, B> Serialize for (A, B) where A: Serialize, B: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        items.push(self.0.to_json())
+        items.push(self.1.to_json())
+        Value::Array(items)
+    }
+}
+
+impl<A, B> Deserialize for (A, B) where A: Deserialize, B: Deserialize {
+    fn from_json(value: &Value) -> Result<(A, B), JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        if items.len() < 2 {
+            return Err(JsonError::of("expected an array of 2 elements"))
+        }
+        let first: A = Deserialize::from_json(&items.as_slice()[0])?
+        let second: B = Deserialize::from_json(&items.as_slice()[1])?
+        Ok((first, second))
+    }
+}
+
+impl<A, B, C> Serialize for (A, B, C) where A: Serialize, B: Serialize, C: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        items.push(self.0.to_json())
+        items.push(self.1.to_json())
+        items.push(self.2.to_json())
+        Value::Array(items)
+    }
+}
+
+impl<A, B, C, D> Serialize for (A, B, C, D) where A: Serialize, B: Serialize, C: Serialize,
+    D: Serialize {
+    fn to_json(&self) -> Value {
+        let mut items: Vec<Value> = Vec::new()
+        items.push(self.0.to_json())
+        items.push(self.1.to_json())
+        items.push(self.2.to_json())
+        items.push(self.3.to_json())
+        Value::Array(items)
+    }
+}
+
+impl<A, B, C> Deserialize for (A, B, C) where A: Deserialize, B: Deserialize, C: Deserialize {
+    fn from_json(value: &Value) -> Result<(A, B, C), JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        if items.len() < 3 {
+            return Err(JsonError::of("expected an array of 3 elements"))
+        }
+        let first: A = Deserialize::from_json(&items.as_slice()[0])?
+        let second: B = Deserialize::from_json(&items.as_slice()[1])?
+        let third: C = Deserialize::from_json(&items.as_slice()[2])?
+        Ok((first, second, third))
+    }
+}
+
+impl<A, B, C, D> Deserialize for (A, B, C, D) where A: Deserialize, B: Deserialize, C: Deserialize,
+    D: Deserialize {
+    fn from_json(value: &Value) -> Result<(A, B, C, D), JsonError> {
+        let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+        if items.len() < 4 {
+            return Err(JsonError::of("expected an array of 4 elements"))
+        }
+        let first: A = Deserialize::from_json(&items.as_slice()[0])?
+        let second: B = Deserialize::from_json(&items.as_slice()[1])?
+        let third: C = Deserialize::from_json(&items.as_slice()[2])?
+        let fourth: D = Deserialize::from_json(&items.as_slice()[3])?
+        Ok((first, second, third, fourth))
+    }
+}
+
+/// Read `text` as a JSON document and then as a `T`.
+pub fn from_str<T>(text: &str) -> Result<T, JsonError> where T: Deserialize {
+    let value = parse(text)?
+    Deserialize::from_json(&value)
+}
+
+/// Read a parsed document as a `T`.
+pub fn from_value<T>(value: &Value) -> Result<T, JsonError> where T: Deserialize {
+    Deserialize::from_json(value)
+}
+
+/// `value` as a `Value` tree — the dual of [`from_value`]. A struct that
+/// derives `Serialize` writes the same member order here that [`to_string`]
+/// does, so the two never disagree.
+pub fn to_value<T>(value: &T) -> Value where T: Serialize {
+    value.to_json()
+}
+
+/// The member `name` of `value`, or the error a missing field reports.
+pub fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, JsonError> {
+    let members = value.as_object().ok_or_else(fn() { mismatch(value, "an object") })?
+    match members.get(name) {
+        Some(found) => {
+            Ok(found)
+        }
+        None => {
+            Err(JsonError::of(&format("missing field `{name}`")))
+        }
+    }
+}
+
+/// The member `name` of `value`, or else the first of `aliases` it has, when
+/// it is an object that has one.
+pub fn member_opt<'a>(value: &'a Value, name: &str, aliases: &[&str]) -> Option<&'a Value> {
+    let members = match value.as_object() {
+        Some(members) => {
+            members
+        }
+        None => {
+            return None
+        }
+    }
+    match members.get(name) {
+        Some(found) => {
+            return Some(found)
+        }
+        None => {}
+    }
+    let mut at = 0
+    while at < aliases.len() {
+        if aliases[at] != name {
+            match members.get(aliases[at]) {
+                Some(found) => {
+                    return Some(found)
+                }
+                None => {}
+            }
+        }
+        at += 1
+    }
+    None
+}
+
+/// The member `name` of `value` (or one of `aliases`) read as a `T`: `None`
+/// when it is missing, an error naming the field when it does not read.
+pub fn read_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+    Option<T>,
+    JsonError,
+> where T: Deserialize {
+    let Some(found) = member_opt(value, name, aliases) else {
+        return Ok(None)
+    }
+    let read: Result<T, JsonError> = Deserialize::from_json(found)
+    match read {
+        Ok(inner) => {
+            Ok(Some(inner))
+        }
+        Err(error) => {
+            Err(JsonError::at(name, error))
+        }
+    }
+}
+
+/// [`read_field`], with `T::default()` when the member is missing.
+pub fn read_field_or_default<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize + Default {
+    match read_field(value, name, aliases)? {
+        Some(inner) => {
+            Ok(inner)
+        }
+        None => {
+            Ok(Default::default())
+        }
+    }
+}
+
+/// [`read_field`], with a "missing field" error when the member is missing.
+pub fn require_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    match read_field(value, name, aliases)? {
+        Some(inner) => {
+            Ok(inner)
+        }
+        None => {
+            Err(JsonError::of(&format("missing field `{name}`")))
+        }
+    }
+}
+
+/// Fail when `value` holds a member that no name in `known` names.
+pub fn check_unknown(value: &Value, known: &[&str]) -> Result<(), JsonError> {
+    let members = match value.as_object() {
+        Some(members) => {
+            members
+        }
+        None => {
+            return Err(JsonError::of("expected an object"))
+        }
+    }
+    for name in members.keys() {
+        let mut at = 0
+        let mut found = false
+        while at < known.len() {
+            if known[at] == name.as_str() {
+                found = true
+                break
+            }
+            at += 1
+        }
+        if !found {
+            return Err(JsonError::of(&format("unknown field `{name}`")))
+        }
+    }
+    Ok(())
+}
+
+/// Element `index` of `value`, or the error a short array reports.
+pub fn element<'a>(value: &'a Value, index: usize) -> Result<&'a Value, JsonError> {
+    let items = value.as_array().ok_or_else(fn() { mismatch(value, "an array") })?
+    match items.get(index) {
+        Some(found) => {
+            Ok(found)
+        }
+        None => {
+            Err(JsonError::of(&format("missing element {index}")))
+        }
+    }
+}
+
+// ---- parsing ---------------------------------------------------------------
+/// A JSON document being read: `serde_json`'s grammar, error texts and
+/// positions (a column counts the bytes since the last newline).
+pub struct Parser<'a> {
+    bytes: &'a [u8]
+    pos: usize
+    /// Whether string contents must be checked as UTF-8 (input from a byte
+    /// slice; a `&str` is valid by construction).
+    check: bool
+    /// Validate without building. `skip_value` sets it, so one
+    /// grammar and one set of error offsets serve both reading and skipping —
+    /// a second walker would drift and report a malformed document at a
+    /// different byte.
+    skip: bool
+}
+
+fn is_digit(byte: u8) -> bool {
+    byte >= 48 && byte <= 57
+}
+
+impl<'a> Parser<'a> {
+    /// A parser over `bytes`. A byte slice is not valid UTF-8 by construction, so every string it
+    /// reads is checked as it goes.
+    pub fn new(bytes: &'a [u8]) -> Parser<'a> {
+        Parser {
+            bytes,
+            pos: 0,
+            check: true,
+            skip: false,
+        }
+    }
+    /// The bytes consumed so far.
+    pub fn offset(&self) -> usize {
+        self.pos
+    }
+    /// An error at byte `index`: the line and the bytes since its start.
+    fn error_at(&self, message: &str, index: usize) -> JsonError {
+        let end = if index > self.bytes.len() {
+            self.bytes.len()
+        } else {
+            index
+        }
+        let mut line = 1
+        let mut start = 0
+        let mut at = 0
+        while at < end {
+            if self.bytes[at] == 10 {
+                line += 1
+                start = at + 1
+            }
+            at += 1
+        }
+        JsonError {
+            message: String::from(message),
+            line,
+            column: end - start,
+        }
+    }
+    /// An error at the bytes consumed so far.
+    fn fail(&self, message: &str) -> JsonError {
+        self.error_at(message, self.pos)
+    }
+    /// An error at the byte under the cursor, which counts as read.
+    fn fail_peek(&self, message: &str) -> JsonError {
+        self.error_at(message, self.pos + 1)
+    }
+    /// The byte at the cursor; the caller has checked `at_end`.
+    fn peek(&self) -> u8 {
+        self.bytes[self.pos]
+    }
+    fn at_end(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+    fn skip_space(&mut self) {
+        while self.pos < self.bytes.len() {
+            let byte = self.bytes[self.pos]
+            if byte == 32 || byte == 10 || byte == 13 || byte == 9 {
+                self.pos += 1
+            } else {
+                break
+            }
+        }
+    }
+    /// `rest` after the first letter of `true`, `false` or `null`.
+    fn ident(&mut self, rest: &str) -> Result<(), JsonError> {
+        for expected in rest.as_bytes().iter() {
+            if self.at_end() {
+                return Err(self.fail("EOF while parsing a value"))
+            }
+            let byte = self.bytes[self.pos]
+            self.pos += 1
+            if byte != *expected {
+                return Err(self.fail("expected ident"))
+            }
+        }
+        Ok(())
+    }
+    fn value(&mut self, depth: usize) -> Result<Value, JsonError> {
+        self.skip_space()
+        if self.at_end() {
+            return Err(self.fail_peek("EOF while parsing a value"))
+        }
+        let byte = self.peek()
+        if byte == 34 {
+            self.pos += 1
+            let text = self.string()?
+            return Ok(Value::String(text))
+        }
+        if byte == 123 {
+            return self.object(depth)
+        }
+        if byte == 91 {
+            return self.array(depth)
+        }
+        if byte == 116 {
+            self.pos += 1
+            self.ident("rue")?
+            return Ok(Value::Bool(true))
+        }
+        if byte == 102 {
+            self.pos += 1
+            self.ident("alse")?
+            return Ok(Value::Bool(false))
+        }
+        if byte == 110 {
+            self.pos += 1
+            self.ident("ull")?
+            return Ok(Value::Null)
+        }
+        if byte == 45 {
+            self.pos += 1
+            return self.number(false)
+        }
+        if is_digit(byte) {
+            return self.number(true)
+        }
+        Err(self.fail_peek("expected value"))
+    }
+    /// A number; its sign, if any, is already consumed.
+    fn number(&mut self, positive: bool) -> Result<Value, JsonError> {
+        let start = if positive {
+            self.pos
+        } else {
+            self.pos - 1
+        }
+        if self.at_end() {
+            return Err(self.fail("EOF while parsing a value"))
+        }
+        let first = self.bytes[self.pos]
+        self.pos += 1
+        let mut significand: u64 = 0
+        let mut is_float = false
+        if first == 48 {
+            if !self.at_end() && is_digit(self.peek()) {
+                return Err(self.fail_peek("invalid number"))
+            }
+        } else if is_digit(first) {
+            significand = (first - 48) as u64
+            while !self.at_end() && is_digit(self.peek()) {
+                let digit = (self.peek() - 48) as u64
+                if significand > (u64::MAX - digit) / 10 {
+                    is_float = true
+                } else {
+                    significand = significand * 10 + digit
+                }
+                self.pos += 1
+            }
+        } else {
+            return Err(self.fail("invalid number"))
+        }
+        if !self.at_end() && self.peek() == 46 {
+            self.pos += 1
+            let mut count = 0
+            while !self.at_end() && is_digit(self.peek()) {
+                self.pos += 1
+                count += 1
+            }
+            if count == 0 {
+                if self.at_end() {
+                    return Err(self.fail_peek("EOF while parsing a value"))
+                }
+                return Err(self.fail_peek("invalid number"))
+            }
+            is_float = true
+        }
+        if !self.at_end() && (self.peek() == 101 || self.peek() == 69) {
+            self.pos += 1
+            if !self.at_end() && (self.peek() == 43 || self.peek() == 45) {
+                self.pos += 1
+            }
+            if self.at_end() {
+                return Err(self.fail("EOF while parsing a value"))
+            }
+            let digit = self.bytes[self.pos]
+            self.pos += 1
+            if !is_digit(digit) {
+                return Err(self.fail("invalid number"))
+            }
+            while !self.at_end() && is_digit(self.peek()) {
+                self.pos += 1
+            }
+            is_float = true
+        }
+        if !is_float {
+            if positive {
+                return Ok(Value::Number(Number::from_u64(significand)))
+            }
+            // A negative integer that does not fit an `i64`, and `-0`, are floats.
+            let negated = (significand as i64).wrapping_neg()
+            if negated >= 0 {
+                return Ok(Value::Number(Number::from_f64(-(significand as f64))))
+            }
+            return Ok(Value::Number(Number::from_i64(negated)))
+        }
+        let literal = unsafe {
+            intrinsics::str_from_utf8_unchecked(self.bytes.slice(start, self.pos))
+        }
+        match parse_float(literal) {
+            Ok(number) => {
+                if number.is_infinite() {
+                    return Err(self.fail("number out of range"))
+                }
+                Ok(Value::Number(Number::from_f64(number)))
+            }
+            Err(_) => {
+                Err(self.fail("invalid number"))
+            }
+        }
+    }
+    /// `bytes[from..to]` as text, or `None` when a checked input is not UTF-8.
+    fn text(&self, from: usize, to: usize) -> Option<&'a str> {
+        let part = self.bytes.slice(from, to)
+        if self.check {
+            return match std::str::from_utf8(part) {
+                Ok(text) => Some(text)
+                Err(_) => None
+            }
+        }
+        Some(
+            unsafe {
+                intrinsics::str_from_utf8_unchecked(part)
+            },
+        )
+    }
+    /// Four hexadecimal digits after `\u`.
+    fn hex4(&mut self) -> Result<u32, JsonError> {
+        if self.pos + 4 > self.bytes.len() {
+            self.pos = self.bytes.len()
+            return Err(self.fail("EOF while parsing a string"))
+        }
+        let mut code: u32 = 0
+        let mut ok = true
+        for at in 0..4 {
+            match (self.bytes[self.pos + at] as char).to_digit(16) {
+                Some(digit) => {
+                    code = code * 16 + digit
+                }
+                None => {
+                    ok = false
+                }
+            }
+        }
+        self.pos += 4
+        if !ok {
+            return Err(self.fail("invalid escape"))
+        }
+        Ok(code)
+    }
+    /// What follows a `\`, appended to `out`.
+    fn escape(&mut self, out: &mut String) -> Result<(), JsonError> {
+        if self.at_end() {
+            return Err(self.fail("EOF while parsing a string"))
+        }
+        let escape = self.peek()
+        self.pos += 1
+        let simple = match escape {
+            34 => Some('"')
+            92 => Some('\\')
+            47 => Some('/')
+            98 => Some(8 as u8 as char)
+            102 => Some(12 as u8 as char)
+            110 => Some(10 as u8 as char)
+            114 => Some(13 as u8 as char)
+            116 => Some(9 as u8 as char)
+            _ => None
+        }
+        if let Some(ch) = simple {
+            out.push(ch)
+            return Ok(())
+        }
+        if escape != 117 {
+            return Err(self.fail("invalid escape"))
+        }
+        let code = self.hex4()?
+        if code >= 56320 && code <= 57343 {
+            return Err(self.fail("lone leading surrogate in hex escape"))
+        }
+        let mut whole = code
+        if code >= 55296 && code <= 56319 {
+            // A high surrogate must be followed by `\u` and a low one.
+            if self.at_end() {
+                return Err(self.fail("EOF while parsing a string"))
+            }
+            let backslash = self.peek()
+            self.pos += 1
+            if backslash != 92 {
+                return Err(self.fail("unexpected end of hex escape"))
+            }
+            if self.at_end() {
+                return Err(self.fail("EOF while parsing a string"))
+            }
+            let letter = self.peek()
+            self.pos += 1
+            if letter != 117 {
+                return Err(self.fail("unexpected end of hex escape"))
+            }
+            let low = self.hex4()?
+            if low < 56320 || low > 57343 {
+                return Err(self.fail("lone leading surrogate in hex escape"))
+            }
+            whole = 65536 + (code - 55296) * 1024 + (low - 56320)
+        }
+        out.push(char::from_u32(whole).unwrap())
+        Ok(())
+    }
+    /// A string; its opening quote is already consumed.
+    fn string(&mut self) -> Result<String, JsonError> {
+        let len = self.bytes.len()
+        let start = self.pos
+        let mut at = start
+        while at < len {
+            let byte = self.bytes[at]
+            if byte == 34 || byte == 92 || byte < 32 {
+                break
+            }
+            at += 1
+        }
+        if at < len && self.bytes[at] == 34 {
+            self.pos = at + 1
+            return match self.text(start, at) {
+                Some(text) => {
+                    if self.skip {
+                        Ok(String::new())
+                    } else {
+                        Ok(String::from(text))
+                    }
+                }
+                None => Err(self.fail("invalid unicode code point"))
+            }
+        }
+        let mut out = String::new()
+        let mut run = start
+        let mut bad = false
+        loop {
+            while at < len {
+                let byte = self.bytes[at]
+                if byte == 34 || byte == 92 || byte < 32 {
+                    break
+                }
+                at += 1
+            }
+            if at >= len {
+                self.pos = len
+                return Err(self.fail("EOF while parsing a string"))
+            }
+            let byte = self.bytes[at]
+            if byte < 32 {
+                self.pos = at + 1
+                return Err(
+                    self.fail("control character (\\u0000-\\u001F) found while parsing a string"),
+                )
+            }
+            match self.text(run, at) {
+                Some(text) => {
+                    out.push_str(text)
+                }
+                None => {
+                    bad = true
+                }
+            }
+            if byte == 34 {
+                self.pos = at + 1
+                if bad {
+                    return Err(self.fail("invalid unicode code point"))
+                }
+                return Ok(out)
+            }
+            self.pos = at + 1
+            // Skip mode still runs the escape grammar (so a bad escape is an error at the same
+            // byte); it just appends to `out`, which the caller throws away.
+            self.escape(&mut out)?
+            at = self.pos
+            run = at
+        }
+    }
+    fn array(&mut self, depth: usize) -> Result<Value, JsonError> {
+        if depth + 1 >= MAX_DEPTH {
+            return Err(self.fail_peek("recursion limit exceeded"))
+        }
+        self.pos += 1
+        let mut items: Vec<Value> = Vec::new()
+        let mut first = true
+        loop {
+            self.skip_space()
+            if self.at_end() {
+                return Err(self.fail_peek("EOF while parsing a list"))
+            }
+            let byte = self.peek()
+            if byte == 93 {
+                self.pos += 1
+                return Ok(Value::Array(items))
+            }
+            if first {
+                first = false
+            } else if byte == 44 {
+                self.pos += 1
+                self.skip_space()
+                if self.at_end() {
+                    return Err(self.fail_peek("EOF while parsing a value"))
+                }
+                if self.peek() == 93 {
+                    return Err(self.fail_peek("trailing comma"))
+                }
+            } else {
+                return Err(self.fail_peek("expected `,` or `]`"))
+            }
+            let item = self.value(depth + 1)?
+            if !self.skip {
+                items.push(item)
+            }
+        }
+    }
+    fn object(&mut self, depth: usize) -> Result<Value, JsonError> {
+        if depth + 1 >= MAX_DEPTH {
+            return Err(self.fail_peek("recursion limit exceeded"))
+        }
+        self.pos += 1
+        let mut members = Object::new()
+        let mut first = true
+        loop {
+            self.skip_space()
+            if self.at_end() {
+                return Err(self.fail_peek("EOF while parsing an object"))
+            }
+            let byte = self.peek()
+            if byte == 125 {
+                self.pos += 1
+                return Ok(Value::Object(members))
+            }
+            if first {
+                first = false
+                if byte != 34 {
+                    return Err(self.fail_peek("key must be a string"))
+                }
+            } else if byte == 44 {
+                self.pos += 1
+                self.skip_space()
+                if self.at_end() {
+                    return Err(self.fail_peek("EOF while parsing a value"))
+                }
+                let next = self.peek()
+                if next == 125 {
+                    return Err(self.fail_peek("trailing comma"))
+                }
+                if next != 34 {
+                    return Err(self.fail_peek("key must be a string"))
+                }
+            } else {
+                return Err(self.fail_peek("expected `,` or `}`"))
+            }
+            self.pos += 1
+            let key = self.string()?
+            self.skip_space()
+            if self.at_end() {
+                return Err(self.fail_peek("EOF while parsing an object"))
+            }
+            if self.peek() != 58 {
+                return Err(self.fail_peek("expected `:`"))
+            }
+            self.pos += 1
+            let member = self.value(depth + 1)?
+            if !self.skip {
+                members.insert(key, member)
+            }
+        }
+    }
+    /// The value at the cursor, built.
+    pub fn parse_value(&mut self) -> Result<Value, JsonError> {
+        self.value(0)
+    }
+    /// The value at the cursor, validated but not built.
+    ///
+    /// One grammar serves both: `skip` only suppresses the `Vec`/`Object`/`String` the build path
+    /// would allocate, so a malformed document reports the same byte either way.
+    pub fn skip_value(&mut self) -> Result<(), JsonError> {
+        let was = self.skip
+        self.skip = true
+        let read = self.value(0)
+        self.skip = was
+        read.map(fn(_v) { () })
+    }
+    /// The next structural token, or `None` at the end.
+    ///
+    /// A consumer that wants a field's *bytes* rather than its value walks with this: `Key` then
+    /// `Colon` then `raw_range` over the value that follows.
+    pub fn next_token(&mut self) -> Result<Option<Token>, JsonError> {
+        self.skip_space()
+        if self.at_end() {
+            return Ok(None)
+        }
+        let byte = self.peek()
+        let simple = match byte {
+            123 => Some(Token::OpenObject)
+            125 => Some(Token::CloseObject)
+            91 => Some(Token::OpenArray)
+            93 => Some(Token::CloseArray)
+            44 => Some(Token::Comma)
+            58 => Some(Token::Colon)
+            _ => None
+        }
+        if let Some(token) = simple {
+            self.pos += 1
+            return Ok(Some(token))
+        }
+        if byte == 34 {
+            self.pos += 1
+            return self.string().map(fn(text) { Some(Token::Str(text)) })
+        }
+        let value = self.value(0)?
+        Ok(
+            Some(
+                match value {
+                    Value::Bool(true) => Token::Bool(true)
+                    Value::Bool(false) => Token::Bool(false)
+                    Value::Null => Token::Null
+                    Value::Number(number) => Token::Num(number)
+                    _ => return Err(self.fail("expected value"))
+                },
+            ),
+        )
+    }
+    /// The bytes `[start, end)` of the value that begins at the cursor, without building
+    /// it. The caller hashes or stores them; `skip_value` is how they are validated.
+    ///
+    /// Leading whitespace is skipped before `start` is taken, so the range is the value itself:
+    /// `raw_text` on `[10, ...` gives `"10"`, never `" 10"`.
+    pub fn raw_range(&mut self) -> Result<Range<usize>, JsonError> {
+        self.skip_space()
+        let start = self.pos
+        self.skip_value()?
+        Ok(
+            Range {
+                start,
+                end: self.pos,
+            },
+        )
+    }
+    /// The bytes of the value that begins at the cursor.
+    pub fn raw_text(&mut self) -> Result<&'a str, JsonError> {
+        let range = self.raw_range()?
+        match self.text(range.start, range.end) {
+            Some(text) => Ok(text)
+            None => Err(self.fail("invalid unicode code point"))
+        }
+    }
+}
+
+/// A structural token of a JSON document.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Token {
+    OpenObject
+    CloseObject
+    OpenArray
+    CloseArray
+    Comma
+    Colon
+    Str(String)
+    Num(Number)
+    Bool(bool)
+    Null
+}
+
+/// A value kept as the bytes it was read from: `from_slice` of a
+/// field that is not needed costs the whole subtree, and a caller that only
+/// hashes or forwards it can keep the slice instead.
+///
+/// Owning a `String` rather than borrowing keeps `RawValue` usable after the
+/// document is dropped; the copy is of the one value, not of the subtree it
+/// would otherwise be parsed into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawValue { text: String }
+
+impl RawValue {
+    /// The bytes, as read.
+    pub fn get(&self) -> &str {
+        self.text.as_str()
+    }
+    /// The value this holds, parsed on demand.
+    pub fn parse(&self) -> Result<Value, JsonError> {
+        parse(self.text.as_str())
+    }
+}
+
+impl<'a> From<&'a str> for RawValue {
+    fn from(text: &'a str) -> RawValue {
+        RawValue { text: String::from(text) }
+    }
+}
+
+/// The one document in `bytes`.
+fn parse_bytes(bytes: &[u8], check: bool) -> Result<Value, JsonError> {
+    let mut parser = Parser {
+        bytes,
+        pos: 0,
+        check,
+        skip: false,
+    }
+    let value = parser.value(0)?
+    parser.skip_space()
+    if !parser.at_end() {
+        return Err(parser.fail_peek("trailing characters"))
+    }
+    Ok(value)
+}
+
+/// Parse `text` as one JSON document.
+pub fn parse(text: &str) -> Result<Value, JsonError> {
+    parse_bytes(text.as_bytes(), false)
+}
+
+/// Parse `bytes` as one JSON document, checking that its strings are UTF-8
+/// as it goes; no copy of the input is made.
+pub fn parse_slice(bytes: &[u8]) -> Result<Value, JsonError> {
+    parse_bytes(bytes, true)
+}
+
+/// `T` read from the JSON document in `bytes`.
+pub fn from_slice<T>(bytes: &[u8]) -> Result<T, JsonError> where T: Deserialize {
+    let value = parse_slice(bytes)?
+    T::from_json(&value)
+}
+
+/// `#[json(with = "std::json::via_i64")]`: an integer field read through `as_i64`.
+pub mod via_i64 {
+    use std::json::{JsonError, Serialize, Value}
+
+    /// `value` as an `i64` that fits `T`; a float, a non-number or a value past `i64::MAX` errs.
+    pub fn from_json<T>(value: &Value) -> Result<T, JsonError> where T: TryFrom<i64> {
+        let number = value.as_i64().ok_or_else(fn() { std::json::mismatch(value, "an integer") })?
+        match T::try_from(number) {
+            Ok(whole) => Ok(whole)
+            Err(_) => Err(JsonError::of("integer out of range"))
+        }
+    }
+
+    /// `value` as its own number.
+    pub fn to_json<T>(value: &T) -> Value where T: Serialize {
+        value.to_json()
+    }
+}

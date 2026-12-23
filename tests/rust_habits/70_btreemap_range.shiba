@@ -1,0 +1,48 @@
+//! stdout:
+//! [(20, "bob"), (30, "carol"), (40, "dave")]
+//! [10, 20, 30]
+//! Some((20, "bob"))
+//! Some((20, "bob"))
+//! Some((40, "dave"))
+//! [(20, "bob"), (30, "carol")]
+//! {10: "alice", 20: "bob", 30: "late", 40: "late"}
+//! ["banana", "cherry"]
+//! ["banana", "cherry"]
+//! [2, 3] [1, 4, 5] true
+//! exit: 0
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+fn main() {
+    let mut scores: BTreeMap<u32, &str> = BTreeMap::new();
+    scores.insert(10, "alice");
+    scores.insert(20, "bob");
+    scores.insert(30, "carol");
+    scores.insert(40, "dave");
+
+    let from: Vec<_> = scores.range(20..).collect();
+    println!("{:?}", from);
+    let upto: Vec<u32> = scores.range(..=30).map(|(k, _)| *k).collect();
+    println!("{:?}", upto);
+    println!("{:?}", scores.range(15..35).next());
+    println!("{:?}", scores.range(..25).next_back());
+    println!("{:?}", scores.range(..).rev().next());
+    let window = (Bound::Excluded(10), Bound::Included(30));
+    println!("{:?}", scores.range(window).collect::<Vec<_>>());
+    for (_, name) in scores.range_mut(30..) {
+        *name = "late";
+    }
+    println!("{:?}", scores);
+
+    let mut words: BTreeSet<String> = BTreeSet::new();
+    for w in ["apple", "banana", "cherry"] {
+        words.insert(w.to_string());
+    }
+    println!("{:?}", words.range("b".to_string()..).collect::<Vec<_>>());
+    let by_str = (Bound::Included("banana"), Bound::Unbounded);
+    println!("{:?}", words.range::<str, _>(by_str).collect::<Vec<_>>());
+    let mut v = vec![1, 2, 3, 4, 5];
+    let gone: Vec<i32> = v.drain(1..=2).collect();
+    println!("{:?} {:?} {}", gone, v, (1..4).contains(&3));
+}

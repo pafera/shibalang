@@ -1,0 +1,10 @@
+// A `const` with interior mutability is a new copy at each use.
+
+use std::sync::atomic::AtomicUsize
+
+const COUNT: AtomicUsize = AtomicUsize::new(0) //~ W0010 5:1
+
+fn main() {
+    COUNT.fetch_add(1) //~ W0010 8:5
+    println("{}", COUNT.load()) //~ W0010 9:19
+}

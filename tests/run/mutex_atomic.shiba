@@ -1,0 +1,20 @@
+//! stdout:
+//! 6
+//! true
+//! exit: 0
+// The program `mutex_atomic`'s fix leaves (`tests/ui/idiom_mutex_atomic.shiba`).
+const START: i64 = 5
+
+static HITS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(START)
+
+static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false)
+
+fn main() {
+    let hits = HITS.load()
+    HITS.store(hits + 1)
+    READY.store(true)
+    if READY.load() {
+        println("{}", HITS.load())
+    }
+    println("{}", READY.load())
+}

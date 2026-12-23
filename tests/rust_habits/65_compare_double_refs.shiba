@@ -1,0 +1,41 @@
+//! stdout:
+//! Some(Less)
+//! Less
+//! Some(Equal)
+//! true
+//! Some(Less)
+//! Some(Greater)
+//! Equal
+//! true
+//! Some(Less)
+//! ["fig", "pear"]
+//! ["a", "b", "c"]
+//! exit: 0
+
+use std::cmp::Ordering;
+
+fn main() {
+    let a = String::from("apple");
+    let rs: &String = &a;
+    println!("{:?}", rs.partial_cmp(&&String::from("banana")));
+    println!("{:?}", rs.cmp(&&String::from("banana")));
+    println!("{:?}", rs.partial_cmp(&String::from("apple")));
+    println!("{}", rs.eq(&String::from("apple")));
+
+    let s: &&str = &"kiwi";
+    println!("{:?}", s.partial_cmp(&&"lime"));
+    println!("{:?}", s.partial_cmp(&"fig"));
+    println!("{:?}", s.cmp(&&"kiwi"));
+    println!("{}", s.eq(&"kiwi"));
+
+    let n = &5i32;
+    println!("{:?}", n.partial_cmp(&&6));
+
+    let words = vec![String::from("pear"), String::from("fig")];
+    let mut refs: Vec<&String> = words.iter().collect();
+    refs.sort_by(|x, y| x.partial_cmp(&y).unwrap());
+    println!("{:?}", refs);
+    let mut names = vec!["b", "c", "a"];
+    names.sort_by(|x, y| x.partial_cmp(&y).unwrap_or(Ordering::Equal));
+    println!("{:?}", names);
+}

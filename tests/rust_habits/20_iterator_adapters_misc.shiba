@@ -1,0 +1,34 @@
+//! stdout:
+//! 6 3 3 3 6 true Some(1) 2 2 6 1 Some(2)
+//! exit: 0
+
+fn main() {
+    let v = vec![3, 1, 2];
+    let s: i32 = v.iter().sum();
+    let m = v.iter().max().copied().unwrap_or(0);
+    let e: Vec<(usize, &i32)> = v.iter().enumerate().collect();
+    let z: Vec<(i32, char)> = v.iter().cloned().zip("abc".chars()).collect();
+    let f = v.iter().fold(0, |a, b| a + b);
+    let any = v.iter().any(|&x| x > 2);
+    let pos = v.iter().position(|&x| x == 1);
+    let w = v.windows(2).count();
+    let c: Vec<i32> = v.chunks(2).map(|c| c.iter().sum()).collect();
+    let fm: Vec<i32> = v.iter().flat_map(|&x| vec![x, x]).collect();
+    let tw: Vec<&i32> = v.iter().rev().skip(0).take_while(|x| **x > 1).collect();
+    let mn = v.iter().min_by_key(|x| (**x - 2).abs());
+    println!(
+        "{} {} {} {} {} {} {:?} {} {} {} {} {:?}",
+        s,
+        m,
+        e.len(),
+        z.len(),
+        f,
+        any,
+        pos,
+        w,
+        c.len(),
+        fm.len(),
+        tw.len(),
+        mn
+    );
+}

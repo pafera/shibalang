@@ -1,0 +1,9 @@
+545 600 standup (55 min)
+630 - coffee with  the team
+1439 - -
+invalid: 7:00-7:00 empty
+invalid: 25:00 late
+invalid: 12:3 broken
+invalid: 8:15- trailing
+540 585 - (45 min)
+invalid: noon

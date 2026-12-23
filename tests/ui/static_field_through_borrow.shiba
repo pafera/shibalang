@@ -1,0 +1,32 @@
+// Reading through a borrow carries what the referent holds, not the
+// borrow: a `&'static` field is free, a borrowed one still is not.
+
+struct Named {
+    name: &'static str
+}
+
+struct Flag {
+    id: &'static str
+}
+
+static FLAGS: [Flag; 1] = [Flag { id: "a" }]
+
+fn ok() -> Named {
+    let f = &FLAGS[0]
+    Named { name: f.id }
+}
+
+fn main() {
+    let text = "t".to_string()
+    let pair = (text.as_str(), 1)
+    let p = &pair
+    let n = Named { name: p.0 } //~ E0810 23:13
+    let mut out = ""
+    {
+        let local = "l".to_string()
+        let v = vec![local.as_str()]
+        let r = &v
+        out = r[0] //~ E0805 27:22
+    }
+    println("{} {} {out}", n.name, ok().name)
+}

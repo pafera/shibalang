@@ -1,0 +1,35 @@
+//! stdout:
+//! [3, 2, 1]
+//! [3, 2, 1]
+//! ['c', 'b', 'a']
+//! [6, 4, 2]
+//! [(9, 9), (8, 8)]
+//! [8, 7, 6, 5, 4, 3, 2]
+//! [8, 7, 2, 1, 0]
+//! [3, 2]
+//! ([0, 1, 2, 3], [7, 7, 7, 7])
+//! exit: 0
+use std::iter_ext::IterExt
+use std::iter_ext::IterPairExt
+
+fn keep_big(x: i32) -> Option<i32> {
+    if x > 1 {
+        return Some(x)
+    }
+    None
+}
+
+fn main() {
+    // `DoubleEndedIterator` is a subtrait of `Iterator`, so `next_back` names
+    // `Self::Item` and no impl repeats the element type.
+    let v: Vec<i32> = vec![1, 2, 3]
+    println("{:?}", v.iter().rev().copied().collect::<Vec<i32>>())
+    println("{:?}", v.clone().into_iter().rev().collect::<Vec<i32>>())
+    println("{:?}", "abc".chars().rev().collect::<Vec<char>>())
+    println("{:?}", v.iter().copied().map(fn(x: i32) -> i32 { x * 2 }).rev().collect::<Vec<i32>>())
+    println("{:?}", (0i32..10).enumerate().rev().take(2).collect::<Vec<(usize, i32)>>())
+    println("{:?}", (0i32..9).skip(2).rev().collect::<Vec<i32>>())
+    println("{:?}", (0i32..3).chain(7i32..9).rev().collect::<Vec<i32>>())
+    println("{:?}", v.iter().copied().filter_map(keep_big).rev().collect::<Vec<i32>>())
+    println("{:?}", (0i32..4).map(fn(x: i32) -> (i32, usize) { (x, 7) }).unzip::<i32, usize, Vec<i32>, Vec<usize>>())
+}

@@ -1,0 +1,35 @@
+//! stdout:
+//! 127.0.0.1 true
+//! 127.0.0.1 true
+//! true true
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// `connect_timeout` takes anything `ToSocketAddrs`: a `host:port`
+// string, a `(host, port)` pair, or a `SocketAddr`, and the deadline covers
+// every address it resolves to.
+
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+use std::string::String
+use std::time::Duration
+use std::time::Instant
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let local = listener.local_addr().unwrap()
+    let port = local.port()
+    let mut text = String::from("127.0.0.1:")
+    text.push_str(format("{port}").as_str())
+    let stream = TcpStream::connect_timeout(text.as_str(), Duration::from_secs(2))
+    println("{} {}", local.ip(), stream.is_ok())
+    let pair = ("127.0.0.1", port)
+    let second = TcpStream::connect_timeout(pair, Duration::from_secs(2))
+    println("{} {}", pair.0, second.is_ok())
+    // A numeric `SocketAddr` nobody answers: the whole deadline, not each
+    // address's own.
+    let dead = SocketAddr::parse("10.255.255.1:9").unwrap()
+    let start = Instant::now()
+    let result = TcpStream::connect_timeout(dead, Duration::from_millis(100))
+    println("{} {}", result.is_err(), start.elapsed().as_millis_u64() < 5000)
+}

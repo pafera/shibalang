@@ -1,0 +1,17 @@
+//! stdout:
+//! 4
+//! first
+//! second
+//! ünï
+//! exit: 0
+//! args: first second ünï
+use std::env
+
+fn main() {
+    let args = env::args()
+    let shown = args.as_slice()
+    println("{}", args.len())
+    println("{}", shown[1])
+    println("{}", shown[2])
+    println("{}", shown[3])
+}

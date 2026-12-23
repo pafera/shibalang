@@ -1,0 +1,39 @@
+//! stdout:
+//! 14828406784900857967
+//! 10705245038507271663
+//! 17224545590736200989
+//! 3819785013809161115
+//! 3819785013809161115
+//! exit: 0
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+#[derive(Hash)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let mut number = DefaultHasher::new();
+    5u32.hash(&mut number);
+    println!("{}", number.finish());
+
+    let point = Point { x: 1, y: 2 };
+    let mut derived = DefaultHasher::new();
+    point.hash(&mut derived);
+    println!("{}", derived.finish());
+
+    let mut text = DefaultHasher::new();
+    "abc".hash(&mut text);
+    println!("{}", text.finish());
+
+    let mut wide = DefaultHasher::new();
+    u128::MAX.hash(&mut wide);
+    println!("{}", wide.finish());
+
+    let mut negative = DefaultHasher::new();
+    (-1i128).hash(&mut negative);
+    println!("{}", negative.finish());
+}

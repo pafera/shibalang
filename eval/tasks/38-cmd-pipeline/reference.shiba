@@ -1,0 +1,34 @@
+use std::io
+use std::process::Command
+use std::process::Stdio
+
+fn main() {
+    let mut data: Vec<u8> = Vec::new()
+    let mut number = 0
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let words: Vec<&str> = text.split_whitespace().collect()
+        if words.is_empty() {
+            continue
+        }
+        number += 1
+        let mut command = Command::new(words[0])
+        command.args(words.as_slice().slice(1, words.len()))
+        command.stdin(Stdio::piped())
+        command.stdout(Stdio::piped())
+        command.stderr(Stdio::null())
+        let mut child = command.spawn().unwrap()
+        {
+            let mut input = child.stdin.take().unwrap()
+            input.write_all(data.as_slice()).unwrap()
+        }
+        let output = child.wait_with_output().unwrap()
+        println("stage {number}: {} exit {}", words[0], output.status.code().unwrap())
+        data = output.stdout
+    }
+    println("output:")
+    let text = String::from_utf8_lossy(data.as_slice())
+    for line in text.lines() {
+        println("> {line}")
+    }
+}

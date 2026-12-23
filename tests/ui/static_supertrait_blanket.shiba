@@ -1,0 +1,20 @@
+// A blanket impl's parameter must be bounded.
+trait A: 'static {}
+
+trait B: 'static {}
+
+trait C: 'static {}
+
+trait D {}
+
+trait E: A {}
+
+impl<T> A for T {}
+//~ E0748 12:15
+
+impl<T> B for T where T: E {}
+
+impl<F> C for F where F: Fn() -> i64 + D {}
+//~ E0748 17:15
+
+fn main() {}

@@ -1,0 +1,11 @@
+name,dept,age,score
+alice,eng,34,88
+bob,ops,45,72
+carol,eng,29,95
+dave,sales,38,72
+erin,ops,31,95
+frank,eng,29,60
+grace,sales,52,81
+heidi,ops,45,88
+ivan,eng,41,88
+judy,sales,26,99

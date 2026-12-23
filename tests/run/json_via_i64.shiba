@@ -1,0 +1,44 @@
+//! stdout:
+//! 5 7
+//! field `a`: invalid type: string "x", expected an integer
+//! field `a`: integer out of range
+//! field `a`: invalid type: integer `18446744073709551615`, expected an integer
+//! field `a`: invalid type: floating point `1.5`, expected an integer
+//! 0 9
+//! 0 0
+//! {"a":5,"b":7}
+//! exit: 0
+// `with = "std::json::via_i64"` reads an integer field through `as_i64`.
+use std::json
+
+#[derive(Serialize, Deserialize)]
+struct Limits {
+    #[json(with = "std::json::via_i64")]
+    a: u64,
+    #[json(with = "std::json::via_i64")]
+    b: u32,
+}
+
+#[derive(Deserialize)]
+struct Soft {
+    #[json(with = "std::json::via_i64", lenient)]
+    a: u64,
+    #[json(with = "std::json::via_i64", lenient)]
+    b: u32,
+}
+
+fn main() {
+    let ok = Limits::from_json(&json::parse("{\"a\":5,\"b\":7}").unwrap()).unwrap()
+    println("{} {}", ok.a, ok.b)
+    for text in ["{\"a\":\"x\",\"b\":1}", "{\"a\":-1,\"b\":1}", "{\"a\":18446744073709551615,\"b\":1}", "{\"a\":1.5,\"b\":1}"] {
+        match Limits::from_json(&json::parse(text).unwrap()) {
+            Ok(_) => println("ok"),
+            Err(why) => println("{}", why),
+        }
+    }
+    let soft = Soft::from_json(&json::parse("{\"a\":\"x\",\"b\":9}").unwrap()).unwrap()
+    println("{} {}", soft.a, soft.b)
+    let soft = Soft::from_json(&json::parse("{\"a\":18446744073709551615,\"b\":-1}").unwrap()).unwrap()
+    println("{} {}", soft.a, soft.b)
+    println("{}", ok.to_json())
+}

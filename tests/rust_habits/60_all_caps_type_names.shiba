@@ -1,0 +1,37 @@
+//! stdout:
+//! V2 { x: 1, y: 2 }
+//! RGB(255, 0, 7)
+//! out
+//! UUID(42)
+//! exit: 0
+
+#[derive(Debug)]
+struct V2 {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug)]
+struct RGB(u8, u8, u8);
+
+#[derive(Debug)]
+enum IO {
+    In,
+    Out,
+}
+
+#[derive(Debug)]
+struct UUID(u128);
+
+fn main() {
+    let v = V2 { x: 1, y: 2 };
+    println!("{:?}", v);
+    let c = RGB(255, 0, 7);
+    println!("{:?}", c);
+    match IO::Out {
+        IO::In => println!("in"),
+        IO::Out => println!("out"),
+    }
+    let u = UUID(42);
+    println!("{:?}", u);
+}

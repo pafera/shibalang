@@ -1,0 +1,48 @@
+// A length or const argument holds nothing that is not evaluated.
+const fn twice(n: usize) -> usize {
+    n * 2
+}
+
+const fn copied<T>(n: usize) -> usize where T: Copy {
+    n
+}
+
+const fn first(x: [usize; 2]) -> usize {
+    x[0]
+}
+
+const TWO: usize = {
+    let n = 1
+    n + 1
+}
+
+struct G<const N: usize>
+
+fn ok(_a: [u8; twice(TWO) + 1], _b: [u8; [1, 2].len()], _c: G<{ TWO * 2 }>) {}
+
+fn block(
+    _a: [u8; {
+        let n = 1
+        n
+    }]
+) {}
+//~ E0703 24:14
+fn branch(_a: [u8; if true { 2 } else { 3 }]) {}
+//~ E0703 30:20
+fn arms(_a: [u8; match 1 { 1 => 2 }]) {}
+//~ E0703 32:18
+fn lazy(_a: [u8; (true || 1 == 2) as usize]) {}
+//~ E0703 34:18
+fn bound(_a: [u8; copied::<String>(3)]) {}
+//~ E0703 36:19
+fn long(_a: [u8; first([1, 2, 3])]) {}
+//~ E0703 38:18
+fn arg(_a: G<{ if true { 2 } else { 3 } }>) {}
+//~ E0202 40:16
+
+const THREE: [usize; 3] = [1, 2, 3]
+
+fn wrong_len(_a: [u8; first(THREE)]) {}
+//~ E0703 45:23
+
+fn main() {}

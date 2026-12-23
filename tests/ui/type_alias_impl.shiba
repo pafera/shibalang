@@ -1,0 +1,29 @@
+// An alias's impl is its type's, and a tuple's or array's items need an impl.
+trait A {
+    fn only() -> i64
+}
+
+type In = [u8; 3]
+
+type Pr = (u8, u8)
+
+struct G<T> { v: T }
+
+type Gi = G<i64>
+
+impl Gi {
+    fn gi() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let r = In::only()
+//~ E0744 21:13
+    let s = Pr::only()
+//~ E0744 23:13
+    let k = G::<u8>::gi()
+//~ E0710 25:13
+    let l = Gi { v: 1_u8 }
+//~ E0710 27:21
+}

@@ -1,0 +1,35 @@
+// `h.r as *mut` in a closure is a unique borrow of `*h.r`: the closure is `FnMut`; `h` need not be `mut`.
+struct H<'a> {
+    r: &'a mut i32
+}
+
+fn bad_cast(h: H) {
+    let c = fn() { let _p = h.r as *mut i32 }
+    c()
+//~ E0809 8:5
+//~ fix: mut
+}
+
+fn bad_write(h: H) {
+    let mut c = fn() { let _p = h.r as *mut i32 }
+    *h.r = 2
+//~ E0804 15:5
+    c()
+}
+
+fn ok_cast(h: H) {
+    let mut c = fn() { let _p = h.r as *mut i32 }
+    c()
+    c()
+}
+
+fn ok_write(h: H) {
+    let mut c = fn() { unsafe { *(h.r as *mut i32) = 1 } }
+    c()
+    *h.r = 2
+}
+
+fn ok_tuple(t: (&mut i32, i32)) {
+    let mut c = fn() { unsafe { *(t.0 as *mut i32) = 1 } }
+    c()
+}

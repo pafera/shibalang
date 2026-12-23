@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+//! exit: 134
+use std::collections::Map
+
+fn main() {
+    let m: Map<i32, i32> = Map::new()
+    println("{}", 1)
+    let v = m[&3] //~ P0001 here
+}

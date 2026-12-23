@@ -1,0 +1,372 @@
+// Two traits giving one type the same associated const makes `H::S`
+// ambiguous — rustc's E0034. shibac must not take the first impl that has it.
+trait A {
+    const S: i32
+}
+
+trait B {
+    const S: i32
+}
+
+struct H {}
+
+impl A for H {
+    const S: i32 = 1
+}
+
+impl B for H {
+    const S: i32 = 2
+}
+
+fn ambiguous() -> i32 {
+    H::S
+//~ E0724 22:5
+}
+
+// Accepted: naming the trait picks one.
+fn named() -> i32 {
+    <H as A>::S + <H as B>::S
+}
+
+// Accepted: one trait is not ambiguous.
+trait C {
+    const T: i32
+}
+
+struct One {}
+
+impl C for One {
+    const T: i32 = 3
+}
+
+fn single() -> i32 {
+    One::T
+}
+
+// Accepted: an inherent const wins over any trait's, as in rustc.
+struct Inh {}
+
+impl Inh {
+    const S: i32 = 4
+}
+
+impl A for Inh {
+    const S: i32 = 5
+}
+
+fn inherent() -> i32 {
+    Inh::S
+}
+
+// Accepted: an inherent const wins even beside *two*
+// trait consts — rustc prints 9 here.
+struct Two {}
+
+impl Two {
+    const S: i32 = 9
+}
+
+impl A for Two {
+    const S: i32 = 1
+}
+
+impl B for Two {
+    const S: i32 = 2
+}
+
+fn inherent_beats_two() -> i32 {
+    Two::S
+}
+
+// Accepted: two instantiations of one generic are two
+// types, so `G<i32>`'s and `G<u8>`'s impls never collide.
+struct G<T> {
+    t: T
+}
+
+impl A for G<i32> {
+    const S: i32 = 6
+}
+
+impl B for G<u8> {
+    const S: i32 = 7
+}
+
+fn instantiations() -> i32 {
+    G::<i32>::S + G::<u8>::S
+}
+
+// Accepted: a trait in an unimported module is not in
+// scope, so rustc does not consider it — only `A`'s `S` is a candidate.
+mod hidden {
+    pub trait B {
+        const S: i32
+    }
+}
+
+struct Scoped {}
+
+impl A for Scoped {
+    const S: i32 = 8
+}
+
+impl hidden::B for Scoped {
+    const S: i32 = 10
+}
+
+fn out_of_scope() -> i32 {
+    Scoped::S
+}
+
+// Rejected (rustc E0034): both impls are generic over the *same* parameter,
+// so `G<T>` unifies with every instantiation and the two collide. This is the
+// case that is easiest to accept by mistake.
+struct Both<T> {
+    t: T
+}
+
+impl<T> A for Both<T> {
+    const S: i32 = 11
+}
+
+impl<T> B for Both<T> {
+    const S: i32 = 12
+}
+
+fn both_generic() -> i32 {
+    Both::<i32>::S
+//~ E0724 137:5
+}
+
+// Rejected (rustc E0034): with no arguments `G` is `G<_>`, which either impl
+// could be.
+fn uninferred() -> i32 {
+    G::S
+//~ E0724 144:5
+}
+
+// Accepted: `A` needs `T: Copy`, which `String` is not,
+// so only `B` applies.
+struct Bd<T> {
+    t: T
+}
+
+impl<T> A for Bd<T> where T: Copy {
+    const S: i32 = 13
+}
+
+impl<T> B for Bd<T> {
+    const S: i32 = 14
+}
+
+fn bound_unmet() -> i32 {
+    Bd::<String>::S
+}
+
+// Rejected (rustc E0034): `i32: Copy`, so both apply.
+fn bound_met() -> i32 {
+    Bd::<i32>::S
+//~ E0724 168:5
+}
+
+// A generic impl beside a concrete one: `Mx<i32>` is only `A`'s, `Mx<u8>` both.
+struct Mx<T> {
+    t: T
+}
+
+impl<T> A for Mx<T> {
+    const S: i32 = 15
+}
+
+impl B for Mx<u8> {
+    const S: i32 = 16
+}
+
+fn mixed_other() -> i32 {
+    Mx::<i32>::S
+}
+
+fn mixed_same() -> i32 {
+    Mx::<u8>::S
+//~ E0724 190:5
+}
+
+// Rejected (rustc E0034): two impls for the same instantiation.
+struct Si<T> {
+    t: T
+}
+
+impl A for Si<i32> {
+    const S: i32 = 17
+}
+
+impl B for Si<i32> {
+    const S: i32 = 18
+}
+
+fn same_instantiation() -> i32 {
+    Si::<i32>::S
+//~ E0724 208:5
+}
+
+// Rejected (rustc E0034): a primitive type.
+impl A for u8 {
+    const S: i32 = 19
+}
+
+impl B for u8 {
+    const S: i32 = 20
+}
+
+fn prim() -> i32 {
+    u8::S
+//~ E0724 222:5
+}
+
+// Rejected (rustc E0034): `Self::S` reads through the type, not one trait.
+struct Sf {}
+
+impl A for Sf {
+    const S: i32 = 21
+}
+
+impl B for Sf {
+    const S: i32 = 22
+}
+
+impl Sf {
+    fn get() -> i32 {
+        Self::S
+//~ E0724 239:9
+    }
+}
+
+// Rejected (rustc E0034): a trait's default counts like a written const.
+trait D {
+    const S: i32 = 23
+}
+
+struct Df {}
+
+impl D for Df {}
+
+impl A for Df {
+    const S: i32 = 24
+}
+
+fn defaulted() -> i32 {
+    Df::S
+//~ E0724 258:5
+}
+
+// Rejected (rustc E0034): through an alias.
+struct Al<T> {
+    t: T
+}
+
+impl A for Al<i32> {
+    const S: i32 = 25
+}
+
+impl B for Al<i32> {
+    const S: i32 = 26
+}
+
+type AlI = Al<i32>
+
+fn alias() -> i32 {
+    AlI::S
+//~ E0724 278:5
+}
+
+// Accepted: an alias names one
+// instantiation, so only that instantiation's impl applies.
+type GI = G<i32>
+
+type GU = G<u8>
+
+fn alias_instantiation() -> i32 {
+    GI::S + GU::S
+}
+
+// Rejected (rustc E0034): a blanket impl applies to every type.
+mod blanket {
+    use pkg::A
+
+    pub trait Z {
+        const S: i32
+    }
+
+    impl<T> Z for T {
+        const S: i32 = 27
+    }
+
+    pub struct Q {}
+
+    impl A for Q {
+        const S: i32 = 28
+    }
+
+    pub fn any() -> i32 {
+        Q::S
+//~ E0724 311:9
+    }
+}
+
+// Accepted: a bounded blanket impl whose bound the type does not meet.
+mod bounded_blanket {
+    use pkg::A
+
+    pub trait Y {
+        const S: i32
+    }
+
+    impl<T> Y for T where T: Copy {
+        const S: i32 = 29
+    }
+
+    pub struct N {}
+
+    impl A for N {
+        const S: i32 = 30
+    }
+
+    pub fn unmet() -> i32 {
+        N::S
+    }
+}
+
+// Accepted: through a type parameter the bound names the trait.
+fn through<T>() -> i32 where T: A {
+    T::S
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {} {} {}",
+        ambiguous(),
+        named(),
+        single(),
+        inherent(),
+        inherent_beats_two(),
+        instantiations(),
+        out_of_scope(),
+        through::<H>(),
+    )
+    println(
+        "{} {} {} {} {} {} {} {} {} {} {} {} {}",
+        uninferred(),
+        bound_unmet(),
+        bound_met(),
+        mixed_other(),
+        mixed_same(),
+        same_instantiation(),
+        prim(),
+        Sf::get(),
+        defaulted(),
+        alias(),
+        alias_instantiation(),
+        blanket::any(),
+        bounded_blanket::unmet(),
+    )
+}

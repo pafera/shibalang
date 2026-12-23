@@ -1,0 +1,3 @@
+exec /usr/bin/printf
+exec /usr/bin/sort
+exec /usr/bin/grep

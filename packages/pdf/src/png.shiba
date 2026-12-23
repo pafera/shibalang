@@ -1,0 +1,93 @@
+// ! lopdf's `filters/png.rs`: undoing the PNG row filters of a `/Predictor` 10-15 stream.
+use pkg::Error
+use pkg::MAX_DECODED
+
+fn paeth_predict(left: u8, above: u8, upperleft: u8) -> u8 {
+    let l = left as i32
+    let a = above as i32
+    let u = upperleft as i32
+    let estimate = l + a - u
+    let dist_left = (estimate - l).abs()
+    let dist_above = (estimate - a).abs()
+    let dist_upperleft = (estimate - u).abs()
+    if dist_left <= dist_above && dist_left <= dist_upperleft {
+        left
+    } else if dist_above <= dist_upperleft {
+        above
+    } else {
+        upperleft
+    }
+}
+
+/// Undo one row's filter (0 None, 1 Sub, 2 Up, 3 Average, 4 Paeth) in place.
+fn decode_row(filter: u8, bpp: usize, previous: &[u8], current: &mut [u8]) {
+    let len = current.len()
+    let bpp = bpp.min(len)
+    if filter == 1 {
+        for i in bpp..len {
+            current[i] = current[i].wrapping_add(current[i - bpp])
+        }
+    } else if filter == 2 {
+        for i in 0..len {
+            current[i] = current[i].wrapping_add(previous[i])
+        }
+    } else if filter == 3 {
+        let mut i = 0
+        while i < bpp {
+            current[i] = current[i].wrapping_add(previous[i] / 2)
+            i += 1
+        }
+        while i < len {
+            let sum = current[i - bpp] as i32 + (previous[i] / 2) as i32
+            current[i] = current[i].wrapping_add(sum as u8)
+            i += 1
+        }
+    } else if filter == 4 {
+        let mut i = 0
+        while i < bpp {
+            current[i] = current[i].wrapping_add(paeth_predict(0, previous[i], 0))
+            i += 1
+        }
+        while i < len {
+            current[i] = current[i].wrapping_add(
+                paeth_predict(current[i - bpp], previous[i], previous[i - bpp]),
+            )
+            i += 1
+        }
+    }
+}
+
+/// Undo the filters of every row of `content`. Errors carry `std::io::Error`'s text.
+pub fn decode_frame(content: &[u8], bytes_per_pixel: usize, pixels_per_row: usize) -> Result<
+    Vec<u8>,
+    Error,
+> {
+    let bytes_per_row = bytes_per_pixel.wrapping_mul(pixels_per_row)
+    if bytes_per_row > MAX_DECODED {
+        return Err(Error::IO("out of memory".to_string()))
+    }
+    let mut decoded: Vec<u8> = Vec::new()
+    let mut pos = 0
+    let mut previous: Vec<u8> = Vec::new()
+    let mut current: Vec<u8> = Vec::new()
+    while pos < content.len() {
+        let filter = content[pos]
+        if filter > 4 {
+            return Err(Error::IO(format("invalid PNG filter type ({filter})")))
+        }
+        pos += 1
+        if content.len() - pos < bytes_per_row {
+            return Err(Error::IO("failed to fill whole buffer".to_string()))
+        }
+        if previous.is_empty() {
+            previous.resize(bytes_per_row, 0)
+            current.resize(bytes_per_row, 0)
+        }
+        current.copy_from_slice(content.slice(pos, pos + bytes_per_row))
+        pos += bytes_per_row
+        decode_row(filter, bytes_per_pixel, previous.as_slice(), current.as_mut_slice())
+        decoded.extend_from_slice(current.as_slice())
+        std::mem::swap(&mut previous, &mut current)
+    }
+    Ok(decoded)
+}

@@ -1,0 +1,10 @@
+// One `..` per tuple or tuple-struct pattern, as in Rust.
+
+struct P3(i32, i32, i32)
+
+fn main() {
+    let (a, .., b, ..) = (1, 2, 3, 4) //~ E0334 6:20
+    let P3(x, .., ..) = P3(4, 5, 6) //~ E0334 7:19
+    let (c, d, e, ..) = (1, 2) //~ E0334 8:9
+    println("{a} {b} {x} {c} {d} {e}")
+}

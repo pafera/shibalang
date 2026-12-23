@@ -1,0 +1,385 @@
+//! MP3 decoding and playback.
+//!
+//! The C side is vendored miniaudio 0.11.25 (`csrc/miniaudio.h`), which bundles
+//! dr_mp3, so one dependency covers decoding and the output device. Its Apple
+//! backend `dlopen`s CoreAudio rather than linking it, so the same flat link
+//! list works on macOS and Linux — no `-framework` flags, and nothing to
+//! configure per platform.
+//!
+//! Playback is fire-and-forget: `Player::play_mp3` starts a sound and returns,
+//! and `active`/`wait` are how a caller who cares can find out when it ended.
+//! Short sounds often overlap, so `play_mp3` does not block.
+//!
+//! Capture is pull-based: the device thread fills a ring and
+//! `Capture::read` waits for frames, so no shiba code runs on the realtime thread.
+use std::fmt
+use std::option::Option
+use std::ptr
+use std::result::Result
+use std::string::String
+use std::time::Duration
+use std::vec::Vec
+
+import c "shiba_audio.h" as ffi
+
+/// What went wrong decoding or playing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioError {
+    /// miniaudio's own result code, negated by the shim.
+    Decode(i32)
+    /// The player is closed, or was never opened.
+    NoPlayer
+    /// The shim refused the call's arguments.
+    BadInput(String)
+    /// Capture: there is no input device.
+    NoDevice(String)
+    /// Capture: the device refused to open or start.
+    Device(String)
+}
+
+impl fmt::Display for AudioError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        match self {
+            AudioError::Decode(code) => f.write_str(&format("miniaudio error {code}"))
+            AudioError::NoPlayer => f.write_str("no audio player is open")
+            AudioError::BadInput(why) => f.write_str(&format("bad input: {why}"))
+            AudioError::NoDevice(text) => f.write_str(text)
+            AudioError::Device(text) => f.write_str(text)
+        }
+    }
+}
+
+impl std::error::Error for AudioError {}
+
+/// A decoded MP3 stream's shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mp3Info {
+    /// Frames per second, as the stream declares it.
+    pub sample_rate: u32
+    /// 1 for mono, 2 for stereo.
+    pub channels: u32
+    /// Total frames, which is `duration * sample_rate`.
+    pub frames: u64
+}
+
+/// The shape of `data` without decoding it.
+pub fn mp3_info(data: &[u8]) -> Result<Mp3Info, AudioError> {
+    if data.is_empty() {
+        return Err(AudioError::BadInput("no bytes"))
+    }
+    let mut rate: i32 = 0
+    let mut channels: i32 = 0
+    let mut frames: i64 = 0
+    let code = unsafe {
+        ffi::shiba_audio_mp3_info(
+            data.as_ptr(),
+            data.len() as i64,
+            &mut rate as *mut i32,
+            &mut channels as *mut i32,
+            &mut frames as *mut i64,
+        )
+    }
+    if code != 0 {
+        return Err(AudioError::Decode(code))
+    }
+    Ok(
+        Mp3Info {
+            sample_rate: u32::saturating_from(rate),
+            channels: u32::saturating_from(channels),
+            frames: u64::saturating_from(frames),
+        },
+    )
+}
+
+/// Decode up to `max_frames` frames of `data` as interleaved `i16`.
+///
+/// The samples are what the device would receive: one `i16` per channel per
+/// frame, so a stereo buffer is twice as long as the frame count.
+pub fn decode_mp3(data: &[u8], max_frames: usize) -> Result<Vec<i16>, AudioError> {
+    if data.is_empty() {
+        return Err(AudioError::BadInput("no bytes"))
+    }
+    let info = mp3_info(data)?
+    let channels = if info.channels == 0 {
+        1
+    } else {
+        info.channels
+    }
+    // Grow from a small buffer: `max_frames` may come from an untrusted header.
+    let ch = channels as usize
+    let mut cap = if max_frames < 65536 {
+        max_frames
+    } else {
+        65536
+    }
+    loop {
+        let mut samples: Vec<i16> = Vec::with_capacity(cap.saturating_mul(ch))
+        // The buffer is uninitialized: the shim writes `written` frames and the
+        // length is set from that, never from the capacity.
+        let mut written: i64 = 0
+        let code = unsafe {
+            ffi::shiba_audio_mp3_decode(
+                data.as_ptr(),
+                data.len() as i64,
+                samples.as_mut_ptr(),
+                i64::saturating_from(cap),
+                &mut written as *mut i64,
+            )
+        }
+        if code != 0 {
+            return Err(AudioError::Decode(code))
+        }
+        if written <= 0 {
+            return Ok(Vec::new())
+        }
+        let frames = usize::saturating_from(written)
+        if frames >= cap && cap < max_frames {
+            cap = if cap > max_frames / 2 {
+                max_frames
+            } else {
+                cap * 2
+            }
+            continue
+        }
+        unsafe {
+            samples.set_len(frames.saturating_mul(ch))
+        }
+        return Ok(samples)
+    }
+}
+
+/// Decode the whole of `data`.
+pub fn decode_mp3_all(data: &[u8]) -> Result<Vec<i16>, AudioError> {
+    let info = mp3_info(data)?
+    decode_mp3(data, usize::saturating_from(info.frames))
+}
+
+/// An open output device.
+///
+/// Dropping it stops every sound still playing and frees the device. The
+/// handle is a plain integer so a `Player` can be moved into a thread.
+pub struct Player { handle: i64 }
+
+impl Player {
+    /// Open the host's default output device, or `None` when there is none —
+    /// a headless CI machine, a container, a user with audio switched off.
+    ///
+    /// That is an ordinary answer, not an error: a caller that wants sound
+    /// plays it when it can and stays silent when it cannot.
+    pub fn open() -> Option<Player> {
+        let handle = unsafe {
+            ffi::shiba_audio_open()
+        }
+        if handle == 0 {
+            return None
+        }
+        Some(Player { handle })
+    }
+    /// Whether this player is still open.
+    pub fn is_open(&self) -> bool {
+        self.handle != 0
+    }
+    /// Start `data` at `volume`, clamped to `0.0..=1.0`.
+    ///
+    /// The decoder copies the stream, so `data` may be dropped as soon as this
+    /// returns.
+    pub fn play_mp3(&mut self, data: &[u8], volume: f32) -> Result<(), AudioError> {
+        if self.handle == 0 {
+            return Err(AudioError::NoPlayer)
+        }
+        if data.is_empty() {
+            return Err(AudioError::BadInput("no bytes"))
+        }
+        let code = unsafe {
+            ffi::shiba_audio_play(self.handle, data.as_ptr(), data.len() as i64, volume)
+        }
+        if code != 0 {
+            return Err(AudioError::Decode(code))
+        }
+        Ok(())
+    }
+    /// How many sounds are still playing.
+    pub fn active(&self) -> u32 {
+        if self.handle == 0 {
+            return 0
+        }
+        let count = unsafe {
+            ffi::shiba_audio_active(self.handle)
+        }
+        if count < 0 {
+            return 0
+        }
+        count as u32
+    }
+    /// Wait up to `limit` for every sound to finish: `true` when they all did.
+    pub fn wait(&self, limit: Duration) -> bool {
+        if self.handle == 0 {
+            return true
+        }
+        let millis = limit.as_millis()
+        let capped = if millis > 60000 {
+            60000
+        } else {
+            millis as i32
+        }
+        let left = unsafe {
+            ffi::shiba_audio_wait(self.handle, capped)
+        }
+        left == 0
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                ffi::shiba_audio_close(self.handle)
+            }
+            self.handle = 0
+        }
+    }
+}
+
+/// Bytes for a C error message.
+const ERR_CAP: usize = 256
+
+/// Ring length: how much unread audio is kept before frames are dropped.
+const RING_MS: i32 = 2000
+
+/// Most frames one `read` call moves (and so allocates), whatever `max` says.
+const MAX_READ: usize = 65536
+
+fn err_text(buffer: &[u8]) -> String {
+    let mut end = 0
+    while end < buffer.len() && buffer[end] != 0 {
+        end += 1
+    }
+    String::from_utf8_lossy(&buffer[..end])
+}
+
+/// The default microphone as mono `f32` at the requested rate (miniaudio
+/// converts rate and channels).
+///
+/// The device thread fills a ring and counts what did not fit; `read` waits for
+/// frames. The ring is single-consumer: call `read` from one thread at a time.
+pub struct Capture { handle: i64 }
+
+impl Capture {
+    fn open_with(rate: u32, null_backend: i32) -> Result<Capture, AudioError> {
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            ffi::shiba_audio_capture_open(
+                i32::saturating_from(rate),
+                RING_MS,
+                null_backend,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            let text = err_text(&err)
+            if text.starts_with("no input device") {
+                return Err(AudioError::NoDevice(text))
+            }
+            return Err(AudioError::Device(text))
+        }
+        Ok(Capture { handle })
+    }
+    /// Open the default input device with a 2 s ring.
+    pub fn open(rate: u32) -> Result<Capture, AudioError> {
+        Capture::open_with(rate, 0)
+    }
+    /// A silent device at `rate`, for tests.
+    pub fn open_null(rate: u32) -> Result<Capture, AudioError> {
+        Capture::open_with(rate, 1)
+    }
+    /// Start delivering frames.
+    pub fn start(&self) -> Result<(), AudioError> {
+        let mut err = vec![0u8; ERR_CAP]
+        let code = unsafe {
+            ffi::shiba_audio_capture_start(self.handle, err.as_mut_ptr(), ERR_CAP as i32)
+        }
+        if code != 0 {
+            return Err(AudioError::Device(err_text(&err)))
+        }
+        Ok(())
+    }
+    /// Append up to `max` frames to `out`, waiting up to `timeout` for the
+    /// first. `Ok(0)` is a timeout. `max` is capped at 65536 frames per call.
+    pub fn read(&self, out: &mut Vec<f32>, max: usize, timeout: Duration) -> Result<
+        usize,
+        AudioError,
+    > {
+        let max = if max > MAX_READ {
+            MAX_READ
+        } else {
+            max
+        }
+        if max == 0 {
+            return Ok(0)
+        }
+        let millis = timeout.as_millis()
+        let wait = if millis > 60000 {
+            60000
+        } else {
+            millis as i32
+        }
+        let start = out.len()
+        out.resize(start + max, 0.0)
+        let got = unsafe {
+            ffi::shiba_audio_capture_read(
+                self.handle,
+                out.as_mut_ptr().add(start),
+                i32::saturating_from(max),
+                wait,
+            )
+        }
+        if got < 0 {
+            out.truncate(start)
+            return Err(AudioError::Device(format("capture read failed: miniaudio error {got}")))
+        }
+        out.truncate(start + got as usize)
+        Ok(got as usize)
+    }
+    /// Frames dropped because the ring was full.
+    pub fn dropped(&self) -> u64 {
+        u64::saturating_from(
+            unsafe {
+                ffi::shiba_audio_capture_dropped(self.handle)
+            },
+        )
+    }
+    /// The device's native rate (miniaudio converts to the requested one).
+    pub fn device_rate(&self) -> u32 {
+        u32::saturating_from(
+            unsafe {
+                ffi::shiba_audio_capture_device_rate(self.handle)
+            },
+        )
+    }
+    /// The device's name.
+    pub fn device_name(&self) -> String {
+        let need = unsafe {
+            ffi::shiba_audio_capture_device_name(self.handle, ptr::null_mut(), 0)
+        }
+        if need <= 0 {
+            return String::new()
+        }
+        let mut buf = vec![0u8; need as usize]
+        unsafe {
+            ffi::shiba_audio_capture_device_name(self.handle, buf.as_mut_ptr(), need)
+        }
+        err_text(&buf)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                ffi::shiba_audio_capture_close(self.handle)
+            }
+            self.handle = 0
+        }
+    }
+}

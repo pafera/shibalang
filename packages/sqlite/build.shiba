@@ -1,0 +1,28 @@
+//! Which system SQLite library the link carries: `winsqlite3` for a Windows
+//! target, `sqlite3` for every other.
+//!
+//! Windows has no `sqlite3.lib`; the SDK's `winsqlite3.lib` imports
+//! `C:\Windows\System32\winsqlite3.dll`, which Windows 10 and later ship and
+//! which exports the same C API (x64 has one calling convention, so the
+//! declarations in `csrc/sqlite3_min.h` need no `__stdcall`). A `link` entry in
+//! `shiba.toml` goes to every target, so the name comes from here, where
+//! `SHIBA_TARGET` says which target this build is for (the shape is
+//! `packages/webview`'s).
+//!
+//! The script names only itself (`shiba:rerun-if-changed=build.shiba`),
+//! so a build reuses its directives until the script changes.
+use std::env
+
+fn main() {
+    println("shiba:rerun-if-changed=build.shiba")
+    // A build that names no target is the host's.
+    let windows = match env::var("SHIBA_TARGET") {
+        Ok(target) => target.contains("windows"),
+        Err(_) => env::consts::OS == "windows"
+    }
+    if windows {
+        println("shiba:link-lib=winsqlite3")
+    } else {
+        println("shiba:link-lib=sqlite3")
+    }
+}

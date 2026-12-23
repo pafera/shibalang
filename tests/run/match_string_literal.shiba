@@ -1,0 +1,91 @@
+//! stdout:
+//! 1 2 0
+//! 1 2
+//! 3 0
+//! some-a some-b none other
+//! pair 7 other
+//! bound get
+//! if-let
+//! guarded long
+//! popped 2
+//! still post
+//! exit: 0
+// A `String` matches `&str` literal patterns by its text.
+fn owned(s: String) -> i32 {
+    match s {
+        "get" => 1
+        "put" | "post" => 2
+        _ => 0
+    }
+}
+
+fn shared(s: &String) -> i32 {
+    match s {
+        "get" => 1
+        r"put" => 2
+        _ => 0
+    }
+}
+
+fn unique(s: &mut String) -> i32 {
+    match s {
+        "x" => 3
+        _ => 0
+    }
+}
+
+fn option(o: &Option<String>) -> String {
+    match o {
+        Some("a") => "some-a".to_string()
+        Some("b") => "some-b".to_string()
+        Some(_) => "other".to_string()
+        None => "none".to_string()
+    }
+}
+
+fn pair(p: (String, i32)) -> String {
+    match p {
+        ("k", n) => format("pair {n}")
+        _ => "other".to_string()
+    }
+}
+
+fn main() {
+    println("{} {} {}", owned("get".to_string()), owned("post".to_string()), owned("x".to_string()))
+    println("{} {}", shared(&"get".to_string()), shared(&"put".to_string()))
+    let mut m = "x".to_string()
+    let mut n = "y".to_string()
+    println("{} {}", unique(&mut m), unique(&mut n))
+    let o: Option<String> = Some("a".to_string())
+    let b: Option<String> = Some("b".to_string())
+    let c: Option<String> = Some("c".to_string())
+    println("{} {} {} {}", option(&o), option(&b), option(&None), option(&c))
+    println("{} {}", pair(("k".to_string(), 7)), pair(("j".to_string(), 1)))
+    let s = "get".to_string()
+    match s {
+        x @ "get" => println("bound {x}")
+        _ => println("unbound")
+    }
+    let t = Some("y".to_string())
+    if let Some("y") = t {
+        println("if-let")
+    }
+    let w = "long".to_string()
+    match w {
+        "long" if w.len() > 3 => println("guarded {w}")
+        _ => println("plain")
+    }
+    let mut stack = vec!["a".to_string(), "b".to_string(), "stop".to_string()]
+    let mut popped = 0
+    while let Some("stop" | "b") = stack.last() {
+        let _gone = stack.pop()
+        popped += 1
+    }
+    println("popped {popped}")
+    let kept = "post".to_string()
+    match kept {
+        "get" => println("get")
+        _ => {}
+    }
+    println("still {kept}")
+}

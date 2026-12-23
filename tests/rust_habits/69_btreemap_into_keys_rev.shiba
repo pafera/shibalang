@@ -1,0 +1,48 @@
+//! stdout:
+//! [30, 20, 10]
+//! ["carol", "bob"]
+//! Some(10) Some(30) 1
+//! Some("carol") Some("alice")
+//! [(30, "carol"), (20, "bob"), (10, "alice")]
+//! [30, 20, 10]
+//! Some("carol")
+//! Some((30, "carol"))
+//! best carol 30
+//! left 2
+//! Some(3)
+//! exit: 0
+
+use std::collections::BTreeMap;
+
+fn main() {
+    let mut scores: BTreeMap<u32, String> = BTreeMap::new();
+    scores.insert(30, String::from("carol"));
+    scores.insert(10, String::from("alice"));
+    scores.insert(20, String::from("bob"));
+
+    let top: Vec<u32> = scores.clone().into_keys().rev().collect();
+    println!("{:?}", top);
+    let names: Vec<String> = scores.clone().into_values().rev().take(2).collect();
+    println!("{:?}", names);
+
+    let mut keys = scores.clone().into_keys();
+    println!("{:?} {:?} {:?}", keys.next(), keys.next_back(), keys.len());
+
+    let mut values = scores.clone().into_values();
+    println!("{:?} {:?}", values.next_back(), values.next());
+
+    let pairs: Vec<(u32, String)> = scores.clone().into_iter().rev().collect();
+    println!("{:?}", pairs);
+    println!("{:?}", scores.keys().rev().collect::<Vec<_>>());
+    println!("{:?}", scores.values().rev().next());
+    println!("{:?}", scores.iter().next_back());
+
+    let mut best = scores.into_iter();
+    if let Some((score, name)) = best.next_back() {
+        println!("best {} {}", name, score);
+    }
+    println!("left {}", best.len());
+
+    let mut counts = vec![3, 1];
+    println!("{:?}", counts.iter_mut().next());
+}

@@ -1,0 +1,507 @@
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::option::Option
+use std::result::Result
+use std::vec::Vec
+
+// Trait impls for the core containers. Equality of a container compares its
+// elements through `T: PartialEq<T>`.
+impl<T> Debug for Option<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Some(value) => {
+                formatter.debug_entry(true, "Some(", false)
+                formatter.write_debug(value)
+                formatter.debug_close(true, "", ")", false)
+            }
+            None => {
+                formatter.write_str("None")
+            }
+        }
+    }
+}
+
+impl<T> Copy for Option<T> where T: Copy {}
+
+impl<T> Clone for Option<T> where T: Clone {
+    fn clone(&self) -> Option<T> {
+        match self {
+            Some(value) => {
+                Some(value.clone())
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T> Default for Option<T> {
+    fn default() -> Option<T> {
+        None
+    }
+}
+
+impl<T> PartialEq<Option<T>> for Option<T> where T: PartialEq<T> {
+    fn eq(&self, other: &Option<T>) -> bool {
+        match self {
+            Some(a) => {
+                match other {
+                    Some(b) => {
+                        a.eq(b)
+                    }
+                    None => {
+                        false
+                    }
+                }
+            }
+            None => {
+                other.is_none()
+            }
+        }
+    }
+}
+
+impl<T> Eq for Option<T> where T: PartialEq<T> {}
+
+impl<T> Hash for Option<T> where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        match self {
+            Some(value) => {
+                state.write_u64(1)
+                value.hash(&mut *state)
+            }
+            None => {
+                state.write_u64(0)
+            }
+        }
+    }
+}
+
+impl<T, E> Debug for Result<T, E> where T: Debug, E: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Ok(value) => {
+                formatter.debug_entry(true, "Ok(", false)
+                formatter.write_debug(value)
+                formatter.debug_close(true, "", ")", false)
+            }
+            Err(error) => {
+                formatter.debug_entry(true, "Err(", false)
+                formatter.write_debug(error)
+                formatter.debug_close(true, "", ")", false)
+            }
+        }
+    }
+}
+
+impl<T, E> Copy for Result<T, E> where T: Copy, E: Copy {}
+
+impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
+    fn clone(&self) -> Result<T, E> {
+        match self {
+            Ok(value) => {
+                Ok(value.clone())
+            }
+            Err(error) => {
+                Err(error.clone())
+            }
+        }
+    }
+}
+
+impl<T, E> PartialEq<Result<T, E>> for Result<T, E> where T: PartialEq<T>, E: PartialEq<E> {
+    fn eq(&self, other: &Result<T, E>) -> bool {
+        match self {
+            Ok(a) => {
+                match other {
+                    Ok(b) => {
+                        a.eq(b)
+                    }
+                    Err(_) => {
+                        false
+                    }
+                }
+            }
+            Err(a) => {
+                match other {
+                    Err(b) => {
+                        a.eq(b)
+                    }
+                    Ok(_) => {
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<T> Debug for [T] where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut index = 0
+        while index < self.len() {
+            formatter.debug_entry(index == 0, "[", false)
+            formatter.write_debug(&self[index])
+            index += 1
+        }
+        formatter.debug_close(index > 0, "[", "]", false)
+    }
+}
+
+impl<T> Debug for Vec<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(self.as_slice())
+    }
+}
+
+impl<T> Clone for Vec<T> where T: Clone {
+    fn clone(&self) -> Vec<T> {
+        self.as_slice().to_vec()
+    }
+}
+
+impl<T> Default for Vec<T> {
+    fn default() -> Vec<T> {
+        Vec::new()
+    }
+}
+
+impl<T> PartialEq<Vec<T>> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let mut index = 0
+        while index < self.len() {
+            if !self.as_slice()[index].eq(&other.as_slice()[index]) {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+}
+
+impl<T> Eq for Vec<T> where T: PartialEq<T> {}
+
+impl<T> PartialEq<[T]> for [T] where T: PartialEq<T> {
+    fn eq(&self, other: &[T]) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let mut index = 0
+        while index < self.len() {
+            if !self[index].eq(&other[index]) {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+}
+
+impl<T> Eq for [T] where T: PartialEq<T> {}
+
+// Rust's slice-equality family between `Vec<T>`, `[T]`, `[T; N]` and
+// their references.
+impl<T> PartialEq<[T]> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &[T]) -> bool {
+        let left: &[T] = self.as_slice()
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T> PartialEq<Vec<T>> for [T] where T: PartialEq<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        let left: &[T] = self
+        let right: &[T] = other.as_slice()
+        left == right
+    }
+}
+
+impl<T> PartialEq<&[T]> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &&[T]) -> bool {
+        let left: &[T] = self.as_slice()
+        let right: &[T] = *other
+        left == right
+    }
+}
+
+impl<T> PartialEq<Vec<T>> for &[T] where T: PartialEq<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        let left: &[T] = *self
+        let right: &[T] = other.as_slice()
+        left == right
+    }
+}
+
+impl<T> PartialEq<&mut [T]> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &&mut [T]) -> bool {
+        let left: &[T] = self.as_slice()
+        let right: &[T] = *other
+        left == right
+    }
+}
+
+impl<T> PartialEq<Vec<T>> for &mut [T] where T: PartialEq<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        let left: &[T] = *self
+        let right: &[T] = other.as_slice()
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T; N]> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        let left: &[T] = self.as_slice()
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<&[T; N]> for Vec<T> where T: PartialEq<T> {
+    fn eq(&self, other: &&[T; N]) -> bool {
+        let left: &[T] = self.as_slice()
+        let right: &[T] = *other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T]> for [T; N] where T: PartialEq<T> {
+    fn eq(&self, other: &[T]) -> bool {
+        let left: &[T] = self
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T; N]> for [T] where T: PartialEq<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        let left: &[T] = self
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<&[T]> for [T; N] where T: PartialEq<T> {
+    fn eq(&self, other: &&[T]) -> bool {
+        let left: &[T] = self
+        let right: &[T] = *other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T; N]> for &[T] where T: PartialEq<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        let left: &[T] = *self
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<&mut [T]> for [T; N] where T: PartialEq<T> {
+    fn eq(&self, other: &&mut [T]) -> bool {
+        let left: &[T] = self
+        let right: &[T] = *other
+        left == right
+    }
+}
+
+impl<T, const N: usize> PartialEq<[T; N]> for &mut [T] where T: PartialEq<T> {
+    fn eq(&self, other: &[T; N]) -> bool {
+        let left: &[T] = *self
+        let right: &[T] = other
+        left == right
+    }
+}
+
+impl<T> PartialOrd<[T]> for [T] where T: Ord {
+    fn partial_cmp(&self, other: &[T]) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for [T] where T: Ord {
+    fn cmp(&self, other: &[T]) -> Ordering {
+        let common = if self.len() < other.len() {
+            self.len()
+        } else {
+            other.len()
+        }
+        let mut index = 0
+        while index < common {
+            let order = self[index].cmp(&other[index])
+            if order != Ordering::Equal {
+                return order
+            }
+            index += 1
+        }
+        self.len().cmp(&other.len())
+    }
+}
+
+impl<T> PartialOrd<Vec<T>> for Vec<T> where T: Ord {
+    fn partial_cmp(&self, other: &Vec<T>) -> Option<Ordering> {
+        Some(self.as_slice().cmp(other.as_slice()))
+    }
+}
+
+impl<T> Ord for Vec<T> where T: Ord {
+    fn cmp(&self, other: &Vec<T>) -> Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl<T> Hash for Vec<T> where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(self.len())
+        let mut index = 0
+        while index < self.len() {
+            self.as_slice()[index].hash(&mut *state)
+            index += 1
+        }
+    }
+}
+
+impl Default for () {
+    fn default() -> () {
+        ()
+    }
+}
+
+impl Default for bool {
+    fn default() -> bool {
+        false
+    }
+}
+
+impl Hash for char {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u32(*self as u32)
+    }
+}
+
+impl Clone for bool {
+    fn clone(&self) -> bool {
+        *self
+    }
+}
+
+impl Clone for char {
+    fn clone(&self) -> char {
+        *self
+    }
+}
+
+impl Clone for () {
+    fn clone(&self) -> () {
+        ()
+    }
+}
+
+impl<T> PartialOrd<Option<T>> for Option<T> where T: PartialOrd<T> {
+    fn partial_cmp(&self, other: &Option<T>) -> Option<Ordering> {
+        match (self, other) {
+            (Some(a), Some(b)) => a.partial_cmp(b)
+            (None, None) => Some(Ordering::Equal)
+            (None, Some(_)) => Some(Ordering::Less)
+            (Some(_), None) => Some(Ordering::Greater)
+        }
+    }
+}
+
+impl<T> Ord for Option<T> where T: Ord {
+    fn cmp(&self, other: &Option<T>) -> Ordering {
+        match (self, other) {
+            (Some(a), Some(b)) => a.cmp(b)
+            (None, None) => Ordering::Equal
+            (None, Some(_)) => Ordering::Less
+            (Some(_), None) => Ordering::Greater
+        }
+    }
+}
+
+impl<T, E> Eq for Result<T, E> where T: PartialEq<T>, E: PartialEq<E> {}
+
+impl<T, E> Hash for Result<T, E> where T: Hash, E: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        match self {
+            Ok(value) => {
+                state.write_u64(0)
+                value.hash(&mut *state)
+            }
+            Err(error) => {
+                state.write_u64(1)
+                error.hash(&mut *state)
+            }
+        }
+    }
+}
+
+impl<T, E> PartialOrd<Result<T, E>> for Result<T, E> where T: PartialOrd<T>, E: PartialOrd<E> {
+    fn partial_cmp(&self, other: &Result<T, E>) -> Option<Ordering> {
+        match (self, other) {
+            (Ok(a), Ok(b)) => a.partial_cmp(b)
+            (Err(a), Err(b)) => a.partial_cmp(b)
+            (Ok(_), Err(_)) => Some(Ordering::Less)
+            (Err(_), Ok(_)) => Some(Ordering::Greater)
+        }
+    }
+}
+
+impl<T, E> Ord for Result<T, E> where T: Ord, E: Ord {
+    fn cmp(&self, other: &Result<T, E>) -> Ordering {
+        match (self, other) {
+            (Ok(a), Ok(b)) => a.cmp(b)
+            (Err(a), Err(b)) => a.cmp(b)
+            (Ok(_), Err(_)) => Ordering::Less
+            (Err(_), Ok(_)) => Ordering::Greater
+        }
+    }
+}
+
+impl PartialEq<()> for () {
+    fn eq(&self, other: &()) -> bool {
+        true
+    }
+}
+
+impl Eq for () {}
+
+impl PartialOrd<()> for () {
+    fn partial_cmp(&self, other: &()) -> Option<Ordering> {
+        Some(Ordering::Equal)
+    }
+}
+
+impl Ord for () {
+    fn cmp(&self, other: &()) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl Hash for () {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {}
+}
+
+impl<T> Hash for [T] where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(self.len())
+        let mut index = 0
+        while index < self.len() {
+            self[index].hash(&mut *state)
+            index += 1
+        }
+    }
+}

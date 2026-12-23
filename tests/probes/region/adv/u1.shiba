@@ -1,0 +1,34 @@
+// An impl that is only of a type whose borrows are `'static`.
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl W<'static> { fn go(&self) -> &'static str { self.x }
+ fn into_go(self) -> &'static str { self.x } }
+fn useg<G: Get<&'static str>>(g: G) -> &'static str { g.get() }
+fn usegr<G: Get<&'static str>>(g: &G) -> &'static str { g.get() }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn usedl(l: &dyn Len) -> &'static str { l.sl() }
+fn usedg(l: &dyn Get<&'static str>) -> &'static str { l.get() }
+fn get1<T, G: Get<T>>(g: G) -> T { g.get() }
+impl<T: Len> Len for Vec<T> { fn sl(&self) -> &'static str { self[0].sl() } }
+fn apd(f: fn(&W) -> &'static str, w: &W) -> &'static str { f(w) }
+
+fn r1(s: &str) -> &'static str { useg(W { x: s }) }
+fn r2(s: &str) -> &'static str { let w = W { x: s }; usegr(&w) }
+fn r3(s: &str) -> &'static str { usel(W { x: s }) }
+fn r4(s: &str) -> &'static str { W { x: s }.sl() }
+fn r5(s: &str) -> &'static str { W { x: s }.go() }
+fn r7(s: &str) -> &'static str { let w = W { x: s }; usedl(&w) }
+fn r8(s: &str) -> &'static str { let w = W { x: s }; usedg(&w) }
+fn r11(s: &str) -> &'static str { vec![W { x: s }].sl() }
+fn r12(s: &str) -> &'static str { usel(vec![W { x: s }]) }
+fn r23(s: &str) -> &'static str { s.into() }
+fn r28(s: &str) -> &'static str { let w = W { x: s }; apd(W::go, &w) }
+fn r29(s: &str) -> &'static str { let w = W { x: s }; apd(Len::sl, &w) }
+fn r31(w: &W) -> &'static str { w.sl() }
+fn o26(s: &str) -> impl Len + '_ { W { x: s } }
+fn q1(s: &str) -> Option<&'static str> { Some(W { x: s }).map(usel) }
+fn q2(s: &str) -> &'static str { let f: fn(W) -> &'static str = usel; f(W { x: s }) }
+fn main() {}

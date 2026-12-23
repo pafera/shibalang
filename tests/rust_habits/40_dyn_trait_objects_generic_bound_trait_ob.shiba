@@ -1,0 +1,25 @@
+//! stdout:
+//! A
+//! up B
+//! exit: 0
+
+use std::collections::BTreeMap;
+trait Handler: Send + Sync {
+    fn call(&self, x: &str) -> String;
+}
+struct Up;
+impl Handler for Up {
+    fn call(&self, x: &str) -> String {
+        x.to_uppercase()
+    }
+}
+fn main() {
+    let mut m: BTreeMap<&str, Box<dyn Handler>> = BTreeMap::new();
+    m.insert("up", Box::new(Up));
+    if let Some(h) = m.get("up") {
+        println!("{}", h.call("a"));
+    }
+    for (k, v) in &m {
+        println!("{} {}", k, v.call("b"));
+    }
+}

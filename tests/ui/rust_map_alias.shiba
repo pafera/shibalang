@@ -1,0 +1,9 @@
+// Rust's `HashMap` and `HashSet` are `Map` and `Set`.
+
+fn main() {
+    let m: HashMap<i32, i32> = HashMap::new() //~ E0409 4:12
+    //~ note: spelled `Map`
+    //~ E0409 4:32
+    let s = HashSet::new() //~ E0409 7:13
+    //~ note: spelled `Set`
+}

@@ -1,0 +1,46 @@
+// `if let`, `while let` and `let ... else` are canonical: printed as written.
+fn doubled(o: Option<i64>, p: Option<i64>, flag: bool) -> i64 {
+    if let Some(x) = o {
+        x * 2
+    } else if let Some(y) = p && (y > 0 || flag) {
+        // the guard keeps its parentheses
+        y
+    } else if flag {
+        1
+    } else {
+        -1
+    }
+}
+
+fn chain(flag: bool, o: Option<i64>) {
+    if flag {
+        println("flag")
+    } else if let Some(x) = o {
+        println("{x}")
+    }
+}
+
+fn main() {
+    let mut step = Some(1)
+    'outer: while let Some(v) = step && v < 3 {
+        step = None  // done
+    }
+    let Some(x) = Some(2) else {
+        return
+    }
+    let (Some(a), Some(b)) = (Some(1), Some(2)) else {
+        // neither
+        panic("none")
+    }
+    let None = step else {
+        return
+    }
+    // a `match` stays a `match`
+    match step {
+        Some(v) => {
+            println("{v}")
+        }
+        _ => {}
+    }
+    println("{x} {a} {b} {}", doubled(None, None, true))
+}

@@ -1,0 +1,19 @@
+// A bound's named lifetime is matched up to lifetimes, so `sound`
+// (which rustc accepts) is accepted; `bad` is rejected for the borrow, not
+// for the bound.
+fn sound<'a, T>(x: &'a String) -> T where T: From<&'a str> {
+    T::from(x.as_str())
+}
+
+fn bad<'a, T>() -> T where T: From<&'a str> {
+    let local = "abc".to_string()
+    T::from(local.as_str())
+//~ E0805 10:5
+}
+
+fn main() {
+    let s = "x".to_string()
+    let a: &str = sound(&s)
+    let b: &str = bad()
+    println("{a}{b}")
+}

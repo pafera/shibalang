@@ -1,0 +1,28 @@
+//! stdout:
+//! try_lock WouldBlock
+//! after unlock true
+//! shared both true
+//! upgrade WouldBlock
+//! exit: 0
+//! wasm: skip flock (File::lock is a P0007 stub on wasm32-wasip1)
+use std::env
+use std::fs
+use std::fs::File
+use std::process
+
+// `flock` locks belong to the open file, so a second fd of the same file in
+// this process conflicts with the first.
+fn main() {
+    let path = format("{}/shiba_lock_{}", env::temp_dir().as_str(), process::id())
+    let first = File::create(path.as_str()).unwrap()
+    let second = File::open(path.as_str()).unwrap()
+    first.lock().unwrap()
+    println("try_lock {:?}", second.try_lock().unwrap_err().kind())
+    first.unlock().unwrap()
+    println("after unlock {}", second.try_lock().is_ok())
+    second.unlock().unwrap()
+    first.lock_shared().unwrap()
+    println("shared both {}", second.lock_shared().is_ok())
+    println("upgrade {:?}", first.try_lock().unwrap_err().kind())
+    fs::remove_file(path.as_str()).unwrap()
+}

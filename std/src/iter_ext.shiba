@@ -1,0 +1,2351 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::default::Default
+use std::iter::DoubleEndedIterator
+use std::iter::ExactSizeIterator
+use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::mem
+use std::ops::ControlFlow
+use std::ops::Drop
+use std::ops::FnMut
+use std::ops::FnOnce
+use std::ops::Range
+use std::option::Option
+use std::panic::panic
+use std::ptr
+use std::result::Result
+use std::slice::Iter
+use std::slice::IterMut
+use std::str::Bytes
+use std::str::CharIndices
+use std::str::Chars
+use std::str::Lines
+use std::str::Pattern
+use std::str::RSplit
+use std::str::RSplitN
+use std::str::Split
+use std::str::SplitN
+use std::str::SplitWhitespace
+use std::string::String
+use std::vec::Vec
+
+// The adapters here are lazy structs (`Map<I, F>`, ...) that pull one value per
+// `next`; their element type is an impl parameter inferred from the bounds.
+/// Something that turns into a `Vec<T>`: a `Vec`, an iterator or a range.
+pub trait IntoVec<T> {
+    /// The values, in order.
+    fn into_vec(self) -> Vec<T>
+}
+
+impl<T> IntoVec<T> for Vec<T> {
+    fn into_vec(self) -> Vec<T> {
+        self
+    }
+}
+
+impl<T> IntoVec<T> for IntoIter<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out
+    }
+}
+
+impl IntoVec<char> for Chars {
+    fn into_vec(self) -> Vec<char> {
+        let mut iter = self
+        let mut out: Vec<char> = Vec::new()
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out
+    }
+}
+
+impl IntoVec<i32> for Range<i32> {
+    fn into_vec(self) -> Vec<i32> {
+        let mut out: Vec<i32> = Vec::new()
+        let mut value = self.start
+        while value < self.end {
+            out.push(value)
+            value += 1
+        }
+        out
+    }
+}
+
+impl IntoVec<i64> for Range<i64> {
+    fn into_vec(self) -> Vec<i64> {
+        let mut out: Vec<i64> = Vec::new()
+        let mut value = self.start
+        while value < self.end {
+            out.push(value)
+            value += 1
+        }
+        out
+    }
+}
+
+impl IntoVec<usize> for Range<usize> {
+    fn into_vec(self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new()
+        let mut value = self.start
+        while value < self.end {
+            out.push(value)
+            value += 1
+        }
+        out
+    }
+}
+
+/// A collection that values can be gathered into by `collect`.
+pub trait FromIterator<A> {
+    /// The collection holding `items`.
+    fn from_items(items: Vec<A>) -> Self
+    /// The collection holding what `iter` yields (Rust's `FromIterator::from_iter`).
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = A> {
+        let mut items: Vec<A> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+}
+
+impl<T> FromIterator<T> for Vec<T> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = T> {
+        let mut items: Vec<T> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<T>) -> Vec<T> {
+        items
+    }
+}
+
+impl FromIterator<char> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = char> {
+        let mut items: Vec<char> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<char>) -> String {
+        let mut out = String::new()
+        for c in items {
+            out.push(c)
+        }
+        out
+    }
+}
+
+impl FromIterator<&char> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &char> {
+        let mut items: Vec<&char> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<&char>) -> String {
+        let mut out = String::new()
+        for c in items {
+            out.push(*c)
+        }
+        out
+    }
+}
+
+impl FromIterator<&str> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &str> {
+        let mut items: Vec<&str> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<&str>) -> String {
+        let mut out = String::new()
+        for text in items {
+            out.push_str(text)
+        }
+        out
+    }
+}
+
+impl FromIterator<String> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = String> {
+        let mut items: Vec<String> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<String>) -> String {
+        let mut out = String::new()
+        for text in items {
+            out.push_str(&text)
+        }
+        out
+    }
+}
+
+impl<T, E> FromIterator<Result<T, E>> for Result<Vec<T>, E> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Result<T, E>> {
+        let mut items: Vec<Result<T, E>> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<Result<T, E>>) -> Result<Vec<T>, E> {
+        let mut out: Vec<T> = Vec::new()
+        for item in items {
+            match item {
+                Ok(value) => {
+                    out.push(value)
+                }
+                Err(error) => {
+                    return Err(error)
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl<T> FromIterator<Option<T>> for Option<Vec<T>> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = Option<T>> {
+        let mut items: Vec<Option<T>> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<Option<T>>) -> Option<Vec<T>> {
+        let mut out: Vec<T> = Vec::new()
+        for item in items {
+            match item {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// A type that `sum` can add up values of type `A` into.
+pub trait Sum<A> {
+    /// The sum of `items`.
+    fn sum_items(items: Vec<A>) -> Self
+}
+
+/// A type that `product` can multiply values of type `A` into.
+pub trait Product<A> {
+    /// The product of `items`.
+    fn product_items(items: Vec<A>) -> Self
+}
+
+/// Iterator adapters and consumers, available on every `Iterator`.
+pub trait IterExt<T> {
+    /// Every remaining value, in order, consuming the iterator.
+    fn into_items(self) -> Vec<T>
+    /// The next value, or `None` at the end.
+    fn next_item(&mut self) -> Option<T>
+    /// `size_hint`, for the adapters.
+    fn hint(&self) -> (usize, Option<usize>)
+    /// Every remaining value, in order.
+    fn drain_all(&mut self) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+    /// The values `f` gives for each one.
+    fn map<B, F>(self, f: F) -> Map<Self, F> where F: FnMut(T) -> B {
+        Map {
+            iter: self,
+            f,
+        }
+    }
+    /// The values for which `predicate` holds.
+    fn filter<P>(self, predicate: P) -> Filter<Self, P> where P: FnMut(&T) -> bool {
+        Filter {
+            iter: self,
+            predicate,
+        }
+    }
+    /// The values `f` gives when it gives one.
+    fn filter_map<B, F>(self, f: F) -> FilterMap<Self, F> where F: FnMut(T) -> Option<B> {
+        FilterMap {
+            iter: self,
+            f,
+        }
+    }
+    /// Each value with its position.
+    fn enumerate(self) -> Enumerate<Self> {
+        Enumerate {
+            iter: self,
+            count: 0,
+        }
+    }
+    /// Pairs of values from `self` and `other`, up to the shorter.
+    fn zip<J, K>(self, other: J) -> Zip<Self, K> where J: IntoIterator<IntoIter = K> {
+        Zip {
+            a: self,
+            b: other.into_iter(),
+        }
+    }
+    /// The values of `self`, then those of `other`.
+    fn chain<J, K>(self, other: J) -> Chain<Self, K> where J: IntoIterator<Item = T, IntoIter = K> {
+        Chain {
+            a: self,
+            b: other.into_iter(),
+            a_done: false,
+        }
+    }
+    /// The values of every iterator `f` gives, one after another.
+    fn flat_map<U, J, F>(self, f: F) -> FlatMap<Self, F, J> where F: FnMut(T) -> U,
+        U: IntoIterator<IntoIter = J> {
+        FlatMap {
+            iter: self,
+            f,
+            inner: None,
+        }
+    }
+    /// The values of every value, one after another; an `Option` gives its
+    /// value or nothing.
+    fn flatten<J>(self) -> Flatten<Self, J> where T: IntoIterator<IntoIter = J> {
+        Flatten {
+            iter: self,
+            inner: None,
+        }
+    }
+    /// The values `f` gives, up to its first `None`.
+    fn map_while<B, F>(self, f: F) -> MapWhile<Self, F> where F: FnMut(T) -> Option<B> {
+        MapWhile {
+            iter: self,
+            f,
+            done: false,
+        }
+    }
+    /// The values `f` gives from each value and a running `state`, up to its
+    /// first `None`.
+    fn scan<S, B, F>(self, state: S, f: F) -> Scan<
+        Self,
+        S,
+        F,
+    > where F: FnMut(&mut S, T) -> Option<B> {
+        Scan {
+            iter: self,
+            state,
+            f,
+            done: false,
+        }
+    }
+    /// This iterator by mutable reference, to use part of it.
+    fn by_ref(&mut self) -> &mut Self {
+        self
+    }
+    /// An iterator whose next value can be read before it is taken.
+    fn peekable(self) -> Peekable<Self> {
+        Peekable {
+            iter: self,
+            slot: ptr::null_mut::<u8>(),
+            full: false,
+            size: 0,
+            align: 1,
+            release: release_nothing,
+        }
+    }
+    /// The values, then nothing for good once they end.
+    fn fuse(self) -> Fuse<Self> {
+        Fuse {
+            iter: self,
+            done: false,
+        }
+    }
+    /// The values for which `predicate` holds, and the rest, each gathered
+    /// into a collection such as a `Vec`.
+    fn partition<C, P>(self, mut predicate: P) -> (C, C) where C: Default + Extend<T>,
+        P: FnMut(&T) -> bool {
+        let mut iter = self
+        let mut yes: C = C::default()
+        let mut no: C = C::default()
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    if predicate(&value) {
+                        yes.extend_one(value)
+                    } else {
+                        no.extend_one(value)
+                    }
+                }
+                None => {
+                    return (yes, no)
+                }
+            }
+        }
+    }
+    /// Whether `self` and `other` give equal values in the same order.
+    fn eq<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialEq<U> {
+        let mut left = self
+        let mut right: K = other.into_iter()
+        loop {
+            match left.next_item() {
+                Some(a) => {
+                    match right.next() {
+                        Some(b) => {
+                            if a != b {
+                                return false
+                            }
+                        }
+                        None => {
+                            return false
+                        }
+                    }
+                }
+                None => {
+                    return right.next().is_none()
+                }
+            }
+        }
+    }
+    /// Whether `self` and `other` differ in a value or in length.
+    fn ne<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialEq<U> {
+        !self.eq(other)
+    }
+    /// `cmp` for a partial order; `None` at the first pair that has none.
+    fn partial_cmp<U, J, K>(
+        self,
+        other: J,
+    ) -> Option<Ordering> where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>,
+        T: PartialOrd<U> {
+        let mut left = self
+        let mut right: K = other.into_iter()
+        loop {
+            match (left.next_item(), right.next()) {
+                (Some(a), Some(b)) => {
+                    match a.partial_cmp(&b) {
+                        Some(Ordering::Equal) => {}
+                        found => return found
+                    }
+                }
+                (Some(_), None) => return Some(Ordering::Greater)
+                (None, Some(_)) => return Some(Ordering::Less)
+                (None, None) => return Some(Ordering::Equal)
+            }
+        }
+    }
+    fn lt<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialOrd<U> {
+        match self.partial_cmp(other) {
+            Some(Ordering::Less) => true
+            _ => false
+        }
+    }
+    fn le<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialOrd<U> {
+        match self.partial_cmp(other) {
+            Some(Ordering::Less) => true
+            Some(Ordering::Equal) => true
+            _ => false
+        }
+    }
+    fn gt<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialOrd<U> {
+        match self.partial_cmp(other) {
+            Some(Ordering::Greater) => true
+            _ => false
+        }
+    }
+    fn ge<U, J, K>(
+        self,
+        other: J,
+    ) -> bool where J: IntoIterator<IntoIter = K>, K: Iterator<Item = U>, T: PartialOrd<U> {
+        match self.partial_cmp(other) {
+            Some(Ordering::Greater) => true
+            Some(Ordering::Equal) => true
+            _ => false
+        }
+    }
+    /// How `self` compares with `other`, value by value; a prefix is less.
+    fn cmp<J, K>(
+        self,
+        other: J,
+    ) -> Ordering where J: IntoIterator<IntoIter = K>, K: Iterator<Item = T>, T: Ord {
+        let mut left = self
+        let mut right: K = other.into_iter()
+        loop {
+            match left.next_item() {
+                Some(a) => {
+                    match right.next() {
+                        Some(b) => {
+                            let order = a.cmp(&b)
+                            if order != Ordering::Equal {
+                                return order
+                            }
+                        }
+                        None => {
+                            return Ordering::Greater
+                        }
+                    }
+                }
+                None => {
+                    if right.next().is_none() {
+                        return Ordering::Equal
+                    }
+                    return Ordering::Less
+                }
+            }
+        }
+    }
+    /// Whether each value is at least the one before it.
+    fn is_sorted(self) -> bool where T: Ord {
+        let mut iter = self
+        let Some(mut held) = iter.next_item() else {
+            return true
+        }
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    if value.cmp(&held) == Ordering::Less {
+                        return false
+                    }
+                    held = value
+                }
+                None => {
+                    return true
+                }
+            }
+        }
+    }
+    /// The values in reverse order, taken from the back as they are asked for.
+    fn rev(self) -> Rev<Self> where Self: DoubleEndedIterator {
+        Rev { iter: self }
+    }
+    /// The first `count` values.
+    fn take(self, count: usize) -> Take<Self> {
+        Take {
+            iter: self,
+            remaining: count,
+        }
+    }
+    /// The values after the first `count`.
+    fn skip(self, count: usize) -> Skip<Self> {
+        Skip {
+            iter: self,
+            remaining: count,
+        }
+    }
+    /// Every `step`th value, starting with the first.
+    #[track_caller]
+    fn step_by(self, step: usize) -> StepBy<Self> {
+        if step == 0 {
+            panic("step_by(0)")
+        }
+        StepBy {
+            iter: self,
+            step,
+            first: true,
+        }
+    }
+    /// The values up to the first for which `predicate` fails.
+    fn take_while<P>(self, predicate: P) -> TakeWhile<Self, P> where P: FnMut(&T) -> bool {
+        TakeWhile {
+            iter: self,
+            predicate,
+            done: false,
+        }
+    }
+    /// The values from the first for which `predicate` fails.
+    fn skip_while<P>(self, predicate: P) -> SkipWhile<Self, P> where P: FnMut(&T) -> bool {
+        SkipWhile {
+            iter: self,
+            predicate,
+            done: false,
+        }
+    }
+    /// The values, after `f` has seen each one.
+    fn inspect<F>(self, f: F) -> Inspect<Self, F> where F: FnMut(&T) {
+        Inspect {
+            iter: self,
+            f,
+        }
+    }
+    /// The smallest value; the first one on a tie.
+    fn min(self) -> Option<T> where T: Ord {
+        self.min_by(fn(a: &T, b: &T) -> Ordering { a.cmp(b) })
+    }
+    /// The largest value; the last one on a tie.
+    fn max(self) -> Option<T> where T: Ord {
+        self.max_by(fn(a: &T, b: &T) -> Ordering { a.cmp(b) })
+    }
+    /// Gather the values into a `Vec`, a `String`, a `Map`, a `Set`...
+    fn collect<C>(self) -> C where C: FromIterator<T> {
+        let mut iter = self
+        C::from_items(iter.drain_all())
+    }
+    /// The sum of the values.
+    #[track_caller]
+    fn sum<S>(self) -> S where S: Sum<T> {
+        let mut iter = self
+        S::sum_items(iter.drain_all())
+    }
+    /// The product of the values.
+    #[track_caller]
+    fn product<S>(self) -> S where S: Product<T> {
+        let mut iter = self
+        S::product_items(iter.drain_all())
+    }
+    /// The first value for which `predicate` holds.
+    fn find<P>(&mut self, mut predicate: P) -> Option<T> where P: FnMut(&T) -> bool {
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    if predicate(&value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+    /// The first `Some` that `f` gives.
+    fn find_map<B, F>(&mut self, mut f: F) -> Option<B> where F: FnMut(T) -> Option<B> {
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    if let Some(found) = f(value) {
+                        return Some(found)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+    /// `f` folded over the values until it gives a `None`/`Err`/`Break`,
+    /// which is returned at once; otherwise the last accumulator, wrapped.
+    fn try_fold<B, F, R>(
+        &mut self,
+        initial: B,
+        mut f: F,
+    ) -> R where F: FnMut(B, T) -> R, R: TryOutput<B> {
+        let mut accumulator = initial
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    match f(accumulator, value).branch() {
+                        Ok(next) => accumulator = next
+                        Err(stop) => return stop
+                    }
+                }
+                None => return R::from_output(accumulator)
+            }
+        }
+    }
+    /// `f` on each value until it gives a `None`/`Err`/`Break`, which is returned.
+    fn try_for_each<F, R>(&mut self, mut f: F) -> R where F: FnMut(T) -> R, R: TryOutput<()> {
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    if let Err(stop) = f(value).branch() {
+                        return stop
+                    }
+                }
+                None => return R::from_output(())
+            }
+        }
+    }
+    /// The position of the first value for which `predicate` holds.
+    fn position<P>(&mut self, mut predicate: P) -> Option<usize> where P: FnMut(T) -> bool {
+        let mut index = 0
+        loop {
+            match self.next_item() {
+                Some(value) => {
+                    if predicate(value) {
+                        return Some(index)
+                    }
+                    index += 1
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+    /// The values folded together by `f`, starting from the first.
+    fn reduce<F>(self, mut f: F) -> Option<T> where F: FnMut(T, T) -> T {
+        let mut iter = self
+        let mut held = iter.next_item()?
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    held = f(held, value)
+                }
+                None => {
+                    return Some(held)
+                }
+            }
+        }
+    }
+    /// The value with the smallest key; the first one on a tie.
+    fn min_by_key<K, F>(self, mut key: F) -> Option<T> where K: Ord, F: FnMut(&T) -> K {
+        let mut iter = self
+        let mut best = iter.next_item()?
+        let mut best_key = key(
+            unsafe {
+                &*(&best as *const T)
+            },
+        )
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    let k = key(
+                        unsafe {
+                            &*(&value as *const T)
+                        },
+                    )
+                    if k.cmp(&best_key) == Ordering::Less {
+                        best = value
+                        best_key = k
+                    }
+                }
+                None => {
+                    return Some(best)
+                }
+            }
+        }
+    }
+    /// The value with the largest key; the last one on a tie.
+    fn max_by_key<K, F>(self, mut key: F) -> Option<T> where K: Ord, F: FnMut(&T) -> K {
+        let mut iter = self
+        let mut best = iter.next_item()?
+        let mut best_key = key(
+            unsafe {
+                &*(&best as *const T)
+            },
+        )
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    let k = key(
+                        unsafe {
+                            &*(&value as *const T)
+                        },
+                    )
+                    if k.cmp(&best_key) != Ordering::Less {
+                        best = value
+                        best_key = k
+                    }
+                }
+                None => {
+                    return Some(best)
+                }
+            }
+        }
+    }
+    /// The smallest value by `compare`; the first one on a tie.
+    fn min_by<F>(self, mut compare: F) -> Option<T> where F: FnMut(&T, &T) -> Ordering {
+        let mut iter = self
+        let mut best = iter.next_item()?
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    if compare(&value, &best) == Ordering::Less {
+                        best = value
+                    }
+                }
+                None => {
+                    return Some(best)
+                }
+            }
+        }
+    }
+    /// The largest value by `compare`; the last one on a tie.
+    fn max_by<F>(self, mut compare: F) -> Option<T> where F: FnMut(&T, &T) -> Ordering {
+        let mut iter = self
+        let mut best = iter.next_item()?
+        loop {
+            match iter.next_item() {
+                Some(value) => {
+                    if compare(&value, &best) != Ordering::Less {
+                        best = value
+                    }
+                }
+                None => {
+                    return Some(best)
+                }
+            }
+        }
+    }
+}
+
+impl<I, T> IterExt<T> for I where I: Iterator<Item = T> {
+    fn into_items(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+    fn next_item(&mut self) -> Option<T> {
+        self.next()
+    }
+    fn hint(&self) -> (usize, Option<usize>) {
+        self.size_hint()
+    }
+}
+
+impl<'a, T> Iter<'a, T> {
+    /// The smallest value.
+    pub fn min(self) -> Option<&'a T> where T: Ord {
+        self.min_by(fn(a: &&T, b: &&T) -> Ordering { (*a).cmp(*b) })
+    }
+    /// The largest value.
+    pub fn max(self) -> Option<&'a T> where T: Ord {
+        self.max_by(fn(a: &&T, b: &&T) -> Ordering { (*a).cmp(*b) })
+    }
+}
+
+/// `cloned` and `copied`, on every iterator of references.
+pub trait IterRefExt<T> {
+    /// Clones of the referenced values.
+    fn cloned(self) -> Cloned<Self> {
+        Cloned { iter: self }
+    }
+    /// Copies of the referenced values.
+    fn copied(self) -> Copied<Self> {
+        Copied { iter: self }
+    }
+}
+
+impl<'a, T, I> IterRefExt<T> for I where I: Iterator<Item = &'a T> {}
+
+/// `cycle`, on every iterator that can be cloned.
+pub trait IterCloneExt: Clone {
+    /// The values over and over; an empty iterator stays empty.
+    fn cycle(self) -> Cycle<Self> {
+        Cycle {
+            start: self.clone(),
+            iter: self,
+        }
+    }
+}
+
+impl<I> IterCloneExt for I where I: Iterator + Clone {}
+
+/// What `try_fold` and `try_for_each` stop on: an `Option`, a `Result` or a
+/// `ControlFlow`.
+pub trait TryOutput<B> {
+    /// The value to go on with, or `self` to stop with.
+    fn branch(self) -> Result<B, Self>
+    /// The value wrapped as a success.
+    fn from_output(value: B) -> Self
+}
+
+impl<B> TryOutput<B> for Option<B> {
+    fn branch(self) -> Result<B, Option<B>> {
+        match self {
+            Some(value) => Ok(value)
+            None => Err(None)
+        }
+    }
+    fn from_output(value: B) -> Option<B> {
+        Some(value)
+    }
+}
+
+impl<B, E> TryOutput<B> for Result<B, E> {
+    fn branch(self) -> Result<B, Result<B, E>> {
+        match self {
+            Ok(value) => Ok(value)
+            Err(error) => Err(Err(error))
+        }
+    }
+    fn from_output(value: B) -> Result<B, E> {
+        Ok(value)
+    }
+}
+
+impl<B, C> TryOutput<C> for ControlFlow<B, C> {
+    fn branch(self) -> Result<C, ControlFlow<B, C>> {
+        match self {
+            ControlFlow::Continue(value) => Ok(value)
+            ControlFlow::Break(value) => Err(ControlFlow::Break(value))
+        }
+    }
+    fn from_output(value: C) -> ControlFlow<B, C> {
+        ControlFlow::Continue(value)
+    }
+}
+
+/// Consumers that read from the back, on every double-ended iterator.
+pub trait IterBackExt: DoubleEndedIterator {
+    /// The last value for which `predicate` holds.
+    fn rfind<P>(
+        &mut self,
+        mut predicate: P,
+    ) -> Option<Self::Item> where P: FnMut(&Self::Item) -> bool {
+        loop {
+            match self.next_back() {
+                Some(value) => {
+                    if predicate(&value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+    /// `f` folded over the values from the back.
+    fn rfold<B, F>(mut self, initial: B, mut f: F) -> B where F: FnMut(B, Self::Item) -> B {
+        let mut accumulator = initial
+        while let Some(value) = self.next_back() {
+            accumulator = f(accumulator, value)
+        }
+        accumulator
+    }
+    /// The value `steps` positions from the back.
+    fn nth_back(&mut self, steps: usize) -> Option<Self::Item> {
+        let mut remaining = steps
+        loop {
+            match self.next_back() {
+                Some(value) => {
+                    if remaining == 0 {
+                        return Some(value)
+                    }
+                    remaining -= 1
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<I> IterBackExt for I where I: DoubleEndedIterator {}
+
+/// `rposition`, on every double-ended iterator that knows its length.
+pub trait IterExactBackExt: DoubleEndedIterator + ExactSizeIterator {
+    /// The index, counted from the front, of the last value for which
+    /// `predicate` holds; values are tested from the back.
+    fn rposition<P>(
+        &mut self,
+        mut predicate: P,
+    ) -> Option<usize> where P: FnMut(Self::Item) -> bool {
+        let mut index = self.len()
+        while let Some(value) = self.next_back() {
+            index -= 1
+            if predicate(value) {
+                return Some(index)
+            }
+        }
+        None
+    }
+}
+
+impl<I> IterExactBackExt for I where I: DoubleEndedIterator + ExactSizeIterator {}
+
+/// `unzip`, on every iterator of pairs.
+pub trait IterPairExt<A, B> {
+    /// The two halves of every pair, collected apart.
+    fn unzip<X, Y, FromX, FromY>(self) -> (FromX, FromY) where Self: Iterator<Item = (X, Y)>,
+        FromX: FromIterator<X>, FromY: FromIterator<Y>
+}
+
+impl<A, B, I> IterPairExt<A, B> for I where I: Iterator<Item = (A, B)> {
+    fn unzip<X, Y, FromX, FromY>(self) -> (FromX, FromY) where Self: Iterator<Item = (X, Y)>,
+        FromX: FromIterator<X>, FromY: FromIterator<Y> {
+        let mut iter = self
+        let mut left: Vec<X> = Vec::new()
+        let mut right: Vec<Y> = Vec::new()
+        while let Some((a, b)) = iter.next() {
+            left.push(a)
+            right.push(b)
+        }
+        (FromX::from_iter(left), FromY::from_iter(right))
+    }
+}
+
+/// The values of `iter` passed through `f`; see [`IterExt::map`].
+pub struct Map<I, F> {
+    iter: I
+    f: F
+}
+
+impl<T, B, I, F> Iterator for Map<I, F> where I: IterExt<T>, F: FnMut(T) -> B {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<B> {
+        match self.iter.next_item() {
+            Some(value) => {
+                Some((self.f)(value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T, B, I, F> IntoVec<B> for Map<I, F> where I: IterExt<T>, F: FnMut(T) -> B {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter` for which `predicate` holds; see [`IterExt::filter`].
+pub struct Filter<I, P> {
+    iter: I
+    predicate: P
+}
+
+impl<T, I, P> Iterator for Filter<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<T> {
+        loop {
+            match self.iter.next_item() {
+                Some(value) => {
+                    if (self.predicate)(&value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, I, P> IntoVec<T> for Filter<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values `f` gives for `iter`'s, when it gives one; see
+/// [`IterExt::filter_map`].
+pub struct FilterMap<I, F> {
+    iter: I
+    f: F
+}
+
+impl<T, B, I, F> Iterator for FilterMap<I, F> where I: IterExt<T>, F: FnMut(T) -> Option<B> {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<B> {
+        loop {
+            match self.iter.next_item() {
+                Some(value) => {
+                    if let Some(mapped) = (self.f)(value) {
+                        return Some(mapped)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, B, I, F> IntoVec<B> for FilterMap<I, F> where I: IterExt<T>, F: FnMut(T) -> Option<B> {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter` with their positions; see [`IterExt::enumerate`].
+pub struct Enumerate<I> {
+    iter: I
+    count: usize
+}
+
+impl<T, I> Iterator for Enumerate<I> where I: IterExt<T> {
+    type Item = (usize, T)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<(usize, T)> {
+        match self.iter.next_item() {
+            Some(value) => {
+                let index = self.count
+                self.count += 1
+                Some((index, value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T, I> IntoVec<(usize, T)> for Enumerate<I> where I: IterExt<T> {
+    fn into_vec(self) -> Vec<(usize, T)> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// Pairs of values from `a` and `b`, up to the shorter; see [`IterExt::zip`].
+pub struct Zip<A, B> {
+    a: A
+    b: B
+}
+
+impl<T, U, A, B> Iterator for Zip<A, B> where A: IterExt<T>, B: IterExt<U> {
+    type Item = (T, U)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low_a, high_a) = self.a.hint()
+        let (low_b, high_b) = self.b.hint()
+        let high = match (high_a, high_b) {
+            (Some(a), Some(b)) => Some(a.min(b))
+            (a, None) => a
+            (None, b) => b
+        }
+        (low_a.min(low_b), high)
+    }
+    fn next(&mut self) -> Option<(T, U)> {
+        match self.a.next_item() {
+            Some(left) => {
+                match self.b.next_item() {
+                    Some(right) => {
+                        Some((left, right))
+                    }
+                    None => {
+                        None
+                    }
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T, U, A, B> IntoVec<(T, U)> for Zip<A, B> where A: IterExt<T>, B: IterExt<U> {
+    fn into_vec(self) -> Vec<(T, U)> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `a`, then those of `b`; see [`IterExt::chain`].
+pub struct Chain<A, B> {
+    a: A
+    b: B
+    /// Whether `a` has ended, so it is not asked again.
+    a_done: bool
+}
+
+impl<T, A, B> Iterator for Chain<A, B> where A: IterExt<T>, B: IterExt<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low_a, high_a) = if self.a_done {
+            (0, Some(0))
+        } else {
+            self.a.hint()
+        }
+        let (low_b, high_b) = self.b.hint()
+        let high = match (high_a, high_b) {
+            (Some(a), Some(b)) => a.checked_add(b)
+            _ => None
+        }
+        (low_a.saturating_add(low_b), high)
+    }
+    fn next(&mut self) -> Option<T> {
+        if !self.a_done {
+            match self.a.next_item() {
+                Some(value) => {
+                    return Some(value)
+                }
+                None => {
+                    self.a_done = true
+                }
+            }
+        }
+        self.b.next_item()
+    }
+}
+
+impl<T, A, B> IntoVec<T> for Chain<A, B> where A: IterExt<T>, B: IterExt<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The first `remaining` values of `iter`; see [`IterExt::take`].
+pub struct Take<I> {
+    iter: I
+    remaining: usize
+}
+
+impl<T, I> Iterator for Take<I> where I: IterExt<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.remaining == 0 {
+            return (0, Some(0))
+        }
+        let (low, high) = self.iter.hint()
+        let high = match high {
+            Some(high) => Some(high.min(self.remaining))
+            None => Some(self.remaining)
+        }
+        (low.min(self.remaining), high)
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.remaining == 0 {
+            return None
+        }
+        self.remaining -= 1
+        self.iter.next_item()
+    }
+}
+
+impl<T, I> IntoVec<T> for Take<I> where I: IterExt<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter` after the first `remaining`; see [`IterExt::skip`].
+pub struct Skip<I> {
+    iter: I
+    remaining: usize
+}
+
+impl<T, I> Iterator for Skip<I> where I: IterExt<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low, high) = self.iter.hint()
+        let skipped = self.remaining
+        let high = match high {
+            Some(high) => Some(high.saturating_sub(skipped))
+            None => None
+        }
+        (low.saturating_sub(skipped), high)
+    }
+    fn next(&mut self) -> Option<T> {
+        while self.remaining > 0 {
+            self.remaining -= 1
+            if let None = self.iter.next_item() {
+                self.remaining = 0
+                return None
+            }
+        }
+        self.iter.next_item()
+    }
+}
+
+impl<T, I> IntoVec<T> for Skip<I> where I: IterExt<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// Every `step`th value of `iter`, starting with the first; see
+/// [`IterExt::step_by`].
+pub struct StepBy<I> {
+    iter: I
+    step: usize
+    /// Whether the first value is still to come.
+    first: bool
+}
+
+impl<T, I> Iterator for StepBy<I> where I: IterExt<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low, high) = self.iter.hint()
+        let first = self.first
+        let step = self.step
+        let count = move fn(n: usize) -> usize {
+            if !first {
+                n / step
+            } else if n == 0 {
+                0
+            } else {
+                1 + (n - 1) / step
+            }
+        }
+        (count(low), high.map(count))
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.first {
+            self.first = false
+            return self.iter.next_item()
+        }
+        let mut skipped = 1
+        while skipped < self.step {
+            match self.iter.next_item() {
+                Some(_) => {
+                    skipped += 1
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+        self.iter.next_item()
+    }
+}
+
+impl<T, I> IntoVec<T> for StepBy<I> where I: IterExt<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter` up to the first for which `predicate` fails; see
+/// [`IterExt::take_while`].
+pub struct TakeWhile<I, P> {
+    iter: I
+    predicate: P
+    /// Whether `predicate` has failed.
+    done: bool
+}
+
+impl<T, I, P> Iterator for TakeWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.done {
+            return None
+        }
+        match self.iter.next_item() {
+            Some(value) => {
+                if (self.predicate)(&value) {
+                    return Some(value)
+                }
+                self.done = true
+                None
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T, I, P> IntoVec<T> for TakeWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter` from the first for which `predicate` fails; see
+/// [`IterExt::skip_while`].
+pub struct SkipWhile<I, P> {
+    iter: I
+    predicate: P
+    /// Whether `predicate` has failed.
+    done: bool
+}
+
+impl<T, I, P> Iterator for SkipWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<T> {
+        loop {
+            match self.iter.next_item() {
+                Some(value) => {
+                    if self.done || !(self.predicate)(&value) {
+                        self.done = true
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, I, P> IntoVec<T> for SkipWhile<I, P> where I: IterExt<T>, P: FnMut(&T) -> bool {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter`, each shown to `f` first; see [`IterExt::inspect`].
+pub struct Inspect<I, F> {
+    iter: I
+    f: F
+}
+
+impl<T, I, F> Iterator for Inspect<I, F> where I: IterExt<T>, F: FnMut(&T) {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        match self.iter.next_item() {
+            Some(value) => {
+                (self.f)(&value)
+                Some(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<T, I, F> IntoVec<T> for Inspect<I, F> where I: IterExt<T>, F: FnMut(&T) {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// Clones of the values `iter` refers to; see [`IterRefExt::cloned`].
+pub struct Cloned<I> { iter: I }
+
+impl<'a, T, I> Iterator for Cloned<I> where I: IterExt<&'a T>, T: Clone + 'a {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        match self.iter.next_item() {
+            Some(value) => {
+                Some(value.clone())
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<'a, T, I> IntoVec<T> for Cloned<I> where I: IterExt<&'a T>, T: Clone + 'a {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// Copies of the values `iter` refers to; see [`IterRefExt::copied`].
+pub struct Copied<I> { iter: I }
+
+impl<'a, T, I> Iterator for Copied<I> where I: IterExt<&'a T>, T: Copy + 'a {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        match self.iter.next_item() {
+            Some(value) => {
+                Some(
+                    unsafe {
+                        ptr::read(value as *const T)
+                    },
+                )
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<'a, T, I> IntoVec<T> for Copied<I> where I: IterExt<&'a T>, T: Copy + 'a {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+// ---- double-ended and exact-size adapters ----------------------------------
+/// The values of `iter` from back to front; see [`IterExt::rev`].
+pub struct Rev<I> { iter: I }
+
+impl<T, I> Iterator for Rev<I> where I: DoubleEndedIterator + Iterator<Item = T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.size_hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        self.iter.next_back()
+    }
+}
+
+impl<T, I> DoubleEndedIterator for Rev<I> where I: DoubleEndedIterator + Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<T> {
+        self.iter.next_item()
+    }
+}
+
+impl<T, I> IntoVec<T> for Rev<I> where I: DoubleEndedIterator + Iterator<Item = T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<I> ExactSizeIterator for Rev<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<T, B, I, F> DoubleEndedIterator for Map<I, F> where I: DoubleEndedIterator +
+    Iterator<Item = T>, F: FnMut(T) -> B {
+    fn next_back(&mut self) -> Option<B> {
+        match self.iter.next_back() {
+            Some(value) => {
+                Some((self.f)(value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<I, F> ExactSizeIterator for Map<I, F> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<T, I, P> DoubleEndedIterator for Filter<I, P> where I: DoubleEndedIterator +
+    Iterator<Item = T>, P: FnMut(&T) -> bool {
+    fn next_back(&mut self) -> Option<T> {
+        loop {
+            match self.iter.next_back() {
+                Some(value) => {
+                    if (self.predicate)(&value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, B, I, F> DoubleEndedIterator for FilterMap<I, F> where I: DoubleEndedIterator +
+    Iterator<Item = T>, F: FnMut(T) -> Option<B> {
+    fn next_back(&mut self) -> Option<B> {
+        loop {
+            match self.iter.next_back() {
+                Some(value) => {
+                    if let Some(mapped) = (self.f)(value) {
+                        return Some(mapped)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, I> DoubleEndedIterator for Enumerate<I> where I: DoubleEndedIterator + ExactSizeIterator +
+    Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<(usize, T)> {
+        match self.iter.next_back() {
+            Some(value) => {
+                Some((self.count + self.iter.len(), value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<I> ExactSizeIterator for Enumerate<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<T, U, A, B> DoubleEndedIterator for Zip<A, B> where A: DoubleEndedIterator +
+    ExactSizeIterator + Iterator<Item = T>,
+    B: DoubleEndedIterator + ExactSizeIterator + Iterator<Item = U> {
+    fn next_back(&mut self) -> Option<(T, U)> {
+        // Drop the longer side's extra values so both ends line up.
+        while self.a.len() > self.b.len() {
+            self.a.next_back()
+        }
+        while self.b.len() > self.a.len() {
+            self.b.next_back()
+        }
+        match self.a.next_back() {
+            Some(left) => {
+                match self.b.next_back() {
+                    Some(right) => {
+                        Some((left, right))
+                    }
+                    None => {
+                        None
+                    }
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<A, B> ExactSizeIterator for Zip<A, B> where A: ExactSizeIterator, B: ExactSizeIterator {
+    fn len(&self) -> usize {
+        let left = self.a.len()
+        let right = self.b.len()
+        if left < right {
+            return left
+        }
+        right
+    }
+}
+
+impl<T, A, B> DoubleEndedIterator for Chain<A, B> where A: DoubleEndedIterator + Iterator<Item = T>,
+    B: DoubleEndedIterator + Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<T> {
+        match self.b.next_back() {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                self.a.next_back()
+            }
+        }
+    }
+}
+
+impl<T, I> DoubleEndedIterator for Take<I> where I: DoubleEndedIterator + ExactSizeIterator +
+    Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<T> {
+        if self.remaining == 0 {
+            return None
+        }
+        // Values past the first `remaining` are never produced.
+        while self.iter.len() > self.remaining {
+            self.iter.next_back()
+        }
+        self.remaining -= 1
+        self.iter.next_back()
+    }
+}
+
+impl<I> ExactSizeIterator for Take<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        let left = self.iter.len()
+        if left < self.remaining {
+            return left
+        }
+        self.remaining
+    }
+}
+
+impl<T, I> DoubleEndedIterator for Skip<I> where I: DoubleEndedIterator + ExactSizeIterator +
+    Iterator<Item = T> {
+    fn next_back(&mut self) -> Option<T> {
+        if self.iter.len() > self.remaining {
+            return self.iter.next_back()
+        }
+        None
+    }
+}
+
+impl<I> ExactSizeIterator for Skip<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        let left = self.iter.len()
+        if left > self.remaining {
+            return left - self.remaining
+        }
+        0
+    }
+}
+
+impl<T, I, F> DoubleEndedIterator for Inspect<I, F> where I: DoubleEndedIterator +
+    Iterator<Item = T>, F: FnMut(&T) {
+    fn next_back(&mut self) -> Option<T> {
+        match self.iter.next_back() {
+            Some(value) => {
+                (self.f)(&value)
+                Some(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<I, F> ExactSizeIterator for Inspect<I, F> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<'a, T, I> DoubleEndedIterator for Cloned<I> where I: DoubleEndedIterator +
+    Iterator<Item = &'a T>, T: Clone + 'a {
+    fn next_back(&mut self) -> Option<T> {
+        match self.iter.next_back() {
+            Some(value) => {
+                Some(value.clone())
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<I> ExactSizeIterator for Cloned<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<'a, T, I> DoubleEndedIterator for Copied<I> where I: DoubleEndedIterator +
+    Iterator<Item = &'a T>, T: Copy + 'a {
+    fn next_back(&mut self) -> Option<T> {
+        match self.iter.next_back() {
+            Some(value) => {
+                Some(
+                    unsafe {
+                        ptr::read(value as *const T)
+                    },
+                )
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<I> ExactSizeIterator for Copied<I> where I: ExactSizeIterator {
+    fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<'a, P> IntoVec<&'a str> for Split<'a, P> where P: Pattern {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a, P> IntoVec<&'a str> for RSplit<'a, P> where P: Pattern {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a, P> IntoVec<&'a str> for SplitN<'a, P> where P: Pattern {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a, P> IntoVec<&'a str> for RSplitN<'a, P> where P: Pattern {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a> IntoVec<&'a str> for SplitWhitespace<'a> {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl IntoVec<(usize, char)> for CharIndices {
+    fn into_vec(self) -> Vec<(usize, char)> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl IntoVec<u8> for Bytes {
+    fn into_vec(self) -> Vec<u8> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+impl<'a> IntoVec<&'a str> for Lines<'a> {
+    fn into_vec(self) -> Vec<&'a str> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// A clone of every element of a borrowed slice.
+impl<T> IntoVec<T> for &[T] where T: Clone {
+    fn into_vec(self) -> Vec<T> {
+        self.to_vec()
+    }
+}
+
+/// A clone of every element of a borrowed vector.
+impl<T> IntoVec<T> for &Vec<T> where T: Clone {
+    fn into_vec(self) -> Vec<T> {
+        self.as_slice().to_vec()
+    }
+}
+
+// ---- nested, stateful and repeating adapters --------------------------------
+/// The values of the iterators `f` gives; see [`IterExt::flat_map`].
+pub struct FlatMap<I, F, J> {
+    iter: I
+    f: F
+    /// The iterator being drained.
+    inner: Option<J>
+}
+
+impl<T, U, B, J, I, F> Iterator for FlatMap<I, F, J> where I: IterExt<T>, F: FnMut(T) -> U,
+    U: IntoIterator<IntoIter = J>, J: Iterator<Item = B> {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low, high) = match &self.inner {
+            Some(inner) => inner.size_hint()
+            None => (0, Some(0))
+        }
+        match (self.iter.hint(), high) {
+            ((0, Some(0)), Some(high)) => (low, Some(high))
+            _ => (low, None)
+        }
+    }
+    fn next(&mut self) -> Option<B> {
+        loop {
+            if let Some(inner) = &mut self.inner {
+                if let Some(value) = inner.next() {
+                    return Some(value)
+                }
+            }
+            match self.iter.next_item() {
+                Some(value) => {
+                    self.inner = Some((self.f)(value).into_iter())
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, U, B, J, I, F> IntoVec<B> for FlatMap<I, F, J> where I: IterExt<T>, F: FnMut(T) -> U,
+    U: IntoIterator<IntoIter = J>, J: Iterator<Item = B> {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of the values of `iter`; see [`IterExt::flatten`].
+pub struct Flatten<I, J> {
+    iter: I
+    /// The iterator being drained.
+    inner: Option<J>
+}
+
+impl<T, B, J, I> Iterator for Flatten<I, J> where I: IterExt<T>, T: IntoIterator<IntoIter = J>,
+    J: Iterator<Item = B> {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (low, high) = match &self.inner {
+            Some(inner) => inner.size_hint()
+            None => (0, Some(0))
+        }
+        match (self.iter.hint(), high) {
+            ((0, Some(0)), Some(high)) => (low, Some(high))
+            _ => (low, None)
+        }
+    }
+    fn next(&mut self) -> Option<B> {
+        loop {
+            if let Some(inner) = &mut self.inner {
+                if let Some(value) = inner.next() {
+                    return Some(value)
+                }
+            }
+            match self.iter.next_item() {
+                Some(value) => {
+                    self.inner = Some(value.into_iter())
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T, B, J, I> IntoVec<B> for Flatten<I, J> where I: IterExt<T>, T: IntoIterator<IntoIter = J>,
+    J: Iterator<Item = B> {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values `f` gives until it gives `None`; see [`IterExt::map_while`].
+pub struct MapWhile<I, F> {
+    iter: I
+    f: F
+    done: bool
+}
+
+impl<T, B, I, F> Iterator for MapWhile<I, F> where I: IterExt<T>, F: FnMut(T) -> Option<B> {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<B> {
+        if self.done {
+            return None
+        }
+        let out = match self.iter.next_item() {
+            Some(value) => {
+                (self.f)(value)
+            }
+            None => {
+                None
+            }
+        }
+        if out.is_none() {
+            self.done = true
+        }
+        out
+    }
+}
+
+impl<T, B, I, F> IntoVec<B> for MapWhile<I, F> where I: IterExt<T>, F: FnMut(T) -> Option<B> {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values `f` gives from a running state; see [`IterExt::scan`].
+pub struct Scan<I, S, F> {
+    iter: I
+    state: S
+    f: F
+    done: bool
+}
+
+impl<T, S, B, I, F> Iterator for Scan<I, S, F> where I: IterExt<T>,
+    F: FnMut(&mut S, T) -> Option<B> {
+    type Item = B
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, upper) = self.iter.hint()
+        (0, upper)
+    }
+    fn next(&mut self) -> Option<B> {
+        if self.done {
+            return None
+        }
+        let out = match self.iter.next_item() {
+            Some(value) => {
+                (self.f)(&mut self.state, value)
+            }
+            None => {
+                None
+            }
+        }
+        if out.is_none() {
+            self.done = true
+        }
+        out
+    }
+}
+
+impl<T, S, B, I, F> IntoVec<B> for Scan<I, S, F> where I: IterExt<T>,
+    F: FnMut(&mut S, T) -> Option<B> {
+    fn into_vec(self) -> Vec<B> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `iter`, then `None` for good; see [`IterExt::fuse`].
+pub struct Fuse<I> {
+    iter: I
+    done: bool
+}
+
+impl<T, I> Iterator for Fuse<I> where I: IterExt<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.done {
+            return None
+        }
+        let out = self.iter.next_item()
+        if out.is_none() {
+            self.done = true
+        }
+        out
+    }
+}
+
+impl<T, I> IntoVec<T> for Fuse<I> where I: IterExt<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// The values of `start` over and over; see [`IterExt::cycle`].
+pub struct Cycle<I> {
+    start: I
+    iter: I
+}
+
+impl<T, I> Iterator for Cycle<I> where I: IterExt<T> + Clone {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self.start.hint() {
+            (0, Some(0)) => (0, Some(0))
+            (0, _) => (0, None)
+            _ => (usize::MAX, None)
+        }
+    }
+    fn next(&mut self) -> Option<T> {
+        match self.iter.next_item() {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                self.iter = self.start.clone()
+                self.iter.next_item()
+            }
+        }
+    }
+}
+
+/// An iterator that can show its next value without taking it; see
+/// [`IterExt::peekable`]. The value read ahead is kept on the heap, since the
+/// struct cannot name its type.
+pub struct Peekable<I> {
+    iter: I
+    /// Room for one `Option<Item>`; null until the first `peek`.
+    slot: *mut u8
+    /// Whether `slot` holds what `iter.next()` gave.
+    full: bool
+    /// The slot's size and alignment, and what drops the value in it: `Drop`
+    /// cannot name the item type.
+    size: usize
+    align: usize
+    release: fn(*mut u8)
+}
+
+/// Drop the `Option<T>` at `slot`.
+fn release_slot<T>(slot: *mut u8) {
+    let held = unsafe {
+        ptr::read(slot as *mut Option<T>)
+    }
+}
+
+/// The `release` of a `Peekable` that has not read ahead yet.
+fn release_nothing(slot: *mut u8) {}
+
+impl<T, I> Peekable<I> where I: Iterator<Item = T> {
+    /// The slot, holding the next value.
+    fn ahead(&mut self) -> *mut Option<T> {
+        if !self.full {
+            if self.slot as usize == 0 {
+                self.size = mem::size_of::<Option<T>>()
+                self.align = mem::align_of::<Option<T>>()
+                self.slot = alloc::alloc(self.size, self.align)
+                self.release = release_slot::<T>
+            }
+            unsafe {
+                ptr::write(self.slot as *mut Option<T>, self.iter.next())
+            }
+            self.full = true
+        }
+        (return self.slot as *mut Option<T>)
+    }
+    /// The next value, which stays the next value.
+    pub fn peek(&mut self) -> Option<&T> {
+        let slot = self.ahead()
+        unsafe {
+            (*slot).as_ref()
+        }
+    }
+    /// The next value, mutably.
+    pub fn peek_mut(&mut self) -> Option<&mut T> {
+        let slot = self.ahead()
+        unsafe {
+            (*slot).as_mut()
+        }
+    }
+    /// Take the next value when `accept` holds for it.
+    pub fn next_if<P>(&mut self, accept: P) -> Option<T> where P: FnOnce(&T) -> bool {
+        let take = match self.peek() {
+            Some(value) => {
+                accept(value)
+            }
+            None => {
+                false
+            }
+        }
+        if take {
+            return self.next()
+        }
+        None
+    }
+    /// Take the next value when it equals `expected`.
+    pub fn next_if_eq(&mut self, expected: &T) -> Option<T> where T: PartialEq<T> {
+        let take = match self.peek() {
+            Some(value) => {
+                value == expected
+            }
+            None => {
+                false
+            }
+        }
+        if take {
+            return self.next()
+        }
+        None
+    }
+}
+
+impl<T, I> Iterator for Peekable<I> where I: Iterator<Item = T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let mut held = 0
+        if self.full {
+            let slot = (self.slot as *const Option<T>)
+            if unsafe {
+                (*slot).is_none()
+            } {
+                return (0, Some(0))
+            }
+            held = 1
+        }
+        let (low, high) = self.iter.size_hint()
+        let high = match high {
+            Some(high) => high.checked_add(held)
+            None => None
+        }
+        (low.saturating_add(held), high)
+    }
+    fn next(&mut self) -> Option<T> {
+        if self.full {
+            self.full = false
+            return unsafe {
+                ptr::read(self.slot as *mut Option<T>)
+            }
+        }
+        self.iter.next()
+    }
+}
+
+impl<T, I> IntoVec<T> for Peekable<I> where I: Iterator<Item = T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+// Not `may_dangle`: the item it drops is not in the type.
+impl<I> Drop for Peekable<I> {
+    fn drop(&mut self) {
+        if self.slot as usize == 0 {
+            return
+        }
+        if self.full {
+            self.full = false
+            (self.release)(self.slot)
+        }
+        unsafe {
+            alloc::dealloc(self.slot, self.size, self.align)
+        }
+    }
+}
+
+impl<T> Clone for Range<T> where T: Clone {
+    fn clone(&self) -> Range<T> {
+        Range {
+            start: self.start.clone(),
+            end: self.end.clone(),
+        }
+    }
+}
+
+impl<I> Clone for Copied<I> where I: Clone {
+    fn clone(&self) -> Copied<I> {
+        Copied { iter: self.iter.clone() }
+    }
+}
+
+impl<I> Clone for Cloned<I> where I: Clone {
+    fn clone(&self) -> Cloned<I> {
+        Cloned { iter: self.iter.clone() }
+    }
+}
+
+impl<I> Clone for Rev<I> where I: Clone {
+    fn clone(&self) -> Rev<I> {
+        Rev { iter: self.iter.clone() }
+    }
+}
+
+impl<I> Clone for Take<I> where I: Clone {
+    fn clone(&self) -> Take<I> {
+        Take {
+            iter: self.iter.clone(),
+            remaining: self.remaining,
+        }
+    }
+}
+
+impl<I> Clone for Skip<I> where I: Clone {
+    fn clone(&self) -> Skip<I> {
+        Skip {
+            iter: self.iter.clone(),
+            remaining: self.remaining,
+        }
+    }
+}
+
+/// A collection that takes one more value of type `A`; what `partition`
+/// fills. A `Vec<T>` takes a `T`, or a `&T` it clones.
+pub trait Extend<A> {
+    /// Add `item`.
+    fn extend_one(&mut self, item: A)
+    /// Add every item of `iter`, as `extend_one` does one by one.
+    fn extend<I>(&mut self, iter: I) where I: IntoIterator<Item = A> {
+        for item in iter {
+            self.extend_one(item)
+        }
+    }
+}
+
+impl<T> Extend<T> for Vec<T> {
+    fn extend_one(&mut self, item: T) {
+        self.push(item)
+    }
+}
+
+impl<T> Extend<&T> for Vec<T> where T: Clone {
+    fn extend_one(&mut self, item: &T) {
+        self.push(item.clone())
+    }
+}
+
+impl Extend<char> for String {
+    fn extend_one(&mut self, item: char) {
+        self.push(item)
+    }
+}
+
+impl Extend<&char> for String {
+    fn extend_one(&mut self, item: &char) {
+        self.push(*item)
+    }
+}
+
+impl Extend<String> for String {
+    fn extend_one(&mut self, item: String) {
+        self.push_str(&item)
+    }
+}
+
+impl Extend<&str> for String {
+    fn extend_one(&mut self, item: &str) {
+        self.push_str(item)
+    }
+}

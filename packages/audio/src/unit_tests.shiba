@@ -1,0 +1,171 @@
+//! Decoding a committed MP3, and playback where a device exists.
+//!
+//! The fixture is 0.25 s of a 440 Hz sine at 44.1 kHz mono, made with
+//! `ffmpeg -f lavfi -i "sine=frequency=440:duration=0.25:sample_rate=44100"
+//! -ac 1 -b:a 64k`. ffprobe reports `sample_rate=44100 channels=1
+//! duration=0.250000`, which is the frame count asserted below — the decode is
+//! checked against a tool outside this repository, not against itself.
+use std::option::Option
+use std::time::Duration
+use std::vec::Vec
+
+use pkg::AudioError
+use pkg::Player
+use pkg::decode_mp3
+use pkg::decode_mp3_all
+use pkg::mp3_info
+
+/// The committed tone.
+const TONE: &[u8] = include_bytes("../fixtures/tone.mp3")
+
+/// The frame count ffprobe reports for `TONE`: 0.25 s at 44.1 kHz.
+const TONE_FRAMES: u64 = 11025
+
+#[test]
+fn the_stream_shape_matches_ffprobe() {
+    let info = mp3_info(TONE).unwrap()
+    assert_eq(info.sample_rate, 44100)
+    assert_eq(info.channels, 1)
+    assert_eq(info.frames, TONE_FRAMES)
+}
+
+#[test]
+fn the_whole_stream_decodes_to_the_frames_it_declares() {
+    let samples = decode_mp3_all(TONE).unwrap()
+    // Mono, so one sample per frame.
+    assert_eq(samples.len() as u64, TONE_FRAMES)
+}
+
+#[test]
+fn a_capped_decode_stops_at_the_cap() {
+    let samples = decode_mp3(TONE, 1000).unwrap()
+    assert_eq(samples.len(), 1000)
+}
+
+#[test]
+fn the_decoded_signal_is_the_sine_that_was_encoded() {
+    let samples = decode_mp3_all(TONE).unwrap()
+    let peak = samples.iter().map(fn(s) { i32::from(*s).abs() }).max().unwrap()
+    // The fixture is a 440 Hz sine at full scale through a 64 kbit/s MP3;
+    // ffmpeg's own decode of it peaks at 3897, so this is a real signal and
+    // not silence or a square wave clipped into the i16 range.
+    assert(peak > 3000, &format("peak {peak} is too quiet"))
+    assert(peak <= 32767, &format("peak {peak} overflows i16"))
+    // A sine crosses zero, so the samples are not all one sign. ffmpeg counts
+    // 5512 up and 5511 down; the tolerance is for decoder rounding.
+    let mut positive = 0
+    let mut negative = 0
+    for sample in &samples {
+        if *sample > 0 {
+            positive += 1
+        } else if *sample < 0 {
+            negative += 1
+        }
+    }
+    assert(positive > 5000 && negative > 5000, &format("{positive} up, {negative} down"))
+    let crossing = i64::from(positive) - i64::from(negative)
+    assert(crossing.abs() <= 8, &format("{positive} up, {negative} down"))
+}
+
+#[test]
+fn an_empty_buffer_is_an_error_not_a_panic() {
+    match mp3_info(b"") {
+        Err(AudioError::BadInput(_)) => {}
+        other => panic(&format("expected BadInput, got {other:?}"))
+    }
+    match decode_mp3(b"", 10) {
+        Err(AudioError::BadInput(_)) => {}
+        other => panic(&format("expected BadInput, got {other:?}"))
+    }
+}
+
+#[test]
+fn bytes_that_are_not_an_mp3_are_an_error_not_a_panic() {
+    let noise = b"this is not an mp3 file at all, not even close"
+    match mp3_info(noise) {
+        Err(AudioError::Decode(_)) => {}
+        other => panic(&format("expected Decode, got {other:?}"))
+    }
+    // Truncating a real stream mid-frame must not panic either.
+    let mut cut = 0
+    while cut < TONE.len() {
+        let _ = mp3_info(&TONE[..cut])
+        cut += 512
+    }
+}
+
+#[test]
+fn a_host_without_audio_is_a_pass() {
+    // The point of `Option`: a headless machine, a container, or a user with
+    // audio switched off gets `None`, and that is not a failure.
+    let opened: Option<Player> = Player::open()
+    match opened {
+        None => {}
+        Some(mut player) => {
+            assert(player.is_open())
+            // A device that did open must actually play the tone and finish.
+            player.play_mp3(TONE, 0.1).unwrap()
+            assert(player.active() >= 1)
+            assert(player.wait(Duration::from_secs(5)), "the tone did not finish")
+            assert_eq(player.active(), 0)
+        }
+    }
+}
+
+#[test]
+fn volume_is_clamped_rather_than_refused() {
+    let mut player = match Player::open() {
+        Some(found) => found
+        None => return
+    }
+    // Out-of-range volumes are clamped by the shim, not rejected.
+    player.play_mp3(TONE, -1.0).unwrap()
+    player.play_mp3(TONE, 5.0).unwrap()
+    assert(player.wait(Duration::from_secs(5)), "the tones did not finish")
+}
+
+#[test]
+fn a_player_that_is_closed_says_so() {
+    let player = Player { handle: 0 }
+    assert(!player.is_open())
+    assert_eq(player.active(), 0)
+    assert(player.wait(Duration::from_millis(1)))
+    let mut closed = Player { handle: 0 }
+    match closed.play_mp3(TONE, 1.0) {
+        Err(AudioError::NoPlayer) => {}
+        other => panic(&format("expected NoPlayer, got {other:?}"))
+    }
+}
+
+/// A 144-byte RF64 WAV whose sizes are all `0xffffffff` must be refused, not
+/// make the decoder allocate from the untrusted frame count.
+#[test]
+fn a_wav_is_not_an_mp3_and_costs_no_memory() {
+    let mut wav: Vec<u8> = Vec::new()
+    let head = b"RF64\xff\xff\xff\xffWAVEds64\x1c\x00\x00\x00"
+    for b in head {
+        wav.push(*b)
+    }
+    for _ in 0..24 {
+        wav.push(0xff)
+    }
+    for b in b"fmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\xff\xff\xff\xff" {
+        wav.push(*b)
+    }
+    while wav.len() < 144 {
+        wav.push(0)
+    }
+    assert(decode_mp3_all(&wav).is_err(), "wav decoded")
+    assert(decode_mp3(&wav, usize::MAX).is_err(), "wav decoded")
+    // A huge cap on a real stream allocates by the data, not the cap.
+    let all = decode_mp3(TONE, usize::MAX / 8).unwrap()
+    assert(all.len() as u64 == TONE_FRAMES, &format("{}", all.len()))
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn frames() -> Result<u64, Error> {
+        Ok(mp3_info(b"")?.frames)
+    }
+    assert_eq(frames().unwrap_err().to_string(), "bad input: no bytes")
+}

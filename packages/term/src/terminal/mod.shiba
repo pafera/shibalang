@@ -1,0 +1,466 @@
+//! `Terminal<B>`: the buffers, the diff and the viewport.
+//!
+//! A `Terminal` keeps two buffers. A draw callback fills the current one; the
+//! terminal then sends only the cells that differ from the previous frame and
+//! swaps them, so a repaint costs what changed rather than what was drawn.
+//!
+//! The `Viewport` decides where that buffer sits on the screen. `Fullscreen`
+//! starts at the origin; `Fixed` covers one rect a caller manages; `Inline`
+//! owns the bottom rows and pushes finished output into scrollback with
+//! `insert_before`.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Buffer
+use pkg::layout::Position
+use pkg::layout::Rect
+use pkg::layout::Size
+pub use pkg::terminal::backend::Backend
+use pkg::terminal::backend::Backend
+pub use pkg::terminal::backend::WindowSize
+pub use pkg::terminal::frame::Frame
+use pkg::terminal::frame::Frame
+pub use pkg::terminal::stdout_backend::StdoutBackend
+pub use pkg::terminal::stdout_backend::colorterm_or_platform
+pub use pkg::terminal::test_backend::TestBackend
+use pkg::viewport::Viewport
+
+/// What a `Terminal` draws into.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TerminalOptions { pub viewport: Viewport }
+
+impl TerminalOptions {
+    /// Options drawing into `viewport`.
+    pub fn new(viewport: Viewport) -> TerminalOptions {
+        TerminalOptions { viewport }
+    }
+}
+
+/// What a finished draw leaves behind, as ratatui reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CompletedFrame {
+    /// The whole screen, not just the viewport — ratatui reports
+    /// `last_known_area` here, which is why an inline viewport still reports
+    /// the full terminal size.
+    pub area: Rect
+    /// How many frames have been drawn, this one included.
+    pub count: usize
+}
+
+/// A screen of two buffers over a backend.
+pub struct Terminal<B> where B: Backend {
+    backend: B
+    /// The buffer being drawn into.
+    current: Buffer
+    /// The buffer last painted, which the next diff compares against.
+    previous: Buffer
+    /// The area the viewport covers.
+    viewport_area: Rect
+    /// The whole screen, as last measured.
+    last_known_area: Rect
+    viewport: Viewport
+    hidden_cursor: bool
+    frame_count: usize
+    /// Where the cursor was last put, as ratatui tracks it. An inline viewport
+    /// uses the row here to keep the cursor at the same relative row across a
+    /// resize, so it must be updated by every write of the cursor.
+    last_known_cursor_pos: Position
+    /// The frame most recently drawn, so `get_frame` can hand it back.
+    last_frame: Option<Frame>
+}
+
+impl<B> Terminal<B> where B: Backend {
+    /// A fullscreen terminal over `backend`.
+    pub fn new(backend: B) -> Terminal<B> {
+        Terminal::with_options(backend, TerminalOptions::new(Viewport::Fullscreen))
+    }
+    /// A terminal over `backend` drawing into `options`'s viewport.
+    ///
+    /// A `Fixed` viewport is used exactly as given. An `Inline` viewport is
+    /// placed where the cursor is, reserving the rows below it — ratatui's
+    /// `compute_inline_size`, which is what makes an inline viewport appear
+    /// under the output already on screen instead of at the bottom. It also
+    /// appends the lines it reserves, so the terminal scrolls if needed.
+    pub fn with_options(backend: B, options: TerminalOptions) -> Terminal<B> {
+        let size = backend.size().unwrap_or(Size::new(0, 0))
+        let screen = Rect::new(0, 0, size.width, size.height)
+        let mut backend = backend
+        let (area, cursor_pos) = match options.viewport {
+            Viewport::Fullscreen => (screen, Position::new(0, 0))
+            // A failed `append_lines` is not fatal here: this constructor has no `Result`
+            // to report it in, and a backend that cannot scroll still gets a placed viewport.
+            Viewport::Inline(rows) => match inline_area(&mut backend, rows, size, 0) {
+                Ok(pair) => pair
+                Err(_) => (Rect::new(0, 0, size.width, rows.min(size.height)), Position::new(0, 0))
+            }
+            Viewport::Fixed(fixed) => (fixed, Position::new(fixed.x, fixed.y))
+        }
+        Terminal {
+            backend,
+            current: Buffer::empty(area),
+            previous: Buffer::empty(area),
+            viewport_area: area,
+            last_known_area: screen,
+            viewport: options.viewport,
+            hidden_cursor: false,
+            frame_count: 0,
+            last_known_cursor_pos: cursor_pos,
+            last_frame: None,
+        }
+    }
+    /// The viewport this terminal draws into.
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+    /// The area the viewport covers.
+    pub fn viewport_area(&self) -> Rect {
+        self.viewport_area
+    }
+    /// The whole screen, as last measured.
+    pub fn screen_area(&self) -> Rect {
+        self.last_known_area
+    }
+    /// The backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+    /// The backend, for a caller that has to drive it directly.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+    /// The screen size in cells.
+    pub fn size(&self) -> Size {
+        match self.backend.size() {
+            Ok(size) => size
+            Err(_) => Size::new(self.last_known_area.width, self.last_known_area.height)
+        }
+    }
+    /// The frame last drawn.
+    pub fn get_frame(&self) -> Option<&Frame> {
+        match &self.last_frame {
+            Some(frame) => Some(frame)
+            None => None
+        }
+    }
+    /// Hide the cursor, remembering to show it again on drop.
+    pub fn hide_cursor(&mut self) -> Result<(), String> {
+        self.backend.hide_cursor()?
+        self.hidden_cursor = true
+        Ok(())
+    }
+    /// Show the cursor.
+    pub fn show_cursor(&mut self) -> Result<(), String> {
+        self.backend.show_cursor()?
+        self.hidden_cursor = false
+        Ok(())
+    }
+    /// Blank the viewport and make the next draw repaint all of it.
+    ///
+    /// This clears the *viewport*, not the whole screen: for an inline viewport
+    /// that means everything from the viewport's origin down, so the rows
+    /// `insert_before` just wrote above it survive. Clearing the whole screen
+    /// here would erase them, which is why ratatui scopes it this way.
+    pub fn clear(&mut self) -> Result<(), String> {
+        match self.viewport {
+            Viewport::Fullscreen => {
+                self.backend.clear_region(ClearType::All)?
+            }
+            Viewport::Inline(_) => {
+                self.backend.set_cursor_position(
+                    Position::new(self.viewport_area.x, self.viewport_area.y),
+                )?
+                self.backend.clear_region(ClearType::FromCursorDown)?
+            }
+            Viewport::Fixed(area) => {
+                if !area.is_empty() {
+                    let mut y = area.top()
+                    while y < area.bottom() {
+                        self.backend.set_cursor_position(Position::new(area.x, y))?
+                        self.backend.clear_region(ClearType::UntilNewLine)?
+                        y += 1
+                    }
+                }
+            }
+        }
+        // Forget what was painted, so the next frame writes every cell of the
+        // viewport rather than only what changed since the clear.
+        self.previous.reset()
+        Ok(())
+    }
+    /// Re-measure the screen and resize the buffers if it changed.
+    ///
+    /// Returns whether anything moved. A `Fixed` viewport keeps its own rect
+    /// but still learns the new screen size, because `insert_before` needs it;
+    /// ratatui skips `Fixed` here for the same reason — `resize` would replace
+    /// the caller's rect with the screen.
+    pub fn autoresize(&mut self) -> Result<bool, String> {
+        let Ok(size) = self.backend.size() else {
+            return Ok(false)
+        }
+        let screen = Rect::new(0, 0, size.width, size.height)
+        if screen == self.last_known_area {
+            return Ok(false)
+        }
+        match self.viewport {
+            Viewport::Fixed(_) => {
+                self.last_known_area = screen
+            }
+            _ => self.resize(screen)?
+        }
+        Ok(true)
+    }
+    /// Move the viewport to `area` and start both buffers fresh, so the next
+    /// frame repaints every cell.
+    ///
+    /// The buffer half of ratatui's `set_viewport_area` + `clear_viewport`,
+    /// without the backend writes: `insert_before` uses this because it has
+    /// already painted the rows it pushed and must not clear them again.
+    fn set_viewport_area(&mut self, area: Rect) {
+        self.viewport_area = area
+        self.current = Buffer::empty(area)
+        self.previous = Buffer::empty(area)
+    }
+    /// Take `area` as the new screen size and repaint, as ratatui's `resize`.
+    ///
+    /// An inline viewport is recomputed from where the cursor is now and where
+    /// it was inside the old viewport, so the cursor keeps its row relative to
+    /// the input rather than jumping to the top of the new area. The viewport
+    /// is then cleared — a fresh buffer alone is not enough, because cells that
+    /// were painted and are now blank differ from nothing — and the cursor is
+    /// put back where the recomputation expects it.
+    ///
+    /// A horizontal shrink clears the whole screen first and pins the viewport
+    /// to row 0: the old rows wrapped differently, so any surviving cell is at
+    /// the wrong column.
+    pub fn resize(&mut self, area: Rect) -> Result<(), String> {
+        let size = Size::new(area.width, area.height)
+        let (mut next_area, cursor_to_restore) = match self.viewport {
+            Viewport::Inline(height) => {
+                let offset = self.last_known_cursor_pos.y.saturating_sub(self.viewport_area.top())
+                let (next, cursor) = inline_area(&mut self.backend, height, size, offset)?
+                (next, Some(cursor))
+            }
+            Viewport::Fixed(_) | Viewport::Fullscreen => (area, None)
+        }
+        if next_area.width < self.viewport_area.width {
+            next_area.y = 0
+            self.backend.clear_region(ClearType::All)?
+        }
+        self.set_viewport_area(next_area)
+        self.clear()?
+        if let Some(cursor) = cursor_to_restore {
+            self.backend.set_cursor_position(cursor)?
+            self.last_known_cursor_pos = cursor
+        }
+        self.last_known_area = area
+        Ok(())
+    }
+    /// Put the cursor at `position`, remembering where it went.
+    ///
+    /// Separate from `draw`'s own cursor write because an inline viewport's
+    /// resize reads the row back: a caller that moves the cursor without going
+    /// through here leaves the resize working from a stale row.
+    pub fn set_cursor_position(&mut self, position: Position) -> Result<(), String> {
+        self.backend.set_cursor_position(position)?
+        self.last_known_cursor_pos = position
+        Ok(())
+    }
+    /// Draw one frame.
+    ///
+    /// The callback fills the frame's buffer; this sends the cells that
+    /// changed, shows the cursor where the callback asked (or hides it when
+    /// the frame asked for nowhere), and swaps the buffers.
+    pub fn draw<F>(&mut self, render: F) -> Result<
+        CompletedFrame,
+        String,
+    > where F: FnOnce(&mut Frame) {
+        self.autoresize()?
+        let mut frame = Frame::new(self.current.clone(), self.viewport_area)
+        frame.count = self.frame_count
+        render(&mut frame)
+        let drawn = frame.buffer.clone()
+        let cells = self.previous.diff(&drawn)
+        if !cells.is_empty() {
+            // ratatui's `flush`: the last cell written is where the cursor is
+            // left, and an inline resize measures from that row.
+            if let Some(last) = cells.last() {
+                self.last_known_cursor_pos = Position::new(last.0, last.1)
+            }
+            self.backend.draw(cells)?
+        }
+        match frame.take_cursor_position() {
+            Some(position) => {
+                self.backend.set_cursor_position(position)?
+                self.backend.show_cursor()?
+                self.hidden_cursor = false
+                self.last_known_cursor_pos = position
+            }
+            None => {
+                if !self.hidden_cursor {
+                    self.backend.hide_cursor()?
+                    self.hidden_cursor = true
+                }
+            }
+        }
+        self.backend.flush()?
+        self.previous = drawn
+        self.current = Buffer::empty(self.viewport_area)
+        self.frame_count += 1
+        self.last_frame = Some(frame)
+        Ok(
+            CompletedFrame {
+                area: self.last_known_area,
+                count: self.frame_count,
+            },
+        )
+    }
+    /// Push `height` rows of new content above the viewport, into scrollback.
+    ///
+    /// This is ratatui's no-scrolling-regions path: the new rows are drawn into a temporary buffer and written in
+    /// screen-sized chunks, scrolling the screen with `append_lines` as it
+    /// goes. Afterwards the viewport sits directly under the new rows and is
+    /// cleared, so the next `draw` repaints it.
+    ///
+    /// Only an `Inline` viewport has scrollback to push into; for any other
+    /// viewport this does nothing, as ratatui's does.
+    pub fn insert_before<F>(&mut self, height: u16, render: F) -> Result<
+        (),
+        String,
+    > where F: FnOnce(&mut Buffer) {
+        match self.viewport {
+            Viewport::Inline(_) => {}
+            _ => return Ok(())
+        }
+        let area = Rect::new(0, 0, self.viewport_area.width, height)
+        let mut buffer = Buffer::empty(area)
+        render(&mut buffer)
+        let mut drawn_height: i32 = i32::from(self.viewport_area.top())
+        let mut buffer_height: i32 = i32::from(height)
+        let viewport_height: i32 = i32::from(self.viewport_area.height)
+        let screen_height: i32 = i32::from(self.last_known_area.height)
+        let mut next_row: u16 = 0
+        while buffer_height + viewport_height > screen_height {
+            let to_draw = if buffer_height < screen_height {
+                buffer_height
+            } else {
+                screen_height
+            }
+            let mut scroll_up = drawn_height + to_draw - screen_height
+            if scroll_up < 0 {
+                scroll_up = 0
+            }
+            self.scroll_up(u16::try_from(scroll_up).unwrap_or(0))?
+            let at = drawn_height - scroll_up
+            self.draw_lines(
+                u16::try_from(at).unwrap_or(0),
+                u16::try_from(to_draw).unwrap_or(0),
+                &buffer,
+                next_row,
+            )?
+            next_row += u16::try_from(to_draw).unwrap_or(0)
+            drawn_height += to_draw - scroll_up
+            buffer_height -= to_draw
+        }
+        let mut scroll_up = drawn_height + buffer_height + viewport_height - screen_height
+        if scroll_up < 0 {
+            scroll_up = 0
+        }
+        self.scroll_up(u16::try_from(scroll_up).unwrap_or(0))?
+        let at = drawn_height - scroll_up
+        self.draw_lines(
+            u16::try_from(at).unwrap_or(0),
+            u16::try_from(buffer_height).unwrap_or(0),
+            &buffer,
+            next_row,
+        )?
+        drawn_height += buffer_height - scroll_up
+        let moved = Rect::new(
+            self.viewport_area.x,
+            u16::try_from(drawn_height).unwrap_or(0),
+            self.viewport_area.width,
+            self.viewport_area.height,
+        )
+        self.set_viewport_area(moved)
+        // The new rows overwrote whatever was under them, but the viewport's
+        // own rows may hold stale text, so blank it before the next draw.
+        self.clear()
+    }
+    /// Scroll the whole screen up by `lines`, using the backend's own
+    /// `append_lines` from the bottom row.
+    fn scroll_up(&mut self, lines: u16) -> Result<(), String> {
+        if lines == 0 {
+            return Ok(())
+        }
+        let bottom = self.last_known_area.height.saturating_sub(1)
+        self.backend.set_cursor_position(Position::new(0, bottom))?
+        self.backend.append_lines(lines)
+    }
+    /// Draw `rows` rows of `buffer`, starting at `buffer`'s row `from`, at
+    /// screen row `at`.
+    ///
+    /// The rows above the screen are skipped rather than clamped, because a
+    /// negative `at` means the content has already scrolled past the top.
+    fn draw_lines(&mut self, at: u16, rows: u16, buffer: &Buffer, from: u16) -> Result<(), String> {
+        if rows == 0 {
+            return Ok(())
+        }
+        let mut cells: Vec<(u16, u16, pkg::buffer::Cell)> = Vec::new()
+        for y in 0..rows {
+            let source = from.saturating_add(y)
+            if source >= buffer.area.height {
+                break
+            }
+            for x in 0..buffer.area.width {
+                cells.push((x, at.saturating_add(y), buffer.get(x, source).clone()))
+            }
+        }
+        self.backend.draw(cells)
+    }
+}
+
+/// Where an inline viewport of `rows` rows goes, and where the cursor should
+/// end up, given where it is now.
+///
+/// ratatui's `compute_inline_size`: the viewport starts on the cursor's row and
+/// covers the `rows` rows below it, scrolling the screen if they do not fit.
+/// Placing it at the cursor rather than at the bottom is what makes an inline
+/// viewport appear under the output already on screen.
+///
+/// `offset_in_previous_viewport` is the cursor's row inside the viewport being
+/// replaced. A resize passes it so the cursor keeps its row relative to the
+/// input instead of being dragged to the top of the new area.
+fn inline_area<B>(
+    backend: &mut B,
+    rows: u16,
+    size: Size,
+    offset_in_previous_viewport: u16,
+) -> Result<(Rect, Position), String> where B: Backend {
+    let position = backend.get_cursor_position().unwrap_or(Position::new(0, 0))
+    let mut row = position.y
+    let max_height = if size.height < rows {
+        size.height
+    } else {
+        rows
+    }
+    // The rows below the cursor, minus the one the cursor is already on.
+    let lines_after_cursor = rows.saturating_sub(offset_in_previous_viewport).saturating_sub(1)
+    backend.append_lines(lines_after_cursor)?
+    let available_lines = size.height.saturating_sub(row).saturating_sub(1)
+    let missing_lines = lines_after_cursor.saturating_sub(available_lines)
+    if missing_lines > 0 {
+        row = row.saturating_sub(missing_lines)
+    }
+    row = row.saturating_sub(offset_in_previous_viewport)
+    Ok((Rect::new(0, row, size.width, max_height), position))
+}
+
+impl<B> Drop for Terminal<B> where B: Backend {
+    fn drop(&mut self) {
+        // Restore the cursor state: a terminal left with a hidden cursor looks
+        // hung, and the next program to run inherits it.
+        if self.hidden_cursor {
+            let _ = self.backend.show_cursor()
+        }
+    }
+}

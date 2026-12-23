@@ -1,0 +1,115 @@
+//! stdout:
+//! {
+//!   "a": 1,
+//!   "b": [
+//!     2
+//!   ]
+//! }
+//! shiba 3 true 2
+//! 1 true
+//! true 3
+//! 1 y true 7
+//! 42 18446744073709551615 true 1.5
+//! "text" [1] {}
+//! {"a":1,"b":2}
+//! [1,"two"] 9
+//! 1
+//! {"a":1,"b":2}
+//! ["x",{"y":true}]
+//! {"name":"a\"b","n":2}
+//! exit: 0
+// `std::json` conveniences: `to_string_pretty`, the typed accessors, `take`,
+// an RFC 6901 `pointer`, the `From` conversions, the `Serialize` impls for
+// `BTreeMap`/tuples/`Box`, and a `Writer` that streams a document out.
+use std::collections::BTreeMap
+use std::json
+use std::json::Object
+use std::json::Value
+
+fn main() {
+    let doc = json::parse("{\"a\": 1, \"b\": [2]}").unwrap()
+    println("{}", json::to_string_pretty(&doc))
+    // The typed accessors name the member they want.
+    let typed = json::parse(
+        "{\"name\": \"shiba\", \"count\": 3, \"ok\": true, \"tags\": [\"x\", \"y\"], \"inner\": {\"k\": 1}}",
+    ).unwrap()
+    println(
+        "{} {} {} {}",
+        typed.get_str("name").unwrap(),
+        typed.get_i64("count").unwrap(),
+        typed.get_bool("ok").unwrap(),
+        typed.get_array("tags").unwrap().len(),
+    )
+    println(
+        "{} {}",
+        typed.get_object("inner").unwrap().get("k").unwrap().as_i64().unwrap(),
+        typed.get_str("count").is_none(),
+    )
+    // `take` leaves `null` behind.
+    let mut held = typed.clone()
+    let taken = held.take()
+    println("{} {}", held.is_null(), taken.get_i64("count").unwrap())
+    // A pointer walks members and elements, `~1` and `~0` included.
+    let escaped = json::parse("{\"a/b\": {\"c~d\": 7}}").unwrap()
+    println(
+        "{} {} {} {}",
+        typed.pointer("/inner/k").unwrap().as_i64().unwrap(),
+        typed.pointer("/tags/1").unwrap().as_str().unwrap(),
+        typed.pointer("/nope").is_none(),
+        escaped.pointer("/a~1b/c~0d").unwrap().as_i64().unwrap(),
+    )
+    // `From` builds a value from the obvious types.
+    println(
+        "{} {} {} {}",
+        json::to_string(&Value::int(42)),
+        json::to_string(&Value::uint(u64::MAX)),
+        json::to_string(&Value::boolean(true)),
+        json::to_string(&Value::float(1.5)),
+    )
+    println(
+        "{} {} {}",
+        json::to_string(&Value::text("text")),
+        json::to_string(&Value::array(Vec::from(&[Value::int(1)]))),
+        json::to_string(&Value::object(Object::new())),
+    )
+    // A `BTreeMap` writes its keys in order and reads back the same way.
+    let mut ordered: BTreeMap<String, i64> = BTreeMap::new()
+    ordered.insert(String::from("b"), 2)
+    ordered.insert(String::from("a"), 1)
+    let sorted = json::to_string(&ordered)
+    println("{sorted}")
+    let back: BTreeMap<String, i64> = json::from_str(sorted.as_str()).unwrap()
+    let nine: i64 = 9
+    println("{} {}", json::to_string(&(1, String::from("two"))), json::to_string(&Box::new(nine)))
+    println("{}", back.get(&String::from("a")).unwrap())
+    // A writer streams the document out without a tree in between.
+    let one: i64 = 1
+    let two: i64 = 2
+    let mut writer = json::Writer::new()
+    writer.begin_object()
+    writer.key("a")
+    writer.value(&one)
+    writer.key("b")
+    writer.value(&two)
+    writer.end_object()
+    println("{}", writer.into_string())
+    let mut nested = json::Writer::new()
+    let letter = String::from("x")
+    nested.begin_array()
+    nested.value(&letter)
+    nested.begin_object()
+    nested.key("y")
+    nested.value(&true)
+    nested.end_object()
+    nested.end_array()
+    println("{}", nested.into_string())
+    // Room reserved up front, and a string written without a copy.
+    let mut sized = json::Writer::with_capacity(64)
+    sized.begin_object()
+    sized.key("name")
+    sized.string("a\"b")
+    sized.key("n")
+    sized.value(&two)
+    sized.end_object()
+    println("{}", sized.into_string())
+}

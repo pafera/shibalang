@@ -1,0 +1,23 @@
+// What `try_borrow` gives back borrows the cell.
+use std::cell::RefCell
+
+fn kept_inside() -> i32 {
+    let cell = RefCell::new(1)
+    let value = match cell.try_borrow() {
+        Ok(guard) => *guard
+        Err(_) => 0
+    }
+    value
+}
+
+fn dropped_under_a_guard() -> i32 {
+    let cell = RefCell::new(1)
+    let guard = cell.try_borrow_mut().unwrap()
+    drop(cell)
+//~ E0804 16:5
+    *guard
+}
+
+fn main() {
+    println("{}", kept_inside() + dropped_under_a_guard())
+}

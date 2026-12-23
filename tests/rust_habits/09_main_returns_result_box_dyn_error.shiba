@@ -1,0 +1,9 @@
+//! stdout:
+//! exit: 1
+
+use std::fs;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let t = fs::read_to_string("x")?;
+    println!("{}", t.len());
+    Ok(())
+}

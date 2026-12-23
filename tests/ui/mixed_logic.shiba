@@ -1,0 +1,6 @@
+fn main() {
+    let a: bool = true
+    let b: bool = false
+    let c: bool = a && b || a //~ E0310 4:19
+    //~ fix: (a && b)
+}

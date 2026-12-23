@@ -1,0 +1,48 @@
+// The mathematical constants of `f64`, as Rust's `std::f64::consts`.
+/// Archimedes' constant, π.
+pub const PI: f64 = 3.141592653589793
+
+/// The full circle constant, τ = 2π.
+pub const TAU: f64 = 6.283185307179586
+
+/// Euler's number, e.
+pub const E: f64 = 2.718281828459045
+
+/// √2.
+pub const SQRT_2: f64 = 1.4142135623730951
+
+/// 1/√2.
+pub const FRAC_1_SQRT_2: f64 = 0.7071067811865476
+
+/// ln 2.
+pub const LN_2: f64 = 0.6931471805599453
+
+/// ln 10.
+pub const LN_10: f64 = 2.302585092994046
+
+/// log₂ e.
+pub const LOG2_E: f64 = 1.4426950408889634
+
+/// log₁₀ e.
+pub const LOG10_E: f64 = 0.4342944819032518
+
+/// π/2.
+pub const FRAC_PI_2: f64 = 1.5707963267948966
+
+/// π/3.
+pub const FRAC_PI_3: f64 = 1.0471975511965979
+
+/// π/4.
+pub const FRAC_PI_4: f64 = 0.7853981633974483
+
+/// π/6.
+pub const FRAC_PI_6: f64 = 0.5235987755982989
+
+/// π/8.
+pub const FRAC_PI_8: f64 = 0.39269908169872414
+
+/// 1/π.
+pub const FRAC_1_PI: f64 = 0.3183098861837907
+
+/// 2/π.
+pub const FRAC_2_PI: f64 = 0.6366197723675814

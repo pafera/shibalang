@@ -1,0 +1,4 @@
+// A named format argument that no hole uses is a typo, not a silent no-op.
+fn main() {
+    println("{x}", x = 1, y = 2) //~ E0754 3:27
+}

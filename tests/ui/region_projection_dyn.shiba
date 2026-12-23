@@ -1,0 +1,161 @@
+// A projection coerced into a `dyn` owes its associated type's bound.
+// `<I as Iterator>::Item: 'r` holds if declared, implied, or if every
+// component (`I`) outlives `'r`; `Box<dyn Debug>` asks `'static`.
+use std::fmt::Debug
+
+fn projbad<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug {
+//~ W0006 6:13
+//~ fix: 
+    Box::new(x)
+//~ E0805 9:5
+}
+
+fn projok<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug + 'static {
+//~ W0006 13:12
+//~ fix: 
+    Box::new(x)
+}
+
+fn comp_static<I: Iterator + 'static>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug {
+//~ W0006 19:17
+//~ fix: 
+    Box::new(x)
+}
+
+fn comp_a<'a, I: Iterator + 'a>(x: I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug {
+//~ W0006 25:16
+//~ fix: 
+    Box::new(x)
+}
+
+fn comp_a_bad<'a, I: Iterator>(x: I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug {
+//~ W0006 31:20
+//~ fix: 
+    Box::new(x)
+//~ E0805 34:5
+}
+
+fn static_to_a<'a, I: Iterator>(x: I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug + 'static {
+//~ W0006 38:21
+//~ fix: 
+    Box::new(x)
+}
+
+fn vec_bad<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug {
+//~ W0006 44:13
+//~ fix: 
+    Box::new(vec![x])
+//~ E0805 47:5
+}
+
+fn vec_ok<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug + 'static {
+//~ W0006 51:12
+//~ fix: 
+    Box::new(vec![x])
+}
+
+trait Holds {
+    type A: Debug
+}
+
+trait HoldsStatic {
+    type A: Debug + 'static
+}
+
+fn assoc_bad<T: Holds>(x: T::A) -> Box<dyn Debug> {
+//~ W0006 65:15
+//~ fix: 
+    Box::new(x)
+//~ E0805 68:5
+}
+
+fn assoc_ok<T: HoldsStatic>(x: T::A) -> Box<dyn Debug> {
+//~ W0006 72:14
+//~ fix: 
+    Box::new(x)
+}
+
+// `&'a P` implies `P: 'a`.
+fn ref_ok<'a, I: Iterator>(x: &'a I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug {
+//~ W0006 79:16
+//~ fix: 
+    Box::new(x)
+}
+
+struct W<T>(T)
+
+impl<T: Iterator> W<T> where T::Item: Debug {
+//~ W0006 87:7
+//~ fix: 
+    fn impl_bad(x: T::Item) -> Box<dyn Debug> {
+        Box::new(x)
+//~ E0805 91:9
+    }
+}
+
+// A closure's projection is the enclosing fn's.
+fn closure_bad<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug {
+//~ W0006 97:17
+//~ fix: 
+    let c = move fn() -> Box<dyn Debug> { Box::new(x) }
+    c()
+//~ E0805 101:5
+}
+
+fn closure_ok<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug + 'static {
+//~ W0006 105:16
+//~ fix: 
+    let c = move fn() -> Box<dyn Debug> { Box::new(x) }
+    c()
+}
+
+// Two parameters bounded by one trait: typeck's `I::Item` is then an opaque
+// parameter, which gets a variable of its own.
+fn two_params_bad<I: Iterator, J: Iterator>(y: I::Item) -> Box<dyn Debug> where I::Item: Debug {
+//~ W0006 114:20
+//~ fix: 
+//~ W0006 114:33
+//~ fix: 
+    Box::new(y)
+//~ E0805 119:5
+}
+
+fn two_params_ok<I: Iterator, J: Iterator>(y: I::Item) -> Box<dyn Debug> where I::Item: Debug + 'static {
+//~ W0006 123:19
+//~ fix: 
+//~ W0006 123:32
+//~ fix: 
+    Box::new(y)
+}
+
+// A trait's `Self` is a component too.
+trait SelfHolds {
+    type A: Debug
+    fn boxed(x: Self::A) -> Box<dyn Debug> {
+        Box::new(x)
+//~ E0805 135:9
+    }
+}
+
+trait SelfHoldsStatic: 'static {
+    type A: Debug
+    fn boxed(x: Self::A) -> Box<dyn Debug> {
+        Box::new(x)
+    }
+}
+
+// A `dyn`'s own `Self` is no parameter of the body: calling a
+// `&'static dyn Fn(&str)` with a borrowed or literal argument owes nothing.
+fn promoted() -> &'static dyn Fn(&str) -> usize {
+    &fn(x: &str) { x.len() }
+}
+
+fn call_promoted(s: &String) -> usize {
+    promoted()("abc") + promoted()(s)
+}
+
+fn box_dyn_ref(x: &'static dyn Debug) -> Box<dyn Debug> {
+    Box::new(x)
+}
+
+fn main() {}

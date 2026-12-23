@@ -1,0 +1,27 @@
+use std::io
+
+use ledger::Entry
+use ledger::total
+use ledger::totals
+
+fn main() {
+    let mut entries: Vec<Entry> = Vec::new()
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let parts: Vec<&str> = text.split_whitespace().collect()
+        if parts.len() != 2 {
+            continue
+        }
+        entries.push(
+            Entry {
+                category: String::from(parts[0]),
+                amount: parts[1].parse::<i64>().unwrap(),
+            },
+        )
+    }
+    for row in totals(&entries).iter() {
+        println("{} {}", row.0, row.1)
+    }
+    println("grand {}", total(&entries))
+    println("entries {}", entries.len())
+}

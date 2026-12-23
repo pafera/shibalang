@@ -1,0 +1,10 @@
+// A `\` at the end of a string's line joins the next one: accepted as a
+// `W0006` spelling, and `shibac fix` writes the joined one-line form.
+
+fn main() {
+    let s = "first half \
+        second half"
+    //~ W0006 5:25
+    //~ fix:
+    println("{s}")
+}

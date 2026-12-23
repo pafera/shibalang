@@ -1,0 +1,208 @@
+// ! Base32, RFC 4648 §6: `A-Z 2-7`, padded to a multiple of eight.
+use std::intrinsics
+
+use pkg::DecodeError
+
+/// Encode `bytes` as base32, padded with `=`.
+pub fn encode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity((bytes.len() + 4) / 5 * 8)
+    let mut i = 0
+    while i + 5 <= bytes.len() {
+        let chunk = quintuple(bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3], bytes[i + 4])
+        let mut shift = 35
+        while shift >= 0 {
+            text.push(character(five(chunk, shift as u32)))
+            shift -= 5
+        }
+        i += 5
+    }
+    let rest = bytes.len() - i
+    if rest > 0 {
+        let mut chunk: u64 = 0
+        for j in 0..5 {
+            let byte = if j < rest {
+                bytes[i + j]
+            } else {
+                0
+            }
+            chunk = (chunk << 8) | byte as u64
+        }
+        // 8 characters cover 40 bits; `rest` bytes fill `rest * 8` of them.
+        let written = (rest * 8 + 4) / 5
+        let mut shift = 35
+        for count in 0..8 {
+            if count < written {
+                text.push(character(five(chunk, shift as u32)))
+            } else {
+                text.push('=')
+            }
+            shift -= 5
+        }
+    }
+    text
+}
+
+/// Decode base32, accepting either case. Padding is optional, but only at the
+/// end and only to a multiple of eight; nonzero bits after the last byte are
+/// refused.
+pub fn decode(text: &str) -> Result<Vec<u8>, DecodeError> {
+    let bytes = text.as_bytes()
+    let mut length = bytes.len()
+    while length > 0 && bytes[length - 1] == b'=' {
+        length -= 1
+    }
+    let rest = length % 8
+    if rest == 1 || rest == 3 || rest == 6 {
+        return Err(DecodeError::new(length, "a base32 group cannot end here"))
+    }
+    if length < bytes.len() && (rest == 0 || bytes.len() % 8 != 0) {
+        return Err(DecodeError::new(length, "padding does not complete an eight-character group"))
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 5 / 8)
+    let mut buffer: u64 = 0
+    let mut bits = 0
+    for i in 0..length {
+        let byte = bytes[i]
+        let value = digit(byte).ok_or_else(fn() { DecodeError::new(i, "not a base32 character") })?
+        buffer = (buffer << 5) | value as u64
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out.push((buffer >> bits as u32) as u8)
+        }
+    }
+    if (buffer & (1u64 << bits as u32) - 1) != 0 {
+        return Err(DecodeError::new(length - 1, "nonzero bits after the last byte"))
+    }
+    Ok(out)
+}
+
+/// The character a 0-31 value is written as.
+fn character(value: u32) -> char {
+    let code = if value < 26 {
+        intrinsics::int_wrapping_add(65, value)
+    } else {
+        intrinsics::int_wrapping_add(50, intrinsics::int_wrapping_sub(value, 26))
+    }
+    char::from_u32(code).unwrap()
+}
+
+/// The value of one base32 character, either case.
+fn digit(byte: u8) -> Option<u32> {
+    if byte >= b'A' && byte <= b'Z' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 65))
+    }
+    if byte >= b'a' && byte <= b'z' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 97))
+    }
+    if byte >= b'2' && byte <= b'7' {
+        return Some(intrinsics::int_wrapping_add(intrinsics::int_wrapping_sub(byte as u32, 50), 26))
+    }
+    None
+}
+
+/// Five bytes as one 40-bit number.
+fn quintuple(a: u8, b: u8, c: u8, d: u8, e: u8) -> u64 {
+    let mut chunk: u64 = 0
+    chunk = (chunk << 8) | a as u64
+    chunk = (chunk << 8) | b as u64
+    chunk = (chunk << 8) | c as u64
+    chunk = (chunk << 8) | d as u64
+    chunk = (chunk << 8) | e as u64
+    chunk
+}
+
+/// Five bits of `chunk`, starting at `shift`.
+fn five(chunk: u64, shift: u32) -> u32 {
+    ((chunk >> shift) & 31) as u32
+}
+
+#[test]
+fn rfc4648_vectors() {
+    assert(encode("".as_bytes()) == "", "empty")
+    assert(encode("f".as_bytes()) == "MY======", "f")
+    assert(encode("fo".as_bytes()) == "MZXQ====", "fo")
+    assert(encode("foo".as_bytes()) == "MZXW6===", "foo")
+    assert(encode("foob".as_bytes()) == "MZXW6YQ=", "foob")
+    assert(encode("fooba".as_bytes()) == "MZXW6YTB", "fooba")
+    assert(encode("foobar".as_bytes()) == "MZXW6YTBOI======", "foobar")
+}
+
+#[test]
+fn decode_ignores_padding_and_case() {
+    let back = decode("mzxw6ytboi").unwrap()
+    assert(back.len() == 6, "length")
+    assert(back[0] == b'f' && back[5] == b'r', "foobar")
+    let padded = decode("MZXW6YTBOI======").unwrap()
+    assert(padded.len() == 6, "padded")
+}
+
+#[test]
+fn every_length_round_trips() {
+    let mut bytes = Vec::new()
+    for i in 0..40 {
+        bytes.push(intrinsics::int_wrapping_mul(i, 91) as u8)
+    }
+    let mut length = 0
+    while length <= 40 {
+        let slice = bytes.slice(0, length)
+        let text = encode(slice)
+        let back = decode(&text).unwrap()
+        assert(back.len() == length, "length")
+        for j in 0..length {
+            assert(back[j] == bytes[j], "byte")
+        }
+        length += 1
+    }
+}
+
+#[test]
+fn bad_input_is_refused() {
+    let one = decode("MZXW1").unwrap_err()
+    assert(one.index() == 4, "1 is not in the alphabet")
+}
+
+#[test]
+fn non_canonical_input_is_refused() {
+    // `MZ` leaves two nonzero bits after `f`; `=` belongs only at the end.
+    assert(decode("MZ======").is_err(), "MZ")
+    assert(decode("MY======").is_ok(), "MY")
+    assert(decode("M=Y=====").is_err(), "a stray =")
+    assert(decode("MY=").is_err(), "short padding")
+    assert(decode("MZX=====").is_err(), "three characters hold no whole byte")
+    assert(decode("M").is_err(), "one character")
+    assert(decode("MZXW6YTB========").is_err(), "a whole group of padding")
+    assert(decode("========").is_err(), "only padding")
+}
+
+#[test]
+fn hostile_input_never_panics() {
+    let alphabet = "AZaz27=MY0 ".as_bytes()
+    let mut state: u64 = 88172645463325252
+    for round in 0..10000 {
+        let length = (state & 31) as usize
+        let mut text = String::new()
+        for i in 0..length {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            let byte = alphabet[(state % alphabet.len() as u64) as usize]
+            text.push(char::from_u32(byte as u32).unwrap())
+        }
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        if let Ok(bytes) = decode(&text) {
+            // Whatever decodes is canonical: it encodes back the same.
+            let mut again = encode(bytes.as_slice())
+            while again.ends_with("=") {
+                again.pop()
+            }
+            let mut unpadded = text.to_uppercase()
+            while unpadded.ends_with("=") {
+                unpadded.pop()
+            }
+            assert(again == unpadded, &text)
+        }
+    }
+}

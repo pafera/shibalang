@@ -1,0 +1,42 @@
+//! stdout:
+//! 1.5
+//! -1.5
+//! 1.5
+//! -1.5
+//! true
+//! true
+//! 3.25
+//! true
+//! 1.5
+//! -1.5
+//! 1.5
+//! 1.5
+//! -1.5
+//! exit: 0
+fn rem64(a: f64, b: f64) -> f64 {
+    a % b
+}
+
+fn rem32(a: f32, b: f32) -> f32 {
+    a % b
+}
+
+fn main() {
+    println("{}", rem64(7.5, 2.0))
+    println("{}", rem64(-7.5, 2.0))
+    println("{}", rem64(7.5, -2.0))
+    println("{}", rem64(-7.5, -2.0))
+    println("{}", rem64(5.0, 0.0).is_nan())
+    println("{}", rem64(1.0 / 0.0, 2.0).is_nan())
+    println("{}", rem64(3.25, 1.0 / 0.0))
+    println("{}", rem64(0.0 / 0.0, 2.0).is_nan())
+    println("{}", rem32(7.5, 2.0))
+    println("{}", rem32(-7.5, 2.0))
+    println("{}", rem32(7.5, -2.0))
+    let mut a = 10.5
+    a %= 3.0
+    println("{a}")
+    let mut b: f32 = -10.5
+    b %= 3.0
+    println("{b}")
+}

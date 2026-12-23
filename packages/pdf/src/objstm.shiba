@@ -1,0 +1,76 @@
+// ! lopdf's `object_stream.rs`: the objects packed in a `/Type /ObjStm` stream.
+use std::collections::BTreeMap
+
+use pkg::Error
+use pkg::ObjectId
+use pkg::object::Object
+use pkg::object::Stream
+use pkg::parser::direct_object_at
+
+/// The objects of an object stream and the bytes of work reading them took.
+pub struct ObjectStream {
+    pub objects: BTreeMap<ObjectId, Object>
+    pub work: usize
+}
+
+fn ascii_space(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == 12 || c == b'\r'
+}
+
+impl ObjectStream {
+    /// `ObjectStream::new`: decodes the stream in place when it can.
+    pub fn new(stream: &mut Stream) -> Result<ObjectStream, Error> {
+        let _ = stream.decompress()
+        let mut work = stream.content.len()
+        if stream.content.is_empty() {
+            return Ok(ObjectStream { objects: BTreeMap::new(), work })
+        }
+        let first = stream.dict.get(b"First")?.as_i64()?
+        if first < 0 {
+            return Err(
+                Error::NumericCast("out of range integral type conversion attempted".to_string()),
+            )
+        }
+        let first_offset = first as usize
+        if first_offset > stream.content.len() {
+            return Err(Error::InvalidOffset(first_offset))
+        }
+        let index_block = stream.content.slice(0, first_offset)
+        let text = std::str::from_utf8(index_block).map_err(
+            fn(why) { Error::InvalidObjectStream(why.to_string()) },
+        )?
+        let mut numbers: Vec<Option<u32>> = Vec::new()
+        for word in text.split_whitespace() {
+            numbers.push(word.parse::<u32>().ok())
+        }
+        let len = numbers.len() / 2 * 2
+        stream.dict.get(b"N")?.as_i64()?
+        let mut objects: BTreeMap<ObjectId, Object> = BTreeMap::new()
+        let mut k = 0
+        while k < len {
+            let (Some(id), Some(rel)) = (numbers[k], numbers[k + 1]) else {
+                k += 2
+                continue
+            }
+            k += 2
+            let offset = first_offset + rel as usize
+            if offset >= stream.content.len() {
+                continue
+            }
+            let mut start = offset
+            while start < stream.content.len() && ascii_space(stream.content[start]) {
+                start += 1
+            }
+            if start >= stream.content.len() {
+                continue
+            }
+            if let Some((object, used)) = direct_object_at(
+                stream.content.slice(start, stream.content.len()),
+            ) {
+                work += used
+                let _ = objects.insert((id, 0), object)
+            }
+        }
+        Ok(ObjectStream { objects, work })
+    }
+}

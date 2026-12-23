@@ -1,0 +1,50 @@
+//! stdout:
+//! true false true
+//! woken true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `LazyLock` static built by a closure, used through `with_mut`, beside
+// a spawned `move` closure that calls `notified_timeout` on an `Arc<Notify>`
+// directly. Both closures must have a signature
+// (no E1009).
+use std::sync::Arc
+use std::sync::LazyLock
+use std::sync::Mutex
+use std::sync::Notify
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::Ordering
+use std::thread
+use std::time::Duration
+
+static WARNED_DIRS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(fn() { Mutex::new(Vec::new()) })
+
+fn warn(dir: &str) -> bool {
+    WARNED_DIRS.with_mut(fn(dirs) {
+        if dirs.contains(&String::from(dir)) {
+            false
+        } else {
+            dirs.push(String::from(dir))
+            true
+        }
+    })
+}
+
+fn main() {
+    println("{} {} {}", warn("a"), warn("a"), warn("b"))
+    let wake = Arc::new(Notify::new())
+    let done = Arc::new(AtomicBool::new(false))
+    let (w, d) = (wake.clone(), done.clone())
+    let watchdog = thread::spawn(move fn() -> bool {
+        loop {
+            if w.notified_timeout(Duration::from_secs(10)) && d.load(Ordering::SeqCst) {
+                return true
+            }
+            if d.load(Ordering::SeqCst) {
+                return true
+            }
+        }
+    })
+    done.store(true, Ordering::SeqCst)
+    wake.notify_one()
+    println("woken {}", watchdog.join().unwrap())
+}

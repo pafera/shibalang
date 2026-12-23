@@ -1,0 +1,71 @@
+//! stdout:
+//! (3, 4) 6
+//! true
+//! Some(2) [2, 4, 6]
+//! 6
+//! "ok"
+//! exit: 0
+
+use std::cell::{Cell, RefCell};
+use std::cmp::{Ord, Ordering, PartialOrd, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::convert::{AsRef, From, Into, TryFrom, TryInto};
+use std::default::Default;
+use std::error::Error;
+use std::fmt;
+use std::fmt::Write as FmtWrite;
+use std::fmt::{Debug, Display, Formatter};
+use std::fs::{File, OpenOptions};
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Stdin, Stdout, Write};
+use std::iter::{
+    Chain, Cloned, Copied, Cycle, DoubleEndedIterator, Enumerate, ExactSizeIterator, Extend,
+    Filter, FilterMap, FlatMap, Flatten, FromIterator, Fuse, Inspect, IntoIterator, Iterator, Map,
+    MapWhile, Peekable, Product, Rev, Scan, Skip, SkipWhile, StepBy, Sum, Take, TakeWhile, Zip,
+};
+use std::mem::{replace, swap, take};
+use std::num::{ParseFloatError, ParseIntError, TryFromIntError};
+use std::ops::{
+    Add, AddAssign, Bound, Deref, DerefMut, Fn, FnMut, FnOnce, Index, IndexMut, Mul, Neg, Not,
+    Range, RangeBounds, RangeInclusive, Sub,
+};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::str::{from_utf8, Bytes, CharIndices, Chars, FromStr, Lines, Split, SplitWhitespace, Utf8Error};
+use std::string::{FromUtf8Error, String, ToString};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::vec::{IntoIter, Vec};
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Display for Point {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+
+fn evens(v: &[i32]) -> Peekable<IntoIter<i32>> {
+    let kept: Vec<i32> = v.iter().copied().filter(|n| n % 2 == 0).collect();
+    kept.into_iter().peekable()
+}
+
+fn main() {
+    let p = Point {
+        x: i32::from_str("3").unwrap(),
+        y: "4".parse().unwrap(),
+    };
+    println!("{} {}", p, p.to_string().len());
+    println!("{}", i32::from_str("x").is_err());
+    let mut it = evens(&[1, 2, 3, 4, 6]);
+    let first = it.peek().copied();
+    println!("{:?} {:?}", first, it.collect::<Vec<i32>>());
+    let total: i32 = [1, 2, 3].iter().sum();
+    let mut s = String::new();
+    write!(s, "{}", total).unwrap();
+    println!("{}", s);
+    println!("{:?}", from_utf8(b"ok").unwrap());
+}

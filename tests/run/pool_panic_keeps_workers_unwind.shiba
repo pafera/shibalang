@@ -1,0 +1,36 @@
+//! panic: unwind
+//! stdout:
+//! panic P0007 job failed
+//! failed 6 ran 100
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `thread::Pool` job that panics ends only itself: both workers survive
+// six panicking jobs, the 100 jobs after them all run, and `join` reports
+// the first panic.
+use std::sync::Arc
+use std::sync::atomic::AtomicI32
+use std::thread::Pool
+
+fn main() {
+    let pool = Pool::new(2)
+    let ran = Arc::new(AtomicI32::new(0))
+    let failed = Arc::new(AtomicI32::new(0))
+    for _ in 0..6 {
+        let failed = failed.clone()
+        pool.execute(move fn() {
+            let _ = failed.get().fetch_add(1)
+            panic("job failed")
+        })
+    }
+    for _ in 0..100 {
+        let ran = ran.clone()
+        pool.execute(move fn() {
+            let _ = ran.get().fetch_add(1)
+        })
+    }
+    match pool.join() {
+        Ok(_) => println("no panic")
+        Err(why) => println("panic {} {}", why.code(), why.message())
+    }
+    println("failed {} ran {}", failed.get().load(), ran.get().load())
+}

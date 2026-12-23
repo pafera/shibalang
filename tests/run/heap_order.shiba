@@ -1,0 +1,82 @@
+//! stdout:
+//! ordered 1
+//! checksum 2554468
+//! strings zzz aaa
+//! sorted 1 2 3 4 5
+//! exit: 0
+use std::collections::BinaryHeap
+use std::string::String
+
+/// A small linear congruential generator, as the benchmarks use.
+fn next(state: i64) -> i64 {
+    (state * 1103515245 + 12345) % 2147483648
+}
+
+fn main() {
+    let mut heap: BinaryHeap<i64> = BinaryHeap::new()
+    let mut state = 42
+    let mut index = 0
+    while index < 1000 {
+        state = next(state)
+        // Fold the value into a small range so duplicates are certain.
+        heap.push(state % 5000)
+        index += 1
+    }
+    let mut ordered = true
+    let mut previous = i64::MAX
+    let mut checksum = 0
+    loop {
+        match heap.pop() {
+            Some(value) => {
+                if value > previous {
+                    ordered = false
+                }
+                previous = value
+                checksum += value
+            }
+            None => {
+                break
+            }
+        }
+    }
+    if ordered {
+        println("ordered 1")
+    } else {
+        println("ordered 0")
+    }
+    println("checksum {checksum}")
+
+    // A heap of owned strings: the hole must move the String, not its buffer.
+    let mut words: BinaryHeap<String> = BinaryHeap::new()
+    words.push(String::from("m"))
+    words.push(String::from("zzz"))
+    words.push(String::from("aaa"))
+    words.push(String::from("zzz"))
+    let first = words.pop()
+    let mut last = String::new()
+    loop {
+        match words.pop() {
+            Some(value) => {
+                last = value
+            }
+            None => {
+                break
+            }
+        }
+    }
+    println("strings {} {last}", first.unwrap())
+
+    // A heap built from a vector sifts down in place.
+    let mut values: Vec<i64> = Vec::new()
+    values.push(3)
+    values.push(1)
+    values.push(5)
+    values.push(4)
+    values.push(2)
+    let sorted = BinaryHeap::from(values).into_sorted_vec()
+    print("sorted")
+    for value in sorted.iter() {
+        print(" {}", *value)
+    }
+    println("")
+}

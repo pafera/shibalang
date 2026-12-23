@@ -1,0 +1,20 @@
+//! stdout:
+//! 1 0
+//! 3
+//! exit: 0
+// with no `use std::borrow::Borrow`, `rc.borrow()` on an
+// `Rc<RefCell<T>>` is `RefCell::borrow` (through the deref), as in rustc.
+use std::cell::RefCell
+use std::rc::Rc
+
+struct Point {
+    x: i32
+}
+
+fn main() {
+    let cell: Rc<RefCell<Point>> = Rc::new(RefCell::new(Point { x: 1 }))
+    let store: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()))
+    println!("{} {}", cell.borrow().x, store.borrow().len())
+    store.borrow_mut().extend([1u8, 2, 3])
+    println!("{}", store.borrow().len())
+}

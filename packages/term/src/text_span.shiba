@@ -1,0 +1,323 @@
+//! Styled text runs: `Span`, `Line` and `Text`.
+//!
+//! The public fields are ratatui's (`span.content`, `line.spans`,
+//! `text.lines`). Widths are unicode display widths, not bytes.
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::str_width
+
+use pkg::style::Alignment
+use pkg::style::Style
+
+/// A run of text sharing one style.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Span {
+    pub content: String
+    pub style: Style
+}
+
+impl Span {
+    /// `content` with no style of its own.
+    pub fn raw(content: &str) -> Span {
+        Span {
+            content: String::from(content),
+            style: Style::new(),
+        }
+    }
+    /// `content` in `style`.
+    pub fn styled(content: &str, style: Style) -> Span {
+        Span {
+            content: String::from(content),
+            style,
+        }
+    }
+    /// The same span holding `content`.
+    pub fn with_content(mut self, content: &str) -> Span {
+        self.content = String::from(content)
+        self
+    }
+    /// The same span in `style`, replacing what was there.
+    pub fn style(mut self, style: Style) -> Span {
+        self.style = style
+        self
+    }
+    /// The same span with `style` laid over its own.
+    pub fn patch_style(mut self, style: Style) -> Span {
+        self.style = self.style.patch(style)
+        self
+    }
+    /// The same span with everything reset.
+    pub fn reset_style(self) -> Span {
+        self.patch_style(Style::reset())
+    }
+    /// The display width, so a wide character counts two columns.
+    pub fn width(&self) -> usize {
+        str_width(&self.content)
+    }
+    /// Whether the span draws nothing.
+    pub fn is_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+}
+
+impl From<&str> for Span {
+    fn from(content: &str) -> Span {
+        Span::raw(content)
+    }
+}
+
+impl From<String> for Span {
+    fn from(content: String) -> Span {
+        Span {
+            content,
+            style: Style::new(),
+        }
+    }
+}
+
+/// One row: spans laid end to end, with a style of its own and an optional
+/// alignment.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Line {
+    pub spans: Vec<Span>
+    pub style: Style
+    pub alignment: Option<Alignment>
+}
+
+impl Line {
+    /// `content` as one unstyled span.
+    pub fn raw(content: &str) -> Line {
+        Line {
+            spans: vec![Span::raw(content)],
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+    /// `content` in `style`.
+    pub fn styled(content: &str, style: Style) -> Line {
+        Line {
+            spans: vec![Span::styled(content, style)],
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+    /// The same line holding `spans`.
+    pub fn with_spans(mut self, spans: Vec<Span>) -> Line {
+        self.spans = spans
+        self
+    }
+    /// The same line in `style`.
+    pub fn style(mut self, style: Style) -> Line {
+        self.style = style
+        self
+    }
+    /// The same line aligned as `alignment` asks.
+    pub fn alignment(mut self, alignment: Alignment) -> Line {
+        self.alignment = Some(alignment)
+        self
+    }
+    /// The same line, left aligned.
+    pub fn left_aligned(self) -> Line {
+        self.alignment(Alignment::Left)
+    }
+    /// The same line, centred.
+    pub fn centered(self) -> Line {
+        self.alignment(Alignment::Center)
+    }
+    /// The same line, right aligned.
+    pub fn right_aligned(self) -> Line {
+        self.alignment(Alignment::Right)
+    }
+    /// The display width of every span together.
+    pub fn width(&self) -> usize {
+        let mut total = 0
+        for span in &self.spans {
+            total += span.width()
+        }
+        total
+    }
+    /// The same line with `style` laid over its own.
+    pub fn patch_style(mut self, style: Style) -> Line {
+        self.style = self.style.patch(style)
+        self
+    }
+    /// The same line with everything reset.
+    pub fn reset_style(self) -> Line {
+        self.patch_style(Style::reset())
+    }
+    /// Append `span`.
+    pub fn push_span(&mut self, span: Span) {
+        self.spans.push(span)
+    }
+    /// The line with no spans at all, which draws nothing but still takes a
+    /// row.
+    pub fn empty() -> Line {
+        Line {
+            spans: Vec::new(),
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+impl From<&str> for Line {
+    fn from(content: &str) -> Line {
+        Line::raw(content)
+    }
+}
+
+impl From<String> for Line {
+    fn from(content: String) -> Line {
+        Line {
+            spans: vec![Span::from(content)],
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+impl From<Span> for Line {
+    fn from(span: Span) -> Line {
+        Line {
+            spans: vec![span],
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+impl From<Vec<Span>> for Line {
+    fn from(spans: Vec<Span>) -> Line {
+        Line {
+            spans,
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+/// A paragraph: lines stacked, with a style and alignment for all of them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Text {
+    pub lines: Vec<Line>
+    pub style: Style
+    pub alignment: Option<Alignment>
+}
+
+impl Text {
+    /// `content` split on newlines, each line unstyled.
+    pub fn raw(content: &str) -> Text {
+        let mut lines: Vec<Line> = Vec::new()
+        for part in content.split('\n') {
+            lines.push(Line::raw(part))
+        }
+        Text {
+            lines,
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+    /// `content` split on newlines, each line in `style`.
+    pub fn styled(content: &str, style: Style) -> Text {
+        let mut text = Text::raw(content)
+        text.style = style
+        text
+    }
+    /// The display width of the widest line.
+    pub fn width(&self) -> usize {
+        let mut widest = 0
+        for line in &self.lines {
+            let width = line.width()
+            if width > widest {
+                widest = width
+            }
+        }
+        widest
+    }
+    /// How many rows the text needs.
+    pub fn height(&self) -> usize {
+        self.lines.len()
+    }
+    /// The same text in `style`.
+    pub fn style(mut self, style: Style) -> Text {
+        self.style = style
+        self
+    }
+    /// The same text with `style` laid over its own.
+    pub fn patch_style(mut self, style: Style) -> Text {
+        self.style = self.style.patch(style)
+        self
+    }
+    /// The same text with everything reset.
+    pub fn reset_style(self) -> Text {
+        self.patch_style(Style::reset())
+    }
+    /// The same text aligned as `alignment` asks.
+    pub fn alignment(mut self, alignment: Alignment) -> Text {
+        self.alignment = Some(alignment)
+        self
+    }
+    /// The same text, left aligned.
+    pub fn left_aligned(self) -> Text {
+        self.alignment(Alignment::Left)
+    }
+    /// The same text, centred.
+    pub fn centered(self) -> Text {
+        self.alignment(Alignment::Center)
+    }
+    /// The same text, right aligned.
+    pub fn right_aligned(self) -> Text {
+        self.alignment(Alignment::Right)
+    }
+    /// Append `line`.
+    pub fn push_line(&mut self, line: Line) {
+        self.lines.push(line)
+    }
+    /// Append `span` to the last line, or start one.
+    pub fn push_span(&mut self, span: Span) {
+        if self.lines.is_empty() {
+            self.lines.push(Line::empty())
+        }
+        let last = self.lines.len() - 1
+        self.lines[last].push_span(span)
+    }
+}
+
+impl From<&str> for Text {
+    fn from(content: &str) -> Text {
+        Text::raw(content)
+    }
+}
+
+impl From<String> for Text {
+    fn from(content: String) -> Text {
+        Text::raw(&content)
+    }
+}
+
+impl From<Line> for Text {
+    fn from(line: Line) -> Text {
+        Text {
+            lines: vec![line],
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+impl From<Vec<Line>> for Text {
+    fn from(lines: Vec<Line>) -> Text {
+        Text {
+            lines,
+            style: Style::new(),
+            alignment: None,
+        }
+    }
+}
+
+impl From<Span> for Text {
+    fn from(span: Span) -> Text {
+        Text::from(Line::from(span))
+    }
+}

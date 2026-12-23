@@ -1,0 +1,57 @@
+//! stdout:
+//! body 1
+//! drop 1
+//! drop 2
+//! body 3
+//! drop 3
+//! after while
+//! drop 10
+//! after loop
+//! drop 22
+//! drop 21
+//! drop 20
+//! after outer
+//! end
+//! exit: 0
+use std::ops::Drop
+
+struct N {
+    id: i32
+}
+
+impl Drop for N {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+fn main() {
+    let mut i = 0
+    while i < 3 {
+        i += 1
+        let n = N { id: i }
+        let s = String::from("leaked if continue skips its drop")
+        if i == 2 {
+            continue
+        }
+        println("body {}", n.id)
+    }
+    println("after while")
+    loop {
+        let k = N { id: 10 }
+        break
+    }
+    println("after loop")
+    'outer: loop {
+        let a = N { id: 20 }
+        loop {
+            let b = N { id: 21 }
+            let c = N { id: 22 }
+            if a.id == 20 {
+                break 'outer
+            }
+        }
+    }
+    println("after outer")
+    println("end")
+}

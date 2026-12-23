@@ -1,0 +1,118 @@
+// ! Hexadecimal, RFC 4648 base16.
+use std::intrinsics
+
+use pkg::DecodeError
+
+/// Encode `bytes` as lowercase hexadecimal.
+pub fn encode(bytes: &[u8]) -> String {
+    encode_with(bytes, false)
+}
+
+/// Encode `bytes` as uppercase hexadecimal.
+pub fn encode_upper(bytes: &[u8]) -> String {
+    encode_with(bytes, true)
+}
+
+fn encode_with(bytes: &[u8], upper: bool) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2)
+    for &item in bytes {
+        let byte = item as u32
+        text.push(nibble(byte >> 4, upper))
+        text.push(nibble(byte & 15, upper))
+    }
+    text
+}
+
+/// The character a 0-15 nibble is written as.
+fn nibble(value: u32, upper: bool) -> char {
+    let low = if value < 10 {
+        intrinsics::int_wrapping_add(48, value)
+    } else if upper {
+        intrinsics::int_wrapping_add(55, value)
+    } else {
+        intrinsics::int_wrapping_add(87, value)
+    }
+    char::from_u32(low).unwrap()
+}
+
+/// Decode hexadecimal of either case; whitespace is refused.
+pub fn decode(text: &str) -> Result<Vec<u8>, DecodeError> {
+    let bytes = text.as_bytes()
+    if (bytes.len() as u64 & 1) != 0 {
+        return Err(DecodeError::new(bytes.len(), "an odd number of hex digits"))
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2)
+    let mut i = 0
+    while i < bytes.len() {
+        let high = digit(bytes[i]).ok_or_else(fn() { DecodeError::new(i, "not a hex digit") })?
+        let low = digit(bytes[i + 1]).ok_or_else(
+            fn() { DecodeError::new(i + 1, "not a hex digit") },
+        )?
+        out.push(((high << 4) | low) as u8)
+        i += 2
+    }
+    Ok(out)
+}
+
+/// The value of one hex digit, either case.
+fn digit(byte: u8) -> Option<u32> {
+    if byte >= b'0' && byte <= b'9' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 48))
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 87))
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 55))
+    }
+    None
+}
+
+#[test]
+fn empty_round_trips() {
+    let empty: Vec<u8> = Vec::new()
+    assert(encode(empty.as_slice()) == "", "empty")
+    let back = decode("").unwrap()
+    assert(back.len() == 0, "empty back")
+}
+
+#[test]
+fn every_byte_round_trips() {
+    let mut bytes = Vec::new()
+    for i in 0..256 {
+        bytes.push(i as u8)
+    }
+    let text = encode(bytes.as_slice())
+    assert(text.len() == 512, "two digits a byte")
+    assert(text.starts_with("000102"), "starts")
+    assert(text.ends_with("fdfeff"), "ends")
+    let back = decode(&text).unwrap()
+    assert(back.len() == 256, "length")
+    for j in 0..256 {
+        assert(back[j] == j as u8, "byte")
+    }
+}
+
+#[test]
+fn upper_case_is_accepted_on_input() {
+    assert(encode_upper(&[0xde, 0xad]) == "DEAD", "upper")
+    let back = decode("DeAd").unwrap()
+    assert(back[0] == 0xde && back[1] == 0xad, "mixed case")
+}
+
+#[test]
+fn bad_input_names_its_offset() {
+    let odd = decode("abc").unwrap_err()
+    assert(odd.index() == 3, "odd")
+    let bad = decode("ab d").unwrap_err()
+    assert(bad.index() == 2, "the space")
+    assert(bad.message() == "not a hex digit", "message")
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn read() -> Result<Vec<u8>, Error> {
+        Ok(decode("ab d")?)
+    }
+    assert_eq(read().unwrap_err().to_string(), "not a hex digit at byte 2")
+}

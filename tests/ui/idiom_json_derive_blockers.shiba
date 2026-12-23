@@ -1,0 +1,74 @@
+// `W0008` `json_derive` names what blocks the derive and what unblocks it:
+// a subset of the fields is a `view`, a field written through a local enum's
+// `as_str` (or read through its inverse) is the enum's derive, and a field
+// written by a helper fn is `with`. No likely fixes.
+use std::json
+
+pub enum Kind {
+    Deletion
+    Overwritten
+}
+
+impl Kind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Kind::Deletion => "deletion"
+            Kind::Overwritten => "overwritten"
+        }
+    }
+
+    fn parse(text: &str) -> Kind {
+        match text {
+            "overwritten" => Kind::Overwritten
+            _ => Kind::Deletion
+        }
+    }
+}
+
+struct Record {
+    name: String
+    size: i64
+    kind: Kind
+    stamp: Option<i64>
+}
+
+// A subset: `view(<name>(name, size = "bytes"))`.
+fn listing(record: &Record) -> json::Value {
+    json!({"name": record.name, "bytes": record.size}) //~ W0008 37:11
+}
+
+// `kind` through `Kind::as_str`, `stamp` by a helper.
+fn full(record: &Record) -> json::Value {
+    json!({ //~ W0008 42:11
+        "name": record.name,
+        "size": record.size,
+        "kind": record.kind.as_str(),
+        "stamp": stamp_or_null(record.stamp.clone()),
+    })
+}
+
+fn stamp_or_null(stamp: Option<i64>) -> json::Value {
+    match stamp {
+        Some(found) => found.to_json()
+        None => json::Value::Null
+    }
+}
+
+// `kind` read through `Kind::parse`.
+fn read(value: &json::Value) -> Option<Record> {
+    Some(
+        Record { //~ W0008 60:9
+            name: value.get_str("name")?.to_string(),
+            size: value.get_i64("size")?,
+            kind: Kind::parse(value.get_str("kind")?),
+            stamp: None,
+        },
+    )
+}
+
+fn main() {
+    let record = Record { name: "a".to_string(), size: 1, kind: Kind::Deletion, stamp: None }
+    println("{}", json::to_string(&listing(&record)))
+    println("{}", json::to_string(&full(&record)))
+    println("{}", read(&full(&record)).is_some())
+}

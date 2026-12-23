@@ -1,0 +1,110 @@
+//! Suspend the TUI, run the user's editor on a temp file, read it back.
+//!
+//! This is for a value too long to type into a widget. The launcher is a trait so a test can inject a fake
+//! instead of starting `vi`.
+//!
+//! An empty file on exit is meaningful: the caller reads it as "clear the
+//! value", not as a failed round trip.
+use std::fs::NamedTempFile
+use std::io::Write
+use std::path::Path
+use std::process::Command
+use std::process::ExitStatus
+use std::string::String
+use std::vec::Vec
+
+/// The editor process, so a test can swap in a fake.
+pub trait EditorLauncher {
+    /// Run the editor on `path` and wait for it to exit. The implementation
+    /// resolves the command and connects the terminal to it, so the user sees
+    /// the editor's own UI.
+    fn spawn(&self, path: &Path<'_>) -> Result<ExitStatus, String>
+}
+
+/// The production launcher: `$VISUAL` → `$EDITOR` → `vi`, as a foreground
+/// child that inherits standard input, output and error.
+///
+/// The caller leaves raw mode first: a child inheriting a raw terminal gets no
+/// line editing and no signal keys.
+pub struct RealEditorLauncher {}
+
+impl EditorLauncher for RealEditorLauncher {
+    fn spawn(&self, path: &Path<'_>) -> Result<ExitStatus, String> {
+        let (cmd, args) = resolve_editor()?
+        let mut command = Command::new(&cmd)
+        command.args(&args)
+        command.arg(path.as_str())
+        // The OS cause is the source, not the message: `{e}` prints
+        // only the context.
+        match command.status() {
+            Ok(status) => Ok(status)
+            Err(_) => Err(format("failed to launch editor: {cmd}"))
+        }
+    }
+}
+
+/// The editor command from `$VISUAL`, `$EDITOR`, or `vi`, in that order.
+///
+/// Returns the command and its leading arguments, so `EDITOR="code --wait"`
+/// keeps `--wait` — without it the editor returns before the user has saved.
+pub fn resolve_editor() -> Result<(String, Vec<String>), String> {
+    resolve_editor_from(&fn(name) { std::env::var(name).ok() })
+}
+
+/// `resolve_editor` with the environment supplied by `get`, so a test does not
+/// have to mutate the process environment.
+pub fn resolve_editor_from(get: &dyn Fn(&str) -> Option<String>) -> Result<
+    (String, Vec<String>),
+    String,
+> {
+    for var in ["VISUAL", "EDITOR"] {
+        let Some(value) = get(var) else {
+            continue
+        }
+        let trimmed = value.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let mut args: Vec<String> = Vec::new()
+        for part in trimmed.split_whitespace() {
+            args.push(String::from(part))
+        }
+        if args.is_empty() {
+            return Err(format("${var} is set but contains no command after trimming: {trimmed:?}"))
+        }
+        let cmd = args.remove(0)
+        return Ok((cmd, args))
+    }
+    Ok(("vi", Vec::new()))
+}
+
+/// Open `initial` in the user's editor and return the contents on save.
+///
+/// An empty result is meaningful — the caller should read it as "clear the
+/// underlying value". A non-zero exit or a signal-killed editor is an error and
+/// the file is not read back, so a crashed editor cannot silently blank a value.
+pub fn edit_in_external_editor(initial: &str, launcher: &dyn EditorLauncher) -> Result<
+    String,
+    String,
+> {
+    let mut temp = NamedTempFile::new().map_err(
+        fn(error) { format("creating temp file for editor: {error}") },
+    )?
+    let path = String::from(temp.path().as_str())
+    if let Err(error) = Write::write_all(temp.file(), initial.as_bytes()) {
+        return Err(format("seeding editor temp file: {error}"))
+    }
+    if let Err(error) = Write::flush(temp.file()) {
+        return Err(format("flushing editor temp file: {error}"))
+    }
+    let status = launcher.spawn(&Path::new(&path))?
+    match status.code() {
+        Some(0) => {}
+        Some(code) => return Err(format("editor exited with status {code}"))
+        None => return Err("editor was killed by a signal (still running in the background?)")
+    }
+    match std::fs::read_to_string(path.as_str()) {
+        Ok(contents) => Ok(contents)
+        Err(error) => Err(format("reading {path} after editor exit: {error}"))
+    }
+}

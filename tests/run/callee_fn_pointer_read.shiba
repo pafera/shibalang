@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+// A `fn` pointer is read before the arguments run.
+fn main() {
+    let mut f: fn(i64) -> i64 = fn(x) { x }
+    println("{}", f({
+        f = fn(x) { x + 1 }
+        1
+    }))
+}

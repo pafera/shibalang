@@ -1,0 +1,22 @@
+use std::thread
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn c1() -> usize { let s = String::from("zz"); Some(s.as_str()).map(fn(y) { keep(y) }).unwrap() }
+fn c2() -> usize { let s = vec![String::from("zz")]; s.iter().map(fn(y) { keep(y) }).sum() }
+fn c3() -> usize { let s = vec![String::from("zz")]; s.iter().map(fn(y) { keep(y.as_str()) }).sum() }
+fn c4() { let s = String::from("zz"); let f = fn(y) { keep(y); }; f(s.as_str()) }
+fn c5() { let s = String::from("zz"); Some(s.as_str()).map(fn(y) { thread::spawn(move fn() { println("{y}") }) }); }
+fn c6(s: &str) { thread::spawn(move fn() { println("{s}") }); }
+fn c7(s: &str) { let x = lookup("q").unwrap_or(s); thread::spawn(move fn() { println("{x}") }); }
+fn c8(s: &str) -> Box<dyn Display> { let x = lookup("q").unwrap_or(s); Box::new(x) }
+fn c9(s: &str) -> Box<dyn Fn() -> usize + Static> { let x = lookup("q").unwrap_or(s); Box::new(move fn() { x.len() }) }
+fn c10(s: &str) -> impl Fn() -> usize { let x = lookup("q").unwrap_or(s); move fn() { x.len() } }
+fn c11<T: Static>(x: T) -> T { x }
+fn c12(s: &str) -> &'static str { c11(lookup("q").unwrap_or(s)) }
+fn c13(s: &str) -> usize { let q = c11(lookup("q").unwrap_or(s)); q.len() }
+fn c14(s: &str) { c11(lookup("q").unwrap_or(s)); }
+fn c15(s: &str) { c11(s); }
+fn c16(s: &str) -> Option<&'static str> { let x = lookup("q").unwrap_or(s); Some(x).filter(fn(y) { y.len() > 1 }) }
+fn c17(s: &str) -> usize { let x = lookup("q").unwrap_or(s); Some(x).map(fn(y) { keep(y) }).unwrap() }
+fn c18(s: &str) -> usize { let x = lookup("q").unwrap_or(s); let g = fn() { let h = fn() { keep(x) }; h() }; g() }
+fn main() {}

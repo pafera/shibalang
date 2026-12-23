@@ -1,0 +1,570 @@
+//! Style, styled text and the cell buffer.
+//!
+//! The tests come from ratatui's unit tests for the ported functions. Tests
+//! that need the layout solver or a widget are in the other test files.
+use std::string::String
+use std::vec::Vec
+
+use pkg::Alignment
+use pkg::Buffer
+use pkg::BufferCell
+use pkg::Color
+use pkg::Line
+use pkg::Margin
+use pkg::Modifier
+use pkg::Position
+use pkg::Rect
+use pkg::Size
+use pkg::Span
+use pkg::Style
+use pkg::Text
+
+// ---- Modifier ------------------------------------------------------------
+#[test]
+fn modifier_bits_are_distinct_and_composable() {
+    assert_eq(Modifier::empty().bits, 0)
+    assert(Modifier::empty().is_empty(), "empty has no bits")
+    assert_eq(Modifier::all().bits, 0b0001_1111_1111)
+    // Every named bit is a distinct power of two.
+    let named = [
+        Modifier::BOLD,
+        Modifier::DIM,
+        Modifier::ITALIC,
+        Modifier::UNDERLINED,
+        Modifier::SLOW_BLINK,
+        Modifier::RAPID_BLINK,
+        Modifier::REVERSED,
+        Modifier::HIDDEN,
+        Modifier::CROSSED_OUT,
+    ]
+    for &item in &named {
+        assert_eq(item.bits.count_ones(), 1)
+    }
+    for (outer, item) in named.iter().enumerate() {
+        for inner in outer + 1..named.len() {
+            assert(item.intersection(named[inner]).is_empty(), "bits overlap")
+        }
+    }
+}
+
+#[test]
+fn modifier_contains_union_and_difference() {
+    let both = Modifier::BOLD.union(Modifier::ITALIC)
+    assert(both.contains(Modifier::BOLD), "both has bold")
+    assert(both.contains(Modifier::ITALIC), "both has italic")
+    assert(!both.contains(Modifier::UNDERLINED), "both has no underline")
+    assert_eq(both.difference(Modifier::BOLD), Modifier::ITALIC)
+    assert_eq(both.intersection(Modifier::BOLD), Modifier::BOLD)
+    let mut mutable = Modifier::empty()
+    mutable.insert(Modifier::BOLD)
+    assert(mutable.contains(Modifier::BOLD), "insert sets")
+    mutable.remove(Modifier::BOLD)
+    assert(mutable.is_empty(), "remove clears")
+}
+
+#[test]
+fn modifier_describes_itself_as_ratatui_prints_it() {
+    // ratatui's Debug prints `NONE` for the empty modifier and the raw bits
+    // otherwise.
+    assert_eq(Modifier::empty().describe(), String::from("NONE"))
+    assert_eq(Modifier::BOLD.describe(), String::from("1"))
+    assert_eq(Modifier::BOLD.union(Modifier::ITALIC).describe(), String::from("5"))
+}
+
+// ---- Style ---------------------------------------------------------------
+#[test]
+fn a_new_style_sets_nothing() {
+    let style = Style::new()
+    assert_eq(style.fg, None)
+    assert_eq(style.bg, None)
+    assert(style.add_modifier.is_empty(), "no additions")
+    assert(style.sub_modifier.is_empty(), "no removals")
+    assert_eq(style, Style::default())
+}
+
+#[test]
+fn a_reset_style_clears_everything() {
+    let style = Style::reset()
+    assert_eq(style.fg, Some(Color::Reset))
+    assert_eq(style.bg, Some(Color::Reset))
+    assert(style.add_modifier.is_empty(), "no additions")
+    assert(style.sub_modifier == Modifier::all(), "every modifier removed")
+}
+
+#[test]
+fn colours_and_modifiers_are_built_in_any_order() {
+    let style = Style::new().fg(Color::Red).bg(Color::Blue).add_modifier(Modifier::BOLD)
+    assert_eq(style.fg, Some(Color::Red))
+    assert_eq(style.bg, Some(Color::Blue))
+    assert(style.has_modifier(Modifier::BOLD), "bold is on")
+    assert(!style.has_modifier(Modifier::ITALIC), "italic is off")
+}
+
+#[test]
+fn adding_and_removing_a_modifier_moves_it_between_the_two_sets() {
+    let added = Style::new().add_modifier(Modifier::BOLD)
+    assert(added.add_modifier.contains(Modifier::BOLD), "recorded as added")
+    assert(!added.sub_modifier.contains(Modifier::BOLD), "not also removed")
+    let removed = Style::new().remove_modifier(Modifier::BOLD)
+    assert(removed.sub_modifier.contains(Modifier::BOLD), "recorded as removed")
+    assert(!removed.add_modifier.contains(Modifier::BOLD), "not also added")
+    assert(!removed.has_modifier(Modifier::BOLD), "removal wins")
+    // Adding after removing cancels the removal.
+    let back = removed.add_modifier(Modifier::BOLD)
+    assert(back.has_modifier(Modifier::BOLD), "add cancels the removal")
+}
+
+#[test]
+fn a_patch_lays_the_other_style_over_this_one() {
+    // ratatui's own example: patching in either order gives the same style.
+    let style_1 = Style::default().fg(Color::Yellow)
+    let style_2 = Style::default().bg(Color::Red)
+    let combined = style_1.patch(style_2)
+    assert_eq(Style::default().patch(style_1).patch(style_2), Style::default().patch(combined))
+    // The other style's colour wins; an unset one leaves this style's alone.
+    let base = Style::new().fg(Color::Green).bg(Color::Blue)
+    let over = Style::new().fg(Color::Red)
+    let patched = base.patch(over)
+    assert_eq(patched.fg, Some(Color::Red))
+    assert_eq(patched.bg, Some(Color::Blue))
+}
+
+#[test]
+fn a_patch_moves_modifiers_between_the_sets() {
+    let base = Style::new().add_modifier(Modifier::BOLD)
+    let over = Style::new().remove_modifier(Modifier::BOLD)
+    let patched = base.patch(over)
+    assert(!patched.has_modifier(Modifier::BOLD), "the removal wins")
+    let base = Style::new().remove_modifier(Modifier::ITALIC)
+    let over = Style::new().add_modifier(Modifier::ITALIC)
+    let patched = base.patch(over)
+    assert(patched.has_modifier(Modifier::ITALIC), "the addition wins")
+    assert(!patched.sub_modifier.contains(Modifier::ITALIC), "removal was cancelled")
+}
+
+// ---- Span ----------------------------------------------------------------
+#[test]
+fn a_raw_span_holds_its_content_unstyled() {
+    let span = Span::raw("hello")
+    assert_eq(span.content, String::from("hello"))
+    assert_eq(span.style, Style::new())
+    assert_eq(span, Span::from("hello"))
+    assert_eq(span, Span::from(String::from("hello")))
+}
+
+#[test]
+fn a_styled_span_holds_its_style() {
+    let style = Style::new().fg(Color::Cyan).add_modifier(Modifier::ITALIC)
+    let span = Span::styled("hi", style)
+    assert_eq(span.content, String::from("hi"))
+    assert_eq(span.style, style)
+}
+
+#[test]
+fn a_span_width_is_its_display_width_not_its_byte_length() {
+    assert_eq(Span::raw("abc").width(), 3)
+    assert_eq(Span::raw("").width(), 0)
+    // Two cells, six bytes.
+    assert_eq(Span::raw("世界").width(), 4)
+    assert_eq(Span::raw("世界").content.len(), 6)
+}
+
+#[test]
+fn a_span_patches_its_style_and_resets_it() {
+    let span = Span::raw("x").style(Style::new().fg(Color::Red))
+    let patched = span.patch_style(Style::new().bg(Color::Blue))
+    assert_eq(patched.style.fg, Some(Color::Red))
+    assert_eq(patched.style.bg, Some(Color::Blue))
+    let reset = patched.reset_style()
+    assert_eq(reset.style.fg, Some(Color::Reset))
+}
+
+// ---- Line ----------------------------------------------------------------
+#[test]
+fn a_line_is_built_from_a_string_a_span_or_spans() {
+    let from_str = Line::from("hi")
+    assert_eq(from_str.spans.len(), 1)
+    assert_eq(from_str.spans[0].content, String::from("hi"))
+    assert_eq(from_str.alignment, None)
+    let from_span = Line::from(Span::styled("hi", Style::new().fg(Color::Red)))
+    assert_eq(from_span.spans[0].style.fg, Some(Color::Red))
+    let mut spans: Vec<Span> = Vec::new()
+    spans.push(Span::raw("a"))
+    spans.push(Span::raw("b"))
+    let from_spans = Line::from(spans)
+    assert_eq(from_spans.spans.len(), 2)
+    assert_eq(from_spans.width(), 2)
+}
+
+#[test]
+fn a_line_width_sums_its_spans_by_display_width() {
+    let mut line = Line::raw("ab")
+    line.push_span(Span::raw("世界"))
+    assert_eq(line.width(), 6)
+    assert_eq(Line::empty().width(), 0)
+    assert_eq(Line::empty().spans.len(), 0)
+}
+
+#[test]
+fn a_line_carries_an_alignment() {
+    assert_eq(Line::raw("x").left_aligned().alignment, Some(Alignment::Left))
+    assert_eq(Line::raw("x").centered().alignment, Some(Alignment::Center))
+    assert_eq(Line::raw("x").right_aligned().alignment, Some(Alignment::Right))
+    assert_eq(Line::raw("x").alignment(Alignment::Center).alignment, Some(Alignment::Center))
+}
+
+#[test]
+fn a_line_patches_and_resets_its_own_style() {
+    let line = Line::raw("x").style(Style::new().fg(Color::Red))
+    let patched = line.patch_style(Style::new().add_modifier(Modifier::BOLD))
+    assert_eq(patched.style.fg, Some(Color::Red))
+    assert(patched.style.has_modifier(Modifier::BOLD), "bold was added")
+    assert_eq(patched.reset_style().style.fg, Some(Color::Reset))
+}
+
+// ---- Text ----------------------------------------------------------------
+#[test]
+fn text_splits_its_content_on_newlines() {
+    let text = Text::raw("one\ntwo\nthree")
+    assert_eq(text.lines.len(), 3)
+    assert_eq(text.height(), 3)
+    assert_eq(text.lines[1].spans[0].content, String::from("two"))
+    assert_eq(Text::raw("").lines.len(), 1)
+    assert_eq(Text::from("a").height(), 1)
+}
+
+#[test]
+fn text_width_is_its_widest_line() {
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::raw("ab"))
+    lines.push(Line::raw("abcd"))
+    lines.push(Line::raw("a"))
+    let text = Text::from(lines)
+    assert_eq(text.width(), 4)
+    assert_eq(text.height(), 3)
+}
+
+#[test]
+fn text_carries_a_style_and_an_alignment_for_all_its_lines() {
+    let text = Text::raw("x").style(Style::new().fg(Color::Red)).centered()
+    assert_eq(text.style.fg, Some(Color::Red))
+    assert_eq(text.alignment, Some(Alignment::Center))
+    assert_eq(Text::raw("x").right_aligned().alignment, Some(Alignment::Right))
+    assert_eq(Text::raw("x").left_aligned().alignment, Some(Alignment::Left))
+}
+
+#[test]
+fn text_pushes_lines_and_spans() {
+    let mut text = Text::from("a")
+    text.push_line(Line::raw("b"))
+    assert_eq(text.height(), 2)
+    text.push_span(Span::raw("!"))
+    assert_eq(text.lines[1].spans.len(), 2)
+    assert_eq(text.lines[1].width(), 2)
+}
+
+// ---- Cell ----------------------------------------------------------------
+#[test]
+fn a_new_cell_holds_its_symbol_and_nothing_else() {
+    let cell = BufferCell::new("a")
+    assert_eq(cell.symbol(), "a")
+    assert_eq(cell.fg, Color::Reset)
+    assert_eq(cell.bg, Color::Reset)
+    assert(cell.modifier.is_empty(), "no modifiers")
+}
+
+#[test]
+fn an_empty_cell_reports_a_space() {
+    // ratatui: a cell that was never written draws a space, not nothing.
+    let cell = BufferCell::default()
+    assert_eq(cell.symbol(), " ")
+    assert_eq(cell.symbol, None)
+}
+
+#[test]
+fn a_cell_can_be_reblanked_to_an_empty_symbol() {
+    // The `insert_before` path blanks a wide glyph's tail with `""`, and that
+    // must survive as an empty symbol rather than falling back to a space.
+    let mut cell = BufferCell::new("世")
+    cell.set_symbol("")
+    assert_eq(cell.symbol(), "")
+}
+
+#[test]
+fn a_cell_records_its_width() {
+    assert_eq(BufferCell::new("a").width(), 1)
+    assert_eq(BufferCell::new("世").width(), 2)
+    assert_eq(BufferCell::new("").width(), 0)
+}
+
+#[test]
+fn setting_a_cell_style_takes_its_colours_and_modifiers() {
+    let mut cell = BufferCell::default()
+    cell.set_style(Style::new().fg(Color::Red).bg(Color::Blue).add_modifier(Modifier::BOLD))
+    assert_eq(cell.fg, Color::Red)
+    assert_eq(cell.bg, Color::Blue)
+    assert(cell.modifier.contains(Modifier::BOLD), "bold was set")
+    assert_eq(
+        cell.style(),
+        Style::new().fg(Color::Red).bg(Color::Blue).add_modifier(Modifier::BOLD),
+    )
+}
+
+#[test]
+fn setting_a_cell_style_leaves_an_unset_colour_alone() {
+    let mut cell = BufferCell::default()
+    cell.set_fg(Color::Green)
+    cell.set_style(Style::new().bg(Color::Blue))
+    assert_eq(cell.fg, Color::Green)
+    assert_eq(cell.bg, Color::Blue)
+}
+
+#[test]
+fn resetting_a_cell_returns_it_to_never_written() {
+    let mut cell = BufferCell::new("x")
+    cell.set_fg(Color::Red)
+    cell.set_bg(Color::Blue)
+    cell.reset()
+    assert_eq(cell.symbol, None)
+    assert_eq(cell.symbol(), " ")
+    assert_eq(cell.fg, Color::Reset)
+    assert_eq(cell.bg, Color::Reset)
+    assert(cell.modifier.is_empty(), "modifiers cleared")
+}
+
+// ---- Buffer --------------------------------------------------------------
+#[test]
+fn an_empty_buffer_has_one_blank_cell_per_position() {
+    let buffer = Buffer::empty(Rect::new(0, 0, 3, 2))
+    assert_eq(buffer.area, Rect::new(0, 0, 3, 2))
+    assert_eq(buffer.content.len(), 6)
+    assert_eq(buffer.get(0, 0).symbol(), " ")
+    assert_eq(buffer.get(2, 1).symbol(), " ")
+}
+
+#[test]
+fn a_buffer_can_be_filled_with_one_cell() {
+    let buffer = Buffer::filled(Rect::new(0, 0, 2, 2), BufferCell::new("x"))
+    assert_eq(buffer.content.len(), 4)
+    assert_eq(buffer.get(1, 1).symbol(), "x")
+}
+
+#[test]
+fn a_buffer_maps_between_positions_and_flat_indices() {
+    // A buffer that does not start at the origin still maps correctly.
+    let buffer = Buffer::empty(Rect::new(2, 3, 4, 2))
+    assert_eq(buffer.index_of(2, 3), 0)
+    assert_eq(buffer.index_of(5, 4), 7)
+    assert_eq(buffer.pos_of(0), (2, 3))
+    assert_eq(buffer.pos_of(7), (5, 4))
+}
+
+#[test]
+fn a_buffer_cell_outside_the_area_is_none() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 2))
+    assert(buffer.cell(0, 0).is_some(), &format("inside is some"))
+    assert(buffer.cell(2, 0).is_none(), &format("right of the area is none"))
+    assert(buffer.cell(0, 2).is_none(), &format("below the area is none"))
+    assert(buffer.cell_mut(1, 1).is_some(), &format("inside is some"))
+    assert(buffer.cell_mut(2, 2).is_none(), &format("outside is none"))
+}
+
+#[test]
+fn writing_a_string_stops_at_the_right_edge() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1))
+    let (x, y) = buffer.set_string(0, 0, "abcdef", Style::new())
+    assert_eq(x, 4)
+    assert_eq(y, 0)
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(3, 0).symbol(), "d")
+}
+
+#[test]
+fn a_wide_glyph_takes_its_trailing_column_and_the_next_glyph_skips_it() {
+    // `set_stringn` resets the trailing cell, so a wide character covers two
+    // columns and the next character starts after both.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1))
+    let (x, _) = buffer.set_string(0, 0, "世ab", Style::new())
+    assert_eq(x, 4)
+    assert_eq(buffer.get(0, 0).symbol(), "世")
+    assert_eq(buffer.get(1, 0).symbol, None)
+    assert_eq(buffer.get(2, 0).symbol(), "a")
+    assert_eq(buffer.get(3, 0).symbol(), "b")
+}
+
+#[test]
+fn writing_a_string_skips_control_characters() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1))
+    let (x, _) = buffer.set_string(0, 0, "a\tb", Style::new())
+    assert_eq(x, 2)
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(1, 0).symbol(), "b")
+}
+
+#[test]
+fn writing_a_line_lays_its_spans_end_to_end() {
+    let mut line = Line::raw("ab")
+    line.push_span(Span::styled("cd", Style::new().fg(Color::Red)))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1))
+    let (x, _) = buffer.set_line(0, 0, &line, 6)
+    assert_eq(x, 4)
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(3, 0).symbol(), "d")
+    assert_eq(buffer.get(3, 0).fg, Color::Red)
+}
+
+#[test]
+fn writing_a_line_honours_its_max_width() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1))
+    let (x, _) = buffer.set_line(0, 0, &Line::raw("abcdef"), 3)
+    assert_eq(x, 3)
+    assert_eq(buffer.get(2, 0).symbol(), "c")
+    assert_eq(buffer.get(3, 0).symbol(), " ")
+}
+
+#[test]
+fn a_buffer_style_covers_only_the_shared_area() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2))
+    buffer.set_style(Rect::new(1, 0, 10, 10), Style::new().fg(Color::Red))
+    assert_eq(buffer.get(0, 0).fg, Color::Reset)
+    assert_eq(buffer.get(1, 0).fg, Color::Red)
+    assert_eq(buffer.get(3, 1).fg, Color::Red)
+}
+
+#[test]
+fn resizing_a_buffer_keeps_the_cells_by_flat_index() {
+    // ratatui's `resize` truncates or extends the flat content; it does not
+    // reflow rows, so a cell keeps its flat index and can move to a different
+    // (x, y). This test pins that rather than an invented reflow.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 2))
+    buffer.get_mut(0, 0).set_symbol("a")
+    buffer.get_mut(1, 1).set_symbol("d")
+    // Flat index 3 held (1, 1) in a 2-wide buffer; in a 3-wide one it is (0, 1).
+    assert_eq(buffer.index_of(1, 1), 3)
+    buffer.resize(Rect::new(0, 0, 3, 3))
+    assert_eq(buffer.content.len(), 9)
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(0, 1).symbol(), "d")
+    assert_eq(buffer.get(2, 2).symbol(), " ")
+    // Shrinking truncates the tail and keeps the head.
+    buffer.resize(Rect::new(0, 0, 1, 1))
+    assert_eq(buffer.content.len(), 1)
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+}
+
+#[test]
+fn resetting_a_buffer_blanks_every_cell_but_keeps_the_area() {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1))
+    buffer.get_mut(0, 0).set_symbol("a").set_fg(Color::Red)
+    buffer.reset()
+    assert_eq(buffer.area, Rect::new(0, 0, 2, 1))
+    assert_eq(buffer.get(0, 0).symbol(), " ")
+    assert_eq(buffer.get(0, 0).fg, Color::Reset)
+}
+
+#[test]
+fn merging_copies_only_the_cells_that_were_written() {
+    let mut target = Buffer::filled(Rect::new(0, 0, 2, 1), BufferCell::new("t"))
+    let mut source = Buffer::empty(Rect::new(0, 0, 2, 1))
+    source.get_mut(1, 0).set_symbol("s").set_fg(Color::Red)
+    target.merge(&source)
+    // The never-written cell leaves the target alone.
+    assert_eq(target.get(0, 0).symbol(), "t")
+    assert_eq(target.get(1, 0).symbol(), "s")
+    assert_eq(target.get(1, 0).fg, Color::Red)
+}
+
+#[test]
+fn a_buffer_with_lines_sizes_itself_to_the_widest_line() {
+    let mut lines: Vec<Line> = Vec::new()
+    lines.push(Line::raw("ab"))
+    lines.push(Line::raw("abcd"))
+    let buffer = Buffer::with_lines(lines)
+    assert_eq(buffer.area, Rect::new(0, 0, 4, 2))
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(3, 1).symbol(), "d")
+}
+
+// ---- Buffer::diff --------------------------------------------------------
+#[test]
+fn identical_buffers_have_no_differences() {
+    let buffer = Buffer::empty(Rect::new(0, 0, 5, 1))
+    assert_eq(buffer.diff(&buffer).len(), 0)
+}
+
+#[test]
+fn a_diff_reports_only_the_cells_that_changed() {
+    let before = Buffer::empty(Rect::new(0, 0, 4, 1))
+    let mut after = Buffer::empty(Rect::new(0, 0, 4, 1))
+    after.get_mut(1, 0).set_symbol("x")
+    after.get_mut(3, 0).set_symbol("y")
+    let diff = before.diff(&after)
+    assert_eq(diff.len(), 2)
+    assert_eq(diff[0].0, 1)
+    assert_eq(diff[0].1, 0)
+    assert_eq(diff[0].2.symbol(), "x")
+    assert_eq(diff[1].0, 3)
+    assert_eq(diff[1].2.symbol(), "y")
+}
+
+#[test]
+fn a_diff_steps_over_a_wide_glyphs_trailing_column() {
+    // The tail cell differs too (it is blanked), but writing it separately
+    // would print a space over the glyph's second column.
+    let before = Buffer::empty(Rect::new(0, 0, 4, 1))
+    let mut after = Buffer::empty(Rect::new(0, 0, 4, 1))
+    after.set_string(0, 0, "世a", Style::new())
+    let diff = before.diff(&after)
+    assert_eq(diff.len(), 2)
+    assert_eq(diff[0].0, 0)
+    assert_eq(diff[0].2.symbol(), "世")
+    assert_eq(diff[1].0, 2)
+    assert_eq(diff[1].2.symbol(), "a")
+}
+
+// ---- Rect, Margin, Position, Size ----------------------------------------
+#[test]
+fn a_rect_reports_its_edges_and_its_area() {
+    let rect = Rect::new(1, 2, 3, 4)
+    assert_eq(rect.left(), 1)
+    assert_eq(rect.top(), 2)
+    assert_eq(rect.right(), 4)
+    assert_eq(rect.bottom(), 6)
+    assert_eq(rect.area(), 12)
+    assert(!rect.is_empty(), "3 by 4 is not empty")
+    assert_eq(Rect::new(0, 0, 0, 4).area(), 0)
+    assert(Rect::new(0, 0, 0, 4).is_empty(), "no width is empty")
+    assert(Rect::new(0, 0, 4, 0).is_empty(), "no height is empty")
+}
+
+#[test]
+fn a_rect_inner_matches_ratatui() {
+    // ratatui's own vector: `Rect::new(1, 2, 3, 4).inner(Margin::new(1, 2))`
+    // is `Rect::new(2, 4, 1, 0)`.
+    assert_eq(Rect::new(1, 2, 3, 4).inner(Margin::new(1, 2)), Rect::new(2, 4, 1, 0))
+    // A plain number means the same margin on every side.
+    assert_eq(Rect::new(0, 0, 10, 10).inner(2), Rect::new(2, 2, 6, 6))
+    // Too large a margin leaves nothing at the origin.
+    assert_eq(Rect::new(3, 3, 2, 2).inner(2), Rect::new(0, 0, 0, 0))
+}
+
+#[test]
+fn a_rect_union_and_intersection_match_ratatui() {
+    assert_eq(Rect::new(1, 2, 3, 4).union(Rect::new(2, 3, 4, 5)), Rect::new(1, 2, 5, 6))
+    assert_eq(Rect::new(1, 2, 3, 4).intersection(Rect::new(2, 3, 4, 5)), Rect::new(2, 3, 2, 3))
+    // Disjoint rects intersect to nothing at the later origin.
+    assert_eq(Rect::new(1, 1, 2, 2).intersection(Rect::new(4, 4, 2, 2)), Rect::new(4, 4, 0, 0))
+    assert(!Rect::new(1, 1, 2, 2).intersects(Rect::new(4, 4, 2, 2)), "disjoint")
+    assert(Rect::new(1, 1, 3, 3).intersects(Rect::new(2, 2, 3, 3)), "overlapping")
+}
+
+#[test]
+fn a_position_and_a_size_hold_two_numbers() {
+    let position = Position::new(3, 4)
+    assert_eq(position.x, 3)
+    assert_eq(position.y, 4)
+    assert_eq(Position::from((3u16, 4u16)), position)
+    let size = Size::new(80, 24)
+    assert_eq(size.width, 80)
+    assert_eq(size.height, 24)
+}

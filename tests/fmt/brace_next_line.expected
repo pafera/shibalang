@@ -1,0 +1,48 @@
+struct P { x: i32 }
+
+enum E {
+    A
+}
+
+trait T {
+    fn f(&self) -> i32
+    fn g(&self) -> i32 {
+        1
+    }
+}
+
+impl T for P {
+    fn f(&self) -> i32 {
+        self.x
+    }
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let p = P { x: 1 }
+    if p.x > 0 && p.x < 9 {
+        println("a")
+    } else {
+        println("b")
+    }
+    for i in 0..2 {
+        println("{i}")
+    }
+    let mut n = 0
+    while n < 2 {
+        n += 1
+    }
+    loop {
+        break
+    }
+    match n {
+        2 => println("two")
+        _ => println("other")
+    }
+    {
+        println("bare")
+    }
+}

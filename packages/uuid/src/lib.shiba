@@ -1,0 +1,193 @@
+//! UUIDs (RFC 9562): parse and format the hyphenated and simple forms,
+//! the nil UUID, and random version-4 identifiers from the OS CSPRNG.
+use std::fmt::Display
+use std::fmt::Formatter
+
+/// 16 bytes, printed as `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Uuid([u8; 16])
+
+impl Uuid {
+    /// The nil UUID, all zeros.
+    pub fn nil() -> Uuid {
+        Uuid([0u8; 16])
+    }
+    /// A UUID from its 16 bytes, big-endian as in the string form.
+    pub fn from_bytes(bytes: [u8; 16]) -> Uuid {
+        Uuid(bytes)
+    }
+    /// The 16 bytes, big-endian as in the string form.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+    /// Whether this is the nil UUID.
+    pub fn is_nil(&self) -> bool {
+        for &byte in self.0.iter() {
+            if byte != 0 {
+                return false
+            }
+        }
+        true
+    }
+    /// The version nibble: 4 for [`Uuid::new_v4`], 0 for the nil UUID.
+    pub fn version(&self) -> u8 {
+        self.0[6] >> 4
+    }
+    /// The variant: 0 for NCS (top bit clear), 1 for Microsoft, 2 for
+    /// RFC 9562 (`10`), 3 for future (`111`).
+    pub fn variant(&self) -> u8 {
+        let byte = self.0[8]
+        if (byte & 0x80) == 0 {
+            0
+        } else if (byte & 0xc0) == 0x80 {
+            2
+        } else if (byte & 0xe0) == 0xc0 {
+            1
+        } else {
+            3
+        }
+    }
+    /// A random version-4 UUID from `std::random` (the OS CSPRNG).
+    pub fn new_v4() -> Uuid {
+        let mut bytes = [0u8; 16]
+        std::random::fill(&mut bytes)
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        Uuid(bytes)
+    }
+}
+
+impl Display for Uuid {
+    fn fmt(&self, f: &mut Formatter) {
+        let mut out = String::with_capacity(36)
+        for (index, &byte) in self.0.iter().enumerate() {
+            if index == 4 || index == 6 || index == 8 || index == 10 {
+                out.push('-')
+            }
+            out.push_str(&format("{byte:02x}"))
+        }
+        f.write_str(&out)
+    }
+}
+
+/// Parses the hyphenated form (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) or the
+/// simple 32-digit form, either case, optionally wrapped in `{...}`.
+#[track_caller]
+pub fn parse(text: &str) -> Result<Uuid, String> {
+    let trimmed = text.trim()
+    let unwrapped = if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() >= 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+    let mut digits = String::with_capacity(32)
+    if unwrapped.len() == 36 {
+        for (index, c) in unwrapped.chars().enumerate() {
+            let hyphen = index == 8 || index == 13 || index == 18 || index == 23
+            if hyphen {
+                if c != '-' {
+                    return Err(format("expected `-` at position {index}, found `{c}`"))
+                }
+                continue
+            }
+            if c == '-' {
+                return Err(format("unexpected `-` at position {index}"))
+            }
+            digits.push(c)
+        }
+    } else if unwrapped.len() == 32 {
+        digits.push_str(unwrapped)
+    } else {
+        return Err(
+            format(
+                "a UUID is 32 hex digits with or without four hyphens, not {} characters",
+                unwrapped.len(),
+            ),
+        )
+    }
+    let bytes = digits.as_bytes()
+    let mut out = [0u8; 16]
+    let mut i = 0
+    while i < 16 {
+        let high = match hex_digit(bytes[i * 2]) {
+            Some(value) => value
+            None => return Err(format("`{}` is not a hex digit", bytes[i * 2] as char))
+        }
+        let low = match hex_digit(bytes[i * 2 + 1]) {
+            Some(value) => value
+            None => return Err(format("`{}` is not a hex digit", bytes[i * 2 + 1] as char))
+        }
+        out[i] = (high << 4) | low
+        i += 1
+    }
+    Ok(Uuid(out))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    if byte >= b'0' && byte <= b'9' {
+        return Some(byte - b'0')
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some(byte - b'a' + 10)
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some(byte - b'A' + 10)
+    }
+    None
+}
+
+#[test]
+fn nil_is_all_zeros() {
+    let nil = Uuid::nil()
+    assert(nil.is_nil(), "nil")
+    assert(format("{nil}") == "00000000-0000-0000-0000-000000000000", format("{nil}"))
+    assert(nil.version() == 0, "version 0")
+    assert(Uuid::from_bytes([0u8; 16]) == nil, "from bytes")
+    assert(!Uuid::new_v4().is_nil(), "random is not nil")
+}
+
+#[test]
+fn parse_accepts_hyphenated_simple_and_braced_forms() {
+    let text = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+    let parsed = parse(text).unwrap()
+    assert(format("{parsed}") == text, format("{parsed}"))
+    assert(parsed.version() == 4, "version 4")
+    assert(parsed.variant() == 2, "RFC 9562 variant")
+    let simple = parse("F47AC10B58CC4372A5670E02B2C3D479").unwrap()
+    assert(simple == parsed, "simple uppercase")
+    let braced = parse("{f47ac10b-58cc-4372-a567-0e02b2c3d479}").unwrap()
+    assert(braced == parsed, "braced")
+    assert(parsed.as_bytes().len() == 16, "16 bytes")
+    assert(parsed.as_bytes()[0] == 0xf4, "first byte")
+}
+
+#[test]
+fn parse_refuses_malformed_text() {
+    assert(parse("").is_err(), "empty")
+    assert(parse("f47ac10b-58cc-4372-a567-0e02b2c3d47").is_err(), "short")
+    assert(parse("f47ac10b-58cc-4372-a567-0e02b2c3d47z").is_err(), "non-hex")
+    assert(parse("f47ac10b58cc-4372-a567-0e02b2c3d479").is_err(), "misplaced hyphen")
+    assert(parse("f47ac10b_58cc_4372_a567_0e02b2c3d479").is_err(), "other separator")
+}
+
+#[test]
+fn nil_sorts_before_any_other_uuid() {
+    let parsed = parse("00000000-0000-0000-0000-000000000001").unwrap()
+    assert(Uuid::nil() < parsed, "nil sorts first")
+    let a = parse("00000000-0000-0000-0000-000000000001").unwrap()
+    assert(parsed == a, "equal")
+}
+
+#[test]
+fn v4_sets_version_and_variant_and_draws_fresh_bytes() {
+    let first = Uuid::new_v4()
+    let second = Uuid::new_v4()
+    assert(first.version() == 4, "version 4")
+    assert(first.variant() == 2, "variant 2")
+    assert(first != second, "two draws differ")
+    assert(!first.is_nil(), "not nil")
+    let shown = format("{first}")
+    assert(shown.len() == 36, shown.as_str())
+    assert(shown.chars().nth(8) == Some('-'), shown.as_str())
+    assert(parse(&shown).unwrap() == first, "round trip")
+}

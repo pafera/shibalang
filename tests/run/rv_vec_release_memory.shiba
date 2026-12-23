@@ -1,0 +1,94 @@
+//! release
+//! stdout:
+//! 1034 430
+//! 600
+//! 30 4
+//! 10 13
+//! 3 0
+//! exit: 0
+// Optimized loops that keep a field in memory: a value stored at the end of
+// each iteration is forwarded to the next one only while nothing else may
+// have written it.
+
+struct Counter {
+    n: u64
+}
+
+#[inline(never)]
+fn bump_far(counter: &mut Counter) {
+    counter.n += 100
+}
+
+#[cold]
+fn bump_cold(counter: &mut Counter) {
+    counter.n += 1
+}
+
+fn main() {
+    // A call that writes the field between iterations.
+    let mut a = Counter { n: 0 }
+    let mut i: u64 = 0
+    while i < 10 {
+        a.n += 3
+        if i % 3 == 0 {
+            bump_far(&mut a)
+        }
+        i += 1
+    }
+    let mut b = Counter { n: 0 }
+    i = 0
+    while i < 1000 {
+        b.n += 1
+        if i % 30 == 0 {
+            bump_cold(&mut b)
+        }
+        i += 1
+    }
+    println("{} {}", b.n, a.n)
+
+    // A write through a raw pointer to the same field.
+    let mut c = Counter { n: 0 }
+    let p = &mut c.n as *mut u64
+    i = 0
+    while i < 100 {
+        c.n += 1
+        unsafe {
+            *p = *p + 5
+        }
+        i += 1
+    }
+    println("{}", c.n)
+
+    // A vector pushed in a loop that also reads and pops it.
+    let mut v: Vec<u64> = Vec::new()
+    i = 0
+    while i < 40 {
+        v.push(i)
+        if i % 4 == 3 {
+            let popped = v.pop()
+        }
+        i += 1
+    }
+    println("{} {}", v.len(), v[3])
+
+    // Bounds and conditions decided by an enclosing test.
+    let s = v.as_slice()
+    let mut j: usize = 0
+    let mut hits = 0
+    while j < s.len() {
+        if j < s.len() && j < 10 {
+            hits += 1
+        }
+        j += 1
+    }
+    println("{hits} {}", s[10])
+    let mut k: usize = s.len()
+    let mut down = 0
+    while k > 0 {
+        k -= 1
+        if k >= 27 {
+            down += 1
+        }
+    }
+    println("{down} {k}")
+}

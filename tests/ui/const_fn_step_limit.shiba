@@ -1,0 +1,24 @@
+// Evaluating a `const fn` is bounded: 10^7 steps, and calls nested 256
+// deep, each an E0729 at the constant's call.
+
+const fn spin() -> u64 {
+    let mut i = 0u64
+    loop {
+        i += 1
+    }
+}
+
+const fn deep(n: u64) -> u64 {
+    if n == 0 {
+        return 0
+    }
+    1 + deep(n - 1)
+}
+
+const SPIN: u64 = spin() //~ E0729 18:19
+const DEEP: u64 = deep(1000) //~ E0729 19:19
+const SHALLOW: u64 = deep(200)
+
+fn main() {
+    println("{SPIN} {DEEP} {SHALLOW}")
+}

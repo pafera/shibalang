@@ -1,0 +1,8 @@
+[package]
+name = "tls"
+version = "0.1.0"
+description = "TLS client and server streams over OpenSSL 3"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c]
+shiba_tls = { header = "csrc/shiba_tls.h", sources = ["csrc/shiba_tls.c"], include = ["csrc"], pkg-config = "openssl" }

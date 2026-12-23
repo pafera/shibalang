@@ -1,0 +1,67 @@
+---
+source: crates/shiba_borrowck/src/tests.rs
+expression: "elaborated(&source, \"f\")"
+---
+body {
+    let mut _0: ();
+    let _1: bool; // c
+    let mut _2: ();
+    let _3: S; // a
+    let mut _4: S;
+    let mut _5: ();
+    let mut _6: bool;
+    let mut _7: ();
+    let mut _8: bool;
+
+    bb0: {
+        StorageLive(_8);
+        _8 = const false;
+        StorageLive(_2);
+        StorageLive(_3);
+        StorageLive(_4);
+        _4 = S { n: const 1i32 };
+        _3 = move _4;
+        _8 = const true;
+        StorageDead(_4);
+        StorageLive(_5);
+        StorageLive(_6);
+        _6 = copy _1;
+        switchInt(copy _6) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        StorageLive(_7);
+        _8 = const false;
+        _7 = call const fn consume(move _3) -> bb6;
+    }
+
+    bb2: {
+        _5 = const ();
+        goto -> bb3;
+    }
+
+    bb3: {
+        StorageDead(_5);
+        StorageDead(_6);
+        switchInt(copy _8) -> [0: bb5, otherwise: bb4];
+    }
+
+    bb4: {
+        _8 = const false;
+        drop(_3) -> bb5;
+    }
+
+    bb5: {
+        StorageDead(_3);
+        _8 = const false;
+        _2 = const ();
+        _0 = move _2;
+        return;
+    }
+
+    bb6: {
+        StorageDead(_7);
+        _5 = const ();
+        goto -> bb3;
+    }
+}

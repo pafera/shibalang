@@ -1,0 +1,83 @@
+use std::fmt::Formatter
+use std::io
+
+enum Error {
+    Fields(usize)
+    LongName
+    NotANumber(String)
+    OutOfRange(i64)
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Error::Fields(n) => {
+                formatter.write_str(&format("expected 2 fields, got {}", *n))
+            }
+            Error::LongName => {
+                formatter.write_str("name is longer than 8 characters")
+            }
+            Error::NotANumber(text) => {
+                formatter.write_str(&format("not a number: {text}"))
+            }
+            Error::OutOfRange(n) => {
+                formatter.write_str(&format("score out of range: {}", *n))
+            }
+        }
+    }
+}
+
+struct Record {
+    name: String
+    score: i64
+}
+
+fn parse_score(text: &str) -> Result<i64, Error> {
+    match text.parse::<i64>() {
+        Ok(value) => {
+            if value < 0 || value > 100 {
+                return Err(Error::OutOfRange(value))
+            }
+            Ok(value)
+        }
+        Err(_) => {
+            Err(Error::NotANumber(text.to_string()))
+        }
+    }
+}
+
+fn parse_record(text: &str) -> Result<Record, Error> {
+    let fields: Vec<&str> = text.split_whitespace().collect()
+    if fields.len() != 2 {
+        return Err(Error::Fields(fields.len()))
+    }
+    if fields[0].len() > 8 {
+        return Err(Error::LongName)
+    }
+    let score = parse_score(fields[1])?
+    Ok(
+        Record {
+            name: fields[0].to_string(),
+            score,
+        },
+    )
+}
+
+fn main() {
+    let mut valid = 0
+    let mut invalid = 0
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        match parse_record(&text) {
+            Ok(record) => {
+                println("ok {} {}", record.name, record.score)
+                valid += 1
+            }
+            Err(why) => {
+                println("error: {why}")
+                invalid += 1
+            }
+        }
+    }
+    println("valid {valid} invalid {invalid}")
+}

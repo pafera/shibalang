@@ -1,0 +1,9 @@
+// A closure parameter is a name (SPEC §5.6); a pattern there is a `W0006`
+// spelling whose fix names it and adds the `let`.
+fn main() {
+    let pairs = Vec::from(&[(1, 2)])
+    let sums: Vec<i32> = pairs.iter().map(fn((a, b)) { *a + *b }).collect()
+    //~ W0006 5:46
+    //~ fix: item
+    let _ = sums
+}

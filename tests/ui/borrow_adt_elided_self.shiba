@@ -1,0 +1,22 @@
+// An output that names no lifetime is elided, so it borrows the receiver: a
+// value built from a temporary cannot outlive the statement.
+
+struct Holder<'a> {
+    t: &'a str
+}
+
+impl<'a> Holder<'a> {
+    fn new(t: &'a str) -> Holder<'a> {
+        Holder { t: t }
+    }
+    fn view(&self) -> Holder {
+        Holder { t: self.t }
+    }
+}
+
+fn main() {
+    let s = "x".to_string()
+    let v = Holder::new(&s).view()
+//~ E0805 19:13
+    println("{}", v.t)
+}

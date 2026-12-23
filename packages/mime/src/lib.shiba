@@ -1,0 +1,212 @@
+//! Extension → MIME type, answered the way `mime_guess::from_path` answers it.
+//!
+//! The table itself is generated (`tools/gen-mime.py`, from `mime_guess`'s
+//! own generated table); this module is only the lookup. The extension rules
+//! are those of Rust's `Path::extension`: a leading dot is part of the name (`.hidden` has no extension),
+//! and only the last dot counts (`a.tar.gz` is `gz`).
+use std::path::Path
+
+use pkg::table
+
+/// What an unknown extension, or none at all, is.
+pub const DEFAULT: &'static str = "application/octet-stream"
+
+/// The MIME type `path`'s extension names, or `None` when it has none or the
+/// table does not know it.
+pub fn from_path(path: &str) -> Option<&'static str> {
+    let name = Path::new(path).file_name()?
+    from_ext(extension_of(name)?)
+}
+
+/// The MIME type for an extension, with or without a leading dot, in any case.
+pub fn from_ext(ext: &str) -> Option<&'static str> {
+    let lowered = ext.strip_prefix(".").unwrap_or(ext).to_ascii_lowercase()
+    for &(candidate, mime) in &table::TABLE {
+        if candidate == lowered {
+            return Some(mime)
+        }
+    }
+    None
+}
+
+/// The MIME type `path`'s extension names, or `application/octet-stream`.
+pub fn first_or_octet_stream(path: &str) -> &'static str {
+    from_path(path).unwrap_or(DEFAULT)
+}
+
+/// The extension `name` carries, by `Path::extension`'s rules.
+pub fn extension_of(name: &str) -> Option<&str> {
+    let dot = name.rfind('.')?
+    if dot == 0 {
+        return None
+    }
+    Some(&name[dot + 1..])
+}
+
+/// A `Content-Type` without its parameters, trimmed and lowercased.
+pub fn essence_of(content_type: &str) -> String {
+    let essence = match content_type.find(';') {
+        Some(at) => &content_type[..at]
+        None => content_type
+    }
+    essence.trim().to_lowercase()
+}
+
+/// `content_type` with the UTF-8 charset a static file server adds to the six types it
+/// treats as text.
+///
+/// Servers conventionally add it, so a served `.txt`
+/// answers `text/plain; charset=utf-8` — and the list is exactly those six
+/// types, not every `text/*`: `text/xml` and `text/javascript` are left alone.
+pub fn with_charset(content_type: &str) -> String {
+    let essence = essence_of(content_type)
+    let texty = match essence.as_str() {
+        "application/javascript" => true
+        "text/html" => true
+        "text/css" => true
+        "text/plain" => true
+        "text/csv" => true
+        "text/tab-separated-values" => true
+        _ => false
+    }
+    if !texty {
+        return content_type.to_string()
+    }
+    format("{content_type}; charset=utf-8")
+}
+
+/// Whether a browser may display this type inline: the usual default disposition, which decides what a plain click does.
+pub fn is_inline_type(content_type: &str) -> bool {
+    let essence = essence_of(content_type)
+    if essence.starts_with("image/") || essence.starts_with("text/") ||
+        essence.starts_with("audio/") ||
+        essence.starts_with("video/") {
+        return true
+    }
+    match essence.as_str() {
+        "application/javascript" => true
+        "application/json" => true
+        "application/wasm" => true
+        "application/xhtml+xml" => true
+        _ => false
+    }
+}
+
+#[test]
+fn the_extension_rules_are_rusts() {
+    assert(first_or_octet_stream("a.TXT") == "text/plain", "an extension is case-insensitive")
+    assert(first_or_octet_stream("/x/y.tar.gz") == "application/gzip", "only the last dot counts")
+    assert(first_or_octet_stream(".hidden") == DEFAULT, "a leading dot is not an extension")
+    assert(first_or_octet_stream("noext") == DEFAULT, "no dot is no extension")
+    assert(first_or_octet_stream("/a/b/") == DEFAULT, "a directory-shaped path has no extension")
+}
+
+#[test]
+fn the_table_is_the_reference_table() {
+    assert(first_or_octet_stream("a.html") == "text/html", "html is text/html")
+    assert(first_or_octet_stream("a.mjs") == "application/javascript", "mjs is not js")
+    assert(first_or_octet_stream("a.js") == "text/javascript", "and js is not mjs")
+    assert(first_or_octet_stream("a.md") == "text/x-markdown", "mime_guess's first answer for md")
+    assert(first_or_octet_stream("a.cbz") == "application/x-cbr", "cbz is a comic book archive")
+    assert(
+        first_or_octet_stream(
+            "a.docx",
+        ) == "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "a long MIME that mime_guess wraps over four lines",
+    )
+    assert(first_or_octet_stream("a.unknownext") == DEFAULT, "unknown falls back")
+}
+
+#[test]
+fn the_charset_goes_on_exactly_six_types() {
+    assert(
+        with_charset("text/plain") == "text/plain; charset=utf-8",
+        "plain text is served as UTF-8",
+    )
+    assert(with_charset("text/html") == "text/html; charset=utf-8", "and so is html")
+    assert(
+        with_charset("application/javascript") == "application/javascript; charset=utf-8",
+        "and javascript, which mime_guess spells without the text/ prefix",
+    )
+    assert(with_charset("text/xml") == "text/xml", "but not xml")
+    assert(
+        with_charset("text/javascript") == "text/javascript",
+        "nor mime_guess's spelling of a .js file",
+    )
+    assert(with_charset("image/png") == "image/png", "nor anything binary")
+}
+
+#[test]
+fn inline_types_are_what_namedfile_displays() {
+    assert(is_inline_type("image/jpeg"), "an image displays")
+    assert(is_inline_type("text/plain"), "text displays")
+    assert(is_inline_type("application/json"), "json displays")
+    assert(!is_inline_type("application/pdf"), "a file server downloads a pdf by default")
+    assert(!is_inline_type("application/zip"), "and a zip")
+}
+
+#[test]
+fn from_path_is_none_when_unknown() {
+    assert(from_path("a.unknownext") == None, "unknown is None")
+    assert(from_path("noext") == None, "no dot is None")
+    assert(from_path(".hidden") == None, "a leading dot is not an extension")
+    assert(from_path("/a/b/") == None, "a directory-shaped path is None")
+    assert(from_path("a.png") == Some("image/png"), "known is Some")
+}
+
+#[test]
+fn from_ext_ignores_case_and_a_leading_dot() {
+    assert(from_ext("PNG") == Some("image/png"), "case-insensitive")
+    assert(from_ext(".Png") == Some("image/png"), "a leading dot is dropped")
+    assert(from_ext("") == None, "empty is None")
+    assert(from_ext("nope") == None, "unknown is None")
+}
+
+#[test]
+fn multi_dot_names_use_the_last_dot() {
+    assert(from_path("a.b.c.JPG") == Some("image/jpeg"), "last dot, any case")
+    assert(from_path("/x.d/y.tar.gz") == Some("application/gzip"), "dots in directories")
+    assert(from_path("a.png.") == None, "a trailing dot is an empty extension")
+}
+
+/// Whether a browser could run this type's contents in-origin, or the type is unknown.
+pub fn is_active(content_type: &str) -> bool {
+    let essence = essence_of(content_type)
+    if essence.is_empty() || essence == "application/octet-stream" || essence.ends_with("+xml") {
+        return true
+    }
+    match essence.as_str() {
+        "text/html" => true
+        "text/xml" => true
+        "application/xml" => true
+        "text/xsl" => true
+        "text/javascript" => true
+        "application/javascript" => true
+        "application/x-javascript" => true
+        "text/ecmascript" => true
+        "application/ecmascript" => true
+        _ => false
+    }
+}
+
+#[test]
+fn active_types_are_detected() {
+    for ct in [
+        "text/html; charset=utf-8",
+        "IMAGE/SVG+XML",
+        "",
+        "application/octet-stream",
+        "text/javascript",
+        "application/x-javascript",
+    ] {
+        assert(is_active(ct), ct)
+    }
+    for ct in ["image/png", "text/plain", "application/pdf", "application/json", "text/css"] {
+        assert(!is_active(ct), ct)
+    }
+}
+
+#[test]
+fn essence_drops_parameters() {
+    assert(essence_of(" Text/HTML ; charset=utf-8") == "text/html", "trimmed, lowered")
+}

@@ -1,0 +1,27 @@
+//! stdout:
+//! true false 13832806255468478464 -1 -1.5
+//! false true 0 1 -0.0
+//! true false 9223372036854775808 -1 -0.0
+//! false true 4611686018427387904 1 -2.0
+//! false true 9218868437227405312 1 -inf
+//! true false 18442240474082181120 -1 -inf
+//! true 2
+//! [NaN, -inf, -1.0, -0.0, 0.0, 2.0, NaN]
+//! 3223322624 1 -1 2.5 true
+//! [-3.0, 0.0, 1.5]
+//! exit: 0
+
+fn main() {
+    for x in [-1.5f64, 0.0, -0.0, 2.0, f64::INFINITY, f64::NEG_INFINITY] {
+        println!("{} {} {} {} {:?}", x.is_sign_negative(), x.is_sign_positive(), x.to_bits(), x.signum(), x.copysign(-1.0));
+    }
+    println!("{} {}", f64::NAN.signum().is_nan(), f64::from_bits(4611686018427387904));
+    let mut v = vec![2.0f64, -0.0, f64::NAN, 0.0, -1.0, f64::NEG_INFINITY, -f64::NAN];
+    v.sort_by(|a, b| a.total_cmp(b));
+    println!("{:?}", v);
+    let y = -2.5f32;
+    println!("{} {} {} {} {}", y.to_bits(), f32::from_bits(1065353216), y.signum(), y.copysign(1.0), y.is_sign_negative());
+    let mut w = vec![1.5f32, -3.0, 0.0];
+    w.sort_by(f32::total_cmp);
+    println!("{:?}", w);
+}

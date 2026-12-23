@@ -1,0 +1,10 @@
+[package]
+name = "usernotify"
+version = "0.1.0"
+description = "macOS user notifications with action buttons, driven through the Objective-C runtime from plain C"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c.shiba_usernotify]
+header = "csrc/shiba_usernotify.h"
+include = ["csrc"]
+sources = ["csrc/shiba_usernotify.c"]

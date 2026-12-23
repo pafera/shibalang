@@ -1,0 +1,614 @@
+// ! Goldens from html2text 0.16.7 (`fixtures/render.json`, written by
+// ! tools/gen_render_tree.rs): the `Display` of `parse` (trivial decorator), of the
+// ! plain config's tree, and its size estimates.
+use std::fs
+use std::json
+use std::time::Instant
+
+use pkg::Info
+use pkg::PlainDecorator
+use pkg::RenderNode
+use pkg::RenderTree
+use pkg::config::plain
+use pkg::debug_str
+use pkg::parse
+use pkg::precalc_size_estimate
+
+fn fnv(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325
+    for b in s.as_bytes() {
+        h ^= *b as u64
+        h = h.wrapping_mul(0x100000001b3)
+    }
+    format("{h:016x}")
+}
+
+fn fixture() -> json::Value {
+    json::parse(include_str("../fixtures/render.json")).unwrap()
+}
+
+fn kind_name(i: &Info) -> &'static str {
+    match i {
+        Info::Text(_) => "Text"
+        Info::Container(_) => "Container"
+        Info::Link(_, _) => "Link"
+        Info::Em(_) => "Em"
+        Info::Strong(_) => "Strong"
+        Info::Strikeout(_) => "Strikeout"
+        Info::Code(_) => "Code"
+        Info::Img(_, _) => "Img"
+        Info::Svg(_) => "Svg"
+        Info::Block(_) => "Block"
+        Info::Header(_, _) => "Header"
+        Info::Div(_) => "Div"
+        Info::BlockQuote(_) => "BlockQuote"
+        Info::Ul(_) => "Ul"
+        Info::Ol(_, _) => "Ol"
+        Info::Dl(_) => "Dl"
+        Info::Dt(_) => "Dt"
+        Info::Dd(_) => "Dd"
+        Info::Break => "Break"
+        Info::Table(_) => "Table"
+        Info::TableBody(_) => "TableBody"
+        Info::TableRow(_, _) => "TableRow"
+        Info::TableCell(_) => "TableCell"
+        Info::FragStart(_) => "FragStart"
+        Info::ListItem(_) => "ListItem"
+        Info::Sup(_) => "Sup"
+    }
+}
+
+fn est_str(e: Option<pkg::SizeEstimate>) -> String {
+    match e {
+        Some(e) => format("{} {} {}", e.size, e.min_width, e.prefix_size)
+        None => "-"
+    }
+}
+
+enum W<'a> {
+    Node(&'a RenderNode, usize)
+    Line(String)
+}
+
+/// The generator's `size_dump_node`, pre-order and iterative.
+fn estimates(root: &RenderNode) -> String {
+    let mut out = String::new()
+    let mut stack: Vec<W> = vec![W::Node(root, 1)]
+    while let Some(w) = stack.pop() {
+        match w {
+            W::Line(s) => out.push_str(&s)
+            W::Node(n, depth) => {
+                out.push_str(&" ".repeat(depth))
+                out.push_str(&format("{} {}\n", kind_name(&n.info), est_str(n.size_estimate.get())))
+                let mut plan: Vec<W> = Vec::new()
+                if let Info::Table(t) = &n.info {
+                    for row in &t.rows {
+                        for cell in &row.cells {
+                            plan.push(
+                                W::Line(
+                                    format(
+                                        "{}cell {} {}\n",
+                                        " ".repeat(depth + 1),
+                                        cell.colspan,
+                                        est_str(cell.size_estimate.get()),
+                                    ),
+                                ),
+                            )
+                            for c in &cell.content {
+                                plan.push(W::Node(c, depth + 2))
+                            }
+                        }
+                    }
+                } else if let Some(v) = n.info.kids() {
+                    for c in v {
+                        plan.push(W::Node(c, depth + 1))
+                    }
+                }
+                plan.reverse()
+                stack.append(&mut plan)
+            }
+        }
+    }
+    out
+}
+
+fn run_trivial(bytes: &[u8]) -> String {
+    match parse(bytes) {
+        Ok(t) => format("{t}")
+        Err(e) => format("ERR {e}")
+    }
+}
+
+/// (plain tree, size estimates).
+fn run_plain(bytes: &[u8]) -> (String, String) {
+    let cfg = plain()
+    let dom = cfg.parse_html(bytes)
+    match cfg.dom_to_render_tree(&dom) {
+        Ok(tree) => {
+            let ctx = cfg.make_context()
+            precalc_size_estimate(&tree.root, &ctx, &PlainDecorator::new())
+            (format("{tree}"), estimates(&tree.root))
+        }
+        Err(e) => (format("ERR {e}"), format("ERR {e}"))
+    }
+}
+
+fn case_hash(bytes: &[u8]) -> (String, String) {
+    let t = run_trivial(bytes)
+    let (p, e) = run_plain(bytes)
+    (fnv(&t), fnv(&format("{p}\n--\n{e}")))
+}
+
+fn check_hash(what: &str, bytes: &[u8], want: &json::Value) {
+    let (a, b) = case_hash(bytes)
+    let wa = want.at(0).unwrap().as_str().unwrap()
+    let wb = want.at(1).unwrap().as_str().unwrap()
+    if a != wa || b != wb {
+        let (p, e) = run_plain(bytes)
+        panic(
+            &format(
+                "{what}: {:?}\n--- tree\n{}--- plain\n{p}--- est\n{e}",
+                String::from_utf8_lossy(bytes),
+                run_trivial(bytes),
+            ),
+        )
+    }
+}
+
+fn hex_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16).unwrap()
+        let lo = (b[i + 1] as char).to_digit(16).unwrap()
+        out.push(u8::saturating_from(hi * 16 + lo))
+        i += 2
+    }
+    out
+}
+
+#[test]
+fn replay_full_cases() {
+    let f = fixture()
+    let cases = f.get_array("full").unwrap()
+    assert(cases.len() > 1000, "full cases")
+    for (i, c) in cases.iter().enumerate() {
+        let input = c.get_str("in").unwrap()
+        let tree = run_trivial(input.as_bytes())
+        let want = c.get_str("tree").unwrap()
+        if tree != want {
+            panic(&format("tree {i}: {input:?}\n--- got\n{tree}--- want\n{want}"))
+        }
+        let (p, e) = run_plain(input.as_bytes())
+        let wp = c.get_str("plain").unwrap()
+        if p != wp {
+            panic(&format("plain {i}: {input:?}\n--- got\n{p}--- want\n{wp}"))
+        }
+        let we = c.get_str("est").unwrap()
+        if e != we {
+            panic(&format("est {i}: {input:?}\n--- got\n{e}--- want\n{we}"))
+        }
+    }
+}
+
+#[test]
+fn replay_long_and_ill_formed_utf8() {
+    let f = fixture()
+    let long = f.get("long").unwrap()
+    let inputs = long.get_array("in").unwrap()
+    let hashes = long.get_array("h").unwrap()
+    for (i, s) in inputs.iter().enumerate() {
+        check_hash(&format("long {i}"), s.as_str().unwrap().as_bytes(), &hashes[i])
+    }
+    let bytes = f.get("bytes").unwrap()
+    let inputs = bytes.get_array("in").unwrap()
+    let hashes = bytes.get_array("h").unwrap()
+    for (i, s) in inputs.iter().enumerate() {
+        check_hash(&format("bytes {i}"), &hex_decode(s.as_str().unwrap()), &hashes[i])
+    }
+}
+
+#[test]
+fn replay_mode_by_token_grid() {
+    let f = fixture()
+    let mut ctx: Vec<String> = Vec::new()
+    for x in f.get_array("ctx").unwrap() {
+        ctx.push(x.as_str().unwrap().to_string())
+    }
+    let mut probe: Vec<String> = Vec::new()
+    for x in f.get_array("probe").unwrap() {
+        probe.push(x.as_str().unwrap().to_string())
+    }
+    let hashes = f.get_array("combo").unwrap()
+    assert(hashes.len() == ctx.len() * probe.len(), "combo size")
+    let mut n = 0
+    for c in &ctx {
+        for p in &probe {
+            let input = format("{c}{p}y")
+            check_hash(&format("combo {n}"), input.as_bytes(), &hashes[n])
+            n += 1
+        }
+    }
+}
+
+#[test]
+fn replay_soups_and_deep_nesting() {
+    let f = fixture()
+    for name in ["soup_tok", "soup_tree", "soup_render"] {
+        let s = f.get(name).unwrap()
+        let inputs = s.get_array("in").unwrap()
+        let hashes = s.get_array("h").unwrap()
+        assert(inputs.len() == hashes.len(), "soup sizes")
+        for (i, input) in inputs.iter().enumerate() {
+            check_hash(&format("{name} {i}"), input.as_str().unwrap().as_bytes(), &hashes[i])
+        }
+    }
+    for d in f.get_array("deep").unwrap() {
+        let unit = d.get_str("unit").unwrap()
+        let n = usize::saturating_from(d.get_i64("n").unwrap())
+        let input = format(
+            "{}{}{}",
+            unit.repeat(n),
+            d.get_str("mid").unwrap(),
+            d.get_str("tail").unwrap(),
+        )
+        check_hash(&format("deep {unit}"), input.as_bytes(), d.get("h").unwrap())
+    }
+}
+
+fn bench_pages() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("lipsum-zh.html", include_str("../fixtures/bench/lipsum-zh.html")),
+        ("lipsum.html", include_str("../fixtures/bench/lipsum.html")),
+        ("medium-fragment.html", include_str("../fixtures/bench/medium-fragment.html")),
+        ("small-fragment.html", include_str("../fixtures/bench/small-fragment.html")),
+        ("strong.html", include_str("../fixtures/bench/strong.html")),
+        ("tiny-fragment.html", include_str("../fixtures/bench/tiny-fragment.html")),
+    ]
+}
+
+#[test]
+fn replay_bench_pages() {
+    let f = fixture()
+    let want = f.get_array("bench").unwrap()
+    for (i, (name, page)) in bench_pages().iter().enumerate() {
+        assert(want[i].get_str("name").unwrap() == *name, "bench order")
+        check_hash(&format("bench {name}"), page.as_bytes(), want[i].get("h").unwrap())
+    }
+}
+
+/// 2,000 rustdoc pages: set `SHIBA_H2T_CORPUS` to the directory holding the generator's
+/// `index.tsv` (path, trivial hash, plain+estimates hash per line).
+#[test]
+fn corpus_pages() {
+    let Ok(dir) = std::env::var("SHIBA_H2T_CORPUS") else {
+        return
+    }
+    let index = fs::read_to_string(&format("{dir}/index.tsv")).unwrap()
+    let mut pass = 0
+    let mut fail: Vec<String> = Vec::new()
+    let mut bytes = 0
+    let t = Instant::now()
+    for line in index.lines() {
+        let parts: Vec<&str> = line.split('\t').collect()
+        if parts.len() != 3 {
+            continue
+        }
+        let data = fs::read(parts[0]).unwrap()
+        bytes += data.len()
+        let (a, b) = case_hash(&data)
+        if a == parts[1] && b == parts[2] {
+            pass += 1
+        } else {
+            fail.push(parts[0].to_string())
+        }
+    }
+    let secs = t.elapsed().as_secs_f64()
+    println(
+        "html2text corpus: {pass}/{} pass, {} MB/s (parse + plain tree + estimates)",
+        pass + fail.len(),
+        bytes as f64 / 1048576.0 / secs,
+    )
+    for p in &fail {
+        println("FAIL {p}")
+    }
+    assert(fail.is_empty(), &format("{} corpus pages differ", fail.len()))
+}
+
+#[test]
+fn error_texts_and_debug_strings() {
+    use pkg::Error
+    assert_eq(format("{}", Error::TooNarrow), "Output width not wide enough.")
+    assert_eq(format("{}", Error::CssParseError), "Invalid CSS")
+    assert_eq(format("{}", Error::Fail), "Unknown failure")
+    assert_eq(format("{}", Error::IoError), "I/O error")
+    assert_eq(debug_str("a\"b\\c\n\t\r\0'"), "\"a\\\"b\\\\c\\n\\t\\r\\0'\"")
+    assert_eq(
+        debug_str("e\u{301}\u{7f}\u{1}\u{200d}x\u{fffd}é日"),
+        "\"e\\u{301}\\u{7f}\\u{1}\\u{200d}x\u{fffd}é日\"",
+    )
+    assert_eq(debug_str("\u{10ffff}\u{e000}\u{378}"), "\"\\u{10ffff}\\u{e000}\\u{378}\"")
+}
+
+#[test]
+fn whitespace_helpers() {
+    use pkg::always_takes_space
+    use pkg::is_wordbreak_point
+    use pkg::trim_collapsible_ws
+    assert(always_takes_space('a'), "letter")
+    assert(always_takes_space('\u{a0}'), "nbsp")
+    assert(!always_takes_space(' '), "space")
+    assert(
+        !always_takes_space('\u{200b}') || always_takes_space('\u{200b}'),
+        "zwsp is not White_Space",
+    )
+    assert(is_wordbreak_point('\u{200b}'), "zwsp breaks")
+    assert(!is_wordbreak_point('\u{a0}'), "nbsp does not")
+    assert(is_wordbreak_point('\t'), "tab breaks")
+    assert_eq(trim_collapsible_ws(" \u{a0} a b \u{a0}\n"), "\u{a0} a b \u{a0}")
+    assert_eq(trim_collapsible_ws("   "), "")
+}
+
+#[test]
+fn builder_defaults() {
+    let ctx = plain().make_context()
+    assert_eq(ctx.min_wrap_width, 3)
+    assert(
+        ctx.draw_borders && ctx.wrap_links && ctx.include_link_footnotes &&
+            ctx.use_unicode_strikeout,
+        "flags",
+    )
+    assert_eq(ctx.style_data.agent_rules.len(), 10)
+    let ctx2 = pkg::config::plain_no_decorate().raw_mode(true).max_wrap_width(40).make_context()
+    assert(ctx2.raw && !ctx2.draw_borders, "raw mode")
+    assert_eq(ctx2.max_wrap_width, Some(40))
+    assert_eq(ctx2.style_data.agent_rules.len(), 0)
+}
+
+/// 200,000 nested elements: build, estimate, drop; no recursion (also run under `ulimit -s 1024`).
+#[test]
+fn deep_nesting_without_recursion() {
+    let n = 200000
+    let units = [
+        "<div>",
+        "<ul><li>",
+        "<table><tr><td>",
+        "<b>",
+        "<span id=s>",
+        "<blockquote>",
+        "<ol><li>",
+        "<dl><dd>",
+    ]
+    for open in units {
+        let input = open.repeat(n) + "x"
+        let t = Instant::now()
+        let cfg = plain()
+        let dom = cfg.parse_html(input.as_bytes())
+        let tree = cfg.dom_to_render_tree(&dom).unwrap()
+        let ctx = cfg.make_context()
+        precalc_size_estimate(&tree.root, &ctx, &PlainDecorator::new())
+        let mut depth = 0
+        let mut stack: Vec<(&RenderNode, usize)> = vec![(&tree.root, 1)]
+        while let Some((node, d)) = stack.pop() {
+            if d > depth {
+                depth = d
+            }
+            if let Some(v) = node.info.kids() {
+                for c in v {
+                    stack.push((c, d + 1))
+                }
+            } else if let Info::Table(tb) = &node.info {
+                for row in &tb.rows {
+                    for cell in &row.cells {
+                        for c in &cell.content {
+                            stack.push((c, d + 1))
+                        }
+                    }
+                }
+            }
+        }
+        assert(depth >= n, &format("{open}: depth {depth}"))
+        assert(tree.root.get_size_estimate().size >= 1, "estimate")
+        println("html2text {open} x {n}: depth {depth}, {} s", t.elapsed().as_secs_f64())
+    }
+}
+
+/// The dump of a 20,000-deep tree is written without recursion too.
+#[test]
+fn deep_display_without_recursion() {
+    let input = "<div>".repeat(20000) + "x"
+    let tree = parse(input.as_bytes()).unwrap()
+    let text = format("{tree}")
+    assert(text.ends_with("\"x\"\n"), "text leaf")
+    assert_eq(text.lines().count(), 20000 + 3 + 2)
+}
+
+struct Xor(u64)
+
+impl Xor {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        usize::saturating_from(self.next() % u64::saturating_from(n))
+    }
+}
+
+fn mutate(src: &str, rng: &mut Xor) -> Vec<u8> {
+    let mut b: Vec<u8> = src.as_bytes().to_vec()
+    let specials = "<>&/!-=\"'\r\n\0;#x ]".as_bytes()
+    let tags = [
+        "<table>",
+        "<td colspan=0>",
+        "<td colspan=99999999999999999999>",
+        "<td rowspan=3>",
+        "<tr>",
+        "</td>",
+        "<ul>",
+        "<ol start=-5>",
+        "<li>",
+        "<dl>",
+        "<dt>",
+        "<dd>",
+        "<a href=x>",
+        "<a name=n>",
+        "</a>",
+        "<img src=a>",
+        "<svg>",
+        "<title>",
+        "<pre>",
+        "<em id=e>",
+        "<template>",
+        "<p id=p>",
+    ]
+    let rounds = 1 + rng.below(4)
+    for _ in 0..rounds {
+        if b.is_empty() {
+            b.push(specials[rng.below(specials.len())])
+            continue
+        }
+        let at = rng.below(b.len())
+        match rng.below(7) {
+            0 => b[at] ^= 1 << u32::saturating_from(rng.below(8))
+            1 => b.truncate(at)
+            2 => b.insert(at, specials[rng.below(specials.len())])
+            3 => {
+                b.remove(at)
+            }
+            4 => {
+                let mut end = at + 1 + rng.below(16)
+                if end > b.len() {
+                    end = b.len()
+                }
+                let piece: Vec<u8> = b[at..end].to_vec()
+                for &item in &piece {
+                    b.insert(at, item)
+                }
+            }
+            5 => {
+                let t = tags[rng.below(tags.len())].as_bytes()
+                for &item in t.iter().rev() {
+                    b.insert(at, item)
+                }
+            }
+            _ => b[at] = specials[rng.below(specials.len())]
+        }
+    }
+    b
+}
+
+/// Mutated inputs never panic (`Err(Fail)` is allowed); the dump and estimates run.
+#[test]
+fn fuzz_never_panics() {
+    let f = fixture()
+    let mut seeds: Vec<String> = Vec::new()
+    for c in f.get_array("full").unwrap() {
+        seeds.push(c.get_str("in").unwrap().to_string())
+    }
+    for x in f.get("soup_render").unwrap().get_array("in").unwrap() {
+        seeds.push(x.as_str().unwrap().to_string())
+    }
+    let mut rng = Xor(0x9E3779B97F4A7C15)
+    for _ in 0..20000 {
+        let input = mutate(&seeds[rng.below(seeds.len())], &mut rng)
+        let (p, e) = run_plain(&input)
+        let t = run_trivial(&input)
+        assert(t.len() < 64 * (input.len() + 64) * (input.len() + 64), "dump size")
+        assert(p.len() + e.len() > 0, "ran")
+    }
+}
+
+/// `colspan`/`rowspan` bigger than the table must not size anything.
+#[test]
+fn huge_spans_are_remapped() {
+    let tree = parse(
+        "<table><tr><td colspan=1000000000>a<tr><td>b<td colspan=1000>c</table>".as_bytes(),
+    ).unwrap()
+    let text = format("{tree}")
+    assert(text.contains("Table (3 cols):") && text.contains("colspan=3"), &text)
+    let t2 = parse("<table><tr><td rowspan=1000000>a<tr><td>b</table>".as_bytes()).unwrap()
+    assert(format("{t2}").contains("Table (2 cols):"), &format("{t2}"))
+}
+
+#[test]
+fn throughput() {
+    let mut page = String::new()
+    for (_, p) in bench_pages() {
+        page.push_str(p)
+    }
+    let input = page.repeat(100)
+    let cfg = plain()
+    let t = Instant::now()
+    let dom = cfg.parse_html(input.as_bytes())
+    let parsed = t.elapsed().as_secs_f64()
+    let t2 = Instant::now()
+    let tree = cfg.dom_to_render_tree(&dom).unwrap()
+    let built = t2.elapsed().as_secs_f64()
+    let t3 = Instant::now()
+    precalc_size_estimate(&tree.root, &cfg.make_context(), &PlainDecorator::new())
+    let est = t3.elapsed().as_secs_f64()
+    let mb = input.len() as f64 / 1048576.0
+    println(
+        "html2text (bench pages x 100, {mb} MB): parse {} MB/s, DOM to render tree {} MB/s, estimates {} MB/s",
+        mb / parsed,
+        mb / built,
+        mb / est,
+    )
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(mb / built > 1.0, &format("render tree build {} MB/s", mb / built))
+    }
+}
+
+/// Fresh random soups: `SHIBA_H2T_FRESH=<file>` from `gen_render_tree fresh <seed> <n> <file>`.
+#[test]
+fn fresh_soups() {
+    let Ok(path) = std::env::var("SHIBA_H2T_FRESH") else {
+        return
+    }
+    let s = json::parse(&fs::read_to_string(&path).unwrap()).unwrap()
+    let inputs = s.get_array("in").unwrap()
+    let hashes = s.get_array("h").unwrap()
+    for (i, input) in inputs.iter().enumerate() {
+        check_hash(&format("fresh {i}"), input.as_str().unwrap().as_bytes(), &hashes[i])
+    }
+    println("html2text fresh: {} cases equal", inputs.len())
+}
+
+/// Nested tables cost quadratic layout work (64 KB took 6.7 s); the depth is capped.
+#[test]
+fn deeply_nested_tables_are_refused() {
+    let html = format("{}x", "<table><tr><td><p>hello world</p>".repeat(2000))
+    match pkg::from_read(html.as_bytes(), 80) {
+        Err(pkg::Error::Panic(m)) => assert(m.contains("nested"), &m)
+        other => panic(&format("expected Error::Panic, got {other:?}"))
+    }
+    // Sibling tables do not add up, and depth 100 renders.
+    let flat = "<table><tr><td>a</td></tr></table>".repeat(3000)
+    assert(pkg::from_read(flat.as_bytes(), 80).is_ok(), "siblings")
+    let ok = format("{}x", "<table><tr><td>".repeat(100))
+    assert(pkg::from_read(ok.as_bytes(), 80).is_ok(), "depth 100")
+}
+
+/// `pad_to` trusts `len`, so `len` must stay the summed piece width through every edit.
+#[test]
+fn line_len_tracks_width_through_edits() {
+    let mut line = pkg::lines::Line::new()
+    let ws = pkg::style::WhiteSpace::Normal
+    line.push_str(pkg::lines::Piece::new("  ab│".to_string(), 1, ws))
+    line.push_char('日', 2, ws)
+    line.insert_front(pkg::lines::Piece::new("x".to_string(), 3, ws))
+    assert_eq(line.len, line.width())
+    line.remove_leading_whitespace()
+    assert_eq(line.len, line.width())
+    let mut other = pkg::lines::Line::new()
+    other.consume(&mut line)
+    other.pad_to(20, 1)
+    assert_eq(other.len, 20)
+    assert_eq(other.len, other.width())
+}

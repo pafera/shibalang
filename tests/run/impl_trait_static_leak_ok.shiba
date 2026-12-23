@@ -1,0 +1,35 @@
+//! wasm: skip threads (a P0007 stub on wasm32-wasip1)
+//! stdout:
+//! 1 3
+// The nearest sound programs: a trait's `-> impl Trait` that names
+// `Send + Static`, and a fn's whose hidden type owns what it holds.
+use std::marker::Static
+use std::thread
+
+trait Mk {
+    fn mk(&self) -> impl Fn() -> i64 + Send + Static
+}
+
+struct S {}
+
+impl Mk for S {
+    fn mk(&self) -> impl Fn() -> i64 + Send + Static {
+        let n = 1
+        move fn() { n }
+    }
+}
+
+fn go<T>(t: T) -> i64 where T: Mk {
+    let f = t.mk()
+    thread::spawn(f).join().unwrap()
+}
+
+fn owned(s: String) -> impl Fn() -> usize {
+    move fn() { s.len() }
+}
+
+fn main() {
+    let f = owned("abc")
+    let n = thread::spawn(f).join().unwrap()
+    println("{} {n}", go(S {}))
+}

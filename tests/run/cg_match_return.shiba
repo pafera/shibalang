@@ -1,0 +1,47 @@
+//! stdout:
+//! some 5
+//! none
+//! 1 2
+//! 6 6
+//! exit: 0
+enum Color {
+    Red
+    Green
+}
+
+fn pick(c: Color) -> i32 {
+    match c {
+        Color::Red => {
+            1
+        }
+        Color::Green => {
+            2
+        }
+    }
+}
+
+fn main() {
+    let x = 5
+    let o: Option<&i32> = Some(&x)
+    match o {
+        Some(v) => {
+            println("some {}", *v)
+        }
+        None => {
+            println("none")
+        }
+    }
+    let n: Option<&i32> = None
+    match n {
+        Some(v) => {
+            println("some {}", *v)
+        }
+        None => {
+            println("none")
+        }
+    }
+    println("{} {}", pick(Color::Red), pick(Color::Green))
+    let s = "héllo"
+    let b = s.as_bytes()
+    println("{} {}", b.len(), s.len())
+}

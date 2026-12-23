@@ -1,0 +1,45 @@
+// `Arc<dyn Trait>` owns its value (`'static`), needs an object-safe
+// trait and a type implementing it, as `Box<dyn Trait>` does.
+
+use std::sync::Arc
+
+trait Name {
+    fn name(&self) -> String
+}
+
+trait Make {
+    fn make() -> Self
+}
+
+struct View<'a> {
+    text: &'a String
+}
+
+impl<'a> Name for View<'a> {
+    fn name(&self) -> String {
+        self.text.clone()
+    }
+}
+
+struct Plain {}
+
+impl Make for Plain {
+    fn make() -> Plain {
+        Plain {}
+    }
+}
+
+fn shared(text: &String) -> Arc<dyn Name> {
+    Arc::new(View { text })
+//~ E0805 33:5
+}
+
+fn not_object() -> Arc<dyn Make> {
+    Arc::new(Plain {}) //~ E0743 38:5
+}
+
+fn wrong() -> Arc<dyn Name> {
+    Arc::new(Plain {}) //~ E0710 42:5
+}
+
+fn main() {}

@@ -1,0 +1,2291 @@
+// ! The parser, the compiler and the Pike VM.
+use std::intrinsics
+use std::mem
+
+use pkg::Captures
+use pkg::Error
+use pkg::Match
+use pkg::literal::holds
+use pkg::literal::holds_any
+use pkg::literal::required_class
+use pkg::literal::required_literal
+use pkg::unicode::CASE_FOLD
+use pkg::unicode::DIGIT_RANGES
+use pkg::unicode::PROPERTIES
+use pkg::unicode::PROPERTY_RANGES
+use pkg::unicode::PROPERTY_VALUES
+use pkg::unicode::Property
+use pkg::unicode::SPACE_RANGES
+use pkg::unicode::WORD_RANGES
+
+/// A repetition with no upper bound.
+const UNBOUNDED: u32 = 4294967295
+
+/// The largest count `{m,n}` accepts.
+const MAX_COUNT: u32 = 1000
+
+/// What one NFA state costs, as regex-automata sizes `State`.
+const STATE_BYTES: u64 = 32
+
+/// What a split, a jump or a save costs: one state.
+const INST_BYTES: u64 = STATE_BYTES
+
+/// What one copy of a named class costs in the builder, as `regex` 1.12.4
+/// charges it: `\d`, `\w`, `\s` and their negations, in that order.
+const NAMED_COSTS: [u64; 6] = [5116, 49940, 680, 12736, 46536, 1924]
+
+/// `.`: every scalar, measured the same way.
+const ANY_BYTES: u64 = 1000
+
+/// The node kinds of the parsed tree.
+const KIND_EMPTY: u32 = 0
+
+/// One byte.
+const KIND_LITERAL: u32 = 1
+
+/// `.`
+const KIND_ANY: u32 = 2
+
+/// A char set.
+const KIND_CLASS: u32 = 3
+
+/// A sequence.
+const KIND_CONCAT: u32 = 4
+
+/// Alternatives.
+const KIND_ALTERNATE: u32 = 5
+
+/// A repetition.
+const KIND_REPEAT: u32 = 6
+
+/// A capturing group.
+const KIND_GROUP: u32 = 7
+
+/// A zero-width assertion.
+const KIND_ASSERT: u32 = 8
+
+/// `^`
+const ASSERT_START_LINE: u32 = 0
+
+/// `$`
+const ASSERT_END_LINE: u32 = 1
+
+/// `\A`
+const ASSERT_START_TEXT: u32 = 2
+
+/// `\z`
+const ASSERT_END_TEXT: u32 = 3
+
+/// `\b`
+const ASSERT_WORD: u32 = 4
+
+/// `\B`
+const ASSERT_NOT_WORD: u32 = 5
+
+/// `(?i)`
+const FLAG_I: u32 = 1
+
+/// `(?m)`
+const FLAG_M: u32 = 2
+
+/// `(?s)`
+const FLAG_S: u32 = 4
+
+/// `(?x)`
+const FLAG_X: u32 = 8
+
+/// The instruction kinds.
+const INST_CHAR: u32 = 0
+
+/// A continuation byte of a char a class matched.
+const INST_CONT: u32 = 1
+
+/// A char set: ASCII bits, then non-ASCII ranges.
+const INST_CLASS: u32 = 2
+
+/// Fork: `a` first, then `b`.
+const INST_SPLIT: u32 = 3
+
+/// Jump to `a`.
+const INST_JMP: u32 = 4
+
+/// Record the position in slot `index`.
+const INST_SAVE: u32 = 5
+
+/// A zero-width assertion.
+const INST_ASSERT: u32 = 6
+
+/// The end of the program.
+const INST_MATCH: u32 = 7
+
+/// One node of the parsed tree.
+struct Node {
+    kind: u32
+    byte: u32
+    class: Vec<u8>
+    /// Non-ASCII code-point ranges, `lo, hi` pairs.
+    ranges: Vec<u32>
+    kids: Vec<usize>
+    min: u32
+    max: u32
+    greedy: bool
+    index: u32
+}
+
+/// A recursive-descent parser over the pattern's bytes.
+struct Parser {
+    pattern: Vec<u8>
+    at: usize
+    nodes: Vec<Node>
+    /// What one copy of each node's class costs, parallel to `nodes`; 0 means
+    /// `size` has to estimate it.
+    costs: Vec<u64>
+    groups: u32
+    names: Vec<String>
+    names_at: Vec<u32>
+    failed: bool
+    message: String
+    /// How many groups are open, and how many may be.
+    depth: u32
+    nest_limit: u32
+    /// An inline `(?flags)` just read: the enclosing concatenation takes
+    /// `new_flags` from here on.
+    flags_changed: bool
+    new_flags: u32
+}
+
+impl Parser {
+    fn new(pattern: &str, nest_limit: u32) -> Parser {
+        Parser {
+            pattern: pattern.as_bytes().to_vec(),
+            at: 0,
+            nodes: Vec::new(),
+            costs: Vec::new(),
+            groups: 0,
+            names: Vec::new(),
+            names_at: Vec::new(),
+            failed: false,
+            message: String::new(),
+            depth: 0,
+            nest_limit,
+            flags_changed: false,
+            new_flags: 0,
+        }
+    }
+    fn fail(&mut self, message: &str) {
+        if !self.failed {
+            self.failed = true
+            self.message = message.to_string()
+        }
+    }
+    fn push(&mut self, node: Node) -> usize {
+        self.nodes.push(node)
+        self.costs.push(0)
+        self.nodes.len() - 1
+    }
+    fn parse(&mut self) -> Result<usize, Error> {
+        let root = self.alternation(0)
+        self.skip_space(0)
+        if !self.failed && self.at < self.pattern.len() {
+            self.fail("an unbalanced `)`")
+        }
+        if self.failed {
+            return Err(Error::new(&self.message))
+        }
+        Ok(root)
+    }
+    fn peek(&self) -> u32 {
+        if self.at >= self.pattern.len() {
+            return 4294967295
+        }
+        self.pattern[self.at] as u32
+    }
+    /// Skip whitespace and `#` comments in extended mode.
+    fn skip_space(&mut self, flags: u32) {
+        if (flags & FLAG_X) == 0 {
+            return
+        }
+        loop {
+            if self.at >= self.pattern.len() {
+                return
+            }
+            let byte = self.pattern[self.at]
+            if byte == b' ' || byte == 9 || byte == 10 || byte == 13 {
+                self.at += 1
+                continue
+            }
+            if byte == b'#' {
+                while self.at < self.pattern.len() && self.pattern[self.at] != 10 {
+                    self.at += 1
+                }
+                continue
+            }
+            return
+        }
+    }
+    fn alternation(&mut self, flags: u32) -> usize {
+        // An inline flag holds to the end of the group, across `|`.
+        let mut current = flags
+        let mut kids = Vec::new()
+        kids.push(self.concat(&mut current))
+        while !self.failed && self.peek() == 124 {
+            self.at += 1
+            kids.push(self.concat(&mut current))
+        }
+        if kids.len() == 1 {
+            return kids[0]
+        }
+        self.push(
+            Node {
+                kind: KIND_ALTERNATE,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids,
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    fn concat(&mut self, flags: &mut u32) -> usize {
+        let mut kids = Vec::new()
+        loop {
+            self.skip_space(*flags)
+            if self.failed || self.at >= self.pattern.len() {
+                break
+            }
+            let byte = self.pattern[self.at]
+            if byte == b'|' || byte == b')' {
+                break
+            }
+            let atom = self.repeated(*flags)
+            if self.flags_changed {
+                self.flags_changed = false
+                *flags = self.new_flags
+            }
+            kids.push(atom)
+        }
+        if kids.len() == 0 {
+            return self.push(
+                Node {
+                    kind: KIND_EMPTY,
+                    byte: 0,
+                    class: Vec::new(),
+                    ranges: Vec::new(),
+                    kids: Vec::new(),
+                    min: 0,
+                    max: 0,
+                    greedy: true,
+                    index: 0,
+                },
+            )
+        }
+        if kids.len() == 1 {
+            return kids[0]
+        }
+        self.push(
+            Node {
+                kind: KIND_CONCAT,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids,
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    fn repeated(&mut self, flags: u32) -> usize {
+        let mut atom = self.atom(flags)
+        if self.failed {
+            return atom
+        }
+        loop {
+            let byte = self.peek()
+            let mut min = 0
+            let mut max = 0
+            let mut counted = false
+            if byte == 42 {
+                min = 0
+                max = UNBOUNDED
+                self.at += 1
+            } else if byte == 43 {
+                min = 1
+                max = UNBOUNDED
+                self.at += 1
+            } else if byte == 63 {
+                min = 0
+                max = 1
+                self.at += 1
+            } else if byte == 123 {
+                let save = self.at
+                self.at += 1
+                let low = self.number()
+                let mut high = low
+                if self.peek() == 44 && low >= 0 {
+                    self.at += 1
+                    if self.peek() == 125 {
+                        high = UNBOUNDED as i64
+                    } else {
+                        high = self.number()
+                    }
+                }
+                if low == -2 || high == -2 {
+                    self.fail("a repetition count is above 1000")
+                    return atom
+                }
+                if low < 0 || high < 0 || self.peek() != 125 {
+                    // Not a count: the `{` is a literal.
+                    self.at = save
+                    return atom
+                }
+                self.at += 1
+                min = low as u32
+                max = high as u32
+                counted = true
+                if max != UNBOUNDED && max < min {
+                    self.fail("a repetition ends before it starts")
+                    return atom
+                }
+            } else {
+                return atom
+            }
+            let _ = counted
+            let mut greedy = true
+            if self.peek() == 63 {
+                greedy = false
+                self.at += 1
+            }
+            let wrapped = self.push(
+                Node {
+                    kind: KIND_REPEAT,
+                    byte: 0,
+                    class: Vec::new(),
+                    ranges: Vec::new(),
+                    kids: Vec::from(&[atom]),
+                    min,
+                    max,
+                    greedy,
+                    index: 0,
+                },
+            )
+            // A counted repetition may follow a repetition: `a{2}{3}` is
+            // `(a{2}){3}`, as Rust parses it.
+            if self.peek() != 123 {
+                return wrapped
+            }
+            atom = wrapped
+        }
+    }
+    /// A repetition count: -1 for no digits, -2 for one above `MAX_COUNT`.
+    fn number(&mut self) -> i64 {
+        let mut value: i64 = 0
+        let mut any = false
+        while self.at < self.pattern.len() {
+            let byte = self.pattern[self.at]
+            if byte < b'0' || byte > b'9' {
+                break
+            }
+            value = value * 10 + (byte - 48) as i64
+            if value > MAX_COUNT as i64 {
+                return -2
+            }
+            any = true
+            self.at += 1
+        }
+        if !any {
+            return -1
+        }
+        value
+    }
+    fn atom(&mut self, flags: u32) -> usize {
+        self.skip_space(flags)
+        if self.at >= self.pattern.len() {
+            return self.empty()
+        }
+        let byte = self.pattern[self.at]
+        self.at += 1
+        if byte == b'(' {
+            if self.depth >= self.nest_limit {
+                self.fail("groups nest deeper than the nest limit")
+                return self.empty()
+            }
+            self.depth += 1
+            let node = self.group(flags)
+            self.depth -= 1
+            return node
+        }
+        if byte == b'[' {
+            return self.class(flags)
+        }
+        if byte == b'.' {
+            let node = self.push(
+                Node {
+                    kind: KIND_ANY,
+                    byte: 0,
+                    class: Vec::new(),
+                    ranges: Vec::new(),
+                    kids: Vec::new(),
+                    min: flags,
+                    max: 0,
+                    greedy: true,
+                    index: 0,
+                },
+            )
+            self.costs[node] = ANY_BYTES
+            return node
+        }
+        if byte == b'^' {
+            return self.assert(ASSERT_START_LINE, flags)
+        }
+        if byte == b'$' {
+            return self.assert(ASSERT_END_LINE, flags)
+        }
+        if byte == b'\\' {
+            return self.escape(flags)
+        }
+        if byte == b'*' || byte == b'+' || byte == b'?' {
+            self.fail("a repetition has nothing to repeat")
+            return self.empty()
+        }
+        if byte >= 128 {
+            let value = self.char_from(byte)
+            return self.char_literal(value, flags)
+        }
+        self.literal(byte, flags)
+    }
+    fn empty(&mut self) -> usize {
+        self.push(
+            Node {
+                kind: KIND_EMPTY,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    fn assert(&mut self, kind: u32, flags: u32) -> usize {
+        self.push(
+            Node {
+                kind: KIND_ASSERT,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids: Vec::new(),
+                min: flags,
+                max: 0,
+                greedy: true,
+                index: kind,
+            },
+        )
+    }
+    /// The rest of the char whose first byte `lead` was just read.
+    fn char_from(&mut self, lead: u8) -> u32 {
+        let mut length = 2
+        let mut value = lead as u32 & 31
+        if lead >= 240 {
+            length = 4
+            value = lead as u32 & 7
+        } else if lead >= 224 {
+            length = 3
+            value = lead as u32 & 15
+        }
+        let mut i = 1
+        while i < length && self.at < self.pattern.len() {
+            value = (value << 6) | (self.pattern[self.at] as u32 & 63)
+            self.at += 1
+            i += 1
+        }
+        value
+    }
+    /// The char `value`: a folded class when the flags ask for one, else the
+    /// byte literals of its encoding.
+    fn char_literal(&mut self, value: u32, flags: u32) -> usize {
+        if value < 128 {
+            return self.literal(value as u8, flags)
+        }
+        if (flags & FLAG_I) != 0 {
+            let (class, ranges) = fold_node(value)
+            return self.push(
+                Node {
+                    kind: KIND_CLASS,
+                    byte: 0,
+                    class,
+                    ranges,
+                    kids: Vec::new(),
+                    min: 0,
+                    max: 0,
+                    greedy: true,
+                    index: 0,
+                },
+            )
+        }
+        let bytes = encode(value)
+        let mut kids = Vec::new()
+        for &byte in &bytes {
+            kids.push(
+                self.push(
+                    Node {
+                        kind: KIND_LITERAL,
+                        byte: byte as u32,
+                        class: Vec::new(),
+                        ranges: Vec::new(),
+                        kids: Vec::new(),
+                        min: 0,
+                        max: 0,
+                        greedy: true,
+                        index: 0,
+                    },
+                ),
+            )
+        }
+        self.push(
+            Node {
+                kind: KIND_CONCAT,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids,
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    fn literal(&mut self, byte: u8, flags: u32) -> usize {
+        if (flags & FLAG_I) != 0 {
+            let (class, ranges) = fold_node(byte as u32)
+            return self.push(
+                Node {
+                    kind: KIND_CLASS,
+                    byte: 0,
+                    class,
+                    ranges,
+                    kids: Vec::new(),
+                    min: 0,
+                    max: 0,
+                    greedy: true,
+                    index: 0,
+                },
+            )
+        }
+        self.push(
+            Node {
+                kind: KIND_LITERAL,
+                byte: byte as u32,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    fn group(&mut self, flags: u32) -> usize {
+        let mut inner_flags = flags
+        let mut capturing = true
+        let mut name = String::new()
+        if self.peek() == 63 {
+            self.at += 1
+            let next = self.peek()
+            if next == 58 {
+                self.at += 1
+                capturing = false
+            } else if next == 80 || next == 60 {
+                self.at += 1
+                if next == 80 {
+                    if self.peek() != 60 {
+                        self.fail("`(?P` needs a name in `<…>`")
+                        return self.empty()
+                    }
+                    self.at += 1
+                }
+                let start = self.at
+                while self.at < self.pattern.len() && self.pattern[self.at] != b'>' {
+                    self.at += 1
+                }
+                if self.at >= self.pattern.len() {
+                    self.fail("a group name is never closed")
+                    return self.empty()
+                }
+                let bytes = self.pattern.slice(self.at - (self.at - start), self.at)
+                name = String::from_utf8(bytes.to_vec()).unwrap_or_default()
+                self.at += 1
+            } else {
+                // Flags: `(?i)` or `(?i:…)`.
+                let mut on = 0
+                let mut off = 0
+                let mut any = false
+                loop {
+                    let flag = self.peek()
+                    if flag == 105 {
+                        on |= FLAG_I
+                    } else if flag == 109 {
+                        on |= FLAG_M
+                    } else if flag == 115 {
+                        on |= FLAG_S
+                    } else if flag == 120 {
+                        on |= FLAG_X
+                    } else if flag == 45 {
+                        break
+                    } else {
+                        break
+                    }
+                    any = true
+                    self.at += 1
+                }
+                if self.peek() == 45 {
+                    self.at += 1
+                    loop {
+                        let flag = self.peek()
+                        if flag == 105 {
+                            off |= FLAG_I
+                        } else if flag == 109 {
+                            off |= FLAG_M
+                        } else if flag == 115 {
+                            off |= FLAG_S
+                        } else if flag == 120 {
+                            off |= FLAG_X
+                        } else {
+                            break
+                        }
+                        any = true
+                        self.at += 1
+                    }
+                }
+                if !any {
+                    self.fail("an unknown group flag")
+                    return self.empty()
+                }
+                inner_flags = (flags & intrinsics::int_bitnot(off)) | on
+                if self.peek() == 58 {
+                    self.at += 1
+                    capturing = false
+                } else if self.peek() == 41 {
+                    // `(?i)` changes the flags for the rest of the group.
+                    self.at += 1
+                    self.flags_changed = true
+                    self.new_flags = inner_flags
+                    return self.empty()
+                } else {
+                    self.fail("a flag group ends with `)` or `:`")
+                    return self.empty()
+                }
+            }
+        }
+        let mut index = 0
+        if capturing {
+            self.groups += 1
+            index = self.groups
+            if !name.is_empty() {
+                self.names.push(name)
+                self.names_at.push(index)
+            }
+        }
+        let inner = self.alternation(inner_flags)
+        if self.peek() != 41 {
+            self.fail("a group is never closed")
+            return self.empty()
+        }
+        self.at += 1
+        if !capturing {
+            return inner
+        }
+        self.push(
+            Node {
+                kind: KIND_GROUP,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                kids: Vec::from(&[inner]),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index,
+            },
+        )
+    }
+    fn class(&mut self, flags: u32) -> usize {
+        let mut set = empty_class()
+        let mut ranges: Vec<u32> = Vec::new()
+        let mut negate = false
+        if self.peek() == 94 {
+            negate = true
+            self.at += 1
+        }
+        let mut first = true
+        loop {
+            if self.at >= self.pattern.len() {
+                self.fail("a class is never closed")
+                return self.empty()
+            }
+            let byte = self.pattern[self.at]
+            if byte == b']' && !first {
+                self.at += 1
+                break
+            }
+            first = false
+            self.at += 1
+            let mut low = byte as u32
+            if byte == b'\\' {
+                let escaped = self.class_escape()
+                if escaped == -7 || escaped == -8 {
+                    if !self.add_property(&mut set, &mut ranges, escaped == -8, flags) {
+                        return self.empty()
+                    }
+                    continue
+                }
+                if escaped < 0 {
+                    self.add_named_class(&mut set, &mut ranges, (0 - escaped) as u32)
+                    continue
+                }
+                low = escaped as u32
+            } else if byte >= 128 {
+                low = self.char_from(byte)
+            }
+            if self.peek() == 45 && self.at + 1 < self.pattern.len() &&
+                self.pattern[self.at + 1] != b']' {
+                self.at += 1
+                let lead = self.pattern[self.at]
+                self.at += 1
+                let mut high = lead as u32
+                if lead == b'\\' {
+                    let escaped = self.class_escape()
+                    if escaped < 0 {
+                        self.fail("a class range cannot end in a named class")
+                        return self.empty()
+                    }
+                    high = escaped as u32
+                } else if lead >= 128 {
+                    high = self.char_from(lead)
+                }
+                if high < low {
+                    self.fail("a class range ends before it starts")
+                    return self.empty()
+                }
+                add_range(&mut set, &mut ranges, low, high)
+                continue
+            }
+            add_range(&mut set, &mut ranges, low, low)
+        }
+        if (flags & FLAG_I) != 0 {
+            fold_expand(&mut set, &mut ranges)
+        }
+        if negate {
+            class_negate(&mut set)
+            ranges = negate_ranges(ranges.as_slice())
+        }
+        self.push(
+            Node {
+                kind: KIND_CLASS,
+                byte: 0,
+                class: set,
+                ranges,
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+    }
+    /// An escape inside a class: a byte, or `-kind` for a named class.
+    fn class_escape(&mut self) -> i32 {
+        if self.at >= self.pattern.len() {
+            self.fail("a class escape is cut short")
+            return 0
+        }
+        let byte = self.pattern[self.at]
+        self.at += 1
+        if byte == b'd' {
+            return -1
+        }
+        if byte == b'w' {
+            return -2
+        }
+        if byte == b's' {
+            return -3
+        }
+        if byte == b'D' {
+            return -4
+        }
+        if byte == b'W' {
+            return -5
+        }
+        if byte == b'S' {
+            return -6
+        }
+        if byte == b'p' {
+            return -7
+        }
+        if byte == b'P' {
+            return -8
+        }
+        self.simple_escape(byte)
+    }
+    fn add_named_class(&mut self, set: &mut Vec<u8>, ranges: &mut Vec<u32>, kind: u32) {
+        // The kinds here are 1-based — 1 `\d`, 2 `\w`, 3 `\s`, 4-6 the
+        // negations — so the class table is indexed by `kind - 1`.
+        let positive = kind - 1
+        let mut named = named_class(positive)
+        let mut extra = named_ranges(positive)
+        if kind >= 4 {
+            class_negate(&mut named)
+            extra = negate_ranges(extra.as_slice())
+        }
+        class_or(set, named.as_slice())
+        for &item in &extra {
+            ranges.push(item)
+        }
+    }
+    fn simple_escape(&mut self, byte: u8) -> i32 {
+        if byte == b'n' {
+            return 10
+        }
+        if byte == b't' {
+            return 9
+        }
+        if byte == b'r' {
+            return 13
+        }
+        if byte == b'f' {
+            return 12
+        }
+        if byte == b'v' {
+            return 11
+        }
+        if byte == b'0' {
+            return 0
+        }
+        if byte == b'x' {
+            let mut value: i32 = 0
+            let mut i = 0
+            while i < 2 && self.at < self.pattern.len() {
+                let digit = hex_digit(self.pattern[self.at])
+                if digit < 0 {
+                    self.fail("`\\x` needs two hex digits")
+                    return 0
+                }
+                value = value * 16 + digit
+                self.at += 1
+                i += 1
+            }
+            return value
+        }
+        byte as i32
+    }
+    fn escape(&mut self, flags: u32) -> usize {
+        if self.at >= self.pattern.len() {
+            self.fail("a pattern ends in a backslash")
+            return self.empty()
+        }
+        let byte = self.pattern[self.at]
+        self.at += 1
+        if byte == b'b' {
+            return self.assert(ASSERT_WORD, flags)
+        }
+        if byte == b'B' {
+            return self.assert(ASSERT_NOT_WORD, flags)
+        }
+        if byte == b'A' {
+            return self.assert(ASSERT_START_TEXT, flags)
+        }
+        if byte == b'z' {
+            return self.assert(ASSERT_END_TEXT, flags)
+        }
+        if byte == b'd' {
+            return self.named_class(0, flags)
+        }
+        if byte == b'w' {
+            return self.named_class(1, flags)
+        }
+        if byte == b's' {
+            return self.named_class(2, flags)
+        }
+        if byte == b'D' {
+            return self.named_class(3, flags)
+        }
+        if byte == b'W' {
+            return self.named_class(4, flags)
+        }
+        if byte == b'S' {
+            return self.named_class(5, flags)
+        }
+        if byte == b'p' {
+            return self.unicode_class(false, flags)
+        }
+        if byte == b'P' {
+            return self.unicode_class(true, flags)
+        }
+        let value = self.simple_escape(byte)
+        if self.failed {
+            return self.empty()
+        }
+        self.char_literal(value as u32, flags)
+    }
+    fn named_class(&mut self, kind: u32, flags: u32) -> usize {
+        let mut set = named_class(kind)
+        let mut positive = kind
+        if kind >= 3 {
+            positive = kind - 3
+        }
+        let mut ranges = named_ranges(positive)
+        if kind >= 3 {
+            class_negate(&mut set)
+            ranges = negate_ranges(ranges.as_slice())
+        }
+        let node = self.push(
+            Node {
+                kind: KIND_CLASS,
+                byte: 0,
+                class: set,
+                ranges,
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+        self.costs[node] = NAMED_COSTS[kind as usize]
+        node
+    }
+    /// The ASCII bits and the other ranges of the `\p{…}` at the cursor,
+    /// negated when `negated` says so.
+    fn property_set(&mut self, negated: bool, flags: u32) -> Option<(Vec<u8>, Vec<u32>, u64)> {
+        let mut text = String::new()
+        if self.at < self.pattern.len() && self.pattern[self.at] != b'{' {
+            // `\pL`: one letter and no braces, as Rust's regex takes it.
+            let byte = self.pattern[self.at]
+            if byte == b'\\' {
+                self.fail("unknown Unicode property `\\`")
+                return None
+            }
+            self.at += 1
+            if byte >= 128 {
+                let value = self.char_from(byte)
+                if let Some(found) = char::from_u32(value) {
+                    text.push(found)
+                }
+            } else {
+                text.push(byte as char)
+            }
+        } else {
+            if self.at >= self.pattern.len() {
+                self.fail("`\\p` needs a property name in braces")
+                return None
+            }
+            self.at += 1
+            let start = self.at
+            while self.at < self.pattern.len() && self.pattern[self.at] != b'}' {
+                self.at += 1
+            }
+            if self.at >= self.pattern.len() {
+                self.fail("a `\\p{…}` name is not closed")
+                return None
+            }
+            let bytes = self.pattern.slice(start, self.at)
+            let Ok(name) = String::from_utf8(bytes.to_vec()) else {
+                self.fail("a `\\p{…}` name is not valid UTF-8")
+                return None
+            }
+            self.at += 1
+            text = name
+        }
+        let mut negative = negated
+        let mut key = ""
+        let mut value = text.as_str()
+        if value.starts_with("^") {
+            // `\p{^L}`: a leading `^` negates, which this package takes and
+            // Rust's regex does not.
+            negative = !negative
+            value = value.slice_from(1)
+        }
+        let mut split = value.find('=')
+        if split.is_none() {
+            split = value.find(':')
+        }
+        if let Some(at) = split {
+            key = value.slice_range(0, at)
+            value = value.slice_from(at + 1)
+            // `key!=value` is the complement of `key=value`, as Rust reads it.
+            if key.ends_with("!") {
+                key = key.slice_range(0, key.len() - 1)
+                negative = !negative
+            }
+        }
+        let Some((found, positive_bytes, negative_bytes)) = lookup_property(key, value) else {
+            let mut message = "unknown Unicode property `".to_string()
+            message.push_str(&text)
+            message.push('`')
+            self.fail(&message)
+            return None
+        }
+        let mut cost = if negative {
+            negative_bytes
+        } else {
+            positive_bytes
+        }
+        let mut set = empty_class()
+        let mut ranges: Vec<u32> = Vec::new()
+        let mut at = 0
+        while at < found.len() {
+            add_range(&mut set, &mut ranges, found[at], found[at + 1])
+            at += 2
+        }
+        if (flags & FLAG_I) != 0 {
+            // A folded class is another set, which no table measured.
+            fold_expand(&mut set, &mut ranges)
+            cost = 0
+        }
+        if negative {
+            class_negate(&mut set)
+            ranges = negate_ranges(ranges.as_slice())
+        }
+        Some((set, ranges, cost))
+    }
+    /// `\p{…}` or `\P{…}`: one Unicode property, negated for `\P`, and for a
+    /// leading `^` as Rust's regex takes it.
+    fn unicode_class(&mut self, negated: bool, flags: u32) -> usize {
+        let Some(found) = self.property_set(negated, flags) else {
+            return self.empty()
+        }
+        let node = self.push(
+            Node {
+                kind: KIND_CLASS,
+                byte: 0,
+                class: found.0,
+                ranges: found.1,
+                kids: Vec::new(),
+                min: 0,
+                max: 0,
+                greedy: true,
+                index: 0,
+            },
+        )
+        self.costs[node] = found.2
+        node
+    }
+    /// Add the `\p{…}` at the cursor to a class being built.
+    fn add_property(
+        &mut self,
+        set: &mut Vec<u8>,
+        ranges: &mut Vec<u32>,
+        negated: bool,
+        flags: u32,
+    ) -> bool {
+        let Some(found) = self.property_set(negated, flags) else {
+            return false
+        }
+        class_or(set, found.0.as_slice())
+        for &item in &found.1 {
+            ranges.push(item)
+        }
+        true
+    }
+}
+
+/// `name` as `\p{…}` matches it: UAX44-LM3, so an `is` prefix goes, ASCII
+/// letters lower-case, and `_`, `-`, space and every non-ASCII char dropped.
+fn normalised(name: &str) -> String {
+    let mut out = String::new()
+    let mut text = name
+    if text.len() >= 2 && text.slice_range(0, 2).to_lowercase() == "is" {
+        text = text.slice_from(2)
+    }
+    for ch in text.chars() {
+        if ch == '_' || ch == '-' || ch == ' ' || !ch.is_ascii() {
+            continue
+        }
+        out.push(ch.to_ascii_lowercase())
+    }
+    out
+}
+
+/// The ranges a `\p{…}` names: `key` empty for a name alone (`\p{L}`,
+/// `\p{Greek}`), else the `key=value` pair (`\p{gc=L}`, `\p{scx=Greek}`).
+fn lookup_property(key: &str, value: &str) -> Option<(Vec<u32>, u64, u64)> {
+    let kind = normalised(key)
+    let name = normalised(value)
+    if kind.len() == 0 {
+        return lookup_table(PROPERTIES.as_slice(), &name)
+    }
+    let mut joined = kind
+    joined.push('=')
+    joined.push_str(&name)
+    lookup_table(PROPERTY_VALUES.as_slice(), &joined)
+}
+
+/// The ranges `name` holds in `table`, which is sorted by name, with what one
+/// copy of the class and of its complement cost.
+fn lookup_table(table: &[Property], name: &str) -> Option<(Vec<u32>, u64, u64)> {
+    for entry in table {
+        if entry.name == name {
+            let start = entry.start * 2
+            let end = start + entry.count * 2
+            return Some((PROPERTY_RANGES[start..end].to_vec(), entry.cost, entry.neg))
+        }
+    }
+    None
+}
+
+/// A byte set with nothing in it.
+fn empty_class() -> Vec<u8> {
+    let mut set = Vec::new()
+    for i in 0..32 {
+        set.push(0)
+    }
+    set
+}
+
+/// Add `byte` to `set`.
+fn set_bit(set: &mut Vec<u8>, byte: u32) {
+    let at = (byte / 8) as usize
+    let bit = (1 << (byte & 7) as u32) as u8
+    set[at] |= bit
+}
+
+/// Whether `set` holds `byte`.
+fn has_bit(set: &[u8], byte: u32) -> bool {
+    let at = (byte / 8) as usize
+    let bit = (1 << (byte & 7) as u32) as u8
+    (set[at] & bit) != 0
+}
+
+fn class_or(set: &mut Vec<u8>, other: &[u8]) {
+    for i in 0..32 {
+        set[i] = set[i] | other[i]
+    }
+}
+
+/// Negate the ASCII half; the other half stays empty.
+fn class_negate(set: &mut Vec<u8>) {
+    for i in 0..16 {
+        set[i] = intrinsics::int_bitnot(set[i])
+    }
+}
+
+/// Add the chars `low..=high`: ASCII as bits, the rest as a range.
+fn add_range(set: &mut Vec<u8>, ranges: &mut Vec<u32>, low: u32, high: u32) {
+    let mut value = low
+    while value <= high && value < 128 {
+        set_bit(set, value)
+        value += 1
+    }
+    if high >= 128 {
+        ranges.push(value)
+        ranges.push(high)
+    }
+}
+
+/// The non-ASCII chars outside `ranges`.
+fn negate_ranges(ranges: &[u32]) -> Vec<u32> {
+    // Sort the pairs by start: there are few.
+    let mut sorted = ranges.to_vec()
+    let mut i = 2
+    while i < sorted.len() {
+        let mut j = i
+        while j >= 2 && sorted[j - 2] > sorted[j] {
+            sorted.swap(j - 2, j)
+            sorted.swap(j - 1, j + 1)
+            j -= 2
+        }
+        i += 2
+    }
+    let mut out = Vec::new()
+    let mut next: u32 = 128
+    i = 0
+    while i < sorted.len() {
+        if sorted[i] > next {
+            out.push(next)
+            out.push(sorted[i] - 1)
+        }
+        if sorted[i + 1] + 1 > next {
+            next = sorted[i + 1] + 1
+        }
+        i += 2
+    }
+    if next <= 1114111 {
+        out.push(next)
+        out.push(1114111)
+    }
+    out
+}
+
+/// The UTF-8 bytes of `value`.
+fn encode(value: u32) -> Vec<u8> {
+    let mut bytes = Vec::new()
+    if value < 128 {
+        bytes.push(value as u8)
+        return bytes
+    }
+    let mut length = 4
+    if value < 2048 {
+        length = 2
+    } else if value < 65536 {
+        length = 3
+    }
+    let leads = [0, 0, 192, 224, 240]
+    let mut shift = 6 * (length - 1)
+    bytes.push((leads[length] | (value >> shift as u32)) as u8)
+    while shift > 0 {
+        shift -= 6
+        bytes.push((128 | ((value >> shift as u32) & 63)) as u8)
+    }
+    bytes
+}
+
+/// Whether `code` is in the class `set`/`ranges`.
+fn in_class(set: &[u8], ranges: &[u32], code: u32) -> bool {
+    if code < 128 {
+        return has_bit(set, code)
+    }
+    let mut i = 0
+    while i < ranges.len() {
+        if code >= ranges[i] && code <= ranges[i + 1] {
+            return true
+        }
+        i += 2
+    }
+    false
+}
+
+/// Widen `set`/`ranges` so the class holds every member of the case-fold
+/// class of anything already in it, ASCII included: `(?i)s` matches ſ, and
+/// `(?i)k` the Kelvin sign.
+fn fold_expand(set: &mut Vec<u8>, ranges: &mut Vec<u32>) {
+    // A class's lowest member is no greater than its other members, so only a
+    // class whose lowest member is ASCII can touch an ASCII-only class.
+    let limit = if ranges.len() == 0 {
+        128
+    } else {
+        1114112
+    }
+    let mut i = 0
+    while i < CASE_FOLD.len() && CASE_FOLD[i] < limit {
+        let rep = CASE_FOLD[i]
+        let mut j = i
+        let mut inside = in_class(set.as_slice(), ranges.as_slice(), rep)
+        while j < CASE_FOLD.len() && CASE_FOLD[j] == rep {
+            if !inside && in_class(set.as_slice(), ranges.as_slice(), CASE_FOLD[j + 1]) {
+                inside = true
+            }
+            j += 2
+        }
+        if inside {
+            if !in_class(set.as_slice(), ranges.as_slice(), rep) {
+                add_range(set, ranges, rep, rep)
+            }
+            let mut k = i + 1
+            while k < j {
+                let member = CASE_FOLD[k]
+                if !in_class(set.as_slice(), ranges.as_slice(), member) {
+                    add_range(set, ranges, member, member)
+                }
+                k += 2
+            }
+        }
+        i = j
+    }
+}
+
+/// The class holding `value` and everything that folds with it.
+fn fold_node(value: u32) -> (Vec<u8>, Vec<u32>) {
+    let mut set = empty_class()
+    let mut ranges: Vec<u32> = Vec::new()
+    add_range(&mut set, &mut ranges, value, value)
+    fold_expand(&mut set, &mut ranges)
+    (set, ranges)
+}
+
+/// The non-ASCII ranges a named class covers, for the 0-based kinds 0-2.
+fn named_ranges(kind: u32) -> Vec<u32> {
+    if kind == 0 {
+        return DIGIT_RANGES.to_vec()
+    }
+    if kind == 1 {
+        return WORD_RANGES.to_vec()
+    }
+    SPACE_RANGES.to_vec()
+}
+
+/// `\d`, `\w`, `\s` and their negations: 0 is `\d`, 3 is `\D`.
+fn named_class(kind: u32) -> Vec<u8> {
+    let mut set = empty_class()
+    let mut i = 0
+    if kind == 0 || kind == 3 {
+        while i < 10 {
+            set_bit(&mut set, 48 + i)
+            i += 1
+        }
+    } else if kind == 1 || kind == 4 {
+        while i < 10 {
+            set_bit(&mut set, 48 + i)
+            i += 1
+        }
+        i = 0
+        while i < 26 {
+            set_bit(&mut set, 65 + i)
+            set_bit(&mut set, 97 + i)
+            i += 1
+        }
+        set_bit(&mut set, 95)
+    } else {
+        set_bit(&mut set, 32)
+        set_bit(&mut set, 9)
+        set_bit(&mut set, 10)
+        set_bit(&mut set, 13)
+        set_bit(&mut set, 12)
+        set_bit(&mut set, 11)
+    }
+    set
+}
+
+fn hex_digit(byte: u8) -> i32 {
+    if byte >= b'0' && byte <= b'9' {
+        return (byte - 48) as i32
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return (byte - 87) as i32
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return (byte - 55) as i32
+    }
+    -1
+}
+
+/// Whether `byte` is a word byte.
+fn is_word(byte: u8) -> bool {
+    if byte >= b'0' && byte <= b'9' {
+        return true
+    }
+    if byte >= b'a' && byte <= b'z' {
+        return true
+    }
+    if byte >= b'A' && byte <= b'Z' {
+        return true
+    }
+    byte == b'_'
+}
+
+/// One instruction.
+struct Inst {
+    kind: u32
+    byte: u32
+    class: Vec<u8>
+    /// Non-ASCII code-point ranges, `lo, hi` pairs.
+    ranges: Vec<u32>
+    a: usize
+    b: usize
+    index: u32
+}
+
+/// A compiled program.
+pub struct Program {
+    insts: Vec<Inst>
+    /// How many capture groups the pattern has, group 0 included.
+    pub groups: u32
+    /// The group names, parallel to `names_at`.
+    pub names: Vec<String>
+    /// The group number each name belongs to.
+    pub names_at: Vec<u32>
+    /// The pattern, as written.
+    pub pattern: String
+    /// The longest run of bytes every match must contain, or empty when the
+    /// pattern does not give one. `search` looks for it first.
+    literal: Vec<u8>
+    /// The members of a class every match must eat one byte of, or empty.
+    class: Vec<u8>
+    /// The bytes a match can start with, 1 or 0 each.
+    first: Vec<u8>
+    /// Whether no match is empty, so a search may skip to a `first` byte.
+    skip: bool
+    /// Each instruction's kind, flat.
+    kinds: Vec<u32>
+    /// The 32-byte set of bytes each consuming instruction takes: a class's
+    /// ASCII half, a literal's one byte, every byte for `INST_CONT`.
+    bits: Vec<u8>
+    /// The continuation instructions after each class.
+    conts: Vec<usize>
+    /// Two successors per instruction, past any jumps: a split's `a` and
+    /// `b`, a jump's target, or where the others go on.
+    go: Vec<usize>
+    /// The `\w` ranges above ASCII, which `\b` tests a scalar against.
+    word: Vec<u32>
+}
+
+impl Program {
+    /// Compile `pattern`, refusing a program above `size_limit` bytes or
+    /// groups deeper than `nest_limit`.
+    pub fn new(pattern: &str, size_limit: usize, nest_limit: u32) -> Result<Program, Error> {
+        let mut parser = Parser::new(pattern, nest_limit)
+        let root = parser.parse()?
+        // Checked before compiling, so `(?:a{1000}){1000}` allocates nothing.
+        let mut cap = size_limit as u64
+        if cap > 4611686018427387904 {
+            cap = 4611686018427387904
+        }
+        // One NFA's own bytes: `regex` builds a forward and a reverse NFA and
+        // gives each the whole limit, so there is no halving.
+        if size(parser.nodes.as_slice(), parser.costs.as_slice(), root, cap) +
+            16 * STATE_BYTES > cap {
+            let message = format("Compiled regex exceeds size limit of {size_limit} bytes.")
+            return Err(Error::new(&message))
+        }
+        let mut program = Program {
+            insts: Vec::new(),
+            groups: parser.groups + 1,
+            names: parser.names.clone(),
+            names_at: parser.names_at.clone(),
+            pattern: pattern.to_string(),
+            literal: Vec::new(),
+            class: Vec::new(),
+            first: Vec::new(),
+            skip: false,
+            kinds: Vec::new(),
+            bits: Vec::new(),
+            conts: Vec::new(),
+            go: Vec::new(),
+            word: WORD_RANGES.to_vec(),
+        }
+        program.insts.push(
+            Inst {
+                kind: INST_SAVE,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                a: 0,
+                b: 0,
+                index: 0,
+            },
+        )
+        compile(&mut program, parser.nodes.as_slice(), root, 0)
+        program.insts.push(
+            Inst {
+                kind: INST_SAVE,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                a: 0,
+                b: 0,
+                index: 1,
+            },
+        )
+        program.insts.push(
+            Inst {
+                kind: INST_MATCH,
+                byte: 0,
+                class: Vec::new(),
+                ranges: Vec::new(),
+                a: 0,
+                b: 0,
+                index: 0,
+            },
+        )
+        find_first(&mut program)
+        flatten(&mut program)
+        Ok(program)
+    }
+    fn emit(&mut self, inst: Inst) -> usize {
+        self.insts.push(inst)
+        self.insts.len() - 1
+    }
+}
+
+/// Fill `kinds`, `bits` and `conts` for the search loop.
+fn flatten(program: &mut Program) {
+    let size = program.insts.len()
+    let mut kinds = Vec::with_capacity(size)
+    let mut bits = vec![0; size * 32]
+    let mut conts = vec![0; size]
+    let mut go = vec![0; size * 2]
+    for pc in 0..size {
+        let inst = &program.insts[pc]
+        kinds.push(inst.kind)
+        let insts = program.insts.as_slice()
+        if inst.kind == INST_SPLIT {
+            go[pc * 2] = resolve(insts, inst.a)
+            go[pc * 2 + 1] = resolve(insts, inst.b)
+        } else if inst.kind == INST_JMP {
+            go[pc * 2] = resolve(insts, inst.a)
+        } else if inst.kind == INST_CLASS {
+            go[pc * 2] = resolve(insts, pc + 1 + inst.a)
+        } else if inst.kind != INST_MATCH {
+            go[pc * 2] = resolve(insts, pc + 1)
+        }
+        let mut k = 0
+        if inst.kind == INST_CHAR {
+            set_byte(&mut bits, pc, inst.byte)
+        } else if inst.kind == INST_CONT {
+            while k < 32 {
+                bits[pc * 32 + k] = 255
+                k += 1
+            }
+        } else if inst.kind == INST_CLASS {
+            while k < 32 {
+                bits[pc * 32 + k] = inst.class[k]
+                k += 1
+            }
+            conts[pc] = inst.a
+        }
+    }
+    program.kinds = kinds
+    program.bits = bits
+    program.conts = conts
+    program.go = go
+}
+
+/// `pc`, or where a chain of jumps from it ends. A loop of jumps alone
+/// cannot be compiled, but stop after `insts.len()` anyway.
+fn resolve(insts: &[Inst], pc: usize) -> usize {
+    let mut at = pc
+    let mut steps = 0
+    while at < insts.len() && insts[at].kind == INST_JMP && steps < insts.len() {
+        at = insts[at].a
+        steps += 1
+    }
+    at
+}
+
+fn set_byte(bits: &mut Vec<u8>, pc: usize, byte: u32) {
+    let at = pc * 32 + (byte / 8) as usize
+    bits[at] = bits[at] | (1 << (byte & 7)) as u8
+}
+
+/// Fill `first` from what the start instruction reaches without consuming.
+/// Assertions count as passing, so the set may be larger than needed.
+fn find_first(program: &mut Program) {
+    let size = program.insts.len()
+    let mut first = vec![0; 256]
+    let mut seen = vec![false; size]
+    let mut stack = vec![0]
+    let mut skip = true
+    while stack.len() > 0 {
+        let pc = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if seen[pc] {
+            continue
+        }
+        seen[pc] = true
+        let inst = &program.insts[pc]
+        let kind = inst.kind
+        if kind == INST_JMP {
+            stack.push(inst.a)
+        } else if kind == INST_SPLIT {
+            stack.push(inst.b)
+            stack.push(inst.a)
+        } else if kind == INST_SAVE || kind == INST_ASSERT {
+            stack.push(pc + 1)
+        } else if kind == INST_MATCH {
+            skip = false
+        } else {
+            for byte in 0..256 {
+                let mut can = kind == INST_CONT
+                if kind == INST_CHAR {
+                    can = byte == inst.byte as usize
+                } else if kind == INST_CLASS && byte < 128 {
+                    can = has_bit(inst.class.as_slice(), byte as u32)
+                } else if kind == INST_CLASS && byte >= 192 {
+                    can = inst.a != 0
+                }
+                if can {
+                    first[byte] = 1
+                }
+            }
+        }
+    }
+    program.first = first
+    program.skip = skip
+    program.literal = required_literal(program.pattern.as_bytes())
+    if program.literal.is_empty() {
+        program.class = required_class(program.pattern.as_bytes())
+    }
+}
+
+/// The bytes `node` compiles to, or `cap + 1` once that is passed.
+fn size(nodes: &[Node], costs: &[u64], node: usize, cap: u64) -> u64 {
+    let kind = nodes[node].kind
+    if kind == KIND_EMPTY {
+        return 0
+    }
+    if kind == KIND_CLASS || kind == KIND_ANY {
+        // A class a table measured (`\w`, `\p{…}`) carries what one copy of its
+        // UTF-8 automaton really costs; anything else is estimated at one state
+        // per range plus the eight a four-byte sequence needs, and thirteen for
+        // an ASCII-only class.
+        let measured = costs[node]
+        if measured > 0 {
+            return measured
+        }
+        let states = nodes[node].ranges.len() as u64 + 8
+        if states < 13 {
+            return 13 * STATE_BYTES
+        }
+        return states * STATE_BYTES
+    }
+    if kind == KIND_LITERAL || kind == KIND_ASSERT {
+        // One state per copy; the program's own entry and match states are
+        // counted once, at the top.
+        return STATE_BYTES
+    }
+    let kids = &nodes[node].kids
+    if kind == KIND_GROUP {
+        return capped(2 * INST_BYTES + size(nodes, costs, kids[0], cap), cap)
+    }
+    if kind == KIND_CONCAT || kind == KIND_ALTERNATE {
+        // Each alternative but the last adds a split and a jump.
+        let extra = if kind == KIND_ALTERNATE {
+            2 * INST_BYTES
+        } else {
+            0
+        }
+        let mut total: u64 = 0
+        for &kid in kids {
+            total = capped(total + extra + size(nodes, costs, kid, cap), cap)
+        }
+        return total
+    }
+    // KIND_REPEAT: `min` copies, then a split and a copy per optional one, or
+    // a split, a copy and a jump for no upper bound.
+    let inner = size(nodes, costs, kids[0], cap)
+    let min = nodes[node].min as u64
+    let max = nodes[node].max
+    if max == UNBOUNDED {
+        if min > 0 && inner > cap / min {
+            return cap + 1
+        }
+        return capped(inner * min + inner + 2 * INST_BYTES, cap)
+    }
+    let optional = max as u64 - min
+    let each = inner + INST_BYTES
+    if min + optional > 0 && each > cap / (min + optional) {
+        return cap + 1
+    }
+    capped(inner * min + each * optional, cap)
+}
+
+fn capped(value: u64, cap: u64) -> u64 {
+    if value > cap {
+        return cap + 1
+    }
+    value
+}
+
+fn simple(kind: u32) -> Inst {
+    Inst {
+        kind,
+        byte: 0,
+        class: Vec::new(),
+        ranges: Vec::new(),
+        a: 0,
+        b: 0,
+        index: 0,
+    }
+}
+
+/// A class instruction; with non-ASCII ranges, three `INST_CONT` after it
+/// take the rest of a multi-byte char, and `a` counts them.
+fn emit_class(program: &mut Program, set: Vec<u8>, ranges: Vec<u32>) {
+    let mut inst = simple(INST_CLASS)
+    inst.class = set
+    let conts = if ranges.len() > 0 {
+        3
+    } else {
+        0
+    }
+    inst.ranges = ranges
+    inst.a = conts
+    program.emit(inst)
+    for i in 0..conts {
+        program.emit(simple(INST_CONT))
+    }
+}
+
+/// Compile `node` into `program`.
+fn compile(program: &mut Program, nodes: &[Node], node: usize, flags: u32) {
+    let kind = nodes[node].kind
+    if kind == KIND_EMPTY {
+        return
+    }
+    if kind == KIND_LITERAL {
+        let mut inst = simple(INST_CHAR)
+        inst.byte = nodes[node].byte
+        program.emit(inst)
+        return
+    }
+    if kind == KIND_ANY {
+        // Every char, and a newline only under `s`.
+        let mut set = empty_class()
+        class_negate(&mut set)
+        if (nodes[node].min & FLAG_S) == 0 {
+            set[1] = 251
+        }
+        emit_class(program, set, vec![128, 1114111])
+        return
+    }
+    if kind == KIND_CLASS {
+        emit_class(program, nodes[node].class.clone(), nodes[node].ranges.clone())
+        return
+    }
+    if kind == KIND_ASSERT {
+        let mut inst = simple(INST_ASSERT)
+        inst.index = nodes[node].index
+        inst.a = nodes[node].min as usize
+        program.emit(inst)
+        return
+    }
+    if kind == KIND_CONCAT {
+        let kids = nodes[node].kids.clone()
+        for &kid in &kids {
+            compile(program, nodes, kid, flags)
+        }
+        return
+    }
+    if kind == KIND_GROUP {
+        let kids = nodes[node].kids.clone()
+        let index = nodes[node].index
+        let mut open = simple(INST_SAVE)
+        open.index = index * 2
+        program.emit(open)
+        compile(program, nodes, kids[0], flags)
+        let mut close = simple(INST_SAVE)
+        close.index = index * 2 + 1
+        program.emit(close)
+        return
+    }
+    if kind == KIND_ALTERNATE {
+        let kids = nodes[node].kids.clone()
+        let mut jumps = Vec::new()
+        for (i, &kid) in kids.iter().enumerate() {
+            if i + 1 < kids.len() {
+                let split = program.emit(simple(INST_SPLIT))
+                let body = program.insts.len()
+                compile(program, nodes, kid, flags)
+                jumps.push(program.emit(simple(INST_JMP)))
+                program.insts[split].a = body
+                program.insts[split].b = program.insts.len()
+            } else {
+                compile(program, nodes, kid, flags)
+            }
+        }
+        let here = program.insts.len()
+        for &item in &jumps {
+            program.insts[item].a = here
+        }
+        return
+    }
+    // KIND_REPEAT
+    let inner = nodes[node].kids[0]
+    let min = nodes[node].min
+    let max = nodes[node].max
+    let greedy = nodes[node].greedy
+    for i in 0..min {
+        compile(program, nodes, inner, flags)
+    }
+    if max == UNBOUNDED {
+        let split = program.emit(simple(INST_SPLIT))
+        let body = program.insts.len()
+        compile(program, nodes, inner, flags)
+        let jump = program.emit(simple(INST_JMP))
+        program.insts[jump].a = split
+        let after = program.insts.len()
+        if greedy {
+            program.insts[split].a = body
+            program.insts[split].b = after
+        } else {
+            program.insts[split].a = after
+            program.insts[split].b = body
+        }
+        return
+    }
+    for copies in min..max {
+        let split = program.emit(simple(INST_SPLIT))
+        let body = program.insts.len()
+        compile(program, nodes, inner, flags)
+        let after = program.insts.len()
+        if greedy {
+            program.insts[split].a = body
+            program.insts[split].b = after
+        } else {
+            program.insts[split].a = after
+            program.insts[split].b = body
+        }
+    }
+}
+
+/// A thread list: the pcs visited at one position, stamped with the list's
+/// generation so clearing is O(1), and the threads parked on consuming pcs,
+/// in priority order, each with `width` slots in one flat buffer.
+struct Threads {
+    seen: Vec<u32>
+    generation: u32
+    pcs: Vec<usize>
+    count: usize
+    slots: Vec<usize>
+}
+
+impl Threads {
+    fn new(size: usize) -> Threads {
+        Threads {
+            seen: vec![0; size],
+            // `seen` starts at zero, so the first generation must not be zero.
+            generation: 1,
+            pcs: vec![0; size],
+            count: 0,
+            slots: Vec::new(),
+        }
+    }
+    fn clear(&mut self) {
+        self.count = 0
+        if self.generation == 4294967295 {
+            for i in 0..self.seen.len() {
+                self.seen[i] = 0
+            }
+            self.generation = 0
+        }
+        self.generation += 1
+    }
+    /// Mark `pc` visited; false if it already was.
+    fn visit(&mut self, pc: usize) -> bool {
+        if self.seen[pc] == self.generation {
+            return false
+        }
+        self.seen[pc] = self.generation
+        true
+    }
+    /// Park a thread on `pc` with the slots in `scratch`.
+    fn park(&mut self, pc: usize, scratch: &[usize]) {
+        let width = scratch.len()
+        let base = self.count * width
+        if base + width > self.slots.len() {
+            self.slots.extend_from_slice(scratch)
+        } else {
+            for k in 0..width {
+                self.slots[base + k] = scratch[k]
+            }
+        }
+        self.pcs[self.count] = pc
+        self.count += 1
+    }
+}
+
+/// What a search needs besides the program, kept across the searches of one
+/// `find_iter` so they allocate nothing.
+pub struct Cache {
+    current: Threads
+    next: Threads
+    /// Pending steps of [`add_thread`], two words each.
+    stack: Vec<usize>
+    /// The slots of the thread being followed.
+    scratch: Vec<usize>
+    /// The slots of the match found.
+    matched: Vec<usize>
+}
+
+/// In a stack frame, this bit marks a slot to restore.
+const RESTORE: usize = 4611686018427387904
+
+impl Cache {
+    /// A cache for `program` that tracks `groups` groups: 1 for the match
+    /// only, `program.groups` for every capture.
+    pub fn new(program: &Program, groups: u32) -> Cache {
+        let size = program.insts.len()
+        let width = groups as usize * 2
+        Cache {
+            current: Threads::new(size),
+            next: Threads::new(size),
+            stack: vec![0; 2 * size + 2],
+            scratch: vec![usize::MAX; width],
+            matched: vec![usize::MAX; width],
+        }
+    }
+    /// Where the match found starts and ends.
+    pub fn span(&self) -> Match {
+        Match {
+            start: self.matched[0],
+            end: self.matched[1],
+        }
+    }
+    /// The match found, with its groups.
+    pub fn captures(&self) -> Captures {
+        to_captures(self.matched.as_slice(), self.matched.len() / 2)
+    }
+}
+
+/// Add `pc` and everything reachable through zero-width instructions, in
+/// priority order, with the slots in `scratch`. An explicit stack, not
+/// recursion: a chain of 100 000 empty-able atoms must not overflow the
+/// machine stack. Each pc is visited once, so the stack holds at most one
+/// frame per instruction.
+fn add_thread(
+    program: &Program,
+    list: &mut Threads,
+    pc: usize,
+    input: &[u8],
+    at: usize,
+    stack: &mut Vec<usize>,
+    scratch: &mut Vec<usize>,
+) {
+    let width = scratch.len()
+    if program.kinds[pc] < INST_SPLIT || program.kinds[pc] == INST_MATCH {
+        // Most steps land on a consuming instruction: no stack needed.
+        if list.visit(pc) {
+            list.park(pc, scratch.as_slice())
+        }
+        return
+    }
+    stack[0] = pc
+    stack[1] = 0
+    let mut top = 2
+    while top > 0 {
+        top -= 2
+        let mut pc = stack[top]
+        if pc >= RESTORE {
+            scratch[pc - RESTORE] = stack[top + 1]
+            continue
+        }
+        loop {
+            if !list.visit(pc) {
+                break
+            }
+            let kind = program.kinds[pc]
+            if kind >= INST_SPLIT && kind <= INST_ASSERT {
+                let inst = &program.insts[pc]
+                if kind == INST_JMP {
+                    pc = program.go[pc * 2]
+                    continue
+                }
+                if kind == INST_SPLIT {
+                    // `a` first; `b` waits under whatever `a` saves.
+                    stack[top] = program.go[pc * 2 + 1]
+                    top += 2
+                    pc = program.go[pc * 2]
+                    continue
+                }
+                if kind == INST_SAVE {
+                    let slot = inst.index as usize
+                    if slot < width {
+                        stack[top] = RESTORE + slot
+                        stack[top + 1] = scratch[slot]
+                        top += 2
+                        scratch[slot] = at
+                    }
+                    pc = program.go[pc * 2]
+                    continue
+                }
+                if kind == INST_ASSERT {
+                    if assertion_holds(inst.index, inst.a, input, at, program.word.as_slice()) {
+                        pc = program.go[pc * 2]
+                        continue
+                    }
+                    break
+                }
+            }
+            list.park(pc, scratch.as_slice())
+            break
+        }
+    }
+}
+
+/// Whether a zero-width assertion holds at `at`.
+fn assertion_holds(kind: u32, flags: usize, input: &[u8], at: usize, word: &[u32]) -> bool {
+    let multiline = (flags as u32 & FLAG_M) != 0
+    if kind == ASSERT_START_TEXT {
+        return at == 0
+    }
+    if kind == ASSERT_END_TEXT {
+        return at == input.len()
+    }
+    if kind == ASSERT_START_LINE {
+        if at == 0 {
+            return true
+        }
+        if !multiline {
+            return false
+        }
+        return input[at - 1] == 10
+    }
+    if kind == ASSERT_END_LINE {
+        if at == input.len() {
+            return true
+        }
+        if !multiline {
+            return false
+        }
+        return input[at] == 10
+    }
+    let before = word_before(input, at, word)
+    let after = word_after(input, at, word)
+    if kind == ASSERT_WORD {
+        return before != after
+    }
+    before == after
+}
+
+/// Whether the scalar that ends at `at` is a word character.
+fn word_before(input: &[u8], at: usize, word: &[u32]) -> bool {
+    if at == 0 {
+        return false
+    }
+    let mut start = at - 1
+    while start > 0 && (input[start] & 192) == 128 {
+        start -= 1
+    }
+    word_at(input, start, word)
+}
+
+/// Whether the scalar that starts at `at` is a word character.
+fn word_after(input: &[u8], at: usize, word: &[u32]) -> bool {
+    if at >= input.len() {
+        return false
+    }
+    word_at(input, at, word)
+}
+
+/// Whether the UTF-8 scalar that starts at `at` is a word character.
+fn word_at(input: &[u8], at: usize, word: &[u32]) -> bool {
+    let lead = input[at]
+    if lead < 128 {
+        return is_word(lead)
+    }
+    let decoded = decode_scalar(input, at)
+    in_sorted_ranges(word, decoded.0)
+}
+
+/// The code point that starts at `at`, and how many bytes it takes.
+fn decode_scalar(input: &[u8], at: usize) -> (u32, usize) {
+    let lead = input[at]
+    let mut need = 1
+    let mut value = (lead & 31) as u32
+    if lead >= 240 {
+        need = 3
+        value = (lead & 7) as u32
+    } else if lead >= 224 {
+        need = 2
+        value = (lead & 15) as u32
+    }
+    let mut taken = 0
+    while taken < need && at + 1 + taken < input.len() {
+        value = value << 6
+        value |= (input[at + 1 + taken] & 63) as u32
+        taken += 1
+    }
+    (value, taken + 1)
+}
+
+/// Whether `value` is inside one of the `lo, hi` pairs of a sorted table.
+fn in_sorted_ranges(ranges: &[u32], value: u32) -> bool {
+    let mut low = 0
+    let mut high = ranges.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        let lo = ranges[mid * 2]
+        let hi = ranges[mid * 2 + 1]
+        if value < lo {
+            high = mid
+        } else if value > hi {
+            low = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Search `input` from `start` with `cache`; the first match wins, and
+/// `cache` holds it.
+pub fn search(program: &Program, cache: &mut Cache, input: &[u8], start: usize) -> bool {
+    // The run every match must hold is absent, so no match starts here: one
+    // `memchr`-backed scan instead of the whole Pike VM.
+    if !program.literal.is_empty() && !holds(input, program.literal.as_slice(), start) {
+        return false
+    }
+    if program.literal.is_empty() && !program.class.is_empty() {
+        if !holds_any(input, program.class.as_slice(), start) {
+            return false
+        }
+    }
+    let width = cache.scratch.len()
+    let mut current = mem::replace(&mut cache.current, Threads::new(0))
+    let mut next = mem::replace(&mut cache.next, Threads::new(0))
+    current.clear()
+    next.clear()
+    let end = input.len()
+    let mut found = false
+    let mut at = start
+    loop {
+        if !found {
+            if current.count == 0 && program.skip {
+                // No thread alive: jump to a byte a match can start with.
+                while at < end && program.first[input[at] as usize] == 0 {
+                    at += 1
+                }
+                if at >= end {
+                    break
+                }
+            }
+            // A match starts on a char boundary.
+            if at >= end || (input[at] & 192) != 128 {
+                for k in 0..width {
+                    cache.scratch[k] = usize::MAX
+                }
+                // Instruction 0 saves slot 0: do it here and start after it.
+                cache.scratch[0] = at
+                add_thread(
+                    program,
+                    &mut current,
+                    program.go[0],
+                    input,
+                    at,
+                    &mut cache.stack,
+                    &mut cache.scratch,
+                )
+            }
+        }
+        // The byte at `at`, as an index into `bits` and a mask.
+        let mut byte: u8 = 0
+        if at < end {
+            byte = input[at]
+        }
+        let column = (byte / 8) as usize
+        let mask = (1 << (byte & 7) as u32) as u8
+        for i in 0..current.count {
+            let pc = current.pcs[i]
+            if program.kinds[pc] == INST_MATCH {
+                for k in 0..width {
+                    cache.matched[k] = current.slots[i * width + k]
+                }
+                found = true
+                // Lower-priority threads lose to this match.
+                break
+            }
+            if at < end {
+                // Where the thread goes next, or 0 if it dies.
+                let mut to = 0
+                let conts = program.conts[pc]
+                if (program.bits[pc * 32 + column] & mask) != 0 {
+                    to = program.go[pc * 2]
+                } else if conts != 0 && byte >= 192 {
+                    // A lead byte: skip the continuation instructions the
+                    // char does not need.
+                    let length = char_length(input, at)
+                    if in_ranges(program.insts[pc].ranges.as_slice(), decode(input, at, length)) {
+                        to = resolve(program.insts.as_slice(), pc + 1 + conts - (length - 1))
+                    }
+                }
+                if to != 0 {
+                    for k in 0..width {
+                        cache.scratch[k] = current.slots[i * width + k]
+                    }
+                    add_thread(
+                        program,
+                        &mut next,
+                        to,
+                        input,
+                        at + 1,
+                        &mut cache.stack,
+                        &mut cache.scratch,
+                    )
+                }
+            }
+        }
+        if at >= end {
+            break
+        }
+        let swap = current
+        current = next
+        next = swap
+        next.clear()
+        at += 1
+        if found && current.count == 0 {
+            break
+        }
+    }
+    cache.current = current
+    cache.next = next
+    found
+}
+
+/// The length of the whole char whose first byte is at `at`, or 1 when the
+/// bytes there are not one. A truncated or stray byte is a unit of its own,
+/// so a name the system allows and the language cannot spell still matches.
+fn char_length(input: &[u8], at: usize) -> usize {
+    let lead = input[at]
+    let length = if lead >= 240 {
+        4
+    } else if lead >= 224 {
+        3
+    } else {
+        2
+    }
+    if at + length > input.len() {
+        return 1
+    }
+    for index in 1..length {
+        let byte = input[at + index]
+        if byte < 128 || byte >= 192 {
+            return 1
+        }
+    }
+    length
+}
+
+/// The char of `length` bytes at `at`.
+fn decode(input: &[u8], at: usize, length: usize) -> u32 {
+    if length == 1 {
+        // A byte that is not part of a UTF-8 scalar stands for itself.
+        return input[at] as u32
+    }
+    let mut value = input[at] as u32 & (127 >> length as u32)
+    for i in 1..length {
+        value = (value << 6) | (input[at + i] as u32 & 63)
+    }
+    value
+}
+
+/// Whether `value` is in one of the `lo, hi` pairs.
+fn in_ranges(ranges: &[u32], value: u32) -> bool {
+    let mut i = 0
+    while i < ranges.len() {
+        if value >= ranges[i] && value <= ranges[i + 1] {
+            return true
+        }
+        i += 2
+    }
+    false
+}
+
+fn to_captures(slots: &[usize], groups: usize) -> Captures {
+    let mut starts = Vec::new()
+    let mut ends = Vec::new()
+    for i in 0..groups {
+        let start = slots[i * 2]
+        let end = slots[i * 2 + 1]
+        if start == usize::MAX {
+            starts.push(-1)
+        } else {
+            starts.push(start as i64)
+        }
+        if end == usize::MAX {
+            ends.push(-1)
+        } else {
+            ends.push(end as i64)
+        }
+    }
+    Captures {
+        starts,
+        ends,
+    }
+}

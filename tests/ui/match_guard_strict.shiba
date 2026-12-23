@@ -1,0 +1,74 @@
+// A guard sees the arm's bindings as shared and holds what its arm tested, as Rust.
+struct P {
+    kind: Option<i32>
+    pos: usize
+}
+
+impl P {
+    fn bump(&mut self) -> bool {
+        self.pos += 1
+        true
+    }
+
+    fn step(&mut self) -> i32 {
+        match self.kind {
+            Some(_) if self.bump() => 1
+//~ E0802 15:24
+            Some(_) => 0
+            None => 0
+        }
+    }
+}
+
+fn main() {
+    let mut v = Some(vec![1])
+    match v {
+        Some(ref mut x) if {
+            x.push(2)
+//~ E0809 27:13
+            true
+        } => println("{x:?}")
+        Some(_) => {}
+        None => {}
+    }
+    match v {
+        Some(ref mut x) if {
+            *x = Vec::new()
+//~ E0809 36:13
+            true
+        } => println("{x:?}")
+        Some(_) => {}
+        None => {}
+    }
+    let mut k = Some(3)
+    match k {
+        Some(n) if {
+            k = None
+//~ E0804 46:13
+            true
+        } => println("{n}")
+        Some(_) => {}
+        None => {}
+    }
+    match k {
+        Some(_) if {
+            k = None
+//~ E0804 55:13
+            true
+        } => println("wild")
+        Some(_) => {}
+        None => {}
+    }
+    let o = Some(1)
+    match o {
+        Some(mut n) if {
+            n += 1
+//~ E0809 65:13
+            n > 1
+        } => println("{n}")
+        Some(_) => {}
+        None => {}
+    }
+    let mut p = P { kind: Some(1), pos: 0 }
+    println("{}", p.step())
+}

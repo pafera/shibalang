@@ -1,0 +1,84 @@
+use std::boxed::Box
+use std::convert::From
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::marker::Send
+use std::marker::Sync
+use std::option::Option
+use std::result::Result
+use std::string::String
+
+/// The trait a recoverable failure implements.
+pub trait Error: Debug + Display {
+    /// The lower-level error this one came from, when there is one.
+    fn source(&self) -> Option<&dyn Error> {
+        None
+    }
+}
+
+/// `?` turns any error into the prelude's `Error`.
+/// `E: 'static`, as rustc's E0310 asks — `Box<dyn Error>` carries an
+/// implicit `'static` bound, so an `E` holding a borrow cannot be boxed there.
+impl<E> From<E> for Box<dyn Error + Send + Sync> where E: Error + Send + Sync + 'static {
+    fn from(value: E) -> Box<dyn Error + Send + Sync> {
+        Box::new(value)
+    }
+}
+
+/// `?` turns any error into a `Box<dyn Error>`.
+/// `E: 'static`, for the reason above.
+impl<E> From<E> for Box<dyn Error> where E: Error + 'static {
+    fn from(value: E) -> Box<dyn Error> {
+        Box::new(value)
+    }
+}
+
+/// The error a bare message converts into.
+struct Message { text: String }
+
+impl Display for Message {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(&self.text, formatter)
+    }
+}
+
+impl Debug for Message {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Debug::fmt(&self.text, formatter)
+    }
+}
+
+impl Error for Message {}
+
+impl From<&str> for Box<dyn Error> {
+    fn from(value: &str) -> Box<dyn Error> {
+        Box::new(Message { text: String::from(value) })
+    }
+}
+
+impl From<String> for Box<dyn Error> {
+    fn from(value: String) -> Box<dyn Error> {
+        Box::new(Message { text: value })
+    }
+}
+
+impl From<&str> for Box<dyn Error + Send + Sync> {
+    fn from(value: &str) -> Box<dyn Error + Send + Sync> {
+        Box::new(Message { text: String::from(value) })
+    }
+}
+
+impl From<String> for Box<dyn Error + Send + Sync> {
+    fn from(value: String) -> Box<dyn Error + Send + Sync> {
+        Box::new(Message { text: value })
+    }
+}
+
+/// What the compiler has a `main` that returned `Err` print before the
+/// process exits with 1.
+pub fn report_main<T, E>(result: &Result<T, E>) where E: Debug {
+    if let Err(error) = result {
+        eprintln("Error: {error:?}")
+    }
+}

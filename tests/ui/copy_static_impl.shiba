@@ -1,0 +1,243 @@
+// `impl Copy for Pin<'static>` makes a `Pin<'a>` copy only when `'a`
+// is `'static` — the impl's regions are not part of the match, but the
+// `'static` it demands is an obligation at each copy.
+
+use std::marker::PhantomData
+
+struct Pin<'a> {
+    x: &'a str
+}
+
+impl Clone for Pin<'static> {
+    fn clone(&self) -> Pin<'static> {
+        Pin { x: self.x }
+    }
+}
+
+impl Copy for Pin<'static> {}
+
+impl Pin<'static> {
+    fn n(&self) -> usize {
+        self.x.len()
+    }
+}
+
+fn take(p: Pin<'static>) -> usize {
+    p.x.len()
+}
+
+fn dup<T>(p: T) -> usize where T: Copy {
+    1
+}
+
+// Accepted: the value is `'static`, so the copy is too.
+fn static_literal() -> usize {
+    let p = Pin { x: "a" }
+    let q = p
+    p.x.len() + q.x.len()
+}
+
+fn static_param(s: &'static str) -> usize {
+    let p = Pin { x: s }
+    let q = p
+    p.x.len() + q.x.len()
+}
+
+// Accepted: a `'static` copy beside an unrelated shorter-lived value.
+fn mixed(s: &str) -> usize {
+    let p = Pin { x: "lit" }
+    let q = p
+    let r = Pin { x: s }
+    p.x.len() + q.x.len() + r.x.len()
+}
+
+// Rejected: copying a value whose region is not `'static`.
+fn short_lived(s: &str) -> usize {
+    let p = Pin { x: s }
+    let q = p //~ E0805 57:13
+    p.x.len() + q.x.len()
+}
+
+// Rejected: the same through a parameter.
+fn param<'a>(p: Pin<'a>) -> usize {
+    let q = p //~ E0805 63:13
+    p.x.len() + q.x.len()
+}
+
+// Rejected: an assignment first, then the copy.
+fn assigned<'a>(mut p: Pin<'a>, s: &'a str) -> usize {
+    p.x = s
+    let q = p //~ E0805 70:13
+    p.x.len() + q.x.len()
+}
+
+// Rejected: the copy is in a call argument, not a `let`.
+fn call_argument(s: &str) -> usize {
+    let p = Pin { x: s }
+    take(p) + take(p) //~ E0805 77:5
+}
+
+// Rejected: the same through a by-value `self`.
+fn by_value_self(s: &str) -> usize {
+    let p = Pin { x: s }
+    p.n() + p.n() //~ E0805 83:5
+}
+
+// Rejected: a tuple built from two copies.
+fn tuple_of_copies(s: &str) -> usize {
+    let p = Pin { x: s }
+    let t = (p, p) //~ E0805 89:13
+    t.0.x.len()
+}
+
+// Rejected: a copy of a tuple that contains the value.
+fn tuple_container(s: &str) -> usize {
+    let t = (Pin { x: s }, 1)
+    let u = t //~ E0805 96:13
+    u.0.x.len()
+}
+
+// Rejected: an array, an `Option`, and a generic `T: Copy` bound.
+fn array_container(s: &str) -> usize {
+    let a = [Pin { x: s }]
+    let b = a //~ E0805 103:13
+    b[0].x.len()
+}
+
+fn option_container(s: &str) -> usize {
+    let o = Some(Pin { x: s })
+    let q = o //~ E0805 109:13
+    q.unwrap().x.len()
+}
+
+fn generic_bound(s: &str) -> usize {
+    let p = Pin { x: s }
+    dup(p) //~ E0805 115:5
+}
+
+// Rejected: no copy operand at all — the value is built in place and the
+// `T: Copy` bound alone demands `'static`.
+fn inline_bound(s: &str) -> usize {
+    dup(Pin { x: s }) //~ E0805 121:5
+}
+
+fn inline_option(s: &str) -> usize {
+    dup(Some(Pin { x: s })) //~ E0805 125:5
+}
+
+fn inline_tuple(s: &str) -> usize {
+    dup((Pin { x: s }, 1)) //~ E0805 129:5
+}
+
+// A wrapper whose `Copy` impl bounds no parameter demands nothing of its
+// argument: `impl<T> Copy for PhantomData<T>`.
+struct Marker<T> {
+    m: PhantomData<T>
+}
+
+impl<T> Clone for Marker<T> {
+    fn clone(&self) -> Marker<T> {
+        Marker { m: PhantomData }
+    }
+}
+
+impl<T> Copy for Marker<T> {}
+
+// Accepted: `Marker` is `Copy` without its argument being, so no copy of it
+// demands `'static`.
+fn marker_wrapper(s: &str) -> usize {
+    let d: Marker<Pin> = Marker { m: PhantomData }
+    let e = d
+    let f = Marker { m: PhantomData }
+    let g: Option<Marker<Pin>> = Some(f)
+    let h = g
+    let _ = (e, h)
+    1
+}
+
+// Rejected: the impl's `Copy` bound sits under a compound pattern argument,
+// so the walk has to descend `(T, i32)` to find the value.
+struct Nested<T> {
+    v: T
+}
+
+impl<T> Clone for Nested<T> where T: Clone {
+    fn clone(&self) -> Nested<T> {
+        Nested { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for Nested<(T, i32)> where T: Copy {}
+
+fn nested_pattern(s: &str) -> usize {
+    let w: Nested<(Pin, i32)> = Nested { v: (Pin { x: s }, 1) }
+    let u = w //~ E0805 174:13
+    u.v.0.x.len()
+}
+
+// Rejected: the same through a `[T; 2]` pattern.
+struct Arrayed<T> {
+    v: T
+}
+
+impl<T> Clone for Arrayed<T> where T: Clone {
+    fn clone(&self) -> Arrayed<T> {
+        Arrayed { v: self.v.clone() }
+    }
+}
+
+impl<T> Copy for Arrayed<[T; 2]> where T: Copy {}
+
+fn array_pattern(s: &str) -> usize {
+    let w: Arrayed<[Pin; 2]> = Arrayed { v: [Pin { x: s }, Pin { x: s }] }
+    let u = w //~ E0805 193:13
+    u.v[0].x.len()
+}
+
+// Rejected: the same through a `&'static T` pattern, where the `'static` is
+// the impl's own and the `'a` comes from the argument.
+struct Referred<T> {
+    v: T
+}
+
+impl<T> Clone for Referred<T> where T: Copy {
+    fn clone(&self) -> Referred<T> {
+        Referred { v: self.v }
+    }
+}
+
+impl<T> Copy for Referred<&'static T> where T: Copy {}
+
+fn reference_pattern(p: &Pin) -> usize {
+    let w: Referred<&Pin> = Referred { v: p }
+    let u = w //~ E0805 213:13
+    u.v.x.len()
+}
+
+// Rejected: the compound pattern reached through a `T: Copy` bound, with no
+// copy operand of its own.
+fn nested_bound(s: &str) -> usize {
+    dup(Nested { v: (Pin { x: s }, 1) }) //~ E0805 220:5
+}
+
+// Accepted: the same shapes with a `'static` value.
+fn nested_static() -> usize {
+    let w: Nested<(Pin, i32)> = Nested { v: (Pin { x: "a" }, 1) }
+    let u = w
+    let a: Arrayed<[Pin; 2]> = Arrayed { v: [Pin { x: "b" }, Pin { x: "c" }] }
+    let b = a
+    let r: Referred<&'static Pin> = Referred { v: &STATIC_PIN }
+    let s = r
+    u.v.0.x.len() + b.v[0].x.len() + s.v.x.len()
+}
+
+static STATIC_PIN: Pin<'static> = Pin { x: "s" }
+
+fn main() {
+    println("{}", static_literal())
+    println("{}", static_param("b"))
+    let owned = "c".to_string()
+    println("{}", mixed(&owned))
+    println("{}", marker_wrapper(&owned))
+    println("{}", nested_static())
+}

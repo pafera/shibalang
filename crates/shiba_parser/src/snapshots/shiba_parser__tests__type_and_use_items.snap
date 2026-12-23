@@ -1,0 +1,142 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"type Pair = (i32, i32)\\nuse std::collections::HashMap\\nuse pkg::a::{b, c}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 3,
+      "span": "0:0..22",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "TypeAlias": {
+          "name": {
+            "name": "Pair",
+            "span": "0:5..9"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:10..10"
+          },
+          "ty": {
+            "id": 2,
+            "span": "0:12..22",
+            "kind": {
+              "Tuple": [
+                {
+                  "id": 0,
+                  "span": "0:13..16",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "i32",
+                            "span": "0:13..16"
+                          }
+                        ],
+                        "span": "0:13..16"
+                      },
+                      []
+                    ]
+                  }
+                },
+                {
+                  "id": 1,
+                  "span": "0:18..21",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "i32",
+                            "span": "0:18..21"
+                          }
+                        ],
+                        "span": "0:18..21"
+                      },
+                      []
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "span": "0:0..22"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "span": "0:23..52",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Use": {
+          "path": {
+            "segments": [
+              {
+                "name": "std",
+                "span": "0:27..30"
+              },
+              {
+                "name": "collections",
+                "span": "0:32..43"
+              },
+              {
+                "name": "HashMap",
+                "span": "0:45..52"
+              }
+            ],
+            "span": "0:27..52"
+          },
+          "list": null,
+          "alias": null,
+          "glob": false,
+          "span": "0:23..52"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "span": "0:53..71",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Use": {
+          "path": {
+            "segments": [
+              {
+                "name": "pkg",
+                "span": "0:57..60"
+              },
+              {
+                "name": "a",
+                "span": "0:62..63"
+              }
+            ],
+            "span": "0:57..63"
+          },
+          "list": [
+            {
+              "name": "b",
+              "span": "0:66..67"
+            },
+            {
+              "name": "c",
+              "span": "0:69..70"
+            }
+          ],
+          "alias": null,
+          "glob": false,
+          "span": "0:53..71"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

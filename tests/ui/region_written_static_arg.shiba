@@ -1,0 +1,34 @@
+fn idt<T>(x: T) -> T { x }
+fn empty<T>() -> Vec<T> { Vec::new() }
+struct W;
+//~ W0006 3:9
+//~ fix: 
+impl W {
+  fn m<T>(&self, x: T) -> T { x }
+  fn a<T>(x: T) -> T { x }
+}
+fn r9(s: &str) -> usize { let f = idt::<&'static str>; f(s).len() }
+//~ W0006 10:54
+//~ fix: 
+//~ E0805 10:35
+fn direct(s: &str) -> usize { idt::<&'static str>(s).len() }
+//~ E0805 14:31
+fn meth(w: &W, s: &str) -> usize { w.m::<&'static str>(s).len() }
+//~ E0805 16:36
+fn assoc(s: &str) -> usize { W::a::<&'static str>(s).len() }
+//~ E0805 18:30
+fn ok(s: &'static str) -> usize { let f = idt::<&'static str>; f(s).len() }
+//~ W0006 20:62
+//~ fix: 
+fn ok_direct(s: &'static str) -> usize { idt::<&'static str>(s).len() }
+fn k13(s: &str) -> usize { let mut v = Vec::<&'static str>::new(); v.push(s); v.len() }
+//~ W0006 24:66
+//~ fix: 
+//~ W0006 24:77
+//~ fix: 
+fn k14(s: &str) -> usize { let mut v = empty::<&'static str>(); v.push(s); v.len() }
+//~ W0006 29:63
+//~ fix: 
+//~ W0006 29:74
+//~ fix: 
+fn main() {}

@@ -1,0 +1,47 @@
+// A trait's own type parameters carry the same implicit `Sized`
+// bound as a fn's or impl's, so `impl Conv<str>` is E0277 in rustc
+// and E0744 here; `?Sized` on the trait parameter opts out.
+struct Dog {}
+
+trait Conv<T> {
+    fn c(&self) -> &T
+}
+
+impl Conv<str> for Dog {
+//~ E0744 10:1
+    fn c(&self) -> &str {
+        "woof"
+    }
+}
+
+// `?Sized` on the trait's parameter admits the same impl, sized or not.
+trait ConvLoose<T> where T: ?Sized {
+    fn c(&self) -> &T
+}
+
+impl ConvLoose<str> for Dog {
+    fn c(&self) -> &str {
+        "woof"
+    }
+}
+
+impl Conv<String> for Dog {
+    fn c(&self) -> &String {
+        &EMPTY
+    }
+}
+
+static EMPTY: String = String::new()
+
+fn get_loose<T: ConvLoose<str>>(x: &T) -> &str {
+//~ W0006 36:15
+//~ fix: 
+    let _y: &str = x.c()
+    "woof"
+}
+
+fn main() {
+    let d = Dog {}
+    println("{}", get_loose(&d))
+    println("{}", Conv::c(&d))
+}

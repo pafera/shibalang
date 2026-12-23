@@ -1,0 +1,49 @@
+//! stdout:
+//! {"id":1,"state":"Run","exitcode":null,"emitted":2}
+//! {"id":1,"state":"Run","exitcode":null,"emitted":2}
+//! 7 0 true
+//! exit: 0
+// `skip` fields need neither `Serialize`/`Deserialize` nor `Default` with `default = "path"`.
+use std::collections::VecDeque
+use std::json
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::Ordering
+use std::sync::broadcast
+
+#[derive(Clone)]
+pub struct Line { text: String }
+
+#[derive(Serialize, Deserialize)]
+pub enum State { Run, Done }
+
+fn channel() -> broadcast::Sender<Line> {
+    broadcast::channel::<Line>(4).0
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(view(brief(id, state, exitcode, emitted)))]
+pub struct Job {
+    id: i64
+    state: State
+    exitcode: Option<i64>
+    #[json(skip, default)]
+    log: VecDeque<String>
+    emitted: usize
+    #[json(skip, default)]
+    cancelled: Arc<AtomicBool>
+    #[json(skip, default = "channel")]
+    live: broadcast::Sender<Line>
+    #[json(skip, default)]
+    rx: Option<broadcast::Receiver<Line>>
+}
+
+fn main() {
+    let mut log = VecDeque::new()
+    log.push_back("a".to_string())
+    let j = Job { id: 1, state: State::Run, exitcode: None, log: log, emitted: 2, cancelled: Arc::new(AtomicBool::new(false)), live: channel(), rx: None }
+    println("{}", json::to_string(&j.to_json_brief()))
+    println("{}", json::to_string(&j))
+    let back = json::from_str::<Job>("{\"id\":7,\"state\":\"Done\",\"exitcode\":null,\"log\":[],\"emitted\":0}").unwrap()
+    println("{} {} {}", back.id, back.emitted, !back.cancelled.load())
+}

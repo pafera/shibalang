@@ -1,0 +1,12 @@
+//! stdout:
+//! 10 4 21 -4
+//! 2 1
+//! true false false true
+//! exit: 0
+fn main() {
+    let a: i32 = 7
+    let b: i32 = 3
+    println("{} {} {} {}", a + b, a - b, a * b, b - a)
+    println("{} {}", a / b, a % b)
+    println("{} {} {} {}", a > b, a < b, a == b, a != b)
+}

@@ -1,0 +1,5 @@
+fn a<'a>(v: &[&'a str]) -> &'a str { v.iter().copied().fold("", fn(a, b) { if a > b { a } else { b } }) }
+fn b<'a>(v: &[&'a str]) -> Option<&'a str> { v.iter().map(fn(s) { *s }).max() }
+fn c() -> Option<&'static str> { ["a", "b"].iter().copied().max() }
+fn d(s: &str) { let mut v = vec!["lit"]; v[0] = s; println("{}", v[0]) }
+fn main() {}

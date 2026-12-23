@@ -1,0 +1,384 @@
+// ! SHA-512, FIPS 180-4.
+use std::intrinsics
+
+use pkg::to_hex
+
+/// The round constants: the first 64 bits of the cube roots of the first 80
+/// primes.
+const K: [u64; 80] = [
+    4794697086780616226,
+    8158064640168781261,
+    13096744586834688815,
+    16840607885511220156,
+    4131703408338449720,
+    6480981068601479193,
+    10538285296894168987,
+    12329834152419229976,
+    15566598209576043074,
+    1334009975649890238,
+    2608012711638119052,
+    6128411473006802146,
+    8268148722764581231,
+    9286055187155687089,
+    11230858885718282805,
+    13951009754708518548,
+    16472876342353939154,
+    17275323862435702243,
+    1135362057144423861,
+    2597628984639134821,
+    3308224258029322869,
+    5365058923640841347,
+    6679025012923562964,
+    8573033837759648693,
+    10970295158949994411,
+    12119686244451234320,
+    12683024718118986047,
+    13788192230050041572,
+    14330467153632333762,
+    15395433587784984357,
+    489312712824947311,
+    1452737877330783856,
+    2861767655752347644,
+    3322285676063803686,
+    5560940570517711597,
+    5996557281743188959,
+    7280758554555802590,
+    8532644243296465576,
+    9350256976987008742,
+    10552545826968843579,
+    11727347734174303076,
+    12113106623233404929,
+    14000437183269869457,
+    14369950271660146224,
+    15101387698204529176,
+    15463397548674623760,
+    17586052441742319658,
+    1182934255886127544,
+    1847814050463011016,
+    2177327727835720531,
+    2830643537854262169,
+    3796741975233480872,
+    4115178125766777443,
+    5681478168544905931,
+    6601373596472566643,
+    7507060721942968483,
+    8399075790359081724,
+    8693463985226723168,
+    9568029438360202098,
+    10144078919501101548,
+    10430055236837252648,
+    11840083180663258601,
+    13761210420658862357,
+    14299343276471374635,
+    14566680578165727644,
+    15097957966210449927,
+    16922976911328602910,
+    17689382322260857208,
+    500013540394364858,
+    748580250866718886,
+    1242879168328830382,
+    1977374033974150939,
+    2944078676154940804,
+    3659926193048069267,
+    4368137639120453308,
+    4836135668995329356,
+    5532061633213252278,
+    6448918945643986474,
+    6902733635092675308,
+    7801388544844847127,
+]
+
+/// The initial state: the first 64 bits of the square roots of the first 8
+/// primes.
+const IV: [u64; 8] = [
+    7640891576956012808,
+    13503953896175478587,
+    4354685564936845355,
+    11912009170470909681,
+    5840696475078001361,
+    11170449401992604703,
+    2270897969802886507,
+    6620516959819538809,
+]
+
+/// SHA-384's initial state (FIPS 180-4 §5.3.4).
+const IV384: [u64; 8] = [
+    0xcbbb9d5dc1059ed8,
+    0x629a292a367cd507,
+    0x9159015a3070dd17,
+    0x152fecd8f70e5939,
+    0x67332667ffc00b31,
+    0x8eb44a8768581511,
+    0xdb0c2e0d64f98fa7,
+    0x47b5481dbefa4fa4,
+]
+
+/// A streaming SHA-512.
+pub struct Sha512 {
+    state: [u64; 8]
+    buffer: [u8; 128]
+    held: usize
+    length: u64
+}
+
+impl Sha512 {
+    /// A hash with nothing fed to it yet.
+    pub fn new() -> Sha512 {
+        Sha512 {
+            state: IV,
+            buffer: [0; 128],
+            held: 0,
+            length: 0,
+        }
+    }
+    /// Feed `data` to the hash.
+    pub fn update(&mut self, data: &[u8]) {
+        self.length = intrinsics::int_wrapping_add(self.length, data.len() as u64)
+        let n = data.len()
+        let mut i = 0
+        // Top up a partial block first, then compress whole blocks in place.
+        if self.held > 0 {
+            while i < n && self.held < 128 {
+                self.buffer[self.held] = data[i]
+                self.held += 1
+                i += 1
+            }
+            if self.held == 128 {
+                self.state = compress(self.state, &self.buffer)
+                self.held = 0
+            }
+        }
+        while i + 128 <= n {
+            self.state = compress(self.state, data.slice(i, i + 128))
+            i += 128
+        }
+        while i < n {
+            self.buffer[self.held] = data[i]
+            self.held += 1
+            i += 1
+        }
+    }
+    /// Pad, and return the digest.
+    pub fn finish(self) -> [u8; 64] {
+        let bits = self.length.wrapping_mul(8)
+        let mut block = self.buffer
+        block[self.held] = 128
+        for i in self.held + 1..128 {
+            block[i] = 0
+        }
+        let mut state = self.state
+        if self.held >= 112 {
+            state = compress(state, &block)
+            for j in 0..128 {
+                block[j] = 0
+            }
+        }
+        // The length field is 128 bits; a message shorter than 2^64 bits fits
+        // in the low half.
+        for k in 0..8 {
+            let shift = intrinsics::int_wrapping_mul(7 - k, 8) as u32
+            block[120 + k] = (bits >> shift) as u8
+        }
+        state = compress(state, &block)
+        let mut out: [u8; 64] = [0; 64]
+        for w in 0..8 {
+            let word = state[w]
+            out[w * 8] = (word >> 56) as u8
+            out[w * 8 + 1] = (word >> 48) as u8
+            out[w * 8 + 2] = (word >> 40) as u8
+            out[w * 8 + 3] = (word >> 32) as u8
+            out[w * 8 + 4] = (word >> 24) as u8
+            out[w * 8 + 5] = (word >> 16) as u8
+            out[w * 8 + 6] = (word >> 8) as u8
+            out[w * 8 + 7] = word as u8
+        }
+        out
+    }
+}
+
+/// SHA-512 of `data` in one call.
+pub fn sha512(data: &[u8]) -> [u8; 64] {
+    let mut hash = Sha512::new()
+    hash.update(data)
+    hash.finish()
+}
+
+/// SHA-384 of `data` in one call: SHA-512 from another IV, cut to 48 bytes.
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let mut hash = Sha512 {
+        state: IV384,
+        buffer: [0; 128],
+        held: 0,
+        length: 0,
+    }
+    hash.update(data)
+    let full = hash.finish()
+    let mut out: [u8; 48] = [0; 48]
+    for i in 0..48 {
+        out[i] = full[i]
+    }
+    out
+}
+
+/// The compression function: one 128-byte block folded into the state.
+fn compress(state: [u64; 8], block: &[u8]) -> [u64; 8] {
+    let mut w: [u64; 80] = [0; 80]
+    let mut i = 0
+    while i < 16 {
+        w[i] = be_word(block, i * 8)
+        i += 1
+    }
+    while i < 80 {
+        let first = w[i - 15]
+        let second = w[i - 2]
+        let s0 = xor3(rotr(first, 1), rotr(first, 8), first >> 7)
+        let s1 = xor3(rotr(second, 19), rotr(second, 61), second >> 6)
+        let mut value = add(w[i - 16], s0)
+        value = add(value, w[i - 7])
+        w[i] = add(value, s1)
+        i += 1
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    let mut f = state[5]
+    let mut g = state[6]
+    let mut h = state[7]
+    for round in 0..80 {
+        let s1 = xor3(rotr(e, 14), rotr(e, 18), rotr(e, 41))
+        let choice = (e & f) ^ (intrinsics::int_bitnot(e) & g)
+        let mut temp1 = add(h, s1)
+        temp1 = add(temp1, choice)
+        temp1 = add(temp1, K[round])
+        temp1 = add(temp1, w[round])
+        let s0 = xor3(rotr(a, 28), rotr(a, 34), rotr(a, 39))
+        let majority = xor3(a & b, a & c, b & c)
+        let temp2 = add(s0, majority)
+        h = g
+        g = f
+        f = e
+        e = add(d, temp1)
+        d = c
+        c = b
+        b = a
+        a = add(temp1, temp2)
+    }
+    let mut out: [u64; 8] = [0; 8]
+    out[0] = add(state[0], a)
+    out[1] = add(state[1], b)
+    out[2] = add(state[2], c)
+    out[3] = add(state[3], d)
+    out[4] = add(state[4], e)
+    out[5] = add(state[5], f)
+    out[6] = add(state[6], g)
+    out[7] = add(state[7], h)
+    out
+}
+
+/// The big-endian 64-bit word at `offset`.
+fn be_word(block: &[u8], offset: usize) -> u64 {
+    let mut word: u64 = 0
+    for i in 0..8 {
+        word = (word << 8) | block[offset + i] as u64
+    }
+    word
+}
+
+/// A 64-bit word rotated right by `count` bits.
+fn rotr(word: u64, count: u32) -> u64 {
+    if count == 0 {
+        return word
+    }
+    let low = word >> count
+    let high = word << intrinsics::int_wrapping_sub(64, count)
+    low | high
+}
+
+fn xor3(a: u64, b: u64, c: u64) -> u64 {
+    a ^ b ^ c
+}
+
+fn add(a: u64, b: u64) -> u64 {
+    intrinsics::int_wrapping_add(a, b)
+}
+
+#[test]
+fn fips_180_4_vectors() {
+    let empty = to_hex(&sha512("".as_bytes()))
+    assert(
+        empty == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+        "empty",
+    )
+    let abc = to_hex(&sha512("abc".as_bytes()))
+    assert(
+        abc == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+        "abc",
+    )
+    let long = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    let wide = to_hex(&sha512(long.as_bytes()))
+    assert(
+        wide == "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+        "896 bits",
+    )
+}
+
+#[test]
+fn sha384_fips_180_4_vectors() {
+    assert(
+        to_hex(
+            &sha384("".as_bytes()),
+        ) == "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+        "empty",
+    )
+    assert(
+        to_hex(
+            &sha384("abc".as_bytes()),
+        ) == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+        "abc",
+    )
+    let long = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    assert(
+        to_hex(
+            &sha384(long.as_bytes()),
+        ) == "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039",
+        "896 bits",
+    )
+}
+
+#[test]
+fn every_length_around_a_block_pads() {
+    let mut bytes = Vec::new()
+    for i in 0..200 {
+        bytes.push(intrinsics::int_wrapping_mul(i, 53) as u8)
+    }
+    let lengths = [111, 112, 113, 127, 128, 129]
+    for &item in &lengths {
+        let length = item as usize
+        let one = sha512(bytes.slice(0, length))
+        let mut hash = Sha512::new()
+        for j in 0..length {
+            hash.update(bytes.slice(j, j + 1))
+        }
+        let piece = hash.finish()
+        for k in 0..64 {
+            assert(one[k] == piece[k], "byte")
+        }
+    }
+}
+
+#[bench]
+pub fn sixteen_mebibytes(b: &mut Bencher) {
+    b.iter(
+        fn() -> i64 {
+            let block: [u8; 1024] = [0; 1024]
+            let mut hash = Sha512::new()
+            for i in 0..16384 {
+                hash.update(&block)
+            }
+            let digest = hash.finish()
+            black_box(digest[0] as i64)
+        },
+    )
+}

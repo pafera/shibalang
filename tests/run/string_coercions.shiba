@@ -1,0 +1,43 @@
+//! stdout:
+//! 3 hi bob yes ann x,y\n
+//! many opt 1
+//! abc abcd
+//! ann has 3.14 and 1 of   7 {raw} A
+//! 7-"ann"
+//! exit: 0
+struct User {
+    name: String
+    tags: Vec<String>
+}
+
+fn greet(name: String) -> String {
+    format("hi {name}")
+}
+
+fn pick(flag: bool) -> String {
+    if flag {
+        return "yes"
+    }
+    "no"
+}
+
+fn main() {
+    let a: String = "abc"
+    let mut u = User { name: "ann", tags: Vec::new() }
+    u.tags.push("x")
+    u.tags.push(r"y\n")
+    let c: String = if u.tags.len() > 1 { "many" } else { "few" }
+    let o: Option<String> = Some("opt")
+    let mut m: std::collections::Map<String, i32> = std::collections::Map::new()
+    m.insert("k", 1)
+    println("{} {} {} {} {}", a.len(), greet("bob"), pick(true), u.name, u.tags.join(","))
+    println("{c} {} {}", o.unwrap(), m.len())
+    let d: String = "d"
+    let joined = a + &d
+    println("{} {joined}", String::from("a") + "b" + "c")
+    let name = "ann"
+    let total = 3.14159
+    let n = 7
+    println("{name} has {total:.2} and {} of {n:>3} {{raw}} \u{41}", 1)
+    println("{}", format("{n}-{name:?}"))
+}

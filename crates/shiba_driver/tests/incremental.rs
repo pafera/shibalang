@@ -1,0 +1,4296 @@
+//! Incremental rebuilds (docs/architecture.md, Incremental builds): each rebuild must report and run
+//! exactly as a clean build of the same text in a fresh directory.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use shiba_driver::{
+    Emit, IncrementalStats, Options, PackageSource, Profile, Resident, ResidentStats, Session,
+};
+
+const BASE: &str = "\
+fn helper(x: i32) -> i32 {
+    x + 1
+}
+
+fn twice<F>(f: F, x: i32) -> i32 where F: Fn(i32) -> i32 {
+    f(f(x))
+}
+
+fn spare(x: i32) -> i32 {
+    let add = fn(y: i32) -> i32 { y + x }
+    twice(add, 10)
+}
+
+fn main() {
+    let base = helper(1)
+    let add = fn(y: i32) -> i32 { y + base }
+    println(\"{}\", twice(add, 3))
+    println(\"{}\", helper(41))
+}
+";
+
+/// What one build reported and, when it linked, what the program did.
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    diagnostics: String,
+    /// Stdout, stderr (the panic record) and the exit code.
+    run: Option<(String, String, Option<i32>)>,
+}
+
+fn build(dir: &Path, text: &str) -> (Outcome, IncrementalStats) {
+    build_with(dir, &[("main", text)], true)
+}
+
+/// Make `path` `secs` seconds old: past the stamp's two-second racy window,
+/// and apart from any other age, without sleeping.
+fn set_age(path: &Path, secs: u64) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    // Linux refuses to open a program that still runs for writing.
+    fs::File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)
+        .and_then(|file| file.set_modified(when))
+        .expect("set the mtime");
+}
+
+/// `set_age` for every file under `dir`, but `target`.
+fn age_tree(dir: &Path, secs: u64) {
+    for entry in fs::read_dir(dir).expect("read dir").flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            set_age(&path, secs);
+        } else if entry.file_name() != "target" {
+            age_tree(&path, secs);
+        }
+    }
+}
+
+/// `files` (module name, text) written under `src`, built with this
+/// `debug_assertions`.
+fn build_with(
+    dir: &Path,
+    files: &[(&str, &str)],
+    debug_assertions: bool,
+) -> (Outcome, IncrementalStats) {
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    build_in(
+        dir,
+        files,
+        debug_assertions,
+        &std_path,
+        false,
+        Profile::Debug,
+    )
+}
+
+/// `text` built in `dir` as a release build.
+fn build_release(dir: &Path, text: &str) -> (Outcome, IncrementalStats) {
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    build_in(
+        dir,
+        &[("main", text)],
+        true,
+        &std_path,
+        false,
+        Profile::Release,
+    )
+}
+
+/// [`build_with`] against the std at `std_path`, checking all of it when
+/// `check_std`.
+fn build_in(
+    dir: &Path,
+    files: &[(&str, &str)],
+    debug_assertions: bool,
+    std_path: &Path,
+    check_std: bool,
+    profile: Profile,
+) -> (Outcome, IncrementalStats) {
+    let src = dir.join("src");
+    fs::create_dir_all(&src).expect("create src");
+    for (module, text) in files {
+        fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+    }
+    build_at(dir, debug_assertions, std_path, check_std, profile)
+}
+
+/// [`build_in`] without writing the files, so their mtimes stay put.
+fn build_at(
+    dir: &Path,
+    debug_assertions: bool,
+    std_path: &Path,
+    check_std: bool,
+    profile: Profile,
+) -> (Outcome, IncrementalStats) {
+    build_at_partial(dir, debug_assertions, std_path, check_std, profile, None)
+}
+
+/// [`build_at`], with `SHIBA_LLVM_PARTIAL`'s partial mono on or off when
+/// `partial` says.
+fn build_at_partial(
+    dir: &Path,
+    debug_assertions: bool,
+    std_path: &Path,
+    check_std: bool,
+    profile: Profile,
+    partial: Option<bool>,
+) -> (Outcome, IncrementalStats) {
+    build_verified(
+        dir,
+        debug_assertions,
+        std_path,
+        check_std,
+        profile,
+        partial,
+        true,
+    )
+}
+
+/// [`build_at_partial`], with `SHIBA_MONO_VERIFY`'s checks only when `verify`
+/// (they emit whole where a reuse would link the cache's objects).
+fn build_verified(
+    dir: &Path,
+    debug_assertions: bool,
+    std_path: &Path,
+    check_std: bool,
+    profile: Profile,
+    partial: Option<bool>,
+    verify: bool,
+) -> (Outcome, IncrementalStats) {
+    let mut options = Options::default();
+    options.config.debug_assertions = debug_assertions;
+    let mut package = PackageSource::load("app", dir).expect("load the package");
+    package.add_dependency("std", std_path).expect("load std");
+    let mut session = Session::new(Options {
+        root: dir.to_path_buf(),
+        out_dir: dir.join("out"),
+        emit: Emit::Exe,
+        profile,
+        profile_spec: (profile == Profile::Release)
+            .then(|| crate::release_spec(None))
+            .flatten(),
+        incremental: true,
+        std_path: Some(std_path.to_path_buf()),
+        allow_unsandboxed_build: true,
+        ..options
+    });
+    if check_std {
+        session.check_std();
+    }
+    // Each partial mono must equal the whole one.
+    if verify {
+        session.verify_mono();
+    }
+    if let Some(on) = partial {
+        session.llvm_partial(on);
+    }
+    let result = session.compile_package(&package);
+    let diagnostics = session
+        .render_diagnostics()
+        .replace(&dir.display().to_string(), "<dir>");
+    let run = result
+        .ok()
+        .and_then(|artifacts| artifacts.output)
+        .map(|exe| {
+            let output = Command::new(exe).output().expect("run the program");
+            (
+                String::from_utf8_lossy(&output.stdout).to_string(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                output.status.code(),
+            )
+        });
+    (Outcome { diagnostics, run }, session.incremental_stats())
+}
+
+/// `text` built in a fresh directory.
+fn clean(text: &str) -> Outcome {
+    let dir = tempfile::tempdir().expect("tempdir");
+    build(dir.path(), text).0
+}
+
+/// `text` built in a fresh directory as a release build.
+fn clean_release(text: &str) -> Outcome {
+    let dir = tempfile::tempdir().expect("tempdir");
+    build_release(dir.path(), text).0
+}
+
+/// `files` built in a fresh directory.
+fn clean_with(files: &[(&str, &str)], debug_assertions: bool) -> Outcome {
+    let dir = tempfile::tempdir().expect("tempdir");
+    build_with(dir.path(), files, debug_assertions).0
+}
+
+/// How many body keys the last build in `dir` reached.
+fn reachable(dir: &Path) -> usize {
+    let text = fs::read(dir.join("out/incremental/manifest.json")).expect("a manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&text).expect("json");
+    // Instances, not keys: two bodies can share a key (a closure and its
+    // owner already do) and a key set would undercount them.
+    manifest["reachable_count"]
+        .as_u64()
+        .expect("reachable_count") as usize
+}
+
+#[test]
+fn a_body_edit_checks_only_it_and_what_is_reachable() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, stats) = build(dir.path(), BASE);
+    assert_eq!(first, clean(BASE));
+    assert_eq!(stats.skipped, 0);
+    let all = stats.checked;
+    let reach = reachable(dir.path());
+
+    let (again, stats) = build(dir.path(), BASE);
+    assert_eq!(again, first);
+    assert!(stats.checked <= reach, "{stats:?}, {reach} reachable");
+    assert!(stats.skipped > 0, "{stats:?}");
+
+    // `spare` was clean and unreachable; now mono lowers it on demand.
+    let edits = [
+        BASE.replace("x + 1", "x + 2"),
+        BASE.replace("helper(41))", "spare(5))"),
+    ];
+    for text in edits {
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{text}");
+        assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
+        let reach = reachable(dir.path());
+        assert!(stats.checked <= 1 + reach, "{stats:?}, {reach} reachable");
+        // A clean build checks only what mono reaches, so no fewer.
+        assert!(stats.checked <= all + 1, "{stats:?}");
+    }
+}
+
+#[test]
+fn a_body_edit_rebuilds_one_unit_and_no_change_none() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, stats) = build(dir.path(), BASE);
+    assert!(stats.cgus_built > 1, "{stats:?}");
+    let (_, stats) = build(dir.path(), BASE);
+    assert_eq!((stats.cgus_built, stats.linked), (0, false), "{stats:?}");
+    let text = BASE.replace("x + 1", "x + 2");
+    let (outcome, stats) = build(dir.path(), &text);
+    assert_eq!(stats.cgus_built, 1, "{stats:?}");
+    assert!(stats.cgus_reused > 0, "{stats:?}");
+    assert_eq!(outcome, clean(&text));
+    let objects = fs::read_dir(dir.path().join("out/incremental/cgu"))
+        .expect("the cgu dir")
+        .count();
+    assert_eq!(
+        objects,
+        stats.cgus_built + stats.cgus_reused,
+        "stale objects are deleted"
+    );
+}
+
+#[test]
+fn a_signature_edit_reports_the_caller_mismatch() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    build(dir.path(), BASE);
+    let text = BASE.replace(
+        "fn helper(x: i32) -> i32 {\n    x + 1",
+        "fn helper(x: i32) -> i64 {\n    1",
+    );
+    let (outcome, _) = build(dir.path(), &text);
+    assert!(outcome.run.is_none());
+    assert!(
+        outcome.diagnostics.contains("E0710"),
+        "{}",
+        outcome.diagnostics
+    );
+    assert_eq!(outcome, clean(&text));
+}
+
+/// A `use` of a `#[not_prelude]` trait binds the trait's name, not the
+/// method's, so the body's key must change with it.
+#[test]
+fn removing_a_trait_use_rechecks_the_method_call() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let with = "use std::borrow::Borrow\n\nstruct P {\n    x: i32\n}\n\nfn main() {\n    let p = P { x: 3 }\n    let r: &P = p.borrow()\n    println(\"{}\", r.x)\n}\n";
+    let (outcome, _) = build(dir.path(), with);
+    assert_eq!(
+        outcome.run.as_ref().map(|run| run.0.as_str()),
+        Some("3\n"),
+        "{outcome:?}"
+    );
+    let without = with.replacen("use std::borrow::Borrow\n\n", "", 1);
+    let (outcome, _) = build(dir.path(), &without);
+    assert!(
+        outcome.diagnostics.contains("E0715"),
+        "{}",
+        outcome.diagnostics
+    );
+    assert_eq!(outcome, clean(&without));
+    let (outcome, _) = build(dir.path(), with);
+    assert_eq!(outcome, clean(with));
+}
+
+#[test]
+fn a_warning_reappears_on_every_rebuild() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = BASE.replace(
+        "    println(\"{}\", helper(41))\n",
+        "    println(\"{}\", helper(41))\n    let flag: bool = true\n    match flag {\n        _ => {\n            return\n        }\n        true => {\n            return\n        }\n    }\n",
+    );
+    let expected = clean(&text);
+    assert!(
+        expected.diagnostics.contains("W0001"),
+        "{}",
+        expected.diagnostics
+    );
+    for _ in 0..3 {
+        assert_eq!(build(dir.path(), &text).0, expected);
+    }
+}
+
+fn mtime(path: &Path) -> std::time::SystemTime {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .expect("the output's mtime")
+}
+
+#[test]
+fn a_rebuild_relinks_only_when_what_the_link_reads_changed() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = dir
+        .path()
+        .join(format!("out/app{}", std::env::consts::EXE_SUFFIX));
+    let (first, stats) = build(dir.path(), BASE);
+    assert!(stats.linked, "{stats:?}");
+    let linked_at = mtime(&output);
+
+    let (again, stats) = build(dir.path(), BASE);
+    assert!(!stats.linked, "{stats:?}");
+    assert_eq!(again, first);
+    assert_eq!(mtime(&output), linked_at);
+
+    // Same length, so no other body moves; `spare` is unreachable.
+    let text = BASE.replace("y + x", "y - x");
+    let (outcome, stats) = build(dir.path(), &text);
+    assert_eq!((stats.cgus_built, stats.linked), (0, false), "{stats:?}");
+    assert_eq!(outcome, clean(&text));
+
+    fs::remove_file(&output).expect("delete the output");
+    let (outcome, stats) = build(dir.path(), &text);
+    assert!(stats.linked, "{stats:?}");
+    assert_eq!(outcome, first);
+}
+
+#[test]
+fn a_build_script_that_ran_again_relinks() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("build.shiba"),
+        "fn main() {\n    println(\"shiba:rerun-if-changed=input.txt\")\n}\n",
+    )
+    .expect("script");
+    let input = dir.path().join("input.txt");
+    fs::write(&input, "").expect("input");
+    // A build slower than the touch below (loaded host) must not hide it.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+    fs::File::options()
+        .write(true)
+        .open(&input)
+        .and_then(|file| file.set_modified(old))
+        .expect("age the input");
+    let (first, _) = build(dir.path(), BASE);
+    assert_eq!(first, clean(BASE));
+    let (_, stats) = build(dir.path(), BASE);
+    assert!(!stats.linked, "{stats:?}");
+    // The rerun may have rewritten a library it links.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&input)
+        .and_then(|file| file.set_modified(later))
+        .expect("touch the input");
+    let (_, stats) = build(dir.path(), BASE);
+    assert!(stats.linked, "{stats:?}");
+}
+
+/// Runs [`archive_child`] in a child process with `SHIBA_RT_ARCHIVE` at a
+/// copy, so no other test sees the variable.
+#[test]
+fn touching_the_runtime_archive_relinks() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let archive = shiba_link::runtime_archive().expect("the runtime archive");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let copy = dir.path().join("libshiba_rt.a");
+    fs::copy(&archive, &copy).expect("copy the archive");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::archive_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_RT_ARCHIVE", &copy)
+        .env("SHIBA_ARCHIVE_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+#[ignore = "run by touching_the_runtime_archive_relinks"]
+fn archive_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_ARCHIVE_CHILD") else {
+        return;
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let copy = std::env::var_os("SHIBA_RT_ARCHIVE").expect("the archive copy");
+    build(&dir, BASE);
+    let (_, stats) = build(&dir, BASE);
+    assert!(!stats.linked, "{stats:?}");
+    let later = mtime(Path::new(&copy)) + std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&copy)
+        .and_then(|file| file.set_modified(later))
+        .expect("touch the archive");
+    let (outcome, stats) = build(&dir, BASE);
+    assert!(stats.linked, "{stats:?}");
+    assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
+}
+
+const PANICS: &str = "\
+fn helper(x: i32) -> i32 {
+    x + 1
+}
+
+fn boom(v: i32) -> i32 {
+    if v > 0 {
+        panic(\"boom\")
+    }
+    v
+}
+
+fn main() {
+    println(\"{}\", helper(1))
+    let r = boom(1)
+    println(\"{}\", r)
+}
+";
+
+#[test]
+fn a_length_changing_edit_above_a_panic_keeps_its_line() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), PANICS);
+    assert!(
+        first
+            .run
+            .as_ref()
+            .is_some_and(|run| run.1.contains("\"line\":7,")),
+        "{first:?}"
+    );
+    // A body-only edit: the interface is unchanged, `boom` moves down two lines.
+    let text = PANICS.replace("x + 1", "let y = x\n    let z = y\n    z + 1");
+    let (outcome, stats) = build(dir.path(), &text);
+    assert!(stats.cgus_reused > 0, "{stats:?}");
+    assert!(
+        outcome
+            .run
+            .as_ref()
+            .is_some_and(|run| run.1.contains("\"line\":9,")),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome, clean(&text));
+}
+
+#[test]
+fn a_length_changing_edit_above_three_functions_rechecks_only_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, stats) = build(dir.path(), BASE);
+    assert_eq!(stats.skipped, 0);
+    // `helper` grows by a line, so `twice`, `spare` and `main` all move down.
+    // Their own text does not change, so their verdicts still hold: only the
+    // edited body is checked again. With a key that held the byte range, all
+    // four were invalidated.
+    let text = BASE.replace("x + 1", "let z = x\n    z + 1");
+    let (outcome, stats) = build(dir.path(), &text);
+    assert_eq!(outcome, clean(&text));
+    assert_eq!(stats.invalidated, 1, "{stats:?}");
+    assert!(stats.cgus_built > 0, "{stats:?}");
+}
+
+#[test]
+fn adding_and_removing_a_module_file() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), BASE);
+    let util = "pub fn twice(x: i32) -> i32 {\n    x * 2\n}\n";
+    let main = BASE.replace("helper(41))", "util::twice(20))");
+    let files = [("main", main.as_str()), ("util", util)];
+    let (outcome, _) = build_with(dir.path(), &files, true);
+    assert_eq!(outcome, clean_with(&files, true));
+    assert_ne!(outcome, first);
+
+    fs::remove_file(dir.path().join("src/util.shiba")).expect("remove the module");
+    let (outcome, _) = build(dir.path(), BASE);
+    assert_eq!(outcome, first);
+    // A removed module's call is an error again, as in a clean build.
+    let (outcome, _) = build(dir.path(), &main);
+    assert!(outcome.run.is_none(), "{outcome:?}");
+    assert_eq!(outcome, clean(&main));
+}
+
+#[test]
+fn a_const_initializer_edit_changes_the_output() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = BASE.replace(
+        "fn main() {",
+        "const N: i32 = 3\n\nfn main() {\n    println(\"{}\", N)",
+    );
+    let (first, _) = build(dir.path(), &text);
+    let text = text.replace("N: i32 = 3", "N: i32 = 4");
+    let (outcome, _) = build(dir.path(), &text);
+    assert_ne!(outcome, first);
+    assert_eq!(outcome, clean(&text));
+}
+
+/// A caller's unit holds the type behind a `-> impl Trait`, which only the
+/// callee's body names: the unit is rebuilt when that body changes it.
+#[test]
+fn a_hidden_type_edit_rebuilds_the_caller() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = "fn main() {\n    let total: i32 = gen::squares(4).sum()\n    \
+                println(\"{}\", total)\n}\n";
+    let lazy = "pub fn squares(n: i32) -> impl Iterator<Item = i32> {\n    \
+                (0..n).map(move fn(x) { x * x })\n}\n";
+    let eager = "pub fn squares(n: i32) -> impl Iterator<Item = i32> {\n    \
+                 let mut v: Vec<i32> = Vec::new()\n    for x in 0..n {\n        \
+                 v.push(x * x + 1)\n    }\n    v.into_iter()\n}\n";
+    let (first, _) = build_with(dir.path(), &[("main", main), ("gen", lazy)], true);
+    assert_eq!(first.run.as_ref().map(|run| run.0.as_str()), Some("14\n"));
+    let files = [("main", main), ("gen", eager)];
+    let (outcome, _) = build_with(dir.path(), &files, true);
+    assert_eq!(outcome.run.as_ref().map(|run| run.0.as_str()), Some("18\n"));
+    assert_eq!(outcome, clean_with(&files, true));
+    // The closure a `-> impl Trait` returns is part of that type too.
+    let scaled = lazy.replace("x * x", "x * x * 2");
+    let files = [("main", main), ("gen", scaled.as_str())];
+    let _ = build_with(dir.path(), &[("main", main), ("gen", lazy)], true);
+    let (outcome, _) = build_with(dir.path(), &files, true);
+    assert_eq!(outcome.run.as_ref().map(|run| run.0.as_str()), Some("28\n"));
+}
+
+/// A caller's `Send` verdict on a `-> impl Trait` reads the callee's
+/// body, so a body edit that makes it not `Send` is an error on
+/// build, check and in a daemon.
+#[test]
+fn a_hidden_type_edit_rechecks_the_callers_send() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "fn main() {\n    let h = std::thread::spawn(gen::mk(5))\n    \
+                h.join().unwrap()\n}\n";
+    // Both name `Rc`, so the std files loaded stay the same.
+    let send = "pub fn mk(r: i64) -> impl Fn() {\n    let q = std::rc::Rc::new(r)\n    \
+                move fn() { println(\"{r}\") }\n}\n";
+    let rc = send.replace("{r}", "{q}");
+    let rc = rc.as_str();
+    let ok = [("main", main), ("gen", send)];
+    let bad = [("main", main), ("gen", rc)];
+    let not_send =
+        |outcome: &Outcome| outcome.run.is_none() && outcome.diagnostics.contains("E0747");
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(printed(&build_with(dir.path(), &ok, true).0), "5\n");
+    let (outcome, _) = build_with(dir.path(), &bad, true);
+    assert!(not_send(&outcome), "{outcome:?}");
+    assert_eq!(outcome, clean_with(&bad, true));
+    // `check`, through its replay record.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("create src");
+    fs::write(src.join("main.shiba"), main).expect("write");
+    fs::write(src.join("gen.shiba"), send).expect("write");
+    let (first, _) = build_replaying(dir.path(), Emit::Check);
+    assert!(
+        !first.diagnostics.contains("error"),
+        "{}",
+        first.diagnostics
+    );
+    fs::write(src.join("gen.shiba"), rc).expect("write");
+    let (outcome, _) = build_replaying(dir.path(), Emit::Check);
+    assert!(
+        outcome.diagnostics.contains("E0747"),
+        "{}",
+        outcome.diagnostics
+    );
+    // A daemon's kept front end.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut resident = Some(Resident::new());
+    assert_eq!(
+        printed(&build_kept(dir.path(), &ok, &mut resident).0),
+        "5\n"
+    );
+    let (outcome, _) = build_kept(dir.path(), &bad, &mut resident);
+    assert!(not_send(&outcome), "{outcome:?}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut resident = Some(Resident::new());
+    let (first, ..) = build_kept_as(dir.path(), &ok, &mut resident, Emit::Check);
+    assert!(
+        !first.diagnostics.contains("error"),
+        "{}",
+        first.diagnostics
+    );
+    let (outcome, ..) = build_kept_as(dir.path(), &bad, &mut resident, Emit::Check);
+    assert!(
+        outcome.diagnostics.contains("E0747"),
+        "{}",
+        outcome.diagnostics
+    );
+}
+
+#[test]
+fn a_field_order_edit_changes_the_layout() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = BASE.replace(
+        "fn main() {",
+        "#[repr(c)]\nstruct P {\n    a: u8\n    b: i64\n    c: u8\n}\n\n\
+         fn main() {\n    println(\"{}\", std::mem::size_of::<P>())",
+    );
+    let (first, _) = build(dir.path(), &text);
+    let text = text.replace("b: i64\n    c: u8", "c: u8\n    b: i64");
+    let (outcome, _) = build(dir.path(), &text);
+    assert_ne!(outcome, first);
+    assert_eq!(outcome, clean(&text));
+}
+
+#[test]
+fn a_truncated_manifest_rebuilds_clean() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, stats) = build(dir.path(), BASE);
+    let built = stats.cgus_built;
+    let manifest = dir.path().join("out/incremental/manifest.json");
+    let text = fs::read(&manifest).expect("a manifest");
+    fs::write(&manifest, &text[..text.len() / 2]).expect("truncate the manifest");
+    let (outcome, stats) = build(dir.path(), BASE);
+    assert_eq!(outcome, first);
+    assert_eq!(
+        (
+            stats.skipped,
+            stats.cgus_built,
+            stats.cgus_reused,
+            stats.linked
+        ),
+        (0, built, 0, true),
+        "{stats:?}"
+    );
+}
+
+#[test]
+fn a_different_config_misses_the_cache() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = BASE.replace(
+        "fn main() {",
+        "#[cfg(debug_assertions)]\nfn profile() -> i32 {\n    1\n}\n\n\
+         #[cfg(not(debug_assertions))]\nfn profile() -> i32 {\n    2\n}\n\n\
+         fn main() {\n    println(\"{}\", profile())",
+    );
+    let files = [("main", text.as_str())];
+    let (first, stats) = build_with(dir.path(), &files, true);
+    let built = stats.cgus_built;
+    let (outcome, stats) = build_with(dir.path(), &files, false);
+    assert_ne!(outcome, first);
+    assert_eq!(outcome, clean_with(&files, false));
+    assert_eq!(
+        (
+            stats.skipped,
+            stats.cgus_built,
+            stats.cgus_reused,
+            stats.linked
+        ),
+        (0, built, 0, true),
+        "{stats:?}"
+    );
+}
+
+/// std's sources copied to `dir`, so a test may edit them.
+fn copy_std(dir: &Path) {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("create a dir");
+        for entry in fs::read_dir(from).expect("read a dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                copy(&path, &to.join(entry.file_name()));
+            } else {
+                fs::copy(&path, to.join(entry.file_name())).expect("copy a file");
+            }
+        }
+    }
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    copy(&std.join("src"), &dir.join("src"));
+    fs::copy(std.join("shiba.toml"), dir.join("shiba.toml")).expect("copy the manifest");
+}
+
+/// Replaces `from` by `to` in the std copy's `prim.shiba`, once.
+fn edit_prim(std: &Path, from: &str, to: &str) {
+    let path = std.join("src/prim.shiba");
+    let text = fs::read_to_string(&path).expect("read prim");
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    fs::write(&path, text.replace(from, to)).expect("write prim");
+}
+
+const MIN: &str = "\
+fn main() {
+    let a: i32 = 3
+    println(\"{}\", a.min(5))
+}
+";
+
+const I32_MIN: &str = "pub const fn min(self, other: i32) -> i32 {\n        if other < self {";
+
+#[test]
+fn a_std_body_edit_rebuilds_and_a_reached_std_error_is_reported() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (std, app) = (dir.path().join("std"), dir.path().join("app"));
+    copy_std(&std);
+    let files = [("main", MIN)];
+    let (first, _) = build_in(&app, &files, true, &std, false, Profile::Debug);
+    assert_eq!(first.run.as_ref().map(|run| run.0.as_str()), Some("3\n"));
+
+    // The edited std body is reached, so the rebuild lowers it again.
+    edit_prim(&std, I32_MIN, &I32_MIN.replace('<', ">"));
+    let (outcome, _) = build_in(&app, &files, true, &std, false, Profile::Debug);
+    assert_eq!(outcome.run.as_ref().map(|run| run.0.as_str()), Some("5\n"));
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        outcome,
+        build_in(fresh.path(), &files, true, &std, false, Profile::Debug).0
+    );
+
+    // A reached std body is still checked, and its error reported.
+    edit_prim(&std, "if other > self {\n            return other\n        }\n        self\n    }\n    /// The larger of the two.\n    pub const fn max(self, other: i32)", "return true\n    }\n    /// The larger of the two.\n    pub const fn max(self, other: i32)");
+    let (outcome, _) = build_in(&app, &files, true, &std, false, Profile::Debug);
+    assert!(outcome.run.is_none(), "{outcome:?}");
+    assert!(
+        outcome.diagnostics.contains("prim.shiba"),
+        "{}",
+        outcome.diagnostics
+    );
+}
+
+#[test]
+fn every_std_body_type_checks_when_asked() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (outcome, stats) = build_in(
+        dir.path(),
+        &[("main", MIN)],
+        true,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std"),
+        true,
+        Profile::Debug,
+    );
+    assert_eq!(outcome.diagnostics, "");
+    assert_eq!(stats.lazy, 0, "{stats:?}");
+    assert!(stats.checked > 1000, "{stats:?}");
+}
+
+#[test]
+fn an_unreached_std_error_shows_only_when_all_of_std_is_checked() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = dir.path().join("std");
+    copy_std(&std);
+    let broken = "pub const fn min(self, other: i8) -> i8 {\n        if other < self {";
+    edit_prim(&std, broken, "pub const fn min(self, other: i8) -> i8 {\n        if true {\n            return false\n        }\n        if other < self {");
+    let files = [("main", MIN)];
+    let (lazy, stats) = build_in(
+        &dir.path().join("lazy"),
+        &files,
+        true,
+        &std,
+        false,
+        Profile::Debug,
+    );
+    assert_eq!(lazy.diagnostics, "");
+    assert!(stats.lazy > 1000, "{stats:?}");
+    let (all, _) = build_in(
+        &dir.path().join("all"),
+        &files,
+        true,
+        &std,
+        true,
+        Profile::Debug,
+    );
+    assert!(all.run.is_none(), "{all:?}");
+    assert!(
+        all.diagnostics.contains("prim.shiba"),
+        "{}",
+        all.diagnostics
+    );
+}
+
+const SHAPES: &str = "\
+trait Shape {
+    fn area(&self) -> i32
+}
+
+struct Sq {
+    side: i32,
+}
+
+impl Shape for Sq {
+    fn area(&self) -> i32 {
+        self.side * self.side
+    }
+}
+
+fn pick<T>(a: T, b: T, first: bool) -> T {
+    if first {
+        a
+    }
+    b
+}
+
+fn helper(x: i32) -> i32 {
+    x + 1
+}
+
+fn unused(x: i32) -> i32 {
+    x * 100
+}
+
+fn main() {
+    let base = helper(1)
+    let add = fn(y: i32) -> i32 { y + base }
+    println(\"{}\", add(pick(1, 2, true)))
+    println(\"{}\", helper(41))
+}
+";
+
+/// After each edit mono collects only what the changed bodies reach,
+/// or the whole program when the graph cannot answer; either way the build
+/// reports and runs as a clean one. A generic instance and the glue unit's
+/// types come back from the arguments the graph wrote down.
+#[test]
+fn mono_follows_each_edit_from_the_last_builds_instances() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, stats) = build(dir.path(), SHAPES);
+    assert_eq!(first, clean(SHAPES));
+    assert!(!stats.mono_partial, "{stats:?}");
+    let mut text = SHAPES.to_string();
+    // (what the edit is, from, to, whether the graph can answer)
+    let edits = [
+        ("a plain body", "x + 1", "x + 2", true),
+        (
+            "a line above every body",
+            "trait Shape {",
+            "// shapes\ntrait Shape {",
+            true,
+        ),
+        (
+            "a call to a function nothing reached",
+            "println(\"{}\", helper(41))",
+            "println(\"{}\", helper(41))\n    println(\"{}\", unused(2))",
+            true,
+        ),
+        (
+            "the last call to it removed",
+            "\n    println(\"{}\", unused(2))",
+            "",
+            true,
+        ),
+        ("a closure's body", "y + base }", "y + base + 1 }", true),
+        (
+            "a generic instantiated at a new type",
+            "println(\"{}\", helper(41))",
+            "println(\"{}\", helper(41))\n    println(\"{}\", pick(\"a\", \"b\", false))",
+            true,
+        ),
+        ("a generic body", "b\n", "let other = b\n    other\n", true),
+        (
+            "a new vtable",
+            "println(\"{}\", helper(41))",
+            "let shape: Box<dyn Shape> = Box::new(Sq { side: 3 })\n    \
+             println(\"{}\", shape.area())\n    println(\"{}\", helper(41))",
+            true,
+        ),
+        ("a plain body, after the others", "x + 2", "x + 3", true),
+    ];
+    for (what, from, to, partial) in edits {
+        assert!(text.contains(from), "{what}");
+        text = text.replacen(from, to, 1);
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{what}");
+        assert!(outcome.run.is_some(), "{what}: {}", outcome.diagnostics);
+        assert_eq!(stats.mono_partial, partial, "{what}: {stats:?}");
+    }
+    // A plain edit builds its unit alone, and checks its bodies and no other
+    // that mono reaches.
+    let text = text.replacen("x + 3", "x + 4", 1);
+    let (outcome, stats) = build(dir.path(), &text);
+    assert_eq!(outcome, clean(&text));
+    assert!(stats.mono_partial, "{stats:?}");
+    assert_eq!(stats.cgus_built, 1, "{stats:?}");
+    assert!(stats.checked < stats.skipped + stats.lazy, "{stats:?}");
+}
+
+/// A const-generic instance comes back from the length the graph wrote
+/// down: a body edit, a new length and a new const-generic type each build
+/// and run as a clean build does.
+#[test]
+fn a_const_generic_instance_follows_each_edit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let start = "\
+struct Buf<const N: usize> {
+    data: [u8; N],
+}
+
+impl<const N: usize> Buf<N> {
+    fn new() -> Buf<N> {
+        Buf { data: [1u8; N] }
+    }
+}
+
+fn sum<const N: usize>(a: [i32; N]) -> i32 {
+    let mut total = 0
+    for i in 0..N {
+        total += a[i]
+    }
+    total
+}
+
+fn helper(x: i32) -> i32 {
+    x + 1
+}
+
+fn main() {
+    let small = Buf::<2>::new()
+    println(\"{} {}\", small.data.len(), sum([1, 2, 3]))
+    println(\"{}\", helper(1))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, stats) = build(dir.path(), start);
+    assert_eq!(first, clean(start));
+    assert!(!stats.mono_partial, "{stats:?}");
+    let mut text = start.to_string();
+    let edits = [
+        ("a plain body", "x + 1", "x + 2"),
+        (
+            "a const-generic body",
+            "total += a[i]\n",
+            "total += a[i] * N as i32\n",
+        ),
+        (
+            "a new length",
+            "println(\"{}\", helper(1))",
+            "println(\"{}\", helper(1))\n    println(\"{}\", sum([4, 5, 6, 7]))",
+        ),
+        (
+            "a new const-generic type",
+            "println(\"{}\", helper(1))",
+            "println(\"{}\", helper(1))\n    println(\"{:?}\", Buf::<40>::new().data.len())",
+        ),
+        (
+            "a const-generic method's body",
+            "data: [1u8; N] }",
+            "data: [2u8; N] }",
+        ),
+        ("a plain body, after the others", "x + 2", "x + 3"),
+    ];
+    for (what, from, to) in edits {
+        assert!(text.contains(from), "{what}");
+        text = text.replacen(from, to, 1);
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{what}");
+        assert!(outcome.run.is_some(), "{what}: {}", outcome.diagnostics);
+        assert!(stats.mono_partial, "{what}: {stats:?}");
+    }
+}
+
+/// The glue unit is rebuilt from the types the graph wrote down, and
+/// a generic body's instances from their arguments, with no closure near.
+#[test]
+fn new_glue_and_generic_bodies_collect_only_what_they_reach() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let start = "\
+struct Loud {
+    id: i32,
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println(\"drop {}\", self.id)
+    }
+}
+
+struct Pair<T> {
+    left: T,
+    right: T,
+}
+
+fn pick<T>(a: T, b: T, first: bool) -> T {
+    if first {
+        a
+    }
+    b
+}
+
+fn main() {
+    let pair = Pair { left: 1, right: 2 }
+    println(\"{}\", pick(pair.left, pair.right, true))
+    println(\"{}\", pick(\"a\", \"b\", false))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), start);
+    assert_eq!(first, clean(start));
+    let mut text = start.to_string();
+    let edits = [
+        (
+            "a type with a destructor, so new drop glue",
+            "let pair = Pair",
+            "let loud = Loud { id: 7 }\n    println(\"{}\", loud.id)\n    let pair = Pair",
+        ),
+        (
+            "a generic at that type, and at a generic struct of it",
+            "println(\"{}\", loud.id)",
+            "let both = Pair { left: loud, right: Loud { id: 8 } }\n    \
+             println(\"{}\", pick(both.left, both.right, false).id)",
+        ),
+        (
+            "the generic body, with three instances",
+            "b\n",
+            "let other = b\n    other\n",
+        ),
+        (
+            "the destructor",
+            "println(\"drop {}\", self.id)",
+            "println(\"dropped {}\", self.id)",
+        ),
+    ];
+    for (what, from, to) in edits {
+        assert!(text.contains(from), "{what}");
+        text = text.replacen(from, to, 1);
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{what}");
+        assert!(outcome.run.is_some(), "{what}: {}", outcome.diagnostics);
+        assert!(stats.mono_partial, "{what}: {stats:?}");
+    }
+}
+
+/// The glue unit holds the vtables of boxed closures. When an edit to a
+/// body that holds a closure rebuilds it, each vtable's shim needs the
+/// closure body's signature: the bodies are collected again from the
+/// vtables' own types. They were left out (`E1009`, "has no body for its
+/// vtable", and under `SHIBA_MONO_VERIFY` a `{glue}` unit that differed).
+/// An edit to one static rebuilds the glue unit, which defines every
+/// static; one whose value is a closure its unchanged owner made still has
+/// that closure's signature.
+#[test]
+fn a_rebuilt_glue_unit_signs_a_closure_in_an_unchanged_static() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main =
+        "fn main() {\n    println(\"{} {} {}\", a::warn(\"x\"), a::warn(\"x\"), b::cuts())\n}\n";
+    let a = "use std::sync::{LazyLock, Mutex}\n\n\
+             static SEEN: LazyLock<Mutex<Vec<String>>> = LazyLock::new(fn() { Mutex::new(Vec::new()) })\n\n\
+             pub fn warn(dir: &str) -> bool {\n    SEEN.with_mut(fn(seen) {\n        \
+             if seen.contains(&dir.to_string()) {\n            false\n        } else {\n            \
+             seen.push(dir.to_string())\n            true\n        }\n    })\n}\n";
+    let b = |ty: &str| {
+        format!(
+            "static CUTS: std::sync::LazyLock<{ty}> = std::sync::LazyLock::new(new_cuts)\n\n\
+             fn new_cuts() -> std::sync::Mutex<Vec<u64>> {{\n    std::sync::Mutex::new(Vec::new())\n}}\n\n\
+             pub fn cuts() -> usize {{\n    CUTS.force().with(fn(v) {{ v.len() }})\n}}\n"
+        )
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // Unverified: `verify_mono` hid it.
+    let build = |ty: &str| {
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).expect("create src");
+        for (module, text) in [
+            ("main", main.to_string()),
+            ("a", a.to_string()),
+            ("b", b(ty)),
+        ] {
+            fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        }
+        build_verified(dir.path(), true, &std, false, Profile::Debug, None, false)
+    };
+    let (first, _) = build("std::sync::Mutex<Vec<u64>>");
+    assert!(first.run.is_some(), "{}", first.diagnostics);
+    // The same type, written over lines as `shibac fmt` wraps a long one.
+    let (edited, _) = build("\n    std::sync::Mutex<Vec<u64>>,\n");
+    assert_eq!(edited.run, first.run, "{}", edited.diagnostics);
+}
+
+#[test]
+fn a_rebuilt_glue_unit_finds_the_bodies_its_closure_vtables_call() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // The boxed closures sit in a unit of their own that no edit rebuilds.
+    let api = "\
+pub fn handler(which: i32) -> Box<dyn Fn(i32) -> i32> {
+    if which == 0 {
+        return Box::new(fn(x: i32) -> i32 { x + 1 })
+    }
+    Box::new(fn(x: i32) -> i32 { x * 2 })
+}
+";
+    let start = "\
+struct Loud {
+    id: i32,
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println(\"drop {}\", self.id)
+    }
+}
+
+fn stream(n: i32) -> i32 {
+    let loud = Loud { id: n }
+    let add = move fn(x: i32) -> i32 { x + loud.id }
+    add(1)
+}
+
+fn main() {
+    let first = api::handler(0)
+    let second = api::handler(1)
+    println(\"{} {} {}\", first(1), second(2), stream(3))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = [("main", start), ("api", api)];
+    let (first, _) = build_with(dir.path(), &files, true);
+    assert_eq!(first, clean_with(&files, true));
+    let mut text = start.to_string();
+    let edits = [
+        (
+            "the body that holds a closure",
+            "let loud = Loud { id: n }",
+            "let probe = 1\n    let _ = probe\n    let loud = Loud { id: n }",
+        ),
+        (
+            "what the closure captures",
+            "let loud = Loud { id: n }",
+            "let loud = Loud { id: n + 1 }",
+        ),
+    ];
+    for (what, from, to) in edits {
+        assert!(text.contains(from), "{what}");
+        text = text.replacen(from, to, 1);
+        let files = [("main", text.as_str()), ("api", api)];
+        let (outcome, stats) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true), "{what}");
+        assert!(outcome.run.is_some(), "{what}: {}", outcome.diagnostics);
+        assert!(stats.mono_partial, "{what}: {stats:?}");
+    }
+}
+
+/// The port's two `{glue}` failures under `SHIBA_MONO_VERIFY` (a `let`
+/// added to `shell.shiba`'s `runshellcommand` and `zipstream.shiba`'s
+/// `stream_zip`), reduced. Each edited body boxes a closure, so the glue unit
+/// is rebuilt; `api`'s boxed closures are in it, and no edit reaches them.
+#[test]
+fn a_body_that_boxes_a_closure_rebuilds_the_glue_its_vtables_need() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let api = "\
+pub fn handler(which: i32) -> Box<dyn Fn(i32) -> i32> {
+    if which == 0 {
+        return Box::new(fn(x: i32) -> i32 { x + 1 })
+    }
+    Box::new(fn(x: i32) -> i32 { x * 2 })
+}
+";
+    // `runshellcommand`: its own closure, boxed as `dyn FnOnce + Send`.
+    let shell = "\
+fn stream(work: Box<dyn FnOnce(i32) + Send>) {
+    work(7)
+}
+
+fn command(name: String) {
+    let work = move fn(x: i32) {
+        println(\"{} {}\", name, x)
+    }
+    stream(Box::new(work))
+}
+
+fn main() {
+    println(\"{}\", api::handler(0)(1))
+    command(\"ls\".to_string())
+}
+";
+    // `stream_zip`: a closure `thread::spawn` boxes.
+    let zip = "\
+use std::thread
+
+fn archive(name: String) {
+    let handle = thread::spawn(
+        move fn() -> () {
+            println(\"{}\", name)
+        },
+    )
+    let _ = handle.join()
+}
+
+fn main() {
+    println(\"{}\", api::handler(0)(1))
+    archive(\"a.zip\".to_string())
+}
+";
+    for (what, start, body) in [
+        ("shell", shell, "fn command(name: String) {\n"),
+        ("zipstream", zip, "fn archive(name: String) {\n"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = [("main", start), ("api", api)];
+        let (first, _) = build_with(dir.path(), &files, true);
+        assert_eq!(first, clean_with(&files, true), "{what}");
+        let text = start.replacen(body, &format!("{body}    let _edit = 1\n"), 1);
+        let files = [("main", text.as_str()), ("api", api)];
+        let (outcome, stats) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true), "{what}");
+        assert!(outcome.run.is_some(), "{what}: {}", outcome.diagnostics);
+        assert!(stats.mono_partial, "{what}: {stats:?}");
+    }
+}
+
+/// A closure's type cannot be written into the graph, so a generic body
+/// that holds one is collected with the whole program; the build is a clean
+/// one's either way.
+#[test]
+fn a_generic_body_that_holds_a_closure_rebuilds_as_a_clean_build() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+fn apply<T>(x: T) -> T {
+    let same = fn(y: T) -> T { y }
+    same(x)
+}
+
+fn main() {
+    println(\"{} {}\", apply(5), apply(\"a\"))
+}
+";
+    let after = before.replacen("same(x)", "let out = same(x)\n    out", 1);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), before);
+    assert_eq!(first, clean(before));
+    let (outcome, stats) = build(dir.path(), &after);
+    assert_eq!(outcome, clean(&after));
+    assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
+    assert!(!stats.mono_partial, "{stats:?}");
+}
+
+/// A body with warnings and no error is not checked again: a front-end
+/// warning is reported by every build anyway, and a body's own is kept
+/// with its key and reported from there, wherever the body has moved to.
+#[test]
+fn a_warning_does_not_keep_its_body_dirty() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = "\
+fn spelled(x: i32) -> i32 {
+    let y = x + 1;
+    y
+}
+
+fn tailed(x: i32) -> i32 {
+    fn inner(y: i32) {
+        println(\"{}\", y & 3)
+        return
+    }
+    inner(x)
+    return x & 3
+}
+
+fn plain(x: i32) -> i32 {
+    x + 10
+}
+
+fn main() {
+    println(\"{} {} {}\", spelled(1), tailed(7), plain(2))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), text);
+    assert_eq!(first, clean(text));
+    assert_eq!(
+        first.diagnostics.matches("warning[W0006]").count(),
+        3,
+        "{}",
+        first.diagnostics
+    );
+    let mut edited = text.to_string();
+    for (from, to) in [
+        ("x + 10", "x + 20"),
+        ("fn spelled", "// a line above both\nfn spelled"),
+        ("x + 20", "x + 30"),
+    ] {
+        edited = edited.replacen(from, to, 1);
+        let (outcome, stats) = build(dir.path(), &edited);
+        assert_eq!(outcome, clean(&edited), "{to}");
+        assert!(stats.invalidated <= 1, "{to}: {stats:?}");
+    }
+    // Fixed, the warning is gone from the next build too.
+    let fixed = edited.replacen("        return\n    }\n", "    }\n", 1);
+    let (outcome, _) = build(dir.path(), &fixed);
+    assert_eq!(outcome, clean(&fixed));
+    assert_eq!(outcome.diagnostics.matches("warning[W0006]").count(), 2);
+}
+
+/// Each codegen unit's key in the last build's manifest.
+fn units(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let text = fs::read(dir.join("out/incremental/manifest.json")).expect("a manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&text).expect("json");
+    manifest["cgus"]
+        .as_object()
+        .expect("cgus")
+        .iter()
+        .map(|(name, unit)| (name.clone(), unit[0].as_str().expect("key").to_string()))
+        .collect()
+}
+
+const UNRELATED: &str = "pub fn run() {\n    println(\"{}\", 9)\n}\n";
+const MAIN: &str = "fn main() {\n    b::run()\n    c::run()\n}\n";
+
+/// Builds `a` and `b` (with [`UNRELATED`] as `c` and [`MAIN`]), then each
+/// `(a, b)` edit in turn in the same directory: every build reports and
+/// runs as a clean one. Returns each rebuild's stats and the units whose
+/// keys it kept.
+fn edits(a: &str, b: &str, then: &[(&str, &str)]) -> Vec<(IncrementalStats, Vec<String>)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = [("a", a), ("b", b), ("c", UNRELATED), ("main", MAIN)];
+    let (first, _) = build_with(dir.path(), &files, true);
+    assert_eq!(first, clean_with(&files, true));
+    let mut out = Vec::new();
+    for (a, b) in then {
+        let before = units(dir.path());
+        let files = [("a", *a), ("b", *b), ("c", UNRELATED), ("main", MAIN)];
+        let (outcome, stats) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true), "{a}\n{b}");
+        let after = units(dir.path());
+        let kept = after
+            .iter()
+            .filter(|(name, key)| before.get(*name) == Some(*key))
+            .map(|(name, _)| name.clone())
+            .collect();
+        out.push((stats, kept));
+    }
+    out
+}
+
+/// Whether `unit` (`main` for the root module) is among `kept`.
+fn kept(kept: &[String], unit: &str) -> bool {
+    let name = if unit == "main" {
+        "pkg".to_string()
+    } else {
+        format!("pkg::{unit}")
+    };
+    kept.contains(&name)
+}
+
+#[test]
+fn a_signature_edit_rechecks_its_users_only() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub fn f(x: i32) -> i32 {\n    x + 1\n}\n\npub fn g() -> i32 {\n    7\n}\n";
+    let b = "pub fn run() {\n    println(\"{} {}\", a::f(3), a::g())\n}\n";
+    let edited = a.replace("fn f(x: i32) -> i32", "fn f(x: i64) -> i64");
+    let runs = edits(a, b, &[(&edited, b)]);
+    let (stats, units) = &runs[0];
+    // `f` (its signature) and `b::run` (it names `f`).
+    assert_eq!(stats.invalidated, 2, "{stats:?}");
+    assert!(kept(units, "c") && kept(units, "main"), "{units:?}");
+    assert!(!kept(units, "a") && !kept(units, "b"), "{units:?}");
+}
+
+#[test]
+fn a_field_type_edit_rebuilds_every_user_of_the_layout() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // `b` never names `S` or `W`: it reaches `W` through `make`.
+    let a =
+        "pub struct S {\n    pub v: i32\n}\n\npub struct W {\n    pub s: S\n    pub k: i32\n}\n\n\
+             pub fn make() -> W {\n    W { s: S { v: 1 }, k: 2 }\n}\n";
+    let b = "pub fn run() {\n    let w = a::make()\n    println(\"{}\", w.k)\n}\n";
+    let edited = a.replace("pub v: i32", "pub v: i64");
+    let runs = edits(a, b, &[(&edited, b), (a, b)]);
+    for (stats, units) in &runs {
+        assert!(stats.invalidated >= 2, "{stats:?}");
+        assert!(kept(units, "c") && kept(units, "main"), "{units:?}");
+        assert!(!kept(units, "b"), "{units:?}");
+    }
+}
+
+#[test]
+fn a_generic_instance_follows_its_type_arguments_layout() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // `a::get::<b::P>` is built in `a`'s unit, whose bodies never change.
+    let a = "pub fn get<T>(x: T) -> T {\n    x\n}\n";
+    let b = "struct P {\n    v: i32\n    w: i32\n}\n\n\
+             pub fn run() {\n    let p = a::get(P { v: 1, w: 2 })\n    println(\"{} {}\", p.v, p.w)\n}\n";
+    let edited = b.replace("v: i32", "v: i64");
+    let runs = edits(a, b, &[(a, &edited)]);
+    let (stats, units) = &runs[0];
+    assert!(!kept(units, "a"), "{units:?}");
+    assert!(kept(units, "c"), "{units:?} {stats:?}");
+}
+
+#[test]
+fn adding_changing_and_removing_impls_is_picked_up() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub struct D {\n    pub n: i32\n}\n\npub fn make() -> D {\n    D { n: 5 }\n}\n\n\
+             pub trait Named {\n    fn name(&self) -> i32 {\n        1\n    }\n}\n";
+    let b = "use pkg::a::Named\n\npub fn run() {\n    let d = a::make()\n    println(\"{} {}\", d.n, d.name())\n}\n";
+    let named = format!("{a}\nimpl Named for D {{}}\n");
+    let dropped = format!("{named}\nimpl Drop for D {{\n    fn drop(&mut self) {{\n        println(\"bye\")\n    }}\n}}\n");
+    let renamed = dropped.replace(
+        "impl Named for D {}",
+        "impl Named for D {\n    fn name(&self) -> i32 {\n        2\n    }\n}",
+    );
+    // Without the impl, `b` does not compile; each step must match a clean build.
+    let runs = edits(
+        &named,
+        b,
+        &[(&dropped, b), (&renamed, b), (a, b), (&named, b)],
+    );
+    for (stats, units) in &runs {
+        assert!(kept(units, "c"), "{units:?} {stats:?}");
+    }
+}
+
+/// An alias moves the impl written on it to another type.
+#[test]
+fn an_alias_edit_moves_its_impls() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub struct P {}\n\npub struct R {}\n\npub type Q = P\n\n\
+             pub trait Tag {\n    fn tag() -> i32 {\n        1\n    }\n}\n\n\
+             impl Tag for P {}\n\nimpl Tag for R {}\n\n\
+             impl Q {\n    pub fn tag() -> i32 {\n        2\n    }\n}\n";
+    let b = "use pkg::a::{P, R, Tag}\n\n\
+             pub fn run() {\n    println(\"{} {}\", P::tag(), R::tag())\n}\n";
+    let moved = a.replace("Q = P", "Q = R");
+    edits(a, b, &[(&moved, b), (a, b)]);
+}
+
+#[test]
+fn a_const_edit_rebuilds_its_users() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub const N: i32 = 3\n";
+    let b = "pub fn run() {\n    println(\"{}\", a::N)\n}\n";
+    let runs = edits(a, b, &[(&a.replace("= 3", "= 4"), b)]);
+    let (stats, units) = &runs[0];
+    // `N`'s initializer and `b::run`.
+    assert_eq!(stats.invalidated, 2, "{stats:?}");
+    assert!(kept(units, "c") && !kept(units, "b"), "{units:?}");
+}
+
+#[test]
+fn a_use_edit_rebinds_the_name() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub fn pick() -> i32 {\n    1\n}\n\npub fn other() -> i32 {\n    2\n}\n";
+    let b = "use pkg::a::pick\n\npub fn run() {\n    println(\"{}\", pick())\n}\n";
+    let swapped = b.replace("use pkg::a::pick", "use pkg::a::other as pick");
+    let runs = edits(a, b, &[(a, &swapped), (a, b)]);
+    for (stats, units) in &runs {
+        assert!(kept(units, "c") && !kept(units, "b"), "{units:?} {stats:?}");
+    }
+}
+
+#[test]
+fn a_generic_signature_edit_reaches_its_callers() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub fn first<T>(x: T, y: T) -> T {\n    x\n}\n";
+    let b = "pub fn run() {\n    println(\"{}\", a::first(1, 2))\n}\n";
+    let swapped = a.replace("(x: T, y: T)", "(y: T, x: T)");
+    // One parameter fewer: an error in `b`, which no cached verdict may hide.
+    let fewer = a.replace("x: T, y: T", "x: T");
+    let runs = edits(a, b, &[(&swapped, b), (&fewer, b), (a, b)]);
+    assert!(kept(&runs[0].1, "c"), "{:?}", runs[0]);
+}
+
+#[test]
+fn reordering_items_builds_as_clean() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub struct S {\n    pub v: i32\n}\n\npub fn f() -> S {\n    S { v: 4 }\n}\n\n\
+             pub fn g(s: S) -> i32 {\n    s.v * 2\n}\n";
+    let b = "pub fn run() {\n    println(\"{}\", a::g(a::f()))\n}\n";
+    let reordered =
+        "pub fn g(s: S) -> i32 {\n    s.v * 2\n}\n\npub fn f() -> S {\n    S { v: 4 }\n}\n\n\
+                     pub struct S {\n    pub v: i32\n}\n";
+    let runs = edits(a, b, &[(reordered, b), (a, b)]);
+    for (stats, units) in &runs {
+        assert!(kept(units, "c") && kept(units, "b"), "{units:?} {stats:?}");
+    }
+}
+
+/// [`build_with`] through `resident`, as a daemon builds.
+fn build_kept(
+    dir: &Path,
+    files: &[(&str, &str)],
+    resident: &mut Option<Resident>,
+) -> (Outcome, ResidentStats) {
+    let (outcome, stats, _) = build_kept_counted(dir, files, resident);
+    (outcome, stats)
+}
+
+/// [`build_kept`], with what the build reused.
+fn build_kept_counted(
+    dir: &Path,
+    files: &[(&str, &str)],
+    resident: &mut Option<Resident>,
+) -> (Outcome, ResidentStats, IncrementalStats) {
+    build_kept_as(dir, files, resident, Emit::Exe)
+}
+
+/// [`build_kept_counted`] emitting `emit`.
+fn build_kept_as(
+    dir: &Path,
+    files: &[(&str, &str)],
+    resident: &mut Option<Resident>,
+    emit: Emit,
+) -> (Outcome, ResidentStats, IncrementalStats) {
+    let src = dir.join("src");
+    fs::create_dir_all(&src).expect("create src");
+    for (module, text) in files {
+        fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+    }
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut package = PackageSource::load("app", dir).expect("load the package");
+    package.add_dependency("std", &std_path).expect("load std");
+    let options = Options {
+        root: dir.to_path_buf(),
+        out_dir: dir.join("out"),
+        emit,
+        profile: Profile::Debug,
+        incremental: true,
+        std_path: Some(std_path.clone()),
+        allow_unsandboxed_build: true,
+        ..Options::default()
+    };
+    let mut session = Session::with_resident(options, resident.take());
+    session.verify_mono();
+    let result = session.compile_package(&package);
+    let diagnostics = session
+        .render_diagnostics()
+        .replace(&dir.display().to_string(), "<dir>");
+    let run = result
+        .ok()
+        .and_then(|artifacts| artifacts.output)
+        .map(|exe| {
+            let output = Command::new(exe).output().expect("run the program");
+            (
+                String::from_utf8_lossy(&output.stdout).to_string(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                output.status.code(),
+            )
+        });
+    let counted = session.incremental_stats();
+    *resident = session.take_resident();
+    drop(session);
+    let kept = resident.as_ref().expect("the resident state");
+    drop(kept.take_graves());
+    (Outcome { diagnostics, run }, kept.stats(), counted)
+}
+
+/// In a daemon, a kept package and global context do not stop mono
+/// starting from the last build's instances, and a file the session kept
+/// does not look edited the first time it is not parsed.
+#[test]
+fn a_resident_build_collects_only_what_an_edit_reaches() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut resident = Some(Resident::new());
+    let mut helper = "x + 1".to_string();
+    for step in 0..5 {
+        let a = KEPT_A.replace("FIRST", "v + 1");
+        let b = KEPT_B.replace("HELPER", &helper);
+        let files = [
+            ("a", a.as_str()),
+            ("b", &b),
+            ("c", UNRELATED),
+            ("main", KEPT_MAIN),
+        ];
+        let (outcome, kept, stats) = build_kept_counted(dir.path(), &files, &mut resident);
+        assert_eq!(outcome, clean_with(&files, true), "step {step}");
+        // From the second build on: a kept file's bodies have the keys they
+        // had when it was parsed.
+        assert_eq!(stats.mono_partial, step > 0, "step {step}: {stats:?}");
+        assert_eq!(kept.resolve_reused, step > 0, "step {step}: {kept:?}");
+        // Longer each time, so what follows it moves.
+        helper = format!("let y{step} = x\n    {helper}");
+    }
+}
+
+const KEPT_A: &str = "\
+pub fn apply<F>(f: F, v: i32) -> i32 where F: Fn(i32) -> i32 {
+    f(v)
+}
+
+pub fn first(v: i32) -> i32 {
+    FIRST
+}
+
+pub fn later(v: i32) -> i32 {
+    let add = fn(y: i32) -> i32 { y + v }
+    apply(add, 1)
+}
+";
+
+const KEPT_B: &str = "\
+pub fn helper(x: i32) -> i32 {
+    HELPER
+}
+
+pub fn boom(v: i32) -> i32 {
+    if v > 4 {
+        panic(\"boom\")
+    }
+    v
+}
+";
+
+const KEPT_MAIN: &str = "\
+fn main() {
+    println(\"{} {}\", a::first(1), a::later(2))
+    c::run()
+    println(\"{}\", b::boom(b::helper(4)))
+}
+";
+
+#[test]
+fn a_resident_build_after_body_edits_matches_a_clean_one() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let first = "v + 1";
+    let helper = "x + 1";
+    // (a's `first`, b's `helper`, c, whether the package was reused)
+    let steps = [
+        (first, helper, UNRELATED, false),
+        // Longer bodies in two files: what follows them moves, and so does
+        // the panic's line.
+        (
+            "let w = v\n    w + 1",
+            "let y = x\n    let z = y\n    z + 1",
+            UNRELATED,
+            true,
+        ),
+        // A closure added in `a`, and `c` edited: every later body is
+        // lowered again.
+        (
+            "apply(fn(y: i32) -> i32 { y * 2 }, v)",
+            helper,
+            "pub fn run() {\n    println(\"{}\", 10)\n}\n",
+            true,
+        ),
+        // The closure removed, and a type error inside a body.
+        (first, "let s: i32 = \"x\"\n    x", UNRELATED, true),
+        (first, "x - 1", UNRELATED, true),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut resident = Some(Resident::new());
+    for (index, (first, helper, c, reused)) in steps.into_iter().enumerate() {
+        let a = KEPT_A.replace("FIRST", first);
+        let b = KEPT_B.replace("HELPER", helper);
+        let files = [("a", a.as_str()), ("b", &b), ("c", c), ("main", KEPT_MAIN)];
+        let (outcome, stats) = build_kept(dir.path(), &files, &mut resident);
+        assert_eq!(outcome, clean_with(&files, true), "step {index}");
+        assert_eq!(stats.resolve_reused, reused, "step {index}: {stats:?}");
+    }
+}
+
+/// A file `include_str` read is an input, so editing it alone rebuilds
+/// what read it — through the cache and through the daemon alike.
+#[test]
+fn an_edit_to_an_included_file_rebuilds() {
+    if crate::pool::filtered() {
+        return;
+    }
+    const MAIN: &str = "fn main() {\n    println(\"{}\", include_str(\"data.txt\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("create src");
+    fs::write(src.join("data.txt"), "one").expect("write the data");
+    let (first, _) = build(dir.path(), MAIN);
+    assert_eq!(printed(&first), "one\n", "{}", first.diagnostics);
+    fs::write(src.join("data.txt"), "two").expect("write the data");
+    let (second, _) = build(dir.path(), MAIN);
+    assert_eq!(printed(&second), "two\n", "{}", second.diagnostics);
+}
+
+/// The same edit with the daemon on: the kept AST must be dropped when the
+/// file its includes read changed.
+#[test]
+fn an_edit_to_an_included_file_rebuilds_with_a_resident() {
+    if crate::pool::filtered() {
+        return;
+    }
+    const MAIN: &str = "fn main() {\n    println(\"{}\", include_str(\"data.txt\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("create src");
+    let mut resident = Some(Resident::new());
+    fs::write(src.join("data.txt"), "one").expect("write the data");
+    let (first, _) = build_kept(dir.path(), &[("main", MAIN)], &mut resident);
+    assert_eq!(printed(&first), "one\n", "{}", first.diagnostics);
+    fs::write(src.join("data.txt"), "two").expect("write the data");
+    let (second, _) = build_kept(dir.path(), &[("main", MAIN)], &mut resident);
+    assert_eq!(printed(&second), "two\n", "{}", second.diagnostics);
+}
+
+/// The tree stamp covers the files the includes read, so
+/// an edit to one of them is never answered from the cache.
+#[test]
+fn an_edit_to_an_included_file_leaves_no_fast_path() {
+    if crate::pool::filtered() {
+        return;
+    }
+    const MAIN: &str = "fn main() {\n    println(\"{}\", include_str(\"data.txt\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("create src");
+    fs::write(src.join("data.txt"), "one").expect("write the data");
+    fs::write(src.join("main.shiba"), MAIN).expect("write");
+    // A stamp taken this soon after a write cannot tell a later one apart.
+    age_tree(dir.path(), 10);
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let (first, _) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    assert_eq!(printed(&first), "one\n", "{}", first.diagnostics);
+    fs::write(src.join("data.txt"), "two").expect("write the data");
+    set_age(&src.join("data.txt"), 5);
+    let (second, stats) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    assert!(!stats.fast_path, "{stats:?}");
+    assert_eq!(printed(&second), "two\n", "{}", second.diagnostics);
+}
+
+/// What the last build's program printed, when it ran.
+fn printed(outcome: &Outcome) -> &str {
+    outcome
+        .run
+        .as_ref()
+        .map_or("", |(stdout, _, _)| stdout.as_str())
+}
+
+/// A build whose tree is unchanged returns the cached artifacts; a
+/// touched file, an edited file and a build with a warning never do.
+#[test]
+fn an_unchanged_tree_takes_the_fast_path() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // The stamp is skipped when a file changed in the last two seconds, so
+    // the first build records nothing and the second records the stamp.
+    let (first, _) = build_with(dir.path(), &[("main", MIN)], true);
+    age_tree(dir.path(), 10);
+    let _ = build_at(dir.path(), true, &std, false, Profile::Debug);
+    let (second, stats) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    assert!(stats.fast_path, "{stats:?}");
+    assert_eq!(second, first, "the fast path must report what a build does");
+    assert!(second.run.is_some());
+
+    // Touching a file changes its mtime, so the stamp no longer matches.
+    let path = dir.path().join("src/main.shiba");
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(&path, &text).expect("touch");
+    let (_, stats) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    assert!(!stats.fast_path, "{stats:?}");
+
+    // An edit rebuilds, and reports the edited program.
+    age_tree(&dir.path().join("src"), 10);
+    let edited = MIN.replace("let a: i32 = 3", "let a: i32 = 4");
+    let (out, stats) = build_with(dir.path(), &[("main", edited.as_str())], true);
+    assert!(!stats.fast_path, "{stats:?}");
+    assert_eq!(out, clean_with(&[("main", edited.as_str())], true));
+}
+
+/// One build with `Options::replay` on.
+fn build_replaying(dir: &Path, emit: Emit) -> (Outcome, IncrementalStats) {
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut package = PackageSource::load("app", dir).expect("load the package");
+    package.add_dependency("std", &std).expect("load std");
+    let mut session = Session::new(Options {
+        root: dir.to_path_buf(),
+        out_dir: dir.join("out"),
+        emit,
+        incremental: true,
+        replay: true,
+        std_path: Some(std),
+        ..Options::default()
+    });
+    let result = session.compile_package(&package);
+    let diagnostics = session
+        .render_diagnostics()
+        .replace(&dir.display().to_string(), "<dir>");
+    let run = result
+        .ok()
+        .and_then(|artifacts| artifacts.output)
+        .map(|exe| {
+            let output = Command::new(exe).output().expect("run the program");
+            (
+                String::from_utf8_lossy(&output.stdout).to_string(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                output.status.code(),
+            )
+        });
+    (Outcome { diagnostics, run }, session.incremental_stats())
+}
+
+/// A build that reads the bytes the last one read replays its report,
+/// warnings included, and does no other work; a touch is not a change, an
+/// edit and a missing output are.
+#[test]
+fn a_build_of_the_same_bytes_replays_the_last_one() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("src");
+    // An unreachable arm: a warning, so the tree stamp records nothing.
+    let text = BASE.replace(
+        "    println(\"{}\", helper(41))\n",
+        "    println(\"{}\", helper(41))\n    let flag: bool = true\n    match flag {\n        _ => {\n            return\n        }\n        true => {\n            return\n        }\n    }\n",
+    );
+    let path = src.join("main.shiba");
+    fs::write(&path, &text).expect("write");
+    let (first, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(!stats.replayed && stats.linked, "{stats:?}");
+    assert!(first.diagnostics.contains("W0001"), "{}", first.diagnostics);
+    assert!(first.run.is_some());
+
+    let (second, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(stats.replayed && !stats.linked, "{stats:?}");
+    assert_eq!(stats.checked, 0, "{stats:?}");
+    assert_eq!(second, first, "a replay must report what the build did");
+
+    // The same bytes with a new mtime are still the same bytes.
+    fs::write(&path, &text).expect("touch");
+    let (touched, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(stats.replayed, "{stats:?}");
+    assert_eq!(touched, first);
+
+    // `check` keeps a record of its own, beside the build's.
+    let (checked, stats) = build_replaying(dir.path(), Emit::Check);
+    assert!(!stats.replayed, "{stats:?}");
+    let (again, stats) = build_replaying(dir.path(), Emit::Check);
+    assert!(stats.replayed, "{stats:?}");
+    assert_eq!(again.diagnostics, checked.diagnostics);
+    assert!(build_replaying(dir.path(), Emit::Exe).1.replayed);
+
+    // A missing output is built again.
+    fs::remove_file(
+        dir.path()
+            .join(format!("out/app{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .expect("remove the output");
+    let (rebuilt, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(!stats.replayed && stats.linked, "{stats:?}");
+    assert_eq!(rebuilt, first);
+
+    // An edit is compiled, and its error is not replayed once it is fixed.
+    fs::write(&path, text.replace("helper(41)", "helper(true)")).expect("edit");
+    let (broken, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(!stats.replayed && broken.run.is_none(), "{stats:?}");
+    let (still, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(!stats.replayed && still.run.is_none(), "{stats:?}");
+    fs::write(&path, &text).expect("restore");
+    let (restored, stats) = build_replaying(dir.path(), Emit::Exe);
+    assert!(!stats.replayed, "{stats:?}");
+    assert_eq!(restored, first);
+}
+
+/// A build that warned never leaves a quiet manifest, so the next build
+/// cannot hide the warning.
+#[test]
+fn a_release_rebuild_takes_the_fast_path() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Release keeps the front end's cache, so an unchanged tree needs no
+    // work at all — and still reports what a build reports.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let (first, _) = build_release(dir.path(), BASE);
+    assert!(first.run.is_some(), "{first:?}");
+    // A stamp taken this soon after a write cannot tell a later one apart.
+    age_tree(dir.path(), 10);
+    let _ = build_at(dir.path(), true, &std, false, Profile::Release);
+    let (again, stats) = build_at(dir.path(), true, &std, false, Profile::Release);
+    assert!(stats.fast_path, "{stats:?}");
+    assert_eq!(again, first, "the fast path must report what a build does");
+}
+
+#[test]
+fn a_release_body_edit_reports_and_runs_as_a_clean_release_build() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, _) = build_release(dir.path(), BASE);
+    let text = BASE.replace("x + 1", "x + 2");
+    let (outcome, stats) = build_release(dir.path(), &text);
+    assert!(!stats.fast_path, "{stats:?}");
+    assert_eq!(outcome, clean_release(&text));
+    // SPEC §11.6.3: a program this small is one module, which changes on
+    // any edit — but the front end's verdicts are reused, and the locations
+    // unit.
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (1, 1), "{stats:?}");
+    assert!(stats.skipped > 0, "{stats:?}");
+}
+
+#[test]
+fn a_release_edit_keeps_the_graph_and_collects_partially_behind_the_flag() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Release keeps the mono graph; `SHIBA_LLVM_PARTIAL` starts from it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let (_, stats) = build_release(dir.path(), BASE);
+    assert!(!stats.mono_partial, "{stats:?}");
+    assert!(dir.path().join("out/incremental/mono.bin").is_file());
+    let main = dir.path().join("src/main.shiba");
+    let text = BASE.replace("x + 1", "x + 2");
+    fs::write(&main, &text).expect("edit");
+    let (outcome, stats) =
+        build_at_partial(dir.path(), true, &std, false, Profile::Release, Some(true));
+    assert!(stats.mono_partial, "{stats:?}");
+    assert_eq!(outcome, clean_release(&text));
+    // Without the flag, the whole collection as before; LLVM plans
+    // from an unsplit module's last instances too, then collects whole.
+    let text = BASE.replace("x + 1", "x + 3");
+    fs::write(&main, &text).expect("edit");
+    let (outcome, stats) = build_at(dir.path(), true, &std, false, Profile::Release);
+    assert_eq!(stats.mono_partial, cfg!(feature = "llvm"), "{stats:?}");
+    assert_eq!(outcome, clean_release(&text));
+}
+
+/// Runs [`method_main_child`] in a child process with `SHIBA_LLVM_SPLIT`
+/// set, so no other test sees the variable.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_edit_with_a_method_named_main_does_not_retry() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::method_main_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_METHOD_MAIN_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    // A method named `main` is not a second claimant of the entry, so
+    // an edit's partial module names no entry LLVM had to renumber.
+    assert!(!errors.contains("retried whole"), "{errors}");
+    assert!(errors.contains("of 8 partitions"), "{errors}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_edit_with_a_method_named_main_does_not_retry"]
+fn method_main_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_METHOD_MAIN_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // `pkg::m` holds an associated function named `main`, which is not the
+    // program entry point. `T` is a ZST, so the entry wrapper `define_entry`
+    // makes for a value-returning `main` is not what keeps the two apart.
+    let m = "pub struct T {}\n\nimpl T {\n    pub fn main() -> T {\n        T {}\n    }\n\n    pub fn value(&self) -> i32 {\n        41\n    }\n}\n";
+    // Beside it, a helper in a module of its own, too big to be copied into
+    // its callers' partitions; the edit changes its body.
+    let helper = |seed: i32| {
+        let mut text = String::from("pub fn helper(n: i32) -> i32 {\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = total * 3 + {seed}\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total\n}\n");
+        text
+    };
+    let main = "fn main() {\n    let t = pkg::m::T::main()\n    println!(\"{} {}\", t.value(), pkg::h::helper(1))\n}\n";
+    let build = |dir: &Path, seed: i32| {
+        let h = helper(seed);
+        build_in(
+            dir,
+            &[("main", main), ("m", m), ("h", &h)],
+            true,
+            &std,
+            false,
+            Profile::Release,
+        )
+    };
+    let dir = Path::new(&dir).join("app");
+    let (first, stats) = build(&dir, 1);
+    // The program's own `main` runs; the method is not the entry.
+    assert!(
+        first
+            .run
+            .as_ref()
+            .is_some_and(|(out, ..)| out.starts_with("41 ")),
+        "{first:?}"
+    );
+    assert!(stats.cgus_built >= 4, "{stats:?}");
+    // The edit changes the helper's body alone: not the whole build.
+    let (edited, stats) = build(&dir, 7);
+    assert!(stats.cgus_built < stats.cgus_reused, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), 7).0);
+    assert_ne!(edited.run, first.run);
+    // The cache keeps the clean build's partitions, so the way back
+    // builds none and links them again.
+    let (back, stats) = build(&dir, 1);
+    assert_eq!(stats.cgus_built, 0, "{stats:?}");
+    assert_eq!(back.run, first.run);
+}
+
+/// Runs [`split_child`] in a child process with `SHIBA_LLVM_SPLIT` set, so
+/// no other test sees the variable.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_body_edit_rebuilds_only_its_partition() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::split_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_SPLIT_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    // No edit's partial module missed what it needed.
+    assert!(!errors.contains("retried whole"), "{errors}");
+    assert!(errors.contains("on demand"), "{errors}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_edit_splits_its_threads_by_weight() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::weight_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_PIECE", "100")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_WEIGHT_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    // The edit's threads follow the partitions' weights, so the
+    // heaviest one is built in more pieces than the lightest.
+    let mut parts: Vec<(u64, usize)> = Vec::new();
+    for line in errors.lines() {
+        let Some(rest) = line.trim().strip_prefix("llvm edit: part[") else {
+            continue;
+        };
+        let mut fields = rest.split([' ', ']']).filter(|field| !field.is_empty());
+        fields.next().expect("a partition index");
+        assert_eq!(fields.next(), Some("load"), "{line}");
+        let load: u64 = fields.next().expect("a load").parse().expect("a load");
+        assert_eq!(fields.next(), Some("pieces"), "{line}");
+        let pieces: usize = fields
+            .next()
+            .expect("a piece count")
+            .parse()
+            .expect("a count");
+        parts.push((load, pieces));
+    }
+    assert!(parts.len() >= 2, "no per-partition line in {errors}");
+    let heavy = parts
+        .iter()
+        .max_by_key(|(load, _)| *load)
+        .expect("a heavy part");
+    let light = parts
+        .iter()
+        .min_by_key(|(load, _)| *load)
+        .expect("a light part");
+    assert!(heavy.0 >= 3 * light.0, "{parts:?}");
+    assert!(heavy.1 > light.1, "{parts:?}");
+    // A partition built in pieces is not cloned first; each piece
+    // settles its own module.
+    let mut pieced: Vec<String> = Vec::new();
+    for line in errors.lines().map(str::trim) {
+        if line.starts_with("llvm declare:") {
+            pieced.clear();
+        } else if let Some(rest) = line.strip_prefix("llvm edit: part[") {
+            let (index, rest) = rest.split_once(']').expect("an index");
+            if !rest.ends_with(" pieces 1") {
+                pieced.push(index.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("llvm part[") {
+            let (index, rest) = rest.split_once(']').expect("an index");
+            assert!(
+                !(rest.starts_with(" clone:") && pieced.iter().any(|at| at == index)),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_edit_splits_its_threads_by_weight"]
+fn weight_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_WEIGHT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // `tiny` is small enough to be copied into each caller's partition, so
+    // editing it dirties all of them; they differ in weight by 6x.
+    let tiny = |seed: i32| format!("pub fn tiny(n: i32) -> i32 {{\n    n % 1000 + {seed}\n}}\n");
+    let work = |seed: i32, steps: usize| {
+        let mut text = String::from("pub fn work(n: i32) -> i32 {\n    let mut total = n\n");
+        for step in 0..steps {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = total * 3 + {}\n    }}\n",
+                step % 60 + 2,
+                (step % 7) as i32 + seed
+            ));
+        }
+        // A second user keeps `work` in a partition of its own rather than
+        // in its caller's.
+        text.push_str(
+            "    pkg::d::tiny(total)\n}\n\npub fn again(n: i32) -> i32 {\n    work(n) + 1\n}\n",
+        );
+        text
+    };
+    // Two users per body: the module's `again` and `main`, so `work` keeps a
+    // partition of its own instead of following its caller to `main`'s.
+    let main = "fn main() {\n    println!(\"{} {}\", pkg::a::work(1) + pkg::b::work(2) + pkg::c::work(3) + pkg::a::again(4) + pkg::b::again(5) + pkg::c::again(6), pkg::d::tiny(7))\n}\n";
+    let build = |dir: &Path, seed: i32| {
+        let (a, b, c) = (work(1, 300), work(2, 120), work(3, 120));
+        let d = tiny(seed);
+        build_in(
+            dir,
+            &[("main", main), ("a", &a), ("b", &b), ("c", &c), ("d", &d)],
+            true,
+            &std,
+            false,
+            Profile::Release,
+        )
+    };
+    let dir = Path::new(&dir).join("app");
+    let (first, stats) = build(&dir, 1);
+    assert!(first.run.is_some(), "{first:?}");
+    assert!(stats.cgus_built >= 4, "{stats:?}");
+    // The edit reaches every partition that copies `tiny`, each built in the
+    // pieces its weight is worth.
+    let (edited, stats) = build(&dir, 7);
+    assert!(stats.cgus_built >= 3, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), 7).0);
+    assert_ne!(edited.run, first.run);
+    // The cache keeps the clean build's objects, so the way back
+    // builds none.
+    let (back, stats) = build(&dir, 1);
+    assert_eq!(stats.cgus_built, 0, "{stats:?}");
+    assert_eq!(back.run, first.run);
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_body_edit_rebuilds_only_its_partition"]
+fn split_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPLIT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // A body too big to be copied into its callers' partitions; `dynamic`
+    // also calls through a `dyn` its partition did not name before.
+    let work = |seed: i32, dynamic: bool| {
+        let mut text = String::from("pub fn work(n: i32) -> i32 {\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = total * 3 + {seed}\n    }}\n",
+                step + 2
+            ));
+        }
+        if dynamic {
+            text.push_str("    total = total + pkg::d::via(&total)\n");
+        }
+        text.push_str("    pkg::d::tiny(total)\n}\n");
+        text
+    };
+    let main = "fn main() {\n    println(\"{}\", pkg::a::work(1) + pkg::b::work(2) + pkg::c::work(3) + pkg::e::work(4) + pkg::e::again(5))\n}\n";
+    // `tiny` is small enough to be copied into each caller's partition.
+    let build = |dir: &Path, seed: i32, bump: i32| {
+        let (a, b, c) = (work(seed, seed == 9), work(2, false), work(3, false));
+        // Two callers keep `e::work` in a partition of its own, the one that
+        // names the vtable before the edit.
+        let e = work(4, true) + "\npub fn again(n: i32) -> i32 {\n    work(n) + 1\n}\n";
+        let d = format!(
+            "pub fn tiny(n: i32) -> i32 {{\n    n % 1000 + {bump}\n}}\n\n\
+             pub trait Show {{\n    fn show(&self) -> i32\n}}\n\n\
+             impl Show for i32 {{\n    fn show(&self) -> i32 {{\n        *self % 7\n    }}\n}}\n\n\
+             pub fn via(value: &dyn Show) -> i32 {{\n    value.show()\n}}\n"
+        );
+        let files = [
+            ("main", main),
+            ("a", a.as_str()),
+            ("b", &b),
+            ("c", &c),
+            ("d", &d),
+            ("e", &e),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let (first, stats) = build(&dir, 1, 0);
+    assert!(first.run.is_some(), "{first:?}");
+    // Two partitions that hold nothing are one object; plus the locations
+    // unit.
+    assert_eq!(stats.cgus_built + stats.cgus_reused, 9, "{stats:?}");
+    assert!(stats.cgus_built >= 4, "{stats:?}");
+    let exe = |dir: &Path| {
+        fs::read(dir.join(format!("out/app{}", std::env::consts::EXE_SUFFIX)))
+            .expect("the executable")
+    };
+    let clean = exe(&dir);
+    // Only the partition that defines `a::work` is optimized again.
+    let (edited, stats) = build(&dir, 7, 0);
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (1, 8), "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), 7, 0).0);
+    assert_ne!(edited.run, first.run);
+    // The cache keeps the clean build's partitions, so the way back
+    // builds none.
+    let (back, stats) = build(&dir, 1, 0);
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (0, 9), "{stats:?}");
+    assert_eq!(back.run, first.run);
+    // Emitted from the edited partition alone, byte for byte the clean one.
+    assert!(
+        exe(&dir) == clean,
+        "the edit and its revert changed the executable"
+    );
+    // An edit that reaches a vtable its partition did not is emitted
+    // with it on demand, and its revert is still the clean build.
+    let (dynamic, stats) = build(&dir, 9, 0);
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (1, 8), "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(dynamic, build(fresh.path(), 9, 0).0);
+    assert_ne!(dynamic.run, back.run);
+    let (back, _) = build(&dir, 1, 0);
+    assert_eq!(back.run, first.run);
+    assert!(
+        exe(&dir) == clean,
+        "the dynamic edit and its revert changed the executable"
+    );
+    // Editing `tiny` rebuilds every partition that holds a copy of it.
+    let (bumped, stats) = build(&dir, 1, 5);
+    assert!(stats.cgus_built >= 2, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(bumped, build(fresh.path(), 1, 5).0);
+    assert_ne!(bumped.run, back.run);
+
+    // A body that is a small share of its partition moves to an edit
+    // partition, so editing it again rebuilds only that, and its revert is
+    // the clean build.
+    let small = |dir: &Path, seed: i32| {
+        let mut g = String::new();
+        // Only `edited` reads `seed`.
+        for (name, steps, add) in [("bulk", 400, 1), ("edited", 12, seed)] {
+            g.push_str(&format!(
+                "pub fn {name}(n: i32) -> i32 {{\n    let mut total = n\n"
+            ));
+            for step in 0..steps {
+                g.push_str(&format!(
+                    "    if total % {} == {} {{\n        total = (total * 3 + {add}) % 100003\n    }}\n",
+                    step % 60 + 2,
+                    step % 60
+                ));
+            }
+            // `bulk` alone calls `edited`, so they are one unit (the split keeps
+            // a light member with its caller).
+            let tail = if name == "bulk" {
+                "edited(total)".to_string()
+            } else {
+                format!("total + {add}")
+            };
+            g.push_str(&format!("    {tail}\n}}\n\n"));
+        }
+        // Two callers make `bulk` the end of `edited`'s chain.
+        g.push_str("pub fn twice(n: i32) -> i32 {\n    bulk(n) + 1\n}\n");
+        let main = "fn main() {\n    println(\"{}\", pkg::g::bulk(1) + pkg::g::twice(2))\n}\n";
+        build_in(
+            dir,
+            &[("main", main), ("g", &g)],
+            true,
+            &std,
+            false,
+            Profile::Release,
+        )
+    };
+    let dir = dir.with_file_name("small");
+    let (first, _) = small(&dir, 1);
+    assert!(first.run.is_some(), "{first:?}");
+    let clean = exe(&dir);
+    // The first edit builds the edit partition and its home without it, in
+    // three pieces.
+    let (edited, stats) = small(&dir, 7);
+    assert_eq!(stats.cgus_built, 4, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, small(fresh.path(), 7).0);
+    // The next edit of it, only the edit partition.
+    let (again, stats) = small(&dir, 8);
+    assert_eq!(stats.cgus_built, 1, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(again, small(fresh.path(), 8).0);
+    assert_ne!(again.run, edited.run);
+    // Back home: the clean build's partition again, kept.
+    let (back, stats) = small(&dir, 1);
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (0, 9), "{stats:?}");
+    assert_eq!(back.run, first.run);
+    assert!(
+        exe(&dir) == clean,
+        "the moved body's revert changed the executable"
+    );
+
+    // An edit that changes bodies' keys but not their IR (a renamed
+    // local in `tiny`, which three partitions copy) builds nothing after a
+    // clean build: a partition keys the same from the whole module as from
+    // an edit's partial one, which only declares the other partitions' bodies.
+    let renamed = |dir: &Path, local: &str| {
+        let d = format!(
+            "pub fn tiny(n: i32) -> i32 {{\n    let {local} = n % 1000\n    {local}\n}}\n\n\
+             pub trait Show {{\n    fn show(&self) -> i32\n}}\n\n\
+             impl Show for i32 {{\n    fn show(&self) -> i32 {{\n        *self % 7\n    }}\n}}\n\n\
+             pub fn via(value: &dyn Show) -> i32 {{\n    value.show()\n}}\n"
+        );
+        let e = work(4, true) + "\npub fn again(n: i32) -> i32 {\n    work(n) + 1\n}\n";
+        let (a, b, c) = (work(1, false), work(2, false), work(3, false));
+        let files = [
+            ("main", main),
+            ("a", a.as_str()),
+            ("b", &b),
+            ("c", &c),
+            ("d", &d),
+            ("e", &e),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = dir.with_file_name("renamed");
+    let (first, _) = renamed(&dir, "kept");
+    assert!(first.run.is_some(), "{first:?}");
+    let clean = exe(&dir);
+    let (edited, stats) = renamed(&dir, "held");
+    assert_eq!(stats.cgus_built, 0, "{stats:?}");
+    assert_eq!(edited.run, first.run);
+    assert!(exe(&dir) == clean, "a renamed local changed the executable");
+
+    // A new written `static` is defined by the partition owning its name,
+    // whose key covers it even when none of its bodies names it.
+    let statics = |dir: &Path, on: bool| {
+        let mut d = String::from("pub fn tiny(n: i32) -> i32 {\n    n % 1000\n}\n");
+        let mut a = work(1, false);
+        let mut main = String::from("fn main() {\n    println(\"{}\", pkg::a::work(1) + pkg::b::work(2) + pkg::c::work(3))\n}\n");
+        if on {
+            for at in 0..4 {
+                d.push_str(&format!("\npub static HITS{at}: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new({at})\n"));
+            }
+            a.push_str("\npub fn hits() -> i64 {\n    pkg::d::HITS0.fetch_add(1) + pkg::d::HITS1.load() + pkg::d::HITS2.load() + pkg::d::HITS3.load()\n}\n");
+            main = main
+                .replace("pkg::c::work(3))", "pkg::c::work(3), pkg::a::hits())")
+                .replace("\"{}\"", "\"{} {}\"");
+        }
+        let (b, c) = (work(2, false), work(3, false));
+        let files = [
+            ("main", main.as_str()),
+            ("a", &a),
+            ("b", &b),
+            ("c", &c),
+            ("d", &d),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = dir.with_file_name("statics");
+    let (first, _) = statics(&dir, false);
+    assert!(first.run.is_some(), "{first:?}");
+    let (added, _) = statics(&dir, true);
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(added, statics(fresh.path(), true).0);
+    assert!(added.run.is_some(), "{added:?}");
+
+    // An edit dirties the partition owning `l::USED` (by its name's
+    // hash), where nothing names it; its initializer names `make`, an import
+    // from clean `l`, which the edit must copy rather than retry whole.
+    let lazy = |dir: &Path, seed: i32| {
+        let l = "use std::sync::LazyLock\nuse std::sync::Mutex\n\nfn make() -> Mutex<i64> {\n    Mutex::new(1)\n}\n\nstatic USED: LazyLock<Mutex<i64>> = LazyLock::new(make)\n\npub fn used() -> i64 {\n    *USED.lock()\n}\n";
+        // Too big to import, too light to leave `e`'s group; two callers keep
+        // it there.
+        let mut e = String::from("pub fn step(n: i32) -> i32 {\n    let mut total = n\n");
+        for at in 0..8 {
+            e.push_str(&format!(
+                "    if total % {} == {at} {{\n        total = total * 3 + {seed}\n    }}\n",
+                at + 2
+            ));
+        }
+        e.push_str("    total\n}\n\npub fn again(n: i32) -> i32 {\n    step(n) + 1\n}\n");
+        let main = "fn main() {\n    println(\"{} {}\", pkg::a::work(1) + pkg::e::step(4) + pkg::e::again(5), pkg::l::used())\n}\n";
+        let a = work(1, false);
+        let d = "pub fn tiny(n: i32) -> i32 {\n    n % 1000\n}\n";
+        let files = [("main", main), ("a", &a), ("d", d), ("e", &e), ("l", l)];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = dir.with_file_name("lazy");
+    let (first, _) = lazy(&dir, 1);
+    assert!(first.run.is_some(), "{first:?}");
+    let (edited, _) = lazy(&dir, 7);
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, lazy(fresh.path(), 7).0);
+    assert_ne!(edited.run, first.run);
+}
+
+/// Runs [`sparse_child`] in a child process with `SHIBA_LLVM_SPLIT` set.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_edit_emits_only_what_its_partitions_need() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::sparse_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_PIECE", "100")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_TIMINGS", "1")
+        .env("SHIBA_SPARSE_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    // Each edit was emitted from the instances it needed.
+    assert!(errors.contains("instances needed"), "{errors}");
+    assert!(!errors.contains("retried whole"), "{errors}");
+    assert!(!errors.contains("needs every instance"), "{errors}");
+    // An edit's dirty partition is built in pieces at once.
+    assert!(errors.contains("] pieces: "), "{errors}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_edit_emits_only_what_its_partitions_need"]
+fn sparse_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPARSE_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // Bodies too big to be copied into their callers' partitions.
+    let work = |seed: i32| {
+        let mut text = String::from("pub fn work(n: i32) -> i32 {\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = total * 3 + {seed}\n    }}\n",
+                step + 2
+            ));
+        }
+        // A promoted temporary, so a plan holds a `V` line for a
+        // global no partition reached.
+        text.push_str(
+            "    let table: &'static [i32; 3] = &[1, 2, 3]\n    total = total + table[0]\n",
+        );
+        text.push_str("    pkg::d::tiny(total)\n}\n");
+        text
+    };
+    // Thirty more modules, so an edit's partitions are a small share.
+    let others: Vec<(String, String)> = (0..30)
+        .map(|at| {
+            let more = work(at + 40).replace("fn work", "fn more");
+            (format!("m{at}"), work(at + 10) + "\n" + &more)
+        })
+        .collect();
+    let mut main = String::from("fn main() {\n    let mut total = pkg::a::work(1)\n");
+    for (name, _) in &others {
+        main.push_str(&format!(
+            "    total = total + pkg::{name}::work(2) + pkg::{name}::more(3)\n"
+        ));
+    }
+    main.push_str("    println(\"{}\", total)\n}\n");
+    let build = |dir: &Path, seed: i32, partial: Option<bool>| {
+        let a = work(seed);
+        let d = "pub fn tiny(n: i32) -> i32 {\n    n % 1000\n}\n";
+        let mut files = vec![("main", main.as_str()), ("a", a.as_str()), ("d", d)];
+        files.extend(
+            others
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
+        let src = dir.join("src");
+        fs::create_dir_all(&src).expect("create src");
+        for (module, text) in files {
+            fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        }
+        build_at_partial(dir, true, &std, false, Profile::Release, partial)
+    };
+    let exe = |dir: &Path| {
+        fs::read(dir.join(format!("out/app{}", std::env::consts::EXE_SUFFIX)))
+            .expect("the executable")
+    };
+    let dir = Path::new(&dir);
+    let (sparse, whole) = (dir.join("sparse"), dir.join("whole"));
+    let (first, _) = build(&sparse, 1, None);
+    assert!(first.run.is_some(), "{first:?}");
+    build(&whole, 1, Some(false));
+    let clean = exe(&sparse);
+    for seed in [7, 8, 1] {
+        let (edited, stats) = build(&sparse, seed, None);
+        let (other, all) = build(&whole, seed, Some(false));
+        assert!(!all.mono_partial, "{all:?}");
+        // Every one of the three edits is sparse — a plan a sparse
+        // build wrote must load again.
+        assert!(stats.mono_partial, "seed {seed}: {stats:?}");
+        // The second edit of `a::work` rebuilds only the edit
+        // partition, so it checks fewer bodies than the whole collection.
+        if seed == 8 {
+            assert!(stats.checked < all.checked, "{stats:?} {all:?}");
+        }
+        assert_eq!(edited, other);
+        let fresh = tempfile::tempdir().expect("tempdir");
+        assert_eq!(edited, build(fresh.path(), seed, None).0);
+        // Byte for byte what the whole list emits.
+        assert!(
+            exe(&sparse) == exe(&whole),
+            "seed {seed}: the sparse executable differs"
+        );
+    }
+    assert!(exe(&sparse) == clean, "the revert changed the executable");
+}
+
+/// Runs [`closure_child`] in a child process with `SHIBA_LLVM_SPLIT` set.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_edit_of_a_closure_owner_leaves_its_closures_instances() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::closure_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_CLOSURE_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert!(!errors.contains("retried whole"), "{errors}");
+    // The second edit outside the closures rebuilds only the edit
+    // partition: neither the closures' bodies nor the generic instances
+    // over them (`Box::new`, the vtable, `Map::next`, drop glue) changed.
+    let second = errors
+        .split("diag sparse 1\n")
+        .nth(1)
+        .and_then(|rest| rest.split("diag whole 1\n").next())
+        .expect("the second edit");
+    assert!(second.contains("llvm partial: 1 of "), "{second}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_edit_of_a_closure_owner_leaves_its_closures_instances"]
+fn closure_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_CLOSURE_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // Bodies too big to be copied into their callers' partitions.
+    let work = |name: &str, seed: i32| {
+        let mut text = format!("pub fn {name}(n: i32) -> i32 {{\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = total * 3 + {seed}\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total % 1000\n}\n");
+        text
+    };
+    let others: Vec<(String, String)> = (0..30)
+        .map(|at| {
+            (
+                format!("m{at}"),
+                work("work", at + 10) + "\n" + &work("more", at + 40),
+            )
+        })
+        .collect();
+    let mut main =
+        String::from("fn main() {\n    let mut total = pkg::a::owner(1) + pkg::a::heavy(2)\n");
+    for (name, _) in &others {
+        main.push_str(&format!(
+            "    total = total + pkg::{name}::work(2) + pkg::{name}::more(3)\n"
+        ));
+    }
+    main.push_str("    println(\"{}\", total)\n}\n");
+    // `seed` is outside every closure; `wide` changes a capture's type and
+    // `narrow` a closure's signature, neither in the closure's own text.
+    let owner = |seed: i32, wide: bool, narrow: bool| {
+        let base = if wide { "(n + 1) as i64" } else { "n + 1" };
+        let x = if narrow { "i32" } else { "i64" };
+        format!(
+            "pub fn owner(n: i32) -> i32 {{\n    \
+             let base = {base}\n    \
+             let add = move fn(y: i32) -> i32 {{ y * 3 + base as i32 }}\n    \
+             let boxed: Box<dyn Fn(i32) -> i32> = Box::new(add)\n    \
+             let x: {x} = 5\n    \
+             let scale = fn(v) {{ v * 2 + 1 }}\n    \
+             let total: i32 = vec![1, 2, 3].iter().map(fn(v) {{ *v + n }}).sum()\n    \
+             boxed(total) + scale(x) as i32 + {seed}\n}}\n\n{}",
+            work("heavy", 5) + "\n" + &work("heavier", 6).replace("pub fn", "fn")
+        )
+    };
+    let build = |dir: &Path, a: &str, partial: Option<bool>| {
+        let mut files = vec![("main", main.as_str()), ("a", a)];
+        files.extend(
+            others
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
+        let src = dir.join("src");
+        fs::create_dir_all(&src).expect("create src");
+        for (module, text) in files {
+            fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        }
+        build_at_partial(dir, true, &std, false, Profile::Release, partial)
+    };
+    let exe = |dir: &Path| {
+        fs::read(dir.join(format!("out/app{}", std::env::consts::EXE_SUFFIX)))
+            .expect("the executable")
+    };
+    let dir = Path::new(&dir);
+    let (sparse, whole) = (dir.join("sparse"), dir.join("whole"));
+    let first = owner(1, false, false);
+    let (clean, _) = build(&sparse, &first, None);
+    assert!(clean.run.is_some(), "{clean:?}");
+    build(&whole, &first, Some(false));
+    let clean = exe(&sparse);
+    let edits = [
+        (2, false, false),
+        (3, false, false),
+        (3, true, false),
+        (3, true, true),
+        (1, false, false),
+    ];
+    for (at, (seed, wide, narrow)) in edits.into_iter().enumerate() {
+        let a = owner(seed, wide, narrow);
+        eprintln!("diag sparse {at}");
+        let (edited, stats) = build(&sparse, &a, None);
+        eprintln!("diag whole {at}");
+        let (other, _) = build(&whole, &a, Some(false));
+        assert!(edited.run.is_some(), "{edited:?}");
+        if at == 1 {
+            assert!(stats.mono_partial, "{stats:?}");
+        }
+        assert_eq!(edited, other);
+        let fresh = tempfile::tempdir().expect("tempdir");
+        assert_eq!(edited, build(fresh.path(), &a, None).0);
+        assert!(
+            exe(&sparse) == exe(&whole),
+            "edit {at}: the sparse executable differs"
+        );
+    }
+    assert!(exe(&sparse) == clean, "the revert changed the executable");
+}
+
+/// A package with two programs, as `shibac` builds a `[[bin]]`: its
+/// root file in place of `src/main.shiba`, in a directory of its own.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_edit_another_bin_does_not_reach_reuses_its_object() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let program = |dir: &Path, bin: bool| {
+        let mut package = PackageSource::load("app", dir).expect("load the package");
+        let tool = dir.join("src/bin/tool.shiba");
+        package.files.retain(|file| file.path != tool);
+        if bin {
+            package
+                .files
+                .retain(|file| !file.path.ends_with("main.shiba"));
+            package.files.insert(
+                0,
+                shiba_driver::PackageFile {
+                    module: shiba_resolve::ModulePath::root(),
+                    path: tool,
+                    text: None,
+                },
+            );
+        }
+        package.add_dependency("std", &std).expect("load std");
+        let out = if bin { "out/bin/tool" } else { "out" };
+        let mut session = Session::new(Options {
+            root: dir.to_path_buf(),
+            out_dir: dir.join(out),
+            emit: Emit::Exe,
+            profile: Profile::Release,
+            profile_spec: crate::release_spec(None),
+            incremental: true,
+            std_path: Some(std.clone()),
+            allow_unsandboxed_build: true,
+            ..Options::default()
+        });
+        session.verify_mono();
+        let exe = session
+            .compile_package(&package)
+            .ok()
+            .and_then(|a| a.output);
+        let run = exe.map(|exe| {
+            let output = Command::new(exe).output().expect("run the program");
+            String::from_utf8_lossy(&output.stdout).to_string()
+        });
+        (run, session.incremental_stats())
+    };
+    let write = |dir: &Path, a: i32, b: i32| {
+        fs::create_dir_all(dir.join("src/bin")).expect("create src/bin");
+        let files = [
+            (
+                "main",
+                "fn main() {\n    println(\"{}\", pkg::a::f(1) + pkg::b::g(2))\n}\n".to_string(),
+            ),
+            (
+                "bin/tool",
+                "fn main() {\n    println(\"{}\", pkg::b::g(3))\n}\n".to_string(),
+            ),
+            (
+                "a",
+                format!("pub fn f(n: i32) -> i32 {{\n    n * {a}\n}}\n"),
+            ),
+            (
+                "b",
+                format!("pub fn g(n: i32) -> i32 {{\n    n + {b}\n}}\n"),
+            ),
+        ];
+        for (module, text) in files {
+            fs::write(dir.join(format!("src/{module}.shiba")), text).expect("write a file");
+        }
+    };
+    let both = |dir: &Path, a: i32, b: i32| {
+        write(dir, a, b);
+        let (main, _) = program(dir, false);
+        let (tool, stats) = program(dir, true);
+        (main, tool, stats)
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (main, tool, _) = both(dir.path(), 2, 10);
+    assert_eq!(
+        (main.as_deref(), tool.as_deref()),
+        (Some("14\n"), Some("13\n"))
+    );
+    // `a` is the main program's only: the tool's object (and locations
+    // unit) are the last ones.
+    let (main, tool, stats) = both(dir.path(), 5, 10);
+    assert_eq!(
+        (main.as_deref(), tool.as_deref()),
+        (Some("17\n"), Some("13\n"))
+    );
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (0, 2), "{stats:?}");
+    // `b` is the tool's too: rebuilt, as a clean build.
+    let (main, tool, stats) = both(dir.path(), 5, 20);
+    assert_eq!(
+        (main.as_deref(), tool.as_deref()),
+        (Some("27\n"), Some("23\n"))
+    );
+    assert_eq!((stats.cgus_built, stats.cgus_reused), (1, 1), "{stats:?}");
+}
+
+#[test]
+fn a_warning_reappears_on_every_release_build() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // A `;` is a Rust spelling: accepted, and a `W0006` warning.
+    let warned = "struct Point {\n    x: i32\n}\n\nfn main() {\n    let x = 1;\n    let p = Point { x }\n    println(\"{}\", p.x)\n}\n";
+    let (first, _) = build_release(dir.path(), warned);
+    assert!(first.diagnostics.contains("W0006"), "{}", first.diagnostics);
+    age_tree(dir.path(), 10);
+    let (_, _) = build_at(dir.path(), true, &std, false, Profile::Release);
+    let (again, stats) = build_at(dir.path(), true, &std, false, Profile::Release);
+    assert!(!stats.fast_path, "{stats:?}");
+    assert!(again.diagnostics.contains("W0006"), "{}", again.diagnostics);
+}
+
+#[test]
+fn a_build_with_a_warning_never_fast_paths() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // A `;` is a Rust spelling: accepted, and a `W0006` warning.
+    let warned = "struct Point {\n    x: i32\n}\n\nfn main() {\n    let x = 1;\n    let p = Point { x }\n    println(\"{}\", p.x)\n}\n";
+    let (out, _) = build_with(dir.path(), &[("main", warned)], true);
+    assert!(out.diagnostics.contains("W0006"), "{}", out.diagnostics);
+    age_tree(dir.path(), 10);
+    let (again, _) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    let (_, stats) = build_at(dir.path(), true, &std, false, Profile::Debug);
+    assert!(!stats.fast_path, "{stats:?}");
+    assert!(again.diagnostics.contains("W0006"), "{}", again.diagnostics);
+}
+
+/// A generic body reads `T::N` from the impl, so editing the impl's
+/// const, or dropping it for the trait's default, rebuilds what reads it.
+#[test]
+fn an_edited_impl_const_reaches_a_generic_body_that_reads_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let api = "\
+pub trait Sized2 {
+    const N: i64 = 5
+}
+pub struct A
+impl Sized2 for A {
+    const N: i64 = 1
+}
+";
+    let main = "\
+use api::Sized2
+
+fn show<T>() -> i64 where T: Sized2 {
+    T::N * 10
+}
+
+fn main() {
+    println(\"{}\", show::<api::A>())
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = [("main", main), ("api", api)];
+    let (first, _) = build_with(dir.path(), &files, true);
+    assert_eq!(first, clean_with(&files, true));
+    for (edit, want) in [
+        (api.replace("N: i64 = 1", "N: i64 = 2"), "20\n"),
+        (api.replace("    const N: i64 = 1\n", ""), "50\n"),
+    ] {
+        let files = [("main", main), ("api", edit.as_str())];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true));
+        let run = outcome.run.as_ref().expect(&outcome.diagnostics);
+        assert_eq!(run.0, want);
+    }
+}
+
+/// `mutex_atomic` at a static reads every body, so a `with` use added
+/// in another file drops the warning a cached verdict would replay, and
+/// taking it out brings it back.
+#[test]
+fn a_use_of_a_static_in_another_file_rechecks_its_idiom() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "use std::sync::Mutex\n\npub(package) static COUNT: Mutex<i32> = Mutex::new(0)\n\n\
+             pub fn bump() {\n    *COUNT.lock() = 1\n}\n";
+    let b = "pub fn run() {\n    a::bump()\n    println(\"{}\", *a::COUNT.lock())\n}\n";
+    let with = b.replace("*a::COUNT.lock()", "a::COUNT.with(fn(n) -> i32 { *n })");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let warned = |b: &str| {
+        let files = [("a", a), ("b", b), ("c", UNRELATED), ("main", MAIN)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true), "{b}");
+        outcome.diagnostics.matches("warning[W0008]").count()
+    };
+    assert_eq!(warned(b), 1);
+    assert_eq!(warned(&with), 0);
+    assert_eq!(warned(b), 1);
+}
+
+/// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
+/// the error type) and a `mutex_atomic` static are stored with the key: a
+/// rebuild after an edit elsewhere checks none of them, a one-fn edit one.
+#[test]
+fn warned_bodies_and_statics_settle_after_a_rebuild() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "use std::sync::Mutex\n\npub struct E {\n    msg: String\n}\n\n\
+             impl E {\n    pub fn new(msg: String) -> E {\n        E { msg: msg }\n    }\n}\n\n\
+             pub(package) static COUNT: Mutex<i32> = Mutex::new(0)\n\n\
+             pub fn narrow(x: i64) -> Result<i32, E> {\n    Ok(x as i32)\n}\n\n\
+             pub fn bump() {\n    *COUNT.lock() = 1\n}\n";
+    let b = "pub fn run() {\n    a::bump()\n    println(\"{}\", *a::COUNT.lock())\n    println(\"{}\", a::narrow(3).is_ok())\n}\n";
+    let main = "fn main() {\n    b::run()\n    c::run()\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let build = |a: &str, c: &str| {
+        let files = [("a", a), ("b", b), ("c", c), ("main", main)];
+        let (outcome, stats) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true));
+        (outcome, stats)
+    };
+    let (first, _) = build(a, UNRELATED);
+    assert_eq!(
+        first.diagnostics.matches("warning[W0008]").count(),
+        2,
+        "{}",
+        first.diagnostics
+    );
+    // A comment above everything shifts every span below it.
+    let shifted = format!("// top\n{a}");
+    let (again, stats) = build(&shifted, UNRELATED);
+    assert_eq!(again.diagnostics.matches("warning[W0008]").count(), 2);
+    assert_eq!(stats.invalidated, 0, "{stats:?}");
+    let edited = UNRELATED.replace('9', "8");
+    let (_, stats) = build(&shifted, &edited);
+    assert_eq!(stats.invalidated, 1, "{stats:?}");
+}
+
+/// A program that panics at `line` through `kind`: `panic` passes a
+/// `#[track_caller]` location record, an index out of bounds a constant one.
+fn shifted_panic(kind: &str, top: usize) -> (String, usize) {
+    let fire = match kind {
+        "panic" => "        panic(\"boom\")",
+        _ => "        let v = [1, 2]\n        println(\"{}\", v[v.len() + 3])",
+    };
+    let text = format!(
+        "{}fn helper(x: i32) -> i32 {{\n    x + 1\n}}\n\nfn boom(v: i32) -> i32 {{\n    if v > 0 {{\n{fire}\n    }}\n    v\n}}\n\nfn main() {{\n    println(\"{{}}\", helper(1))\n    println(\"{{}}\", boom(1))\n}}\n",
+        "// top\n".repeat(top)
+    );
+    let line = top + if kind == "panic" { 7 } else { 8 };
+    (text, line)
+}
+
+/// Lines added above a panicking fn rebuild only the locations unit,
+/// the panic names the new line, and the executable is a clean build's.
+fn a_line_shift_rebuilds_only_locations(profile: Profile) {
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let build =
+        |dir: &Path, text: &str| build_in(dir, &[("main", text)], true, &std, false, profile);
+    let exe = |dir: &Path| {
+        fs::read(dir.join(format!("out/app{}", std::env::consts::EXE_SUFFIX)))
+            .expect("the executable")
+    };
+    for kind in ["panic", "index"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (text, line) = shifted_panic(kind, 0);
+        let (first, _) = build(dir.path(), &text);
+        let at = |outcome: &Outcome, line: usize| {
+            outcome
+                .run
+                .as_ref()
+                .is_some_and(|run| run.1.contains(&format!("\"line\":{line},")))
+        };
+        assert!(at(&first, line), "{kind}: {first:?}");
+        for top in [1, 3, 0] {
+            let (text, line) = shifted_panic(kind, top);
+            let (outcome, stats) = build(dir.path(), &text);
+            assert!(at(&outcome, line), "{kind} {top}: {outcome:?}");
+            assert_eq!(stats.invalidated, 0, "{kind} {top}: {stats:?}");
+            assert_eq!(stats.cgus_built, 1, "{kind} {top}: {stats:?}");
+            assert!(stats.cgus_reused > 0, "{kind} {top}: {stats:?}");
+            let fresh = tempfile::tempdir().expect("tempdir");
+            assert_eq!(outcome, build(fresh.path(), &text).0);
+            assert!(exe(dir.path()) == exe(fresh.path()), "{kind} {top}: bytes");
+        }
+    }
+}
+
+#[test]
+fn a_line_shift_rebuilds_only_the_locations_unit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    a_line_shift_rebuilds_only_locations(Profile::Debug);
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_line_shift_rebuilds_only_the_locations_unit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    a_line_shift_rebuilds_only_locations(Profile::Release);
+}
+
+/// A use through a renaming re-export in another file names the static only
+/// by its resolution, which keys its `mutex_atomic` verdict; so does a
+/// static whose `Mutex` is renamed.
+#[test]
+fn a_use_through_a_renaming_reexport_rechecks_a_static_idiom() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "use std::sync::Mutex\n\npub static COUNT: Mutex<i32> = Mutex::new(0)\n\n\
+             pub fn bump() {\n    *COUNT.lock() = 1\n}\n";
+    let renamed = a
+        .replace("Mutex\n", "Mutex as Lock\n")
+        .replace("Mutex<", "Lock<")
+        .replace("Mutex::", "Lock::");
+    let r = "pub use a::COUNT as N\n\npub fn run() {\n    println(\"{}\", 9)\n}\n";
+    let b = "pub fn run() {\n    a::bump()\n    println(\"{}\", *r::N.lock())\n}\n";
+    let with = b.replace("*r::N.lock()", "r::N.with(fn(n) -> i32 { *n })");
+    let main = "fn main() {\n    b::run()\n    r::run()\n}\n";
+    for a in [a, renamed.as_str()] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let warned = |b: &str| {
+            let files = [("a", a), ("b", b), ("r", r), ("main", main)];
+            let (outcome, _) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true), "{b}");
+            outcome.diagnostics.matches("warning[W0008]").count()
+        };
+        assert_eq!(warned(b), 1, "{a}");
+        assert_eq!(warned(&with), 0, "{a}");
+        assert_eq!(warned(b), 1, "{a}");
+    }
+}
+
+/// `lazy_flag` reads every write of the flag's field, whether or not the
+/// body names the static.
+#[test]
+fn a_flag_write_without_the_static_rechecks_lazy_flag() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "use std::sync::Mutex\n\npub(package) struct Cache {\n    pub loaded: bool\n}\n\n\
+             static CACHE: Mutex<Cache> = Mutex::new(Cache { loaded: false })\n\n\
+             pub fn ensure() {\n    let mut cache = CACHE.lock()\n    if cache.loaded {\n        return\n    }\n    cache.loaded = true\n}\n";
+    let b = "pub fn run() {\n    a::ensure()\n}\n\npub fn reset(c: &mut a::Cache) {\n    println(\"{}\", 1)\n}\n";
+    let with = b.replace("println(\"{}\", 1)", "c.loaded = false");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let warned = |b: &str| {
+        let files = [("a", a), ("b", b), ("c", UNRELATED), ("main", MAIN)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true), "{b}");
+        outcome.diagnostics.matches("warning[W0008]").count()
+    };
+    assert_eq!(warned(b), 1);
+    assert_eq!(warned(&with), 0);
+    assert_eq!(warned(b), 1);
+}
+
+/// `used` reaches `main`, `spare` nothing; `word` is `spare`'s text.
+#[cfg(feature = "llvm")]
+fn unreached_files(word: &str, add: i32) -> Vec<(String, String)> {
+    let mut text = String::from("pub fn work(n: i32) -> i32 {\n    let mut total = n\n");
+    for step in 0..60 {
+        text.push_str(&format!(
+            "    if total % {} == {step} {{\n        total = total * 3 + {add}\n    }}\n",
+            step + 2
+        ));
+    }
+    text.push_str("    total\n}\n");
+    let spare = format!("pub fn spare() -> usize {{\n    \"{word}\".len()\n}}\n");
+    let main = "fn main() {\n    println(\"{}\", pkg::a::work(1) + pkg::b::work(2))\n}\n";
+    vec![
+        ("main".to_string(), main.to_string()),
+        ("a".to_string(), text.clone()),
+        ("b".to_string(), text.replace("* 3", "* 5")),
+        ("s".to_string(), spare),
+    ]
+}
+
+/// A release edit no instance key sees emits nothing and keeps the
+/// executable; one it sees still rebuilds. Unsplit here, split in the child.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_release_edit_nothing_reaches_emits_and_links_nothing() {
+    if crate::pool::filtered() {
+        return;
+    }
+    unreached_edits(None);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::unreached_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "4")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_UNREACHED_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert!(errors.contains("llvm partial: unchanged"), "{errors}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_release_edit_nothing_reaches_emits_and_links_nothing"]
+fn unreached_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    if let Some(dir) = std::env::var_os("SHIBA_UNREACHED_CHILD") {
+        unreached_edits(Some(Path::new(&dir)));
+    }
+}
+
+/// An edit built in pieces, then one no instance key
+/// sees: the relink takes every piece, not only each partition's first.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_reused_partition_built_in_pieces_links_every_piece() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::pieces_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_PIECE", "100")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_PIECES_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert!(errors.contains("llvm partial: unchanged"), "{errors}");
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+#[ignore = "run by a_reused_partition_built_in_pieces_links_every_piece"]
+fn pieces_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_PIECES_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let dir = Path::new(&dir).join("app");
+    let build = |add: i32, word: &str| {
+        let src = dir.join("src");
+        fs::create_dir_all(&src).expect("create src");
+        for (module, text) in unreached_files(word, add) {
+            fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        }
+        build_verified(&dir, true, &std, false, Profile::Release, None, false)
+    };
+    let pieces = || {
+        fs::read_dir(dir.join("out/incremental/llvm"))
+            .expect("the partition cache")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".s"))
+            .count()
+    };
+    let (first, _) = build(1, "a");
+    assert!(first.run.is_some(), "{first:?}");
+    // A body edit: its partition is built in pieces.
+    let (edited, stats) = build(2, "a");
+    assert!(stats.cgus_built >= 1, "{stats:?}");
+    assert!(edited.run.is_some(), "{edited:?}");
+    assert!(pieces() > 1, "no partition was built in pieces");
+    // An edit no key sees: the relink takes the pieces from the cache.
+    let (again, stats) = build(2, "b");
+    assert_eq!(stats.cgus_built, 0, "{stats:?}");
+    assert_eq!(again.run, edited.run, "{}", again.diagnostics);
+}
+
+#[cfg(feature = "llvm")]
+fn unreached_edits(at: Option<&Path>) {
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = at.unwrap_or(temp.path()).join("pkg");
+    let build = |dir: &Path, word: &str, add: i32, partial: Option<bool>| {
+        let src = dir.join("src");
+        fs::create_dir_all(&src).expect("create src");
+        for (module, text) in unreached_files(word, add) {
+            fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        }
+        build_at_partial(dir, true, &std, false, Profile::Release, partial)
+    };
+    let exe = |dir: &Path| {
+        fs::read(dir.join(format!("out/app{}", std::env::consts::EXE_SUFFIX)))
+            .expect("the executable")
+    };
+    let whole = dir.with_file_name("whole");
+    let (first, _) = build(&dir, "a", 1, None);
+    assert!(first.run.is_some(), "{first:?}");
+    let clean = exe(&dir);
+    for word in ["b", "c"] {
+        let (edited, stats) = build(&dir, word, 1, None);
+        assert!(stats.mono_partial, "{stats:?}");
+        assert!(stats.checked <= 2, "{stats:?}");
+        assert_eq!(stats.cgus_built, 0, "{stats:?}");
+        assert!(!stats.linked, "{stats:?}");
+        assert_eq!(edited.run, first.run);
+        assert!(exe(&dir) == clean, "{word}: the executable changed");
+        let (other, _) = build(&whole, word, 1, Some(false));
+        assert_eq!(edited, other);
+        assert!(exe(&whole) == clean, "{word}: differs from the whole build");
+    }
+    // A reached edit still rebuilds and relinks.
+    let (edited, stats) = build(&dir, "c", 2, None);
+    assert!(stats.cgus_built >= 1, "{stats:?}");
+    assert!(stats.linked, "{stats:?}");
+    assert_ne!(edited.run, first.run);
+    let (other, _) = build(&whole, "c", 2, Some(false));
+    assert_eq!(edited, other);
+    assert!(exe(&dir) == exe(&whole), "the reached edit differs");
+}
+
+/// Closures over or-pattern bindings and inside guards
+/// keep stable keys across edits (`SHIBA_MONO_VERIFY` checks the keys).
+#[test]
+fn closures_over_or_pattern_bindings_and_in_guards_follow_each_edit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let base = include_str!("../../../tests/run/closure_or_pattern_guard.shiba");
+    let base = base
+        .lines()
+        .skip_while(|l| l.starts_with("//!"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), &base);
+    assert_eq!(first, clean(&base));
+    assert!(first.run.is_some(), "{}", first.diagnostics);
+    let mut text = base;
+    for (from, to) in [
+        ("f(g(1)) +", "f(g(2)) +"),
+        ("apply(|x| x + n, k) > 6", "apply(|x| x + n + 1, k) > 6"),
+        ("fn main() {", "// top\nfn main() {"),
+        ("x * k, 2)", "x * k + n, 2)"),
+    ] {
+        assert!(text.contains(from), "{from}");
+        text = text.replacen(from, to, 1);
+        let (outcome, _) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{from}");
+        assert!(outcome.run.is_some(), "{from}: {}", outcome.diagnostics);
+        let (rel, _) = build_release(dir.path(), &text);
+        assert_eq!(rel, clean_release(&text), "{from} (release)");
+    }
+}
+
+/// A release edit that makes a callee panic, where it could not,
+/// emits its caller again with an `invoke` (the caller's key holds what it
+/// read of the unwind analysis), whether mono collects partially or not;
+/// and the way back.
+#[test]
+fn a_callee_that_starts_to_panic_rebuilds_its_callers() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Seen through a drop during the panic, which LLVM code on Windows
+    // skips (docs/windows.md, "Panics in release builds").
+    if cfg!(all(windows, feature = "llvm")) {
+        return;
+    }
+    let base = "struct Noisy {}\n\nimpl Drop for Noisy {\n    fn drop(&mut self) {\n        println(\"drop\")\n    }\n}\n\n#[inline(never)]\nfn helper(x: u8) -> u8 {\n    x\n}\n\nfn work() -> u8 {\n    let _n = Noisy {}\n    helper(255)\n}\n\nfn main() {\n    let h = std::thread::spawn(fn() -> u8 { work() })\n    println(\"err {}\", h.join().is_err())\n}\n";
+    let panics = base.replace("    x\n}", "    x + 1\n}");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    for partial in [Some(true), Some(false)] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, _) = build_release(dir.path(), base);
+        let stdout = |outcome: &Outcome| outcome.run.as_ref().map(|run| run.0.clone());
+        assert_eq!(
+            stdout(&first).as_deref(),
+            Some("drop\nerr false\n"),
+            "{first:?}"
+        );
+        let main = dir.path().join("src/main.shiba");
+        for (text, expected) in [
+            (&panics, "drop\nerr true\n"),
+            (&base.to_string(), "drop\nerr false\n"),
+        ] {
+            fs::write(&main, text).expect("edit");
+            let (edited, _) =
+                build_at_partial(dir.path(), true, &std, false, Profile::Release, partial);
+            assert_eq!(
+                stdout(&edited).as_deref(),
+                Some(expected),
+                "{partial:?}: {edited:?}"
+            );
+            assert_eq!(edited, clean_release(text), "{partial:?}");
+        }
+    }
+}
+
+/// A release edit that adds a call without changing what may unwind
+/// changes only the edited instance's unwind digest: its sparse list's key
+/// takes the new digest, so mono does not collect whole a second time.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_new_callee_with_the_same_verdicts_keeps_the_sparse_list() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::sparse_digest_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_SPLIT_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+#[ignore = "run by a_new_callee_with_the_same_verdicts_keeps_the_sparse_list"]
+fn sparse_digest_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPLIT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let bulk = |name: &str| {
+        let mut text = format!("pub fn {name}(n: i32) -> i32 {{\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = (total * 3 + 1) % 100003\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total\n}\n");
+        text
+    };
+    let main = "fn main() {\n    println(\"{} {}\", pkg::a::mix(6, 3), pkg::a::bulk_a(1) + pkg::b::bulk_b(1) + pkg::c::bulk_c(1))\n}\n";
+    let b =
+        bulk("bulk_b") + "\n#[inline(never)]\npub fn step(h: u64, x: u64) -> u64 {\n    h ^ x\n}\n";
+    let c = bulk("bulk_c");
+    let base = bulk("bulk_a")
+        + "\n#[inline(never)]\npub fn mix(a: u64, b: u64) -> u64 {\n    pkg::b::step(a, b)\n}\n";
+    // Same line count, same verdicts: `mix`'s digest alone changes.
+    let edited = base.replace("step(a, b)", "step(pkg::b::step(a, b), a)");
+    let build = |dir: &Path, a: &str| {
+        let files = [
+            ("main", main),
+            ("a", a),
+            ("b", b.as_str()),
+            ("c", c.as_str()),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let (first, _) = build(&dir, &base);
+    for text in [&edited, &base] {
+        let (outcome, stats) = build(&dir, text);
+        assert!(stats.mono_partial, "{stats:?}");
+        assert!(!stats.mono_again, "{stats:?}");
+        let fresh = tempfile::tempdir().expect("tempdir");
+        assert_eq!(outcome, build(fresh.path(), text).0);
+    }
+    assert_eq!(build(&dir, &base).0, first);
+}
+
+/// [`a_callee_that_starts_to_panic_rebuilds_its_callers`] across
+/// partitions: the caller's partition, whose source did not change, is
+/// emitted again because its key holds the callee's unwind verdict.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_callee_that_starts_to_panic_rebuilds_its_callers_partition() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Seen through a drop during the panic, which LLVM code on Windows
+    // skips (docs/windows.md, "Panics in release builds").
+    if cfg!(all(windows, feature = "llvm")) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::unwind_split_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_SPLIT_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+#[ignore = "run by a_callee_that_starts_to_panic_rebuilds_its_callers_partition"]
+fn unwind_split_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPLIT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    // A body large enough to give its module a partition of its own.
+    let bulk = |name: &str| {
+        let mut text = format!("pub fn {name}(n: i32) -> i32 {{\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = (total * 3 + 1) % 100003\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total\n}\n");
+        text
+    };
+    let main = "fn main() {\n    let h = std::thread::spawn(fn() -> u8 { pkg::a::work() })\n    println(\"err {} {} {}\", h.join().is_err(), pkg::a::bulk_a(1) + pkg::b::bulk_b(1) + pkg::c::bulk_c(1), pkg::c::boom(1))\n}\n";
+    // `boom`'s panic location is in both builds: the edit adds none, so it
+    // is not built whole for a new line base.
+    let c = bulk("bulk_c") + "\n#[inline(never)]\npub fn boom(x: u8) -> u8 {\n    x + 1\n}\n";
+    // Each module heavy enough for a partition of its own.
+    let a = bulk("bulk_a") + "\nstruct Noisy {}\n\nimpl Drop for Noisy {\n    fn drop(&mut self) {\n        println(\"drop\")\n    }\n}\n\npub fn work() -> u8 {\n    let _n = Noisy {}\n    pkg::b::helper(255)\n}\n";
+    let quiet = bulk("bulk_b") + "\n#[inline(never)]\npub fn helper(x: u8) -> u8 {\n    x\n}\n";
+    let loud = quiet.replace("    x\n}", "    pkg::c::boom(x)\n}");
+    let build = |dir: &Path, b: &str| {
+        let files = [
+            ("main", main),
+            ("a", a.as_str()),
+            ("b", b),
+            ("c", c.as_str()),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let (first, _) = build(&dir, &quiet);
+    let stdout = |outcome: &Outcome| outcome.run.as_ref().map(|run| run.0.clone());
+    assert!(
+        stdout(&first).is_some_and(|out| out.starts_with("drop\nerr false")),
+        "{first:?}"
+    );
+    let (edited, stats) = build(&dir, &loud);
+    assert!(
+        stdout(&edited).is_some_and(|out| out.starts_with("drop\nerr true")),
+        "{edited:?}"
+    );
+    // `b`'s partition and `a`'s, whose `call` became an `invoke`.
+    assert!(stats.cgus_built >= 2, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), &loud).0);
+    let (back, _) = build(&dir, &quiet);
+    assert_eq!(back, first);
+}
+
+/// A callee two calls down that starts to panic rebuilds the
+/// partitions of its callers, whose source did not change, through the
+/// unwind digests in their keys alone: test-only
+/// `SHIBA_TEST_UNWIND_DIGEST_ONLY` leaves `nounwind` out of the declaration
+/// heads partitions are also compared by.
+#[cfg(feature = "llvm")]
+#[test]
+fn the_unwind_digest_alone_rebuilds_callers_partitions() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Seen through a drop during the panic, which LLVM code on Windows
+    // skips (docs/windows.md, "Panics in release builds").
+    if cfg!(all(windows, feature = "llvm")) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::unwind_digest_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_SPLIT_CHILD", dir.path())
+        .env("SHIBA_TEST_UNWIND_DIGEST_ONLY", "1")
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+#[ignore = "run by the_unwind_digest_alone_rebuilds_callers_partitions"]
+fn unwind_digest_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPLIT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let bulk = |name: &str| {
+        let mut text = format!("pub fn {name}(n: i32) -> i32 {{\n    let mut total = n\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = (total * 3 + 1) % 100003\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total\n}\n");
+        text
+    };
+    let main = "fn main() {\n    let h = std::thread::spawn(fn() -> u8 { pkg::a::work() })\n    println(\"err {} {}\", h.join().is_err(), pkg::a::bulk_a(1) + pkg::b::bulk_b(1) + pkg::c::bulk_c(1) + i32::from(pkg::c::calm(1) + pkg::c::boom(1) + pkg::a::both(1)))\n}\n";
+    let a = bulk("bulk_a") + "\nstruct Noisy {}\n\nimpl Drop for Noisy {\n    fn drop(&mut self) {\n        println(\"drop\")\n    }\n}\n\npub fn work() -> u8 {\n    let _n = Noisy {}\n    pkg::b::helper(255)\n}\n\n#[inline(never)]\npub fn both(x: u8) -> u8 {\n    pkg::c::calm(x) + pkg::c::boom(x)\n}\n";
+    // Only `c` changes: `helper` and `work` keep their source.
+    let b = bulk("bulk_b")
+        + "\n#[inline(never)]\npub fn helper(x: u8) -> u8 {\n    pkg::c::deep(x)\n}\n";
+    // `deep` calls `calm` or `boom`, each called from two modules in both
+    // builds: the edit adds no instance, no line base and no local callee,
+    // so the build is not retried whole.
+    let quiet = bulk("bulk_c")
+        + "\n#[inline(never)]\npub fn calm(x: u8) -> u8 {\n    x\n}\n\n#[inline(never)]\npub fn boom(x: u8) -> u8 {\n    let a = [x, 2u8, 7u8]\n    a[(x / 64) as usize]\n}\n\n#[inline(never)]\npub fn deep(x: u8) -> u8 {\n    calm(x)\n}\n";
+    let loud = quiet.replace("    calm(x)\n}", "    boom(x)\n}");
+    let build = |dir: &Path, c: &str| {
+        let files = [
+            ("main", main),
+            ("a", a.as_str()),
+            ("b", b.as_str()),
+            ("c", c),
+        ];
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let (first, _) = build(&dir, &quiet);
+    let stdout = |outcome: &Outcome| outcome.run.as_ref().map(|run| run.0.clone());
+    assert!(
+        stdout(&first).is_some_and(|out| out.starts_with("drop\nerr false")),
+        "{first:?}"
+    );
+    let (edited, stats) = build(&dir, &loud);
+    assert!(
+        stdout(&edited).is_some_and(|out| out.starts_with("drop\nerr true")),
+        "{edited:?}"
+    );
+    // `helper` turned from `nounwind` to may-unwind, so `helper`'s and
+    // `work`'s keys changed by their digests and their partitions are
+    // built with `deep`'s (2 without the digest); the rest are kept.
+    assert!(stats.cgus_built >= 3 && stats.cgus_reused > 0, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), &loud).0);
+}
+
+/// An edit to a mid-sized body that callers in many partitions call
+/// rebuilds only its own partition: no other keeps a copy of it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_hub_edit_rebuilds_one_partition() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "incremental::hub_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHIBA_LLVM_SPLIT", "8")
+        .env("SHIBA_LLVM_TIME", "1")
+        .env("SHIBA_SPLIT_CHILD", dir.path())
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}");
+    assert!(!errors.contains("retried whole"), "{errors}");
+    assert!(errors.contains("llvm import: 1 wide"), "{errors}");
+}
+
+#[test]
+#[ignore = "run by a_hub_edit_rebuilds_one_partition"]
+fn hub_child() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("SHIBA_SPLIT_CHILD") else {
+        return;
+    };
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let names: Vec<String> = (0..8).map(|at| format!("m{at}")).collect();
+    let caller = |name: &str| {
+        let mut text =
+            format!("pub fn {name}(n: i32) -> i32 {{\n    let mut total = pkg::hub::hub(n)\n");
+        for step in 0..60 {
+            text.push_str(&format!(
+                "    if total % {} == {step} {{\n        total = (total * 3 + 1) % 100003\n    }}\n",
+                step + 2
+            ));
+        }
+        text.push_str("    total\n}\n");
+        text
+    };
+    let hub = |k: i32| {
+        format!(
+            "pub fn hub(x: i32) -> i32 {{\n    let mut t = x ^ {k}\n    if (t & 1) == 1 {{\n        t = t ^ 85\n    }}\n    if (t & 2) == 2 {{\n        t = t | 256\n    }}\n    if (t & 4) == 4 {{\n        t = t ^ 1365\n    }}\n    t & 1023\n}}\n"
+        )
+    };
+    let sum: Vec<String> = names.iter().map(|m| format!("pkg::{m}::{m}(4)")).collect();
+    let main = format!(
+        "fn main() {{\n    println(\"{{}}\", {})\n}}\n",
+        sum.join(" + ")
+    );
+    let texts: Vec<String> = names.iter().map(|m| caller(m)).collect();
+    let build = |dir: &Path, k: i32| {
+        let hub = hub(k);
+        let mut files = vec![("main", main.as_str()), ("hub", hub.as_str())];
+        files.extend(
+            names
+                .iter()
+                .map(String::as_str)
+                .zip(texts.iter().map(String::as_str)),
+        );
+        build_in(dir, &files, true, &std, false, Profile::Release)
+    };
+    let dir = Path::new(&dir).join("pkg");
+    let (first, _) = build(&dir, 1);
+    let (edited, stats) = build(&dir, 2);
+    assert_ne!(edited.run, first.run, "{edited:?}");
+    // `hub`'s partition and the edit partition; with a copy of `hub` in
+    // each caller's, every caller's too.
+    assert_eq!(stats.cgus_built, 2, "{stats:?}");
+    let fresh = tempfile::tempdir().expect("tempdir");
+    assert_eq!(edited, build(fresh.path(), 2).0);
+}
+
+/// A build that cannot use the stored manifest says why, so a changed
+/// std file set is not mistaken for a body edit.
+#[test]
+fn a_dropped_manifest_names_its_cause() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let one = "fn main() {\n    println(\"{}\", 1)\n}\n";
+    let (_, stats) = build_with(dir.path(), &[("main", one)], true);
+    assert_eq!(stats.dropped, None, "{stats:?}");
+    let two = "fn main() {\n    println(\"{}\", 2)\n}\n";
+    let (_, stats) = build_with(dir.path(), &[("main", two)], true);
+    assert_eq!(stats.dropped, None, "{stats:?}");
+    // Naming `Rc` loads another std file.
+    let rc = "use std::rc::Rc\n\nfn main() {\n    let r = Rc::new(2)\n    println(\"{}\", *r)\n}\n";
+    let (_, stats) = build_with(dir.path(), &[("main", rc)], true);
+    assert_eq!(stats.dropped, Some("global"), "{stats:?}");
+}
+
+/// A two-package check. `a` sits at `dir/a`, `b` at `dir/b` and names it.
+/// Each call checks `b` against `a`'s current text, reusing `resident`, so the
+/// second call has to notice the edit without the cache being cleared.
+fn check_ab(
+    dir: &Path,
+    [a, b]: [&str; 2],
+    resident: Option<Resident>,
+) -> (String, Option<Resident>) {
+    for (name, text) in [("a", a), ("b", b)] {
+        let src = dir.join(name).join("src");
+        fs::create_dir_all(&src).expect("create src");
+        let path = src.join("main.shiba");
+        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            fs::write(&path, text).expect("write a source");
+        }
+    }
+    let a_dir = dir.join("a");
+    let b_dir = dir.join("b");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut package = PackageSource::load("b", &b_dir).expect("load b");
+    package.add_dependency("a", &a_dir).expect("load a");
+    package.add_dependency("std", &std).expect("load std");
+    let mut session = Session::with_resident(
+        Options {
+            root: b_dir.clone(),
+            out_dir: b_dir.join("out"),
+            emit: Emit::Check,
+            incremental: true,
+            std_path: Some(std),
+            ..Options::default()
+        },
+        resident,
+    );
+    let _ = session.compile_package(&package);
+    let diagnostics = session
+        .render_diagnostics()
+        .replace(&dir.display().to_string(), "<dir>");
+    let resident = session.take_resident();
+    drop(session);
+    if let Some(resident) = &resident {
+        drop(resident.take_graves());
+    }
+    (diagnostics, resident)
+}
+
+/// `a::S`'s field changes from `&'a str` to `Cell<&'a str>`, so `S`
+/// stops being covariant and `b`'s use of that covariance must be reported.
+#[test]
+fn a_std_cell_field_makes_a_covariant_struct_invariant() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "pub struct S<'a> { text: &'a str }\n\npub fn make<'a>(text: &'a str) -> S<'a> {\n    S { text: text }\n}\n";
+    let after = "use std::cell::Cell\n\npub struct S<'a> { text: Cell<&'a str> }\n\npub fn make<'a>(text: &'a str) -> S<'a> {\n    S { text: Cell::new(text) }\n}\n";
+    let b = "use a::S\n\nfn shorten<'a>(s: S<'static>) -> S<'a> {\n    s\n}\n\nfn main() {\n    let s = a::make(\"x\")\n    let _ = shorten(s)\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, resident) = check_ab(dir.path(), [before, b], None);
+    assert!(
+        !first.contains("E0805"),
+        "the first check should be clean: {first}"
+    );
+    let (second, _) = check_ab(dir.path(), [after, b], resident);
+    assert!(
+        second.contains("E0805"),
+        "the second check is stale: `S` became invariant and `b` still coerces it: {second}"
+    );
+}
+
+/// `a`'s impl changes from `impl<'a> Len for W<'a>` to
+/// `impl Len for W<'static>`, so `b`'s non-`'static` `W` no longer has `Len`.
+#[test]
+fn an_impl_narrowed_to_static_stops_covering_a_borrowed_type() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "pub trait Len { fn len(self) -> usize }\n\npub struct W<'a> { pub text: &'a str }\n\nimpl<'a> Len for W<'a> {\n    fn len(self) -> usize {\n        self.text.len()\n    }\n}\n";
+    let after = "pub trait Len { fn len(self) -> usize }\n\npub struct W<'a> { pub text: &'a str }\n\nimpl Len for W<'static> {\n    fn len(self) -> usize {\n        self.text.len()\n    }\n}\n";
+    let b = "use a::Len\nuse a::W\n\nfn measure<T: Len>(t: T) -> usize {\n    t.len()\n}\n\nfn run<'a>(text: &'a str) -> usize {\n    measure(W { text: text })\n}\n\nfn main() {\n    println(\"{}\", run(\"x\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, resident) = check_ab(dir.path(), [before, b], None);
+    assert!(
+        !first.contains("E08"),
+        "the first check should be clean: {first}"
+    );
+    let (second, _) = check_ab(dir.path(), [after, b], resident);
+    assert!(
+        second.contains("E08"),
+        "the second check is stale: the impl no longer covers `W<'a>`: {second}"
+    );
+}
+
+/// `a::f`'s where-clause gains `'a: 'static`, so `b`'s call with a
+/// shorter lifetime must be reported.
+#[test]
+fn a_where_clause_gaining_static_is_seen_by_the_caller() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "pub fn f<'a>(x: &'a str) -> usize {\n    x.len()\n}\n";
+    let after = "pub fn f<'a>(x: &'a str) -> usize where 'a: 'static {\n    x.len()\n}\n";
+    let b = "fn run<'a>(x: &'a str) -> usize {\n    a::f(x)\n}\n\nfn main() {\n    println(\"{}\", run(\"x\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, resident) = check_ab(dir.path(), [before, b], None);
+    assert!(
+        !first.contains("E08"),
+        "the first check should be clean: {first}"
+    );
+    let (second, _) = check_ab(dir.path(), [after, b], resident);
+    assert!(
+        second.contains("E08"),
+        "the second check is stale: the where-clause now needs `'a: 'static`: {second}"
+    );
+}
+
+/// `a::opaque()` returns `impl Fn() -> &'a str + '_`, and the body
+/// changes which lifetime the closure returns, which `b` relies on.
+#[test]
+fn an_opaque_returning_closure_is_rechecked_when_its_body_changes() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "pub fn opaque<'a>(text: &'a str) -> impl Fn() -> &'a str + '_ {\n    move fn() -> &'a str { text }\n}\n";
+    let after = "pub fn opaque<'a>(text: &'a str) -> impl Fn() -> &'a str + '_ {\n    move fn() -> &'a str { \"x\" }\n}\n";
+    let b = "fn run<'a>(text: &'a str) -> &'a str {\n    let f = a::opaque(text)\n    f()\n}\n\nfn main() {\n    println(\"{}\", run(\"x\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, resident) = check_ab(dir.path(), [before, b], None);
+    assert!(
+        !first.contains("E08"),
+        "the first check should be clean: {first}"
+    );
+    let (_, resident) = check_ab(dir.path(), [after, b], resident);
+    // The verdict may stay clean — the returned lifetime is unchanged — but the
+    // second check must not be served from a key that still says `text`.
+    let (third, _) = check_ab(dir.path(), [before, b], resident);
+    assert!(
+        !third.contains("E08"),
+        "the third check disagrees with the first: {third}"
+    );
+}
+
+/// A closure body changes so the summary it contributes does. The
+/// signature is untouched; the body stops moving its capture in, so the closure
+/// borrows `text` instead of owning it and the recheck must report it.
+#[test]
+fn a_closure_body_edit_is_rechecked() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "pub fn make<'a>(text: &'a str) -> impl Fn() -> &'a str + '_ {\n    move fn() -> &'a str { text }\n}\n";
+    let after = "pub fn make<'a>(text: &'a str) -> impl Fn() -> &'a str + '_ {\n    fn() -> &'a str { text }\n}\n";
+    let b = "fn run<'a>(text: &'a str) -> &'a str {\n    let f = a::make(text)\n    f()\n}\n\nfn main() {\n    println(\"{}\", run(\"x\"))\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, resident) = check_ab(dir.path(), [before, b], None);
+    assert!(
+        !first.contains("E08"),
+        "the first check should be clean: {first}"
+    );
+    let (second, _) = check_ab(dir.path(), [after, b], resident);
+    assert!(
+        second.contains("E0805"),
+        "the second check is stale: the closure now borrows its capture: {second}"
+    );
+}
+
+/// An edit that adds or drops a std instance rebuilds std's unit,
+/// which must not push the build back to a whole collection.
+#[test]
+fn an_edit_that_changes_a_std_instance_stays_partial() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let start = "\
+use std::collections::HashMap
+
+fn probe(v: &Vec<u8>) -> bool {
+    v.is_empty()
+}
+
+fn main() {
+    let v: Vec<u8> = Vec::new()
+    println(\"{}\", probe(&v))
+    // std instances in bulk: the unit they share outweighs the user's.
+    let mut map: HashMap<String, Vec<i64>> = HashMap::new()
+    map.insert(format(\"{}\", 1), vec![3, 1, 2])
+    let mut all: Vec<i64> = map.values().flatten().copied().collect()
+    all.sort()
+    let names: Vec<String> = all.iter().map(fn(n: &i64) -> String { format(\"n{}\", n) }).collect()
+    println(\"{} {:?}\", names.join(\",\"), map.get(\"1\"))
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, stats) = build(dir.path(), start);
+    assert_eq!(first, clean(start));
+    assert!(first.run.is_some(), "{}", first.diagnostics);
+    assert!(!stats.mono_partial, "{stats:?}");
+    let mut text = start.to_string();
+    for (from, to) in [
+        ("v.is_empty()", "v.len() == 0"),
+        ("v.len() == 0", "v.is_empty()"),
+    ] {
+        text = text.replacen(from, to, 1);
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{from}");
+        assert!(stats.mono_partial, "{from}: {stats:?}");
+    }
+}
+
+/// `main` prints `a::b::go()` and what `more` says; `a` is each of
+/// `parents` in turn, built with and without a resident as a clean build.
+/// Returns what each build invalidated.
+fn rebinds(parents: &[&str], child: &str, more: &str) -> Vec<usize> {
+    let p = "pub const N: i64 = 1\npub struct S {\n    pub v: i64\n}\npub trait T {\n    fn m(&self) -> i64 {\n        1\n    }\n    fn k() -> i64 {\n        1\n    }\n}\nimpl T for i64 {}\npub enum E {\n    A\n    B\n}\npub fn f() -> i64 {\n    1\n}\npub fn g() -> i64 {\n    10\n}\n";
+    let q = p
+        .replace("= 1", "= 2")
+        .replace("        1\n", "        2\n")
+        .replace("    1\n", "    2\n")
+        .replace("    A\n    B\n", "    B\n    A\n")
+        .replace("v: i64", "v: i32")
+        .replace("10", "20");
+    let main = format!("use pkg::a\n\nfn main() {{\n    println(\"{{}}\", a::b::go())\n{more}}}\n");
+    let of = |a| {
+        [
+            ("p", p),
+            ("q", q.as_str()),
+            ("a", a),
+            ("a/b", child),
+            ("c", UNRELATED),
+            ("main", main.as_str()),
+        ]
+    };
+    let (cold, warm) = (
+        tempfile::tempdir().expect("tempdir"),
+        tempfile::tempdir().expect("tempdir"),
+    );
+    for dir in [&cold, &warm] {
+        fs::create_dir_all(dir.path().join("src/a")).expect("create src/a");
+    }
+    let mut resident = Some(Resident::new());
+    let mut out = Vec::new();
+    for a in parents {
+        let files = of(a);
+        let fresh = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(fresh.path().join("src/a")).expect("create src/a");
+        let (want, _) = build_with(fresh.path(), &files, true);
+        let (got, stats) = build_with(cold.path(), &files, true);
+        assert_eq!(got, want, "{a}\n{child}");
+        let (got, _) = build_kept(warm.path(), &files, &mut resident);
+        assert_eq!(got, want, "resident: {a}\n{child}");
+        out.push(stats.invalidated);
+    }
+    out
+}
+
+/// A `use` of the parent binds a name for the child's glob.
+#[test]
+fn a_use_edit_in_a_parent_rebinds_its_childs_names() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let glob = "use pkg::a::*\n\npub fn go() -> i64 {\n    f()\n}\n";
+    let calls_h = "    println(\"{}\", a::h())\n";
+    for used in ["*", "f", "g as f"] {
+        for vis in ["", "pub "] {
+            let a = |m: &str| {
+                format!(
+                    "pub mod b\n\n{vis}use pkg::{m}::{used}\n\npub fn h() -> i64 {{\n    f()\n}}\n"
+                )
+            };
+            let (p, q) = (a("p"), a("q"));
+            let more = if vis.is_empty() {
+                calls_h.to_string()
+            } else {
+                format!("{calls_h}    println(\"{{}}\", a::f())\n")
+            };
+            rebinds(&[&p, &q, &p], glob, &more);
+        }
+    }
+}
+
+/// The names a type, a trait's method, a variant, a field's type, a
+/// nested block and an inline module read are bound by the parent too.
+#[test]
+fn a_use_edit_in_a_parent_reaches_every_kind_of_name() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let children = [
+        "use pkg::a::*\n\npub fn go() -> i64 {\n    N\n}\n",
+        "use pkg::a::*\n\npub struct W {\n    pub s: S\n}\n\nfn size<X>(_x: &X) -> i64 {\n    size_of::<X>() as i64\n}\n\nfn mk() -> W {\n    W { s: S { v: 3 } }\n}\n\npub fn go() -> i64 {\n    let w = mk()\n    size(&w)\n}\n",
+        "use pkg::a::*\n\npub fn go() -> i64 {\n    let e = E::A\n    e as i64\n}\n",
+        "use pkg::a::*\n\nfn of<X: T>() -> i64 {\n    X::k()\n}\n\npub fn go() -> i64 {\n    of::<i64>()\n}\n",
+        "pub fn go() -> i64 {\n    use pkg::a::*\n    f()\n}\n",
+        "pub mod c {\n    use pkg::a::*\n\n    pub fn go() -> i64 {\n        f() + N\n    }\n}\n\npub fn go() -> i64 {\n    c::go()\n}\n",
+        "use pkg::a::*\n\npub fn go() -> i64 {\n    let g = fn() -> i64 { f() }\n    g()\n}\n",
+        "use pkg::a::*\n\nconst M: i64 = N + 1\n\npub fn go() -> i64 {\n    M\n}\n",
+    ];
+    let a = |m: &str| format!("pub mod b\n\nuse pkg::{m}::*\n");
+    let (p, q) = (a("p"), a("q"));
+    for child in children {
+        rebinds(&[&p, &q], child, "");
+    }
+}
+
+/// A `use` that rebinds nothing leaves the other bodies' keys.
+#[test]
+fn a_use_edit_that_rebinds_nothing_rechecks_nothing_else() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let child = "use pkg::a::*\n\npub fn go() -> i64 {\n    f()\n}\n";
+    let a = "pub mod b\n\nuse pkg::p::f\n\npub fn h() -> i64 {\n    f()\n}\n";
+    let more = a.replace(
+        "use pkg::p::f\n",
+        "use pkg::p::f\nuse pkg::q::g\nuse std::rc::Rc\n",
+    );
+    let glob = a.replace("pkg::p::f", "pkg::p::*");
+    let more = more.replace("use std::rc::Rc\n", "");
+    let counts = rebinds(&[a, &more, &glob], child, "");
+    assert_eq!(counts[1], 0, "{counts:?}");
+    // `h`: its own file's `use` reads otherwise.
+    assert!(counts[2] <= 1, "{counts:?}");
+}
+
+/// A path through a module, a head from the root's `use`, a renamed
+/// item's signature and an inline module's field follow their edits.
+#[test]
+fn an_edit_behind_a_path_or_a_rename_reaches_its_users() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let p = "pub fn f() -> i64 {\n    1\n}\n\npub struct T {\n    pub v: i32\n}\n";
+    let q = p.replace("    1\n", "    2\n").replace("v: i32", "v: i64");
+    let print = |uses: &str, value: &str| {
+        format!("{uses}\n\nfn main() {{\n    println(\"{{}}\", {value})\n}}\n")
+    };
+    let inline =
+        "pub mod n {\n    use pkg::p::T\n\n    pub struct S {\n        pub t: T\n    }\n}\n";
+    let sized = "size_of::<pkg::a::n::S>()";
+    // Inline modules without a `use`; the outer one's own `m` is not theirs.
+    let bare = ["f()", "m::f()", "size_of::<T>() as i64"].map(|value| {
+        let text = "mod o {\n    pub mod n {\n        pub fn go() -> i64 {\n            V\n        }\n    }\n}\n\npub fn go() -> i64 {\n    o::n::go()\n}\n";
+        let uses = "use pkg::p as m\nuse pkg::p::f\nuse pkg::p::T";
+        (
+            [
+                String::new(),
+                format!("use pkg::a as m\n\n{}", text.replace('V', value)),
+                print(uses, "c::go()"),
+            ],
+            ("pkg::p", "pkg::q"),
+        )
+    });
+    let cases = [
+        // (a, c, main), and what the edit replaces in each file.
+        (
+            [
+                "pub use pkg::p::f\n".to_string(),
+                String::new(),
+                print("", "a::f()"),
+            ],
+            ("::p::", "::q::"),
+        ),
+        (
+            [
+                String::new(),
+                "pub fn go() -> i64 {\n    r::f()\n}\n".to_string(),
+                print("use pkg::p as r", "c::go()"),
+            ],
+            ("::p ", "::q "),
+        ),
+        (
+            [
+                String::new(),
+                "pub fn go() -> i64 {\n    k() + size_of::<U>() as i64\n}\n".to_string(),
+                print("use pkg::p::f as k\nuse pkg::p::T as U", "c::go()"),
+            ],
+            ("::p::", "::q::"),
+        ),
+        (
+            [
+                "use pkg::p::f as g\n\npub fn go() -> i64 {\n    g()\n}\n".to_string(),
+                String::new(),
+                print("", "a::go()"),
+            ],
+            ("f() -> i64", "f() -> i32"),
+        ),
+        (
+            [inline.to_string(), String::new(), print("", sized)],
+            ("v: i32", "v: i64"),
+        ),
+    ];
+    let cases = cases.into_iter().chain(bare);
+    for ([a, c, main], (from, to)) in &cases.collect::<Vec<_>>() {
+        let files = [
+            ("p", p),
+            ("q", q.as_str()),
+            ("a", a),
+            ("c", c),
+            ("main", main),
+        ];
+        let edited: Vec<(&str, String)> = (files.iter())
+            .map(|(name, text)| (*name, text.replace(from, to)))
+            .collect();
+        let edited: Vec<(&str, &str)> = (edited.iter()).map(|(n, t)| (*n, t.as_str())).collect();
+        let (cold, warm) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        let mut resident = Some(Resident::new());
+        for files in [&files[..], &edited[..]] {
+            let want = clean_with(files, true);
+            assert_eq!(build_with(cold.path(), files, true).0, want, "{main}");
+            assert_eq!(
+                build_kept(warm.path(), files, &mut resident).0,
+                want,
+                "resident: {main}"
+            );
+        }
+    }
+}
+
+/// A tag is a discriminant, which another file's constant may give.
+#[test]
+fn a_discriminant_edit_reaches_the_other_files() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let keys = "pub const KEY: isize = 4\n\npub const fn up(x: isize) -> isize {\n    x + 1\n}\n";
+    let kinds = "use pkg::keys::KEY\nuse pkg::keys::up\n\npub enum E {\n    A = KEY\n    B = up(9)\n}\n\n\
+                 pub fn make(first: bool) -> E {\n    if first {\n        E::A\n    } else {\n        E::B\n    }\n}\n";
+    let main = "mod keys\nmod kinds\n\nuse pkg::kinds::E\nuse pkg::kinds::make\n\nfn name(e: &E) -> i32 {\n    \
+                match e {\n        E::A => 1\n        E::B => 2\n    }\n}\n\nfn main() {\n    \
+                for first in [true, false] {\n        let e = make(first)\n        \
+                println(\"{} {}\", name(&e), e as i32)\n    }\n}\n";
+    let edits = [
+        (keys.to_string(), "1 4\n2 10\n"),
+        (keys.replace("= 4", "= -300"), "1 -300\n2 10\n"),
+        (keys.replace("x + 1", "x + 70000"), "1 4\n2 70009\n"),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kept = tempfile::tempdir().expect("tempdir");
+    let mut resident = Some(Resident::new());
+    for (keys, want) in &edits {
+        let files = [("main", main), ("keys", keys), ("kinds", kinds)];
+        assert_eq!(printed(&build_with(dir.path(), &files, true).0), *want);
+        let (outcome, _) = build_kept(kept.path(), &files, &mut resident);
+        assert_eq!(printed(&outcome), *want);
+    }
+    let twice = keys.replace("= 4", "= 10");
+    let files = [("main", main), ("keys", &*twice), ("kinds", kinds)];
+    let (outcome, _) = build_kept(kept.path(), &files, &mut resident);
+    assert!(outcome.diagnostics.contains("E0738"), "{outcome:?}");
+}

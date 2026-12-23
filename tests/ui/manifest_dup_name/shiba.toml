@@ -1,0 +1,8 @@
+# //~ E1007
+[package]
+name = "dupp"
+version = "0.1.0"
+
+[dependencies]
+same = { path = "one" }
+two = { path = "two" }

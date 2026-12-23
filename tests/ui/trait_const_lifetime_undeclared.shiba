@@ -1,0 +1,26 @@
+// An undeclared lifetime in a const's qualified path (rustc E0261).
+trait Cn<'a> {
+    const N: usize
+    const S: &'a str
+}
+
+struct X {}
+
+impl<'a> Cn<'a> for X {
+    const N: usize = 1
+    const S: &'a str = "x"
+}
+
+// Rejected (b22; rustc E0261).
+fn b22() -> usize {
+    <X as Cn<'zz>>::N
+//~ E0701 16:14
+}
+
+// Rejected: through a bound (u6).
+fn u6<T>() -> usize where T: Cn<'static> {
+    <T as Cn<'zz>>::N
+//~ E0701 22:14
+}
+
+fn main() {}

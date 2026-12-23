@@ -1,0 +1,17 @@
+//! stdout:
+//! []!
+//! [ab   ]x
+//! exit: 0
+use std::fmt::Display
+use std::fmt::Formatter
+
+struct Silent {}
+
+impl Display for Silent {
+    fn fmt(&self, f: &mut Formatter) {}
+}
+
+fn main() {
+    println("[{:>5}]!", Silent {})
+    println("[{:<5}]x", "ab")
+}

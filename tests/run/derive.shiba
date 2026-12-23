@@ -1,0 +1,61 @@
+//! stdout:
+//! Point { x: 1, y: 2 }
+//! Line { from: Point { x: 1, y: 2 }, to: Point { x: 3, y: 4 } }
+//! true false
+//! less
+//! 0 0
+//! Holder { text: "hi" }
+//! hi
+//! true false
+//! exit: 0
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Point {
+    x: i32
+    y: i32
+}
+
+#[derive(Debug)]
+struct Line {
+    from: Point
+    to: Point
+}
+
+#[derive(Debug, Clone)]
+struct Holder {
+    text: String
+}
+
+fn main() {
+    let point = Point { x: 1, y: 2 }
+    println("{point:?}")
+    let line = Line { from: Point { x: 1, y: 2 }, to: Point { x: 3, y: 4 } }
+    println("{line:?}")
+    let same = Point { x: 1, y: 2 }
+    println("{} {}", point.eq(&same), point.eq(&line.to))
+    let order = point.cmp(&line.to)
+    match order {
+        std::cmp::Ordering::Less => {
+            println("less")
+        }
+        _ => {
+            println("other")
+        }
+    }
+    let empty = Point { x: 0, y: 0 }
+    println("{} {}", empty.x, empty.y)
+    let holder = Holder { text: String::from("hi") }
+    println("{holder:?}")
+    let copy = holder.clone()
+    println("{}", copy.text)
+    println("{} {}", hash_of(point) == hash_of(same), hash_of(point) == hash_of(line.to))
+}
+
+fn hash_of(point: Point) -> u64 {
+    let mut hasher = KeyedHasher::new()
+    point.hash(&mut hasher)
+    hasher.finish()
+}

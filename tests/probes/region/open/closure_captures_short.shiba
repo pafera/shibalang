@@ -1,0 +1,2 @@
+fn call<F: Fn(&'static str) -> &'static str>(f: F) -> F { f }
+fn main() { let s = String::from("zz"); let f = call(fn(x) { if x.len() > 9 { x } else { s.as_str() } }); let r = f("a"); drop(f); drop(s); println("{r}") }

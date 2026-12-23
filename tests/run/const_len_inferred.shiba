@@ -1,0 +1,81 @@
+//! stdout:
+//! 344 344
+//! 15 15
+//! 112 112
+//! 65 65
+//! 14 14
+//! 498 498
+//! 5 5
+//! 128 3
+// A length is the value its expression has at run time: literals
+// have the types inference gives them.
+const fn id(x: u8) -> u8 {
+    x
+}
+
+// `x` is a `u8` from what `id` takes.
+const fn later() -> usize {
+    let x = 200
+    let y = x << 1
+    let z = id(x)
+    y as usize + z as usize
+}
+
+const fn f<const N: u8>() -> u8 {
+    N
+}
+
+const fn result() -> u8 {
+    let mut x = 7
+    x = x << 4
+    return x
+}
+
+const fn branches(c: bool) -> usize {
+    let x = if c { 129 } else { id(1) }
+    (x << 1) as usize + (x >> 1) as usize - 1
+}
+
+const fn looped() -> usize {
+    let mut n = 3
+    let at = loop {
+        n = n * 3
+        if n > 100 {
+            break n << 1
+        }
+    }
+    let _x: u8 = at
+    (at >> 4) as usize
+}
+
+const fn hash() -> usize {
+    let mut h = 5381
+    let mut i = 0
+    while i < 10 {
+        h = (h & 255) * 3 + i
+        i += 1
+    }
+    let r: u16 = h
+    r as usize
+}
+
+// Nothing constrains `x`: an `i64`.
+const fn free() -> usize {
+    let x = 1
+    if (x << 63) < 0 {
+        5
+    } else {
+        6
+    }
+}
+
+fn main() {
+    println("{} {}", [0u8; later()].len(), later())
+    println("{} {}", f::<{ (255 << 4) >> 4 }>(), [0u8; f::<{ (255 << 4) >> 4 }>() as usize].len())
+    println("{} {}", [0u8; result() as usize].len(), result())
+    println("{} {}", [0u8; branches(true)].len(), branches(true))
+    println("{} {}", [0u8; looped()].len(), looped())
+    println("{} {}", [0u8; hash()].len(), hash())
+    println("{} {}", [0u8; free()].len(), free())
+    println("{} {}", [0u8; f::<{ 1 << 7 }>() as usize].len(), [0u8; !0 & 3].len())
+}

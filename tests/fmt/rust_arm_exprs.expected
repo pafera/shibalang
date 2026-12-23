@@ -1,0 +1,23 @@
+fn sign(n: i64) -> i64 {
+    match n < 0 {
+        true => return -1
+        false => {}
+    }
+    1
+}
+
+fn main() {
+    let mut v: Vec<i64> = Vec::new()
+    let y = match sign(2) {
+        1 => 10
+        _ => {
+            20
+        }
+    }
+    match y {
+        10 => v.push(y)
+        _ => {}
+    }
+    println("{y} {}", v.len())
+    return
+}

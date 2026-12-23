@@ -1,0 +1,135 @@
+//! stdout:
+//! 0 0 7 [] None 3
+//! 5 9 7 [1] Some(2) 4
+//! 0 0 7 [] None 0
+//! expected an object
+//! 0 2 x
+//! 0 x
+//! {"size":5,"count":9,"tries":7,"tags":[1],"note":2,"code":"4"}
+//! Missing params
+//! Missing params
+//! Bad "page"
+//! 1 0
+//! 1 0
+//! unknown field `extra`
+//! 0 x
+//! exit: 0
+// `#[json(lenient)]` reads a missing, `null` or mistyped member as the field's
+// default; `#[json(error = "...")]` fails a missing or mistyped member with
+// exactly its text.
+use std::json
+
+mod decimal {
+    use std::json
+
+    pub fn to_json(value: &u64) -> json::Value {
+        json::Value::String(format("{value}"))
+    }
+
+    pub fn from_json(value: &json::Value) -> Result<u64, json::JsonError> {
+        let Some(text) = value.as_str() else {
+            return Err(json::JsonError::of("expected decimal text"))
+        }
+        u64::from_str_radix(text, 10).map_err(
+            fn(_) { json::JsonError::of("expected decimal text") },
+        )
+    }
+}
+
+fn seven() -> i64 {
+    7
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[json(lenient)]
+pub struct Loose {
+    size: u64
+    count: i64
+    #[json(default = "seven")]
+    tries: i64
+    tags: Vec<i64>
+    note: Option<i64>
+    #[json(with = "decimal")]
+    code: u64
+}
+
+fn show(loose: &Loose) {
+    println(
+        "{} {} {} {:?} {:?} {}",
+        loose.size,
+        loose.count,
+        loose.tries,
+        loose.tags,
+        loose.note,
+        loose.code,
+    )
+}
+
+#[derive(Deserialize)]
+pub struct Mixed {
+    #[json(lenient)]
+    page: u64
+    strict: u64
+    name: String
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Params {
+    #[json(error = "Missing params")]
+    path: String
+    #[json(error = "Bad \"page\"", default)]
+    page: u64
+}
+
+#[derive(Deserialize, Debug)]
+#[json(lenient, deny_unknown_fields)]
+pub struct Closed {
+    a: u64
+}
+
+// A `lenient` member is not required for an untagged variant to be tried.
+#[derive(Deserialize)]
+#[json(untagged)]
+pub enum Either {
+    A { #[json(lenient)] n: i64, tag: String }
+    B { other: i64 }
+}
+
+fn main() {
+    let loose: Loose = json::from_str(
+        "{\"size\": \"x\", \"count\": null, \"tags\": 3, \"note\": \"n\", \"code\": \"3\"}",
+    ).unwrap()
+    show(&loose)
+    let loose: Loose = json::from_str(
+        "{\"size\": 5, \"count\": 9, \"tries\": 7, \"tags\": [1], \"note\": 2, \"code\": \"4\"}",
+    ).unwrap()
+    show(&loose)
+    // `-1` is not a `u64`; missing members take the default; `with` errors too.
+    let empty: Loose = json::from_str("{\"size\": -1, \"code\": 5}").unwrap()
+    show(&empty)
+    let wrong: Result<Loose, json::JsonError> = json::from_str("[1]")
+    println("{}", wrong.unwrap_err().message())
+    let mixed: Mixed = json::from_str("{\"page\": \"2\", \"strict\": 2, \"name\": \"x\"}").unwrap()
+    println("{} {} {}", mixed.page, mixed.strict, mixed.name)
+    let mixed: Mixed = json::from_str("{\"strict\": 0, \"name\": \"x\"}").unwrap()
+    println("{} {}", mixed.page, mixed.name)
+    // Round trip: the derive writes what it read.
+    println("{}", json::to_string(&loose))
+    let missing: Result<Params, json::JsonError> = json::from_str("{}")
+    println("{}", missing.unwrap_err().message())
+    let mistyped: Result<Params, json::JsonError> = json::from_str("{\"path\": 3}")
+    println("{}", mistyped.unwrap_err().message())
+    let page: Result<Params, json::JsonError> = json::from_str("{\"path\": \"/\", \"page\": \"x\"}")
+    println("{}", page.unwrap_err().message())
+    let params: Params = json::from_str("{\"path\": \"/\"}").unwrap()
+    println("{} {}", params.path.len(), params.page)
+    let closed: Closed = json::from_str("{\"a\": 1}").unwrap()
+    let lax: Closed = json::from_str("{\"a\": true}").unwrap()
+    println("{} {}", closed.a, lax.a)
+    let extra: Result<Closed, json::JsonError> = json::from_str("{\"a\": 1, \"extra\": 2}")
+    println("{}", extra.unwrap_err().message())
+    match json::from_str::<Either>("{\"tag\": \"x\", \"other\": 1}").unwrap() {
+        Either::A { n, tag } => println("{n} {tag}")
+        Either::B { other } => println("B {other}")
+    }
+}

@@ -1,0 +1,38 @@
+// `..` takes fields from a struct, not from an enum value that may hold
+// another variant (rustc's E0436).
+enum V {
+    A { a: String, n: i64 }
+//~ W0006 4:18
+//~ fix: 
+    B(i64, i64, i64)
+}
+
+enum One {
+    Only { a: i64 }
+}
+
+struct S {
+    a: i64
+    b: i64
+}
+
+fn updated(w: V) -> V {
+    V::A { a: String::new(), ..w }  // E0436
+//~ E0701 20:32
+}
+
+fn updated_one(w: One) -> One {
+    One::Only { ..w }  // E0436
+//~ E0701 25:19
+}
+
+fn all_written(w: V) -> V {
+    V::A { a: String::new(), n: 1, ..w }  // E0436
+//~ E0701 30:38
+}
+
+fn of_struct(s: S) -> S {
+    S { a: 1, ..s }
+}
+
+fn main() {}

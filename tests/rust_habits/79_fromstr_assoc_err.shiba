@@ -1,0 +1,126 @@
+//! stdout:
+//! Ok(Point { x: 1, y: 2 })
+//! expected x,y
+//! bad number: invalid digit found in string
+//! Ok(6)
+//! Err(ParseIntError { kind: InvalidDigit })
+//! Err(ParseIntError { kind: Empty })
+//! Err(ParseIntError { kind: PosOverflow })
+//! Err(ParseBoolError)
+//! Err(ParseCharError { kind: TooManyChars })
+//! Err(ParseFloatError { kind: Empty })
+//! Err(ParseFloatError { kind: Invalid })
+//! Ok("hi")
+//! provided string was not `true` or `false`
+//! too many characters in string
+//! invalid float literal
+//! invalid digit found in string InvalidDigit
+//! Point { x: 3, y: 4 }
+//! 2.5
+//! true
+//! x
+//! Ok(())
+//! exit: 0
+
+use std::fmt;
+use std::num::ParseIntError;
+use std::str::FromStr;
+
+#[derive(Debug, PartialEq)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug)]
+enum PointError {
+    Shape,
+    Num(ParseIntError),
+}
+
+impl fmt::Display for PointError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            PointError::Shape => write!(f, "expected x,y"),
+            PointError::Num(e) => write!(f, "bad number: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for PointError {}
+
+impl From<ParseIntError> for PointError {
+    fn from(e: ParseIntError) -> Self {
+        PointError::Num(e)
+    }
+}
+
+impl FromStr for Point {
+    type Err = PointError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (a, b) = s.split_once(',').ok_or(PointError::Shape)?;
+        let x = a.trim().parse::<i32>()?;
+        let y: i32 = b.trim().parse()?;
+        Ok(Point { x, y })
+    }
+}
+
+fn total(text: &str) -> Result<i64, ParseIntError> {
+    let mut sum = 0;
+    for part in text.split(' ') {
+        let n: i64 = part.parse()?;
+        sum += n;
+    }
+    Ok(sum)
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let p: Point = "3, 4".parse()?;
+    println!("{:?}", p);
+    let f = "2.5".parse::<f64>()?;
+    println!("{}", f);
+    let b: bool = "true".parse()?;
+    println!("{}", b);
+    let c = "x".parse::<char>()?;
+    println!("{}", c);
+    Ok(())
+}
+
+fn main() {
+    println!("{:?}", "1,2".parse::<Point>());
+    match "1".parse::<Point>() {
+        Err(e) => println!("{}", e),
+        Ok(p) => println!("{:?}", p),
+    }
+    match "1,z".parse::<Point>() {
+        Err(e) => println!("{}", e),
+        Ok(p) => println!("{:?}", p),
+    }
+    println!("{:?}", total("1 2 3"));
+    println!("{:?}", total("1 x 3"));
+    println!("{:?}", "".parse::<i32>());
+    println!("{:?}", "99999999999".parse::<i32>());
+    println!("{:?}", "yes".parse::<bool>());
+    println!("{:?}", "ab".parse::<char>());
+    println!("{:?}", "".parse::<f64>());
+    println!("{:?}", "q".parse::<f64>());
+    println!("{:?}", "hi".parse::<String>());
+    match "yes".parse::<bool>() {
+        Err(e) => println!("{}", e),
+        Ok(_) => {}
+    }
+    match "ab".parse::<char>() {
+        Err(e) => println!("{}", e),
+        Ok(_) => {}
+    }
+    match "q".parse::<f64>() {
+        Err(e) => println!("{}", e),
+        Ok(_) => {}
+    }
+    match "-".parse::<u8>() {
+        Err(e) => println!("{} {:?}", e, e.kind()),
+        Ok(_) => {}
+    }
+    println!("{:?}", run());
+}

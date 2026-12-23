@@ -1,0 +1,16 @@
+// An `{integer}` receiver is not a struct's inherent method's Self.
+struct Tags {
+    n: i64
+}
+
+impl Tags {
+    fn describe(&self) -> i64 {
+        self.n
+    }
+}
+
+fn main() {
+    println("{}", Tags { n: 1 }.describe())
+    let x = 7
+    println("{}", x.describe()) //~ E0715 15:21
+}

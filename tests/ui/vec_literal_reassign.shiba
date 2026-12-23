@@ -1,0 +1,27 @@
+// A known gap: `vec!["lit"]` then `v[0] = s` is E0810 where rustc
+// accepts, because a literal's region is fixed at `'static`. Widening it
+// does not work: one erased region cannot be
+// both the borrower's and `'static`, which needs region inference.
+//
+// These shapes are right today and must stay right: an explicit `&'static`
+// element type, or a `-> &'static str` return, may not hold a shorter borrow.
+fn annotated_static_vec(s: &str) {
+    let mut v: Vec<&'static str> = vec!["lit"]
+    v[0] = s //~ E0810 10:5
+    println("{}", v[0])
+}
+
+fn annotated_static_array(s: &str) {
+    let mut a: [&'static str; 1] = ["lit"]
+    a[0] = s //~ E0810 16:5
+    println("{}", a[0])
+}
+
+fn returns_static_element(s: &str) -> &'static str {
+    let v = vec![s]
+    v[0] //~ E0805 22:5
+}
+
+fn main() {
+    println("{}", returns_static_element("e"))
+}

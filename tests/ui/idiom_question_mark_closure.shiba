@@ -1,0 +1,80 @@
+// `?` returns from the innermost closure, which must be known to
+// return `Option` where the `?` stands: a written return type does that, an
+// inferred one does not (E0717), so only the written one is `question_mark`.
+fn apply<R, F>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    f()
+}
+
+fn first(v: &Vec<i32>) -> Option<i32> {
+    v.first().copied()
+}
+
+// An inferred closure return type: `let_else`, never `?`.
+fn inferred(v: &Vec<i32>) -> Option<i32> {
+    apply(
+        fn() {
+            let n = match first(v) {
+                Some(x) => x
+                None => return None
+            }
+            Some(n + 1)
+        },
+    )
+}
+
+// A written one, in a fn that returns something else.
+fn written(v: &Vec<i32>) -> i32 {
+    let got = apply(
+        fn() -> Option<i32> {
+            let n = match first(v) {
+                Some(x) => x
+                None => return None
+            }
+            Some(n + 1)
+        },
+    )
+    got.unwrap_or(0)
+}
+
+// An inferred `Result` return type is not `?` either: the removed `return
+// Err(e)` may be what fixes the error type (E0722).
+fn parse(_s: &str) -> Result<i32, String> {
+    Ok(1)
+}
+
+fn inferred_result(s: &str) -> Result<i32, String> {
+    apply(
+        fn() {
+            let n = match parse(s) {
+                Ok(n) => n
+                Err(e) => return Err(e)
+            }
+            Ok(n + 1)
+        },
+    )
+}
+
+fn pinned_late(s: &str) -> bool {
+    apply(
+        fn() {
+            let n = match parse(s) {
+                Ok(n) => n
+                Err(e) => return Err(e)
+            }
+            Ok(n + 1)
+        },
+    ).is_ok()
+}
+
+fn main() {
+    let v = vec![1]
+    println("{:?} {}", inferred(&v), written(&v))
+    println("{:?} {}", inferred_result("ab"), pinned_late("ab"))
+}
+//~ W0008 19:27
+//~ fix: Some(n) =
+//~ W0008 32:27
+//~ fix: 

@@ -1,0 +1,55 @@
+use std::cell::{Cell, RefCell}
+use std::collections::HashMap
+use std::fmt::Debug
+struct W<'a> { x: &'a str }
+struct Pin<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl Clone for Pin<'static> { fn clone(&self) -> Pin<'static> { Pin { x: self.x } } }
+struct Need<T> { t: T }
+impl<T: Len> Need<T> { fn new(t: T) -> Need<T> { Need { t } }
+  fn go(&self) -> &'static str { self.t.sl() } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn idt<T>(x: T) -> T { x }
+fn long<'b>(x: &'b str) -> usize where 'b: 'static { x.len() }
+fn empty<T>() -> Vec<T> { Vec::new() }
+fn swap2<'a>(a: &mut &'a str, b: &mut &'a str) { std::mem::swap(a, b) }
+fn r1(s: &str) -> usize { long(s) }
+fn r4(s: &str) -> Pin<'static> { Pin { x: s }.clone() }
+fn r5(s: &str) -> &'static str { Need::new(W { x: s }).go() }
+fn k13(s: &str) -> usize { let mut v = Vec::<&'static str>::new(); v.push(s); v.len() }
+fn k14(s: &str) -> usize { let mut v = empty::<&'static str>(); v.push(s); v.len() }
+fn r8(s: &str) -> usize { let w: Need<&'static str> = Need::<&'static str> { t: s }; w.t.len() }
+fn r9(s: &str) -> usize { let f = idt::<&'static str>; f(s).len() }
+fn r10(s: &str) -> usize { (idt as fn(&'static str) -> &'static str)(s).len() }
+fn r12(s: &str) -> usize { let b: Vec<&'static str> = s.split(' ').collect::<Vec<&'static str>>(); b.len() }
+fn r13<'a, 'b>(b: &'a &'b str, s: &'a str) -> &'b str { s }
+fn r14<'a>(c: &RefCell<&'static str>, s: &'a str) { let d: &RefCell<&'a str> = c; *d.borrow_mut() = s }
+fn r15<'a, 'b>(a: &mut &'a str, b: &mut &'b str) { swap2(a, b) }
+fn r16<'a>(c: &'a Cell<&'a str>) -> usize { let s = String::from("z"); c.set(s.as_str()); 1 }
+fn r17(s: &str) -> Box<dyn Debug> { Box::new(Some(s)) }
+fn r18<'a, T: Debug>(x: &'a T) -> Box<dyn Debug> { Box::new(x) }
+fn r19<T: Debug>(x: T) -> Box<dyn Debug> { Box::new(x) }
+fn r20() -> usize { let r; { let m = HashMap::from([(1, String::from("z"))]); r = m.get(&1) }; r.unwrap().len() }
+fn r21<'a>(x: &'a str) -> impl Fn() -> &'static str { move fn() { x } }
+fn r22(v: &mut Vec<&'static str>, s: &str) { let mut push = fn(x) { v.push(x) }; push(s) }
+fn r23<'a>(f: fn(&'a str) -> &'a str) -> fn(&str) -> &str { f }
+fn r24(s: &str) -> usize { vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![vec![Need::new(W { x: s })]]]]]]]]]]]]]].len() }
+fn r25<'a>(x: Vec<Cell<&'static str>>) -> Vec<Cell<&'a str>> { x }
+fn r26<'a>(x: &'a mut [&'static str], s: &'a str) { let y: &mut [&'a str] = x; y[0] = s }
+fn r27<'a>(x: Box<dyn Fn(&'static str)>) -> Box<dyn Fn(&'a str)> { x }
+fn r28() -> impl Fn() -> usize { let s = String::from("z"); fn() { s.len() } }
+fn r29<'a>(x: &'a str) -> Box<dyn Fn() -> &'a str + Static> { Box::new(move fn() { x }) }
+fn r30<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { let f = fn(p: &'a str, q: &'a str) { q }; f(x, y) }
+fn k1(s: &'static str) -> usize { long(s) }
+fn k3() -> &'static str { Need::new(W { x: "a" }).go() }
+fn k4<'a>(c: &'a Cell<&'static str>) -> &'a str { c.get() }
+fn k5<'a, 'b>(b: &'a &'b str) -> &'a str { *b }
+fn k6<'a>(x: Vec<&'static str>) -> Vec<&'a str> { x }
+fn r31<'a>(x: Box<dyn Fn(&'a str)>) -> Box<dyn Fn(&'static str)> { x }
+fn k8<'a>(v: &mut Vec<&'a str>, s: &'a str) { let mut push = fn(x) { v.push(x) }; push(s); push("a") }
+fn k9<'a, 'b>(x: &'a str, y: &'b str) -> usize { let f = fn(p: &str, q: &str) { p.len() + q.len() }; f(x, y) }
+fn k10<'a>(x: &'a mut Vec<&'a str>) -> usize { let y = &mut *x; y.push("a"); x.len() }
+fn k11() -> Vec<&'static str> { let mut v = Vec::<&'static str>::new(); v.push("a"); v }
+fn k12(s: &str) -> usize { idt::<&str>(s).len() }
+fn k15<'b>(x: &'b str) -> &'static str where 'b: 'static { x }

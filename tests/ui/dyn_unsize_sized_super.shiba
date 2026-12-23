@@ -1,0 +1,42 @@
+// A `Sized` supertrait is proved at the impl, so a `?Sized`
+// blanket impl of it is rustc's E0277 there. Before, it passed `check`; a call
+// on a `dyn Both` (method, through a `?Sized` generic, UFCS) failed at link
+// (E1010, no `up` for `dyn Both`) and a call on a `Dog` ran. Its own file: the
+// impl error stops body checking, which would hide `dyn_unsize_param`'s.
+// The sound neighbour (`trait UpSized: Speak + Sized` on `Dog`) is there.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Both: Speak {
+    fn both(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Both for Dog {
+    fn both(&self) -> i32 {
+        9
+    }
+}
+
+trait Up: Speak + Sized {
+    fn up(&self) -> i32 {
+        let s: &dyn Speak = self
+        s.say()
+    }
+}
+
+impl<T> Up for T where T: ?Sized + Speak {} //~ E0744 32:16
+
+fn via<T>(x: &T) -> i32 where T: ?Sized + Up {
+    x.up()
+}
+
+fn main() {
+    let d = Dog {}
+    let b: &dyn Both = &d
+    println("{} {} {} {}", b.up(), via(b), Up::up(b), d.up())
+}

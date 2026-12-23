@@ -1,0 +1,37 @@
+//! windows: skip Unix path rules (`/` from join, `/x` absolute); Rust on Windows joins with `\` and needs a prefix
+//! stdout:
+//! Less Greater Equal
+//! ne true le true ge false
+//! a/b.txt a/c a/d a/e /x
+//! a/b/c a/d
+//! exit: 0
+// `Ordering::then_with`/`is_ne`/`is_le`/`is_ge`; `join`/`push` and `AsPath` take `String`, `&String`, `&&str`, `&Path`.
+use std::cmp::Ordering
+use std::path::Path
+use std::path::PathBuf
+
+fn main() {
+    let a = 1.cmp(&1).then_with(fn() { 2.cmp(&3) })
+    let b = 2.cmp(&1).then_with(fn() { 2.cmp(&3) })
+    let c = Ordering::Equal.then_with(fn() { Ordering::Equal })
+    println("{a:?} {b:?} {c:?}")
+    println("ne {} le {} ge {}", a.is_ne(), a.is_le(), a.is_ge())
+    let base = Path::new("a")
+    let name = "c".to_string()
+    let d: &str = "d"
+    let p = PathBuf::from("a")
+    println(
+        "{} {} {} {} {}",
+        base.join("b.txt".to_string()).display(),
+        base.join(&name).display(),
+        p.join(&d).display(),
+        p.join(&Path::new("e")).display(),
+        p.join("/x".to_string()).display(),
+    )
+    let mut q = PathBuf::from("a")
+    q.push("b".to_string())
+    q.push(&name)
+    let mut r = PathBuf::from("a")
+    r.push(&d)
+    println("{} {}", q.display(), r.display())
+}

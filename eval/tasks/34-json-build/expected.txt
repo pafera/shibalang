@@ -1,0 +1,4 @@
+{"name":"alice","score":"91","grade":"A"}
+{"name":"bob","score":"70","grade":"B"}
+{"name":"carol","score":"12","grade":"C"}
+{"name":"erin","score":"100","grade":"A"}

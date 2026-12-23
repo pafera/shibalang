@@ -1,0 +1,16 @@
+//! stdout:
+//! first half second half
+//! first line second line
+
+// A `\` at the end of a line joins the next one, as in Rust; the canonical
+// form is one line.
+
+fn main() {
+    let s = "first half \
+        second half"
+    println("{s}")
+    let t = "first line \
+\
+   second line"
+    println("{t}")
+}

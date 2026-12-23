@@ -1,0 +1,12 @@
+// A closure parameter whose type waits on `collect` into `Vec<_>` is
+// settled before its field is read.
+use std::collections::HashMap
+
+fn main() {
+    let mut m: HashMap<String, i64> = HashMap::new()
+    m.insert("a".to_string(), 1)
+    m.insert("b".to_string(), 2)
+    let mut v: Vec<_> = m.iter().collect()
+    v.sort_by(fn(a, b) { b.1.cmp(a.1) })
+    println("{}", v[0].0)
+}

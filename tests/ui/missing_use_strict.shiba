@@ -1,0 +1,8 @@
+//~ strict
+//~ E0901 1:1
+//~ E0901 7:13
+//~ W0006 7:13
+//~ fix: use std::cell::Cell
+fn main() {
+    let c = Cell::new(1)
+}

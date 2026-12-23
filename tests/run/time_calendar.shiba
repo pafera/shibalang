@@ -1,0 +1,63 @@
+//! stdout:
+//! 1970-01-01T00:00:00Z
+//! 2000-02-29T00:00:00Z
+//! 2023-11-14T22:13:20Z
+//! 1969-12-31T23:59:59Z
+//! 9999-12-31T23:59:59Z
+//! Sun, 06 Nov 1994 08:49:37 GMT
+//! 4 "Friday" 2026-11-06 00:00:00
+//! 2026-11-06T12:34:56.789+09:00 32400 12
+//! 2026-11-06T12:34:56Z
+//! 1969-12-31T23:59:59Z
+//! 2026-11-06T12:34:56.000000001Z
+//! true true Sun, 06 Nov 1994 08:49:37 GMT
+//! true
+//! true
+//! ordinal 60 365
+//! leap 29 060
+//! local 0
+//! round 2023-11-14T22:13:20.000000005Z
+//! exit: 0
+//! env: TZ=UTC
+// Calendar time: the civil conversions, `Display`, every `format`
+// specifier, the RFC 3339 and HTTP date forms, and the local offset.
+
+use std::time::DateTime
+use std::time::SystemTime
+use std::time::local_offset_at
+
+fn main() {
+    println("{}", DateTime::from_unix(0, 0))
+    println("{}", DateTime::from_unix(951782400, 0))
+    println("{}", DateTime::from_unix(1700000000, 0))
+    println("{}", DateTime::from_unix(-1, 0))
+    println("{}", DateTime::from_unix(253402300799, 0))
+    println("{}", DateTime::from_unix(784111777, 0).to_http_date())
+    let friday = DateTime::from_unix(1793923200, 0)
+    println(
+        "{} {:?} {}",
+        friday.weekday(),
+        friday.format("%A"),
+        friday.format("%Y-%m-%d %H:%M:%S"),
+    )
+    let offset = DateTime::parse_rfc3339("2026-11-06T12:34:56.789+09:00").unwrap()
+    println!("{offset} {} {}", offset.offset_seconds(), offset.hour())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06T12:34:56Z").unwrap().to_rfc3339())
+    println!("{}", DateTime::parse_rfc3339("1969-12-31T23:59:59Z").unwrap())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06T12:34:56.000000001Z").unwrap().to_rfc3339())
+    let fixed = DateTime::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap()
+    let rfc850 = DateTime::parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT").unwrap()
+    let asctime = DateTime::parse_http_date("Sun Nov  6 08:49:37 1994").unwrap()
+    println(
+        "{} {} {}",
+        fixed.to_http_date() == rfc850.to_http_date(),
+        fixed.to_http_date() == asctime.to_http_date(),
+        fixed.to_http_date(),
+    )
+    println!("{:?}", DateTime::parse_rfc3339("2026-13-06T12:34:56Z").is_err())
+    println!("{:?}", DateTime::parse_http_date("yesterday").is_err())
+    println!("ordinal {} {}", DateTime::from_unix(951782400, 0).ordinal(), DateTime::from_unix(253402300799, 0).ordinal())
+    println!("leap {} {}", DateTime::from_unix(951782400, 0).format("%d"), DateTime::from_unix(951782400, 0).format("%j"))
+    println!("local {}", local_offset_at(SystemTime::from_epoch(std::time::Duration::new(1700000000, 0))))
+    println!("round {}", DateTime::from_system_time_utc(SystemTime::from_epoch(std::time::Duration::new(1700000000, 5))).to_rfc3339())
+}

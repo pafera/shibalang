@@ -1,0 +1,78 @@
+// A body's last value is written without `return`: a `return` that ends a
+// body, or a branch of the `if`/`match` that ends it, is the `W0006`
+// spelling `trailing_return`. An early `return` is not.
+fn value() -> i32 {
+    return 1
+//~ W0006 5:5
+//~ fix:
+//~ fix-ok
+}
+
+fn pick(a: bool) -> i32 {
+    if a {
+        return 1
+//~ W0006 13:9
+//~ fix:
+    } else {
+        return 2
+//~ W0006 17:9
+//~ fix:
+    }
+}
+
+fn kind(a: i32) -> i32 {
+    if a < 0 {
+        return -1
+    }
+    match a {
+        0 => return 10
+//~ W0006 28:14
+//~ fix:
+        _ => {
+            return 20
+//~ W0006 32:13
+//~ fix:
+        }
+    }
+}
+
+fn name(short: bool) -> String {
+    if short {
+        return "s"
+    }
+    return "shiba"
+//~ W0006 43:5
+//~ fix:
+}
+
+fn nothing(a: i32) {
+    if a > 0 {
+        return
+    }
+    println("{a}")
+    return
+//~ W0006 53:5
+//~ fix:
+}
+
+// A closure that ends in `!` keeps its `return`: nothing else types it.
+fn forever() {
+    let spin = fn() {
+        loop {}
+        return
+    }
+}
+
+fn main() {
+    let double = fn(x: i32) -> i32 { return x * 2 }
+//~ W0006 67:38
+//~ fix:
+    let make = fn() -> fn(i32) -> i32 { return fn(x: i32) -> i32 { x + 1 } }
+//~ W0006 70:41
+//~ fix:
+//~ W0008 70:48
+//~ fix: fn(x)
+    println("{} {} {} {}", value(), pick(true), kind(0), name(false))
+    println("{} {}", double(1), make()(1))
+    nothing(1)
+}

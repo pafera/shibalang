@@ -1,0 +1,167 @@
+// A `'static` inference chose over a shorter borrow is not trusted.
+use std::fmt::Display
+use std::sync::mpsc
+use std::thread
+
+fn lookup(id: &str) -> Option<&'static str> {
+    if id == "a" {
+        Some("A")
+    } else {
+        None
+    }
+}
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+fn pick<T>(a: T, b: T, c: bool) -> T {
+    if c {
+        a
+    } else {
+        b
+    }
+}
+
+fn unwrapped() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").unwrap_or(s.as_str())
+    drop(s) //~ E0804 29:5
+    x.len()
+}
+
+fn or_some() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").or(Some(s.as_str())).unwrap()
+    drop(s) //~ E0804 36:5
+    x.len()
+}
+
+fn param(id: &str) -> &'static str {
+    lookup(id).unwrap_or(id) //~ E0805 41:5
+}
+
+fn branch() -> usize {
+    let s = String::from("zz")
+    let x = if s.len() > 9 {
+        "lit"
+    } else {
+        s.as_str()
+    }
+    drop(s) //~ E0804 51:5
+    x.len()
+}
+
+fn arm() -> usize {
+    let s = String::from("zz")
+    let x = match lookup("q") {
+        Some(x) => x
+        None => s.as_str()
+    }
+    drop(s) //~ E0804 61:5
+    x.len()
+}
+
+fn pushed() -> usize {
+    let s = String::from("zz")
+    let mut v = Vec::new()
+    v.push("lit")
+    v.push(s.as_str())
+    let x = v[1]
+    drop(s) //~ E0804 71:5
+    x.len()
+}
+
+fn extended() -> usize {
+    let s = String::from("zz")
+    let x = lookup("q").into_iter().chain(Some(s.as_str())).last().unwrap()
+    drop(s) //~ E0804 78:5
+    x.len()
+}
+
+fn sent() -> usize {
+    let s = String::from("zz")
+    let (tx, rx) = mpsc::channel()
+    tx.send("lit").unwrap()
+    tx.send(s.as_str()).unwrap()
+    let y = rx.recv().unwrap()
+    drop(s) //~ E0804 88:5
+    y.len()
+}
+
+fn picked() -> usize {
+    let s = String::from("zz")
+    let x = pick("lit", s.as_str(), false)
+    drop(s) //~ E0804 95:5
+    x.len()
+}
+
+fn captured(s: &str) -> usize {
+    let x = lookup("q").unwrap_or(s)
+    let f = fn() { keep(x) } //~ E0805 101:20
+    f()
+//~ E0805 102:5
+}
+
+fn nested(s: &str) -> usize {
+    let x = lookup("q").unwrap_or(s)
+    let h = fn() { x }
+    let g = fn() { keep(h()) } //~ E0805 109:20
+    g()
+//~ E0805 110:5
+}
+
+fn fed(s: &str) -> usize {
+    let x = lookup("q").unwrap_or(s)
+    Some(x).map(fn(y) { keep(y) + 1 }).unwrap_or(0) //~ E0805 116:25
+}
+
+fn spawned(s: &str) {
+    let x = lookup("q").unwrap_or(s)
+    thread::spawn(move fn() { println("{x}") }).join().unwrap() //~ E0805 121:5
+}
+
+fn boxed(s: &str) -> Box<dyn Display> {
+    let x = lookup("q").unwrap_or(s)
+    Box::new(x) //~ E0805 126:5
+}
+
+fn stored(v: &mut Vec<&'static str>, s: &str) {
+    let x = if s.len() > 2 {
+        "a"
+    } else {
+        s
+    }
+    let mut f = fn() { v.push(x) } //~ E0805 135:17
+    f()
+}
+
+fn by_closure(s: &str) -> Vec<&'static str> {
+    let k = lookup(s).unwrap_or(s)
+    vec![1, 2].into_iter().map(fn(_) { k }).collect() //~ E0805 135:24
+}
+
+fn through_dyn(s: &str) -> &'static str {
+    let x = lookup("q").unwrap_or(s)
+    let b: Box<dyn Fn() -> &'static str + '_> = Box::new(move fn() { x })
+    b() //~ E0805 141:5
+//~ E0805 147:5
+}
+
+fn main() {
+    println(
+        "{}",
+        unwrapped() +
+            or_some() +
+            branch() +
+            arm() +
+            pushed() +
+            extended() +
+            sent() +
+            picked(),
+    )
+    println("{} {}", param("z"), captured("z") + nested("z") + fed("z"))
+    spawned("z")
+    stored(&mut vec!["a"], "z")
+    println("{} {} {}", boxed("z"), by_closure("z").len(), through_dyn("z"))
+}

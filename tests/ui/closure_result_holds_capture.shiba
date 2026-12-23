@@ -1,0 +1,9 @@
+// A closure's result may hold what it captures by reference.
+fn main() {
+    let s = "hello".to_string()
+    let opt: Option<&str> = None
+    let r = opt.unwrap_or_else(fn() { &s })
+    drop(s)
+//~ E0804 6:5
+    println("{r}")
+}

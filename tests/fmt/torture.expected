@@ -1,0 +1,164 @@
+/// A torture file: every item, expression, pattern and statement form that
+/// shibalang v0.1 accepts. It must parse with zero diagnostics and
+/// format to `torture.expected` and back.
+use std::collections::HashMap
+
+use pkg::a::{b, c}
+
+const LIMIT: usize = 10
+
+static mut FLAG: bool = false
+
+type Pair = (i32, i32)
+
+pub struct Point<T> {
+    x: T
+    y: T
+}
+
+struct Meters(f64)
+
+struct Nothing
+
+pub enum Shape {
+    Empty
+    Circle(f64)
+    Rect {
+        w: f64
+        h: f64
+    }
+}
+
+pub trait Area {
+    fn area(&self) -> f64
+    fn name(&self) -> Str {
+        "area"
+    }
+}
+
+impl Area for Meters {
+    fn area(&self) -> f64 {
+        0.0
+    }
+}
+
+extern "C" {
+    fn puts(s: *const u8) -> i32
+    static mut ERRNO: i32
+}
+
+#[test]
+pub fn every_statement(a: i32, b: i32) {
+    let inferred = a + b
+    let annotated: i64 = 0
+    let mutable = 1
+    let grouped = (1 + 2) * 3
+    puts(&inferred as *const i32)
+    FLAG = true
+    return
+}
+
+pub fn every_expression(x: i32, p: *const i32, point: Point<i32>) -> i32 {
+    let lit = 42
+    let float = 1.5e3
+    let text = "text"
+    let character = 'x'
+    let truth = true
+    let path = LIMIT
+    let unary = -x
+    let not = !truth
+    let binary = x + 1
+    let assign = 0
+    assign += 1
+    let call = puts(p)
+    let method = text.len()
+    let field = point.x
+    let tuple_field = (1, 2).0
+    let index = [1, 2, 3][0]
+    let tried = call?
+    let cast = x as i64
+    let reference = &x
+    let mutable_reference = &mut assign
+    let deref = *p
+    let tuple = (1, 2, 3)
+    let unit = ()
+    let array = [1, 2, 3]
+    let repeat = [0; 4]
+    let record = Point { x: 1, y: 2 }
+    let record_base = Point { x: 1, ..default }
+    let block = {
+        let inner = 1
+        inner
+    }
+    let condition = if x > 0 {
+        1
+    } else if x < 0 {
+        -1
+    } else {
+        0
+    }
+    let matched = match x {
+        0 => {}
+        n if n > 0 => {}
+        _ => {}
+    }
+    let closure = fn(value: i32) -> i32 { value }
+    let moving = move fn() {}
+    let ranged = 0..x
+    let ranged_inclusive = 0..=x
+    let open_start = ..x
+    let open_end = x..
+    let compared = x == 1 && truth
+    let grouped_and = (x == 1 || truth) && truth
+    let raw = unsafe {
+        *p
+    }
+    'outer: loop {
+        break 'outer
+    }
+    while x > 0 {
+        continue
+    }
+    for i in 0..x {
+        break
+    }
+    for j in 0..=x {
+        continue
+    }
+    x
+}
+
+pub fn every_pattern(s: Shape, t: (i32, bool), list: [i32; 4]) {
+    match s {
+        Shape::Empty => {}
+        Shape::Circle(r) => {}
+        Shape::Rect { w, h } => {}
+        0 => {}
+        0..=9 => {}
+        x @ 1 => {}
+        mut y => {}
+        &z => {}
+        _ => {}
+    }
+    match t.0 {
+        1 | 2 | 3 => {}
+        _ => {}
+    }
+    match t {
+        (first, second) => {}
+    }
+    match list {
+        [first, .., last] => {}
+    }
+}
+
+fn trailing_tail() -> i32 {
+    let one = 1
+    one + 1
+}
+
+fn blank_lines_and_comments() {
+    // A line comment.
+    /// Not a doc comment: it is inside a body, so it stays a comment.
+    let x = 1
+}

@@ -1,0 +1,67 @@
+//! stdout:
+//! A(1, P { x: 1, y: true }) B C { x: 3 }
+//! true false false
+//! true false true
+//! true false
+//! 0 -1 1
+//! true false
+//! P { x: 0, y: false } U
+//! exit: 0
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialOrd
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+struct P {
+    x: i32
+    y: bool
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum E {
+    A(i32, P)
+    B
+    C { x: i32 }
+}
+
+#[derive(Debug, Default)]
+struct U
+
+fn hash_of(e: &E) -> u64 {
+    let mut hasher = KeyedHasher::new()
+    e.hash(&mut hasher)
+    hasher.finish()
+}
+
+fn sign(order: Ordering) -> i32 {
+    match order {
+        Ordering::Less => {
+            -1
+        }
+        Ordering::Equal => {
+            0
+        }
+        Ordering::Greater => {
+            1
+        }
+    }
+}
+
+fn main() {
+    let p = P { x: 1, y: true }
+    let d = P::default()
+    let e = E::A(1, p)
+    let f = e.clone()
+    println("{f:?} {:?} {:?}", E::B, E::C { x: 3 })
+    println("{} {} {}", f.eq(&E::A(1, p)), f.eq(&E::B), E::C { x: 1 }.eq(&E::C { x: 2 }))
+    // Variants order by declaration, then field by field.
+    println("{} {} {}", E::A(1, p).lt(&E::A(2, p)), E::B.lt(&E::A(9, p)), E::B.gt(&E::A(9, p)))
+    println("{} {}", E::C { x: 1 }.lt(&E::C { x: 2 }), E::A(1, p).lt(&E::A(1, d)))
+    let c = E::C { x: 3 }
+    println("{} {} {}", sign(e.cmp(&f)), sign(e.cmp(&c)), sign(c.cmp(&e)))
+    println("{} {}", hash_of(&e) == hash_of(&f), hash_of(&e) == hash_of(&E::B))
+    println("{d:?} {:?}", U::default())
+}

@@ -1,0 +1,5 @@
+words 3 letters 14 long 2 all true any false longest alpha
+words 4 letters 21 long 3 all true any false longest epsilon
+words 1 letters 3 long 0 all true any false longest one
+words 0 letters 0 long 0 all true any false longest -
+words 3 letters 11 long 1 all false any true longest 7even

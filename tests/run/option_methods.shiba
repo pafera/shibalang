@@ -1,0 +1,8 @@
+//! stdout:
+//! true true
+//! exit: 0
+fn main() {
+    let some: Option<i32> = Some(1)
+    let none: Option<i32> = None
+    println("{} {}", some.is_some(), none.is_none())
+}

@@ -1,0 +1,114 @@
+// ! lopdf's `decode_xref_stream` (parser_aux.rs): a `/Type /XRef` stream as a table.
+use pkg::Error
+use pkg::ParseError
+use pkg::object::Dictionary
+use pkg::object::Object
+use pkg::object::Stream
+use pkg::xref::Xref
+use pkg::xref::XrefEntry
+use pkg::xref::XrefType
+
+/// The most entries one cross-reference stream may declare when its fields are
+/// all zero bytes wide (lopdf would loop up to `/Size` times).
+const MAX_EMPTY_ENTRIES: i64 = 1 << 20
+
+fn parse_integer_array(array: &Object) -> Result<Vec<i64>, Error> {
+    let items = array.as_array()?
+    let mut out = Vec::new()
+    for item in items {
+        out.push(item.as_i64()?)
+    }
+    Ok(out)
+}
+
+fn eof_error() -> Error {
+    Error::IO("failed to fill whole buffer".to_string())
+}
+
+/// `read_big_endian_integer`: `width` bytes at `*pos`, wrapping into a `u32`.
+fn read_big_endian(content: &[u8], pos: &mut usize, width: usize) -> Result<u32, Error> {
+    if content.len() - *pos < width {
+        // `read_exact` consumes what is left before failing.
+        *pos = content.len()
+        return Err(eof_error())
+    }
+    let mut value: u32 = 0
+    for k in 0..width {
+        value = (value << 8).wrapping_add(content[*pos + k] as u32)
+    }
+    *pos += width
+    Ok(value)
+}
+
+pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary), Error> {
+    if stream.is_compressed() {
+        stream.decompress()?
+    }
+    let mut dict = stream.dict
+    let content = stream.content
+    let Ok(Object::Integer(size)) = dict.get(b"Size") else {
+        return Err(Error::Parse(ParseError::InvalidXref))
+    }
+    let size = *size
+    let mut xref = Xref::new(size as u32, XrefType::CrossReferenceStream)
+    let indices = match dict.get(b"Index") {
+        Ok(object) => parse_integer_array(object).unwrap_or_else(fn(_) { vec![0, size] })
+        Err(_) => vec![0, size]
+    }
+    let Ok(object) = dict.get(b"W") else {
+        return Err(Error::Parse(ParseError::InvalidXref))
+    }
+    let widths = parse_integer_array(object).map_err(
+        fn(_) { Error::Parse(ParseError::InvalidXref) },
+    )?
+    if widths.len() < 3 || widths[0] < 0 || widths[1] < 0 || widths[2] < 0 {
+        return Err(Error::Parse(ParseError::InvalidXref))
+    }
+    // A field wider than the data can never be read.
+    let w0 = widths[0] as u64
+    let w1 = widths[1] as u64
+    let w2 = widths[2] as u64
+    let mut pos: usize = 0
+    let mut i = 0
+    while i < indices.len() / 2 {
+        let start = indices[2 * i]
+        let count = indices[2 * i + 1]
+        let mut j: i64 = 0
+        while j < count {
+            if w0 + w1 + w2 == 0 && j >= MAX_EMPTY_ENTRIES {
+                return Err(Error::IO("out of memory".to_string()))
+            }
+            if w0 > content.len() as u64 || w1 > content.len() as u64 || w2 > content.len() as u64 {
+                return Err(eof_error())
+            }
+            let entry_type = if w0 > 0 {
+                read_big_endian(content.as_slice(), &mut pos, w0 as usize)?
+            } else {
+                1
+            }
+            let id = start.wrapping_add(j) as u32
+            if entry_type == 0 {
+                read_big_endian(content.as_slice(), &mut pos, w1 as usize)?
+                read_big_endian(content.as_slice(), &mut pos, w2 as usize)?
+            } else if entry_type == 1 {
+                let offset = read_big_endian(content.as_slice(), &mut pos, w1 as usize)?
+                let generation = if w2 > 0 {
+                    read_big_endian(content.as_slice(), &mut pos, w2 as usize)?
+                } else {
+                    0
+                }
+                xref.insert(id, XrefEntry::Normal { offset, generation: generation as u16 })
+            } else if entry_type == 2 {
+                let container = read_big_endian(content.as_slice(), &mut pos, w1 as usize)?
+                let index = read_big_endian(content.as_slice(), &mut pos, w2 as usize)?
+                xref.insert(id, XrefEntry::Compressed { container, index: index as u16 })
+            }
+            j += 1
+        }
+        i += 1
+    }
+    dict.remove(b"Length")
+    dict.remove(b"W")
+    dict.remove(b"Index")
+    Ok((xref, dict))
+}

@@ -1,0 +1,92 @@
+use std::io
+
+enum Expr {
+    Num(i64)
+    Bin(char, Box<Expr>, Box<Expr>)
+}
+
+fn parse(line: &str) -> Option<Expr> {
+    let mut stack: Vec<Expr> = Vec::new()
+    for token in line.split(" ") {
+        if token == "+" || token == "-" || token == "*" || token == "/" {
+            let right = stack.pop()?
+            let left = stack.pop()?
+            let op = token.chars().next().unwrap()
+            stack.push(Expr::Bin(op, Box::new(left), Box::new(right)))
+        } else {
+            match token.parse::<i64>() {
+                Ok(n) => {
+                    stack.push(Expr::Num(n))
+                }
+                Err(_) => {
+                    return None
+                }
+            }
+        }
+    }
+    if stack.len() == 1 {
+        return stack.pop()
+    }
+    None
+}
+
+fn infix(e: &Expr) -> String {
+    match e {
+        Expr::Num(n) => {
+            format("{}", *n)
+        }
+        Expr::Bin(op, l, r) => {
+            format("({} {} {})", infix(&**l), *op, infix(&**r))
+        }
+    }
+}
+
+fn eval(e: &Expr) -> Result<i64, String> {
+    match e {
+        Expr::Num(n) => {
+            Ok(*n)
+        }
+        Expr::Bin(op, l, r) => {
+            let a = eval(&**l)?
+            let b = eval(&**r)?
+            match *op {
+                '+' => {
+                    Ok(a + b)
+                }
+                '-' => {
+                    Ok(a - b)
+                }
+                '*' => {
+                    Ok(a * b)
+                }
+                _ => {
+                    if b == 0 {
+                        return Err("division by zero")
+                    }
+                    Ok(a / b)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        match parse(&text) {
+            None => {
+                println("malformed")
+            }
+            Some(e) => {
+                match eval(&e) {
+                    Ok(v) => {
+                        println("{} = {v}", infix(&e))
+                    }
+                    Err(msg) => {
+                        println("{} = error: {msg}", infix(&e))
+                    }
+                }
+            }
+        }
+    }
+}

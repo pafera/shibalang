@@ -1,0 +1,26 @@
+// Settling a `Vec<_>`'s pending `FromIterator` obligation must not
+// make the element a type the caller cannot use.
+fn g(x: &str) -> usize {
+    x.len()
+}
+
+fn h(x: &[u8]) -> usize {
+    x.len()
+}
+
+// The element is `&str`, so `&w[0]` is a `&&str`: not a `&String`.
+fn bad_elem_type() -> usize {
+    let w = "a b a".split(' ').collect::<Vec<_>>()
+    let n: &String = &w[0]
+//~ E0710 14:22
+    n.len()
+}
+
+// Settling the element does not make it a `&[u8]`.
+fn bad_slice_param() -> usize {
+    let w = "a b a".split(' ').collect::<Vec<_>>()
+    h(&w[0])
+//~ E0710 22:7
+}
+
+fn main() {}

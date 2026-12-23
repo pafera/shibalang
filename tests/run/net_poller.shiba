@@ -1,0 +1,84 @@
+//! stdout:
+//! idle 0
+//! accept 1 true
+//! client 2 true false
+//! echo ping
+//! writable 2 true
+//! closed 2 true 0
+//! removed 0
+//! woken 9 true
+//! reset 0
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// One thread watches a listener and a connection through `net::Poller`:
+// readiness for accept, for read, for write, the peer's close, and silence
+// once a descriptor is removed; then a `Waker` ends a wait from a thread.
+use std::io::Read
+use std::io::Write
+use std::net::Poller
+use std::net::Ready
+use std::net::TcpListener
+use std::net::TcpStream
+use std::sync::Arc
+use std::thread
+use std::time::Duration
+
+fn short() -> Option<Duration> {
+    Some(Duration::from_millis(50))
+}
+
+fn long() -> Option<Duration> {
+    Some(Duration::from_secs(5))
+}
+
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    listener.set_nonblocking(true).unwrap()
+    let addr = listener.local_addr().unwrap()
+    let poller = Poller::new().unwrap()
+    let mut ready: Vec<Ready> = Vec::new()
+    poller.add(listener.fd(), 1, true, false).unwrap()
+    println("idle {}", poller.wait(&mut ready, short()).unwrap())
+
+    let mut client = TcpStream::connect_addr(addr).unwrap()
+    let count = poller.wait(&mut ready, long()).unwrap()
+    println("accept {} {}", ready[0].token, count == 1 && ready[0].readable)
+    let (mut server, _) = listener.accept().unwrap()
+    server.set_nonblocking(true).unwrap()
+    poller.add(server.fd(), 2, true, false).unwrap()
+
+    client.write_all("ping".as_bytes()).unwrap()
+    poller.wait(&mut ready, long()).unwrap()
+    println("client {} {} {}", ready[0].token, ready[0].readable, ready[0].writable)
+    let mut buffer = [0u8; 16]
+    let got = server.read(&mut buffer).unwrap()
+    println("echo {}", String::from_utf8(buffer[0..got].to_vec()).unwrap())
+
+    // Nothing to read now, but there is room to write.
+    poller.modify(server.fd(), 2, false, true).unwrap()
+    poller.wait(&mut ready, long()).unwrap()
+    println("writable {} {}", ready[0].token, ready[0].writable)
+
+    poller.modify(server.fd(), 2, true, false).unwrap()
+    drop(client)
+    poller.wait(&mut ready, long()).unwrap()
+    let end = server.read(&mut buffer).unwrap()
+    println("closed {} {} {end}", ready[0].token, ready[0].readable)
+
+    poller.remove(server.fd()).unwrap()
+    poller.remove(listener.fd()).unwrap()
+    println("removed {}", poller.wait(&mut ready, short()).unwrap())
+
+    // Another thread ends a wait that has no deadline to end it.
+    let waker = Arc::new(poller.waker(9).unwrap())
+    let remote = waker.clone()
+    let handle = thread::spawn(move fn() -> i32 {
+        remote.wake().unwrap()
+        0
+    })
+    poller.wait(&mut ready, None).unwrap()
+    println("woken {} {}", ready[0].token, ready[0].readable)
+    handle.join().unwrap()
+    waker.reset().unwrap()
+    println("reset {}", poller.wait(&mut ready, short()).unwrap())
+}

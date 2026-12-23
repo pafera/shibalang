@@ -1,0 +1,21 @@
+//! stdout:
+//! Ok(42)
+//! true
+//! Ok(1.5)
+//! exit: 0
+
+fn parse_int(s: &str) -> Result<i32, std::num::ParseIntError> {
+    let n = s.trim().parse::<i32>()?;
+    Ok(n * 2)
+}
+
+fn parse_float(s: &str) -> Result<f64, std::num::ParseFloatError> {
+    let x: f64 = s.trim().parse()?;
+    Ok(x / 2.0)
+}
+
+fn main() {
+    println!("{:?}", parse_int("21"));
+    println!("{:?}", parse_int("x").is_err());
+    println!("{:?}", parse_float("3"));
+}

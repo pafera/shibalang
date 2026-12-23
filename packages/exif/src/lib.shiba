@@ -1,0 +1,519 @@
+// ! The handful of EXIF fields a gallery needs, read from the container.
+// !
+// ! A photo's useful metadata is a small TIFF directory hung off a JPEG APP1
+// ! segment (or the file itself, for a `.tif`). Reading it is a walk of three
+// ! IFDs and a decode of five value types.
+// !
+// ! Every offset is relative to the TIFF header, so `parse` takes the bytes and
+// ! where the header starts: the same walk serves a JPEG, a bare TIFF and (once
+// ! a caller extracts it) a PNG's `eXIf` chunk. Malformed input gives `None`
+// ! or fewer fields, never a panic.
+use std::fs::File
+use std::time::DateTime
+
+/// How much of a file is read looking for the metadata block.
+///
+/// An APP1 segment is bounded to 64 KiB by the format, so EXIF is always inside
+/// the first 128 KiB of a JPEG; the rest is pixel data this must not walk.
+const MAX_EXIF_SCAN: usize = 1 << 20
+
+/// The TIFF tags this reads.
+const TAG_MAKE: u32 = 0x010F
+
+const TAG_MODEL: u32 = 0x0110
+
+const TAG_ORIENTATION: u32 = 0x0112
+
+const TAG_DATETIME: u32 = 0x0132
+
+const TAG_EXIF_IFD: u32 = 0x8769
+
+const TAG_GPS_IFD: u32 = 0x8825
+
+const TAG_DATETIME_ORIGINAL: u32 = 0x9003
+
+const TAG_DATETIME_DIGITIZED: u32 = 0x9004
+
+const TAG_GPS_LAT_REF: u32 = 0x0001
+
+const TAG_GPS_LAT: u32 = 0x0002
+
+const TAG_GPS_LON_REF: u32 = 0x0003
+
+const TAG_GPS_LON: u32 = 0x0004
+
+/// A GPS position in signed decimal degrees.
+pub struct Gps {
+    /// Degrees north (negative is south).
+    pub lat: f64
+    /// Degrees east (negative is west).
+    pub lon: f64
+}
+
+/// What a photo's metadata says.
+pub struct Exif {
+    /// When the shutter fired, unix seconds. EXIF stores wall-clock time with
+    /// no zone, so this is read as UTC — the honest reading of a field that
+    /// does not say.
+    pub taken_at: Option<i64>
+    /// The position, only when both axes were present and valid.
+    pub gps: Option<Gps>
+    pub make: String
+    pub model: String
+    /// TIFF orientation: 1 is as-stored, 3 is 180°, 6 is 90° clockwise, 8 is
+    /// 270°. 5 and 7 are the transposed pair.
+    pub orientation: u32
+}
+
+impl Exif {
+    /// True when nothing was found, so the caller can treat the file as having no metadata
+    /// rather than a record full of zeros.
+    pub fn is_empty(&self) -> bool {
+        self.taken_at.is_none() && self.gps.is_none() && self.make.is_empty() &&
+            self.model.is_empty() &&
+            self.orientation == 0
+    }
+    /// Whether the displayed image is a quarter turn from the stored one.
+    ///
+    /// The caller swaps width and height for these: a portrait phone photo is
+    /// stored landscape with orientation 6, and a layout that believed the
+    /// stored pair would tile it on its side.
+    pub fn swaps_axes(&self) -> bool {
+        self.orientation == 5 || self.orientation == 6 || self.orientation == 7 ||
+            self.orientation == 8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+/// The metadata of the JPEG or TIFF at `path`, or `None` when it carries none
+/// this can read.
+pub fn read(path: &str) -> Option<Exif> {
+    let Ok(bytes) = read_prefix(path, MAX_EXIF_SCAN) else {
+        return None
+    }
+    let base = tiff_start(&bytes)?
+    parse(&bytes, base)
+}
+
+/// Up to `limit` bytes from the start of `path`.
+fn read_prefix(path: &str, limit: usize) -> Result<Vec<u8>, std::io::Error> {
+    let file = File::open(path)?
+    let mut out: Vec<u8> = Vec::new()
+    let mut chunk = [0u8; 65536]
+    while out.len() < limit {
+        let want = if limit - out.len() < chunk.len() {
+            limit - out.len()
+        } else {
+            chunk.len()
+        }
+        let got = file.read_at(&mut chunk[..want], out.len() as u64)?
+        if got == 0 {
+            break
+        }
+        out.extend_from_slice(&chunk[..got])
+    }
+    Ok(out)
+}
+
+/// Where the TIFF header starts inside `bytes` (a bare TIFF or a JPEG), if any.
+pub fn tiff_start(bytes: &[u8]) -> Option<usize> {
+    if is_tiff(bytes, 0) {
+        return Some(0)
+    }
+    // A JPEG: walk the segments to the APP1 that carries EXIF. The thumbnail's
+    // own JPEG inside that segment is never entered, because the walk skips
+    // each segment by its declared length.
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None
+    }
+    let mut at = 2
+    while at + 4 <= bytes.len() {
+        while at < bytes.len() && bytes[at] != 0xFF {
+            at += 1
+        }
+        while at < bytes.len() && bytes[at] == 0xFF {
+            at += 1
+        }
+        if at >= bytes.len() {
+            return None
+        }
+        let kind = bytes[at]
+        at += 1
+        if kind == 0xD8 || kind == 0x01 || (kind >= 0xD0 && kind <= 0xD7) {
+            continue
+        }
+        if kind == 0xDA || kind == 0xD9 || at + 2 > bytes.len() {
+            return None
+        }
+        let length = be16(bytes, at) as usize
+        if length < 2 || at + length > bytes.len() {
+            return None
+        }
+        // `Exif\0\0` then the TIFF header.
+        if kind == 0xE1 && length > 8 &&
+            matches_at(bytes, at + 2, &[0x45, 0x78, 0x69, 0x66, 0, 0]) {
+            let candidate = at + 8
+            if is_tiff(bytes, candidate) {
+                return Some(candidate)
+            }
+        }
+        at += length
+    }
+    None
+}
+
+fn is_tiff(bytes: &[u8], at: usize) -> bool {
+    if at + 8 > bytes.len() {
+        return false
+    }
+    let little = matches_at(bytes, at, &[0x49, 0x49, 0x2A, 0x00])
+    let big = matches_at(bytes, at, &[0x4D, 0x4D, 0x00, 0x2A])
+    little || big
+}
+
+// ---------------------------------------------------------------------------
+// The TIFF walk
+// ---------------------------------------------------------------------------
+/// Parses the TIFF block that starts at `base`.
+pub fn parse(bytes: &[u8], base: usize) -> Option<Exif> {
+    if !is_tiff(bytes, base) {
+        return None
+    }
+    let little = bytes[base] == 0x49
+    let ifd0 = base + u32_at(bytes, base + 4, little) as usize
+    let mut found = Exif {
+        taken_at: None,
+        gps: None,
+        make: String::new(),
+        model: String::new(),
+        orientation: 0,
+    }
+    let mut exififd: Option<usize> = None
+    let mut gpsifd: Option<usize> = None
+    let mut digitized: Option<i64> = None
+    let mut fallback: Option<i64> = None
+    let count = entries(bytes, ifd0, little)
+    for index in 0..count {
+        let at = entry_at(ifd0, index)
+        let tag = u16_at(bytes, at, little)
+        if tag == TAG_MAKE {
+            found.make = ascii_value(bytes, at, little, base)
+        } else if tag == TAG_MODEL {
+            found.model = ascii_value(bytes, at, little, base)
+        } else if tag == TAG_ORIENTATION {
+            found.orientation = u16_at(bytes, value_offset(bytes, at, little, base), little)
+        } else if tag == TAG_DATETIME {
+            fallback = parse_datetime(&ascii_value(bytes, at, little, base))
+        } else if tag == TAG_EXIF_IFD {
+            exififd = Some(
+                base + u32_at(bytes, value_offset(bytes, at, little, base), little) as usize,
+            )
+        } else if tag == TAG_GPS_IFD {
+            gpsifd = Some(
+                base + u32_at(bytes, value_offset(bytes, at, little, base), little) as usize,
+            )
+        }
+    }
+    if let Some(dir) = exififd {
+        let sub = entries(bytes, dir, little)
+        for subindex in 0..sub {
+            let at = entry_at(dir, subindex)
+            let tag = u16_at(bytes, at, little)
+            if tag == TAG_DATETIME_ORIGINAL {
+                // Original wins over everything: `DateTime` is the file's
+                // last write and moves whenever a tool touches the file.
+                found.taken_at = parse_datetime(&ascii_value(bytes, at, little, base))
+            } else if tag == TAG_DATETIME_DIGITIZED {
+                digitized = parse_datetime(&ascii_value(bytes, at, little, base))
+            }
+        }
+    }
+    if let None = found.taken_at {
+        found.taken_at = match digitized {
+            Some(found_at) => Some(found_at)
+            None => fallback
+        }
+    }
+    if let Some(dir) = gpsifd {
+        let mut latref = String::new()
+        let mut lonref = String::new()
+        let mut lat: Option<Vec<f64>> = None
+        let mut lon: Option<Vec<f64>> = None
+        let sub = entries(bytes, dir, little)
+        for subindex in 0..sub {
+            let at = entry_at(dir, subindex)
+            let tag = u16_at(bytes, at, little)
+            if tag == TAG_GPS_LAT_REF {
+                latref = ascii_value(bytes, at, little, base)
+            } else if tag == TAG_GPS_LON_REF {
+                lonref = ascii_value(bytes, at, little, base)
+            } else if tag == TAG_GPS_LAT {
+                lat = Some(rational_values(bytes, at, little, base))
+            } else if tag == TAG_GPS_LON {
+                lon = Some(rational_values(bytes, at, little, base))
+            }
+        }
+        // A latitude without a longitude (or without its hemisphere) is
+        // half a position, and half a position is a point on the wrong
+        // continent. Both or neither.
+        if let Some(latitude) = lat {
+            if let Some(longitude) = lon {
+                if let Some(lat) = dms_to_degrees(&latitude, &latref) {
+                    if let Some(lon) = dms_to_degrees(&longitude, &lonref) {
+                        found.gps = Some(
+                            Gps {
+                                lat,
+                                lon,
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Some(found)
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+fn matches_at(bytes: &[u8], at: usize, want: &[u8]) -> bool {
+    if at + want.len() > bytes.len() {
+        return false
+    }
+    for (index, &item) in want.iter().enumerate() {
+        if bytes[at + index] != item {
+            return false
+        }
+    }
+    true
+}
+
+fn be16(bytes: &[u8], at: usize) -> u32 {
+    if at + 2 > bytes.len() {
+        return 0
+    }
+    ((bytes[at] as u32) << 8) | bytes[at + 1] as u32
+}
+
+fn u16_at(bytes: &[u8], at: usize, little: bool) -> u32 {
+    if at + 2 > bytes.len() {
+        return 0
+    }
+    if little {
+        return ((bytes[at + 1] as u32) << 8) | bytes[at] as u32
+    }
+    ((bytes[at] as u32) << 8) | bytes[at + 1] as u32
+}
+
+fn u32_at(bytes: &[u8], at: usize, little: bool) -> u32 {
+    if at + 4 > bytes.len() {
+        return 0
+    }
+    if little {
+        return ((bytes[at + 3] as u32) << 24) | ((bytes[at + 2] as u32) << 16) |
+            ((bytes[at + 1] as u32) << 8) |
+            bytes[at] as u32
+    }
+    ((bytes[at] as u32) << 24) | ((bytes[at + 1] as u32) << 16) | ((bytes[at + 2] as u32) << 8) |
+        bytes[at + 3] as u32
+}
+
+/// How many entries an IFD at `dir` declares.
+fn entries(bytes: &[u8], dir: usize, little: bool) -> usize {
+    u16_at(bytes, dir, little) as usize
+}
+
+/// The offset of entry `index` in the IFD at `dir`: 2 count bytes, then 12 per
+/// entry (tag, type, count, value-or-offset).
+fn entry_at(dir: usize, index: usize) -> usize {
+    dir + 2 + index * 12
+}
+
+fn entry_type(bytes: &[u8], at: usize, little: bool) -> u32 {
+    u16_at(bytes, at + 2, little)
+}
+
+fn entry_count(bytes: &[u8], at: usize, little: bool) -> u32 {
+    u32_at(bytes, at + 4, little)
+}
+
+/// Bytes one value of `kind` occupies.
+fn type_size(kind: u32) -> usize {
+    if kind == 1 || kind == 2 || kind == 6 || kind == 7 {
+        return 1
+    }
+    if kind == 3 || kind == 8 {
+        return 2
+    }
+    if kind == 4 || kind == 9 || kind == 11 {
+        return 4
+    }
+    if kind == 5 || kind == 10 || kind == 12 {
+        return 8
+    }
+    0
+}
+
+/// Where an entry's value starts: inline in the entry when it fits in four
+/// bytes, else at the offset the entry names — resolved against the TIFF
+/// header, which is `base` bytes into the file rather than byte zero.
+fn value_offset(bytes: &[u8], at: usize, little: bool, base: usize) -> usize {
+    let size = type_size(entry_type(bytes, at, little)) * entry_count(bytes, at, little) as usize
+    if size <= 4 {
+        return at + 8
+    }
+    base + u32_at(bytes, at + 8, little) as usize
+}
+
+/// An ASCII value, cut at its NUL terminator.
+///
+/// A camera that pads with spaces, or wraps the value in quotes (some do for
+/// `Make`), would otherwise store `"Canon "` and `"\"Canon\""` as different
+/// cameras in the same folder.
+fn ascii_value(bytes: &[u8], at: usize, little: bool, base: usize) -> String {
+    let count = entry_count(bytes, at, little) as usize
+    let start = value_offset(bytes, at, little, base)
+    let end = if start + count < bytes.len() {
+        start + count
+    } else {
+        bytes.len()
+    }
+    let mut text = String::new()
+    for index in start..end {
+        let byte = bytes[index]
+        if byte == 0 {
+            break
+        }
+        text.push(byte as char)
+    }
+    text.trim().to_string()
+}
+
+/// The rationals an entry holds, as floats.
+fn rational_values(bytes: &[u8], at: usize, little: bool, base: usize) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new()
+    if entry_type(bytes, at, little) != 5 && entry_type(bytes, at, little) != 10 {
+        return out
+    }
+    let count = entry_count(bytes, at, little) as usize
+    let start = value_offset(bytes, at, little, base)
+    let mut index = 0
+    while index < count && start + index * 8 + 8 <= bytes.len() {
+        let num = u32_at(bytes, start + index * 8, little) as i64
+        let den = u32_at(bytes, start + index * 8 + 4, little) as i64
+        let numerator = if num > 2147483647 {
+            num - 4294967296
+        } else {
+            num
+        }
+        let denominator = if den > 2147483647 {
+            den - 4294967296
+        } else {
+            den
+        }
+        if denominator == 0 {
+            // A zero denominator is a corrupt value, not infinity.
+            return Vec::new()
+        }
+        out.push(numerator as f64 / denominator as f64)
+        index += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// EXIF's own spellings
+// ---------------------------------------------------------------------------
+/// `YYYY:MM:DD HH:MM:SS` — the only form EXIF writes — as unix seconds.
+///
+/// The field carries no zone, so this reads it as UTC rather than pretending to
+/// know where the camera was.
+pub fn parse_datetime(raw: &str) -> Option<i64> {
+    let text = raw.trim()
+    if text.len() < 19 {
+        return None
+    }
+    let bytes = text.as_bytes()
+    // Fixed separators: `:` `:` ` ` `:` `:`. A field with a different shape is
+    // a different field, not a near miss.
+    if bytes[4] != b':' || bytes[7] != b':' || bytes[10] != b' ' || bytes[13] != b':' ||
+        bytes[16] != b':' {
+        return None
+    }
+    let year = digits(bytes, 0, 4)?
+    let month = digits(bytes, 5, 2)?
+    let day = digits(bytes, 8, 2)?
+    let hour = digits(bytes, 11, 2)?
+    let minute = digits(bytes, 14, 2)?
+    let second = digits(bytes, 17, 2)?
+    // The zero-stamped placeholder cameras write when they have no clock.
+    if year < 1900 {
+        return None
+    }
+    let at = DateTime::from_parts(
+        year as i64,
+        month as i64,
+        day as i64,
+        hour as i64,
+        minute as i64,
+        second as i64,
+        Some(0),
+    )?
+    Some(at.unix_seconds())
+}
+
+/// The decimal number in `bytes[start..start+width]`.
+fn digits(bytes: &[u8], start: usize, width: usize) -> Option<u32> {
+    if start + width > bytes.len() {
+        return None
+    }
+    let mut value: u32 = 0
+    for index in 0..width {
+        let byte = bytes[start + index]
+        if byte < b'0' || byte > b'9' {
+            return None
+        }
+        value = value * 10 + (byte - 48) as u32
+    }
+    Some(value)
+}
+
+/// Degrees from an EXIF `(degrees, minutes, seconds)` triple.
+///
+/// `reference` is the hemisphere letter: `S` and `W` are the negative halves of
+/// their axis.
+pub fn dms_to_degrees(dms: &[f64], reference: &str) -> Option<f64> {
+    if dms.len() < 3 {
+        return None
+    }
+    let degrees = dms[0] + dms[1] / 60.0 + dms[2] / 3600.0
+    if degrees != degrees {
+        // NaN: a zero denominator upstream, already refused, but a NaN here
+        // would serialize as `null` in JSON and read as "no position".
+        return None
+    }
+    let letter = reference.trim().to_uppercase()
+    // No hemisphere is half a position; N/S is latitude, capped at 90.
+    let latitude = letter == "N" || letter == "S"
+    if !latitude && letter != "E" && letter != "W" {
+        return None
+    }
+    if latitude && degrees > 90.0 {
+        return None
+    }
+    let negative = letter == "S" || letter == "W"
+    let signed = if negative {
+        -degrees
+    } else {
+        degrees
+    }
+    // Latitude cannot exceed 90 and longitude 180; a value past either is a
+    // mis-scaled rational, and a point in the wrong place is worse than none.
+    if signed < -180.0 || signed > 180.0 {
+        return None
+    }
+    Some(signed)
+}

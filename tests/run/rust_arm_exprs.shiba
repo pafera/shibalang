@@ -1,0 +1,56 @@
+//! stdout:
+//! small 7
+//! 1 2 3
+//! 5
+//! -1
+//! exit: 0
+
+enum Size {
+    Small
+    Big
+}
+
+struct P {
+    x: i64
+    y: i64
+}
+
+fn first_neg(nums: &Vec<i64>) -> i64 {
+    for n in nums.iter() {
+        match *n < 0 {
+            true => return *n,
+            false => continue,
+        }
+    }
+    0
+}
+
+fn main() {
+    let s = Size::Small
+    let t = match s { Size::Small => "small", Size::Big => "big" }
+    let p = match t.len() {
+        5 => P { x: 3, y: 4 },
+        _ => P { x: 0, y: 0 }
+    }
+    println("{t} {}", p.x + p.y)
+    let mut nums: Vec<i64> = Vec::new()
+    for i in 0..5 {
+        match i {
+            0 => {}
+            n if n < 4 => nums.push(n),
+            _ => break,
+        }
+    }
+    println("{} {} {}", nums[0], nums[1], nums[2])
+    let v = match nums.len() {
+        3 => {
+            5
+        }
+        _ => 0
+    }
+    println("{v}")
+    let mut neg: Vec<i64> = Vec::new()
+    neg.push(2)
+    neg.push(-1)
+    println("{}", first_neg(&neg))
+}

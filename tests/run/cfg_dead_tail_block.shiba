@@ -1,0 +1,59 @@
+//! stdout:
+//! 7
+//! 11
+//! 21
+//! exit: 7
+// A `#[cfg]`'d-out block after a value-producing statement left the
+// block with no tail, so the function returned whatever was in the return
+// register instead of the value above the dead branch. Rust's cfg-stripping
+// leaves the surviving block as the tail.
+
+fn tui_run() -> i32 {
+    7
+}
+
+fn run() -> i32 {
+    #[cfg(not(feature = "nope"))]
+    {
+        tui_run()
+    }
+    #[cfg(feature = "nope")]
+    {
+        std::process::exit(2)
+    }
+}
+
+// The same shape with a `let` above it: the tail is still the surviving block,
+// not the binding.
+fn with_binding() -> i32 {
+    let base = 10
+    #[cfg(not(feature = "nope"))]
+    {
+        base + 1
+    }
+    #[cfg(feature = "nope")]
+    {
+        std::process::exit(3)
+    }
+}
+
+// A surviving tail that is itself a call, so the fix is not "copy the last
+// statement" but "the last expression statement is the tail".
+fn nested() -> i32 {
+    let a = with_binding()
+    #[cfg(not(feature = "nope"))]
+    {
+        a * 2 - 1
+    }
+    #[cfg(feature = "nope")]
+    {
+        std::process::exit(4)
+    }
+}
+
+fn main() {
+    println("{}", run())
+    println("{}", with_binding())
+    println("{}", nested())
+    std::process::exit(run())
+}

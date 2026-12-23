@@ -1,0 +1,1322 @@
+// ! Goldens from the real `image` 0.25.10 (fixtures/image.json, made by
+// ! tools/gen_image.rs from fixtures/inputs/) and fuzz mutations of them.
+use std::fs
+use std::json
+
+use pkg::DynamicImage
+use pkg::FilterType
+use pkg::ImageError
+use pkg::load_from_memory
+
+/// The xorshift64 random stream.
+struct Rng { state: u64 }
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.state
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.state = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    digest::to_hex(&digest::sha256::sha256(bytes))
+}
+
+/// (offset, data length) of each whole chunk after the signature.
+fn chunk_spans(data: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new()
+    let mut pos = 8
+    while pos + 12 <= data.len() {
+        let len = (((data[pos] as u32) << 24) | ((data[pos + 1] as u32) << 16) |
+            ((data[pos + 2] as u32) << 8) |
+            data[pos + 3] as u32) as usize
+        if pos + 12 + len > data.len() {
+            break
+        }
+        out.push((pos, len))
+        pos += 12 + len
+    }
+    out
+}
+
+fn flip(rng: &mut Rng, data: &mut Vec<u8>) {
+    let pos = rng.below(data.len())
+    let bit = rng.below(8)
+    data[pos] = data[pos] ^ (1u8 << bit)
+}
+
+/// The fuzz mutation of `base` (the same call order as tools/common.rs).
+fn mutate(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let len = data.len()
+    let kind = rng.below(5)
+    if kind == 0 {
+        let k = 1 + rng.below(3)
+        for _ in 0..k {
+            flip(rng, &mut data)
+        }
+    } else if kind == 1 {
+        let n = 1 + rng.below(len - 1)
+        data.truncate(n)
+    } else if kind == 2 {
+        let spans = chunk_spans(&data)
+        if spans.is_empty() {
+            flip(rng, &mut data)
+        } else {
+            let c = rng.below(spans.len())
+            let val = (rng.next() & 4294967295) as u32
+            let off = spans[c].0
+            data[off] = (val >> 24) as u8
+            data[off + 1] = (val >> 16) as u8
+            data[off + 2] = (val >> 8) as u8
+            data[off + 3] = val as u8
+        }
+    } else if kind == 3 {
+        let k = 1 + rng.below(4)
+        for _ in 0..k {
+            let pos = rng.below(data.len())
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else {
+        let spans = chunk_spans(&data)
+        if spans.is_empty() {
+            flip(rng, &mut data)
+        } else {
+            let c = rng.below(spans.len())
+            let (off, clen) = spans[c]
+            if clen > 0 {
+                let pos = off + 8 + rng.below(clen)
+                let bit = rng.below(8)
+                data[pos] = data[pos] ^ (1u8 << bit)
+                let crc = flate::crc32::crc32(&data[off + 4..off + 8 + clen])
+                data[off + 8 + clen] = (crc >> 24) as u8
+                data[off + 9 + clen] = (crc >> 16) as u8
+                data[off + 10 + clen] = (crc >> 8) as u8
+                data[off + 11 + clen] = crc as u8
+            }
+        }
+    }
+    data
+}
+
+/// What a decode gave: `err:<text>` or `ok:<variant> <w>x<h> <samples> <rgba>`.
+fn summary(r: &Result<DynamicImage, ImageError>, rgba: bool) -> String {
+    match r {
+        Err(e) => format("err:{e}")
+        Ok(img) => {
+            let mut s = format(
+                "ok:{:?} {}x{} {}",
+                img.color_type(),
+                img.width(),
+                img.height(),
+                sha_hex(&img.sample_bytes()),
+            )
+            if rgba {
+                s = format("{s} {}", sha_hex(&img.to_rgba8().data))
+            }
+            s
+        }
+    }
+}
+
+fn golden_summary(c: &json::Value, rgba: bool) -> String {
+    match c.get("variant") {
+        Some(v) => {
+            let mut s = format(
+                "ok:{} {}x{} {}",
+                v.as_str().unwrap(),
+                c.get("w").unwrap().as_i64().unwrap(),
+                c.get("h").unwrap().as_i64().unwrap(),
+                c.get("samples").unwrap().as_str().unwrap(),
+            )
+            if rgba {
+                s = format("{s} {}", c.get("rgba").unwrap().as_str().unwrap())
+            }
+            s
+        }
+        None => match c.get("err") {
+            Some(e) => format("err:{}", e.as_str().unwrap())
+            None => "panic".to_string()
+        }
+    }
+}
+
+fn load_golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/image.json").unwrap()).unwrap()
+}
+
+#[test]
+fn goldens_decode_resize_and_errors_match() {
+    let bad = golden_mismatches(&load_golden(), "fixtures/inputs")
+    for b in &bad {
+        println("{b}")
+    }
+    assert(bad.len() == 0, "golden mismatches")
+}
+
+/// Decode, resize and error mismatches of `doc`'s cases (inputs in `dir`).
+pub fn golden_mismatches(doc: &json::Value, dir: &str) -> Vec<String> {
+    let cases = doc.get("cases").unwrap().as_array().unwrap()
+    let mut bad: Vec<String> = Vec::new()
+    for c in cases {
+        let name = c.get("name").unwrap().as_str().unwrap()
+        let bytes = fs::read(&format("{dir}/{name}")).unwrap()
+        let got = load_from_memory(&bytes)
+        let want = golden_summary(c, true)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&got, true)
+        if have != want {
+            bad.push(format("{name}: got {have}, want {want}"))
+            continue
+        }
+        if let (Ok(img), Some(rs)) = (&got, c.get("resize")) {
+            let rs = rs.as_array().unwrap()
+            let third = img.resize_exact(
+                max1(img.width() / 3),
+                max1(img.height() / 3),
+                FilterType::Triangle,
+            )
+            let outs = vec![
+                img.resize(1568, 1568, FilterType::Triangle),
+                img.resize(64, 64, FilterType::Triangle),
+                third,
+            ]
+            for (i, out) in outs.iter().enumerate() {
+                let w = rs[i].at(0).unwrap().as_i64().unwrap()
+                let h = rs[i].at(1).unwrap().as_i64().unwrap()
+                let hash = rs[i].at(2).unwrap().as_str().unwrap()
+                let have = format(
+                    "{}x{} {}",
+                    out.width(),
+                    out.height(),
+                    sha_hex(&out.sample_bytes()),
+                )
+                let want = format("{w}x{h} {hash}")
+                if have != want {
+                    bad.push(format("{name}: resize #{i}: got {have}, want {want}"))
+                }
+            }
+        }
+    }
+    bad
+}
+
+fn max1(x: u32) -> u32 {
+    if x < 1 {
+        1
+    } else {
+        x
+    }
+}
+
+/// Error-text differences on fuzz inputs accepted so far (target 0).
+const FUZZ_TEXT_MISMATCHES: usize = 0
+
+#[test]
+fn fuzz_mutations_match() {
+    let doc = load_golden()
+    let names = doc.get("fuzz_bases").unwrap().as_array().unwrap()
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for n in names {
+        bases.push(fs::read(&format("fixtures/inputs/{}", n.as_str().unwrap())).unwrap())
+    }
+    let fuzz = doc.get("fuzz").unwrap().as_array().unwrap()
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut hard = 0
+    let mut text = 0
+    for (i, rec) in fuzz.iter().enumerate() {
+        let b = rng.below(bases.len())
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let data = mutate(&mut rng, &bases[b])
+        let want = golden_summary(rec, true)
+        let got = load_from_memory(&data)
+        let have = summary(&got, true)
+        if want == "panic" {
+            continue
+        }
+        if have != want {
+            let both_err = have.starts_with("err:") && want.starts_with("err:")
+            if both_err {
+                text += 1
+                println(
+                    "fuzz #{i} (base {}): text: got {have}, want {want}",
+                    names[b].as_str().unwrap(),
+                )
+            } else {
+                hard += 1
+                println("fuzz #{i} (base {}): got {have}, want {want}", names[b].as_str().unwrap())
+            }
+        }
+    }
+    println("fuzz: {hard} pixel/kind mismatches, {text} error-text mismatches")
+    assert(hard == 0, "fuzz pixel or kind mismatches")
+    assert(text == FUZZ_TEXT_MISMATCHES, "fuzz error-text mismatches")
+}
+
+/// Throughput line; asserts only under `SHIBA_BENCH=1`.
+fn bench_report(label: &str, mbytes: f64, secs: f64, floor: f64) {
+    let rate = mbytes / secs
+    println("bench {label}: {rate:.1} MB/s ({secs:.3} s)")
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(rate >= floor, "throughput below the floor")
+    }
+}
+
+#[test]
+fn bench_png_decode_2000x1000_rgba8() {
+    let bytes = fs::read("fixtures/inputs/size_2000x1000_rgba8.png").unwrap()
+    let start = std::time::Instant::now()
+    let img = load_from_memory(&bytes).unwrap()
+    let secs = start.elapsed().as_secs_f64()
+    assert_eq(img.width(), 2000)
+    bench_report("png decode 2000x1000 rgba8 (output MB)", 8.0, secs, 5.0)
+}
+
+#[test]
+fn bench_resize_4000x2000_rgb8_to_1568() {
+    let mut data: Vec<u8> = Vec::with_capacity(4000 * 2000 * 3)
+    for y in 0..2000u32 {
+        for x in 0..4000u32 {
+            for c in 0..3u32 {
+                data.push((x * 5 + y * 3 + c * 41 & 255) as u8)
+            }
+        }
+    }
+    let img = DynamicImage::Rgb8(pkg::Img8 { width: 4000, height: 2000, data })
+    let start = std::time::Instant::now()
+    let out = img.resize(1568, 1568, FilterType::Triangle)
+    let secs = start.elapsed().as_secs_f64()
+    assert_eq(out.width(), 1568)
+    assert_eq(out.height(), 784)
+    bench_report("resize 4000x2000 rgb8 -> 1568x784 (input MB)", 24.0, secs, 5.0)
+}
+
+#[test]
+fn fuzz_no_panic_5000_mutations() {
+    let doc = load_golden()
+    let names = doc.get("fuzz_bases").unwrap().as_array().unwrap()
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for n in names {
+        bases.push(fs::read(&format("fixtures/inputs/{}", n.as_str().unwrap())).unwrap())
+    }
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut ok = 0
+    for _ in 0..5000 {
+        let b = rng.below(bases.len())
+        let data = mutate(&mut rng, &bases[b])
+        if load_from_memory(&data).is_ok() {
+            ok += 1
+        }
+    }
+    println("fuzz no-panic: {ok} of 5000 decoded")
+}
+
+// ---- ports of the crates' own unit tests that need no files ----
+/// `math/utils.rs`: `resize_handles_fill`.
+#[test]
+fn resize_handles_fill() {
+    assert_eq(pkg::resize_dimensions(100, 200, 200, 500, true), (250, 500))
+    assert_eq(pkg::resize_dimensions(200, 100, 500, 200, true), (500, 250))
+}
+
+/// `math/utils.rs`: `resize_never_rounds_to_zero`.
+#[test]
+fn resize_never_rounds_to_zero() {
+    let r = pkg::resize_dimensions(1, 150, 128, 128, false)
+    assert(r.0 > 0 && r.1 > 0, "zero dimension")
+}
+
+/// `math/utils.rs`: the two quickcheck properties, over a fixed grid.
+#[test]
+fn resize_bounds_correctly() {
+    let olds: Vec<u32> = vec![1, 2, 3, 7, 100, 399, 400, 401, 1000, 65535, 1000000]
+    let news: Vec<u32> = vec![1, 2, 5, 64, 200, 400, 1568, 4096, 100000]
+    for &old in &olds {
+        for &new in &news {
+            if new as u64 * 400 >= old as u64 * 4294967295 {
+                continue
+            }
+            let r = pkg::resize_dimensions(old, 400, new, 4294967295, false)
+            let exact = (400.0 * new as f64 / old as f64).round() as u32
+            assert(r.0 == new && r.1 == max1(exact), "width bound")
+            let r = pkg::resize_dimensions(400, old, 4294967295, new, false)
+            assert(r.1 == new && r.0 == max1(exact), "height bound")
+        }
+    }
+}
+
+/// `imageops/sample.rs`: `bug_1600`.
+#[test]
+fn resize_bug_1600() {
+    let img = DynamicImage::Rgba8(
+        pkg::Img8 { width: 629, height: 627, data: vec![255; 629 * 627 * 4] },
+    )
+    let out = img.resize_exact(22, 22, FilterType::Triangle)
+    assert(
+        out.sample_bytes().iter().any(
+            fn(item) {
+                let &c = item
+                c != 0
+            },
+        ),
+        "all zero",
+    )
+}
+
+/// `imageops/sample.rs`: `issue_2340` (no allocation for an empty source is not representable; a 1x1 stays 1x1).
+#[test]
+fn resize_same_size_clones() {
+    let img = DynamicImage::L8(pkg::Img8 { width: 1, height: 1, data: vec![7] })
+    assert_eq(img.resize(1, 1, FilterType::Triangle), img.clone())
+}
+
+/// `adam7.rs`: `test_adam7`, the pass geometry of the crate's table for a few sizes.
+#[test]
+fn adam7_pass_geometry() {
+    // (width, height) -> samples per pass and lines per pass, from `PassConstants`.
+    let cases: Vec<(u32, u32, Vec<(u32, u32)>)> = vec![
+        (1, 1, vec![(1, 1), (0, 1), (1, 0), (0, 1), (1, 0), (0, 1), (1, 0)]),
+        (8, 8, vec![(1, 1), (1, 1), (2, 1), (2, 2), (4, 2), (4, 4), (8, 4)]),
+        (9, 9, vec![(2, 2), (1, 2), (3, 1), (2, 3), (5, 2), (4, 5), (9, 4)]),
+    ]
+    for (w, h, want) in &cases {
+        for p in 0..7 {
+            assert_eq(pkg::png::pass_samples_lines(p, *w, *h), want[p])
+        }
+    }
+}
+
+// ---- GIF and BMP ----
+/// The GIF/BMP fuzz mutation (the same call order as `mutate2` in tools/common.rs).
+fn mutate2(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let len = data.len()
+    let kind = rng.below(5)
+    if kind == 0 {
+        let k = 1 + rng.below(3)
+        for _ in 0..k {
+            flip(rng, &mut data)
+        }
+    } else if kind == 1 {
+        let n = 1 + rng.below(len - 1)
+        data.truncate(n)
+    } else if kind == 2 {
+        let k = 1 + rng.below(3)
+        let lim = data.len().min(64)
+        for _ in 0..k {
+            let pos = rng.below(lim)
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else if kind == 3 {
+        let k = 1 + rng.below(4)
+        for _ in 0..k {
+            let pos = rng.below(data.len())
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else {
+        let lim = data.len().min(64)
+        let pos = rng.below(lim)
+        let bit = rng.below(8)
+        data[pos] = data[pos] ^ (1u8 << bit)
+    }
+    data
+}
+
+/// Error-text differences on GIF/BMP fuzz inputs accepted so far (target 0).
+const FUZZ2_TEXT_MISMATCHES: usize = 0
+
+fn fuzz2_bases(doc: &json::Value) -> Vec<Vec<u8>> {
+    let names = doc.get("fuzz2_bases").unwrap().as_array().unwrap()
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for n in names {
+        bases.push(fs::read(&format("fixtures/inputs/{}", n.as_str().unwrap())).unwrap())
+    }
+    bases
+}
+
+#[test]
+fn fuzz2_gif_bmp_mutations_match() {
+    let doc = load_golden()
+    let bases = fuzz2_bases(&doc)
+    let names = doc.get("fuzz2_bases").unwrap().as_array().unwrap()
+    let fuzz = doc.get("fuzz2").unwrap().as_array().unwrap()
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut hard = 0
+    let mut text = 0
+    for (i, rec) in fuzz.iter().enumerate() {
+        let b = rng.below(bases.len())
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let data = mutate2(&mut rng, &bases[b])
+        let want = golden_summary(rec, true)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&load_from_memory(&data), true)
+        if have != want {
+            let both_err = have.starts_with("err:") && want.starts_with("err:")
+            if both_err {
+                text += 1
+                println(
+                    "fuzz2 #{i} (base {}): text: got {have}, want {want}",
+                    names[b].as_str().unwrap(),
+                )
+            } else {
+                hard += 1
+                println("fuzz2 #{i} (base {}): got {have}, want {want}", names[b].as_str().unwrap())
+            }
+        }
+    }
+    println("fuzz2: {hard} pixel/kind mismatches, {text} error-text mismatches")
+    assert(hard == 0, "fuzz2 pixel or kind mismatches")
+    assert(text == FUZZ2_TEXT_MISMATCHES, "fuzz2 error-text mismatches")
+}
+
+#[test]
+fn fuzz_no_panic_gif_bmp_5000_mutations() {
+    let doc = load_golden()
+    let bases = fuzz2_bases(&doc)
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut ok = 0
+    for _ in 0..5000 {
+        let b = rng.below(bases.len())
+        let data = mutate2(&mut rng, &bases[b])
+        if load_from_memory(&data).is_ok() {
+            ok += 1
+        }
+    }
+    println("fuzz2 no-panic: {ok} of 5000 decoded")
+}
+
+#[test]
+fn bench_gif_decode_640x480() {
+    let bytes = fs::read("fixtures/inputs/g89_bench_640x480.gif").unwrap()
+    let mut best = 1.0e9
+    for _ in 0..5 {
+        let start = std::time::Instant::now()
+        let img = load_from_memory(&bytes).unwrap()
+        let secs = start.elapsed().as_secs_f64()
+        assert_eq(img.width(), 640)
+        if secs < best {
+            best = secs
+        }
+    }
+    bench_report("gif decode 640x480 (output MB)", 1.2288, best, 1.0)
+}
+
+/// A 2000x1000 24-bit BMP with the pattern the Rust bench writes.
+fn bmp_2000x1000() -> Vec<u8> {
+    let (w, h) = (2000u32, 1000u32)
+    let mut v: Vec<u8> = Vec::with_capacity(54 + (w * h * 3) as usize)
+    v.extend_from_slice(b"BM")
+    let size = 54 + w * h * 3
+    for x in [size, 0, 54, 40, w, h, 1 | (24 << 16), 0, 0, 2835, 2835, 0, 0] {
+        v.push(x as u8)
+        v.push((x >> 8) as u8)
+        v.push((x >> 16) as u8)
+        v.push((x >> 24) as u8)
+    }
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3u32 {
+                v.push((x * 5 + y * 3 + c * 41 & 255) as u8)
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn bench_bmp_decode_2000x1000_rgb24() {
+    let bytes = bmp_2000x1000()
+    let mut best = 1.0e9
+    for _ in 0..5 {
+        let start = std::time::Instant::now()
+        let img = load_from_memory(&bytes).unwrap()
+        let secs = start.elapsed().as_secs_f64()
+        assert_eq(img.height(), 1000)
+        if secs < best {
+            best = secs
+        }
+    }
+    bench_report("bmp decode 2000x1000 rgb24 (output MB)", 6.0, best, 5.0)
+}
+
+// ---- ports of the crates' own unit tests that need no files ----
+/// `gif` `reader/converter.rs`: `test_interlace_iterator`.
+#[test]
+fn gif_interlace_iterator() {
+    let cases: Vec<(usize, Vec<usize>)> = vec![
+        (0, Vec::new()),
+        (1, vec![0]),
+        (2, vec![0, 1]),
+        (3, vec![0, 2, 1]),
+        (4, vec![0, 2, 1, 3]),
+        (5, vec![0, 4, 2, 1, 3]),
+        (6, vec![0, 4, 2, 1, 3, 5]),
+        (7, vec![0, 4, 2, 6, 1, 3, 5]),
+        (8, vec![0, 4, 2, 6, 1, 3, 5, 7]),
+        (9, vec![0, 8, 4, 2, 6, 1, 3, 5, 7]),
+        (10, vec![0, 8, 4, 2, 6, 1, 3, 5, 7, 9]),
+        (11, vec![0, 8, 4, 2, 6, 10, 1, 3, 5, 7, 9]),
+        (12, vec![0, 8, 4, 2, 6, 10, 1, 3, 5, 7, 9, 11]),
+        (13, vec![0, 8, 4, 12, 2, 6, 10, 1, 3, 5, 7, 9, 11]),
+        (14, vec![0, 8, 4, 12, 2, 6, 10, 1, 3, 5, 7, 9, 11, 13]),
+        (15, vec![0, 8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13]),
+        (16, vec![0, 8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15]),
+        (17, vec![0, 8, 16, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15]),
+    ]
+    for (len, want) in &cases {
+        assert_eq(pkg::gif::interlace_rows(*len), want.clone())
+    }
+}
+
+/// `gif` `reader/converter.rs`: `interlace_max`.
+#[test]
+fn gif_interlace_max() {
+    let rows = pkg::gif::interlace_rows(65535)
+    assert_eq(rows[rows.len() - 1], 65533)
+}
+
+/// `bmp/decoder.rs`: `test_bitfield_len`.
+#[test]
+fn bmp_bitfield_len() {
+    for len in 1..9u32 {
+        for i in 0..1u32 << len {
+            let read = pkg::bmp::bitfield_read(len, i)
+            let calc = (i as f64 / ((1u32 << len) - 1) as f64 * 255.0).round() as u8
+            assert_eq(read, calc)
+        }
+    }
+}
+
+/// `bmp/decoder.rs`: `read_rle_too_short`.
+#[test]
+fn bmp_read_rle_too_short() {
+    let data: Vec<u8> = vec![
+        0x42,
+        0x4d,
+        0x04,
+        0xee,
+        0xfe,
+        0xff,
+        0xff,
+        0x10,
+        0xff,
+        0x00,
+        0x04,
+        0x00,
+        0x00,
+        0x00,
+        0x7c,
+        0x00,
+        0x00,
+        0x00,
+        0x0c,
+        0x41,
+        0x00,
+        0x00,
+        0x07,
+        0x10,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x04,
+        0x00,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x80,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xfe,
+        0x21,
+        0xff,
+        0x00,
+        0x66,
+        0x61,
+        0x72,
+        0x62,
+        0x66,
+        0x65,
+        0x6c,
+        0x64,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0xff,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0xff,
+        0xd8,
+        0xff,
+        0x00,
+        0x00,
+        0x19,
+        0x51,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x10,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0xfa,
+        0xff,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x11,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x0f,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x2d,
+        0x31,
+        0x31,
+        0x35,
+        0x36,
+        0x00,
+        0xff,
+        0x00,
+        0x00,
+        0x52,
+        0x3a,
+        0x37,
+        0x30,
+        0x7e,
+        0x71,
+        0x63,
+        0x91,
+        0x5a,
+        0x04,
+        0x00,
+        0x10,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x04,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x2d,
+        0x35,
+        0x37,
+        0x00,
+        0xff,
+        0x00,
+        0x00,
+        0x52,
+        0x3a,
+        0x37,
+        0x30,
+        0x7e,
+        0x71,
+        0x63,
+        0x91,
+        0x5a,
+        0x04,
+        0x05,
+        0x3c,
+        0x00,
+        0x00,
+        0x11,
+        0x00,
+        0x5d,
+        0x7a,
+        0x82,
+        0xb7,
+        0xca,
+        0x2d,
+        0x31,
+        0xff,
+        0xff,
+        0xc7,
+        0x95,
+        0x33,
+        0x2e,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x7c,
+        0x00,
+        0x20,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x20,
+        0x66,
+        0x00,
+        0x4d,
+        0x4d,
+        0x00,
+        0x2a,
+        0x00,
+    ]
+    let r = load_from_memory(&data)
+    assert(r.is_ok(), "decodes")
+}
+
+// ---- JPEG (fixtures/jpeg.json from tools/gen_jpeg.rs, inputs in fixtures/inputs/jpeg/) ----
+fn load_jpeg_golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/jpeg.json").unwrap()).unwrap()
+}
+
+fn jpeg_bases(doc: &json::Value) -> Vec<Vec<u8>> {
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for n in doc.get("fuzz_bases").unwrap().as_array().unwrap() {
+        bases.push(fs::read(&format("fixtures/inputs/jpeg/{}", n.as_str().unwrap())).unwrap())
+    }
+    bases
+}
+
+/// (length-field offset, length) of each segment through the first SOS, and
+/// where that scan's data starts (tools/jpeg_common.rs `segments`).
+fn jpeg_segments(d: &[u8]) -> (Vec<(usize, usize)>, Option<usize>) {
+    let mut out = Vec::new()
+    let mut pos = 2
+    while pos + 4 <= d.len() && d[pos] == 255 {
+        let m = d[pos + 1]
+        if m == 255 {
+            pos += 1
+            continue
+        }
+        if (m >= 208 && m <= 217) || m == 1 {
+            pos += 2
+            continue
+        }
+        let len = ((d[pos + 2] as usize) << 8) | d[pos + 3] as usize
+        out.push((pos + 2, len))
+        if m == 218 {
+            return (out, Some(pos + 2 + len))
+        }
+        pos += 2 + len
+    }
+    (out, None)
+}
+
+/// tools/jpeg_common.rs `mutate`, same `rng` call order.
+fn mutate_jpeg(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let len = data.len()
+    let kind = rng.below(5)
+    if kind == 0 {
+        let k = 1 + rng.below(3)
+        for _ in 0..k {
+            flip(rng, &mut data)
+        }
+    } else if kind == 1 {
+        let n = 1 + rng.below(len - 1)
+        data.truncate(n)
+    } else if kind == 2 {
+        let (segs, _) = jpeg_segments(&data)
+        if segs.is_empty() {
+            flip(rng, &mut data)
+        } else {
+            let c = rng.below(segs.len())
+            let val = rng.next() & 65535
+            let off = segs[c].0
+            data[off] = (val >> 8) as u8
+            data[off + 1] = (val & 255) as u8
+        }
+    } else if kind == 3 {
+        let k = 1 + rng.below(4)
+        for _ in 0..k {
+            let pos = rng.below(data.len())
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else {
+        let (_, scan) = jpeg_segments(&data)
+        match scan {
+            Some(s) if s < len => {
+                let pos = s + rng.below(len - s)
+                let bit = rng.below(8)
+                data[pos] = data[pos] ^ (1u8 << bit)
+            }
+            _ => flip(rng, &mut data)
+        }
+    }
+    data
+}
+
+#[test]
+fn jpeg_goldens_decode_resize_and_errors_match() {
+    let bad = golden_mismatches(&load_jpeg_golden(), "fixtures/inputs/jpeg")
+    for b in &bad {
+        println("{b}")
+    }
+    assert(bad.len() == 0, "jpeg golden mismatches")
+}
+
+#[test]
+fn jpeg_fuzz_mutations_match() {
+    let doc = load_jpeg_golden()
+    let names = doc.get("fuzz_bases").unwrap().as_array().unwrap()
+    let bases = jpeg_bases(&doc)
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut bad = 0
+    for (i, rec) in doc.get("fuzz").unwrap().as_array().unwrap().iter().enumerate() {
+        let b = rng.below(bases.len())
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let data = mutate_jpeg(&mut rng, &bases[b])
+        let want = golden_summary(rec, true)
+        let have = summary(&load_from_memory(&data), true)
+        if have != want {
+            bad += 1
+            println("fuzz #{i} (base {}): got {have}, want {want}", names[b].as_str().unwrap())
+        }
+    }
+    assert(bad == 0, "jpeg fuzz mismatches")
+}
+
+#[test]
+fn jpeg_fuzz_no_panic_5000_mutations() {
+    let bases = jpeg_bases(&load_jpeg_golden())
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut ok = 0
+    for _ in 0..5000 {
+        let b = rng.below(bases.len())
+        let data = mutate_jpeg(&mut rng, &bases[b])
+        if load_from_memory(&data).is_ok() {
+            ok += 1
+        }
+    }
+    println("jpeg fuzz no-panic: {ok} of 5000 decoded")
+}
+
+fn bench_jpeg(name: &str, label: &str, floor: f64) {
+    bench_jpeg_w(name, label, floor, 2000)
+}
+
+fn bench_jpeg_w(name: &str, label: &str, floor: f64, w: u32) {
+    let bytes = fs::read(&format("fixtures/inputs/jpeg/{name}")).unwrap()
+    let mut best = 1.0e9
+    let mut first = 0.0
+    for i in 0..5 {
+        let start = std::time::Instant::now()
+        let img = load_from_memory(&bytes).unwrap()
+        let secs = start.elapsed().as_secs_f64()
+        assert_eq(img.width(), w)
+        if i == 0 {
+            first = secs * 1000.0
+        }
+        if secs < best {
+            best = secs
+        }
+    }
+    let mb = w as f64 * w as f64 / 2.0 * 3.0 / 1.0e6
+    let ms = best * 1000.0
+    println("bench {name}: {ms:.2} ms (first {first:.2} ms)")
+    bench_report(label, mb, best, floor)
+}
+
+#[test]
+fn bench_jpeg_decode_2000x1000_baseline_420() {
+    bench_jpeg(
+        "bench_2000x1000_b420.jpg",
+        "jpeg baseline 4:2:0 2000x1000 (output MB, best of 5)",
+        300.0,
+    )
+}
+
+#[test]
+fn bench_jpeg_decode_2000x1000_progressive_420() {
+    bench_jpeg(
+        "bench_2000x1000_p420.jpg",
+        "jpeg progressive 4:2:0 2000x1000 (output MB, best of 5)",
+        200.0,
+    )
+}
+
+// image crate encoder output (4:4:4, smooth)
+#[test]
+fn bench_jpeg_decode_2000x1000_baseline_444() {
+    bench_jpeg(
+        "bench_2000x1000_s444.jpg",
+        "jpeg baseline 4:4:4 2000x1000 (output MB, best of 5)",
+        300.0,
+    )
+}
+
+#[test]
+fn bench_jpeg_decode_4000x2000_baseline_444() {
+    bench_jpeg_w(
+        "bench_4000x2000_s444.jpg",
+        "jpeg baseline 4:4:4 4000x2000 (output MB, best of 5)",
+        300.0,
+        4000,
+    )
+}
+
+// ---- ports of zune-jpeg's unit tests (scalar path; values from tools/unitref) ----
+fn idct_of(c: [i32; 64]) -> [i16; 64] {
+    let mut c = c
+    let mut out: [i16; 64] = [0; 64]
+    assert(pkg::jpeg::dsp::idct_int(&mut c, &mut out, 8), "idct")
+    out
+}
+
+/// `idct.rs`: `idct_test0`.
+#[test]
+fn idct_test0() {
+    let want: [i16; 64] = [
+        198, 109, 143, 123, 136, 127, 133, 130, 109, 133, 124, 129, 126, 128, 127, 127, 143, 124,
+        131, 127, 130, 128, 129, 128, 123, 129, 127, 128, 127, 128, 128, 128, 136, 126, 130, 127,
+        129, 128, 129, 128, 127, 128, 128, 128, 128, 128, 128, 128, 133, 127, 129, 128, 129, 128,
+        128, 128, 130, 127, 128, 128, 128, 128, 128, 128,
+    ]
+    assert(idct_of([10; 64]) == want, "idct_test0")
+}
+
+/// `idct.rs`: `do_idct_test1`.
+#[test]
+fn do_idct_test1() {
+    let want: [i16; 64] = [
+        226, 101, 149, 121, 139, 127, 135, 131, 101, 135, 122, 130, 125, 128, 126, 127, 149, 122,
+        133, 126, 130, 128, 129, 129, 121, 130, 126, 129, 127, 128, 127, 128, 139, 125, 130, 127,
+        129, 128, 129, 128, 127, 128, 128, 128, 128, 128, 128, 128, 135, 126, 129, 128, 129, 128,
+        128, 128, 131, 127, 129, 128, 128, 128, 128, 128,
+    ]
+    assert(idct_of([14; 64]) == want, "do_idct_test1")
+}
+
+/// `idct.rs`: `do_idct_test2`.
+#[test]
+fn do_idct_test2() {
+    let mut c: [i32; 64] = [0; 64]
+    c[0] = 255
+    c[63] = -256
+    let want: [i16; 64] = [
+        157, 167, 149, 172, 148, 170, 153, 162, 167, 140, 189, 125, 195, 130, 180, 153, 149, 189,
+        116, 212, 108, 204, 130, 170, 172, 125, 212, 98, 221, 108, 195, 148, 148, 195, 108, 221, 98,
+        212, 125, 172, 170, 130, 204, 108, 212, 116, 189, 149, 153, 180, 130, 195, 125, 189, 140,
+        167, 162, 153, 170, 148, 172, 149, 167, 157,
+    ]
+    assert(idct_of(c) == want, "do_idct_test2")
+}
+
+/// `idct.rs`: `do_idct_zeros`.
+#[test]
+fn do_idct_zeros() {
+    assert(idct_of([0; 64]) == [128; 64], "do_idct_zeros")
+}
+
+/// `idct.rs`: `idct_4x4` (the 4x4 IDCT agrees with the full one).
+#[test]
+fn idct_4x4() {
+    let a: [i32; 32] = [
+        -254,
+        -7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0,
+        -30,
+        32,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0,
+        -30,
+        32,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0,
+        -30,
+        32,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let mut c: [i32; 64] = [0; 64]
+    for i in 0..32 {
+        c[i] = a[i]
+    }
+    let want: [i16; 64] = [
+        98, 86, 85, 106, 131, 130, 97, 64, 96, 92, 92, 100, 109, 109, 97, 85, 94, 98, 99, 93, 86,
+        87, 97, 107, 94, 99, 100, 91, 80, 82, 97, 113, 95, 97, 98, 94, 89, 90, 97, 104, 95, 95, 95,
+        96, 97, 97, 97, 97, 95, 96, 97, 95, 93, 94, 97, 101, 94, 98, 99, 93, 85, 86, 97, 108,
+    ]
+    assert(idct_of(c) == want, "idct_int")
+    let mut out: [i16; 64] = [0; 64]
+    assert(pkg::jpeg::dsp::idct_4x4(&mut c, &mut out, 8), "idct_4x4")
+    assert(out == want, "idct_4x4")
+}
+
+/// `idct/neon.rs`: `test_neon_clamp_256` (the scalar clamp).
+#[test]
+fn test_neon_clamp_256() {
+    let vals: [i32; 16] = [-1, -2, -3, 4, 256, 257, 258, 240, -1, 290, 2, 3, 4, 5, 6, 7]
+    let want: [i16; 16] = [0, 0, 0, 4, 255, 255, 255, 240, 0, 255, 2, 3, 4, 5, 6, 7]
+    for i in 0..16 {
+        assert_eq(pkg::jpeg::dsp::clamp8(vals[i]), want[i])
+    }
+}
+
+fn ramp(n: usize, add: usize) -> Vec<i16> {
+    let mut v: Vec<i16> = Vec::new()
+    for x in 0..n {
+        v.push(((x + add) % 256) as i16)
+    }
+    v
+}
+
+fn ck(v: &[i16]) -> u64 {
+    let mut h: u64 = 0
+    for x in v {
+        h = h.wrapping_mul(31).wrapping_add(*x as i64 as u64)
+    }
+    h
+}
+
+/// `upsampler.rs`: `_test_vertical`.
+#[test]
+fn upsample_vertical() {
+    let mut out = pkg::jpeg::filled_i16(2048, 0)
+    assert(pkg::jpeg::dsp::up_v(&ramp(1024, 10), &ramp(1024, 20), &ramp(1024, 30), &mut out), "v")
+    assert_eq(ck(&out), 17287008676479509504)
+}
+
+/// `upsampler.rs`: `_test_horizontal` (even and odd widths).
+#[test]
+fn upsample_horizontal() {
+    let mut out = pkg::jpeg::filled_i16(2048, 0)
+    assert(pkg::jpeg::dsp::up_h(&ramp(1024, 10), &mut out), "h even")
+    assert_eq(ck(&out), 18318666749232324096)
+    let mut out = pkg::jpeg::filled_i16(66, 0)
+    assert(pkg::jpeg::dsp::up_h(&ramp(33, 10), &mut out), "h odd")
+    assert_eq(ck(&out), 11785966978426530624)
+}
+
+/// `upsampler.rs`: `_test_hv`.
+#[test]
+fn upsample_hv() {
+    let mut scratch = pkg::jpeg::filled_i16(1024, 0)
+    let mut out = pkg::jpeg::filled_i16(2048, 0)
+    let ok = pkg::jpeg::dsp::up_hv(
+        &ramp(512, 10),
+        &ramp(512, 20),
+        &ramp(512, 30),
+        &mut scratch,
+        &mut out,
+    )
+    assert(ok, "hv")
+    assert_eq(ck(&out), 15929654782623653376)
+}
+
+/// `mcu_prog.rs`: `test_progressive_dri_420_color`.
+#[test]
+fn test_progressive_dri_420_color() {
+    let img = load_from_memory(
+        &fs::read("fixtures/inputs/jpeg/zune_prog_dri_420.jpg").unwrap(),
+    ).unwrap()
+    assert_eq((img.width(), img.height()), (16, 16))
+    let px = img.sample_bytes()
+    let mut all_gray = true
+    for p in px.chunks_exact(3) {
+        all_gray = all_gray && p[0] == p[1] && p[1] == p[2]
+    }
+    assert(!all_gray, "grayscale output")
+    assert(px[2] > b'd', "blue channel")
+}
+
+/// `mcu_prog.rs`: `make_test`.
+#[test]
+fn make_test() {
+    assert(
+        load_from_memory(&fs::read("fixtures/inputs/jpeg/zune_make_test.jpg").unwrap()).is_ok(),
+        "decode",
+    )
+}
+
+const PROGRESSIVE: &[u8] = include_bytes("../fixtures/progressive.jpg")
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8], body: &[u8]) {
+    let n = body.len() as u32
+    for b in [(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, n as u8] {
+        out.push(b)
+    }
+    let mut tail: Vec<u8> = kind.to_vec()
+    tail.extend_from_slice(body)
+    out.extend_from_slice(&tail)
+    let crc = flate::crc32::crc32(&tail)
+    for b in [(crc >> 24) as u8, (crc >> 16) as u8, (crc >> 8) as u8, crc as u8] {
+        out.push(b)
+    }
+}
+
+/// A progressive JPEG's coefficient planes are charged to `max_alloc`.
+#[test]
+fn progressive_jpeg_coefficients_count_against_max_alloc() {
+    let mut data = PROGRESSIVE.to_vec()
+    let at = 158 + 5
+    // 1000 x 1000 (0x03e8): RGB total 3 MB, the coefficients another 3 MB or more.
+    data[at] = 0x03
+    data[at + 1] = 0xe8
+    data[at + 2] = 0x03
+    data[at + 3] = 0xe8
+    let mut limits = pkg::Limits::new()
+    limits.max_alloc = Some(4000000)
+    match pkg::jpeg::decode(&data, &limits) {
+        Err(ImageError::Limits(_)) => {}
+        other => panic(&format("expected a limits error, got {:?}", other.is_ok()))
+    }
+}
+
+/// An Adam7 PNG's pixel buffer is charged next to the inflated rows.
+#[test]
+fn interlaced_png_buffer_counts_against_max_alloc() {
+    let w: usize = 1000
+    let mut raw_len: usize = 0
+    for p in [
+        (8, 0, 8, 0),
+        (8, 4, 8, 0),
+        (4, 0, 8, 4),
+        (4, 2, 4, 0),
+        (2, 0, 4, 2),
+        (2, 1, 2, 0),
+        (1, 0, 2, 1),
+    ] {
+        let cols = (w + p.0 - 1 - p.1) / p.0
+        let rows = (w + p.2 - 1 - p.3) / p.2
+        if cols > 0 && rows > 0 {
+            raw_len += rows * (cols * 4 + 1)
+        }
+    }
+    let idat = flate::zlib::compress(&vec![0u8; raw_len], 1)
+    let mut png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    png_chunk(&mut png, b"IHDR", &[0, 0, 3, 0xe8, 0, 0, 3, 0xe8, 8, 6, 0, 0, 1])
+    png_chunk(&mut png, b"IDAT", &idat)
+    png_chunk(&mut png, b"IEND", &[])
+    // 4 MB of pixels plus 4 MB of inflated rows do not fit in 6 MB.
+    let mut limits = pkg::Limits::new()
+    limits.max_alloc = Some(6000000)
+    match pkg::png::decode(&png, &limits) {
+        Err(ImageError::Limits(_)) => {}
+        other => panic(&format("expected a limits error, got {:?}", other.is_ok()))
+    }
+    limits.max_alloc = Some(9000000)
+    assert(pkg::png::decode(&png, &limits).is_ok(), "fits in 9 MB")
+}
+
+/// A converted (palette) non-interlaced PNG's pixel buffer is charged to `max_alloc`.
+#[test]
+fn converted_png_buffer_counts_against_max_alloc() {
+    let idat = flate::zlib::compress(&vec![0u8; 1000 * 1001], 1)
+    let mut png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    png_chunk(&mut png, b"IHDR", &[0, 0, 3, 0xe8, 0, 0, 3, 0xe8, 8, 3, 0, 0, 0])
+    png_chunk(&mut png, b"PLTE", &[1, 2, 3])
+    png_chunk(&mut png, b"IDAT", &idat)
+    png_chunk(&mut png, b"IEND", &[])
+    // the 3 MB of RGB pixels plus the inflated window do not fit in exactly 3 MB.
+    let mut limits = pkg::Limits::new()
+    limits.max_alloc = Some(3000000)
+    match pkg::png::decode(&png, &limits) {
+        Err(ImageError::Limits(_)) => {}
+        other => panic(&format("expected a limits error, got {:?}", other.is_ok()))
+    }
+    limits.max_alloc = Some(9000000)
+    assert(pkg::png::decode(&png, &limits).is_ok(), "fits in 9 MB")
+}

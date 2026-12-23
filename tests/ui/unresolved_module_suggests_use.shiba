@@ -1,0 +1,5 @@
+fn main() {
+    let a = env::args() //~ E0409 2:13
+    //~ fix: use std::env
+    //~ fix-ok
+}

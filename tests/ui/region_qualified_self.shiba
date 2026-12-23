@@ -1,0 +1,165 @@
+// A qualified path's written types pin the item's: `<H<'static> as R>::r`
+// takes `&H<'static>`, so passing `&H<'a>` needs `'a: 'static` (rustc E0521).
+// Lifetimes the path leaves out (`H`, `H<'_>`, `_`) are inferred.
+struct H<'a> { s: &'a str }
+
+trait R {
+    fn r(&self) -> usize
+}
+
+impl<'a> R for H<'a> {
+    fn r(&self) -> usize { self.s.len() }
+}
+
+impl<'a> H<'a> {
+    fn get(&self) -> usize { self.s.len() }
+    fn me(&self) -> usize { <Self as R>::r(self) }
+}
+
+trait P<'b> {
+    fn p(&self) -> &'b str
+}
+
+impl<'a> P<'a> for H<'a> {
+    fn p(&self) -> &'a str { self.s }
+}
+
+trait Pick {
+    fn pick(a: Self, b: Self) -> Self
+}
+
+impl<T> Pick for Vec<T> {
+    fn pick(a: Self, _b: Self) -> Self { a }
+}
+
+struct W<'a, T> { s: &'a str, t: T }
+//~ W0006 35:29
+//~ fix: 
+
+impl<'a, T> W<'a, T> {
+    fn get(&self) -> usize { self.s.len() }
+}
+
+trait Mk {
+    fn mk() -> usize
+}
+
+impl<'a> Mk for H<'a> {
+    fn mk() -> usize { 7 }
+}
+
+fn bad_trait<'a>(h: &H<'a>) -> usize {
+    <H<'static> as R>::r(h)
+//~ E0805 52:5
+}
+
+fn bad_inherent<'a>(h: &H<'a>) -> usize {
+    <H<'static>>::get(h)
+//~ E0805 57:5
+}
+
+fn bad_turbofish<'a>(h: &H<'a>) -> usize {
+    H::<'static>::get(h)
+//~ E0805 62:5
+}
+
+// The trait's lifetime is invariant: `H<'a>: P<'b>` needs `'a == 'b`.
+fn bad_longer<'a: 'b, 'b>(h: &H<'a>) -> &'b str {
+    <H<'a> as P<'b>>::p(h)
+//~ E0805 68:5
+}
+
+fn bad_shorter<'a, 'b: 'a>(h: &H<'b>) -> &'a str {
+    <H<'b> as P<'a>>::p(h)
+//~ E0805 73:5
+}
+
+fn bad_value<'a>(h: &H<'a>) -> usize {
+    let f = <H<'static> as R>::r
+//~ E0805 78:13
+    f(h)
+}
+
+fn bad_reified<'a>(h: &H<'a>) -> usize {
+    let g: fn(&H<'a>) -> usize = <H<'static> as R>::r
+//~ E0805 84:34
+    g(h)
+}
+
+fn bad_inner<'a, 'b>(x: Vec<&'a str>, y: Vec<&'b str>) -> usize {
+    <Vec<&'a str> as Pick>::pick(x, y).len()
+//~ E0805 90:5
+}
+
+fn bad_unrelated<'a, 'b>(h: &H<'a>) -> usize {
+    <H<'b> as R>::r(h)
+//~ E0805 95:5
+}
+
+fn bad_local() -> usize {
+    let s = String::from("x")
+    <H<'static> as R>::r(&H { s: &s })
+//~ E0805 101:34
+}
+
+// An inherent impl's type argument, written with a lifetime.
+fn bad_impl_arg<'a>(w: &W<'a, &'a str>) -> usize {
+    <W<'_, &'static str>>::get(w)
+//~ E0805 107:5
+}
+
+fn bad_vec<'a>(x: Vec<&'a str>) -> usize {
+    Vec::<&'static str>::len(&x)
+//~ E0805 112:5
+}
+
+// Accepted: the nearest sound programs.
+fn ok_same<'a>(h: &H<'a>) -> usize {
+    <H<'a> as R>::r(h)
+}
+
+fn ok_static(h: &H<'static>) -> usize {
+    <H<'static> as R>::r(h) + <H<'static>>::get(h) + H::<'static>::get(h)
+}
+
+fn ok_hole<'a, 'b>(x: Vec<&'a str>, y: Vec<&'b str>) -> usize {
+    <Vec<_> as Pick>::pick(x, y).len()
+}
+//~ E0805 126:5
+
+fn ok_no_self() -> usize {
+    <H<'static> as Mk>::mk()
+}
+
+fn ok_elided<'a>(h: &H<'a>) -> usize {
+    <H<'_> as R>::r(h) + <H as R>::r(h)
+}
+
+fn ok_equal<'a: 'b, 'b>(h: &H<'a>) -> &'b str {
+    <H<'b> as P<'b>>::p(h)
+}
+
+fn ok_shorter<'a: 'b, 'b>(h: &H<'a>) -> usize {
+    <H<'b> as R>::r(h)
+}
+
+fn ok_impl_arg(w: &W<'_, &'static str>, x: Vec<&'static str>) -> usize {
+    <W<'_, &'static str>>::get(w) + Vec::<&'static str>::len(&x) + <W<'_, _>>::get(w)
+}
+
+fn ok_generic<T: R>(t: &T) -> usize {
+//~ W0006 150:16
+//~ fix: 
+    <T as R>::r(t)
+}
+
+fn main() {
+    let s = String::from("abc")
+    let h = H { s: &s }
+    let st = H { s: "xy" }
+    let n = ok_same(&h) + ok_static(&st) + ok_no_self() + ok_elided(&h) + ok_shorter(&h)
+    let w = W { s: "w", t: "t" }
+    let k = ok_impl_arg(&w, vec!["v"]) + w.t.len()
+    let m = k + ok_hole(vec!["a"], vec![&s[..]]) + ok_generic(&h) + h.me()
+    println("{n} {m} {} {}", ok_equal(&h), bad_trait(&st))
+}

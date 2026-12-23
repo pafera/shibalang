@@ -1,0 +1,1165 @@
+// ! WebP goldens from the real `image` 0.25.10 (fixtures/webp.json, made by tools/golden_webp.rs
+// ! from fixtures/inputs/webp/), fuzz mutations of them, and the ports of image-webp 0.2.4's
+// ! unit tests that need no files.
+use std::fs
+use std::json
+
+use pkg::DynamicImage
+use pkg::FilterType
+use pkg::ImageError
+use pkg::load_from_memory
+use pkg::unit_tests::golden_mismatches
+use pkg::webp::arith::Bd
+use pkg::webp::extended
+use pkg::webp::lossless::Br
+use pkg::webp::vp8
+use pkg::webp::yuv
+
+/// The xorshift64 random stream.
+struct Rng { state: u64 }
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.state
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.state = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    digest::to_hex(&digest::sha256::sha256(bytes))
+}
+
+fn flip(rng: &mut Rng, data: &mut Vec<u8>, lo: usize) {
+    let pos = lo + rng.below(data.len() - lo)
+    let bit = rng.below(8)
+    data[pos] = data[pos] ^ (1u8 << bit)
+}
+
+/// The fuzz mutation of a valid lossy WebP `base` (the same call order as tools/common.rs).
+fn mutate_webp(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let len = data.len()
+    let kind = rng.below(8)
+    if kind == 0 {
+        let k = 1 + rng.below(3)
+        for _ in 0..k {
+            flip(rng, &mut data, 0)
+        }
+    } else if kind == 1 {
+        let n = 1 + rng.below(len - 1)
+        data.truncate(n)
+    } else if kind == 2 {
+        let field = rng.below(3)
+        if field < 2 {
+            let off = if field == 0 {
+                4
+            } else {
+                16
+            }
+            let val = if rng.below(2) == 0 {
+                (rng.next() & 4294967295) as u32
+            } else {
+                rng.below(2 * len) as u32
+            }
+            data[off] = val as u8
+            data[off + 1] = (val >> 8) as u8
+            data[off + 2] = (val >> 16) as u8
+            data[off + 3] = (val >> 24) as u8
+        } else {
+            let p = rng.below(len) as u32
+            let old = data[20] as u32 | ((data[21] as u32) << 8) | ((data[22] as u32) << 16)
+            let tag = (old & 31) | (p << 5)
+            data[20] = tag as u8
+            data[21] = (tag >> 8) as u8
+            data[22] = (tag >> 16) as u8
+        }
+    } else if kind == 3 {
+        let k = 1 + rng.below(4)
+        for _ in 0..k {
+            let pos = rng.below(data.len())
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else if kind == 4 {
+        flip(rng, &mut data, 30)
+    } else if kind == 5 {
+        let k = 1 + rng.below(2)
+        for _ in 0..k {
+            flip(rng, &mut data, 20)
+        }
+    } else if kind == 6 {
+        let start = 23 + rng.below(len - 23)
+        let n = (1 + rng.below(40)).min(len - start)
+        for i in 0..n {
+            data[start + i] = (rng.next() & 255) as u8
+        }
+    } else {
+        let n = (1 + rng.below(24)).min(len - 23)
+        for i in 0..n {
+            data[23 + i] = (rng.next() & 255) as u8
+        }
+    }
+    data
+}
+
+/// What a decode gave: `err:<text>` or `ok:<variant> <w>x<h> <samples> <rgba>`.
+fn summary(r: &Result<DynamicImage, ImageError>, rgba: bool) -> String {
+    match r {
+        Err(e) => format("err:{e}")
+        Ok(img) => {
+            let mut s = format(
+                "ok:{:?} {}x{} {}",
+                img.color_type(),
+                img.width(),
+                img.height(),
+                sha_hex(&img.sample_bytes()),
+            )
+            if rgba {
+                s = format("{s} {}", sha_hex(&img.to_rgba8().data))
+            }
+            s
+        }
+    }
+}
+
+fn golden_summary(c: &json::Value, rgba: bool) -> String {
+    match c.get("variant") {
+        Some(v) => {
+            let mut s = format(
+                "ok:{} {}x{} {}",
+                v.as_str().unwrap(),
+                c.get("w").unwrap().as_i64().unwrap(),
+                c.get("h").unwrap().as_i64().unwrap(),
+                c.get("samples").unwrap().as_str().unwrap(),
+            )
+            if rgba {
+                s = format("{s} {}", c.get("rgba").unwrap().as_str().unwrap())
+            }
+            s
+        }
+        None => match c.get("err") {
+            Some(e) => format("err:{}", e.as_str().unwrap())
+            None => "panic".to_string()
+        }
+    }
+}
+
+fn load_golden() -> json::Value {
+    load_golden_at("fixtures/webp.json")
+}
+
+fn load_golden_at(path: &str) -> json::Value {
+    json::parse(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn webp_goldens_match() {
+    let doc = load_golden()
+    let bad = golden_mismatches(&doc, "fixtures/inputs/webp")
+    for b in &bad {
+        println("{b}")
+    }
+    assert(bad.len() == 0, "golden mismatches")
+}
+
+/// Error-text differences on fuzz inputs accepted so far (target 0).
+const FUZZ_TEXT_MISMATCHES: usize = 0
+
+fn load_bases(doc: &json::Value) -> (Vec<String>, Vec<Vec<u8>>) {
+    load_bases_in(doc, "fixtures/inputs/webp")
+}
+
+fn load_bases_in(doc: &json::Value, dir: &str) -> (Vec<String>, Vec<Vec<u8>>) {
+    let names = doc.get("fuzz_bases").unwrap().as_array().unwrap()
+    let mut n: Vec<String> = Vec::new()
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for x in names {
+        n.push(x.as_str().unwrap().to_string())
+        bases.push(fs::read(&format("{dir}/{}", x.as_str().unwrap())).unwrap())
+    }
+    (n, bases)
+}
+
+#[test]
+fn webp_fuzz_mutations_match() {
+    let doc = load_golden()
+    let (names, bases) = load_bases(&doc)
+    let fuzz = doc.get("fuzz").unwrap().as_array().unwrap()
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut hard = 0
+    let mut text = 0
+    for (i, rec) in fuzz.iter().enumerate() {
+        let b = rng.below(bases.len())
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let data = mutate_webp(&mut rng, &bases[b])
+        let want = golden_summary(rec, false)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&load_from_memory(&data), false)
+        if have != want {
+            let both_err = have.starts_with("err:") && want.starts_with("err:")
+            if both_err {
+                text += 1
+                println("fuzz #{i} (base {}): text: got {have}, want {want}", names[b])
+            } else {
+                hard += 1
+                println("fuzz #{i} (base {}): got {have}, want {want}", names[b])
+            }
+        }
+    }
+    println("webp fuzz: {hard} pixel/kind mismatches, {text} error-text mismatches")
+    assert(hard == 0, "fuzz pixel or kind mismatches")
+    assert(text == FUZZ_TEXT_MISMATCHES, "fuzz error-text mismatches")
+}
+
+/// Random bytes over the whole first partition (tools/common.rs `randomize_first_partition`).
+fn randomize_first_partition(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let tag = data[20] as usize | ((data[21] as usize) << 8) | ((data[22] as usize) << 16)
+    let end = (30 + (tag >> 5)).min(data.len())
+    for i in 30..end {
+        data[i] = (rng.next() & 255) as u8
+    }
+    data
+}
+
+/// Random frame headers and modes: replays the generator's draws, checks the last of each.
+#[test]
+fn webp_header_fuzz_match() {
+    let doc = load_golden()
+    let (names, bases) = load_bases(&doc)
+    let hdr = doc.get("hdr").unwrap().as_array().unwrap()
+    let mut small: Vec<usize> = Vec::new()
+    for (i, b) in bases.iter().enumerate() {
+        if b.len() <= 3000 {
+            small.push(i)
+        }
+    }
+    let mut rng = Rng { state: 2685821657736338717 }
+    let mut hard = 0
+    let mut ok = 0
+    for (i, rec) in hdr.iter().enumerate() {
+        let b = small[rng.below(small.len())]
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let skip = rec.get("skip").unwrap().as_i64().unwrap()
+        let mut data = randomize_first_partition(&mut rng, &bases[b])
+        for _ in 0..skip {
+            data = randomize_first_partition(&mut rng, &bases[b])
+        }
+        let want = golden_summary(rec, false)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&load_from_memory(&data), false)
+        if have.starts_with("ok:") {
+            ok += 1
+        }
+        if have != want {
+            hard += 1
+            println("hdr #{i} (base {}): got {have}, want {want}", names[b])
+        }
+    }
+    println("webp header fuzz: {hard} mismatches, {ok} decoded")
+    assert(hard == 0, "header fuzz mismatches")
+}
+
+#[test]
+fn webp_fuzz_no_panic_5000_mutations() {
+    let doc = load_golden()
+    let (_, bases) = load_bases(&doc)
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut ok = 0
+    for _ in 0..5000 {
+        let b = rng.below(bases.len())
+        let data = mutate_webp(&mut rng, &bases[b])
+        if load_from_memory(&data).is_ok() {
+            ok += 1
+        }
+    }
+    println("webp fuzz no-panic: {ok} of 5000 decoded")
+}
+
+/// Throughput line; asserts only under `SHIBA_BENCH=1`.
+fn bench_report(label: &str, mbytes: f64, secs: f64, floor: f64) {
+    let rate = mbytes / secs
+    println("bench {label}: {rate:.1} MB/s ({secs:.3} s)")
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(rate >= floor, "throughput below the floor")
+    }
+}
+
+#[test]
+fn bench_webp_decode_1568x784() {
+    for name in ["photo_1568x784_q80.webp", "photo_hi_1568x784_q85.webp"] {
+        let bytes = fs::read(&format("fixtures/inputs/webp/{name}")).unwrap()
+        let mut best = 1000.0
+        for _ in 0..5 {
+            let start = std::time::Instant::now()
+            let img = load_from_memory(&bytes).unwrap()
+            let secs = start.elapsed().as_secs_f64()
+            assert_eq(img.width(), 1568)
+            if secs < best {
+                best = secs
+            }
+        }
+        bench_report(&format("webp decode {name} (output MB)"), 3.5, best, 5.0)
+    }
+}
+
+// ---- ports of image-webp 0.2.4's unit tests that need no files ----
+/// `decoder.rs`: `add_with_overflow_size` (must not panic).
+#[test]
+fn add_with_overflow_size() {
+    let bytes: Vec<u8> = vec![
+        0x52,
+        0x49,
+        0x46,
+        0x46,
+        0xaf,
+        0x37,
+        0x80,
+        0x47,
+        0x57,
+        0x45,
+        0x42,
+        0x50,
+        0x6c,
+        0x64,
+        0x00,
+        0x00,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xfb,
+        0x7e,
+        0x73,
+        0x00,
+        0x06,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x05,
+        0x00,
+        0x00,
+        0x00,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x40,
+        0xfb,
+        0xff,
+        0xff,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x65,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x62,
+        0x00,
+        0x10,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x49,
+        0x49,
+        0x54,
+        0x55,
+        0x50,
+        0x4c,
+        0x54,
+        0x59,
+        0x50,
+        0x45,
+        0x33,
+        0x37,
+        0x44,
+        0x4d,
+        0x46,
+    ]
+    assert(load_from_memory(&bytes).is_err(), "bad chunk")
+}
+
+fn red_webp(w: u8) -> Vec<u8> {
+    vec![
+        0x52,
+        0x49,
+        0x46,
+        0x46,
+        0x3c,
+        0x00,
+        0x00,
+        0x00,
+        0x57,
+        0x45,
+        0x42,
+        0x50,
+        0x56,
+        0x50,
+        0x38,
+        0x20,
+        0x30,
+        0x00,
+        0x00,
+        0x00,
+        0xd0,
+        0x01,
+        0x00,
+        0x9d,
+        0x01,
+        0x2a,
+        w,
+        0x00,
+        w,
+        0x00,
+        0x02,
+        0x00,
+        0x34,
+        0x25,
+        0xa0,
+        0x02,
+        0x74,
+        0xba,
+        0x01,
+        0xf8,
+        0x00,
+        0x03,
+        0xb0,
+        0x00,
+        0xfe,
+        0xf0,
+        0xc4,
+        0x0b,
+        0xff,
+        0x20,
+        0xb9,
+        0x61,
+        0x75,
+        0xc8,
+        0xd7,
+        0xff,
+        0x20,
+        0x3f,
+        0xe4,
+        0x07,
+        0xfc,
+        0x80,
+        0xff,
+        0xf8,
+        0xf2,
+        0x00,
+        0x00,
+        0x00,
+    ]
+}
+
+fn assert_single_color(w: u8) {
+    let img = load_from_memory(&red_webp(w)).unwrap()
+    let data = img.sample_bytes()
+    assert_eq(data.len(), w as usize * w as usize * 3)
+    for px in 1..w as usize * w as usize {
+        assert_eq(data[px * 3..px * 3 + 3].to_vec(), data[0..3].to_vec())
+    }
+}
+
+/// `decoder.rs`: `decode_2x2_single_color_image`.
+#[test]
+fn decode_2x2_single_color_image() {
+    assert_single_color(2)
+}
+
+/// `decoder.rs`: `decode_3x3_single_color_image` (an odd pixel tail).
+#[test]
+fn decode_3x3_single_color_image() {
+    assert_single_color(3)
+}
+
+/// `vp8_arithmetic_decoder.rs`: `test_arithmetic_decoder_hello_short`.
+#[test]
+fn test_arithmetic_decoder_hello_short() {
+    let mut d = Bd::new(b"hel".to_vec())
+    assert_eq(d.flag(), false)
+    assert_eq(d.get(10), true)
+    assert_eq(d.get(250), false)
+    assert_eq(d.lit(1), 1)
+    assert_eq(d.lit(3), 5)
+    assert_eq(d.lit(8), 64)
+    assert_eq(d.lit(8), 185)
+    assert(!d.eof, "past the end")
+}
+
+/// `vp8_arithmetic_decoder.rs`: `test_arithmetic_decoder_hello_long`.
+#[test]
+fn test_arithmetic_decoder_hello_long() {
+    let mut d = Bd::new(b"hello world".to_vec())
+    assert_eq(d.flag(), false)
+    assert_eq(d.get(10), true)
+    assert_eq(d.get(250), false)
+    assert_eq(d.lit(1), 1)
+    assert_eq(d.lit(3), 5)
+    assert_eq(d.lit(8), 64)
+    assert_eq(d.lit(8), 185)
+    assert_eq(d.lit(8), 31)
+    assert(!d.eof, "past the end")
+}
+
+/// `vp8_arithmetic_decoder.rs`: `test_arithmetic_decoder_uninit`.
+#[test]
+fn test_arithmetic_decoder_uninit() {
+    let mut d = Bd::uninit()
+    let _ = d.flag()
+    assert(d.eof, "uninit decoder must be past the end")
+}
+
+/// `vp8.rs`: `test_avg2`.
+#[test]
+fn test_avg2() {
+    for i in 0u32..256 {
+        for j in 0u32..256 {
+            assert_eq(vp8::avg2(i as u8, j as u8) as u32, (i + j + 1) / 2)
+        }
+    }
+}
+
+/// `vp8.rs`: `test_avg2_specific`.
+#[test]
+fn test_avg2_specific() {
+    assert_eq(vp8::avg2(255, 255), 255)
+    assert_eq(vp8::avg2(1, 1), 1)
+    assert_eq(vp8::avg2(2, 1), 2)
+}
+
+/// `vp8.rs`: `test_avg3` (every i, j and k).
+#[test]
+fn test_avg3() {
+    for i in 0u32..256 {
+        for j in 0u32..256 {
+            for k in 0u32..256 {
+                assert_eq(vp8::avg3(i as u8, j as u8, k as u8) as u32, (i + 2 * j + k + 2) / 4)
+            }
+        }
+    }
+}
+
+/// `vp8.rs`: `test_edge_pixels`.
+#[test]
+fn test_edge_pixels() {
+    let im: Vec<u8> = vec![
+        5,
+        6,
+        7,
+        8,
+        9,
+        4,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+    ]
+    assert_eq(vp8::edge_pixels(&im, 1, 1, 5).to_vec(), vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9])
+}
+
+/// `vp8.rs`: `test_top_pixels`.
+#[test]
+fn test_top_pixels() {
+    let mut im: Vec<u8> = vec![0; 64]
+    for i in 0..8 {
+        im[i] = i as u8 + 1
+    }
+    assert_eq(vp8::top_pixels(&im, 0, 1, 8).to_vec(), vec![1u8, 2, 3, 4, 5, 6, 7, 8])
+}
+
+/// `vp8.rs`: `test_add_residue`.
+#[test]
+fn test_add_residue() {
+    let mut p: Vec<u8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    let r: Vec<i32> = vec![-1, -2, -3, -4, 250, 249, 248, 250, -10, -18, -192, -17, -3, 15, 18, 9]
+    vp8::add_residue(&mut p, &r, 0, 0, 0, 4)
+    assert_eq(p, vec![0u8, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 10, 29, 33, 25])
+}
+
+/// `vp8.rs`: `test_predict_bhepred`.
+#[test]
+fn test_predict_bhepred() {
+    let mut im: Vec<u8> = vec![
+        5,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+    ]
+    vp8::predict_bhepred(&mut im, 1, 1, 5)
+    let want: Vec<u8> = vec![
+        5,
+        0,
+        0,
+        0,
+        0,
+        4,
+        4,
+        4,
+        4,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1,
+        1,
+        1,
+        1,
+        1,
+    ]
+    assert_eq(im, want)
+}
+
+/// `vp8.rs`: `test_predict_brdpred`.
+#[test]
+fn test_predict_brdpred() {
+    let mut im: Vec<u8> = vec![
+        5,
+        6,
+        7,
+        8,
+        9,
+        4,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+    ]
+    vp8::predict_brdpred(&mut im, 1, 1, 5)
+    let want: Vec<u8> = vec![
+        5,
+        6,
+        7,
+        8,
+        9,
+        4,
+        5,
+        6,
+        7,
+        8,
+        3,
+        4,
+        5,
+        6,
+        7,
+        2,
+        3,
+        4,
+        5,
+        6,
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert_eq(im, want)
+}
+
+/// `vp8.rs`: `test_predict_bldpred`.
+#[test]
+fn test_predict_bldpred() {
+    let mut im: Vec<u8> = vec![0; 72]
+    for i in 0..8 {
+        im[i] = i as u8 + 1
+    }
+    vp8::predict_bldpred(&mut im, 0, 1, 8)
+    let want: Vec<(usize, u8)> = vec![
+        (8, 2),
+        (9, 3),
+        (10, 4),
+        (11, 5),
+        (16, 3),
+        (17, 4),
+        (18, 5),
+        (19, 6),
+        (24, 4),
+        (25, 5),
+        (26, 6),
+        (27, 7),
+        (32, 5),
+        (33, 6),
+        (34, 7),
+        (35, 8),
+    ]
+    for (i, v) in &want {
+        assert_eq(im[*i], *v)
+    }
+}
+
+/// `vp8.rs`: `test_predict_bvepred`.
+#[test]
+fn test_predict_bvepred() {
+    let mut im: Vec<u8> = vec![0; 81]
+    for i in 0..9 {
+        im[i] = i as u8 + 1
+    }
+    vp8::predict_bvepred(&mut im, 1, 1, 9)
+    for r in 0..4 {
+        for c in 0..4 {
+            assert_eq(im[10 + r * 9 + c], c as u8 + 2)
+        }
+    }
+}
+
+/// `yuv.rs`: `test_fancy_grid`.
+#[test]
+fn test_fancy_grid() {
+    let y: Vec<u8> = vec![77, 162, 202, 185, 28, 13, 199, 182, 135, 147, 164, 135, 66, 27, 171, 130]
+    let u: Vec<u8> = vec![34, 101, 123, 163]
+    let v: Vec<u8> = vec![97, 167, 149, 23]
+    let mut rgb: Vec<u8> = vec![0; 48]
+    yuv::fill_rgb(&mut rgb, 3, &y, &u, &v, 4, 4, 4)
+    let uu: Vec<u8> = vec![
+        34,
+        51,
+        84,
+        101,
+        56,
+        71,
+        101,
+        117,
+        101,
+        112,
+        136,
+        148,
+        123,
+        133,
+        153,
+        163,
+    ]
+    let vv: Vec<u8> = vec![
+        97,
+        115,
+        150,
+        167,
+        110,
+        115,
+        126,
+        131,
+        136,
+        117,
+        78,
+        59,
+        149,
+        118,
+        55,
+        23,
+    ]
+    let mut want: Vec<u8> = vec![0; 48]
+    for i in 0..16 {
+        want[i * 3] = yuv::yuv_to_r(y[i], vv[i])
+        want[i * 3 + 1] = yuv::yuv_to_g(y[i], uu[i], vv[i])
+        want[i * 3 + 2] = yuv::yuv_to_b(y[i], uu[i])
+    }
+    assert_eq(rgb, want)
+}
+
+/// `yuv.rs`: `test_yuv_conversions`.
+#[test]
+fn test_yuv_conversions() {
+    assert_eq(yuv::yuv_to_r(203, 42), 80)
+    assert_eq(yuv::yuv_to_g(203, 40, 42), 255)
+    assert_eq(yuv::yuv_to_b(203, 40), 40)
+}
+
+// ---- Lossless, alpha, extended, animated (fixtures/webp_ll.json, tools/golden_webp_ll.rs) ----
+fn put32(data: &mut Vec<u8>, off: usize, val: u32) {
+    data[off] = val as u8
+    data[off + 1] = (val >> 8) as u8
+    data[off + 2] = (val >> 16) as u8
+    data[off + 3] = (val >> 24) as u8
+}
+
+/// The chunk-header offsets the decoder's chunk walk finds.
+fn chunk_offsets(d: &Vec<u8>) -> Vec<usize> {
+    let mut v: Vec<usize> = Vec::new()
+    let mut p = 12usize
+    while p + 8 <= d.len() {
+        v.push(p)
+        let s = d[p + 4] as usize | ((d[p + 5] as usize) << 8) | ((d[p + 6] as usize) << 16) |
+            ((d[p + 7] as usize) << 24)
+        p += 8 + s + (s & 1)
+    }
+    v
+}
+
+fn rand_len(rng: &mut Rng, len: usize) -> u32 {
+    if rng.below(2) == 0 {
+        (rng.next() & 4294967295) as u32
+    } else {
+        rng.below(2 * len) as u32
+    }
+}
+
+/// The fuzz mutation of a lossless / extended WebP (tools/common.rs `mutate_ll`).
+fn mutate_ll(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let len = data.len()
+    let kind = rng.below(9)
+    if kind == 0 {
+        let k = 1 + rng.below(3)
+        for _ in 0..k {
+            flip(rng, &mut data, 0)
+        }
+    } else if kind == 1 {
+        let n = 1 + rng.below(len - 1)
+        data.truncate(n)
+    } else if kind == 2 {
+        let off = if rng.below(2) == 0 {
+            4
+        } else {
+            16
+        }
+        let val = rand_len(rng, len)
+        put32(&mut data, off, val)
+    } else if kind == 3 {
+        let k = 1 + rng.below(4)
+        for _ in 0..k {
+            let pos = rng.below(data.len())
+            data[pos] = (rng.next() & 255) as u8
+        }
+    } else if kind == 4 {
+        let hi = len.min(84)
+        let pos = 20 + rng.below(hi - 20)
+        let bit = rng.below(8)
+        data[pos] = data[pos] ^ (1u8 << bit)
+    } else if kind == 5 {
+        let start = 20 + rng.below(len - 20)
+        let n = (1 + rng.below(40)).min(len - start)
+        for i in 0..n {
+            data[start + i] = (rng.next() & 255) as u8
+        }
+    } else if kind == 6 {
+        let n = (1 + rng.below(24)).min(len - 20)
+        for i in 0..n {
+            data[20 + i] = (rng.next() & 255) as u8
+        }
+    } else if kind == 7 {
+        flip(rng, &mut data, 84.min(len - 1))
+    } else {
+        let offs = chunk_offsets(&data)
+        let c = offs[rng.below(offs.len())]
+        let val = rand_len(rng, len)
+        put32(&mut data, c + 4, val)
+    }
+    data
+}
+
+/// Random bytes over the entropy setup of a plain VP8L file.
+fn randomize_ll_header(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    let n = (1 + rng.below(32)).min(data.len() - 25)
+    for i in 0..n {
+        data[25 + i] = (rng.next() & 255) as u8
+    }
+    data
+}
+
+const LL_DIR: &str = "fixtures/inputs/webp_ll"
+
+const LL_JSON: &str = "fixtures/webp_ll.json"
+
+/// Error-text differences on the lossless fuzz inputs (target 0).
+const LL_FUZZ_TEXT_MISMATCHES: usize = 0
+
+#[test]
+fn webp_ll_goldens_match() {
+    let doc = load_golden_at(LL_JSON)
+    let bad = golden_mismatches(&doc, LL_DIR)
+    for b in &bad {
+        println("{b}")
+    }
+    assert(bad.len() == 0, "golden mismatches")
+}
+
+#[test]
+fn webp_ll_fuzz_mutations_match() {
+    let doc = load_golden_at(LL_JSON)
+    let (names, bases) = load_bases_in(&doc, LL_DIR)
+    let fuzz = doc.get("fuzz").unwrap().as_array().unwrap()
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut hard = 0
+    let mut text = 0
+    let mut ok = 0
+    for (i, rec) in fuzz.iter().enumerate() {
+        let b = rng.below(bases.len())
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let data = mutate_ll(&mut rng, &bases[b])
+        let want = golden_summary(rec, false)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&load_from_memory(&data), false)
+        if have.starts_with("ok:") {
+            ok += 1
+        }
+        if have != want {
+            let both_err = have.starts_with("err:") && want.starts_with("err:")
+            if both_err {
+                text += 1
+                println("fuzz #{i} (base {}): text: got {have}, want {want}", names[b])
+            } else {
+                hard += 1
+                println("fuzz #{i} (base {}): got {have}, want {want}", names[b])
+            }
+        }
+    }
+    println(
+        "webp ll fuzz: {hard} pixel/kind mismatches, {text} error-text mismatches, {ok} decoded",
+    )
+    assert(hard == 0, "fuzz pixel or kind mismatches")
+    assert(text == LL_FUZZ_TEXT_MISMATCHES, "fuzz error-text mismatches")
+}
+
+/// Random entropy setups: replays the generator's draws, checks the last of each.
+#[test]
+fn webp_ll_header_fuzz_match() {
+    let doc = load_golden_at(LL_JSON)
+    let (names, bases) = load_bases_in(&doc, LL_DIR)
+    let hdr = doc.get("hdr").unwrap().as_array().unwrap()
+    let mut small: Vec<usize> = Vec::new()
+    for (i, b) in bases.iter().enumerate() {
+        if &b[12..16] == b"VP8L" && b.len() <= 3000 && b.len() > 40 {
+            small.push(i)
+        }
+    }
+    let mut rng = Rng { state: 2685821657736338717 }
+    let mut hard = 0
+    let mut ok = 0
+    for (i, rec) in hdr.iter().enumerate() {
+        let b = small[rng.below(small.len())]
+        assert_eq(b as i64, rec.get("b").unwrap().as_i64().unwrap())
+        let skip = rec.get("skip").unwrap().as_i64().unwrap()
+        let mut data = randomize_ll_header(&mut rng, &bases[b])
+        for _ in 0..skip {
+            data = randomize_ll_header(&mut rng, &bases[b])
+        }
+        let want = golden_summary(rec, false)
+        if want == "panic" {
+            continue
+        }
+        let have = summary(&load_from_memory(&data), false)
+        if have.starts_with("ok:") {
+            ok += 1
+        }
+        if have != want {
+            hard += 1
+            println("hdr #{i} (base {}): got {have}, want {want}", names[b])
+        }
+    }
+    println("webp ll header fuzz: {hard} mismatches, {ok} decoded")
+    assert(hard == 0, "header fuzz mismatches")
+}
+
+#[test]
+fn webp_ll_fuzz_no_panic_5000_mutations() {
+    let doc = load_golden_at(LL_JSON)
+    let (_, bases) = load_bases_in(&doc, LL_DIR)
+    let mut rng = Rng { state: 11400714819323198485 }
+    let mut ok = 0
+    for i in 0..5000 {
+        let b = rng.below(bases.len())
+        let data = if i % 5 == 4 {
+            randomize_ll_header(&mut rng, &bases[b])
+        } else {
+            mutate_ll(&mut rng, &bases[b])
+        }
+        if load_from_memory(&data).is_ok() {
+            ok += 1
+        }
+    }
+    println("webp ll fuzz no-panic: {ok} of 5000 decoded")
+}
+
+#[test]
+fn bench_webp_lossless_decode() {
+    for name in ["bench_ll_ui_1568x784.webp", "ll_photo_200x150_m6.webp", "ll_ui_400x300.webp"] {
+        let bytes = fs::read(&format("{LL_DIR}/{name}")).unwrap()
+        let mut best = 1000.0
+        let mut w = 0
+        let mut h = 0
+        for _ in 0..5 {
+            let start = std::time::Instant::now()
+            let img = load_from_memory(&bytes).unwrap()
+            let secs = start.elapsed().as_secs_f64()
+            w = img.width()
+            h = img.height()
+            if secs < best {
+                best = secs
+            }
+        }
+        bench_report(
+            &format("webp lossless decode {name} (output MB)"),
+            (w * h * 3) as f64 / 1000000.0,
+            best,
+            5.0,
+        )
+    }
+}
+
+// ---- ports of image-webp 0.2.4's unit tests (lossless.rs, alpha_blending.rs) ----
+#[test]
+fn bit_read_test() {
+    // 10011100 01000001 11100001
+    let mut r = Br::new(vec![0x9C, 0x41, 0xE1])
+    assert_eq(r.read_bits(3), 4)
+    assert_eq(r.read_bits(2), 3)
+    assert_eq(r.read_bits(6), 12)
+    assert_eq(r.read_bits(10), 40)
+    assert_eq(r.read_bits(3), 7)
+    assert_eq(r.err, 0)
+}
+
+#[test]
+fn bit_read_error_test() {
+    // 01101010
+    let mut r = Br::new(vec![0x6A])
+    assert_eq(r.read_bits(3), 2)
+    assert_eq(r.read_bits(5), 13)
+    assert_eq(r.err, 0)
+    let _ = r.read_bits(4)
+    assert_eq(r.err, 1)
+}
+
+/// `do_alpha_blending_reference` of the crate, in f64.
+fn blend_reference(buffer: [u8; 4], canvas: [u8; 4]) -> [u8; 4] {
+    let canvas_alpha = canvas[3] as f64
+    let buffer_alpha = buffer[3] as f64
+    let blend_alpha_f = buffer_alpha + canvas_alpha * (1.0 - buffer_alpha / 255.0)
+    let blend_alpha = blend_alpha_f as u8
+    let mut rgb: [u8; 3] = [0; 3]
+    if blend_alpha != 0 {
+        for i in 0..3 {
+            let c = canvas[i] as f64
+            let b = buffer[i] as f64
+            let val = (b * buffer_alpha + c * canvas_alpha * (1.0 - buffer_alpha / 255.0)) /
+                blend_alpha_f
+            rgb[i] = val as u8
+        }
+    }
+    [rgb[0], rgb[1], rgb[2], blend_alpha]
+}
+
+/// The crate's `alpha_blending_optimization` (ignored there for its 4 nested 244-step loops):
+/// here every 7th color and 11th alpha.
+#[test]
+fn alpha_blending_optimization() {
+    let mut r1 = 0u32
+    while r1 < 255 {
+        let mut a1 = 11u32
+        while a1 < 255 {
+            let mut r2 = 0u32
+            while r2 < 255 {
+                let mut a2 = 11u32
+                while a2 < 255 {
+                    let src = r1 | (a1 << 24)
+                    let dst = r2 | (a2 << 24)
+                    let o = extended::blend(src, dst)
+                    let opt = [o as u8, (o >> 8) as u8, (o >> 16) as u8, (o >> 24) as u8]
+                    let slow = blend_reference(
+                        [r1 as u8, 0, 0, a1 as u8],
+                        [r2 as u8, 0, 0, a2 as u8],
+                    )
+                    for i in 0..4 {
+                        let d = if opt[i] > slow[i] {
+                            opt[i] - slow[i]
+                        } else {
+                            slow[i] - opt[i]
+                        }
+                        assert(d <= 3, "blend differs from the reference by more than 3")
+                    }
+                    a2 += 11
+                }
+                r2 += 7
+            }
+            a1 += 11
+        }
+        r1 += 7
+    }
+}

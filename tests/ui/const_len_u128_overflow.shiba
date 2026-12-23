@@ -1,0 +1,18 @@
+//! `u128` arithmetic in a length still overflows past `u128::MAX` and
+//! below zero.
+fn add(_x: [(); (-1i8 as u128 + 1u128) as usize]) {}
+//~ E0703 3:17
+
+fn sub(_x: [(); (0u128 - 1u128) as usize]) {}
+//~ E0703 6:17
+
+fn mul(_x: [(); (0x80000000000000000000000000000000u128 * 2u128) as usize]) {}
+//~ E0703 9:17
+
+fn shr(_x: [(); (5u128 >> 128) as usize]) {}
+//~ E0703 12:17
+
+fn shl(_x: [(); (1u8 << 8) as usize]) {}
+//~ E0703 15:17
+
+fn main() {}

@@ -1,0 +1,310 @@
+//! `Content-Encoding: gzip` and `deflate` (zlib or raw), decoded as the body
+//! streams; only a 32 KiB window and one chunk stay in memory.
+use flate::Inflater
+use flate::Status
+use flate::crc32::Crc32
+
+/// The window a back-reference may reach, kept after the bytes are served.
+const WINDOW: usize = 32768
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(package) enum Coding {
+    Gzip
+    /// `deflate`: zlib-wrapped as RFC 9110 says, or raw as some servers send.
+    Deflate
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Header
+    Body
+    Trailer
+    Done
+}
+
+pub(package) struct Decoder {
+    coding: Coding
+    stage: Stage
+    zlib: bool
+    inflater: Inflater
+    /// Decoded bytes: the window, then what is not yet served.
+    window: Vec<u8>
+    served: usize
+    /// Header or trailer bytes collected so far.
+    pending: Vec<u8>
+    /// The last input bytes, for a trailer that starts inside them.
+    recent: Vec<u8>
+    pushed: usize
+    crc: Crc32
+    adler_a: u32
+    adler_b: u32
+    size: u64
+}
+
+impl Decoder {
+    pub(package) fn new(coding: Coding) -> Decoder {
+        Decoder {
+            coding,
+            stage: Stage::Header,
+            zlib: false,
+            inflater: Inflater::new(usize::MAX),
+            window: Vec::new(),
+            served: 0,
+            pending: Vec::new(),
+            recent: Vec::new(),
+            pushed: 0,
+            crc: Crc32::new(),
+            adler_a: 1,
+            adler_b: 0,
+            size: 0,
+        }
+    }
+    pub(package) fn is_done(&self) -> bool {
+        self.stage == Stage::Done && self.served == self.window.len()
+    }
+    /// Copies decoded bytes not yet served into `out`.
+    pub(package) fn take(&mut self, out: &mut [u8]) -> usize {
+        let mut count = self.window.len() - self.served
+        if count > out.len() {
+            count = out.len()
+        }
+        out[..count].copy_from_slice(&self.window[self.served..self.served + count])
+        self.served += count
+        // Drop what neither the reader nor a back-reference needs.
+        if self.served > 4 * WINDOW {
+            let cut = self.served - WINDOW
+            // `drain` moves once; std's `rotate_left` is O(n·k).
+            let _ = self.window.drain(..cut)
+            self.served -= cut
+        }
+        count
+    }
+    /// Decodes `input`, the next encoded bytes.
+    pub(package) fn feed(&mut self, input: &[u8]) -> Result<(), String> {
+        let mut rest = input
+        while !rest.is_empty() {
+            match self.stage {
+                Stage::Header => {
+                    let room = 512 - self.pending.len().min(512)
+                    let take = rest.len().min(room.max(1))
+                    self.pending.extend_from_slice(&rest[..take])
+                    rest = &rest[take..]
+                    let Some(length) = self.header_length()? else {
+                        continue
+                    }
+                    // What followed the header is body.
+                    let body = self.pending[length..].to_vec()
+                    self.pending.clear()
+                    self.stage = Stage::Body
+                    self.inflater = Inflater::new(usize::MAX)
+                    self.pushed = 0
+                    self.recent.clear()
+                    self.crc = Crc32::new()
+                    self.adler_a = 1
+                    self.adler_b = 0
+                    self.size = 0
+                    if !body.is_empty() {
+                        self.inflate(&body, false)?
+                    }
+                }
+                Stage::Body => {
+                    return self.inflate(rest, false)
+                }
+                Stage::Trailer => {
+                    let want = self.trailer_length() - self.pending.len()
+                    let take = rest.len().min(want)
+                    self.pending.extend_from_slice(&rest[..take])
+                    rest = &rest[take..]
+                    self.check_trailer()?
+                }
+                Stage::Done => {
+                    // Another gzip member may follow.
+                    if self.coding == Coding::Gzip && rest[0] == 31 {
+                        self.stage = Stage::Header
+                        continue
+                    }
+                    return Err("bytes follow the end of the compressed body")
+                }
+            }
+        }
+        Ok(())
+    }
+    /// The encoded body ended.
+    pub(package) fn finish(&mut self) -> Result<(), String> {
+        if self.stage == Stage::Body {
+            self.inflate(&[], true)?
+        }
+        if self.stage == Stage::Done {
+            return Ok(())
+        }
+        if self.stage == Stage::Header && self.pending.is_empty() && self.pushed == 0 &&
+            self.window.is_empty() {
+            // An empty body decodes to nothing.
+            self.stage = Stage::Done
+            return Ok(())
+        }
+        Err("the compressed body is cut short")
+    }
+    fn inflate(&mut self, input: &[u8], last: bool) -> Result<(), String> {
+        let before = self.window.len()
+        let status = if last {
+            self.inflater.finish(&mut self.window)
+        } else {
+            self.inflater.push(input, &mut self.window)
+        }
+        let status = status.map_err(
+            fn(why) { format("the compressed body is corrupt: {}", why.message()) },
+        )?
+        let fresh = &self.window[before..]
+        self.size += fresh.len() as u64
+        if self.coding == Coding::Gzip {
+            self.crc.update(fresh)
+        } else if self.zlib {
+            let mut a = self.adler_a
+            let mut b = self.adler_b
+            for &byte in fresh {
+                a = (a + byte as u32) % 65521
+                b = (b + a) % 65521
+            }
+            self.adler_a = a
+            self.adler_b = b
+        }
+        self.pushed += input.len()
+        let mut tail: Vec<u8> = Vec::new()
+        if let Status::Done = status {
+            // The input past the stream's end starts the trailer; the bit
+            // buffer may hold a few bytes of an earlier input.
+            let leftover = self.pushed - self.inflater.consumed()
+            if leftover <= input.len() {
+                tail.extend_from_slice(&input[input.len() - leftover..])
+            } else {
+                let extra = leftover - input.len()
+                if extra > self.recent.len() {
+                    return Err("the compressed body is corrupt")
+                }
+                tail.extend_from_slice(&self.recent[self.recent.len() - extra..])
+                tail.extend_from_slice(input)
+            }
+        }
+        self.recent.extend_from_slice(input)
+        if self.recent.len() > 16 {
+            let cut = self.recent.len() - 16
+            let _ = self.recent.drain(..cut)
+        }
+        if let Status::Done = status {
+            self.stage = Stage::Trailer
+            self.pending.clear()
+            if self.trailer_length() == 0 {
+                self.stage = Stage::Done
+                if !tail.is_empty() {
+                    return Err("bytes follow the end of the compressed body")
+                }
+                return Ok(())
+            }
+            self.feed(&tail)?
+        }
+        Ok(())
+    }
+    fn trailer_length(&self) -> usize {
+        if self.coding == Coding::Gzip {
+            8
+        } else if self.zlib {
+            4
+        } else {
+            0
+        }
+    }
+    fn check_trailer(&mut self) -> Result<(), String> {
+        if self.pending.len() < self.trailer_length() {
+            return Ok(())
+        }
+        let t = &self.pending
+        if self.coding == Coding::Gzip {
+            let crc = t[0] as u32 | ((t[1] as u32) << 8) | ((t[2] as u32) << 16) |
+                ((t[3] as u32) << 24)
+            let size = t[4] as u32 | ((t[5] as u32) << 8) | ((t[6] as u32) << 16) |
+                ((t[7] as u32) << 24)
+            let mut sum = Crc32::new()
+            std::mem::swap(&mut sum, &mut self.crc)
+            if crc != sum.finish() {
+                return Err("the gzip CRC-32 does not match")
+            }
+            if size != (self.size & 4294967295) as u32 {
+                return Err("the gzip length does not match")
+            }
+        } else {
+            let want = ((t[0] as u32) << 24) | ((t[1] as u32) << 16) | ((t[2] as u32) << 8) |
+                t[3] as u32
+            if want != ((self.adler_b << 16) | self.adler_a) {
+                return Err("the zlib Adler-32 does not match")
+            }
+        }
+        self.pending.clear()
+        self.stage = Stage::Done
+        Ok(())
+    }
+    /// The header's length once it is all in `pending`.
+    fn header_length(&mut self) -> Result<Option<usize>, String> {
+        let h = &self.pending
+        if self.coding == Coding::Deflate {
+            if h.len() < 2 {
+                return Ok(None)
+            }
+            let cmf = h[0] as u32
+            let flg = h[1] as u32
+            self.zlib = (cmf & 15) == 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 == 0
+            if self.zlib && (flg & 32) != 0 {
+                return Err("a zlib preset dictionary is not supported")
+            }
+            return Ok(
+                Some(
+                    if self.zlib {
+                        2
+                    } else {
+                        0
+                    },
+                ),
+            )
+        }
+        if h.len() < 10 {
+            return Ok(None)
+        }
+        if h[0] != 31 || h[1] != 139 || h[2] != 8 {
+            return Err("the body is not gzip")
+        }
+        let flags = h[3] as u32
+        let mut pos = 10
+        if (flags & 4) != 0 {
+            if h.len() < pos + 2 {
+                return Ok(None)
+            }
+            pos += 2 + (h[pos] as usize | ((h[pos + 1] as usize) << 8))
+        }
+        for bit in [8u32, 16u32] {
+            if (flags & bit) != 0 {
+                loop {
+                    if pos >= h.len() {
+                        if h.len() >= 512 {
+                            return Err("the gzip header is too long")
+                        }
+                        return Ok(None)
+                    }
+                    pos += 1
+                    if h[pos - 1] == 0 {
+                        break
+                    }
+                }
+            }
+        }
+        if (flags & 2) != 0 {
+            pos += 2
+        }
+        if pos > h.len() {
+            if h.len() >= 512 {
+                return Err("the gzip header is too long")
+            }
+            return Ok(None)
+        }
+        Ok(Some(pos))
+    }
+}

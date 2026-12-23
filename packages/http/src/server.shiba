@@ -1,0 +1,937 @@
+//! An HTTP/1.1 server over `std::net`.
+//!
+//! It has a listener, one
+//! handler per request, a bounded worker pool, and the HTTP/1.1 framing a
+//! browser or a webhook sends. `ws` adds WebSocket through
+//! `Response::upgrade`.
+//!
+//! The parsing half is pure — `parse_head`, `Framing::of`, `decode_chunked` —
+//! so the malformed-input and fuzz tests need no socket.
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net::Shutdown
+use std::net::SocketAddr
+use std::net::TcpListener
+use std::net::TcpStream
+use std::option::Option
+use std::panic
+use std::result::Result
+use std::string::String
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Mutex
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::thread
+use std::time::Duration
+use std::time::Instant
+use std::vec::Vec
+
+use pkg::headers::Headers
+
+/// The largest request head (request line plus headers) that is read.
+pub const MAX_HEAD_BYTES: usize = 16 * 1024
+
+/// The most header lines one request may carry.
+pub const MAX_HEADERS: usize = 100
+
+/// The default `Limits::body_bytes`, and the most a chunked body may decode to.
+pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024
+
+/// One request as a handler sees it.
+///
+/// The body is already read: a handler never blocks on the socket, so a slow
+/// client cannot hold a worker past the body limits.
+pub struct Request {
+    pub method: String
+    /// The request target as written, path and query together.
+    pub path: String
+    /// `(1, 1)` or `(1, 0)`; a request line with any other version is refused.
+    pub version: (u8, u8)
+    pub headers: Headers
+    pub body: Vec<u8>
+}
+
+impl Request {
+    /// The path without its query string.
+    pub fn route(&self) -> &str {
+        match self.path.find('?') {
+            Some(at) => &self.path[..at]
+            None => self.path.as_str()
+        }
+    }
+    /// A request header, case-insensitively.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+    /// The body as text, replacing invalid UTF-8.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body)
+    }
+}
+
+/// One response as a handler builds it.
+///
+/// `upgrade` carries the hand-off for a `101`: the socket, and the bytes already
+/// read past the request head. `serve_connection` writes the head, hands the
+/// stream to it and ends the loop, so the worker thread belongs to the upgraded
+/// connection until it closes (`Limits.max_connections` counts it).
+pub struct Response {
+    pub status: u16
+    pub headers: Headers
+    pub body: Vec<u8>
+    pub(package) upgrade: Option<UpgradeFn>
+}
+
+/// What an upgrading handler leaves behind: the stream after the `101`, and the
+/// bytes that were already read past the request head (a client may send its
+/// first frame in the same packet).
+pub type UpgradeFn = Box<dyn FnOnce(TcpStream, Vec<u8>) + Send>
+
+impl Response {
+    /// An empty response with `status`.
+    pub fn new(status: u16) -> Response {
+        Response {
+            status,
+            headers: Headers::new(),
+            body: Vec::new(),
+            upgrade: None,
+        }
+    }
+    /// A `200` carrying `body` as `text/plain; charset=utf-8`.
+    pub fn text(body: &str) -> Response {
+        let mut response = Response::new(200)
+        response.headers.add("Content-Type", "text/plain; charset=utf-8")
+        response.body = body.as_bytes().to_vec()
+        response
+    }
+    /// A `200` carrying `body` as `application/json`.
+    pub fn json(body: &str) -> Response {
+        let mut response = Response::new(200)
+        response.headers.add("Content-Type", "application/json")
+        response.body = body.as_bytes().to_vec()
+        response
+    }
+    /// Add a header.
+    pub fn header(mut self, name: &str, value: &str) -> Response {
+        self.headers.add(name, value)
+        self
+    }
+    /// Answer `status_101` and hand the socket to `then`.
+    ///
+    /// `then` runs on the worker thread after the head is written, and the
+    /// connection is its own from there: the server reads no further request on
+    /// it and holds its slot until `then` returns.
+    pub fn upgrade(mut status_101: Response, then: UpgradeFn) -> Response {
+        status_101.upgrade = Some(then)
+        status_101
+    }
+}
+
+/// The reason phrase for `status`; `None` for a code HTTP/1.1 does not name.
+pub fn reason(status: u16) -> Option<&'static str> {
+    match status {
+        200 => Some("OK")
+        201 => Some("Created")
+        202 => Some("Accepted")
+        101 => Some("Switching Protocols")
+        204 => Some("No Content")
+        301 => Some("Moved Permanently")
+        302 => Some("Found")
+        304 => Some("Not Modified")
+        400 => Some("Bad Request")
+        401 => Some("Unauthorized")
+        403 => Some("Forbidden")
+        404 => Some("Not Found")
+        405 => Some("Method Not Allowed")
+        408 => Some("Request Timeout")
+        411 => Some("Length Required")
+        413 => Some("Content Too Large")
+        414 => Some("URI Too Long")
+        415 => Some("Unsupported Media Type")
+        417 => Some("Expectation Failed")
+        431 => Some("Request Header Fields Too Large")
+        500 => Some("Internal Server Error")
+        501 => Some("Not Implemented")
+        503 => Some("Service Unavailable")
+        _ => None
+    }
+}
+
+/// What reading a head produced.
+pub enum Head {
+    /// A complete head and the offset just past its blank line.
+    Done(Head0, usize)
+    /// The peer closed before a full head arrived.
+    Closed
+    /// The head is malformed: the status to answer with, and why.
+    Bad(u16, &'static str)
+}
+
+/// A parsed request line and headers, before any body.
+pub struct Head0 {
+    pub method: String
+    pub path: String
+    pub version: (u8, u8)
+    pub headers: Headers
+}
+
+/// Parse the request head in `bytes`, which must end with a blank line.
+///
+/// Strict, as the client is: CRLF line ends only, token header names, no
+/// control bytes in a value, no obs-fold.
+pub fn parse_head(bytes: &[u8]) -> Head {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Head::Bad(400, "the request head is not UTF-8")
+    }
+    let mut lines = text.split("\r\n")
+    let Some(request_line) = lines.next() else {
+        return Head::Bad(400, "no request line")
+    }
+    let mut parts = request_line.split(' ')
+    let method = parts.next()
+    let path = parts.next()
+    let version = parts.next()
+    let extra = parts.next()
+    if method.is_none() || path.is_none() || version.is_none() || extra.is_some() {
+        return Head::Bad(400, "the request line is not `METHOD PATH HTTP/x.y`")
+    }
+    let method = method.unwrap()
+    let path = path.unwrap()
+    let version = version.unwrap()
+    if !is_token(method) {
+        return Head::Bad(400, "the method is not a token")
+    }
+    if path.is_empty() || path.len() > 8192 {
+        return Head::Bad(414, "the request target is empty or too long")
+    }
+    let version = match version {
+        "HTTP/1.1" => (1u8, 1u8)
+        "HTTP/1.0" => (1u8, 0u8)
+        _ => return Head::Bad(505, "only HTTP/1.0 and HTTP/1.1 are served")
+    }
+    let mut headers = Headers::new()
+    let mut count = 0
+    for line in lines {
+        if line.is_empty() {
+            continue
+        }
+        count += 1
+        if count > MAX_HEADERS {
+            return Head::Bad(431, "too many header lines")
+        }
+        // A leading space or tab is obs-fold, which HTTP/1.1 forbids.
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return Head::Bad(400, "a header line starts with whitespace")
+        }
+        let Some(colon) = line.find(':') else {
+            return Head::Bad(400, "a header line has no colon")
+        }
+        let name = &line[..colon]
+        if !is_token(name) {
+            return Head::Bad(400, "a header name is not a token")
+        }
+        let value = ows(&line[colon + 1..])
+        if value.bytes().any(fn(b) { b < 0x20 && b != b'\t' }) {
+            return Head::Bad(400, "a header value holds a control byte")
+        }
+        headers.add(name, value)
+    }
+    let mut offset = 0
+    let mut seen = 0
+    while offset < bytes.len() {
+        if bytes[offset] == b'\n' {
+            seen += 1
+            if seen == 2 {
+                return Head::Done(
+                    Head0 {
+                        method: method.to_string(),
+                        path: path.to_string(),
+                        version,
+                        headers,
+                    },
+                    offset + 1,
+                )
+            }
+        }
+        offset += 1
+    }
+    Head::Bad(400, "the head does not end with a blank line")
+}
+
+/// Whether `text` is an RFC 9110 token.
+fn is_token(text: &str) -> bool {
+    !text.is_empty() &&
+        text.bytes().all(fn(b) { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) })
+}
+
+/// How a request's body is delimited.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Framing {
+    /// No body: a `GET`, or a `Content-Length: 0`.
+    Empty
+    /// `Content-Length: n`.
+    Length(u64)
+    /// `Transfer-Encoding: chunked`.
+    Chunked
+}
+
+impl Framing {
+    /// The framing `head` declares, or the status to refuse it with.
+    pub fn of(head: &Head0) -> Result<Framing, (u16, &'static str)> {
+        let chunked = head.headers.get_all("transfer-encoding")
+        if !chunked.is_empty() {
+            // HTTP/1.1 requires `chunked` last, and only it.
+            let all: Vec<String> = chunked.iter().map(fn(v) { v.to_lowercase() }).collect()
+            if all.len() != 1 || all[0] != "chunked" {
+                return Err((400, "only `Transfer-Encoding: chunked` is understood"))
+            }
+            if head.headers.contains("content-length") {
+                // Request smuggling: both framings, and they may disagree.
+                return Err((400, "both `Transfer-Encoding` and `Content-Length`"))
+            }
+            return Ok(Framing::Chunked)
+        }
+        let lengths = head.headers.get_all("content-length")
+        if lengths.is_empty() {
+            // A body on a method that cannot carry one is not an error here;
+            // it is simply absent.
+            return Ok(Framing::Empty)
+        }
+        if lengths.len() != 1 {
+            return Err((400, "more than one `Content-Length`"))
+        }
+        let text = ows(lengths[0])
+        if text.is_empty() || !text.bytes().all(fn(b) { b.is_ascii_digit() }) {
+            return Err((400, "`Content-Length` is not a decimal number"))
+        }
+        match text.parse::<u64>() {
+            Ok(0) => Ok(Framing::Empty)
+            Ok(n) => Ok(Framing::Length(n))
+            Err(_) => Err((400, "`Content-Length` does not fit"))
+        }
+    }
+}
+
+/// Whether `head` asks for the connection to stay open.
+pub fn keep_alive(head: &Head0) -> bool {
+    if head.headers.has_token("connection", "close") {
+        return false
+    }
+    if head.version == (1, 0) {
+        return head.headers.has_token("connection", "keep-alive")
+    }
+    true
+}
+
+/// Whether `head` asks for a `100 Continue` before the body.
+pub fn expects_continue(head: &Head0) -> bool {
+    head.headers.has_token("expect", "100-continue")
+}
+
+/// `text` without leading and trailing SP and HTAB (not Unicode space).
+fn ows(text: &str) -> &str {
+    text.trim_matches(fn(c: char) -> bool { c == ' ' || c == '\t' })
+}
+
+/// Why a chunked scan stopped: the input ends early, or it is malformed.
+enum ChunkErr {
+    Incomplete
+    Bad(u16, &'static str)
+}
+
+/// Decode a chunked body, or why it is malformed.
+///
+/// Stops at the last chunk and skips trailers, as the client does. Input that
+/// ends before the last chunk is a 400 too.
+pub fn decode_chunked(input: &[u8]) -> Result<Vec<u8>, (u16, &'static str)> {
+    match scan_chunked(input) {
+        Ok((out, _)) => Ok(out)
+        Err(ChunkErr::Incomplete) => Err((400, "the chunked body is truncated"))
+        Err(ChunkErr::Bad(status, why)) => Err((status, why))
+    }
+}
+
+/// The decoded body and how many input bytes it used.
+fn scan_chunked(input: &[u8]) -> Result<(Vec<u8>, usize), ChunkErr> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut at = 0
+    loop {
+        let (size, next) = chunk_size(input, at)?
+        at = next
+        if size == 0 {
+            // Trailers, then a blank line.
+            loop {
+                let (line, after) = line_at(input, at)?
+                at = after
+                if line.is_empty() {
+                    return Ok((out, at))
+                }
+                if line.find(':').is_none() {
+                    return Err(ChunkErr::Bad(400, "a trailer has no colon"))
+                }
+            }
+        }
+        let Some(total) = out.len().checked_add(size as usize) else {
+            return Err(ChunkErr::Bad(413, "the body is too large"))
+        }
+        if total > MAX_BODY_BYTES {
+            return Err(ChunkErr::Bad(413, "the body is too large"))
+        }
+        let end = at + size as usize
+        if end + 2 > input.len() {
+            return Err(ChunkErr::Incomplete)
+        }
+        out.extend_from_slice(&input[at..end])
+        if &input[end..end + 2] != b"\r\n" {
+            return Err(ChunkErr::Bad(400, "a chunk does not end with CRLF"))
+        }
+        at = end + 2
+    }
+}
+
+/// A chunk's size line and where the chunk's data starts.
+fn chunk_size(input: &[u8], at: usize) -> Result<(u64, usize), ChunkErr> {
+    let (line, after) = line_at(input, at)?
+    let bad = ChunkErr::Bad(400, "a chunk size is malformed")
+    // `size[;ext]`
+    let digits = match line.find(';') {
+        Some(semi) => &line[..semi]
+        None => line.as_str()
+    }
+    let digits = ows(digits)
+    if digits.is_empty() || digits.len() > 16 {
+        return Err(bad)
+    }
+    if !digits.bytes().all(fn(b) { b.is_ascii_hexdigit() }) {
+        return Err(bad)
+    }
+    match u64::from_str_radix(digits, 16) {
+        Ok(size) => Ok((size, after))
+        Err(_) => Err(bad)
+    }
+}
+
+/// The CRLF-terminated line at `at`, and the offset past its CRLF.
+fn line_at(input: &[u8], at: usize) -> Result<(String, usize), ChunkErr> {
+    let mut end = at
+    while end + 1 < input.len() {
+        if input[end] == b'\r' && input[end + 1] == b'\n' {
+            return match std::str::from_utf8(&input[at..end]) {
+                Ok(text) => Ok((text.to_string(), end + 2))
+                Err(_) => Err(ChunkErr::Bad(400, "a chunk line is not UTF-8"))
+            }
+        }
+        end += 1
+    }
+    // A line with no CRLF in sight this long is not a chunk header.
+    if input.len() - at > 8192 {
+        return Err(ChunkErr::Bad(400, "a chunk line is too long"))
+    }
+    Err(ChunkErr::Incomplete)
+}
+
+/// The worker and size limits a server runs under.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub workers: usize
+    pub max_connections: usize
+    pub idle: Duration
+    pub head_bytes: usize
+    pub body_bytes: usize
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            workers: 8,
+            max_connections: 256,
+            idle: Duration::from_secs(60),
+            head_bytes: MAX_HEAD_BYTES,
+            body_bytes: MAX_BODY_BYTES,
+        }
+    }
+}
+
+/// The handler: one per request, on a worker thread.
+pub type Handler = Arc<dyn Fn(&Request) -> Response + Send + Sync>
+
+/// Asked with the head alone (an empty body) before any body is read; `Some` refuses the request
+/// with that response and closes.
+pub type Admit = Arc<dyn Fn(&Request) -> Option<Response> + Send + Sync>
+
+/// A bound listener, ready to serve.
+pub struct Server {
+    listener: TcpListener
+    limits: Limits
+    admit: Option<Admit>
+}
+
+impl Server {
+    /// Listen on `addr` (`host:port`; port 0 picks a free one).
+    pub fn bind(addr: &str) -> Result<Server, io::Error> {
+        Ok(
+            Server {
+                listener: TcpListener::bind(addr)?,
+                limits: Limits::default(),
+                admit: None,
+            },
+        )
+    }
+    /// The address actually bound, which resolves port 0.
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.listener.local_addr()
+    }
+    /// Replace the limits.
+    pub fn limits(mut self, limits: Limits) -> Server {
+        self.limits = limits
+        self
+    }
+    /// Check every head with `admit` before its body is read.
+    pub fn admit(mut self, admit: Admit) -> Server {
+        self.admit = Some(admit)
+        self
+    }
+    /// Serve until `cancel` is cancelled, then wait for the workers.
+    ///
+    /// Each connection gets a thread, up to `max_connections` at once; past it
+    /// the connection waits in the listener's backlog rather than being
+    /// dropped, so a burst is slowed, not refused.
+    pub fn serve(self, handler: Handler, cancel: &CancelToken) -> Result<(), io::Error> {
+        let active = Arc::new(AtomicUsize::new(0))
+        let limits = self.limits
+        let admit = self.admit.clone()
+        let tick = tick_for(limits.idle)
+        while !cancel.is_cancelled() {
+            if active.load() >= limits.max_connections {
+                thread::sleep(tick)
+                continue
+            }
+            match self.listener.accept_timeout(tick) {
+                Ok(Some((stream, _peer))) => {
+                    let mine = handler.clone()
+                    let gate = admit.clone()
+                    let count = active.clone()
+                    count.fetch_add(1)
+                    let _spawned = thread::spawn(
+                        move fn() {
+                            // The slot, not a `fetch_sub` after the call: a
+                            // handler that panics unwinds this worker, and a
+                            // line it never reaches would leak the slot for
+                            // good (256 of them wedge the accept loop).
+                            let _slot = Slot { count }
+                            serve_connection(stream, mine, gate, limits)
+                        },
+                    )
+                }
+                Ok(None) => {}
+                // A transient accept failure (EMFILE) is not a reason to spin.
+                Err(_) => thread::sleep(tick)
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One worker's hold on a connection slot. The count goes back down when the
+/// worker ends, by returning or by a panicking handler unwinding it: a spawned
+/// thread unwinds under either profile so its drops run.
+struct Slot { count: Arc<AtomicUsize> }
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let _ = self.count.fetch_sub(1)
+    }
+}
+
+/// How long to wait for a connection: often enough to notice cancellation.
+fn tick_for(idle: Duration) -> Duration {
+    let quarter = idle.saturating_nanos() / 4
+    // 20 ms at most: cancellation must be noticed promptly, and the accept is
+    // cheap because it returns as soon as a connection arrives.
+    if quarter < 20000000 {
+        return Duration::from_millis(20)
+    }
+    if quarter > 1000000000 {
+        return Duration::from_secs(1)
+    }
+    Duration::from_nanos(quarter as u64)
+}
+
+/// The handler's answer, or `None` when it panicked.
+///
+/// Only `panic = "unwind"` has a catch point, so under the default profile a
+/// panicking handler still ends its connection with no answer: the slot the
+/// worker holds comes back either way, which is what keeps the accept loop
+/// alive.
+fn answer(handler: &Handler, request: &Request) -> Option<Response> {
+    match panic::catch(fn() { handler(request) }) {
+        Ok(response) => Some(response)
+        Err(_) => None
+    }
+}
+
+/// Serve requests on one connection until close, a refusal, or an idle timeout.
+fn serve_connection(stream: TcpStream, handler: Handler, admit: Option<Admit>, limits: Limits) {
+    let _ = stream.set_read_timeout(Some(limits.idle))
+    let Ok(mut writer) = stream.try_clone() else {
+        return
+    }
+    let mut reader = Reader {
+        stream,
+        buffer: Vec::new(),
+    }
+    loop {
+        let head = match reader.head(limits.head_bytes, limits.idle) {
+            Head::Done(head, consumed) => {
+                reader.buffer.drain(0..consumed)
+                head
+            }
+            Head::Closed => break
+            Head::Bad(status, why) => {
+                let _ = write_simple(&mut writer, status, why, true)
+                break
+            }
+        }
+        let framing = match Framing::of(&head) {
+            Ok(framing) => framing
+            Err((status, why)) => {
+                let _ = write_simple(&mut writer, status, why, true)
+                break
+            }
+        }
+        if let Some(check) = &admit {
+            let bare = Request {
+                method: head.method.clone(),
+                path: head.path.clone(),
+                version: head.version,
+                headers: copy_headers(&head.headers),
+                body: Vec::new(),
+            }
+            if let Some(refusal) = check(&bare) {
+                let _ = write_response(&mut writer, &bare, &refusal, true)
+                break
+            }
+        }
+        if expects_continue(&head) && framing != Framing::Empty {
+            if writer.send_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+                break
+            }
+        }
+        let body = match reader.body(framing, limits.body_bytes) {
+            Ok(body) => body
+            Err((status, why)) => {
+                let _ = write_simple(&mut writer, status, why, true)
+                break
+            }
+        }
+        let request = Request {
+            method: head.method.clone(),
+            path: head.path.clone(),
+            version: head.version,
+            headers: copy_headers(&head.headers),
+            body,
+        }
+        let Some(mut response) = answer(&handler, &request) else {
+            // The handler panicked: answer 500 and end the connection, so
+            // nothing it left half-done serves another request.
+            let _ = write_simple(&mut writer, 500, "the handler panicked", true)
+            break
+        }
+        if let Some(then) = response.upgrade.take() {
+            // A hand-off needs a real 101 whose head went out. Any other status
+            // is an ordinary answer (`Response::upgrade` on 200 is a 200), and a
+            // head `write_response` refused (an invalid header, so a 500 went out
+            // instead) must not be upgraded: the client never saw a 101.
+            let written = write_response(&mut writer, &request, &response, true)
+            if response.status != 101 || !written.head {
+                break
+            }
+            drop(writer)
+            then(reader.stream, reader.buffer)
+            return
+        }
+        let close = !keep_alive(&head)
+        let written = write_response(&mut writer, &request, &response, close)
+        if !written.reuse {
+            break
+        }
+    }
+    let _ = writer.shutdown(Shutdown::Both)
+}
+
+/// A connection's read buffer, so a head and its body are not re-read.
+struct Reader {
+    stream: TcpStream
+    buffer: Vec<u8>
+}
+
+impl Reader {
+    /// Read until the buffer holds a complete head, at most `within` after its first byte.
+    fn head(&mut self, cap: usize, within: Duration) -> Head {
+        let mut scratch = [0u8; 8192]
+        let mut first: Option<Instant> = None
+        loop {
+            match self.stream.read(&mut scratch) {
+                Ok(0) => {
+                    return if self.buffer.is_empty() {
+                        Head::Closed
+                    } else {
+                        Head::Bad(400, "the connection closed mid-head")
+                    }
+                }
+                Ok(count) => {
+                    self.buffer.extend_from_slice(&scratch[..count])
+                    if self.buffer.len() > cap {
+                        return Head::Bad(431, "the request head is too large")
+                    }
+                    let since = first.unwrap_or(Instant::now())
+                    first = Some(since)
+                    if let Some(end) = head_end(&self.buffer) {
+                        let parsed = parse_head(&self.buffer[..end])
+                        return match parsed {
+                            Head::Done(head, _) => Head::Done(head, end)
+                            other => other
+                        }
+                    }
+                    // The read timeout restarts at every byte, so a trickle needs its own limit.
+                    if since.elapsed() > within {
+                        return Head::Bad(408, "the request head took too long")
+                    }
+                }
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue
+                    }
+                    return if self.buffer.is_empty() {
+                        Head::Closed
+                    } else {
+                        Head::Bad(408, "the connection stalled mid-head")
+                    }
+                }
+            }
+        }
+    }
+    /// Read the body `framing` declares.
+    fn body(&mut self, framing: Framing, cap: usize) -> Result<Vec<u8>, (u16, &'static str)> {
+        match framing {
+            Framing::Empty => Ok(Vec::new())
+            Framing::Length(want) => {
+                let want = want as usize
+                if want > cap {
+                    return Err((413, "the body is too large"))
+                }
+                self.fill(want)?
+                Ok(self.buffer.drain(0..want).collect())
+            }
+            Framing::Chunked => {
+                // Read until the last chunk is in, so `decode_chunked` sees a
+                // whole body rather than a prefix.
+                let mut scratch = [0u8; 8192]
+                loop {
+                    match scan_chunked(&self.buffer) {
+                        Ok((decoded, used)) => {
+                            self.buffer.drain(0..used)
+                            return Ok(decoded)
+                        }
+                        Err(ChunkErr::Incomplete) => {
+                            if self.buffer.len() > cap {
+                                return Err((413, "the body is too large"))
+                            }
+                            match self.stream.read(&mut scratch) {
+                                Ok(0) => return Err((400, "the chunked body is truncated"))
+                                Ok(count) => self.buffer.extend_from_slice(&scratch[..count])
+                                Err(error) => {
+                                    if error.kind() == io::ErrorKind::Interrupted {
+                                        continue
+                                    }
+                                    return Err((408, "the connection stalled mid-body"))
+                                }
+                            }
+                        }
+                        Err(ChunkErr::Bad(status, why)) => return Err((status, why))
+                    }
+                }
+            }
+        }
+    }
+    /// Read until the buffer holds at least `want` bytes.
+    fn fill(&mut self, want: usize) -> Result<(), (u16, &'static str)> {
+        let mut scratch = [0u8; 8192]
+        while self.buffer.len() < want {
+            match self.stream.read(&mut scratch) {
+                Ok(0) => return Err((400, "the body is truncated"))
+                Ok(count) => self.buffer.extend_from_slice(&scratch[..count])
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue
+                    }
+                    return Err((408, "the connection stalled mid-body"))
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The offset just past a head's blank line, if the buffer holds one.
+fn head_end(buffer: &[u8]) -> Option<usize> {
+    let mut at = 0
+    while at + 3 < buffer.len() {
+        if &buffer[at..at + 4] == b"\r\n\r\n" {
+            return Some(at + 4)
+        }
+        at += 1
+    }
+    None
+}
+
+/// A copy of `headers`; `Headers` is not `Clone`.
+fn copy_headers(headers: &Headers) -> Headers {
+    let mut copy = Headers::new()
+    for (name, value) in headers.entries() {
+        copy.add(&name, &value)
+    }
+    copy
+}
+
+/// Write a `status` answer with a plain-text body, closing when `close`.
+fn write_simple(writer: &mut TcpStream, status: u16, why: &str, close: bool) -> Result<
+    (),
+    io::Error,
+> {
+    let response = Response::text(why)
+    let mut response = response
+    response.status = status
+    let request = Request {
+        method: "GET",
+        path: "/",
+        version: (1, 1),
+        headers: Headers::new(),
+        body: Vec::new(),
+    }
+    let _ = write_response(writer, &request, &response, close)
+    if close {
+        let _ = writer.shutdown(Shutdown::Write)
+    }
+    Ok(())
+}
+
+/// Write `response`; true when the connection may carry another request.
+/// How a response write ended. Two questions, two answers: a `101` always
+/// closes, so `reuse` alone cannot say whether the head actually went out.
+struct Written {
+    /// The head reached the socket.
+    head: bool
+    /// The connection may carry another request.
+    reuse: bool
+}
+
+fn write_response(
+    writer: &mut TcpStream,
+    request: &Request,
+    response: &Response,
+    close: bool,
+) -> Written {
+    // A response to `HEAD` carries the headers and no body, as the client
+    // expects.
+    let no_body = request.method == "HEAD" || response.status == 204 || response.status == 304
+    // A CR, LF or NUL in a header would split the response.
+    let bad = response.headers.entries().iter().any(
+        fn(pair) {
+            let (name, value) = pair
+            !is_token(name) || value.bytes().any(fn(b) { b == b'\r' || b == b'\n' || b == b'\0' })
+        },
+    )
+    if bad {
+        let _ = write_simple(writer, 500, "the handler set an invalid header", true)
+        return Written {
+            head: false,
+            reuse: false,
+        }
+    }
+    // A 101 is a hand-off, not an answer: no framing headers, no body, and the
+    // connection is the upgraded protocol's from the blank line on.
+    let switching = response.status == 101
+    let mut head = String::new()
+    head.push_str(
+        &format("HTTP/1.1 {} {}\r\n", response.status, reason(response.status).unwrap_or("Unknown")),
+    )
+    for (name, value) in response.headers.entries() {
+        let lower = name.to_lowercase()
+        // The server owns the framing headers, and the connection header too --
+        // except on a 101, where `Connection: Upgrade` is part of the handshake.
+        if lower == "content-length" || lower == "transfer-encoding" {
+            continue
+        }
+        if lower == "connection" && !switching {
+            continue
+        }
+        head.push_str(&format("{name}: {value}\r\n"))
+    }
+    if !switching {
+        head.push_str(&format("Content-Length: {}\r\n", response.body.len()))
+    }
+    if switching {
+        head.push_str("\r\n")
+    } else if close {
+        head.push_str("Connection: close\r\n\r\n")
+    } else {
+        head.push_str("Connection: keep-alive\r\n\r\n")
+    }
+    if writer.send_all(head.as_bytes()).is_err() {
+        return Written {
+            head: false,
+            reuse: false,
+        }
+    }
+    if switching || no_body {
+        return Written {
+            head: true,
+            reuse: !close && !switching,
+        }
+    }
+    if writer.send_all(&response.body).is_err() {
+        return Written {
+            head: true,
+            reuse: false,
+        }
+    }
+    Written {
+        head: true,
+        reuse: !close,
+    }
+}
+
+/// A handler that answers every request with `status`.
+pub fn status_handler(status: u16) -> Handler {
+    Arc::new(
+        move fn(_request: &Request) -> Response {
+            let mut response = Response::text(reason(status).unwrap_or("error"))
+            response.status = status
+            response
+        },
+    )
+}
+
+/// The worker count a [`Limits`] uses when it is zero.
+pub(package) fn worker_count(limits: &Limits) -> usize {
+    if limits.workers == 0 {
+        1
+    } else {
+        limits.workers
+    }
+}
+
+/// A `Mutex`-guarded counter, so a test can assert on concurrency without
+/// reaching for `std::sync::atomic` itself.
+pub(package) fn bump(count: &Mutex<usize>) {
+    let mut held = count.lock()
+    *held.deref_mut() += 1
+}
+
+/// The wall time since `started`, for a test that bounds a request.
+pub(package) fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis_u64()
+}

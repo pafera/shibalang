@@ -1,0 +1,25 @@
+// A two-phase `&mut` receiver conflicts, at its call, with a borrow the
+// call is passed or one used after it.
+
+struct S { v: Vec<usize> }
+
+impl S {
+    fn add(&mut self, x: &usize) {
+        self.v.push(*x)
+    }
+}
+
+fn used_after() {
+    let mut v = vec![1usize]
+    let r = &v
+    v.push(r.len()) //~ E0802 15:5
+    println("{}", r.len())
+}
+
+fn passed_in() {
+    let mut s = S { v: vec![1] }
+    s.add(&s.v[0]) //~ E0802 21:5
+}
+
+fn main() {
+}

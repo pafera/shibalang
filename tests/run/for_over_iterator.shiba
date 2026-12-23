@@ -1,0 +1,42 @@
+//! stdout:
+//! entries 1 file.txt
+//! 0 1 2
+//! exit: 0
+// Every `Iterator` works in `for`: a `ReadDir` and a user type.
+
+use std::fs
+use std::time::SystemTime
+
+struct Count { next: i32 }
+
+impl Iterator for Count {
+    type Item = i32
+    fn next(&mut self) -> Option<i32> {
+        if self.next == 3 {
+            return None
+        }
+        self.next += 1
+        Some(self.next - 1)
+    }
+}
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_for_iter_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    fs::write(format!("{root}/file.txt").as_str(), "hi").unwrap()
+    let mut count = 0
+    let mut name = String::new()
+    for entry in fs::read_dir(root.as_str()).unwrap() {
+        count += 1
+        name = entry.unwrap().file_name().into_string().unwrap()
+    }
+    println!("entries {count} {name}")
+    fs::remove_dir_all(root.as_str()).unwrap()
+    let mut out = Vec::new()
+    let counter = Count { next: 0 }
+    for n in counter {
+        out.push(n.to_string())
+    }
+    println!("{} {} {}", out[0], out[1], out[2])
+}

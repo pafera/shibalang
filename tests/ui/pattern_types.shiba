@@ -1,0 +1,30 @@
+enum Choice {
+    Some(i32)
+    None
+}
+
+fn wrong_type(n: i32) -> i32 {
+    match n {
+        true => { 1 } //~ E0333 8:9
+        _ => { 0 }
+    }
+}
+
+fn wrong_length() -> i32 {
+    let (a, b, c) = (1, 2) //~ E0334 14:9
+    0
+}
+
+fn or_binding(o: Choice) -> i32 {
+    match o {
+        Choice::Some(x) | Choice::None => { 0 } //~ E0335 20:9
+    }
+}
+
+fn refutable(n: i32) -> i32 {
+    let 0 = n //~ E0336 25:9
+    n
+}
+
+fn main() {
+}

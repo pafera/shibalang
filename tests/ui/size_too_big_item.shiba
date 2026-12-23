@@ -1,0 +1,12 @@
+//! An item's type that only its fields make too big.
+struct Big { x: [u64; 1 << 61] }
+
+const NONE: Option<Big> = None
+//~ E1021 4:13
+
+static NEVER: Option<[u8; 1 << 61]> = None
+//~ E1021 7:15
+
+const FINE: Option<&Big> = None
+
+fn main() {}

@@ -1,0 +1,63 @@
+// An owned `dyn` is `'static`, and a type with no lifetime parameter holds no
+// borrow: neither may be built from a value that borrows.
+
+trait Show {
+    fn show(&self) -> String
+}
+
+struct Holder<'a> {
+    r: &'a String
+}
+
+impl<'a> Show for Holder<'a> {
+    fn show(&self) -> String {
+        self.r.clone()
+    }
+}
+
+struct Job {
+    f: Box<dyn Fn() -> usize>
+}
+
+struct Named {
+    name: &'static str
+}
+
+struct View<'a> {
+    r: &'a String
+}
+
+fn make(s: &String) -> Box<dyn Show> {
+    Box::new(Holder { r: s })
+//~ E0805 31:5
+}
+
+fn job() -> Job {
+    let v: Vec<i32> = Vec::new()
+    Job { f: Box::new(fn() -> usize { v.len() }) } //~ E0748 37:14
+}
+
+fn view(x: &String) -> View {
+    let s = "local".to_string()
+    View { r: &s } //~ E0805 42:15
+}
+
+fn main() {
+    let mut b: Box<dyn Show> = make(&"x".to_string())
+    {
+        let s = "a".to_string()
+        b = make(&s)
+    }
+    println("{}", b.show())
+    let mut n = Named { name: "x" }
+    {
+        let t = "t".to_string()
+        n = Named { name: &t } //~ E0810 55:13
+    }
+    println("{} {}", n.name, (job().f)())
+    let mut s = "a".to_string()
+    let v = View { r: &s }
+    s = "b" //~ E0804 60:5
+    println("{}", v.r)
+    println("{}", view(&s).r)
+}

@@ -1,0 +1,15 @@
+//! stdout:
+//! 255 15 10
+//! 1000000
+//! 42
+//! exit: 0
+fn main() {
+    let hex = 0xFF
+    let oct = 0o17
+    let bin = 0b1010
+    println("{hex} {oct} {bin}")
+    let big = 1_000_000
+    println("{big}")
+    let small: u8 = 42
+    println("{small}")
+}

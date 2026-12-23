@@ -1,0 +1,121 @@
+//! stdout:
+//! 42
+//! 42
+//! 42
+//! 42
+//! 84
+//! 5
+//! 5
+//! hello!
+//! 9
+//! 9
+//! 5
+//! 6
+//! 6
+//! 12
+//! abcd
+//! 4
+
+trait Shape {
+    fn area(&self) -> i64
+}
+
+struct Circle {
+    r: i64
+}
+
+impl Shape for Circle {
+    fn area(&self) -> i64 {
+        3 * self.r * self.r
+    }
+}
+
+struct Holder<'a> {
+    v: &'a i64
+}
+
+struct Counter {
+    n: i64
+}
+
+impl Counter {
+    fn add(&mut self, x: &i64) {
+        self.n = self.n + *x
+    }
+}
+
+fn get(x: &i64) -> i64 {
+    *x
+}
+
+fn len_of(s: &str) -> usize {
+    s.len()
+}
+
+fn sum(xs: &[i64]) -> i64 {
+    let mut t = 0
+    for x in xs {
+        t = t + *x
+    }
+    t
+}
+
+fn area_of(s: &dyn Shape) -> i64 {
+    s.area()
+}
+
+fn unbox(b: &Box<i64>) -> &i64 {
+    b
+}
+
+fn first(v: &Vec<String>) -> &str {
+    &v[0]
+}
+
+fn main() {
+    let bx = Box::new(42)
+    let rb = &bx
+    let a: &i64 = rb
+    println(format("{}", *a))
+    println(format("{}", *unbox(rb)))
+    let h = Holder { v: rb }
+    println(format("{}", *h.v))
+    let arr: [&i64; 2] = [rb, rb]
+    println(format("{}", *arr[1]))
+    let mut c = Counter { n: 0 }
+    c.add(rb)
+    c.add(rb)
+    println(format("{}", c.n))
+    let mut s = String::from("hello")
+    let ms = &mut s
+    println(format("{}", len_of(ms)))
+    println(format("{}", len_of(ms)))
+    ms.push_str("!")
+    println(format("{s}"))
+    let mut mb = Box::new(9)
+    let rmb = &mut mb
+    println(format("{}", get(rmb)))
+    println(format("{}", get(rmb)))
+    let mut n = 5
+    let rn = &mut n
+    println(format("{}", get(rn)))
+    *rn = 6
+    println(format("{}", get(rn)))
+    let xs = [1, 2, 3]
+    let rx = &xs
+    println(format("{}", sum(rx)))
+    let circle = Circle { r: 2 }
+    let rc = &circle
+    println(format("{}", area_of(rc)))
+    let v = vec_of()
+    let rv = &v
+    println(format("{}", first(rv)))
+    let rs = &v[0]
+    println(format("{}", len_of(rs)))
+}
+
+fn vec_of() -> Vec<String> {
+    let mut v = Vec::new()
+    v.push(String::from("abcd"))
+    v
+}

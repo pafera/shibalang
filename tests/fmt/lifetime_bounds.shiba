@@ -1,0 +1,30 @@
+struct P<'a> { x: &'a str }
+
+impl<'a> P<'a> {
+    fn pick<'b>(&self, y: &'b str) -> &'a str where 'b: 'a {
+        if self.x.len() > 1 { self.x } else { y }
+    }
+}
+
+fn pick<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {
+    if x.len() > y.len() { x } else { y }
+}
+
+fn pick2<'a, 'b>(x: &'a str, y: &'b str) -> &'a str where 'b: 'a {
+    if x.len() > y.len() { x } else { y }
+}
+
+fn bad<'a, 'b>(x: &'a str, y: &'b str) -> &'a str {
+    if x.len() > y.len() { x } else { y }
+}
+
+fn store<'a, 'b: 'a>(v: &mut Vec<&'a str>, s: &'b str) {
+    v.push(s)
+}
+
+fn main() {
+    let p = P { x: "a" }
+    let mut v = Vec::new()
+    store(&mut v, "z")
+    println("{} {} {} {:?}", p.pick("bb"), pick("x", "yy"), pick2("q", "r"), v)
+}

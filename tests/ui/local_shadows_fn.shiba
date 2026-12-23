@@ -1,0 +1,13 @@
+// A local that hides a function, then called, says so.
+fn compared() -> Vec<i32> {
+    vec![1, 2]
+}
+
+fn main() {
+    let compared = compared().len()
+    for p in compared() {
+//~ E0710 8:14
+//~ E0715 8:14
+        println("{p}")
+    }
+}

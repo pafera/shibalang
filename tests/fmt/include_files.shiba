@@ -1,0 +1,6 @@
+fn main() {
+    let text = include_str("include_data/hello.txt")
+    let bytes = include_bytes("include_data/blob.bin")
+    println("{} {}", text.len(), bytes.len())
+    return
+}

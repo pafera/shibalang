@@ -1,0 +1,8 @@
+//! stdout:
+//! exit: 134
+//! stderr: reading the config: 404
+// `expect` on an `Err` prints the message, then the error's `Debug`.
+fn main() {
+    let read: Result<i32, i32> = Err(404)
+    println("{}", read.expect("reading the config"))
+}

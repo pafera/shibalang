@@ -1,0 +1,41 @@
+// ! Authenticated encryption: AES-256-GCM and encrypted cookies.
+// !
+// ! `seal`/`open` take a 32-byte key and a 12-byte nonce that must never
+// ! repeat under one key; `Aes256Gcm::seal_random` draws it from
+// ! `std::random::fill`. `cookie::encrypt`/`cookie::decrypt` read and write
+// ! the values of the Rust `cookie` crate's private jar.
+pub use pkg::gcm::Aes256Gcm
+pub use pkg::gcm::Error
+pub use pkg::gcm::NONCE_LEN
+pub use pkg::gcm::TAG_LEN
+
+/// AES-256-GCM: `plaintext` encrypted and authenticated with `aad`, as
+/// ciphertext ‖ 16-byte tag.
+pub fn seal(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    Aes256Gcm::new(key).seal(nonce, aad, plaintext)
+}
+
+/// The plaintext of what `seal` returned, or `Error` if the tag does not match.
+pub fn open(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
+    Aes256Gcm::new(key).open(nonce, aad, sealed)
+}
+
+#[test]
+fn seal_and_open_round_trip() {
+    let key: [u8; 32] = [7; 32]
+    let nonce: [u8; 12] = [9; 12]
+    let sealed = seal(&key, &nonce, "ad".as_bytes(), "secret".as_bytes())
+    assert(
+        open(&key, &nonce, "ad".as_bytes(), &sealed).unwrap() == "secret".as_bytes().to_vec(),
+        "round trip",
+    )
+    assert(open(&key, &nonce, "da".as_bytes(), &sealed).is_err(), "aad")
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn read() -> Result<Vec<u8>, std::Error> {
+        Ok(open(&[7; 32], &[9; 12], b"", b"short")?)
+    }
+    assert_eq(read().unwrap_err().to_string(), "sealed message shorter than its tag")
+}

@@ -1,0 +1,8 @@
+// A `let` may defer its initializer — a later assignment initializes
+// it, which the definite-initialization check tracks. A destructuring
+// `let` may too, through a destructuring assignment (it was E0301).
+fn main() {
+    let (a, b): (i32, i32)
+    (a, b) = (1, 2)
+    println("{a} {b}")
+}

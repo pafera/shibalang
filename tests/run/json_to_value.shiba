@@ -1,0 +1,66 @@
+//! stdout:
+//! {"name":"ada","home":{"street":"1 Main","city":"Springfield"},"tags":["a","b"]}
+//! true true
+//! {"name":"bo","home":{"street":"","city":""},"nick":"b","tags":[]}
+//! {"name":"bo","home":{"street":"","city":""},"nick":"b","tags":[]}
+//! {"street":"1 Main","city":"Springfield"}
+//! exit: 0
+// `json::to_value` is `from_value`'s dual — the same `Value` tree
+// `to_string` writes, with the derived struct's declaration order — and
+// `Object::from(Vec<(K, Value)>)` is the builder for a list whose length is
+// only known at run time.
+use std::json
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
+pub struct Address {
+    street: String
+    city: String
+}
+
+// A `#[json(default)]` field whose type is a struct: a missing member reads
+// the struct's `Default`, not just a primitive's.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
+pub struct Person {
+    name: String
+    #[json(default)]
+    home: Address
+    #[json(skip_if_none)]
+    nick: Option<String>
+    tags: Vec<String>
+}
+
+fn main() {
+    let ada = Person {
+        name: String::from("ada"),
+        home: Address {
+            street: String::from("1 Main"),
+            city: String::from("Springfield"),
+        },
+        nick: None,
+        tags: vec![String::from("a"), String::from("b")],
+    }
+    let value = json::to_value(&ada)
+    println("{}", json::to_string(&value))
+    // `to_value` and `to_string` agree: the round trip gives the same tree.
+    let text = json::to_string(&ada)
+    let parsed = json::from_str::<Person>(&text).unwrap()
+    println("{} {}", parsed == ada, json::to_string(&parsed) == text)
+
+    // The struct-typed `#[json(default)]`: `home` is absent from the input.
+    let input = json::from_str::<Person>(
+        "{\"name\":\"bo\",\"nick\":\"b\",\"tags\":[]}",
+    ).unwrap()
+    println("{}", json::to_string(&input))
+    // `to_value` of the value `from_value` gave round-trips through the tree.
+    let tree = json::to_value(&input)
+    let back = json::from_value::<Person>(&tree).unwrap()
+    println("{}", json::to_string(&back))
+
+    // `Object::from([..])` of pairs, and `Object::new` with `insert`, are the
+    // two builders; the array form needs a literal length.
+    let pairs = [
+        (String::from("street"), ada.home.street.to_json()),
+        (String::from("city"), ada.home.city.to_json()),
+    ]
+    println("{}", json::to_string(&json::Object::from(pairs)))
+}

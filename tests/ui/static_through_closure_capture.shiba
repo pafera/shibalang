@@ -1,0 +1,12 @@
+// A call's result checked against a `'static` destination holds both
+// the arguments it shares a type parameter with and a closure argument's
+// captures (`pick("lit", fn() { t.as_str() })`).
+fn pick<T, F>(x: T, f: F) -> Vec<T> where F: FnOnce() -> T {
+    vec![x, f()]
+}
+
+fn main() {
+    let t = format("secret-{}", 42)
+    let v: Vec<&'static str> = pick("lit", fn() { t.as_str() }) //~ E0805 10:32
+    println("{}", v.len())
+}

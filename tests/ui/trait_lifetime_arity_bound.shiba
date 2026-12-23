@@ -1,0 +1,49 @@
+// A trait
+// reference's lifetime-argument count is checked in a bound and in an impl
+// header. A bound error is resolve-time and stops the body pass, so these
+// cannot share a fixture with the body-level cases in trait_lifetime_arity.
+trait Ga<'a> {
+    fn g(&self, b: &'a str) -> usize
+}
+
+trait Qa {
+    fn q(&self) -> usize
+}
+
+struct Z {}
+
+impl<'a> Ga<'a> for Z {
+    fn g(&self, b: &'a str) -> usize {
+        b.len()
+    }
+}
+
+impl Qa for Z {
+    fn q(&self) -> usize {
+        1
+    }
+}
+
+struct Y {}
+
+// Rejected in a bound.
+fn ar28<'a, T>(t: &T) where T: Ga<'a, 'a> {}
+//~ E0702 30:32
+
+// Rejected in a bound.
+fn ar29<'a, T>(t: &T) where T: Qa<'a, u8> {}
+//~ E0702 34:32
+//~ E0702 34:32
+
+// Rejected in an impl header.
+impl<'a, 'b> Ga<'a, 'b> for Y {
+//~ E0702 39:14
+    fn g(&self, b: &'a str) -> usize {
+        b.len()
+    }
+}
+
+// Accepted: the counts agree.
+fn ar_ok<'a, T>(t: &T) where T: Ga<'a> {}
+
+fn main() {}

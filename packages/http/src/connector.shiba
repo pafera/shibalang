@@ -1,0 +1,590 @@
+//! How the v2 client opens a TCP stream: a `Connector` resolves, may screen
+//! the addresses, and dials through a `Dialer` that keeps the connect
+//! deadline and the cancel hook. A proxy connector tunnels instead.
+use std::io
+use std::io::Read
+use std::io::Write
+use std::marker::Static
+use std::net::IpAddr
+use std::net::SocketAddr
+use std::net::TcpStream
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Registration
+use std::sync::mpsc::channel
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use tls::TlsStream
+
+use pkg::conn::watch
+use pkg::error::ErrorKind
+use pkg::error::HttpError
+use pkg::error::TimeoutKind
+use pkg::socks
+
+/// Where a request goes.
+pub struct Endpoint {
+    /// `http` or `https`.
+    pub scheme: String
+    pub host: String
+    pub port: u16
+}
+
+/// The transport a connector hands back: the socket, or TLS to an `https://`
+/// proxy over it.
+pub enum Link {
+    Plain(TcpStream)
+    Proxy(TlsStream)
+}
+
+impl Link {
+    /// The socket underneath, for timeouts, the cancel hook and peeking.
+    pub fn socket(&self) -> &TcpStream {
+        match self {
+            Link::Plain(socket) => socket
+            Link::Proxy(stream) => stream.socket()
+        }
+    }
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, io::Error> {
+        match self {
+            Link::Plain(socket) => socket.read(out)
+            Link::Proxy(stream) => stream.read(out)
+        }
+    }
+    fn write(&mut self, data: &[u8]) -> Result<usize, io::Error> {
+        match self {
+            Link::Plain(socket) => socket.write(data)
+            Link::Proxy(stream) => stream.write(data)
+        }
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), io::Error> {
+        let mut at = 0
+        while at < data.len() {
+            let count = self.write(&data[at..])?
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "the transport took no bytes"))
+            }
+            at += count
+        }
+        Ok(())
+    }
+}
+
+/// A TCP stream to an endpoint, or to a proxy that forwards to it.
+pub struct Connected {
+    pub stream: Link
+    /// A forward proxy for plain HTTP: requests carry absolute-form targets.
+    pub absolute_form: bool
+    /// Headers every request on the connection carries (`Proxy-Authorization`).
+    pub proxy_headers: Vec<(String, String)>
+}
+
+impl Connected {
+    /// A direct connection.
+    pub fn direct(stream: TcpStream) -> Connected {
+        Connected::over(Link::Plain(stream))
+    }
+    /// A connection whose transport the connector already built.
+    pub fn over(stream: Link) -> Connected {
+        Connected {
+            stream,
+            absolute_form: false,
+            proxy_headers: Vec::new(),
+        }
+    }
+}
+
+/// Opens connections. `connect` resolves (`dialer.resolve`), may screen the
+/// addresses, and dials the ones it keeps (`dialer.dial`): the stream then
+/// goes to an address the connector chose, not one re-resolved later.
+pub trait Connector: Send + Sync {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError>
+}
+
+/// The connect step's deadline, its cancel hook, and the socket it dialed.
+pub struct Dialer {
+    token: CancelToken
+    deadline: Option<Instant>
+    /// Whether the total deadline, not the connect one, is `deadline`.
+    total: bool
+    pub(package) killer: Option<Arc<TcpStream>>
+    pub(package) registration: Option<Registration>
+}
+
+impl Dialer {
+    pub(package) fn new(token: &CancelToken, deadline: Option<Instant>, total: bool) -> Dialer {
+        Dialer {
+            token: token.clone(),
+            deadline,
+            total,
+            killer: None,
+            registration: None,
+        }
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+    /// The time the connect step has left; `None` is no limit.
+    pub fn remaining(&self) -> Result<Option<Duration>, HttpError> {
+        let Some(at) = self.deadline else {
+            return Ok(None)
+        }
+        let now = Instant::now()
+        if now >= at {
+            return Err(self.timed_out())
+        }
+        let rest = at.duration_since(now)
+        if rest < Duration::from_millis(1) {
+            return Ok(Some(Duration::from_millis(1)))
+        }
+        Ok(Some(rest))
+    }
+    pub fn timed_out(&self) -> HttpError {
+        let kind = if self.total {
+            TimeoutKind::Total
+        } else {
+            TimeoutKind::Connect
+        }
+        HttpError::new(ErrorKind::Timeout(kind), "timed out connecting")
+    }
+    fn cancelled(&self) -> HttpError {
+        HttpError::new(ErrorKind::Cancelled, "the request was cancelled")
+    }
+    /// Every address `host` has (an address literal is itself). The lookup
+    /// runs on a helper thread that is abandoned (it ends when the system
+    /// resolver returns) on a cancel or when the connect deadline passes.
+    pub fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, HttpError> {
+        if self.is_cancelled() {
+            return Err(self.cancelled())
+        }
+        if let Some(ip) = IpAddr::parse(host) {
+            let mut single: Vec<SocketAddr> = Vec::new()
+            single.push(SocketAddr::new(ip, port))
+            return Ok(single)
+        }
+        let found = self.lookup(host, port)?
+        match found {
+            Ok(list) => {
+                if list.is_empty() {
+                    return Err(HttpError::new(ErrorKind::Dns, &format("{host} has no address")))
+                }
+                Ok(list)
+            }
+            Err(error) => Err(
+                HttpError::from_io(ErrorKind::Dns, &format("{host} could not be resolved"), &error),
+            )
+        }
+    }
+    fn lookup(&self, host: &str, port: u16) -> Result<
+        Result<Vec<SocketAddr>, io::Error>,
+        HttpError,
+    > {
+        let (sender, receiver) = channel::<Option<Result<Vec<SocketAddr>, io::Error>>>()
+        let waker = sender.clone()
+        let name = host.to_string()
+        thread::spawn(
+            move fn() {
+                let _ = sender.send(Some(std::net::lookup_host(&name, port)))
+            },
+        )
+        let registration = self.token.on_cancel(
+            move fn() {
+                let _ = waker.send(None)
+            },
+        )
+        loop {
+            let wait = match self.remaining() {
+                Ok(Some(limit)) => limit
+                Ok(None) => Duration::from_secs(3600)
+                Err(error) => return Err(error)
+            }
+            match receiver.recv_timeout(wait) {
+                Ok(Some(found)) => {
+                    drop(registration)
+                    if self.is_cancelled() {
+                        return Err(self.cancelled())
+                    }
+                    return Ok(found)
+                }
+                Ok(None) => return Err(self.cancelled())
+                Err(_) => {}
+            }
+        }
+    }
+    /// Connects to the first of `addrs` that answers within the deadline. A
+    /// cancel shuts the pending socket down at once.
+    pub fn dial(&mut self, addrs: &[SocketAddr]) -> Result<TcpStream, HttpError> {
+        if addrs.is_empty() {
+            return Err(HttpError::new(ErrorKind::Dns, "no address to connect to"))
+        }
+        let mut last = HttpError::new(ErrorKind::Connect, "could not connect")
+        for addr in addrs {
+            if self.is_cancelled() {
+                return Err(self.cancelled())
+            }
+            let limit = self.remaining()?
+            let stream = match TcpStream::begin_connect(addr.clone()) {
+                Ok(stream) => stream
+                Err(error) => {
+                    last = HttpError::from_io(
+                        ErrorKind::Connect,
+                        &format("could not connect to {addr}"),
+                        &error,
+                    )
+                    continue
+                }
+            }
+            let killer = match stream.try_clone() {
+                Ok(clone) => Arc::new(clone)
+                Err(error) => return Err(
+                    HttpError::from_io(ErrorKind::Connect, "could not watch the socket", &error),
+                )
+            }
+            let registration = watch(&self.token, &killer)
+            let Err(error) = stream.finish_connect(limit) else {
+                let _ = stream.set_nodelay(true)
+                self.killer = Some(killer)
+                self.registration = Some(registration)
+                return Ok(stream)
+            }
+            drop(registration)
+            if self.is_cancelled() {
+                return Err(self.cancelled())
+            }
+            if error.kind() == io::ErrorKind::TimedOut {
+                return Err(self.timed_out())
+            }
+            last = HttpError::from_io(
+                ErrorKind::Connect,
+                &format("could not connect to {addr}"),
+                &error,
+            )
+        }
+        Err(last)
+    }
+    /// Sets `stream`'s read and write timeouts to what the deadline leaves.
+    pub fn arm(&self, stream: &TcpStream) -> Result<(), HttpError> {
+        let limit = self.remaining()?
+        let _ = stream.set_read_timeout(limit)
+        let _ = stream.set_write_timeout(limit)
+        Ok(())
+    }
+}
+
+/// Resolves and dials every address, in the resolver's order.
+pub struct Direct {}
+
+impl Connector for Direct {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError> {
+        let addrs = dialer.resolve(&endpoint.host, endpoint.port)?
+        Ok(Connected::direct(dialer.dial(&addrs)?))
+    }
+}
+
+/// Resolves, then keeps only the addresses `screen` returns, and dials those:
+/// the connection goes to an address the screen approved (an SSRF guard that
+/// cannot be raced by a second lookup). An error from `screen` fails the
+/// request as `Dns` with its text.
+pub struct Screened {
+    screen: Box<dyn Fn(&Endpoint, Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> + Send + Sync>
+}
+
+impl Screened {
+    pub fn new<F>(
+        screen: F,
+    ) -> Screened where F: Fn(&Endpoint, Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> +
+        Send + Sync + Static {
+        Screened { screen: Box::new(screen) }
+    }
+}
+
+impl Connector for Screened {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError> {
+        let addrs = dialer.resolve(&endpoint.host, endpoint.port)?
+        let kept = (self.screen)(endpoint, addrs).map_err(
+            fn(why) { HttpError::new(ErrorKind::Dns, &why) },
+        )?
+        if kept.is_empty() {
+            return Err(
+                HttpError::new(
+                    ErrorKind::Dns,
+                    &format("no address of {} passed the screen", endpoint.host),
+                ),
+            )
+        }
+        Ok(Connected::direct(dialer.dial(&kept)?))
+    }
+}
+
+/// Dials fixed addresses whatever the host (still the `Host` header and the
+/// TLS name): v1's `Client::address`.
+pub struct Fixed { addrs: Vec<SocketAddr> }
+
+impl Fixed {
+    pub fn new(addrs: Vec<SocketAddr>) -> Fixed {
+        Fixed { addrs }
+    }
+}
+
+impl Connector for Fixed {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError> {
+        Ok(Connected::direct(dialer.dial(&self.addrs)?))
+    }
+}
+
+// ---- proxies --------------------------------------------------------------
+pub use pkg::proxy::EnvCase
+pub use pkg::proxy::NoProxy
+pub use pkg::proxy::ProxyMatcher
+pub use pkg::proxy::ProxyScheme
+pub(package) use pkg::proxy::ProxyServer
+pub use pkg::proxy::SystemProxies
+pub(package) use pkg::proxy::base64
+
+/// Sends requests through proxies by a `ProxyMatcher`: a `CONNECT` tunnel
+/// for `https://` over an HTTP proxy (TLS then runs end to end),
+/// absolute-form requests for `http://`, a SOCKS4/4a/5 handshake for a
+/// `socks*://` proxy. Destinations the matcher sends direct go through
+/// `direct`. An `https://` proxy gets TLS to the proxy first, and the
+/// destination's TLS runs inside it.
+pub struct ProxyConnector {
+    /// Used when `matcher` is `None` (`ProxyConnector::new`): the server per scheme.
+    pub(package) http: Option<ProxyServer>
+    pub(package) https: Option<ProxyServer>
+    /// `NO_PROXY` entries for that mode.
+    pub no_proxy: Vec<String>
+    /// The proxy's own certificate pin, for one not in the trust store.
+    pin: Option<Vec<u8>>
+    matcher: Option<ProxyMatcher>
+    direct: Box<dyn Connector>
+    resolver: Box<dyn Fn(&str, u16, &Dialer) -> Result<Vec<SocketAddr>, HttpError> + Send + Sync>
+}
+
+fn dialer_resolve(host: &str, port: u16, dialer: &Dialer) -> Result<Vec<SocketAddr>, HttpError> {
+    dialer.resolve(host, port)
+}
+
+impl ProxyConnector {
+    /// `server` for both schemes.
+    pub fn new(server: &str) -> Result<ProxyConnector, String> {
+        Ok(
+            ProxyConnector {
+                http: Some(ProxyServer::parse(server)?),
+                https: Some(ProxyServer::parse(server)?),
+                no_proxy: Vec::new(),
+                pin: None,
+                matcher: None,
+                direct: Box::new(Direct {}),
+                resolver: Box::new(dialer_resolve),
+            },
+        )
+    }
+    /// Proxies as `matcher` says.
+    pub fn with_matcher(matcher: ProxyMatcher) -> ProxyConnector {
+        ProxyConnector {
+            http: None,
+            https: None,
+            no_proxy: Vec::new(),
+            pin: None,
+            matcher: Some(matcher),
+            direct: Box::new(Direct {}),
+            resolver: Box::new(dialer_resolve),
+        }
+    }
+    /// `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (each also lowercase, which
+    /// wins) and `NO_PROXY`; `None` when no proxy is set.
+    pub fn from_env() -> Option<ProxyConnector> {
+        let matcher = ProxyMatcher::from_env()
+        if matcher.is_empty() {
+            return None
+        }
+        Some(ProxyConnector::with_matcher(matcher))
+    }
+    /// The connector used when no proxy applies.
+    pub fn with_direct(mut self, direct: Box<dyn Connector>) -> ProxyConnector {
+        self.direct = direct
+        self
+    }
+    /// Pins the proxy's own certificate (SHA-256 of the leaf), for a proxy
+    /// whose certificate is not in the trust store.
+    pub fn pinned(mut self, pin: &[u8]) -> ProxyConnector {
+        self.pin = Some(pin.to_vec())
+        self
+    }
+    /// Looks up a `socks5://`/`socks4://` destination (SOCKS local DNS) with
+    /// `resolve` instead of `Dialer::resolve`, as reqwest uses the client's
+    /// resolver there. The proxy is sent an address `resolve` returned, so a
+    /// screening resolver decides where the tunnel goes (no second lookup).
+    pub fn with_resolver<F>(
+        mut self,
+        resolve: F,
+    ) -> ProxyConnector where F: Fn(&str, u16, &Dialer) -> Result<Vec<SocketAddr>, HttpError> +
+        Send + Sync + Static {
+        self.resolver = Box::new(resolve)
+        self
+    }
+    /// Whether `host` bypasses the proxy.
+    pub fn bypasses(&self, host: &str) -> bool {
+        if self.matcher.is_none() {
+            return NoProxy::from_string(&self.no_proxy.join(",")).contains(host, 80)
+        }
+        match self.pick("http", host, 80) {
+            Ok(None) => true
+            _ => false
+        }
+    }
+    /// The proxy for a destination, `None` for a direct connection.
+    fn pick(&self, scheme: &str, host: &str, port: u16) -> Result<Option<ProxyServer>, String> {
+        if let Some(matcher) = &self.matcher {
+            return matcher.intercept(scheme, host, port)
+        }
+        let server = if scheme == "https" {
+            &self.https
+        } else {
+            &self.http
+        }
+        let Some(server) = server else {
+            return Ok(None)
+        }
+        if NoProxy::from_string(&self.no_proxy.join(",")).contains(host, port) {
+            return Ok(None)
+        }
+        Ok(Some(server.clone()))
+    }
+}
+
+impl Connector for ProxyConnector {
+    fn connect(&self, endpoint: &Endpoint, dialer: &mut Dialer) -> Result<Connected, HttpError> {
+        let chosen = self.pick(&endpoint.scheme, &endpoint.host, endpoint.port).map_err(
+            fn(why) { HttpError::new(ErrorKind::Invalid, &why) },
+        )?
+        let Some(server) = chosen else {
+            return self.direct.connect(endpoint, dialer)
+        }
+        let addrs = dialer.resolve(&server.host, server.port)?
+        let mut stream = dialer.dial(&addrs)?
+        if server.scheme != ProxyScheme::Http && server.scheme != ProxyScheme::Https {
+            socks::handshake(&mut stream, &server, endpoint, dialer, &*self.resolver)?
+            return Ok(Connected::direct(stream))
+        }
+        // An `https://` proxy is TLS to the proxy, checked against the proxy's
+        // own name with the same roots as an origin.
+        let mut link = if server.scheme == ProxyScheme::Https {
+            let opened = match &self.pin {
+                Some(pin) => TlsStream::connect_pinned(stream, &server.host, pin)
+                None => TlsStream::connect_verified(stream, &server.host)
+            }
+            match opened {
+                Ok(secure) => Link::Proxy(secure)
+                Err(why) => return Err(HttpError::new(ErrorKind::Tls, &why))
+            }
+        } else {
+            Link::Plain(stream)
+        }
+        let mut headers: Vec<(String, String)> = Vec::new()
+        if let Some(auth) = &server.authorization {
+            headers.push(("Proxy-Authorization".to_string(), auth.clone()))
+        }
+        if endpoint.scheme != "https" {
+            return Ok(
+                Connected {
+                    stream: link,
+                    absolute_form: true,
+                    proxy_headers: headers,
+                },
+            )
+        }
+        tunnel(&mut link, endpoint, &headers, dialer)?
+        Ok(Connected::over(link))
+    }
+}
+
+/// `CONNECT host:port` and the proxy's answer; a non-2xx is `Proxy(status)`.
+pub(package) fn tunnel(
+    stream: &mut Link,
+    endpoint: &Endpoint,
+    headers: &[(String, String)],
+    dialer: &Dialer,
+) -> Result<(), HttpError> {
+    if endpoint.host.bytes().any(fn(byte) { byte <= b' ' || byte == 127 }) {
+        return Err(HttpError::new(ErrorKind::Invalid, "the tunnel host holds a control character"))
+    }
+    let authority = if endpoint.host.contains(':') {
+        format("[{}]:{}", endpoint.host, endpoint.port)
+    } else {
+        format("{}:{}", endpoint.host, endpoint.port)
+    }
+    let mut head = format("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n")
+    for pair in headers {
+        head.push_str(&format("{}: {}\r\n", pair.0, pair.1))
+    }
+    head.push_str("\r\n")
+    dialer.arm(stream.socket())?
+    if let Err(error) = stream.write_all(head.as_bytes()) {
+        return Err(dial_failure(dialer, &error, "sending CONNECT"))
+    }
+    // The answer is read a byte at a time so nothing past its head (the
+    // server's first TLS bytes) is taken from the socket.
+    let mut answer: Vec<u8> = Vec::new()
+    let mut byte = [0u8; 1]
+    while !answer.ends_with(b"\r\n\r\n") && !answer.ends_with(b"\n\n") {
+        if answer.len() > 16384 {
+            return Err(HttpError::new(ErrorKind::TooLarge, "the proxy's answer is too large"))
+        }
+        dialer.arm(stream.socket())?
+        match stream.read(&mut byte) {
+            Ok(0) => {
+                if dialer.is_cancelled() {
+                    return Err(HttpError::new(ErrorKind::Cancelled, "the request was cancelled"))
+                }
+                return Err(HttpError::new(ErrorKind::Proxy(0), "the proxy closed the connection"))
+            }
+            Ok(_) => answer.push(byte[0])
+            Err(error) => return Err(dial_failure(dialer, &error, "reading the proxy's answer"))
+        }
+    }
+    let text = String::from_utf8_lossy(&answer)
+    let line = match text.find('\n') {
+        Some(at) => text[..at].trim_end()
+        None => text.as_str()
+    }
+    let status = match line.strip_prefix("HTTP/1.") {
+        Some(rest) if rest.len() >= 5 && (rest.starts_with("1 ") || rest.starts_with("0 ")) => {
+            let code = &rest[2..5]
+            if code.bytes().all(fn(byte) { byte.is_ascii_digit() }) &&
+                (rest.len() == 5 || rest.as_bytes()[5] == b' ') {
+                code.parse::<u16>().ok()
+            } else {
+                None
+            }
+        }
+        _ => None
+    }
+    match status {
+        Some(code) => {
+            if code >= 200 && code < 300 {
+                return Ok(())
+            }
+            Err(
+                HttpError::new(
+                    ErrorKind::Proxy(code),
+                    &format("the proxy refused the tunnel: {code}"),
+                ),
+            )
+        }
+        None => Err(HttpError::new(ErrorKind::Proxy(0), "the proxy's answer is malformed"))
+    }
+}
+
+pub(package) fn dial_failure(dialer: &Dialer, error: &io::Error, what: &str) -> HttpError {
+    if dialer.is_cancelled() {
+        return HttpError::new(ErrorKind::Cancelled, "the request was cancelled")
+    }
+    let kind = error.kind()
+    if kind == io::ErrorKind::WouldBlock || kind == io::ErrorKind::TimedOut {
+        return dialer.timed_out()
+    }
+    HttpError::from_io(ErrorKind::Connect, what, error)
+}

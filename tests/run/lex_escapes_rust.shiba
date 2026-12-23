@@ -1,0 +1,13 @@
+//! stdout:
+//! 13 13 39 39 6
+//! true
+//! 6 13
+fn main() {
+    let text = "a\r\'b\"\u{41}"
+    let ch = '\r'
+    let quote = '\''
+    let bytes = b"\r\'\0"
+    println!("{} {} {} {} {}", ch as u32, bytes[0], quote as u32, bytes[1], text.len())
+    println!("{}", text.as_bytes()[1] == 13)
+    println!("{} {}", text.len(), 13)
+}

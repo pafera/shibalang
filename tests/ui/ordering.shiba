@@ -1,0 +1,4 @@
+fn main() {
+    let value = missing_name //~ E0409 2:17
+    let number: i32 = value
+}

@@ -1,0 +1,51 @@
+//! windows: skip spawns a process (docs/windows.md)
+//! stdout:
+//! polled true
+//! piped true
+//! exit: 0
+//! wasm: skip processes (std::process is a P0007 stub on wasm32-wasip1)
+// A paused clock waits in real time while a spawned child runs: a poll
+// loop of `try_wait` and `sleep`, and a worker on `wait_with_output` behind
+// `recv_timeout`, each with a 15 s deadline over a 1 s child.
+
+use std::process::Command
+use std::process::Stdio
+use std::sync::mpsc
+use std::time::Duration
+use std::time::Instant
+use std::time::testing
+
+fn child() -> Command {
+    let mut sh = Command::new("sh")
+    sh.arg("-c")
+    sh.arg("sleep 1; echo ok")
+    sh.stdout(Stdio::piped())
+    sh
+}
+
+fn main() {
+    let _paused = testing::pause()
+    let mut polled = child().spawn().unwrap()
+    let start = Instant::now()
+    let mut done = false
+    while start.elapsed() < Duration::from_secs(15) {
+        if polled.try_wait().unwrap().is_some() {
+            done = true
+            break
+        }
+        std::thread::sleep(Duration::from_millis(10))
+    }
+    println("polled {}", done)
+    let piped = child().spawn().unwrap()
+    let (tx, rx) = mpsc::channel()
+    let _worker = std::thread::spawn(
+        move fn() {
+            let _sent = tx.send(piped.wait_with_output())
+        },
+    )
+    let good = match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(o)) => String::from_utf8_lossy(o.stdout.as_slice()).trim() == "ok",
+        _ => false,
+    }
+    println("piped {}", good)
+}

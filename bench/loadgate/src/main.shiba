@@ -1,0 +1,219 @@
+// The server `scripts/loadgate.sh` drives: `net::Server` answering a JSON
+// listing built per request and a file, sent two ways. It does on purpose
+// what leaked once: an assignment through `&mut self` (`Headers::set`) and a
+// 1 MiB array temporary (`send_copied`), per request.
+use std::env
+use std::fs::File
+use std::io::Read
+use std::io::Write
+use std::net::Server
+use std::net::Service
+use std::net::SocketAddr
+use std::net::Step
+use std::net::TcpListener
+use std::net::TcpStream
+use std::process
+
+/// The entries of the listing.
+const ENTRIES: usize = 2000
+
+struct Headers { fields: Vec<(String, String)> }
+
+impl Headers {
+    fn new() -> Headers {
+        Headers { fields: Vec::new() }
+    }
+    /// Replace `name`, or add it: the list is rebuilt and assigned.
+    fn set(&mut self, name: &str, value: &str) {
+        let mut kept: Vec<(String, String)> = Vec::new()
+        for index in 0..self.fields.len() {
+            if self.fields[index].0.as_str() != name {
+                kept.push((self.fields[index].0.clone(), self.fields[index].1.clone()))
+            }
+        }
+        kept.push((String::from(name), String::from(value)))
+        self.fields = kept
+    }
+    fn head(&self, status: &str) -> String {
+        let mut text = format("HTTP/1.1 {status}\r\n")
+        for index in 0..self.fields.len() {
+            text.push_str(&self.fields[index].0)
+            text.push_str(": ")
+            text.push_str(&self.fields[index].1)
+            text.push_str("\r\n")
+        }
+        text.push_str("\r\n")
+        text
+    }
+}
+
+struct Client {
+    stream: TcpStream
+    /// Bytes read and not yet parsed.
+    pending: Vec<u8>
+    /// The last listing sent: each one replaces the one before.
+    last: String
+}
+
+struct Site { path: String }
+
+/// Where the blank line that ends a request head stops, if it is there.
+fn head_end(bytes: &[u8]) -> Option<usize> {
+    for index in 3..bytes.len() {
+        if bytes[index] == 10 && bytes[index - 1] == 13 && bytes[index - 2] == 10 &&
+            bytes[index - 3] == 13 {
+            return Some(index + 1)
+        }
+    }
+    None
+}
+
+/// The target of `GET <target> HTTP/1.1`.
+fn target_of(head: &[u8]) -> String {
+    let mut start = 0
+    while start < head.len() && head[start] != 32 {
+        start += 1
+    }
+    start += 1
+    let mut end = start
+    while end < head.len() && head[end] != 32 {
+        end += 1
+    }
+    if end > head.len() {
+        return String::new()
+    }
+    String::from_utf8(head[start..end].to_vec()).unwrap_or_default()
+}
+
+/// The listing, grown from an empty string as a handler would.
+fn listing() -> String {
+    let mut text = String::new()
+    text.push_str("{\"files\":[")
+    for index in 0..ENTRIES {
+        if index > 0 {
+            text.push_str(",")
+        }
+        text.push_str("{\"name\":\"file")
+        text.push_str(&format("{index}"))
+        text.push_str(".txt\",\"kind\":\"file\",\"size\":")
+        text.push_str(&format("{}", index * 7))
+        text.push_str("}")
+    }
+    text.push_str("]}")
+    text
+}
+
+fn headers(kind: &str, length: u64) -> Headers {
+    let mut headers = Headers::new()
+    headers.set("Content-Type", "text/plain")
+    headers.set("Content-Length", "0")
+    headers.set("Content-Type", kind)
+    headers.set("Content-Length", &format("{length}"))
+    headers
+}
+
+/// Copy the file through a 1 MiB array, which is a heap temporary.
+fn send_copied(stream: &mut TcpStream, file: &mut File) -> bool {
+    let mut buffer = [0u8; 1048576]
+    loop {
+        let Ok(got) = file.read(&mut buffer) else {
+            return false
+        }
+        if got == 0 {
+            return true
+        }
+        if stream.write_all(&buffer[0..got]).is_err() {
+            return false
+        }
+    }
+}
+
+impl Site {
+    /// Answer one request; false when the connection is no longer usable.
+    fn answer(&self, conn: &mut Client, target: &str) -> bool {
+        if target == "/list" {
+            let body = listing()
+            let head = headers("application/json", body.len() as u64).head("200 OK")
+            let sent = conn.stream.write_all(head.as_bytes()).is_ok() &&
+                conn.stream.write_all(body.as_bytes()).is_ok()
+            conn.last = body
+            return sent
+        }
+        let stream = &mut conn.stream
+        if target == "/file" || target == "/sendfile" {
+            let Ok(mut file) = File::open(self.path.as_str()) else {
+                return false
+            }
+            let length = match file.metadata() {
+                Ok(data) => data.len()
+                Err(_) => return false
+            }
+            let head = headers("application/octet-stream", length).head("200 OK")
+            if stream.write_all(head.as_bytes()).is_err() {
+                return false
+            }
+            if target == "/sendfile" {
+                return match stream.send_file(&file, 0, length) {
+                    Ok(sent) => sent == length
+                    Err(_) => false
+                }
+            }
+            return send_copied(stream, &mut file)
+        }
+        let head = headers("text/plain", 0).head("404 Not Found")
+        stream.write_all(head.as_bytes()).is_ok()
+    }
+}
+
+impl Service for Site {
+    type Conn = Client
+    fn on_open(&self, stream: TcpStream, peer: SocketAddr) -> Option<Client> {
+        Some(
+            Client {
+                stream,
+                pending: Vec::new(),
+                last: String::new(),
+            },
+        )
+    }
+    fn on_readable(&self, conn: &mut Client) -> Step {
+        let mut end = 0
+        loop {
+            if let Some(found) = head_end(&conn.pending) {
+                end = found
+                break
+            }
+            let mut buffer = [0u8; 4096]
+            let Ok(got) = conn.stream.read(&mut buffer) else {
+                return Step::Close
+            }
+            if got == 0 {
+                return Step::Close
+            }
+            conn.pending.extend_from_slice(&buffer[0..got])
+        }
+        let target = target_of(&conn.pending[0..end])
+        let rest = conn.pending[end..].to_vec()
+        conn.pending = rest
+        if self.answer(conn, &target) {
+            return Step::Keep
+        }
+        Step::Close
+    }
+    fn has_input(&self, conn: &Client) -> bool {
+        head_end(&conn.pending).is_some()
+    }
+}
+
+fn main() {
+    let args = env::args()
+    if args.len() < 2 {
+        println("usage: loadgate <file to serve>")
+        process::exit(2)
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    println("port {}", listener.local_addr().unwrap().port())
+    // Four workers whatever the machine: what they hold is part of the RSS.
+    let server = Server::new(listener, Site { path: args[1].clone() }).workers(4)
+    server.run().unwrap()
+}

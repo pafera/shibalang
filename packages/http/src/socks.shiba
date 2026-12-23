@@ -1,0 +1,303 @@
+//! SOCKS4, SOCKS4a and SOCKS5 (RFC 1928, RFC 1929) client handshakes. Every
+//! read is of a fixed, small size and keeps the dialer's deadline, so a hostile
+//! or stalled proxy ends in an error, never a hang or an unbounded buffer.
+use std::io::Read
+use std::io::Write
+use std::net::IpAddr
+use std::net::SocketAddr
+use std::net::TcpStream
+
+use pkg::connector::Dialer
+use pkg::connector::Endpoint
+use pkg::connector::dial_failure
+use pkg::error::ErrorKind
+use pkg::error::HttpError
+use pkg::proxy::ProxyScheme
+use pkg::proxy::ProxyServer
+
+fn fail(message: &str) -> HttpError {
+    HttpError::new(ErrorKind::Proxy(0), message)
+}
+
+/// How a local-DNS destination name is looked up (`ProxyConnector::with_resolver`).
+pub(package) type Lookup = dyn Fn(&str, u16, &Dialer) -> Result<Vec<SocketAddr>, HttpError>
+
+/// Runs the handshake that asks `server` to connect to `endpoint`; the
+/// stream is then the tunnel, with nothing past the reply read from it.
+/// A local-DNS name is looked up once with `lookup` and that address sent.
+pub(package) fn handshake(
+    stream: &mut TcpStream,
+    server: &ProxyServer,
+    endpoint: &Endpoint,
+    dialer: &Dialer,
+    lookup: &Lookup,
+) -> Result<(), HttpError> {
+    match server.scheme {
+        ProxyScheme::Socks5 => socks5(stream, server, endpoint, dialer, false, lookup)
+        ProxyScheme::Socks5h => socks5(stream, server, endpoint, dialer, true, lookup)
+        ProxyScheme::Socks4 => socks4(stream, server, endpoint, dialer, false, lookup)
+        ProxyScheme::Socks4a => socks4(stream, server, endpoint, dialer, true, lookup)
+        _ => Err(fail("not a SOCKS proxy"))
+    }
+}
+
+/// A DNS name a SOCKS request may carry: 1 to 255 ASCII bytes, no control
+/// characters. Names with other characters must arrive already in punycode.
+pub(package) fn check_name(host: &str) -> Result<(), HttpError> {
+    if host.is_empty() {
+        return Err(HttpError::new(ErrorKind::Invalid, "the host name is empty"))
+    }
+    if host.len() > 255 {
+        return Err(HttpError::new(ErrorKind::Invalid, "the host name is longer than 255 bytes"))
+    }
+    if host.bytes().any(fn(byte) { byte <= b' ' || byte >= 127 }) {
+        return Err(
+            HttpError::new(
+                ErrorKind::Invalid,
+                "the host name holds a control, space or non-ASCII byte (use punycode)",
+            ),
+        )
+    }
+    Ok(())
+}
+
+fn write_all(stream: &mut TcpStream, data: &[u8], dialer: &Dialer, what: &str) -> Result<
+    (),
+    HttpError,
+> {
+    dialer.arm(stream)?
+    match stream.write_all(data) {
+        Ok(()) => Ok(())
+        Err(error) => Err(dial_failure(dialer, &error, what))
+    }
+}
+
+/// Exactly `size` bytes, re-arming the deadline before every read.
+fn read_exact(stream: &mut TcpStream, size: usize, dialer: &Dialer, what: &str) -> Result<
+    Vec<u8>,
+    HttpError,
+> {
+    let mut out = vec![0u8; size]
+    let mut got = 0
+    while got < size {
+        dialer.arm(stream)?
+        match stream.read(&mut out[got..]) {
+            Ok(0) => {
+                if dialer.is_cancelled() {
+                    return Err(HttpError::new(ErrorKind::Cancelled, "the request was cancelled"))
+                }
+                return Err(fail(&format("the proxy closed the connection while {what}")))
+            }
+            Ok(count) => got += count
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue
+                }
+                return Err(dial_failure(dialer, &error, what))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn put_port(out: &mut Vec<u8>, port: u16) {
+    out.push((port >> 8) as u8)
+    out.push(u8::saturating_from(port & 255))
+}
+
+fn socks5(
+    stream: &mut TcpStream,
+    server: &ProxyServer,
+    endpoint: &Endpoint,
+    dialer: &Dialer,
+    remote_dns: bool,
+    lookup: &Lookup,
+) -> Result<(), HttpError> {
+    let credentials = match (&server.username, &server.password) {
+        (Some(user), password) => Some((user.clone(), password.clone().unwrap_or(String::new())))
+        _ => None
+    }
+    if let Some((user, pass)) = &credentials {
+        if user.is_empty() || user.len() > 255 || pass.len() > 255 {
+            return Err(
+                HttpError::new(
+                    ErrorKind::Invalid,
+                    "SOCKS5 user names are 1 to 255 bytes and passwords at most 255",
+                ),
+            )
+        }
+    }
+    // The destination is built (and checked) before anything is sent.
+    let mut request: Vec<u8> = vec![5u8, 1, 0]
+    let host = endpoint.host.as_str()
+    let literal = IpAddr::parse(host)
+    let target = if literal.is_some() {
+        literal
+    } else if remote_dns {
+        None
+    } else {
+        check_name(host)?
+        let addrs = lookup(host, endpoint.port, dialer)?
+        let Some(first) = addrs.first() else {
+            return Err(HttpError::new(ErrorKind::Dns, "the host has no address"))
+        }
+        Some(first.ip_addr())
+    }
+    match target {
+        Some(IpAddr::V4(ip)) => {
+            request.push(1)
+            request.extend_from_slice(&ip.octets())
+        }
+        Some(IpAddr::V6(ip)) => {
+            request.push(4)
+            for segment in ip.segments() {
+                request.push((segment >> 8) as u8)
+                request.push(u8::saturating_from(segment & 255))
+            }
+        }
+        None => {
+            check_name(host)?
+            request.push(3)
+            request.push(u8::saturating_from(host.len()))
+            request.extend_from_slice(host.as_bytes())
+        }
+    }
+    put_port(&mut request, endpoint.port)
+    let greeting: Vec<u8> = if credentials.is_some() {
+        vec![5u8, 2, 0, 2]
+    } else {
+        vec![5u8, 1, 0]
+    }
+    write_all(stream, &greeting, dialer, "sending the SOCKS5 greeting")?
+    let choice = read_exact(stream, 2, dialer, "reading the SOCKS5 method")?
+    if choice[0] != 5 {
+        return Err(fail("the proxy's reply is not SOCKS version 5"))
+    }
+    match choice[1] {
+        0 => {}
+        2 => {
+            let Some((user, pass)) = &credentials else {
+                return Err(fail("the proxy wants a user name and password"))
+            }
+            let mut auth: Vec<u8> = vec![1u8]
+            auth.push(u8::saturating_from(user.len()))
+            auth.extend_from_slice(user.as_bytes())
+            auth.push(u8::saturating_from(pass.len()))
+            auth.extend_from_slice(pass.as_bytes())
+            write_all(stream, &auth, dialer, "sending the SOCKS5 credentials")?
+            let verdict = read_exact(stream, 2, dialer, "reading the SOCKS5 login answer")?
+            if verdict[0] != 1 {
+                return Err(fail("the proxy's login answer has the wrong version"))
+            }
+            if verdict[1] != 0 {
+                return Err(fail("the proxy refused the user name and password"))
+            }
+        }
+        255 => return Err(fail("the proxy accepts none of the offered login methods"))
+        _ => return Err(fail("the proxy chose a login method that was not offered"))
+    }
+    write_all(stream, &request, dialer, "sending the SOCKS5 request")?
+    let head = read_exact(stream, 4, dialer, "reading the SOCKS5 reply")?
+    if head[0] != 5 {
+        return Err(fail("the proxy's reply is not SOCKS version 5"))
+    }
+    if head[1] != 0 {
+        return Err(fail(&format("the proxy refused the connection: {}", reply_text(head[1]))))
+    }
+    // The bound address is read and dropped: its length is bounded by its type.
+    let tail = match head[3] {
+        1 => 4 + 2
+        4 => 16 + 2
+        3 => {
+            let length = read_exact(stream, 1, dialer, "reading the SOCKS5 reply")?
+            length[0] as usize + 2
+        }
+        _ => return Err(fail("the proxy's reply has an unknown address type"))
+    }
+    let _ = read_exact(stream, tail, dialer, "reading the SOCKS5 reply")?
+    Ok(())
+}
+
+fn reply_text(code: u8) -> &'static str {
+    match code {
+        1 => "general failure"
+        2 => "not allowed by the proxy's rules"
+        3 => "network unreachable"
+        4 => "host unreachable"
+        5 => "connection refused"
+        6 => "TTL expired"
+        7 => "command not supported"
+        8 => "address type not supported"
+        _ => "unknown reply code"
+    }
+}
+
+fn socks4(
+    stream: &mut TcpStream,
+    server: &ProxyServer,
+    endpoint: &Endpoint,
+    dialer: &Dialer,
+    remote_dns: bool,
+    lookup: &Lookup,
+) -> Result<(), HttpError> {
+    let user = match &server.username {
+        Some(user) => user.clone()
+        None => String::new()
+    }
+    if user.len() > 255 || user.as_bytes().contains(&0) {
+        return Err(
+            HttpError::new(ErrorKind::Invalid, "a SOCKS4 user id is at most 255 bytes, without NUL"),
+        )
+    }
+    let host = endpoint.host.as_str()
+    let mut request: Vec<u8> = vec![4u8, 1]
+    put_port(&mut request, endpoint.port)
+    let mut name: Option<&str> = None
+    let ip = match IpAddr::parse(host) {
+        Some(IpAddr::V4(ip)) => ip
+        Some(IpAddr::V6(_)) => return Err(
+            HttpError::new(ErrorKind::Invalid, "SOCKS4 cannot carry an IPv6 address"),
+        )
+        None => {
+            check_name(host)?
+            if remote_dns {
+                name = Some(host)
+                std::net::Ipv4Addr::new(0, 0, 0, 1)
+            } else {
+                let addrs = lookup(host, endpoint.port, dialer)?
+                let mut found: Option<std::net::Ipv4Addr> = None
+                for addr in &addrs {
+                    if let IpAddr::V4(v4) = addr.ip_addr() {
+                        found = Some(v4)
+                        break
+                    }
+                }
+                let Some(v4) = found else {
+                    return Err(
+                        HttpError::new(ErrorKind::Dns, "the host has no IPv4 address (SOCKS4)"),
+                    )
+                }
+                v4
+            }
+        }
+    }
+    request.extend_from_slice(&ip.octets())
+    request.extend_from_slice(user.as_bytes())
+    request.push(0)
+    if let Some(name) = name {
+        request.extend_from_slice(name.as_bytes())
+        request.push(0)
+    }
+    write_all(stream, &request, dialer, "sending the SOCKS4 request")?
+    let reply = read_exact(stream, 8, dialer, "reading the SOCKS4 reply")?
+    if reply[0] != 0 {
+        return Err(fail("the proxy's reply is not a SOCKS4 reply"))
+    }
+    match reply[1] {
+        b'Z' => Ok(())
+        b'[' => Err(fail("the proxy rejected or failed the request"))
+        b'\\' => Err(fail("the proxy could not reach the identd server"))
+        b']' => Err(fail("the identd server did not confirm the user id"))
+        _ => Err(fail("the proxy's reply code is unknown"))
+    }
+}

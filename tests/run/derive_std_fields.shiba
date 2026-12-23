@@ -1,0 +1,121 @@
+//! stdout:
+//! Add(Num(1), Neg(Num(2))) true
+//! Node { val: 1, children: [RefCell { value: Node { val: 2, children: [] } }] }
+//! All { b: Leaf { n: 0 }, o: None, t: (0, ""), a: [0, 0, 0], v: [], r: Leaf { n: 0 }, ar: Leaf { n: 0 }, bm: {}, bs: {}, dq: [], u: (), nested: [] }
+//! true Equal
+//! Hashy { m: {"k": 1}, s: {3}, c: RefCell { value: 0 }, cell: Cell { value: 0 }, f: 0.0 } true
+//! Locks { m: Mutex { data: 0, poisoned: false, .. }, rw: RwLock { data: "", poisoned: false, .. }, am: Mutex { data: [], poisoned: false, .. } }
+//! Meters(3) Meters(0) true
+//! Wrapper { inner: 0, list: [] } Wrapper { inner: "x", list: ["y"] }
+//! 1
+//! 5 "s"
+//! true true
+//! 7 8
+//! exit: 0
+use std::cell::{Cell, RefCell}
+use std::collections::{BTreeMap, BTreeSet, Map, Set, VecDeque}
+use std::rc::Rc
+use std::sync::{Arc, Mutex, RwLock}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+struct Leaf { n: i32 }
+
+#[derive(Debug, Clone, PartialEq)]
+enum Expr {
+    Num(i64)
+    Add(Box<Expr>, Box<Expr>)
+    Neg(Box<Expr>)
+}
+
+#[derive(Debug)]
+struct Node {
+    val: i32
+    children: Vec<Rc<RefCell<Node>>>
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+struct All {
+    b: Box<Leaf>
+    o: Option<Box<Leaf>>
+    t: (i32, String)
+    a: [u8; 3]
+    v: Vec<Leaf>
+    r: Rc<Leaf>
+    ar: Arc<Leaf>
+    bm: BTreeMap<String, i32>
+    bs: BTreeSet<i32>
+    dq: VecDeque<i32>
+    u: ()
+    nested: Vec<Option<(u8, char)>>
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Hashy {
+    m: Map<String, i32>
+    s: Set<i32>
+    c: RefCell<i32>
+    cell: Cell<i32>
+    f: f64
+}
+
+#[derive(Debug, Default)]
+struct Locks {
+    m: Mutex<i32>
+    rw: RwLock<String>
+    am: Arc<Mutex<Vec<i32>>>
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+struct Meters(u32)
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Wrapper<T> {
+    inner: T
+    list: Vec<T>
+}
+
+fn main() {
+    let e = Expr::Add(Box::new(Expr::Num(1)), Box::new(Expr::Neg(Box::new(Expr::Num(2)))))
+    println("{e:?} {}", e == e.clone())
+    let n = Node {
+        val: 1,
+        children: Vec::from(
+            &[
+                Rc::new(
+                    RefCell::new(
+                        Node {
+                            val: 2,
+                            children: Vec::new(),
+                        },
+                    ),
+                ),
+            ],
+        ),
+    }
+    println("{n:?}")
+    let a = All::default()
+    let b = a.clone()
+    println("{a:?}")
+    println("{} {:?}", a == b, a.cmp(&b))
+    let mut h = Hashy::default()
+    h.m.insert("k".to_string(), 1)
+    h.s.insert(3)
+    println("{h:?} {}", h == h.clone())
+    let l = Locks::default()
+    println("{l:?}")
+    println("{:?} {:?} {}", Meters(3), Meters::default(), Meters(1) < Meters(2))
+    let w: Wrapper<i32> = Wrapper::default()
+    println(
+        "{w:?} {:?}",
+        Wrapper {
+            inner: "x",
+            list: vec!["y"],
+        }.clone(),
+    )
+    let mut set = Set::new()
+    set.insert(All::default())
+    println("{}", set.len())
+    println("{:?} {:?}", Rc::new(5), Arc::new("s"))
+    println("{:?} {:?}", Box::new(1) == Box::new(1), Rc::new(1) < Rc::new(2))
+    println("{} {}", Box::new(7), Rc::new(8))
+}

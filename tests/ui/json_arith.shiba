@@ -1,0 +1,8 @@
+// Arithmetic on a number read from a `Value` traps on overflow.
+use std::json
+
+fn main() {
+    let v = json::parse("{\"n\": 5}").unwrap()
+    let a = v.get("n").unwrap().as_u64().unwrap_or(0) - 1 //~ W0008 6:13
+    println("{a}")
+}

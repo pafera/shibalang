@@ -1,0 +1,22 @@
+// A `&mut` moves where the expected type is generic or unknown, and a
+// reborrow keeps its place unusable until its last use (SPEC §5.8).
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    let mut s = String::new()
+    let r = &mut s
+    let t: &mut String = r
+    r.push_str("a") //~ E0802 12:5
+    t.push_str("b")
+    let moved = id(r)
+    moved.push_str("c")
+    r.push_str("d") //~ E0801 16:5
+    let mut u = String::new()
+    let q = &mut u
+    let w = q
+    w.push_str("e")
+    q.push_str("f") //~ E0801 21:5
+}

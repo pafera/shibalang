@@ -1,0 +1,49 @@
+struct Point {
+    x: i32
+    y: i32
+}
+
+fn two_mut() -> i32 {
+    let mut x = 1
+    let a = &mut x
+    let b = &mut x //~ E0802 9:13
+    (*a)
+}
+
+fn shared_while_mut() -> i32 {
+    let mut x = 1
+    let a = &mut x
+    let b = &x //~ E0803 16:13
+    (*a)
+}
+
+fn assign_borrowed() -> i32 {
+    let mut x = 1
+    let a = &x
+    x = 2 //~ E0804 23:5
+    *a
+}
+
+fn dangling(p: &i32) -> &i32 {
+    let x = 1
+    &x //~ E0805 29:5
+}
+
+fn move_out(p: &Point) -> Point {
+    *p //~ E0806 32:33
+}
+
+fn twice() -> i32 {
+    let x = 1
+    x = 2 //~ E0808 38:5
+    //~ fix: mut
+    x
+}
+
+fn field_of_immutable(p: Point) -> Point {
+    p.x = 1 //~ E0809 44:5
+    p
+}
+
+fn main() {
+}

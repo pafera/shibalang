@@ -1,0 +1,34 @@
+//! stdout:
+//! -1 -128 255 0 65520
+//! 9223372036854775807 0 340282366920938463463374607431768211455 -6
+//! 15 255 1 (254, [-2, 2]) 4294967295
+//! -1 0
+//! exit: 0
+// `!` of an integer in a constant, at each kind of type.
+const X: isize = !0
+const A: i8 = !127
+const B: u8 = !0
+const C: u8 = !B
+const D: u16 = !0x0f
+const E: u64 = !(1 << 63)
+const F: i64 = !-1
+const G: u128 = !0
+const H: i128 = !G2
+const G2: i128 = 5
+const I: usize = !0 & 15
+const J: i32 = !0 & 0xff
+const K: u32 = -(!0i64) as u32
+const L: (u8, [i16; 2]) = (!1, [!1, !!2])
+static S: u32 = !0
+
+enum N {
+    A = !0
+    B
+}
+
+fn main() {
+    println("{} {} {} {} {}", X, A, B, C, D)
+    println("{} {} {} {}", E, F, G, H)
+    println("{} {} {} {:?} {}", I, J, K, L, S)
+    println("{} {}", N::A as i64, N::B as i64)
+}

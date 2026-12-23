@@ -1,0 +1,58 @@
+//! Type-level facts about a package, and the lifetime rules of SPEC §4.2.
+//!
+//! [`GlobalCtxt::build`] lowers every signature, field and where-clause of a
+//! resolved [`shiba_hir::Package`] to [`shiba_types::Ty`] once; the queries on
+//! [`GlobalCtxt`] answer from those tables. Inference and body checking build
+//! on it, and [`Solver`] decides trait obligations from the impl list.
+
+mod adt_where;
+mod check;
+mod consts;
+mod derives;
+mod discr;
+mod exhaust;
+mod export;
+mod format;
+mod global;
+mod impl_outlives;
+mod impls;
+mod infer;
+mod interp;
+mod json_move;
+mod len;
+mod lifetime;
+mod lower;
+mod method_regions;
+mod probe;
+mod sized;
+mod solve;
+mod unused;
+mod variances;
+
+pub use check::{
+    body_bindings, capture_path, closure_info_checked, idiom_contract, late_bound, param_env,
+    typeck_body, upcast_refs, IdiomContract,
+};
+pub use consts::{eval_const, eval_expr, too_big_message, ConstError, ConstValue, LONG_STR};
+pub use export::{body_digest, in_std};
+pub use format::{parse_template, Align, Count, Format, Kind, Piece, Spec};
+pub use global::{
+    AdtDef, AdtKind, Detached, FieldDef, FnSig, Generics, GlobalCtxt, Repr, StdGlobal, VariantDef,
+};
+pub use infer::{
+    CapturePlace, CaptureProj, ClosureKind, InferCtxt, MethodKind, MethodResolution, TypeckResults,
+};
+pub use lower::{assoc_params, trait_self};
+pub use method_regions::{
+    invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
+};
+pub use probe::match_ty;
+pub use sized::{frozen, type_size};
+pub use solve::{
+    copy_env_tys, copy_params, copy_static_regions, dyn_binding, is_copy, is_copy_cx, is_copy_in,
+    object_methods, BuiltinImpl, CopyCx, ImplSource, SelectionError, Solver, DEPTH_LIMIT,
+};
+pub use variances::{Guess, Var, Variances};
+
+#[cfg(test)]
+mod tests;

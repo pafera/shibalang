@@ -1,0 +1,38 @@
+//! stdout:
+//! 1 1
+//! 3
+//! 4
+//! exit: 0
+//! windows: skip `optind` is POSIX; the Windows C runtime has none
+// A foreign static is C's own variable, not a copy: both sides see a write.
+extern "c" {
+    static mut optind: i32
+    static mut opterr: i32
+}
+
+fn index() -> i32 {
+    unsafe {
+        optind
+    }
+}
+
+fn main() {
+    println(
+        "{} {}",
+        index(),
+        unsafe {
+            opterr
+        },
+    )
+    unsafe {
+        optind = 3
+    }
+    println("{}", index())
+    let p = unsafe {
+        &mut optind as *mut i32
+    }
+    unsafe {
+        *p += 1
+    }
+    println("{}", index())
+}

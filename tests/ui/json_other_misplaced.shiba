@@ -1,0 +1,65 @@
+//! `#[json(other)]` needs one unit variant of an externally tagged enum, and
+//! `#[default]` one unit variant of an enum deriving `Default`.
+
+#[derive(Deserialize)] //~ E0505 4:10
+pub enum Payload {
+    #[json(other)]
+    Rest(i64)
+    Known
+}
+
+#[derive(Deserialize)] //~ E0505 11:10
+pub enum Twice {
+    #[json(other)]
+    A
+    #[json(other)]
+    B
+}
+
+#[derive(Serialize)] //~ E0505 19:10
+#[json(tag = "type")]
+pub enum Tagged {
+    #[json(other)]
+    A
+    B { x: i64 }
+}
+
+#[derive(Deserialize)] //~ E0505 27:10
+#[json(untagged)]
+pub enum Loose {
+    #[json(other)]
+    A
+}
+
+#[derive(Serialize)]
+#[json(other)] //~ E0507 35:8
+pub struct OnStruct {
+    #[json(other)] //~ E0507 37:12
+    x: i64
+}
+
+//~ E0503 42:1
+#[derive(Default)]
+pub enum TwoDefaults {
+    #[default]
+    A
+    #[default]
+    B
+}
+
+//~ E0503 51:1
+#[derive(Default)]
+pub enum Payloaded {
+    #[default]
+    A(i64)
+    B
+}
+
+#[default] //~ E0501 58:1
+pub struct NotAVariant {
+    #[default] //~ E0501 60:5
+    x: i64
+}
+
+fn main() {
+}

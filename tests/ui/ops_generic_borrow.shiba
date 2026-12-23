@@ -1,0 +1,53 @@
+// Operators that keep, mix or move borrowed operands are still checked.
+use std::ops::Add
+
+struct V<T>(T)
+
+impl<T> Add for V<T> where T: Add<Output = T> {
+    type Output = V<T>
+    fn add(self, o: V<T>) -> V<T> {
+        V(self.0 + o.0)
+    }
+}
+
+struct R<'a>(&'a str)
+
+impl<'a> Add for R<'a> {
+    type Output = R<'a>
+    fn add(self, _o: R<'a>) -> R<'a> {
+        self
+    }
+}
+
+fn esc() -> V<R<'static>> {
+    let s = "a".to_string()
+    V(R("x")) + V(R(&s))
+//~ E0805 24:21
+}
+
+struct W<T>(T)
+
+impl<T, U> Add<W<U>> for W<T> {
+    type Output = W<(T, U)>
+    fn add(self, o: W<U>) -> W<(T, U)> {
+        W((self.0, o.0))
+    }
+}
+
+fn esc2<'a>(x: &'a str) -> W<(&'a str, &'a String)> {
+    let s = "a".to_string()
+    W(x) + W(&s)
+//~ E0805 39:14
+}
+
+fn esc3<'a, 'b>(x: &'a str, y: &'b str) -> W<(&'a str, &'a str)> {
+    W(x) + W(y)
+//~ E0805 44:5
+}
+
+fn main() {
+    let v = W("m".to_string())
+    let _w = v + W(1)
+    println("{}", v.0)
+//~ E0801 51:5
+}

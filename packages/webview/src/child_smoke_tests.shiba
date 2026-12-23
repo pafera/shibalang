@@ -1,0 +1,1468 @@
+//! The browser pane on a real window, which needs a GUI
+//! session. `#[ignore]`d for the reason `smoke_tests.shiba` gives; run by hand:
+//!
+//! ```sh
+//! cd packages/webview && SHIBA_TEST_FORK=0 shibac test --ignored
+//! ```
+//!
+//! Every step prints what it saw, so a by-hand run shows its work.
+use std::alloc
+use std::marker::Static
+use std::mem::align_of
+use std::mem::size_of
+use std::option::Option
+use std::process
+use std::ptr
+use std::string::String
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::thread
+use std::time::Duration
+use std::time::Instant
+
+use pkg::App
+use pkg::Dispatcher
+use pkg::Window
+use pkg::WindowRef
+use pkg::child::ChildOptions
+use pkg::child::ChildView
+use pkg::child::EvalReply
+use pkg::child::LoadPhase
+
+fn the_app() -> App {
+    match App::new("ShibaCode") {
+        Ok(found) => found
+        Err(text) => panic(&format("App::new failed: {text}"))
+    }
+}
+
+fn options(hidden: bool) -> ChildOptions {
+    ChildOptions {
+        init_script: String::new(),
+        store_id: None,
+        ephemeral: false,
+        hidden,
+    }
+}
+
+fn the_window(app: &App, width: u32, height: u32) -> Window {
+    match Window::new(app, "pane parent", width, height) {
+        Ok(found) => found
+        Err(text) => panic(&format("Window::new failed: {text}"))
+    }
+}
+
+#[ignore]
+#[test]
+fn an_embedded_pane_sits_above_the_app_page_at_its_bounds() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    window.load_html("<h1>the app page</h1>", "")
+    let pane = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        300.0,
+        0.0,
+        300.0,
+        400.0,
+        &options(false),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    assert(!pane.is_detached(), "a window with a content view embeds the pane")
+    let frame = pane.frame()
+    println("embedded: frame {frame:?}")
+    // Top-left content coordinates: the right half of the window, from its top.
+    assert_eq(frame, Some((300.0, 0.0, 300.0, 400.0)))
+    assert(pane.is_topmost(), "the pane is the content view's topmost subview")
+    if let Err(text) = pane.set_frame(10.0, 20.0, 200.0, 100.0) {
+        panic(&format("set_frame failed: {text}"))
+    }
+    let moved = pane.frame()
+    println("embedded: after set_frame {moved:?}")
+    assert_eq(moved, Some((10.0, 20.0, 200.0, 100.0)))
+    // A taller window keeps the pane pinned to the top until the front end
+    // sends new bounds: AppKit's origin is the bottom, so a wrong mask or a
+    // missing flip shows here as a y that moved.
+    let (x, y, width, height) = window.frame().unwrap_or_else(
+        fn() { panic("an open window has a frame") },
+    )
+    window.set_frame(x, y, width, height + 100)
+    let pinned = pane.frame()
+    println("embedded: after the window grew 100 points {pinned:?}")
+    assert_eq(pinned, Some((10.0, 20.0, 200.0, 100.0)))
+    pane.set_visible(false)
+    pane.set_visible(true)
+    assert(pane.is_topmost(), "hiding and showing keeps the z-order")
+    println("embedded: every step passed")
+}
+
+#[ignore]
+#[test]
+fn a_pane_whose_window_has_no_content_view_opens_detached() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    let cleared = unsafe {
+        pkg::ffi::shiba_wv_window_clear_content(window.handle().handle)
+    }
+    assert_eq(cleared, 1)
+    let pane = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        300.0,
+        0.0,
+        300.0,
+        400.0,
+        &options(true),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let frame = pane.frame()
+    println("fallback: detached = {}, frame {frame:?}", pane.is_detached())
+    assert(pane.is_detached(), "no content view: the pane opens detached")
+    // A detached pane takes the bounds' size and ignores their position.
+    assert_eq(frame, Some((0.0, 0.0, 300.0, 400.0)))
+    if let Err(text) = pane.set_frame(50.0, 50.0, 320.0, 240.0) {
+        panic(&format("set_frame failed: {text}"))
+    }
+    assert_eq(pane.frame(), Some((0.0, 0.0, 320.0, 240.0)))
+    // No parent at all is the same window.
+    let alone = match ChildView::new(&app, None, 0.0, 0.0, 300.0, 200.0, &options(true)) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    assert(alone.is_detached(), "no parent: the pane opens detached")
+    println("fallback: every step passed")
+}
+
+#[ignore]
+#[test]
+fn a_pane_denies_popups() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    let embedded = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        0.0,
+        0.0,
+        300.0,
+        400.0,
+        &options(true),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let detached = match ChildView::new(&app, None, 0.0, 0.0, 300.0, 400.0, &options(true)) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    println(
+        "popups: embedded denies = {}, detached denies = {}",
+        embedded.new_window_probe(),
+        detached.new_window_probe(),
+    )
+    assert(embedded.new_window_probe(), "an embedded pane denies popups")
+    assert(detached.new_window_probe(), "a detached pane denies popups")
+}
+
+#[ignore]
+#[test]
+fn a_detached_pane_close_runs_its_callback() {
+    let app = the_app()
+    let mut pane = match ChildView::new(&app, None, 0.0, 0.0, 300.0, 400.0, &options(true)) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let closed = Arc::new(AtomicBool::new(false))
+    let saw = closed.clone()
+    pane.on_closed(
+        move fn() {
+            println("close: the closed callback ran")
+            saw.store(true)
+        },
+    )
+    let ran = unsafe {
+        pkg::ffi::shiba_wv_child_close_window(pane.handle())
+    }
+    assert_eq(ran, 1)
+    // `windowWillClose:` runs inside `close`, on this thread, so the flag is
+    // set by the time the call returns.
+    assert(closed.load(), "a user close runs the callback")
+    let Err(text) = pane.set_frame(0.0, 0.0, 100.0, 100.0) else {
+        panic("a closed detached pane takes no frame")
+    }
+    println("close: set_frame refused with: {text}")
+    // An embedded pane never runs it: the app window closing is not a pane
+    // close.
+    let window = the_window(&app, 600, 400)
+    let mut embedded = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        0.0,
+        0.0,
+        300.0,
+        400.0,
+        &options(true),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let wrong = Arc::new(AtomicBool::new(false))
+    let fired = wrong.clone()
+    embedded.on_closed(move fn() { fired.store(true) })
+    let none = unsafe {
+        pkg::ffi::shiba_wv_child_close_window(embedded.handle())
+    }
+    assert_eq(none, 0)
+    assert(!wrong.load(), "an embedded pane has no window to close")
+}
+
+/// This process's resident set in bytes, as `smoke_tests.shiba` reads it.
+/// `ps -o rss=` is Unix-only (Git's MSYS `ps` on Windows has no `-o`), so the
+/// leak tests that need it are gated off Windows.
+fn rss_bytes() -> u64 {
+    let output = match process::Command::new("ps").arg("-o").arg("rss=").arg("-p").arg(
+        &format("{}", process::id()),
+    ).output() {
+        Ok(found) => found
+        Err(text) => panic(&format("ps: {text}"))
+    }
+    let Ok(found) = std::str::from_utf8(&output.stdout) else {
+        panic("ps printed no text")
+    }
+    let text = String::from(found.trim())
+    let Ok(kib) = text.parse::<u64>() else {
+        panic(&format("ps printed {text}"))
+    }
+    kib * 1024
+}
+
+/// How many panes the leak loop opens, half embedded and half detached.
+const LEAK_ROUNDS: i32 = 100
+
+/// The bound: a leaked WKWebView is ~526 KiB, so 100 of them is ~52 MB and
+/// a 50 MB bound would pass with the leak present.
+const LEAK_LIMIT_BYTES: u64 = 20 * 1024 * 1024
+
+/// Create and drop one pane, embedded in `parent` for an even `at`, else detached.
+fn leak_one(app_at: usize, parent: WindowRef, at: i32) {
+    let app = unsafe {
+        &*(app_at as *const App)
+    }
+    let owner = if at % 2 == 0 {
+        Some(parent)
+    } else {
+        None
+    }
+    match ChildView::new(app, owner, 0.0, 0.0, 300.0, 200.0, &options(true)) {
+        Ok(found) => drop(found)
+        Err(text) => panic(&format("ChildView::new failed at {at}: {text}"))
+    }
+}
+
+#[ignore]
+#[test]
+fn a_hundred_panes_do_not_leak() {
+    if cfg(target_os = "windows") {
+        println("windows: ps -o rss= is unavailable, so the memory bound is not measured")
+        return
+    }
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    let make = fn(at: i32) -> ChildView {
+        let parent = if at % 2 == 0 {
+            Some(window.handle())
+        } else {
+            None
+        }
+        match ChildView::new(&app, parent, 0.0, 0.0, 300.0, 200.0, &options(true)) {
+            Ok(found) => found
+            Err(text) => panic(&format("ChildView::new failed at {at}: {text}"))
+        }
+    }
+    // One pane per run-loop job: each pane starts an about:blank load,
+    // and a loop that never turns grows ~0.3 MB a pane from WebKit allocator
+    // fragmentation, not a leak (`leaks` reports 0).
+    let parent = window.handle()
+    let grew = Arc::new(AtomicUsize::new(0))
+    let result = grew.clone()
+    let app_at = &app as *const App as usize
+    drive(
+        &app,
+        move fn(d) {
+            let step = fn(at: i32) {
+                let done = Arc::new(AtomicBool::new(false))
+                let flag = done.clone()
+                let queued = d.dispatch(
+                    move fn() {
+                        leak_one(app_at, parent, at)
+                        flag.store(true)
+                    },
+                )
+                assert(queued, "the run loop takes a job")
+                wait_until("a pane job", fn() { done.load() })
+            }
+            // Warm-up: WebKit's one-time set-up is not a per-pane leak.
+            for at in 0..2 {
+                step(at)
+            }
+            let before = rss_bytes()
+            for at in 0..LEAK_ROUNDS {
+                step(at)
+            }
+            let after = rss_bytes()
+            println("leak: before {before}, after {after}")
+            result.store(after.saturating_sub(before) as usize)
+        },
+    )
+    let grew = grew.load() as u64
+    println("leak: grew {grew} over {LEAK_ROUNDS} panes")
+    assert(grew < LEAK_LIMIT_BYTES, format("a pane must not leak: grew {grew} bytes"))
+    let make = fn(at: i32) -> ChildView {
+        let parent = if at % 2 == 0 {
+            Some(window.handle())
+        } else {
+            None
+        }
+        match ChildView::new(&app, parent, 0.0, 0.0, 300.0, 200.0, &options(true)) {
+            Ok(found) => found
+            Err(text) => panic(&format("ChildView::new failed at {at}: {text}"))
+        }
+    }
+    // A freed handle is poisoned: it names no pane, it is not a dangling one.
+    let pane = make(0)
+    let stale = pane.handle()
+    drop(pane)
+    let freed = unsafe {
+        pkg::ffi::shiba_wv_child_free(stale)
+    }
+    assert_eq(freed, -1)
+    let framed = unsafe {
+        pkg::ffi::shiba_wv_child_set_frame(stale, 0.0, 0.0, 10.0, 10.0)
+    }
+    assert_eq(framed, -1)
+    // The next pane likely reuses the freed slot and address; the stale handle
+    // still names nothing (a handle is a generation, not an address).
+    let next = make(0)
+    let reused = unsafe {
+        pkg::ffi::shiba_wv_child_is_detached(stale)
+    }
+    println("stale handle {stale} vs the next pane's {}: is_detached = {reused}", next.handle())
+    assert_eq(reused, -1)
+    assert(!next.is_detached(), "the next pane is live and embedded")
+    drop(next)
+    // A dropped parent is refused, not dereferenced.
+    let gone = the_window(&app, 320, 200)
+    let parent = gone.handle()
+    drop(gone)
+    let Err(text) = ChildView::new(&app, Some(parent), 0.0, 0.0, 10.0, 10.0, &options(true)) else {
+        panic("a dropped window is no parent")
+    }
+    println("stale parent: refused with: {text}")
+}
+
+/// The pane a closed callback drops, behind a raw pointer as a main-thread
+/// table would hold it (`ChildView` is not `Send`, so the closure cannot own it).
+static SELF_DROP_PANE: AtomicUsize = AtomicUsize::new(0)
+
+/// `Arc::strong_count` of the closure's own capture, read after the drop.
+static SELF_DROP_SEEN: AtomicUsize = AtomicUsize::new(0)
+
+/// A closed callback may drop its own pane: the closure it runs in must stay
+/// valid until it returns.
+#[ignore]
+#[test]
+fn a_closed_callback_may_drop_its_own_pane() {
+    let app = the_app()
+    let mut pane = match ChildView::new(&app, None, 0.0, 0.0, 300.0, 200.0, &options(true)) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let keep = Arc::new(0u8)
+    let mine = keep.clone()
+    pane.on_closed(
+        move fn() {
+            let slot = SELF_DROP_PANE.swap(0) as *mut ChildView
+            if !slot.is_null() {
+                let owned = unsafe {
+                    ptr::read(slot)
+                }
+                drop(owned)
+                unsafe {
+                    alloc::dealloc(slot as *mut u8, size_of::<ChildView>(), align_of::<ChildView>())
+                }
+            }
+            SELF_DROP_SEEN.store(Arc::strong_count(&mine))
+        },
+    )
+    let handle = pane.handle()
+    let slot = Box::leak(Box::new(pane)) as *mut ChildView
+    SELF_DROP_PANE.store(slot as usize)
+    let ran = unsafe {
+        pkg::ffi::shiba_wv_child_close_window(handle)
+    }
+    assert_eq(ran, 1)
+    let seen = SELF_DROP_SEEN.load()
+    println(
+        "self-drop: the capture's count after the drop = {seen}, after the call = {}",
+        Arc::strong_count(&keep),
+    )
+    assert_eq(seen, 2)
+    // The closure went exactly once, when it returned.
+    assert_eq(Arc::strong_count(&keep), 1)
+    let freed = unsafe {
+        pkg::ffi::shiba_wv_child_free(handle)
+    }
+    assert_eq(freed, -1)
+}
+
+/// An embedded pane whose window was closed or freed takes no frame.
+#[ignore]
+#[test]
+fn a_pane_whose_window_is_gone_takes_no_frame() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    let pane = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        0.0,
+        0.0,
+        300.0,
+        400.0,
+        &options(true),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    assert(pane.set_frame(0.0, 0.0, 200.0, 200.0).is_ok(), "a live window's pane takes a frame")
+    window.close()
+    assert(pane.set_frame(0.0, 0.0, 100.0, 100.0).is_err(), "a closed window's pane takes none")
+    drop(window)
+    assert(pane.set_frame(0.0, 0.0, 100.0, 100.0).is_err(), "a freed window's pane takes none")
+}
+
+// ---- Navigation, load events, init script, data store ----
+/// The ceiling on any wait: generous, a loaded machine starts WebKit slowly.
+const WAIT_MS: u64 = 30000
+
+/// Poll `ready` until it is true or the ceiling passes.
+fn wait_until<F>(what: &str, ready: F) where F: Fn() -> bool {
+    let start = Instant::now()
+    while !ready() {
+        if start.elapsed().as_millis() > WAIT_MS as u128 {
+            panic(&format("timed out waiting for {what}"))
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+/// Run `f` on the main thread, on the pane at `pane` (an address, because a
+/// `ChildView` is not `Send`), and hand back what it answered.
+fn ask<T, F>(
+    d: &Dispatcher,
+    pane: usize,
+    f: F,
+) -> T where F: FnOnce(&ChildView) -> T + Send + Static, T: Send + Static {
+    let slot: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None))
+    let put = slot.clone()
+    let queued = d.dispatch(
+        move fn() {
+            let view = unsafe {
+                &*(pane as *const ChildView)
+            }
+            let answer = f(view)
+            put.lock().replace(answer)
+        },
+    )
+    assert(queued, "the run loop takes a job")
+    let start = Instant::now()
+    loop {
+        if let Some(answer) = slot.lock().take() {
+            return answer
+        }
+        if start.elapsed().as_millis() > WAIT_MS as u128 {
+            panic("the main thread never ran the job")
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+}
+
+/// Run `work` on a worker thread while this thread drives the run loop. The
+/// loop stops when `work` returns or panics, and a panic fails the test.
+fn drive<F>(app: &App, work: F) where F: FnOnce(Dispatcher) + Send + Static {
+    let quit = app.dispatcher()
+    let given = app.dispatcher()
+    let worker = thread::spawn(
+        move fn() -> bool {
+            let ok = thread::spawn(move fn() { work(given) }).join().is_ok()
+            quit.quit()
+            ok
+        },
+    )
+    let guard = app.dispatcher()
+    thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(WAIT_MS * 3))
+            guard.quit()
+        },
+    )
+    app.run()
+    assert(worker.join().unwrap_or(false), "the worker's steps passed")
+}
+
+fn the_pane(app: &App, opts: &ChildOptions) -> ChildView {
+    match ChildView::new(app, None, 0.0, 0.0, 300.0, 200.0, opts) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+}
+
+/// `text` as the body of a `data:text/html,` URL.
+fn data_url(text: &str) -> String {
+    let mut out = String::from("data:text/html,")
+    for byte in text.as_bytes() {
+        let b = *byte
+        let plain = (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+        if plain {
+            out.push(b as char)
+        } else {
+            out.push_str(&format("%{b:02X}"))
+        }
+    }
+    out
+}
+
+fn title_of(pane: &ChildView) -> String {
+    let mut buf = vec![0u8; 512]
+    let need = unsafe {
+        pkg::ffi::shiba_wv_child_title(pane.handle(), buf.as_mut_ptr(), 512)
+    }
+    if need <= 0 {
+        return String::new()
+    }
+    let mut end = 0
+    while end < buf.len() && buf[end] != 0 {
+        end += 1
+    }
+    String::from_utf8_lossy(&buf[..end])
+}
+
+/// Every phase a pane reports, in order.
+fn log_loads(pane: &mut ChildView) -> Arc<Mutex<Vec<LoadPhase>>> {
+    let log: Arc<Mutex<Vec<LoadPhase>>> = Arc::new(Mutex::new(Vec::new()))
+    let sink = log.clone()
+    pane.on_load(
+        move fn(phase) {
+            println("load: {phase:?}")
+            sink.lock().push(phase)
+        },
+    )
+    log
+}
+
+/// Wait for the pane's own `about:blank` load to report, then forget it.
+fn settle(log: &Arc<Mutex<Vec<LoadPhase>>>) {
+    wait_until("the initial about:blank load", fn() { log.lock().contains(&LoadPhase::Finished) })
+    log.lock().clear()
+}
+
+#[ignore]
+#[test]
+fn a_pane_reports_started_then_finished_for_a_load() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            let page = data_url("<title>T</title><p>hello</p>")
+            let moved = ask(&d, addr, move fn(p) -> Result<(), String> { p.navigate(&page) })
+            assert(moved.is_ok(), "navigate takes a data URL")
+            wait_until("the load to finish", fn() { seen.lock().contains(&LoadPhase::Finished) })
+            assert_eq(seen.lock().clone(), vec![LoadPhase::Started, LoadPhase::Finished])
+            let url = ask(&d, addr, fn(p) -> Option<String> { p.url() })
+            println("load: url = {url:?}")
+            assert(
+                url.unwrap_or_default().starts_with("data:text/html,"),
+                "the live URL is the page's",
+            )
+            let title = ask(&d, addr, title_of)
+            assert_eq(title, "T")
+            // A reload is a second load.
+            seen.lock().clear()
+            let again = ask(&d, addr, fn(p) -> Result<(), String> { p.reload() })
+            assert(again.is_ok(), "a loaded pane reloads")
+            wait_until("the reload to finish", fn() { seen.lock().contains(&LoadPhase::Finished) })
+            assert_eq(seen.lock().clone(), vec![LoadPhase::Started, LoadPhase::Finished])
+            println("load: every step passed")
+        },
+    )
+}
+
+#[ignore]
+#[test]
+fn the_init_script_runs_in_every_frame_before_the_page() {
+    let app = the_app()
+    let mut opts = options(true)
+    opts.init_script = "window.__probe = 1;"
+    let mut pane = the_pane(&app, &opts)
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            // The iframe's own script reports to the top page; the top page
+            // writes both into its title once everything has loaded.
+            let page = data_url(
+                "<iframe srcdoc=\"<script>parent.__sub = typeof window.__probe</script>\"></iframe><script>window.addEventListener('load', function () { document.title = 'top:' + typeof window.__probe + ',frame:' + window.__sub })</script>",
+            )
+            let moved = ask(&d, addr, move fn(p) -> Result<(), String> { p.navigate(&page) })
+            assert(moved.is_ok(), "navigate takes a data URL")
+            wait_until(
+                "the init script's marks in the title",
+                fn() { ask(&d, addr, title_of).starts_with("top:") },
+            )
+            let title = ask(&d, addr, title_of)
+            println("init script: title = {title}")
+            assert_eq(title, "top:number,frame:number")
+        },
+    )
+}
+
+/// The macOS major version, from `sw_vers`.
+/// The macOS major version, from `sw_vers`. On Windows the WebView2
+/// controller options give every pane its own store, so the version the
+/// store tests compare against is a large one (they only ever ask `>= 14`).
+fn macos_major() -> i32 {
+    if cfg(target_os = "windows") {
+        return 100
+    }
+    let output = match process::Command::new("sw_vers").arg("-productVersion").output() {
+        Ok(found) => found
+        Err(text) => panic(&format("sw_vers: {text}"))
+    }
+    let Ok(found) = std::str::from_utf8(&output.stdout) else {
+        panic("sw_vers printed no text")
+    }
+    let major = found.trim().split('.').next().unwrap_or("0")
+    major.parse::<i32>().unwrap_or(0)
+}
+
+fn kind_of(opts: &ChildOptions) -> i32 {
+    let app = the_app()
+    let pane = the_pane(&app, opts)
+    unsafe {
+        pkg::ffi::shiba_wv_child_store_kind(pane.handle())
+    }
+}
+
+#[ignore]
+#[test]
+fn a_pane_uses_its_own_data_store_where_the_os_has_one() {
+    let mut opts = options(true)
+    opts.store_id = Some([7u8; 16])
+    let kind = kind_of(&opts)
+    let major = macos_major()
+    println("store: macOS {major}, store_kind = {kind}")
+    if major >= 14 {
+        assert_eq(kind, 1)
+    } else {
+        assert_eq(kind, 0)
+    }
+    assert_eq(kind_of(&options(true)), 0)
+}
+
+/// WebKit throws an uncaught exception for these ids: they take the default store.
+#[ignore]
+#[test]
+fn an_all_zero_store_id_takes_the_default_store() {
+    let mut opts = options(true)
+    opts.store_id = Some([0u8; 16])
+    assert_eq(kind_of(&opts), 0)
+}
+
+#[ignore]
+#[test]
+fn a_store_id_ending_in_one_takes_the_default_store() {
+    let mut opts = options(true)
+    let mut id = [0u8; 16]
+    id[15] = 1
+    opts.store_id = Some(id)
+    assert_eq(kind_of(&opts), 0)
+    id[15] = 2
+    opts.store_id = Some(id)
+    let major = macos_major()
+    assert_eq(
+        kind_of(&opts),
+        if major >= 14 {
+            1
+        } else {
+            0
+        },
+    )
+}
+
+#[ignore]
+#[test]
+fn an_ephemeral_pane_uses_a_throwaway_store() {
+    let mut opts = options(true)
+    opts.ephemeral = true
+    assert_eq(kind_of(&opts), 2)
+    // Ephemeral wins over a store id.
+    opts.store_id = Some([7u8; 16])
+    assert_eq(kind_of(&opts), 2)
+}
+
+/// A page file in a directory of its own, so `loadFileURL` has a parent to read.
+fn page_file(name: &str, html: &str) -> String {
+    let dir = std::env::temp_dir().join(&format("shiba-webview-smoke-{}", process::id()))
+    std::fs::create_dir_all(&dir).unwrap()
+    let file = dir.join(name)
+    std::fs::write(&file, html).unwrap()
+    let text = file.to_string_lossy().to_string()
+    // Windows paths are `C:\dir\file.html`: a `file:` URL wants
+    // `file:///C:/dir/file.html`, since `file://C:\dir` reads the host as
+    // `C:` and the host is not a local path.
+    if cfg(target_os = "windows") {
+        return format("file:///{}", text.replace('\\', "/"))
+    }
+    format("file://{text}")
+}
+
+#[ignore]
+#[test]
+fn url_follows_push_state() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            // A file page: also proves `file:` goes through loadFileURL.
+            let page = page_file(
+                "push.html",
+                "<title>P</title><script>window.addEventListener('load', function () { history.pushState({}, '', '#pushed') })</script>",
+            )
+            let moved = ask(&d, addr, move fn(p) -> Result<(), String> { p.navigate(&page) })
+            assert(moved.is_ok(), "navigate takes a file URL")
+            wait_until(
+                "the URL to follow pushState",
+                fn() {
+                    ask(
+                        &d,
+                        addr,
+                        fn(p) -> Option<String> { p.url() },
+                    ).unwrap_or_default().ends_with("push.html#pushed")
+                },
+            )
+            let started = seen.lock().iter().filter(fn(p) { **p == LoadPhase::Started }).count()
+            println("push state: started {started} load(s)")
+            assert_eq(started, 1)
+        },
+    )
+}
+
+#[ignore]
+#[test]
+fn navigate_refuses_text_that_is_not_a_url() {
+    let app = the_app()
+    let pane = the_pane(&app, &options(true))
+    let Err(text) = pane.navigate("") else {
+        panic("empty text is not a URL")
+    }
+    println("navigate: refused with: {text}")
+    assert(text.contains("not a valid URL"), format("say why: {text}"))
+    for bad in ["foo/bar.html", "a b c"] {
+        let Err(why) = pane.navigate(bad) else {
+            panic(&format("{bad} has no scheme"))
+        }
+        assert(why.contains("not a valid URL"), format("say why: {why}"))
+    }
+    // The refused call leaves the pane at its initial page.
+    assert_eq(pane.url(), Some(String::from("about:blank")))
+}
+
+#[ignore]
+#[test]
+fn a_url_buffer_too_small_reports_the_size_it_needs() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            let url = ask(&d, addr, fn(p) -> Option<String> { p.url() })
+            assert_eq(url, Some(String::from("about:blank")))
+            let (need, head) = ask(
+                &d,
+                addr,
+                fn(p) -> (i32, Vec<u8>) {
+                    let mut small = vec![0xAAu8; 6]
+                    let need = unsafe {
+                        pkg::ffi::shiba_wv_child_url(p.handle(), small.as_mut_ptr(), 6)
+                    }
+                    (need, small)
+                },
+            )
+            println("url buffer: need {need}, head {head:?}")
+            // "about:blank" is 11 bytes plus the NUL, and a 6-byte buffer holds
+            // five characters and the NUL.
+            assert_eq(need, 12)
+            assert_eq(head, vec![b'a', b'b', b'o', b'u', b't', 0u8])
+        },
+    )
+}
+
+/// The pane a load callback drops, as a main-thread table would hold it.
+static LOAD_DROP_PANE: AtomicUsize = AtomicUsize::new(0)
+
+static LOAD_DROP_SEEN: AtomicUsize = AtomicUsize::new(0)
+
+/// As for the closed callback: a load callback that drops its own pane must
+/// outlive the call, so its captures stay valid until it returns.
+#[ignore]
+#[test]
+fn a_load_callback_may_drop_its_own_pane() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let keep = Arc::new(0u8)
+    let mine = keep.clone()
+    pane.on_load(
+        move fn(_phase) {
+            let slot = LOAD_DROP_PANE.swap(0) as *mut ChildView
+            if !slot.is_null() {
+                let owned = unsafe {
+                    ptr::read(slot)
+                }
+                drop(owned)
+                unsafe {
+                    alloc::dealloc(slot as *mut u8, size_of::<ChildView>(), align_of::<ChildView>())
+                }
+                LOAD_DROP_SEEN.store(Arc::strong_count(&mine))
+            }
+        },
+    )
+    let handle = pane.handle()
+    let slot = Box::leak(Box::new(pane)) as *mut ChildView
+    LOAD_DROP_PANE.store(slot as usize)
+    drive(
+        &app,
+        move fn(_d) {
+            wait_until("the callback to drop the pane", fn() { LOAD_DROP_SEEN.load() != 0 })
+        },
+    )
+    let seen = LOAD_DROP_SEEN.load()
+    println(
+        "self-drop: the capture's count after the drop = {seen}, after the call = {}",
+        Arc::strong_count(&keep),
+    )
+    assert_eq(seen, 2)
+    assert_eq(Arc::strong_count(&keep), 1)
+    let freed = unsafe {
+        pkg::ffi::shiba_wv_child_free(handle)
+    }
+    assert_eq(freed, -1)
+}
+
+/// A `file:` URL naming another host is no local path.
+#[ignore]
+#[test]
+fn navigate_refuses_a_file_url_on_another_host() {
+    let app = the_app()
+    let pane = the_pane(&app, &options(true))
+    let Err(text) = pane.navigate("file://otherhost/tmp/x.html") else {
+        panic("file://otherhost/ names no local path")
+    }
+    println("navigate: refused with: {text}")
+    assert(text.contains("local"), format("say why: {text}"))
+    assert(
+        pane.navigate("file://localhost/tmp/shiba-no-such-page.html").is_ok(),
+        "localhost is local",
+    )
+    assert(pane.navigate("file:///tmp/shiba-no-such-page.html").is_ok(), "no host is local")
+}
+
+// ---- Eval with result, snapshot to PNG -------------------
+/// The C side's live eval/snapshot records: each is freed when WebKit lets
+/// go of its completion block.
+fn pending_calls() -> i64 {
+    unsafe {
+        pkg::ffi::shiba_wv_child_pending_calls()
+    }
+}
+
+/// Run `js` in the pane at `addr` and wait for its one reply.
+fn eval_in(d: &Dispatcher, addr: usize, js: &str) -> EvalReply {
+    let slot: Arc<Mutex<Option<EvalReply>>> = Arc::new(Mutex::new(None))
+    let put = slot.clone()
+    let script = String::from(js)
+    let queued = ask(
+        d,
+        addr,
+        move fn(p) -> bool { p.eval(&script, move fn(reply) { put.lock().replace(reply) }) },
+    )
+    assert(queued, "a live pane queues the eval")
+    wait_until("the eval reply", fn() { slot.lock().is_some() })
+    let Some(reply) = slot.lock().take() else {
+        panic("the reply went missing")
+    }
+    println("eval {js}: {reply:?}")
+    reply
+}
+
+/// Take a snapshot of the pane at `addr` and wait for its one reply.
+fn snapshot_of(d: &Dispatcher, addr: usize) -> Result<Vec<u8>, String> {
+    let slot: Arc<Mutex<Option<Result<Vec<u8>, String>>>> = Arc::new(Mutex::new(None))
+    let put = slot.clone()
+    let queued = ask(
+        d,
+        addr,
+        move fn(p) -> bool { p.snapshot_png(move fn(png) { put.lock().replace(png) }) },
+    )
+    assert(queued, "a live pane queues the snapshot")
+    wait_until("the snapshot reply", fn() { slot.lock().is_some() })
+    let Some(reply) = slot.lock().take() else {
+        panic("the reply went missing")
+    }
+    reply
+}
+
+/// A detached hidden pane whose about:blank load has finished, driven by `work`.
+fn with_pane<F>(work: F) where F: FnOnce(Dispatcher, usize) + Send + Static {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    drive(
+        &app,
+        move fn(d) {
+            settle(&log)
+            work(d, addr)
+        },
+    )
+}
+
+#[ignore]
+#[test]
+fn eval_returns_a_string_result_as_text() {
+    with_pane(move fn(d, addr) { assert_eq(eval_in(&d, addr, "'a' + 'b'"), EvalReply::Text("ab")) })
+}
+
+#[ignore]
+#[test]
+fn eval_of_a_number_is_other() {
+    with_pane(move fn(d, addr) { assert_eq(eval_in(&d, addr, "1"), EvalReply::Other("1")) })
+}
+
+#[ignore]
+#[test]
+fn eval_of_a_syntax_error_is_an_error_reply() {
+    with_pane(
+        move fn(d, addr) {
+            let EvalReply::Error(text) = eval_in(&d, addr, "1 +") else {
+                panic("a syntax error is an Error reply")
+            }
+            assert(!text.is_empty(), "the error says something")
+        },
+    )
+}
+
+#[ignore]
+#[test]
+fn eval_of_undefined_is_null() {
+    with_pane(
+        move fn(d, addr) {
+            assert_eq(eval_in(&d, addr, "undefined"), EvalReply::Null)
+            // JS null arrives as NSNull, which is Null too.
+            assert_eq(eval_in(&d, addr, "null"), EvalReply::Null)
+        },
+    )
+}
+
+/// NSJSONSerialization raises on a NaN (uncaught: the process aborts); the
+/// reply is the object's description instead. On Windows WebView2 serializes a
+/// NaN as `null` inside an object (`{"h":null}`), so the object's JSON text
+/// shows `null` there rather than `nan`.
+#[ignore]
+#[test]
+fn a_nan_result_does_not_abort() {
+    with_pane(
+        move fn(d, addr) {
+            let EvalReply::Other(text) = eval_in(&d, addr, "({h: 0/0})") else {
+                panic("an object is Other")
+            }
+            if cfg(target_os = "windows") {
+                assert(text.contains("null"), format("WebView2 serializes the NaN as null: {text}"))
+            } else {
+                assert(text.contains("nan"), format("the description shows the NaN: {text}"))
+            }
+            assert_eq(eval_in(&d, addr, "1"), EvalReply::Other("1"))
+        },
+    )
+}
+
+/// The C callback carries a length, so a U+0000 inside a string survives.
+#[ignore]
+#[test]
+fn a_string_with_a_nul_comes_back_whole() {
+    with_pane(
+        move fn(d, addr) {
+            let whole = String::from_utf8_lossy(&[b'a', 0u8, b'b'])
+            assert_eq(eval_in(&d, addr, "'a\\u0000b'"), EvalReply::Text(whole))
+            // A lone surrogate has no UTF-8 form: it becomes U+FFFD, not lost.
+            let lossy = String::from_utf8_lossy(&[b'x', 0xEFu8, 0xBFu8, 0xBDu8, b'y'])
+            assert_eq(eval_in(&d, addr, "'x\\ud800y'"), EvalReply::Text(lossy))
+            // A pair is one character.
+            let pair = String::from_utf8_lossy(&[0xF0u8, 0x9Fu8, 0x98u8, 0x80u8])
+            assert_eq(eval_in(&d, addr, "'\\ud83d\\ude00'"), EvalReply::Text(pair))
+        },
+    )
+}
+
+/// The big-endian u32 at `at` in `bytes`.
+fn be_u32(bytes: &[u8], at: usize) -> u32 {
+    ((bytes[at] as u32) << 24) | ((bytes[at + 1] as u32) << 16) | ((bytes[at + 2] as u32) << 8) |
+        bytes[at + 3] as u32
+}
+
+#[ignore]
+#[test]
+fn a_snapshot_is_a_png_of_the_pane_size() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    window.load_html("<h1>the app page</h1>", "")
+    let mut pane = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        0.0,
+        0.0,
+        300.0,
+        200.0,
+        &options(false),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let log = log_loads(&mut pane)
+    let scale = unsafe {
+        pkg::ffi::shiba_wv_child_backing_scale(pane.handle())
+    }
+    assert(scale >= 1.0, format("a pane in a window has a backing scale: {scale}"))
+    let addr = &pane as *const ChildView as usize
+    drive(
+        &app,
+        move fn(d) {
+            settle(&log)
+            let png = match snapshot_of(&d, addr) {
+                Ok(found) => found
+                Err(text) => panic(&format("snapshot failed: {text}"))
+            }
+            println("snapshot: {} bytes, scale {scale}", png.len())
+            assert(png.len() > 24, "a PNG has a header and an IHDR")
+            assert_eq(png[..8].to_vec(), vec![0x89u8, b'P', b'N', b'G', 13u8, 10u8, 0x1Au8, 10u8])
+            assert_eq(png[12..16].to_vec(), b"IHDR".to_vec())
+            let (w, h) = (be_u32(&png, 16), be_u32(&png, 20))
+            println("snapshot: IHDR {w} x {h}")
+            assert_eq((w, h), ((300.0 * scale) as u32, (200.0 * scale) as u32))
+        },
+    )
+}
+
+/// On macOS 27 a hidden pane still
+/// snapshots, and a zero-size one gets an empty image, not an NSError.
+/// The answer says it has no representation.
+#[ignore]
+#[test]
+fn a_zero_size_pane_snapshot_is_an_error() {
+    let app = the_app()
+    let window = the_window(&app, 600, 400)
+    let mut pane = match ChildView::new(
+        &app,
+        Some(window.handle()),
+        0.0,
+        0.0,
+        300.0,
+        200.0,
+        &options(false),
+    ) {
+        Ok(found) => found
+        Err(text) => panic(&format("ChildView::new failed: {text}"))
+    }
+    let log = log_loads(&mut pane)
+    pane.set_visible(false)
+    let addr = &pane as *const ChildView as usize
+    drive(
+        &app,
+        move fn(d) {
+            settle(&log)
+            let hidden = snapshot_of(&d, addr)
+            println("hidden snapshot: {:?}", hidden.as_ref().map(fn(png) -> usize { png.len() }))
+            assert(hidden.is_ok(), "a hidden pane still snapshots")
+            let sized = ask(&d, addr, fn(p) -> bool { p.set_frame(0.0, 0.0, 0.0, 0.0).is_ok() })
+            assert(sized, "a zero frame is a frame")
+            let Err(text) = snapshot_of(&d, addr) else {
+                panic("a zero-size pane has no snapshot")
+            }
+            println("zero-size snapshot: {text}")
+            assert_eq(text, "snapshot image had no representation")
+        },
+    )
+}
+
+/// How many eval and snapshot closures have dropped, run or not.
+static CALLS_DROPPED: AtomicUsize = AtomicUsize::new(0)
+
+/// A capture whose drop is counted.
+struct CallToken {}
+
+impl Drop for CallToken {
+    fn drop(&mut self) {
+        CALLS_DROPPED.fetch_add(1)
+    }
+}
+
+/// Every completion block is released and disposed: the C side's records go
+/// back to zero, and every closure is freed once.
+#[ignore]
+#[test]
+fn a_hundred_evals_do_not_leak_blocks() {
+    with_pane(
+        move fn(d, addr) {
+            let before = CALLS_DROPPED.load()
+            let replies = Arc::new(AtomicUsize::new(0))
+            let count = replies.clone()
+            let queued = ask(
+                &d,
+                addr,
+                move fn(p) -> usize {
+                    let mut queued = 0
+                    for at in 0..100 {
+                        let token = CallToken {}
+                        let seen = count.clone()
+                        let script = format("{at} + 1")
+                        if p.eval(
+                            &script,
+                            move fn(_reply) {
+                                let _keep = &token
+                                seen.fetch_add(1)
+                            },
+                        ) {
+                            queued += 1
+                        }
+                    }
+                    for _ in 0..10 {
+                        let token = CallToken {}
+                        let seen = count.clone()
+                        if p.snapshot_png(
+                            move fn(_png) {
+                                let _keep = &token
+                                seen.fetch_add(1)
+                            },
+                        ) {
+                            queued += 1
+                        }
+                    }
+                    queued
+                },
+            )
+            assert_eq(queued, 110)
+            wait_until("110 replies", fn() { replies.load() == 110 })
+            wait_until("every block disposed", fn() { pending_calls() == 0 })
+            assert_eq(CALLS_DROPPED.load() - before, 110)
+            // A late second call would show here.
+            thread::sleep(Duration::from_millis(200))
+            assert_eq(replies.load(), 110)
+            println("blocks: 110 replies, 0 pending")
+        },
+    )
+}
+
+/// The pane freed while an eval and a snapshot are in flight: each closure
+/// still runs exactly once, with an error, and nothing touches the pane.
+#[ignore]
+#[test]
+fn a_call_pending_when_its_pane_is_freed_answers_once_with_an_error() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let slot = Box::leak(Box::new(pane)) as *mut ChildView
+    let addr = slot as usize
+    drive(
+        &app,
+        move fn(d) {
+            settle(&log)
+            let evals: Arc<Mutex<Vec<EvalReply>>> = Arc::new(Mutex::new(Vec::new()))
+            let shots: Arc<Mutex<Vec<Result<Vec<u8>, String>>>> = Arc::new(Mutex::new(Vec::new()))
+            let (e, s) = (evals.clone(), shots.clone())
+            let queued = ask(
+                &d,
+                addr,
+                move fn(p) -> (bool, bool) {
+                    let a = p.eval("'late'", move fn(reply) { e.lock().push(reply) })
+                    let b = p.snapshot_png(move fn(png) { s.lock().push(png) })
+                    // Same job: WebKit cannot have answered yet.
+                    let owned = unsafe {
+                        ptr::read(addr as *mut ChildView)
+                    }
+                    drop(owned)
+                    unsafe {
+                        alloc::dealloc(
+                            addr as *mut u8,
+                            size_of::<ChildView>(),
+                            align_of::<ChildView>(),
+                        )
+                    }
+                    (a, b)
+                },
+            )
+            assert_eq(queued, (true, true))
+            wait_until("both replies", fn() { evals.lock().len() == 1 && shots.lock().len() == 1 })
+            wait_until("every block disposed", fn() { pending_calls() == 0 })
+            thread::sleep(Duration::from_millis(200))
+            let evals = evals.lock().clone()
+            let shots = shots.lock().clone()
+            println("freed: eval {evals:?}, snapshot {:?}", shots[0].as_ref().err())
+            assert_eq(evals.len(), 1)
+            assert_eq(shots.len(), 1)
+            let EvalReply::Error(why) = evals[0].clone() else {
+                panic("a freed pane's eval is an error")
+            }
+            assert(!why.is_empty(), "the error says something")
+            assert(shots[0].is_err(), "a freed pane's snapshot is an error")
+        },
+    )
+}
+
+static EVAL_DROP_PANE: AtomicUsize = AtomicUsize::new(0)
+
+static EVAL_DROP_SEEN: AtomicUsize = AtomicUsize::new(0)
+
+/// An eval closure may drop its own pane: it owns its captures by value, and
+/// the C side touches nothing after it returns.
+#[ignore]
+#[test]
+fn an_eval_callback_may_drop_its_own_pane() {
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let slot = Box::leak(Box::new(pane)) as *mut ChildView
+    EVAL_DROP_PANE.store(slot as usize)
+    let addr = slot as usize
+    let keep = Arc::new(0u8)
+    let mine = keep.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&log)
+            let queued = ask(
+                &d,
+                addr,
+                move fn(p) -> bool {
+                    p.eval(
+                        "2",
+                        move fn(_reply) {
+                            let at = EVAL_DROP_PANE.swap(0) as *mut ChildView
+                            if !at.is_null() {
+                                let owned = unsafe {
+                                    ptr::read(at)
+                                }
+                                drop(owned)
+                                unsafe {
+                                    alloc::dealloc(
+                                        at as *mut u8,
+                                        size_of::<ChildView>(),
+                                        align_of::<ChildView>(),
+                                    )
+                                }
+                            }
+                            EVAL_DROP_SEEN.store(Arc::strong_count(&mine))
+                        },
+                    )
+                },
+            )
+            assert(queued, "a live pane queues the eval")
+            wait_until("the callback to drop the pane", fn() { EVAL_DROP_SEEN.load() != 0 })
+            wait_until("every block disposed", fn() { pending_calls() == 0 })
+        },
+    )
+    assert_eq(EVAL_DROP_SEEN.load(), 2)
+    assert_eq(Arc::strong_count(&keep), 1)
+}
+
+// ---- self-signed TLS on loopback only -------------------
+const OPENSSL: &str = "/usr/bin/openssl"
+
+/// An `openssl s_server` (all interfaces; LibreSSL takes a port only) on a
+/// self-signed cert, stopped by its PID on drop. Its output goes to `log`.
+struct TlsServer {
+    pid: u32
+    port: u16
+    log: String
+}
+
+impl Drop for TlsServer {
+    fn drop(&mut self) {
+        let _ = process::kill(self.pid, 15)
+    }
+}
+
+impl TlsServer {
+    fn log_text(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+/// The repository's `target/scratch/webview`, from the package directory the
+/// tests are run in.
+fn scratch_dir() -> String {
+    let cwd = std::env::current_dir().unwrap()
+    let dir = cwd.join("../../target/scratch/webview")
+    std::fs::create_dir_all(&dir).unwrap()
+    dir.to_string_lossy()
+}
+
+fn start_tls_server() -> TlsServer {
+    let dir = scratch_dir()
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    let cert = format("{dir}/cert-{port}.pem")
+    let key = format("{dir}/key-{port}.pem")
+    let made = process::Command::new(OPENSSL).args(
+        &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", &key, "-out", &cert],
+    ).args(&["-days", "1", "-subj", "/CN=localhost"]).stdout(process::Stdio::null()).stderr(
+        process::Stdio::null(),
+    ).status().unwrap()
+    assert(made.success(), "openssl made a self-signed cert")
+    let log = format("{dir}/server-{port}.log")
+    let _ = std::fs::write(&log, "")
+    // `exec`: the shell becomes openssl, so the child's PID is the server's.
+    let script = format(
+        "exec {OPENSSL} s_server -accept {port} -cert {cert} -key {key} -www > {log} 2>&1",
+    )
+    let child = process::Command::new("/bin/sh").args(&["-c", &script]).stdout(
+        process::Stdio::null(),
+    ).stderr(process::Stdio::null()).spawn().unwrap()
+    let server = TlsServer { pid: child.id(), port, log }
+    // Ready once a TCP connect lands.
+    wait_until(
+        "the TLS server to listen",
+        fn() { std::net::TcpStream::connect(&format("127.0.0.1:{port}")).is_ok() },
+    )
+    server
+}
+
+/// This Mac's non-loopback IPv4 address, or `None` when it has none up.
+fn lan_ip() -> Option<String> {
+    for nic in ["en0", "en1", "en2"] {
+        let out = process::Command::new("/usr/sbin/ipconfig").args(&["getifaddr", nic]).output()
+        if let Ok(done) = out {
+            let text = String::from_utf8_lossy(&done.stdout).trim().to_string()
+            if done.status.success() && !text.is_empty() {
+                return Some(text)
+            }
+        }
+    }
+    None
+}
+
+#[ignore]
+#[test]
+fn a_self_signed_loopback_server_loads_in_the_pane() {
+    if !std::fs::exists(OPENSSL) {
+        println("tls: skipped, {OPENSSL} is missing")
+        return
+    }
+    let server = start_tls_server()
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    let port = server.port
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            for host in ["127.0.0.1", "localhost"] {
+                seen.lock().clear()
+                let page = format("https://{host}:{port}/")
+                let moved = ask(&d, addr, move fn(p) -> Result<(), String> { p.navigate(&page) })
+                assert(moved.is_ok(), "navigate takes an https URL")
+                wait_until(
+                    "the self-signed load to finish",
+                    fn() { seen.lock().contains(&LoadPhase::Finished) },
+                )
+                let body = eval_in(&d, addr, "document.body.innerText")
+                println("tls: {host} -> {body:?}")
+                let EvalReply::Text(text) = body else {
+                    panic("the page has no text")
+                }
+                assert(text.contains("s_server"), "the page is the TLS server's")
+            }
+        },
+    )
+    let log_text = server.log_text()
+    println("tls: server log: {log_text}")
+    assert(!log_text.contains("alert"), "no client alert: the cert was accepted")
+}
+
+#[ignore]
+#[test]
+fn a_self_signed_server_on_a_non_loopback_address_is_not_trusted() {
+    if !std::fs::exists(OPENSSL) {
+        println("tls: skipped, {OPENSSL} is missing")
+        return
+    }
+    let Some(ip) = lan_ip() else {
+        println("tls: skipped, no non-loopback address is up")
+        return
+    }
+    let server = start_tls_server()
+    let app = the_app()
+    let mut pane = the_pane(&app, &options(true))
+    let log = log_loads(&mut pane)
+    let addr = &pane as *const ChildView as usize
+    let seen = log.clone()
+    let port = server.port
+    let probe = server.log.clone()
+    drive(
+        &app,
+        move fn(d) {
+            settle(&seen)
+            let page = format("https://{ip}:{port}/")
+            let moved = ask(&d, addr, move fn(p) -> Result<(), String> { p.navigate(&page) })
+            assert(moved.is_ok(), "navigate takes an https URL")
+            // The client's fatal alert proves the handshake was refused.
+            wait_until(
+                "the client to reject the cert",
+                fn() { std::fs::read_to_string(&probe).unwrap_or_default().contains("alert") },
+            )
+            thread::sleep(Duration::from_millis(500))
+            println("tls: {ip} loads: {:?}", seen.lock().clone())
+            assert(
+                !seen.lock().contains(&LoadPhase::Finished),
+                "an untrusted host never finishes a load",
+            )
+            let url = ask(&d, addr, fn(p) -> Option<String> { p.url() })
+            assert(
+                !url.unwrap_or_default().starts_with("https:"),
+                "the pane never committed the untrusted page",
+            )
+        },
+    )
+}

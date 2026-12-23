@@ -1,0 +1,79 @@
+//! stdout:
+//! 2.0 true 2.0
+//! -0.0 true
+//! false true false true
+//! 20 k13 99 k19 none
+//! 19 k14 none 14
+//! k0 k18
+//! exit: 0
+// An integral float prints with `.0` and reads back as a float. Numbers of
+// different kinds are equal only when exactly equal. A big object's index
+// follows inserts, in-place replaces and removes.
+use std::json
+use std::json::Number
+use std::json::Object
+use std::json::Value
+
+fn show(object: &Object, key: &str) -> String {
+    match object.get(key) {
+        Some(found) => {
+            json::to_string(found)
+        }
+        None => {
+            String::from("none")
+        }
+    }
+}
+
+fn main() {
+    let two = json::to_string(&Value::float(2.0))
+    let back = json::parse(two.as_str()).unwrap()
+    println("{two} {} {}", back.as_number().unwrap().is_f64(), json::to_string(&back))
+    let zero = json::to_string(&Value::float(-0.0))
+    println("{zero} {}", json::parse(zero.as_str()).unwrap().as_number().unwrap().is_f64())
+    // 2^53 + 1 is not the double 2^53.
+    let big = Number::from_i64(9007199254740993)
+    let near = Number::from_f64(9007199254740992.0)
+    let huge = Number::from_u64(18446744073709551615)
+    println(
+        "{} {} {} {}",
+        big == near,
+        Number::from_i64(9007199254740992) == near,
+        huge == Number::from_f64(18446744073709551615.0),
+        Number::from_f64(3.0) == Number::from_u64(3),
+    )
+    let mut object = Object::new()
+    for at in 0..20 {
+        object.insert(format("k{at}"), Value::int(at))
+    }
+    object.insert(String::from("k13"), Value::int(99))
+    println(
+        "{} {} {} {} {}",
+        object.len(),
+        object.keys().nth(13).unwrap(),
+        show(&object, "k13"),
+        object.keys().nth(19).unwrap(),
+        show(&object, "k20"),
+    )
+    object.remove("k13")
+    println(
+        "{} {} {} {}",
+        object.len(),
+        object.keys().nth(13).unwrap(),
+        show(&object, "k13"),
+        show(&object, "k14"),
+    )
+    for at in 0..20 {
+        if at != 0 && at != 18 {
+            object.remove(format("k{at}").as_str())
+        }
+    }
+    let mut names = String::new()
+    for name in object.keys() {
+        if !names.is_empty() {
+            names.push_str(" ")
+        }
+        names.push_str(name.as_str())
+    }
+    println("{names}")
+}

@@ -1,0 +1,64 @@
+//! stdout:
+//! Settings { model: "small", max_tokens: 256 } Settings { model: "small", max_tokens: 1024 }
+//! small 1
+//! ["current"]
+//! small
+//! []
+//! exit: 0
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Clone, Debug)]
+struct Settings {
+    model: String,
+    max_tokens: u32,
+}
+
+struct Registry {
+    live: Mutex<HashMap<String, Weak<Settings>>>,
+}
+
+impl Registry {
+    fn track(&self, name: &str, settings: &Arc<Settings>) {
+        self.live
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), Arc::downgrade(settings));
+    }
+
+    fn alive(&self) -> Vec<String> {
+        let live = self.live.lock().unwrap();
+        let mut names: Vec<String> = live
+            .iter()
+            .filter(|(_, weak)| weak.upgrade().is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn main() {
+    let registry = Registry {
+        live: Mutex::new(HashMap::new()),
+    };
+    let mut current = Arc::new(Settings {
+        model: "small".to_string(),
+        max_tokens: 256,
+    });
+    let snapshot = Arc::clone(&current);
+    registry.track("snapshot", &snapshot);
+    Arc::make_mut(&mut current).max_tokens = 1024;
+    registry.track("current", &current);
+    println!("{:?} {:?}", snapshot, current);
+    if let Some(settings) = Arc::get_mut(&mut current) {
+        settings.model = "large".to_string();
+    }
+    println!("{} {}", current.model, Arc::strong_count(&current));
+    drop(snapshot);
+    println!("{:?}", registry.alive());
+    let only = Arc::try_unwrap(current).unwrap();
+    println!("{}", only.model);
+    println!("{:?}", registry.alive());
+}

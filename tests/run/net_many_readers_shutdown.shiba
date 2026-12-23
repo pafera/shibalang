@@ -1,0 +1,51 @@
+//! stdout:
+//! woken 300
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io::Read
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::thread
+use std::time::Duration
+
+// 300 threads each blocked in a read on their own silent connection: one
+// shutdown per connection wakes each (more readers than any fixed table).
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let target = format("127.0.0.1:{}", listener.local_addr().unwrap().port())
+    let woken = Arc::new(AtomicUsize::new(0))
+    let mut clients = Vec::new()
+    let mut keep = Vec::new()
+    let mut readers = Vec::new()
+    for _ in 0..300 {
+        let client = TcpStream::connect(target.as_str()).unwrap()
+        let (server, _) = listener.accept().unwrap()
+        keep.push(server)
+        let killer = client.try_clone().unwrap()
+        clients.push(killer)
+        let count = woken.clone()
+        readers.push(
+            thread::spawn(
+                move fn() {
+                    let mut client = client
+                    let mut buffer = [0u8; 4]
+                    if client.read(&mut buffer).unwrap() == 0 {
+                        count.fetch_add(1, Ordering::SeqCst)
+                    }
+                },
+            ),
+        )
+    }
+    thread::sleep(Duration::from_millis(500))
+    for killer in &clients {
+        killer.shutdown(Shutdown::Both).unwrap()
+    }
+    for reader in readers {
+        reader.join().unwrap()
+    }
+    println("woken {}", woken.load(Ordering::SeqCst))
+}

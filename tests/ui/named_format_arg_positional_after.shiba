@@ -1,0 +1,4 @@
+// Rust's rule: a positional format argument cannot follow a named one.
+fn main() {
+    println("{} {x}", 1, x = 2, 3) //~ E0754 3:33
+}

@@ -1,0 +1,32 @@
+//! stdout:
+//! 3
+//! 3
+//! 3
+//! 2
+//! 2
+//! 2
+// `impl<T, const N: usize> Borrow<[T]> for [T; N]` exists, and an
+// annotated `.borrow()` still resolves by its expected type (rustc
+// accepts; before the method-resolution tie-break this was E0714).
+use std::borrow::Borrow
+
+fn via_bound<T, V>(value: &V, _: &T) -> usize where V: Borrow<[T]> {
+    value.borrow().len()
+}
+
+fn main() {
+    let arr: [u8; 3] = [1u8, 2, 3]
+    println("{}", via_bound(&arr, &1u8))
+    let sl: &[u8] = arr.borrow()
+    println("{}", sl.len())
+    let own: &[u8; 3] = arr.borrow()
+    println("{}", own.len())
+    let v: Vec<u8> = vec![1u8, 2]
+    let vsl: &[u8] = v.borrow()
+    println("{}", vsl.len())
+    let s = String::from("ab")
+    let t: &str = s.borrow()
+    println("{}", t.len())
+    let so: &String = s.borrow()
+    println("{}", so.len())
+}

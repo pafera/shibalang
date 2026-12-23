@@ -1,0 +1,43 @@
+//! stdout:
+//! true true true
+//! false {"s":"b"} b
+//! [{"row":{"i":0}},{"row":{"i":1}}]
+//! exit: 0
+// `json!` moves an owned temporary, or a local unused afterwards,
+// instead of copying it; a local used again is copied.
+use std::json::{Object, Value}
+
+fn text(at: &mut usize, s: &str) -> String {
+    let made = s.to_string()
+    *at = made.as_ptr() as usize
+    made
+}
+
+fn kept(value: &Value, at: usize) -> bool {
+    match value {
+        Value::String(s) => s.as_ptr() as usize == at
+        Value::Object(o) => o.get("s").is_some_and(fn(v) { kept(v, at) })
+        _ => false
+    }
+}
+
+fn main() {
+    let mut at = 0
+    let temporary = json!({"s": text(&mut at, "a")})
+    let first = kept(&temporary, at)
+    let local = text(&mut at, "b")
+    let moved = json!({"s": local})
+    let second = kept(&moved, at)
+    let built = json!(Some(text(&mut at, "c")))
+    println("{first} {second} {}", kept(&built, at))
+    let again = text(&mut at, "b")
+    let copied = json!({"s": again})
+    println("{} {copied} {again}", kept(&copied, at))
+    let mut rows = Vec::new()
+    for i in 0..2 {
+        let mut row = Object::new()
+        row.insert("i", i.to_json())
+        rows.push(json!({"row": row}))
+    }
+    println("{}", json!(rows))
+}

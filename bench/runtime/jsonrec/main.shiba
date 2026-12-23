@@ -1,0 +1,21 @@
+fn main() {
+    let mut text = String::new()
+    for i in 0..3000000 {
+        text.push_str("{\"id\":")
+        text.push_str(format("{i}").as_str())
+        text.push_str(",\"score\":")
+        text.push_str(format("{}", i * 7 % 100).as_str())
+        text.push_str("}\n")
+    }
+    let mut records = 0
+    let mut digits = 0
+    for byte in text.bytes() {
+        if byte == 10u8 {
+            records += 1
+        }
+        if byte >= 48u8 && byte <= 57u8 {
+            digits += 1
+        }
+    }
+    println("len {} records {records} digits {digits}", text.len())
+}

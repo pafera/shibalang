@@ -1,0 +1,90 @@
+\w{1}	ok
+\w{10}	ok
+\w{50}	ok
+\w{100}	ok
+\w{200}	ok
+\w{300}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\w{500}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\w{1000}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\W{1}	ok
+\W{10}	ok
+\W{50}	ok
+\W{100}	ok
+\W{200}	ok
+\W{300}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\W{500}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\W{1000}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\d{1}	ok
+\d{10}	ok
+\d{50}	ok
+\d{100}	ok
+\d{200}	ok
+\d{300}	ok
+\d{500}	ok
+\d{1000}	ok
+\pL{1}	ok
+\pL{10}	ok
+\pL{50}	ok
+\pL{100}	ok
+\pL{200}	ok
+\pL{300}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\pL{500}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\pL{1000}	err	Compiled regex exceeds size limit of 10485760 bytes.
+\p{Greek}{1}	ok
+\p{Greek}{10}	ok
+\p{Greek}{50}	ok
+\p{Greek}{100}	ok
+\p{Greek}{200}	ok
+\p{Greek}{300}	ok
+\p{Greek}{500}	ok
+\p{Greek}{1000}	ok
+\p{N}{1}	ok
+\p{N}{10}	ok
+\p{N}{50}	ok
+\p{N}{100}	ok
+\p{N}{200}	ok
+\p{N}{300}	ok
+\p{N}{500}	ok
+\p{N}{1000}	ok
+[a-z]{1}	ok
+[a-z]{10}	ok
+[a-z]{50}	ok
+[a-z]{100}	ok
+[a-z]{200}	ok
+[a-z]{300}	ok
+[a-z]{500}	ok
+[a-z]{1000}	ok
+[\p{Greek}\p{Latin}]{1}	ok
+[\p{Greek}\p{Latin}]{10}	ok
+[\p{Greek}\p{Latin}]{50}	ok
+[\p{Greek}\p{Latin}]{100}	ok
+[\p{Greek}\p{Latin}]{200}	ok
+[\p{Greek}\p{Latin}]{300}	ok
+[\p{Greek}\p{Latin}]{500}	ok
+[\p{Greek}\p{Latin}]{1000}	ok
+.{1}	ok
+.{10}	ok
+.{50}	ok
+.{100}	ok
+.{200}	ok
+.{300}	ok
+.{500}	ok
+.{1000}	ok
+a{1}	ok
+a{10}	ok
+a{50}	ok
+a{100}	ok
+a{200}	ok
+a{300}	ok
+a{500}	ok
+a{1000}	ok
+a{1000}{1000}	err	Compiled regex exceeds size limit of 10485760 bytes.
+a{100}{100}	ok
+a{10}{10}	ok
+(?:a{100}){100}	ok
+(?:a{1000}){100}	ok
+\w{2}{2}	ok
+\pL{10}{10}	ok
+\pL{2}{3}	ok
+(?:\w{10}){10}	ok
+[a-z]{10}{10}	ok

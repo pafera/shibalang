@@ -1,0 +1,12 @@
+//! stdout:
+//! 5
+//! a/b
+//! exit: 0
+// A std trait method needs no `use`, so the std module that declares it
+// is loaded even though no path names it.
+fn main() {
+    let v = 5.to_json()
+    println("{v}")
+    let s = "a/b"
+    println("{}", s.as_path())
+}

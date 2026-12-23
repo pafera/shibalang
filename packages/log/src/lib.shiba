@@ -1,0 +1,236 @@
+//! Leveled logging: `Level` with Rust's order, a `Logger` writing
+//! `TIMESTAMP [LEVEL] target: message` lines to any `std::io::Write` sink,
+//! and pure line formatting.
+use std::fmt::Display
+use std::fmt::Formatter
+use std::io::Write
+use std::time::DateTime
+use std::time::SystemTime
+
+/// The severity of a log line, ordered `Debug < Info < Warn < Error`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Level {
+    Debug
+    Info
+    Warn
+    Error
+}
+
+impl Level {
+    /// Parses a level name in any case (`debug`, `INFO`, `warning`).
+    pub fn parse(text: &str) -> Option<Level> {
+        match text.to_ascii_lowercase().as_str() {
+            "debug" => Some(Level::Debug)
+            "info" => Some(Level::Info)
+            "warn" => Some(Level::Warn)
+            "warning" => Some(Level::Warn)
+            "error" => Some(Level::Error)
+            _ => None
+        }
+    }
+}
+
+impl Display for Level {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(
+            match self {
+                Level::Debug => "DEBUG"
+                Level::Info => "INFO"
+                Level::Warn => "WARN"
+                Level::Error => "ERROR"
+            },
+        )
+    }
+}
+
+/// One line: `TIMESTAMP [LEVEL] target: message` (no newline). The
+/// timestamp is UTC in RFC 3339 (`2026-12-20T09:37:00Z`) and is left out when
+/// `timestamp` is false; the target and its colon are left out when empty.
+pub fn format_line(level: Level, target: &str, message: &str, timestamp: bool) -> String {
+    let mut line = String::new()
+    if timestamp {
+        let now = SystemTime::now()
+        let stamp = DateTime::from_system_time_utc(now).format("%Y-%m-%dT%H:%M:%SZ")
+        line.push_str(&stamp)
+        line.push(' ')
+    }
+    line.push_str(&format("[{level}]"))
+    if !target.is_empty() {
+        line.push(' ')
+        line.push_str(target)
+        line.push(':')
+    }
+    line.push(' ')
+    line.push_str(message)
+    line
+}
+
+/// A logger that writes lines at or above `level` to a `std::io::Write` sink.
+pub struct Logger {
+    level: Level
+    target: String
+    timestamps: bool
+    sink: Box<dyn Write>
+}
+
+impl Logger {
+    /// A logger at `level` writing to standard output.
+    pub fn new(level: Level) -> Logger {
+        Logger::with_sink(level, Box::new(std::io::stdout()))
+    }
+    /// A logger at `level` writing to `sink`.
+    pub fn with_sink(level: Level, sink: Box<dyn Write>) -> Logger {
+        Logger {
+            level,
+            target: String::new(),
+            timestamps: true,
+            sink,
+        }
+    }
+    /// The minimum level that is written.
+    pub fn level(&self) -> Level {
+        self.level
+    }
+    /// Change the minimum level.
+    pub fn set_level(&mut self, level: Level) {
+        self.level = level
+    }
+    /// The target prefix, empty for none.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+    /// Set the target prefix.
+    pub fn set_target(&mut self, target: &str) {
+        self.target = target.to_string()
+    }
+    /// Whether lines carry a timestamp.
+    pub fn timestamps(&self) -> bool {
+        self.timestamps
+    }
+    /// Turn timestamps on or off.
+    pub fn set_timestamps(&mut self, on: bool) {
+        self.timestamps = on
+    }
+    /// The line `level` and `message` produce, or `None` below the threshold.
+    pub fn format(&self, level: Level, message: &str) -> Option<String> {
+        if level < self.level {
+            return None
+        }
+        Some(format_line(level, &self.target, message, self.timestamps))
+    }
+    /// Writes one line and its newline; whether the level passed the threshold.
+    pub fn log(&mut self, level: Level, message: &str) -> bool {
+        match self.format(level, message) {
+            Some(mut line) => {
+                line.push('\n')
+                let _ = self.sink.write_all(line.as_bytes())
+                true
+            }
+            None => false
+        }
+    }
+    /// Logs at `Debug`.
+    pub fn debug(&mut self, message: &str) -> bool {
+        self.log(Level::Debug, message)
+    }
+    /// Logs at `Info`.
+    pub fn info(&mut self, message: &str) -> bool {
+        self.log(Level::Info, message)
+    }
+    /// Logs at `Warn`.
+    pub fn warn(&mut self, message: &str) -> bool {
+        self.log(Level::Warn, message)
+    }
+    /// Logs at `Error`.
+    pub fn error(&mut self, message: &str) -> bool {
+        self.log(Level::Error, message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Error
+    use std::io::Write
+    use std::sync::Arc
+    use std::sync::Mutex
+
+    use pkg::Level
+    use pkg::Logger
+    use pkg::format_line
+
+    /// A sink whose bytes the test can read back.
+    struct Shared { inner: Arc<Mutex<Vec<u8>>> }
+
+    impl Write for Shared {
+        fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+            let mut guard = self.inner.lock()
+            guard.extend_from_slice(buffer)
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn levels_order_parse_and_display() {
+        assert(Level::Debug < Level::Info, "debug first")
+        assert(Level::Info < Level::Warn && Level::Warn < Level::Error, "severity order")
+        assert(Level::parse("WARNING") == Some(Level::Warn), "warning")
+        assert(Level::parse("info") == Some(Level::Info), "info")
+        assert(Level::parse("nope") == None, "unknown")
+        assert(format("{}", Level::Error) == "ERROR", "display")
+    }
+
+    #[test]
+    fn format_line_adds_timestamp_level_and_target() {
+        let plain = format_line(Level::Info, "", "started", false)
+        assert(plain == "[INFO] started", plain)
+        let targeted = format_line(Level::Warn, "server", "slow", false)
+        assert(targeted == "[WARN] server: slow", targeted)
+        let stamped = format_line(Level::Error, "", "boom", true)
+        assert(stamped.ends_with(" [ERROR] boom"), stamped.as_str())
+        assert(stamped.len() == 21 + "[ERROR] boom".len(), stamped.as_str())
+        assert(stamped.as_bytes()[4] == b'-', stamped.as_str())
+        assert(stamped.as_bytes()[10] == b'T', stamped.as_str())
+    }
+
+    #[test]
+    fn logger_filters_below_its_level() {
+        let mut logger = Logger::with_sink(Level::Warn, Box::new(Vec::new()))
+        logger.set_timestamps(false)
+        assert(!logger.debug("d"), "debug filtered")
+        assert(!logger.info("i"), "info filtered")
+        assert(logger.warn("w"), "warn emitted")
+        assert(logger.error("e"), "error emitted")
+        logger.set_level(Level::Debug)
+        assert(logger.debug("d"), "now debug passes")
+        assert(logger.format(Level::Info, "x") == Some("[INFO] x".to_string()), "format")
+    }
+
+    #[test]
+    fn logger_writes_to_its_sink_with_target_and_newline() {
+        let shared: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()))
+        let sink = Shared { inner: shared.clone() }
+        let mut logger = Logger::with_sink(Level::Info, Box::new(sink))
+        logger.set_timestamps(false)
+        logger.set_target("net")
+        assert(logger.target() == "net", "target")
+        assert(logger.log(Level::Info, "ready"), "emitted")
+        assert(logger.log(Level::Debug, "hidden") == false, "filtered")
+        let bytes = shared.lock().clone()
+        let text = String::from_utf8(bytes).unwrap()
+        assert(text == "[INFO] net: ready\n", text)
+    }
+
+    #[test]
+    fn timestamps_default_on() {
+        let logger = Logger::with_sink(Level::Info, Box::new(Vec::new()))
+        assert(logger.timestamps(), "timestamps on by default")
+        assert(logger.level() == Level::Info, "level kept")
+        let mut quiet = Logger::with_sink(Level::Error, Box::new(Vec::new()))
+        assert(quiet.log(Level::Info, "x") == false, "below threshold")
+        quiet.set_timestamps(false)
+        assert(!quiet.timestamps(), "off")
+    }
+}

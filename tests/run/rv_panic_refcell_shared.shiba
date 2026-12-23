@@ -1,0 +1,11 @@
+//! stdout:
+//! 1
+//! exit: 134
+use std::cell::RefCell
+
+fn main() {
+    let c = RefCell::new(1)
+    let a = c.borrow_mut()
+    println("{}", 1)
+    let b = c.borrow() //~ P0003 here
+}

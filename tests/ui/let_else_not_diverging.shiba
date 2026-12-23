@@ -1,0 +1,25 @@
+// The `else` of `let ... else` must have type `!`: a value of the bound
+// type, or `()` with no bindings, is an error; `loop {}` diverges.
+use std::option::Option
+
+fn value(o: Option<i32>) -> i32 {
+    let Some(x) = o else { 5 }
+    //~ E0710 6:28
+    x
+}
+
+fn nothing(o: Option<i32>) {
+    let Some(_) = o else { println("x") }
+    //~ E0710 12:28
+}
+
+fn spins(o: Option<i32>) -> i32 {
+    let Some(x) = o else { loop {} }
+    x
+}
+
+fn main() {
+    println("{}", value(Some(1)))
+    nothing(Some(1))
+    println("{}", spins(Some(1)))
+}

@@ -1,0 +1,76 @@
+//! stdout:
+//! 1
+//! 2
+//! 1
+//! 7
+//! 2
+// A trait's type parameter may declare a default, which an `impl` or a
+// `dyn` then leaves out.
+trait Tr<B = i32> {
+    fn go(&self, b: B) -> B
+}
+
+struct X
+
+impl Tr for X {
+    fn go(&self, b: i32) -> i32 { b }
+}
+
+// A default may name the parameter before it.
+trait Tr2<A, B = A> {
+    fn put(&self, b: B) -> A
+}
+
+impl Tr2<u8> for X {
+    fn put(&self, b: u8) -> u8 { b }
+}
+
+// And it may name the trait's own `Self`.
+trait Tr3<B = Self> {
+    fn me(&self) -> B
+}
+
+impl Tr3 for X {
+    fn me(&self) -> X { X }
+}
+
+// An impl's own parameters stay its own when a `Self` default follows an argument.
+trait Tr4<A, B = Self> {
+    fn two(&self, a: A, b: B) -> usize
+}
+
+impl<T> Tr4<u8> for Vec<T> {
+    fn two(&self, a: u8, b: Vec<T>) -> usize { 7 }
+}
+
+impl<T> Tr4<u8> for Option<T> {
+    fn two(&self, a: u8, b: Option<T>) -> usize { 2 }
+}
+
+// An impl's parameter may share the index of the trait's `Self`.
+impl<P, Q, R> Tr2<R> for (P, Q) {
+    fn put(&self, b: R) -> R { b }
+}
+
+fn by_dyn<P, Q, R>(x: &dyn Tr2<R>, r: R) -> R {
+    x.put(r)
+}
+
+fn by_bound<P, Q, R, T: Tr2<R>>(t: T, r: R) -> R {
+    t.put(r)
+}
+
+// `&dyn Tr` is `&dyn Tr<i32>`.
+fn dyn_call(t: &dyn Tr) -> i32 {
+    t.go(1)
+}
+
+fn main() {
+    println("{}", X.go(1))
+    println("{}", X.put(2u8))
+    let _ = X.me()
+    println("{}", dyn_call(&X))
+    let v: Vec<i32> = Vec::new()
+    println("{}", v.two(3u8, Vec::new()))
+    println("{}", Some(1).two(3u8, None))
+}

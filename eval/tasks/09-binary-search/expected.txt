@@ -1,0 +1,15 @@
+-12 found at 0
+-11 not found, insert at 1
+0 found at 3
+8 found at 4
+9 not found, insert at 5
+30 found at 6
+2914 not found, insert at 54
+2915 not found, insert at 54
+3000 not found, insert at 55
+1000 not found, insert at 32
+1001 not found, insert at 32
+-100 not found, insert at 0
+144 found at 12
+1650 not found, insert at 41
+probes 82

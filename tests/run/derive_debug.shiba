@@ -1,0 +1,20 @@
+//! stdout:
+//! Point { x: 1, y: 2 }
+//! Pair { left: 3, right: 4 }
+//! exit: 0
+#[derive(Debug)]
+struct Point {
+    x: i32
+    y: i32
+}
+
+#[derive(Debug)]
+struct Pair {
+    left: i32
+    right: i32
+}
+
+fn main() {
+    println("{:?}", Point { x: 1, y: 2 })
+    println("{:?}", Pair { left: 3, right: 4 })
+}

@@ -1,0 +1,30 @@
+//! `html2text::Error` (`lib.rs:389`).
+use std::fmt
+
+/// Errors from reading or rendering HTML.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    TooNarrow
+    CssParseError
+    Fail
+    IoError
+    /// The crate panics here (a shibalang panic would end the process); the message is Rust's.
+    Panic(String)
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let text = match self {
+            Error::TooNarrow => "Output width not wide enough."
+            Error::CssParseError => "Invalid CSS"
+            Error::Fail => "Unknown failure"
+            Error::IoError => "I/O error"
+            Error::Panic(msg) => {
+                return f.write_str(&format("panicked with message {msg:?}"))
+            }
+        }
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for Error {}

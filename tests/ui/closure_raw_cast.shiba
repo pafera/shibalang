@@ -1,0 +1,44 @@
+// Casting a captured `&mut` to `*mut` borrows it uniquely: the closure is `FnMut`.
+fn bad_call(r: &mut i32) {
+    let c = fn() { unsafe { *(r as *mut i32) = 1 } }
+    c()
+//~ E0809 4:5
+//~ fix: mut
+}
+
+fn bad_let(r: &mut i32) {
+    let c = fn() { let _p = r as *mut i32 }
+    c()
+//~ E0809 11:5
+//~ fix: mut
+}
+
+fn ok_mut(r: &mut i32) {
+    let mut c = fn() { unsafe { *(r as *mut i32) = 1 } }
+    c()
+    c()
+}
+
+fn ok_move(r: &mut i32) {
+    let mut c = move fn() { unsafe { *(r as *mut i32) = 1 } }
+    c()
+}
+
+fn ok_const(r: &mut i32) {
+    let c = fn() { let _p = r as *const i32 }
+    c()
+}
+
+fn ok_after(r: &mut i32) {
+    let _p = r as *mut i32
+    *r = 2
+}
+
+struct H<'a> {
+    r: &'a mut i32
+}
+
+fn ok_field(h: H) {
+    let mut c = fn() { let _p = h.r as *mut i32 }
+    c()
+}

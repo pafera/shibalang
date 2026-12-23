@@ -1,0 +1,11 @@
+//! stdout:
+//! 6 2
+//! exit: 0
+
+fn sum<const N: usize>(a: [i32; N]) -> i32 {
+    a.iter().sum()
+}
+fn main() {
+    let g = [[0u8; 3]; 2];
+    println!("{} {}", sum([1, 2, 3]), g.len());
+}

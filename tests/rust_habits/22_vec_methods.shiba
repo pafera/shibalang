@@ -1,0 +1,28 @@
+//! stdout:
+//! true Some(3) true Some(5) [3]
+//! exit: 0
+
+fn main() {
+    let mut v = vec![5, 3, 3, 9];
+    v.sort_unstable();
+    v.dedup();
+    v.retain(|&x| x != 9);
+    v.extend_from_slice(&[7, 8]);
+    v.insert(0, 1);
+    v.truncate(4);
+    v.swap(0, 1);
+    v.reverse();
+    let d: Vec<i32> = v.drain(..2).collect();
+    let i = v.binary_search(&3);
+    v.sort_by_key(|x| -x);
+    v.sort_by(|a, b| b.cmp(a));
+    let c = [v.clone(), d].concat();
+    println!(
+        "{:?} {:?} {} {:?} {:?}",
+        i.is_ok(),
+        v.first(),
+        v.contains(&3),
+        c.iter().rev().next(),
+        v.split_at(1).0
+    );
+}

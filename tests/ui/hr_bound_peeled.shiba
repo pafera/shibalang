@@ -1,0 +1,15 @@
+// A callable passed for a higher-ranked `Fn` bound behind a reference
+// or a box is checked as what it calls.
+fn store<T, F>(slot: &mut Option<T>, mk: F) where F: Fn(&str) -> T {
+    let s = format("secret-{}", 42)
+    *slot = Some(mk(s.as_str()))
+}
+
+fn main() {
+    let mut o: Option<&str> = None
+    store(&mut o, &fn(x: &str) -> &str { x }) //~ E0805 10:40
+    let mut p: Option<&str> = None
+    let b: Box<dyn Fn(&str) -> &str> = Box::new(fn(x: &str) -> &str { x })
+    store(&mut p, b) //~ E0805 13:5
+    println("{} {}", o.unwrap(), p.unwrap())
+}

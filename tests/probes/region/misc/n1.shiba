@@ -1,0 +1,58 @@
+use std::cell::{Cell, RefCell}
+use std::rc::Rc
+use std::collections::HashMap
+struct W<'a> { x: &'a str }
+struct Own { f: Box<dyn Fn() -> usize> }
+struct P<T> { p: *const T }
+struct G<F> { f: F }
+trait Get<T> { fn get(&self) -> T }
+trait Len { fn sl(&self) -> &'static str }
+trait Mk { type Out; fn mk(self) -> Self::Out }
+impl<'a> Mk for &'a str { type Out = W<'a>; fn mk(self) -> W<'a> { W { x: self } } }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn keep(x: &'static str) -> usize { x.len() }
+fn kt<T: Static>(x: T) -> T { x }
+fn idt<T>(x: T) -> T { x }
+fn vid<'a>(x: &'a str) -> &'a str { x }
+fn lng<'a, 'b>(x: &'a str, y: &'b str) -> &'a str where 'b: 'a { if x.len() > 1 { x } else { y } }
+fn r1(s: &str) -> usize { keep(idt::<&'static str>(s)) }
+fn r2(s: &str) { let v = Vec::<&'static str>::new(); let mut w = v; w.push(s); keep(w[0]); }
+fn r3(s: &str) -> &'static str { let w = s.mk(); w.x }
+fn r4() -> usize { let w = { let s = String::from("z"); s.as_str().mk() }; w.x.len() }
+fn r5() -> usize { let c = Cell::new("a"); { let s = String::from("z"); c.set(s.as_str()) }; c.get().len() }
+fn r6() -> usize { let c = Rc::new(RefCell::new(Vec::new())); let d = c.clone(); { let s = String::from("z"); d.borrow_mut().push(s.as_str()) }; let n = c.borrow()[0].len(); n }
+fn r7() -> Own { let s = String::from("z"); Own { f: Box::new(fn() { s.len() }) } }
+fn r8(s: &str) -> Own { Own { f: Box::new(move fn() { s.len() }) } }
+fn r9() -> usize { let g = { let s = String::from("z"); let r = s.as_str(); G { f: move fn() { r.len() } } }; (g.f)() }
+fn r10() -> usize { let mut v: Vec<&str> = Vec::new(); let mut add = fn(x) { v.push(x) }; { let s = String::from("z"); add(s.as_str()) }; v[0].len() }
+fn r11(s: &str) -> usize { let f = fn(x) { fn() { keep(x) } }; f(s)() }
+fn r12() -> usize { let mut m: HashMap<&str, i64> = HashMap::new(); { let s = String::from("z"); m.insert(s.as_str(), 1) }; m.len() }
+fn r13() -> usize { let mut it: Box<dyn Iterator<Item = &str>> = Box::new(["a"].iter().copied()); { let s = vec![String::from("z")]; it = Box::new(s.iter().map(fn(x) { x.as_str() })) }; it.count() }
+fn r14<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { lng(x, y); y }
+fn r15<'a>(x: &'a str) -> &'static str { let f: fn(&'a str) -> &'a str = vid; f(x) }
+fn r16(s: &str) -> usize { let w = W { x: s }; w.sl().len() }
+fn r17(s: &str) -> usize { let o: Option<W<'static>> = Some(W { x: s }); o.unwrap().x.len() }
+fn r18(s: &str) -> usize { let t: (&'static str, i64) = (s, 1); t.0.len() }
+fn r19() -> usize { let mut x = "a"; for i in 0..2 { let s = format("{i}"); x = s.as_str() }; x.len() }
+fn r20() -> usize { let mut v = vec![1]; let r = &v[0]; v.push(2); *r as usize }
+fn r21() -> usize { let mut v = vec![vec![1]]; let it = v.iter_mut(); v.push(vec![]); it.count() }
+fn r22<'a>(v: &mut Vec<&'a str>, s: &str) { v.push(s) }
+fn r23<'a>(v: &mut Vec<&'a str>, s: &str) { let mut f = fn() { v.push(s) }; f() }
+fn r24<'a, 'b>(v: &'b mut Vec<&'a str>) -> &'b mut Vec<&'static str> { v }
+fn r25<'a>(c: &Cell<&'static str>, s: &'a str) { let d: &Cell<&'a str> = c; d.set(s) }
+fn r26(s: &str) -> Box<dyn Fn() -> usize + Static> { Box::new(move fn() { s.len() }) }
+fn r27(s: &str) -> usize { kt(move fn() { s.len() })() }
+fn r28() -> usize { let x; { let s = String::from("z"); let f = fn() { s.as_str() }; x = f() }; x.len() }
+fn r29() -> usize { let p: Option<&String>; { let s = vec![String::from("z")]; p = s.iter().max_by_key(fn(x) { x.len() }) }; p.unwrap().len() }
+fn r30() -> &'static str { let v: Vec<String> = vec![String::from("a")]; let x: Vec<&'static str> = v.iter().map(fn(a) { a.as_str() }).collect::<Vec<&'static str>>(); x[0] }
+fn r31(s: &str) -> usize { let a: [&'static str; 1] = [s]; a[0].len() }
+fn r32(s: &str) -> usize { (s as &'static str).len() }
+fn r33() -> usize { let mut o: Option<&str> = None; { let s = String::from("z"); o.get_or_insert_with(fn() { s.as_str() }); }; o.unwrap().len() }
+fn r34() -> usize { let (tx, rx) = std::sync::mpsc::channel(); { let s = String::from("z"); tx.send(s.as_str()).unwrap() }; rx.recv().unwrap().len() }
+fn r35(s: &str) -> impl Len { W { x: s } }
+fn r36<'a>(x: &'a mut &'static str, s: &'a str) { let y: &'a mut &'a str = x; *y = s }
+fn r37(f: fn(&'static str) -> usize) -> fn(&str) -> usize { f }
+fn r38(s: &str) { let h: fn(&str) -> usize = keep; h(s); }
+fn r39(s: &str) { std::thread::spawn(move fn() { println("{}", s) }); }
+fn r40() -> usize { let mut a = String::from("x"); let r = &mut a; let q = &mut a; r.push('a'); q.len() }
+fn main() {}

@@ -1,0 +1,55 @@
+//! stdout:
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! true
+//! 784111777 784111777 784111777
+//! exit: 0
+// HTTP and RFC 3339 date parsing: weekday names, separators, ranges.
+
+use std::time::DateTime
+
+fn main() {
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    for day in days {
+        let text = format("{day}, 09-Nov-94 08:49:37 GMT")
+        println!("{}", DateTime::parse_http_date(text.as_str()).is_ok())
+    }
+    println!("{}", DateTime::parse_http_date("Funday, 09-Nov-94 08:49:37 GMT").is_err())
+    println!("{}", DateTime::parse_http_date("Sunday,06-Nov-94 08:49:37 GMT").is_err())
+    println!("{}", DateTime::parse_rfc3339("2026x11y06z12:00:00Z").is_err())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06 12:00:00Z").is_ok())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06t12:00:00Z").is_ok())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06T12-00-00Z").is_err())
+    println!("{}", DateTime::parse_http_date("Sun, 31 Feb 2026 00:00:00 GMT").is_err())
+    println!("{}", DateTime::parse_http_date("Sun, 06 Nov 1994 25:00:00 GMT").is_err())
+    println!("{}", DateTime::parse_http_date("Sunday, 31-Feb-94 00:00:00 GMT").is_err())
+    println!("{}", DateTime::parse_http_date("Sun Nov 31 08:49:37 1994").is_err())
+    println!("{}", DateTime::parse_http_date("Sun, 06 Nov 1994 08:60:37 GMT").is_err())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06T25:00:00Z").is_err())
+    println!("{}", DateTime::parse_rfc3339("2026-11-06T12:00:61Z").is_err())
+    let leap = DateTime::parse_rfc3339("2026-11-06T23:59:60Z").unwrap()
+    let last = DateTime::parse_rfc3339("2026-11-06T23:59:59Z").unwrap()
+    println!("{}", leap.to_rfc3339() == last.to_rfc3339())
+    let fixed = DateTime::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap()
+    let rfc850 = DateTime::parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT").unwrap()
+    let asctime = DateTime::parse_http_date("Sun Nov  6 08:49:37 1994").unwrap()
+    println!("{} {} {}", fixed.unix_seconds(), rfc850.unix_seconds(), asctime.unix_seconds())
+}

@@ -1,0 +1,65 @@
+// `let _ = r` and `match r { _ => }` keep `r`'s loans live. rustc's
+// `PlaceMention`/`FakeRead(ForMatchedPlace)`, not a read and not a move.
+fn p1() {
+    let mut x = 1
+    let r = &x
+    x = 5
+//~ E0804 6:5
+    let _ = r
+}
+
+fn p2() {
+    let mut x = 1
+    let r = &x
+    x = 5
+//~ E0804 14:5
+    match r { _ => {} }
+}
+
+// The mention is after the write, so the loan has ended: both accept.
+fn p3() {
+    let mut x = 1
+    let r = &x
+    let _ = r
+    x = 5
+}
+
+// A mention is not a read of a moved value.
+fn p4() {
+    let x = String::new()
+    drop(x)
+    let _ = x
+}
+
+// And it conflicts with no `&mut`.
+fn p5() {
+    let mut x = 1
+    let r = &mut x
+    let _ = x
+    *r = 2
+}
+
+// The nearest unsound neighbours: a mention that reads would be E0806 here,
+// and one that borrows would be E0803 here.
+fn p6() {
+    let x = String::new()
+    drop(x)
+    let _y = x
+//~ E0801 47:14
+}
+
+fn p7() {
+    let mut x = 1
+    let r = &mut x
+    let y = x
+//~ E0803 54:13
+    *r = y
+}
+
+fn main() {
+    p1()
+    p2()
+    p3()
+    p4()
+    p5()
+}

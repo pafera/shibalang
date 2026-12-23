@@ -1,0 +1,8 @@
+import c "golib.h" as golib
+
+fn main() {
+    let sum = unsafe { golib::go_add(2, 3) }
+    println("sum {sum}")
+    let scaled = unsafe { golib::go_scale(1.5, 4.0) }
+    println("scaled {scaled}")
+}

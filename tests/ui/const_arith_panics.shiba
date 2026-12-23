@@ -1,0 +1,26 @@
+// Integer arithmetic on literals and `const`s that always panics is
+// `E0759` (Rust's `arithmetic_overflow` and `unconditional_panic`); so
+// is a shift by a literal or `const` count past the width.
+const LIMIT: i32 = 2147483647
+const ZERO: i32 = 0
+
+fn main() {
+    let a = i32::MAX + 1 //~ E0759 8:13
+    let b = 10 / 0 //~ E0759 9:13
+    let c = LIMIT * 2 //~ E0759 10:13
+    let d: u8 = 255 + 1 //~ E0759 11:17
+    let e = 7 % ZERO //~ E0759 12:13
+    let f = -i32::MIN //~ E0759 13:13
+    let n = 3
+    let g = n / 0 //~ E0759 15:13
+    let shifted = 1_i32 << 40 //~ E0759 16:19
+    let mut w: u64 = 1
+    w <<= 64 //~ E0759 18:5
+    let right = n >> LIMIT //~ E0759 19:17
+    let negative = 1u8 >> -1i32 //~ E0759 20:20
+    let fine = (1_i32 << 31) + (w >> 63) as i32 + (n << n)
+    let ok = (i32::MAX - 1) + 1
+    let wrapped = i32::MAX.wrapping_add(1)
+    let m = n / (ZERO + 1)
+    println("{a} {b} {c} {d} {e} {f} {g} {shifted} {w} {right} {negative} {fine} {ok} {wrapped} {m}")
+}

@@ -1,0 +1,44 @@
+//! stdout:
+//! P0007 worker failed
+//! P0001 true
+//! poisoned true
+//! still running 7
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::sync::Mutex
+use std::thread
+
+// A panic in a spawned thread ends only that thread: `join` returns it, and a
+// lock the thread held is released and poisoned.
+fn main() {
+    let failed = thread::spawn(move fn() -> i32 { panic("worker failed") })
+    match failed.join() {
+        Ok(value) => {
+            println("unexpected {value}")
+        }
+        Err(why) => {
+            println("{} {}", why.code(), why.message())
+        }
+    }
+    let mut values: Vec<i32> = Vec::new()
+    values.push(1)
+    let out_of_bounds = thread::spawn(move fn() -> i32 {
+        let at = values.len()
+        values[at]
+    })
+    let err = out_of_bounds.join().unwrap_err()
+    println("{} {}", err.code(), err.message().len() > 0)
+    let shared = Arc::new(Mutex::new(0i32))
+    let inner = shared.clone()
+    let holder = thread::spawn(move fn() -> i32 {
+        let mut guard = inner.get().lock()
+        *guard.value_mut() = 7
+        panic("while holding the lock")
+    })
+    assert(holder.join().is_err(), "the holder panicked")
+    println("poisoned {}", shared.get().is_poisoned())
+    // A lock held by a live thread is busy to `try_lock`.
+    let other = Arc::new(Mutex::new(1))
+    let held = other.get().lock()
+    println("still running {}", other.get().try_lock().is_none() as i32 * 7)
+}

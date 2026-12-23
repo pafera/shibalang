@@ -1,0 +1,55 @@
+// An `unsafe fn` method needs an `unsafe` block however it is called.
+struct Cursor { at: *const i64 }
+
+impl Cursor {
+    unsafe fn read(&self) -> i64 {
+        unsafe {
+            *self.at
+        }
+    }
+    unsafe fn at(p: *const i64) -> i64 {
+        unsafe {
+            *p
+        }
+    }
+}
+
+trait Load {
+    unsafe fn load(&self, p: *const i64) -> i64
+}
+
+impl Load for Cursor {
+    unsafe fn load(&self, p: *const i64) -> i64 {
+        unsafe {
+            *p
+        }
+    }
+}
+
+fn generic<T>(t: &T, p: *const i64) -> i64 where T: Load {
+    t.load(p)
+//~ E0719 30:7
+}
+
+fn main() {
+    let n = 5
+    let p = &n as *const i64
+    let c = Cursor { at: p }
+    println("{}", c.read())
+//~ E0719 38:21
+    println("{}", Cursor::at(p))
+//~ E0719 40:19
+    println("{}", Cursor::read(&c))
+//~ E0719 42:19
+    let d: &dyn Load = &c
+    println("{}", d.load(p))
+//~ E0719 45:21
+    println("{}", p.read())
+//~ E0719 47:21
+    println(
+        "{}",
+        unsafe {
+            c.read() + Cursor::at(p) + d.load(p) + p.read()
+        },
+    )
+}

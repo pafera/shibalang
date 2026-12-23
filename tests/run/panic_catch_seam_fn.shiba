@@ -1,0 +1,17 @@
+//! panic: unwind
+//! stdout:
+//! true
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// `panic::catch` catches a panic from a plain fn value (a seam) and from a
+// closure calling one; the default `panic = "abort"` profile is a
+// pass-through (documented in `std::panic::catch_unwind`).
+fn boom() -> i64 {
+    panic("boom")
+}
+
+fn main() {
+    let by_value = std::panic::catch(boom)
+    let by_closure = std::panic::catch(fn() { boom() })
+    println("{}", by_value.is_err() && by_closure.is_err())
+}

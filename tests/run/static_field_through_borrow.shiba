@@ -1,0 +1,83 @@
+//! stdout:
+//! verbose talk more
+//! quiet -
+//! ["verbose", "v", "loud", "quiet"]
+//! verbose 10 5
+//! held
+// A `&'static` field copied out through a local borrow is `'static`,
+// and a `&'a` field read through `&S<'a>` lives for `'a`, not the borrow.
+
+struct Flag {
+    id: &'static str,
+    help: Option<&'static str>,
+    aliases: &'static [&'static str],
+    run: fn(i32) -> i32,
+}
+
+struct Spec {
+    flags: &'static [Flag],
+}
+
+struct Entry {
+    name: &'static str,
+    help: Option<&'static str>,
+}
+
+struct Holder<'a> {
+    text: &'a str,
+}
+
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn inc(x: i32) -> i32 {
+    x + 1
+}
+
+static FLAGS: [Flag; 2] = [
+    Flag { id: "verbose", help: Some("talk more"), aliases: &["v", "loud"], run: double },
+    Flag { id: "quiet", help: None, aliases: &[], run: inc },
+]
+
+static SPEC: Spec = Spec { flags: &FLAGS }
+
+fn entries(s: &'static Spec) -> Vec<Entry> {
+    let mut out = Vec::new()
+    for f in s.flags.iter() {
+        out.push(Entry { name: f.id, help: f.help })
+    }
+    out
+}
+
+fn names(s: &Spec) -> Vec<&'static str> {
+    let mut v = Vec::new()
+    for f in s.flags.iter() {
+        v.push(f.id)
+        for a in f.aliases.iter() {
+            v.push(*a)
+        }
+    }
+    v
+}
+
+fn inner<'a>(h: &Holder<'a>) -> &'a str {
+    let r = &h
+    r.text
+}
+
+fn main() {
+    for e in entries(&SPEC) {
+        println("{} {}", e.name, e.help.unwrap_or("-"))
+    }
+    println("{:?}", names(&SPEC))
+    let f = &SPEC.flags[0]
+    let run = fn() -> i32 { (f.run)(5) }
+    println("{} {} {}", f.id, run(), (SPEC.flags[1].run)(4))
+    let text = "held".to_string()
+    let kept = {
+        let h = Holder { text: &text }
+        inner(&h)
+    }
+    println("{}", kept)
+}

@@ -1,0 +1,31 @@
+//! stdout:
+//! line hello
+//!
+//! n=6 rest world
+//!
+//! dyn n=6 hello
+//!
+//! exit: 0
+// `BufReader::read` serves buffered bytes first, so a `read_until` then a
+// `read` (and the reverse) lose nothing; the `BufRead`
+// methods are callable on `dyn BufRead` too.
+use std::io::{BufRead, BufReader, Cursor, Read}
+
+fn first_line(r: &mut BufReader<Cursor<Vec<u8>>>) -> Vec<u8> {
+    let mut b: Vec<u8> = Vec::new()
+    r.read_until(10, &mut b).unwrap()
+    b
+}
+
+fn main() {
+    let mut r = BufReader::new(Cursor::new(b"hello\nworld\n".to_vec()))
+    let line = first_line(&mut r)
+    let mut c = [0u8; 8192]
+    let n = r.read(&mut c).unwrap()
+    println("line {}", String::from_utf8_lossy(&line))
+    println("n={} rest {}", n, String::from_utf8_lossy(&c[0..n]))
+    let mut dyn_r: Box<dyn BufRead> = Box::new(BufReader::new(Cursor::new(b"hello\nworld\n".to_vec())))
+    let mut b: Vec<u8> = Vec::new()
+    let m = dyn_r.read_until(10, &mut b).unwrap()
+    println("dyn n={} {}", m, String::from_utf8_lossy(&b))
+}

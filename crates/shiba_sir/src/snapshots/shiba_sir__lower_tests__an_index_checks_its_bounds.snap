@@ -1,0 +1,28 @@
+---
+source: crates/shiba_sir/src/lower_tests.rs
+expression: "lower(source, \"get\")"
+---
+body {
+    let mut _0: i32;
+    let _1: [i32; 3]; // a
+    let _2: usize; // i
+    let mut _3: !;
+    let mut _4: usize;
+    let mut _5: bool;
+
+    bb0: {
+        StorageLive(_3);
+        StorageLive(_4);
+        _4 = copy _2;
+        StorageLive(_5);
+        _5 = Lt(copy _4, const 3usize);
+        assert(copy _5, "P0001") -> bb1;
+    }
+
+    bb1: {
+        _0 = copy _1[_4];
+        StorageDead(_5);
+        StorageDead(_4);
+        return;
+    }
+}

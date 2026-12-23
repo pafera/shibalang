@@ -1,0 +1,21 @@
+// `#[json(...)]` options are a closed set, and each belongs somewhere: an
+// option the compiler does not know, or one written on the wrong item, is
+// refused rather than ignored.
+#[derive(Serialize)]
+#[json(renam = "x")]
+struct Renamed {
+    x: i64
+}
+//~ E0507 5:8
+#[derive(Serialize)]
+#[json(tag = "kind")]
+struct Tagged {
+    x: i64
+}
+//~ E0507 11:8
+
+fn main() {
+    let renamed = Renamed { x: 1 }
+    let tagged = Tagged { x: 2 }
+    println("{} {}", renamed.x, tagged.x)
+}

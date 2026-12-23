@@ -1,0 +1,6 @@
+// `std::isize`: Rust's deprecated constant module; `isize::MAX` is the spelling to prefer.
+/// The smallest `isize`.
+pub const MIN: isize = isize::MIN
+
+/// The largest `isize`.
+pub const MAX: isize = isize::MAX

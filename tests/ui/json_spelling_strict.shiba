@@ -1,0 +1,9 @@
+//~ strict
+//~ E0901 1:1
+//~ W0006 8:17
+//~ fix: json!({"k": 1})
+fn main() {
+    let a = json!({"k": 1})
+    let b = json!([1, null])
+    let c = json!{"k": 1}
+}

@@ -1,0 +1,26 @@
+//! stdout:
+//! 6 4 7 2 3
+// A block with a `let`, or a branch, anywhere in a constant.
+const A: (i64, i64) = (1, {
+    let a = 2
+    a * 3
+})
+const B: i64 = if A.1 > 5 {
+    let x = 4
+    x
+} else {
+    0
+}
+const C: [i64; 2] = [{
+    let q = 7
+    q
+}, 8]
+const D: i64 = match C[1] {
+    8 => 2,
+    _ => 0,
+}
+const E: u8 = if cfg!(target_os = "none") { 1 } else { 3 }
+
+fn main() {
+    println("{} {} {} {} {}", A.1, B, C[0], D, E)
+}

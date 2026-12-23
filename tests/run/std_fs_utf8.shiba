@@ -1,0 +1,79 @@
+//! stdout:
+//! héllo ✓ 😀
+//! 15
+//! invalid data
+//! not found
+//! exit: 0
+use std::fs
+use std::io
+use std::io::Write
+use std::time::SystemTime
+
+fn kind_name(error: &io::Error) -> &str {
+    match error.kind() {
+        io::ErrorKind::NotFound => {
+            "not found"
+        }
+        io::ErrorKind::PermissionDenied => {
+            "permission denied"
+        }
+        io::ErrorKind::InvalidData => {
+            "invalid data"
+        }
+        io::ErrorKind::UnexpectedEof => {
+            "eof"
+        }
+        io::ErrorKind::AlreadyExists => {
+            "exists"
+        }
+        _ => {
+            "other"
+        }
+    }
+}
+
+fn main() {
+    // One file per run, so concurrent runs of this fixture do not race.
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let owned = format("/tmp/shiba_std_fs_utf8_{stamp}.txt")
+    let path = owned.as_str()
+    let text = "héllo ✓ 😀"
+    fs::write(path, text)
+    match fs::read_to_string(path) {
+        Ok(read) => {
+            println("{read}")
+            println("{}", read.len())
+        }
+        Err(error) => {
+            println("{}", kind_name(&error))
+        }
+    }
+    // Bytes that are not UTF-8 are an error, not mojibake.
+    match fs::File::create(path) {
+        Ok(mut file) => {
+            let bad = [255u8, 254u8, 65u8]
+            let view: &[u8] = &bad
+            let _ = file.write_all(view)
+        }
+        Err(error) => {
+            println("{}", kind_name(&error))
+        }
+    }
+    match fs::read_to_string(path) {
+        Ok(read) => {
+            println("{read}")
+        }
+        Err(error) => {
+            println("{}", kind_name(&error))
+        }
+    }
+    let _ = fs::remove_file(path)
+    match fs::read_to_string("/nonexistent-shiba-dir/file") {
+        Ok(read) => {
+            println("{read}")
+        }
+        Err(error) => {
+            println("{}", kind_name(&error))
+        }
+    }
+}

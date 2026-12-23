@@ -1,0 +1,1283 @@
+//! A large real-world table, then every error kind, env, forms and help.
+use pkg::BASE
+use pkg::ErrorKind
+use pkg::Flag
+use pkg::Group
+use pkg::Kind
+use pkg::Matches
+use pkg::SPEC_BASE
+use pkg::Shell
+use pkg::Source
+use pkg::Spec
+use pkg::UsageError
+
+static SPEC: Spec = Spec {
+    name: "shibacode",
+    version: "0.1.374",
+    about: "Terminal coding agent",
+    long_about: "Terminal coding agent for llama-server.\n\nExamples:\n  shibacode --new",
+    flags: &[
+        Flag {
+            id: "server_url",
+            long: "server-url",
+            kind: Kind::Str,
+            env: "LLAMA_URL",
+            help: "llama-server base URL.",
+            ..BASE
+        },
+        Flag {
+            id: "model",
+            long: "model",
+            kind: Kind::Str,
+            env: "LLAMA_MODEL",
+            help: "Model name.",
+            ..BASE
+        },
+        Flag {
+            id: "add_dir",
+            long: "add-dir",
+            kind: Kind::Str,
+            value_name: "DIR",
+            many: true,
+            help: "Extra directory. Repeatable.",
+            ..BASE
+        },
+        Flag {
+            id: "new",
+            long: "new",
+            conflicts: &["resume"],
+            help: "Start a fresh session.",
+            ..BASE
+        },
+        Flag {
+            id: "resume",
+            long: "resume",
+            kind: Kind::Str,
+            optional: true,
+            missing: "",
+            help: "Resume a prior session.",
+            ..BASE
+        },
+        Flag {
+            id: "sound",
+            long: "sound",
+            help: "Enable sound.",
+            ..BASE
+        },
+        Flag {
+            id: "no_sound",
+            long: "no-sound",
+            conflicts: &["sound"],
+            help: "Disable sound.",
+            ..BASE
+        },
+        Flag {
+            id: "mode",
+            long: "bash-approval-mode",
+            kind: Kind::Str,
+            values: &["outside-project", "always"],
+            help: "Bash approval policy.",
+            ..BASE
+        },
+        Flag {
+            id: "volume",
+            long: "sound-volume",
+            kind: Kind::Uint,
+            min: 0,
+            max: 100,
+            help: "Volume 0..=100.",
+            ..BASE
+        },
+        Flag {
+            id: "doctor",
+            long: "doctor",
+            conflicts: &["headless", "print"],
+            help: "Run diagnostics.",
+            ..BASE
+        },
+        Flag {
+            id: "print",
+            long: "print",
+            short: "p",
+            kind: Kind::Str,
+            help: "One-shot prompt.",
+            long_help: "One-shot mode.\n\nImplies --headless.",
+            ..BASE
+        },
+        Flag {
+            id: "no_slash",
+            long: "no-slash",
+            requires: &["print"],
+            help: "No slash commands.",
+            ..BASE
+        },
+        Flag {
+            id: "prompt_file",
+            long: "prompt-file",
+            kind: Kind::Str,
+            value_name: "PATH",
+            conflicts: &["print"],
+            help: "Prompt from a file.",
+            ..BASE
+        },
+        Flag {
+            id: "every",
+            long: "every",
+            kind: Kind::Str,
+            conflicts: &["resume"],
+            help: "Re-run on an interval.",
+            ..BASE
+        },
+        Flag {
+            id: "max_runs",
+            long: "max-runs",
+            kind: Kind::Uint,
+            requires: &["every"],
+            help: "Cap on runs.",
+            ..BASE
+        },
+        Flag {
+            id: "temperature",
+            long: "temperature",
+            kind: Kind::Float,
+            lo: 0.0,
+            allow_hyphen: true,
+            help: "Sampling temperature.",
+            ..BASE
+        },
+        Flag {
+            id: "top_p",
+            long: "top-p",
+            kind: Kind::Float,
+            lo: 0.0,
+            hi: 1.0,
+            help: "Top-p.",
+            ..BASE
+        },
+        Flag {
+            id: "top_k",
+            long: "top-k",
+            kind: Kind::Uint,
+            max: 4294967295,
+            help: "Top-k.",
+            ..BASE
+        },
+        Flag {
+            id: "agent",
+            long: "agent",
+            visible_aliases: &["agent-mode"],
+            conflicts: &["auto_approve"],
+            help: "Agent mode.",
+            ..BASE
+        },
+        Flag {
+            id: "auto_approve",
+            long: "auto-approve",
+            help: "Auto-approve.",
+            ..BASE
+        },
+        Flag {
+            id: "headless",
+            long: "headless",
+            help: "Headless mode.",
+            ..BASE
+        },
+        Flag {
+            id: "json_events",
+            long: "json-events",
+            requires: &["headless_mode"],
+            help: "NDJSON events.",
+            ..BASE
+        },
+        Flag {
+            id: "result_format",
+            long: "result-format",
+            kind: Kind::Str,
+            values: &["text", "json"],
+            default: Some("text"),
+            help: "Final verdict.",
+            ..BASE
+        },
+        Flag {
+            id: "max_turns",
+            long: "max-turns",
+            kind: Kind::Uint,
+            min: 1,
+            value_name: "N",
+            requires: &["headless_mode"],
+            help: "Round-trip cap.",
+            ..BASE
+        },
+        Flag {
+            id: "timeout",
+            long: "timeout",
+            kind: Kind::Uint,
+            min: 1,
+            value_name: "SECS",
+            help: "Wall-clock bound.",
+            ..BASE
+        },
+        Flag {
+            id: "serve",
+            long: "serve-chat-bridge",
+            help: "Slack bridge.",
+            ..BASE
+        },
+        Flag {
+            id: "port",
+            long: "port",
+            kind: Kind::Uint,
+            max: 65535,
+            requires: &["serve"],
+            help: "Bridge port.",
+            ..BASE
+        },
+        Flag {
+            id: "bind",
+            long: "bind",
+            kind: Kind::Str,
+            requires: &["serve"],
+            default: Some("127.0.0.1"),
+            help: "Bind address.",
+            ..BASE
+        },
+        Flag {
+            id: "allow",
+            long: "allow",
+            kind: Kind::Str,
+            value_name: "PATTERN",
+            many: true,
+            help: "Pre-authorize.",
+            ..BASE
+        },
+        Flag {
+            id: "tags",
+            long: "tags",
+            kind: Kind::Str,
+            many: true,
+            delim: ",",
+            help: "Tags.",
+            ..BASE
+        },
+        Flag {
+            id: "verbose",
+            long: "verbose",
+            short: "v",
+            kind: Kind::Count,
+            help: "More output.",
+            ..BASE
+        },
+        Flag {
+            id: "quiet",
+            long: "quiet",
+            short: "q",
+            help: "Less output.",
+            ..BASE
+        },
+        Flag {
+            id: "review_pr",
+            long: "review-pr",
+            kind: Kind::Uint,
+            value_name: "N",
+            help: "Review a PR.",
+            ..BASE
+        },
+        Flag {
+            id: "secret",
+            long: "secret",
+            hide: true,
+            help: "Hidden.",
+            ..BASE
+        },
+        Flag {
+            id: "files",
+            kind: Kind::Str,
+            many: true,
+            value_name: "FILES",
+            help: "Files.",
+            ..BASE
+        },
+    ],
+    groups: &[
+        Group {
+            id: "headless_mode",
+            args: &["headless", "print", "prompt_file"],
+            multiple: true,
+            required: false,
+        },
+        Group {
+            id: "mode_pick",
+            args: &["serve", "doctor"],
+            multiple: false,
+            required: false,
+        },
+    ],
+    ..SPEC_BASE
+}
+
+fn argv(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    for w in line.split_whitespace() {
+        out.push(w.to_string())
+    }
+    out
+}
+
+fn run(line: &str) -> Result<Matches, UsageError> {
+    pkg::parse_with_env(&argv(line), &SPEC, &[])
+}
+
+fn envrun(line: &str, env: &[(&str, &str)]) -> Result<Matches, UsageError> {
+    pkg::parse_with_env(&argv(line), &SPEC, env)
+}
+
+fn good(line: &str) -> Matches {
+    match run(line) {
+        Ok(m) => m
+        Err(e) => panic(&format("`{line}` was refused:\n{}", e.message))
+    }
+}
+
+fn bad(line: &str) -> UsageError {
+    match run(line) {
+        Ok(_) => panic(&format("`{line}` was accepted"))
+        Err(e) => e
+    }
+}
+
+fn hint() -> &'static str {
+    "\nFor more information, try '--help'.\n"
+}
+
+#[test]
+fn long_flags_take_a_value_after_a_space_or_an_equals_sign() {
+    let m = good("--model gpt-4o --server-url=http://x:1/v1")
+    assert_eq(m.value("model"), Some("gpt-4o"))
+    assert_eq(m.value("server_url"), Some("http://x:1/v1"))
+    assert_eq(good("--model=").value("model"), Some(""))
+    assert_eq(good("--model=a=b").value("model"), Some("a=b"))
+    assert_eq(m.source("model"), Some(Source::CommandLine))
+    assert(!m.contains("cwd"), "assertion failed: !m.contains(\\\"cwd\\\")")
+}
+
+#[test]
+fn short_flags_take_attached_spaced_or_equals_values_and_cluster() {
+    assert_eq(good("-p hello").value("print"), Some("hello"))
+    assert_eq(good("-phello").value("print"), Some("hello"))
+    assert_eq(good("-p=hello").value("print"), Some("hello"))
+    let m = good("-vvq")
+    assert_eq(m.count("verbose"), 2)
+    assert(m.flag("quiet"), "assertion failed: m.flag(\\\"quiet\\\")")
+    let m = good("-qvp go")
+    assert(
+        m.flag("quiet") && m.flag("verbose") && m.value("print") == Some("go"),
+        "assertion failed: m.flag(\\\"quiet\\\") && m.flag(\\\"verbose\\\") && m.value(\\\"print\\\") == Some(\\\"go\\\")",
+    )
+    assert_eq(good("--verbose -v").count("verbose"), 2)
+}
+
+#[test]
+fn an_optional_value_is_taken_only_when_one_follows() {
+    let m = good("--resume")
+    assert_eq(m.value("resume"), Some(""))
+    assert_eq(good("--resume /tmp/s.json").value("resume"), Some("/tmp/s.json"))
+    assert_eq(good("--resume=/tmp/s.json").value("resume"), Some("/tmp/s.json"))
+    assert_eq(good("--resume --sound").value("resume"), Some(""))
+    assert(
+        good("--resume --sound").flag("sound"),
+        "assertion failed: good(\\\"--resume --sound\\\").flag(\\\"sound\\\")",
+    )
+    assert_eq(good("--resume -- a.txt").values("files"), vec!["a.txt"])
+}
+
+#[test]
+fn a_flag_that_can_repeat_collects_and_one_that_cannot_is_refused() {
+    let m = good("--add-dir a --add-dir=b --allow x --add-dir c")
+    assert_eq(m.values("add_dir"), vec!["a", "b", "c"])
+    assert_eq(m.value("add_dir"), Some("c"))
+    assert_eq(m.count("add_dir"), 3)
+    let e = bad("--model a --model b")
+    assert_eq(e.kind, ErrorKind::Conflict)
+    assert_eq(
+        e.message,
+        format(
+            "error: the argument '--model <MODEL>' cannot be used multiple times\n\nUsage: shibacode [OPTIONS] [FILES]...\n{}",
+            hint(),
+        ),
+    )
+    assert_eq(bad("--sound --sound").kind, ErrorKind::Conflict)
+}
+
+#[test]
+fn a_delimiter_splits_one_value_into_several() {
+    assert_eq(good("--tags a,b --tags=c").values("tags"), vec!["a", "b", "c"])
+}
+
+#[test]
+fn double_dash_ends_the_flags() {
+    let m = good("--sound -- --not-a-flag -x file")
+    assert(m.flag("sound"), "assertion failed: m.flag(\\\"sound\\\")")
+    assert_eq(m.values("files"), vec!["--not-a-flag", "-x", "file"])
+    assert_eq(good("a b").values("files"), vec!["a", "b"])
+    assert_eq(good("a -- b").values("files"), vec!["a", "b"])
+    assert_eq(good("--").values("files").len(), 0)
+    assert_eq(good("- a").values("files"), vec!["-", "a"])
+    // A value never starts at `--`, as in clap.
+    assert_eq(bad("--model -- x").kind, ErrorKind::MissingValue)
+}
+
+#[test]
+fn a_surplus_positional_is_refused_when_the_last_one_cannot_repeat() {
+    static ONE: Spec = Spec {
+        name: "one",
+        flags: &[
+            Flag {
+                id: "path",
+                kind: Kind::Str,
+                required: true,
+                ..BASE
+            },
+        ],
+        ..SPEC_BASE
+    }
+    let args = argv("a b")
+    match pkg::parse(&args, &ONE) {
+        Ok(_) => panic("accepted")
+        Err(e) => {
+            assert_eq(e.kind, ErrorKind::UnknownArgument)
+            assert_eq(
+                e.message,
+                format("error: unexpected argument 'b' found\n\nUsage: one <PATH>\n{}", hint()),
+            )
+        }
+    }
+    match pkg::parse(&argv(""), &ONE) {
+        Ok(_) => panic("accepted")
+        Err(e) => assert_eq(e.kind, ErrorKind::MissingRequired)
+    }
+}
+
+#[test]
+fn a_trailing_var_arg_keeps_flags_after_the_last_positional() {
+    static TRAIL: Spec = Spec {
+        name: "run",
+        flags: &[
+            Flag {
+                id: "quiet",
+                long: "quiet",
+                short: "q",
+                ..BASE
+            },
+            Flag {
+                id: "cmd",
+                kind: Kind::Str,
+                many: true,
+                ..BASE
+            },
+        ],
+        trailing_var_arg: true,
+        ..SPEC_BASE
+    }
+    let m = pkg::parse(&argv("-q ls -la --quiet"), &TRAIL).ok().unwrap()
+    assert(m.flag("quiet"), "assertion failed: m.flag(\\\"quiet\\\")")
+    assert_eq(m.values("cmd"), vec!["ls", "-la", "--quiet"])
+}
+
+#[test]
+fn negative_numbers_are_values_only_where_allowed() {
+    let e = bad("--sound-volume -5")
+    assert_eq(e.kind, ErrorKind::UnknownArgument)
+    assert_eq(bad("--sound-volume=-5").kind, ErrorKind::ValueValidation)
+    assert_eq(
+        bad("-5").message,
+        format(
+            "error: unexpected argument '-5' found\n\n  tip: to pass '-5' as a value, use '-- -5'\n\nUsage: shibacode [OPTIONS] [FILES]...\n{}",
+            hint(),
+        ),
+    )
+    // allow_hyphen on the flag
+    let e = bad("--temperature -3")
+    assert_eq(e.kind, ErrorKind::ValueValidation)
+    assert(
+        e.message.contains("-3 is not in 0..="),
+        "assertion failed: e.message.contains(\\\"-3 is not in 0..=\\\")",
+    )
+    // allow_negative_numbers on the spec
+    static NEG: Spec = Spec {
+        name: "n",
+        flags: &[
+            Flag {
+                id: "delta",
+                long: "delta",
+                kind: Kind::Int,
+                ..BASE
+            },
+            Flag {
+                id: "rest",
+                kind: Kind::Str,
+                many: true,
+                ..BASE
+            },
+        ],
+        negative_numbers: true,
+        ..SPEC_BASE
+    }
+    let m = pkg::parse(&argv("--delta -5 -2.5 -1e3"), &NEG).ok().unwrap()
+    assert_eq(m.value_i64("delta"), Some(-5))
+    assert_eq(m.values("rest"), vec!["-2.5", "-1e3"])
+    assert(
+        pkg::parse(&argv("-x"), &NEG).is_err(),
+        "assertion failed: pkg::parse(&argv(\\\"-x\\\"), &NEG).is_err()",
+    )
+}
+
+fn expect(line: &str, kind: ErrorKind, body: &str) {
+    let e = bad(line)
+    assert_eq(e.kind, kind)
+    assert_eq(e.exit_code, 2)
+    assert_eq(e.message, body.to_string())
+}
+
+#[test]
+fn an_unknown_flag_suggests_the_closest_name() {
+    expect(
+        "--bogus",
+        ErrorKind::UnknownArgument,
+        "error: unexpected argument '--bogus' found\n\n  tip: to pass '--bogus' as a value, use '-- --bogus'\n\nUsage: shibacode [OPTIONS] [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--versoin",
+        ErrorKind::UnknownArgument,
+        "error: unexpected argument '--versoin' found\n\n  tip: a similar argument exists: '--version'\n\nUsage: shibacode --version [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--serv-url x",
+        ErrorKind::UnknownArgument,
+        "error: unexpected argument '--serv-url' found\n\n  tip: a similar argument exists: '--server-url'\n\nUsage: shibacode --server-url <SERVER_URL> [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    // A hidden flag is never suggested, an alias is.
+    assert(
+        !bad("--secrt").message.contains("similar"),
+        "assertion failed: !bad(\\\"--secrt\\\").message.contains(\\\"similar\\\")",
+    )
+    assert(
+        bad("--agent-mod").message.contains("'--agent-mode'"),
+        "assertion failed: bad(\\\"--agent-mod\\\").message.contains(\\\"'--agent-mode'\\\")",
+    )
+    assert_eq(
+        bad("-z").message,
+        "error: unexpected argument '-z' found\n\n  tip: to pass '-z' as a value, use '-- -z'\n\nUsage: shibacode [OPTIONS] [FILES]...\n\nFor more information, try '--help'.\n".to_string(),
+    )
+}
+
+#[test]
+fn a_missing_value_names_the_flag_and_the_choices() {
+    expect(
+        "--model",
+        ErrorKind::MissingValue,
+        "error: a value is required for '--model <MODEL>' but none was supplied\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--model --sound",
+        ErrorKind::MissingValue,
+        "error: a value is required for '--model <MODEL>' but none was supplied\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--bash-approval-mode",
+        ErrorKind::MissingValue,
+        "error: a value is required for '--bash-approval-mode <MODE>' but none was supplied\n  [possible values: outside-project, always]\n\nFor more information, try '--help'.\n",
+    )
+    assert_eq(bad("-p").kind, ErrorKind::MissingValue)
+}
+
+#[test]
+fn a_bad_value_lists_the_allowed_set_or_the_range() {
+    expect(
+        "--bash-approval-mode foo",
+        ErrorKind::InvalidValue,
+        "error: invalid value 'foo' for '--bash-approval-mode <MODE>'\n  [possible values: outside-project, always]\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--bash-approval-mode alway",
+        ErrorKind::InvalidValue,
+        "error: invalid value 'alway' for '--bash-approval-mode <MODE>'\n  [possible values: outside-project, always]\n\n  tip: a similar value exists: 'always'\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--sound-volume 101",
+        ErrorKind::ValueValidation,
+        "error: invalid value '101' for '--sound-volume <VOLUME>': 101 is not in 0..=100\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--sound-volume abc",
+        ErrorKind::ValueValidation,
+        "error: invalid value 'abc' for '--sound-volume <VOLUME>': invalid digit found in string\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--sound-volume=",
+        ErrorKind::ValueValidation,
+        "error: invalid value '' for '--sound-volume <VOLUME>': cannot parse integer from empty string\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--top-k 99999999999999999999",
+        ErrorKind::ValueValidation,
+        "error: invalid value '99999999999999999999' for '--top-k <TOP_K>': number too large to fit in target type\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--timeout 0",
+        ErrorKind::ValueValidation,
+        "error: invalid value '0' for '--timeout <SECS>': 0 is not in 1..18446744073709551615\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--top-p 2",
+        ErrorKind::ValueValidation,
+        "error: invalid value '2' for '--top-p <TOP_P>': 2 is not in 0..=1\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--top-p x",
+        ErrorKind::ValueValidation,
+        "error: invalid value 'x' for '--top-p <TOP_P>': invalid float literal\n\nFor more information, try '--help'.\n",
+    )
+    assert_eq(good("--top-p 0.25").value_f64("top_p"), Some(0.25))
+    assert_eq(good("--port 65535 --serve-chat-bridge").value_u64("port"), Some(65535))
+}
+
+#[test]
+fn conflicts_name_the_flags_in_command_line_order() {
+    expect(
+        "--new --resume",
+        ErrorKind::Conflict,
+        "error: the argument '--new' cannot be used with '--resume [<RESUME>]'\n\nUsage: shibacode --new [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--resume --new",
+        ErrorKind::Conflict,
+        "error: the argument '--resume [<RESUME>]' cannot be used with '--new'\n\nUsage: shibacode --resume [<RESUME>] [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--no-sound --sound",
+        ErrorKind::Conflict,
+        "error: the argument '--no-sound' cannot be used with '--sound'\n\nUsage: shibacode --no-sound [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--sound --no-sound",
+        ErrorKind::Conflict,
+        "error: the argument '--sound' cannot be used with '--no-sound'\n\nUsage: shibacode --sound [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    // Through a group, and through a non-multiple group.
+    assert_eq(bad("--doctor --headless").kind, ErrorKind::Conflict)
+    assert_eq(bad("--doctor -p x").kind, ErrorKind::Conflict)
+    assert_eq(bad("--serve-chat-bridge --doctor").kind, ErrorKind::Conflict)
+    assert_eq(bad("--agent --auto-approve").kind, ErrorKind::Conflict)
+    assert_eq(bad("--agent-mode --auto-approve").kind, ErrorKind::Conflict)
+    assert(
+        good("--agent-mode").flag("agent"),
+        "assertion failed: good(\\\"--agent-mode\\\").flag(\\\"agent\\\")",
+    )
+    assert(
+        good("--sound --quiet").flag("quiet"),
+        "assertion failed: good(\\\"--sound --quiet\\\").flag(\\\"quiet\\\")",
+    )
+}
+
+#[test]
+fn a_flag_without_what_it_requires_lists_what_is_missing() {
+    expect(
+        "--max-runs 3",
+        ErrorKind::MissingRequired,
+        "error: the following required arguments were not provided:\n  --every <EVERY>\n\nUsage: shibacode --every <EVERY> --max-runs <MAX_RUNS> [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--no-slash",
+        ErrorKind::MissingRequired,
+        "error: the following required arguments were not provided:\n  --print <PRINT>\n\nUsage: shibacode --print <PRINT> --no-slash [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    expect(
+        "--max-turns 5",
+        ErrorKind::MissingRequired,
+        "error: the following required arguments were not provided:\n  <--headless|--print <PRINT>|--prompt-file <PATH>>\n\nUsage: shibacode --max-turns <N> <--headless|--print <PRINT>|--prompt-file <PATH>> [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+    assert(
+        good("--max-turns 5 --headless").flag("headless"),
+        "assertion failed: good(\\\"--max-turns 5 --headless\\\").flag(\\\"headless\\\")",
+    )
+    assert_eq(good("--max-turns 5 -p go").value("print"), Some("go"))
+    assert(
+        good("--port 80 --serve-chat-bridge").contains("port"),
+        "assertion failed: good(\\\"--port 80 --serve-chat-bridge\\\").contains(\\\"port\\\")",
+    )
+    // A default does not satisfy `requires`.
+    assert_eq(bad("--port 80").kind, ErrorKind::MissingRequired)
+    // A conflict is reported before a missing requirement.
+    assert_eq(bad("--new --resume --max-runs 1").kind, ErrorKind::Conflict)
+}
+
+#[test]
+fn a_value_on_a_flag_that_takes_none_is_refused() {
+    expect(
+        "--sound=1",
+        ErrorKind::UnexpectedValue,
+        "error: unexpected value '1' for '--sound' found; no more were expected\n\nUsage: shibacode --sound [FILES]...\n\nFor more information, try '--help'.\n",
+    )
+}
+
+#[test]
+fn required_flags_and_groups_are_checked() {
+    static REQ: Spec = Spec {
+        name: "req",
+        flags: &[
+            Flag {
+                id: "token",
+                long: "token",
+                kind: Kind::Str,
+                required: true,
+                env: "REQ_TOKEN",
+                ..BASE
+            },
+            Flag {
+                id: "a",
+                long: "a",
+                ..BASE
+            },
+            Flag {
+                id: "b",
+                long: "b",
+                ..BASE
+            },
+        ],
+        groups: &[
+            Group {
+                id: "one",
+                args: &["a", "b"],
+                multiple: false,
+                required: true,
+            },
+        ],
+        ..SPEC_BASE
+    }
+    let none: Vec<String> = Vec::new()
+    match pkg::parse_with_env(&none, &REQ, &[]) {
+        Ok(_) => panic("accepted")
+        Err(e) => {
+            assert_eq(e.kind, ErrorKind::MissingRequired)
+            assert_eq(
+                e.message,
+                "error: the following required arguments were not provided:\n  --token <TOKEN>\n  <--a|--b>\n\nUsage: req --token <TOKEN> <--a|--b>\n\nFor more information, try '--help'.\n".to_string(),
+            )
+        }
+    }
+    // The environment satisfies a required flag.
+    let a = argv("--a")
+    assert(
+        pkg::parse_with_env(&a, &REQ, &[("REQ_TOKEN", "t")]).is_ok(),
+        "assertion failed: pkg::parse_with_env(&a, &REQ, &[(\\\"REQ_TOKEN\\\", \\\"t\\\")]).is_ok()",
+    )
+    assert(
+        pkg::parse_with_env(&argv("--a --b"), &REQ, &[("REQ_TOKEN", "t")]).is_err(),
+        "assertion failed: pkg::parse_with_env(&argv(\\\"--a --b\\\"), &REQ, &[(\\\"REQ_TOKEN\\\", \\\"t\\\")]).is_err()",
+    )
+}
+
+#[test]
+fn command_line_beats_environment_beats_default() {
+    let env = [("LLAMA_URL", "http://env"), ("LLAMA_MODEL", "from-env")]
+    let m = envrun("--server-url http://cli", &env).ok().unwrap()
+    assert_eq(m.value("server_url"), Some("http://cli"))
+    assert_eq(m.source("server_url"), Some(Source::CommandLine))
+    assert_eq(m.value("model"), Some("from-env"))
+    assert_eq(m.source("model"), Some(Source::Env))
+    let m = envrun("", &[]).ok().unwrap()
+    assert(!m.contains("model"), "assertion failed: !m.contains(\\\"model\\\")")
+    assert_eq(m.value("result_format"), Some("text"))
+    assert_eq(m.source("result_format"), Some(Source::Default))
+    assert_eq(m.value("bind"), Some("127.0.0.1"))
+    // A default is not "set": flag() is false and it does not trigger `requires`.
+    assert(!m.flag("result_format"), "assertion failed: !m.flag(\\\"result_format\\\")")
+}
+
+#[test]
+fn environment_values_are_validated_and_count_as_given() {
+    static E: Spec = Spec {
+        name: "e",
+        flags: &[
+            Flag {
+                id: "level",
+                long: "level",
+                kind: Kind::Uint,
+                max: 9,
+                env: "E_LEVEL",
+                ..BASE
+            },
+            Flag {
+                id: "color",
+                long: "color",
+                env: "E_COLOR",
+                ..BASE
+            },
+            Flag {
+                id: "plain",
+                long: "plain",
+                conflicts: &["color"],
+                ..BASE
+            },
+            Flag {
+                id: "dirs",
+                long: "dirs",
+                kind: Kind::Str,
+                many: true,
+                delim: ":",
+                env: "E_DIRS",
+                ..BASE
+            },
+        ],
+        ..SPEC_BASE
+    }
+    let none: Vec<String> = Vec::new()
+    match pkg::parse_with_env(&none, &E, &[("E_LEVEL", "12")]) {
+        Ok(_) => panic("accepted")
+        Err(e) => {
+            assert_eq(e.kind, ErrorKind::ValueValidation)
+            assert(
+                e.message.contains("12 is not in 0..=9"),
+                "assertion failed: e.message.contains(\\\"12 is not in 0..=9\\\")",
+            )
+        }
+    }
+    let m = pkg::parse_with_env(&none, &E, &[("E_COLOR", "1"), ("E_DIRS", "a:b")]).ok().unwrap()
+    assert(m.flag("color"), "assertion failed: m.flag(\\\"color\\\")")
+    assert_eq(m.values("dirs"), vec!["a", "b"])
+    let m = pkg::parse_with_env(&none, &E, &[("E_COLOR", "false")]).ok().unwrap()
+    assert(!m.flag("color"), "assertion failed: !m.flag(\\\"color\\\")")
+    let a = argv("--plain")
+    assert(
+        pkg::parse_with_env(&a, &E, &[("E_COLOR", "yes")]).is_err(),
+        "assertion failed: pkg::parse_with_env(&a, &E, &[(\\\"E_COLOR\\\", \\\"yes\\\")]).is_err()",
+    )
+    assert(
+        pkg::parse_with_env(&a, &E, &[("E_COLOR", "0")]).is_ok(),
+        "assertion failed: pkg::parse_with_env(&a, &E, &[(\\\"E_COLOR\\\", \\\"0\\\")]).is_ok()",
+    )
+    // The command line wins over the variable even for a many flag.
+    let d = argv("--dirs x")
+    let m = pkg::parse_with_env(&d, &E, &[("E_DIRS", "a:b")]).ok().unwrap()
+    assert_eq(m.values("dirs"), vec!["x"])
+}
+
+#[test]
+fn a_custom_validator_reports_through_the_same_error() {
+    let e = UsageError::invalid_value(&SPEC, "volume", "7", "must be even")
+    assert_eq(e.kind, ErrorKind::ValueValidation)
+    assert_eq(e.exit_code, 2)
+    assert_eq(
+        e.message,
+        "error: invalid value '7' for '--sound-volume <VOLUME>': must be even\n\nFor more information, try '--help'.\n".to_string(),
+    )
+}
+
+#[test]
+fn help_and_version_are_successes_with_the_text() {
+    let e = bad_ok("--help")
+    assert_eq(e.kind, ErrorKind::DisplayHelp)
+    assert_eq(e.exit_code, 0)
+    assert(e.is_success(), "assertion failed: e.is_success()")
+    assert_eq(e.message, pkg::help(&SPEC, 0))
+    assert_eq(bad_ok("-h").message, pkg::help_short(&SPEC, 0))
+    let v = bad_ok("--version")
+    assert_eq(v.kind, ErrorKind::DisplayVersion)
+    assert_eq(v.message.clone(), "shibacode 0.1.374\n".to_string())
+    assert_eq(bad_ok("-V").message, v.message)
+    // Help wins over later errors, loses to earlier ones, and ends at `--`.
+    assert_eq(bad_ok("--sound --help --bogus").kind, ErrorKind::DisplayHelp)
+    assert_eq(bad("--bogus --help").kind, ErrorKind::UnknownArgument)
+    assert_eq(good("-- --help").values("files"), vec!["--help"])
+    assert_eq(bad_ok("--new --resume --help").kind, ErrorKind::DisplayHelp)
+}
+
+fn bad_ok(line: &str) -> UsageError {
+    match run(line) {
+        Ok(_) => panic(&format("`{line}` was accepted"))
+        Err(e) => e
+    }
+}
+
+#[test]
+fn help_layout_follows_clap() {
+    static SMALL: Spec = Spec {
+        name: "tool",
+        version: "1.2.3",
+        about: "Does a thing",
+        long_about: "Does a thing, at length.\n\nSecond paragraph.",
+        flags: &[
+            Flag {
+                id: "url",
+                long: "url",
+                kind: Kind::Str,
+                env: "TOOL_URL",
+                help: "Base URL.",
+                ..BASE
+            },
+            Flag {
+                id: "mode",
+                long: "mode",
+                short: "m",
+                kind: Kind::Str,
+                values: &["fast", "slow"],
+                default: Some("fast"),
+                help: "Mode.",
+                long_help: "How to run.\n\nSlow is thorough.",
+                ..BASE
+            },
+            Flag {
+                id: "agent",
+                long: "agent",
+                visible_aliases: &["agent-mode"],
+                help: "Agent mode.",
+                ..BASE
+            },
+            Flag {
+                id: "resume",
+                long: "resume",
+                kind: Kind::Str,
+                optional: true,
+                help: "Resume.",
+                ..BASE
+            },
+            Flag {
+                id: "secret",
+                long: "secret",
+                hide: true,
+                help: "Hidden.",
+                ..BASE
+            },
+            Flag {
+                id: "paths",
+                kind: Kind::Str,
+                many: true,
+                value_name: "PATH",
+                help: "Inputs.",
+                ..BASE
+            },
+        ],
+        ..SPEC_BASE
+    }
+    let long = [
+        "Does a thing, at length.",
+        "",
+        "Second paragraph.",
+        "",
+        "Usage: tool [OPTIONS] [PATH]...",
+        "",
+        "Arguments:",
+        "  [PATH]...",
+        "          Inputs.",
+        "",
+        "Options:",
+        "      --url <URL>",
+        "          Base URL.",
+        "          ",
+        "          [env: TOOL_URL=]",
+        "",
+        "  -m, --mode <MODE>",
+        "          How to run.",
+        "          ",
+        "          Slow is thorough.",
+        "          ",
+        "          [default: fast]",
+        "          [possible values: fast, slow]",
+        "",
+        "      --agent",
+        "          Agent mode.",
+        "          ",
+        "          [aliases: agent-mode]",
+        "",
+        "      --resume [<RESUME>]",
+        "          Resume.",
+        "",
+        "  -h, --help",
+        "          Print help (see a summary with '-h')",
+        "",
+        "  -V, --version",
+        "          Print version",
+        "",
+    ].join("\n")
+    assert_eq(pkg::help(&SMALL, 0), long)
+    let short = [
+        "Does a thing",
+        "",
+        "Usage: tool [OPTIONS] [PATH]...",
+        "",
+        "Arguments:",
+        "  [PATH]...",
+        "          Inputs.",
+        "",
+        "Options:",
+        "      --url <URL>",
+        "          Base URL. [env: TOOL_URL=]",
+        "  -m, --mode <MODE>",
+        "          Mode. [default: fast] [possible values: fast, slow]",
+        "      --agent",
+        "          Agent mode. [aliases: agent-mode]",
+        "      --resume [<RESUME>]",
+        "          Resume.",
+        "  -h, --help",
+        "          Print help (see more with '--help')",
+        "  -V, --version",
+        "          Print version",
+        "",
+    ].join("\n")
+    assert_eq(pkg::help_short(&SMALL, 0), short)
+    assert_eq(pkg::usage(&SMALL), "tool [OPTIONS] [PATH]...".to_string())
+}
+
+#[test]
+fn help_wraps_at_the_width_and_hides_hidden_flags() {
+    let text = pkg::help(&SPEC, 30)
+    assert(!text.contains("--secret"), "assertion failed: !text.contains(\\\"--secret\\\")")
+    for line in text.split('\n') {
+        assert(
+            line.chars().count() <= 30 || !line.starts_with("          "),
+            format("too wide").as_str(),
+        )
+    }
+    assert(
+        text.contains("Terminal coding agent for\n"),
+        "assertion failed: text.contains(\\\"Terminal coding agent for\\\\n\\\")",
+    )
+    assert(
+        text.contains("--resume [<RESUME>]"),
+        "assertion failed: text.contains(\\\"--resume [<RESUME>]\\\")",
+    )
+    assert(
+        pkg::help(&SPEC, 0).contains("[aliases: agent-mode]"),
+        "assertion failed: pkg::help(&SPEC, 0).contains(\\\"[aliases: agent-mode]\\\")",
+    )
+    assert(
+        pkg::help(&SPEC, 0).contains(
+            "  -p, --print <PRINT>\n          One-shot mode.\n          \n          Implies --headless.\n",
+        ),
+        "assertion failed: pkg::help(&SPEC, 0).contains(\\\"  -p, --print <PRINT>\\\\n          One-shot mode.\\\\n          \\\\n          Implies --headless.\\\\n\\\")",
+    )
+}
+
+#[test]
+fn completions_come_from_the_table() {
+    let bash = pkg::completions(&SPEC, Shell::Bash).unwrap()
+    assert(bash.contains("--server-url") && bash.contains("-p "), "bash flags")
+    assert(
+        bash.contains(
+            "--bash-approval-mode)\n                    COMPREPLY=($(compgen -W \"outside-project always\"",
+        ),
+        "bash values",
+    )
+    assert(bash.contains("complete -F _shibacode -o nosort"), "bash complete line")
+    let fish = pkg::completions(&SPEC, Shell::Fish).unwrap()
+    assert(
+        fish.contains("complete -c shibacode -s p -l print -d 'One-shot prompt.' -r\n"),
+        "fish option",
+    )
+    let zsh = pkg::completions(&SPEC, Shell::Zsh).unwrap()
+    assert(zsh.starts_with("#compdef shibacode\n"), "zsh header")
+    assert(
+        zsh.contains(
+            "'--bash-approval-mode=[Bash approval policy.]:MODE:(outside-project always)'",
+        ),
+        "zsh values",
+    )
+    let elvish = pkg::completions(&SPEC, Shell::Elvish).unwrap()
+    assert(elvish.contains("cand --print 'One-shot prompt.'"), "elvish option")
+    let ps = pkg::completions(&SPEC, Shell::PowerShell).unwrap()
+    assert(ps.contains("[CompletionResult]::new('-p', '-p', "), "powershell option")
+    assert_eq(Shell::parse("zsh"), Some(Shell::Zsh))
+    assert_eq(Shell::parse("csh"), None)
+}
+
+#[test]
+fn typed_getters_parse_what_the_table_validated() {
+    let m = good("--sound-volume 40 --top-p 0.5 --max-turns 7 --headless")
+    assert_eq(m.value_u64("volume"), Some(40))
+    assert_eq(m.value_as::<u8>("volume"), Some(40u8))
+    assert_eq(m.value_f64("top_p"), Some(0.5))
+    assert_eq(m.value_i64("volume"), Some(40))
+    assert_eq(m.value_u64("missing"), None)
+    assert_eq(m.count("max_turns"), 1)
+}
+
+// ---- Completion scripts are not injectable ----
+const NASTY: &'static [&'static str] = &[
+    "a$(touch CANARY)b",
+    "x`touch CANARY`y",
+    "q\"; touch CANARY; \"",
+    "r'; touch CANARY; '",
+    "nl\ntouch CANARY\n",
+    "back\\slash [br] (p) {c} *? ~ # ! <>|&;",
+    "\u{2018}; touch CANARY; \u{2019}",
+]
+
+static EVIL: Spec = Spec {
+    name: "tool",
+    flags: &[
+        Flag {
+            id: "mode",
+            long: "mode",
+            kind: Kind::Str,
+            help: "h $(touch CANARY) `touch CANARY` ' \" \\ [x]: \n touch CANARY",
+            value_name: "V'$(touch CANARY)",
+            values: NASTY,
+            ..BASE
+        },
+        Flag {
+            id: "flag",
+            long: "flag",
+            short: "f",
+            help: "it's $(touch CANARY) \u{2018}; touch CANARY; \u{2019}",
+            ..BASE
+        },
+        Flag {
+            id: "pos",
+            kind: Kind::Str,
+            help: "p'$(touch CANARY)`touch CANARY`\\\n",
+            values: NASTY,
+            ..BASE
+        },
+    ],
+    ..SPEC_BASE
+}
+
+fn run_in(dir: &str, program: &str, args: &[&str]) -> Option<(bool, String)> {
+    let mut cmd = std::process::Command::new(program)
+    cmd.current_dir(dir)
+    // Windows finds a bare name in the system directory before `PATH`, where
+    // `bash` is the Linux-subsystem stub; a `PATH` given to the command is
+    // searched first.
+    if let Ok(search) = std::env::var("PATH") {
+        cmd.env("PATH", search)
+    }
+    for a in args {
+        cmd.arg(a)
+    }
+    match cmd.output() {
+        Ok(out) => Some(
+            (
+                out.status.success(),
+                format(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                ),
+            ),
+        )
+        Err(_) => None
+    }
+}
+
+#[test]
+fn completion_scripts_do_not_execute_spec_text() {
+    let dir = std::fs::TempDir::new().unwrap()
+    // Forward slashes: a shell reads the `\` of a Windows path as an escape.
+    let path = dir.path().to_string_lossy().replace('\\', "/")
+    let canary = format("{path}/CANARY")
+    let script = fn(shell: Shell, name: &str) -> String {
+        let file = format("{path}/{name}")
+        std::fs::write(&file, pkg::completions(&EVIL, shell).unwrap()).unwrap()
+        file
+    }
+    let bash = script(Shell::Bash, "c.bash")
+    let drive = format(
+        "source {bash} && COMP_WORDS=(tool --mode '') COMP_CWORD=2 && _tool tool '' --mode && COMP_WORDS=(tool '') COMP_CWORD=1 && _tool tool '' tool; echo done",
+    )
+    if let Some((ok, out)) = run_in(&path, "bash", &["-c", &drive]) {
+        assert(ok && out.contains("done"), &format("bash: {out}"))
+        assert(!std::fs::exists(&canary), "bash ran spec text")
+    }
+    let zsh = script(Shell::Zsh, "c.zsh")
+    if let Some((ok, out)) = run_in(
+        &path,
+        "zsh",
+        &["-fc", &format("zsh -n {zsh} && source {zsh}; true")],
+    ) {
+        assert(ok, &format("zsh: {out}"))
+        assert(!std::fs::exists(&canary), "zsh ran spec text")
+    }
+    let ps = script(Shell::PowerShell, "c.ps1")
+    let load = format("$null = [scriptblock]::Create((Get-Content -Raw '{ps}')); . '{ps}'; 'done'")
+    if let Some((ok, out)) = run_in(&path, "pwsh", &["-NoProfile", "-Command", &load]) {
+        assert(ok && out.contains("done"), &format("pwsh: {out}"))
+        assert(!std::fs::exists(&canary), "powershell ran spec text")
+    }
+    // fish and elvish are not installed here: the escapes are checked as text.
+    let fish = pkg::completions(&EVIL, Shell::Fish).unwrap()
+    assert(!fish.contains("a$(touch"), "fish keeps `$` out of double quotes")
+    assert(fish.contains("a\\$(touch CANARY)b"), "fish escapes `$`")
+    let elvish = pkg::completions(&EVIL, Shell::Elvish).unwrap()
+    assert(elvish.contains("it''s $(touch CANARY)"), "elvish doubles its quote")
+}
+
+#[test]
+fn a_spec_with_an_unsafe_name_has_no_completions() {
+    static BAD_NAME: Spec = Spec { name: "to ol; touch x", ..SPEC_BASE }
+    static BAD_LONG: Spec = Spec {
+        name: "tool",
+        flags: &[Flag { id: "x", long: "x'$(y)", ..BASE }],
+        ..SPEC_BASE
+    }
+    static BAD_SHORT: Spec = Spec {
+        name: "tool",
+        flags: &[Flag { id: "x", long: "x", short: "$", ..BASE }],
+        ..SPEC_BASE
+    }
+    static BAD_ID: Spec = Spec {
+        name: "tool",
+        flags: &[Flag { id: "a b", kind: Kind::Str, ..BASE }],
+        ..SPEC_BASE
+    }
+    for spec in [&BAD_NAME, &BAD_LONG, &BAD_SHORT, &BAD_ID] {
+        assert(spec.validate().is_err(), "validate refuses")
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Elvish, Shell::PowerShell] {
+            assert(pkg::completions(spec, shell).is_none(), "no script")
+        }
+    }
+    assert(EVIL.validate().is_ok(), "text fields are escaped, not refused")
+}
+
+// ---- value aliases: clap's `#[value(alias = ..)]` ----
+#[test]
+fn a_value_alias_is_accepted_and_stored_as_its_target() {
+    static MODES: Spec = Spec {
+        name: "tool",
+        flags: &[
+            Flag {
+                id: "mode",
+                long: "mode",
+                kind: Kind::Str,
+                values: &["outside-project", "always"],
+                value_aliases: &[("outside_project", "outside-project")],
+                ..BASE
+            },
+        ],
+        ..SPEC_BASE
+    }
+    let args = fn(a: &[&str]) -> Vec<String> { a.iter().map(fn(s) { s.to_string() }).collect() }
+    // Both spellings parse, and the snake one is stored as the kebab one.
+    for spelling in ["outside-project", "outside_project"] {
+        let m = match pkg::parse(&args(&["--mode", spelling]), &MODES) {
+            Ok(m) => m
+            Err(e) => panic(&format("{spelling} must parse: {}", e.message))
+        }
+        assert_eq(m.value("mode"), Some("outside-project"))
+    }
+    // A spelling in neither list is still refused, and the help keeps one choice.
+    assert(pkg::parse(&args(&["--mode", "always"]), &MODES).is_ok(), "always")
+    assert(pkg::parse(&args(&["--mode", "sometimes"]), &MODES).is_err(), "sometimes")
+    assert(
+        pkg::help(&MODES, 0).contains("[possible values: outside-project, always]"),
+        "the alias is not listed as a choice",
+    )
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn count() -> Result<usize, Error> {
+        Ok(pkg::parse(&argv("--no-such-flag"), &SPEC)?.entries.len())
+    }
+    let shown = pkg::parse(&argv("--no-such-flag"), &SPEC).err().unwrap().message
+    assert_eq(count().unwrap_err().to_string(), shown)
+}

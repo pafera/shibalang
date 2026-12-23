@@ -1,0 +1,95 @@
+// Neighbours of tests/run/port_inference_gaps.shiba; rustc rejects
+// each marked line (its code in the comment).
+use std::io
+use std::io::ErrorKind
+use std::path::Path
+
+fn kinds(e: &io::Error) -> bool {
+    let k: &ErrorKind = e.kind() // E0308
+//~ E0710 8:25
+    let named = e.kind() == "NotFound" // E0308
+//~ E0715 10:17
+    named && e.kind() == ErrorKind::NotFound
+}
+
+fn ops(a: &mut u8, b: &u8, f: &f32) -> u8 {
+    let x = a ^ 1 // E0369
+//~ E0710 16:13
+    let y = 1 ^ a // E0277
+//~ E0710 18:17
+    let z = b ^ &2u16 // E0308 E0277
+//~ W0006 20:13
+//~ fix: *
+//~ E0710 20:17
+//~ W0006 20:17
+//~ fix: *(
+    let w = f ^ f // E0369
+//~ E0710 26:13
+//~ W0006 26:13
+//~ fix: *
+//~ W0006 26:17
+//~ fix: *
+    let v = &&5u8 ^ 1u8 // E0369
+//~ E0710 32:13
+    let mut t = 1u8
+    t += a // E0277
+//~ E0710 35:10
+    t += &1u16 // E0308 E0277
+//~ E0710 37:10
+//~ W0006 37:10
+//~ fix: *(
+    t = b // E0308
+//~ E0710 41:9
+    t ^= *b
+    t
+}
+
+fn bytes(x: u8) -> [u8; 4] {
+    let long: [u8; 8] = (x as f32).to_be_bytes() // E0308
+//~ E0710 48:25
+    let from = f64::from_be_bytes([0u8; 4]) // E0308
+//~ E0710 50:35
+    let none = x.to_bits() // E0599
+//~ E0715 52:18
+    (x as f32).to_be_bytes()
+}
+
+fn empty() -> usize {
+    let open = &[][..] // E0282
+//~ E0722 58:17
+    let some: &[u8] = &[][..]
+    let other: &[i32] = some // E0308
+//~ E0710 61:25
+    some.len()
+}
+
+#[derive(Clone, Copy)]
+struct View<'a>(&'a str)
+
+impl<'a> View<'a> {
+    fn up(&self) -> Option<View<'a>> {
+        None
+    }
+}
+
+fn wants(f: fn(&Path) -> i32) {}
+//~ W0006 75:16
+//~ fix: 
+
+fn callables(p: &Path, v: View, bytes: Vec<u8>) -> bool {
+//~ W0006 79:17
+//~ fix: 
+    let up = Some(v).and_then(View::up) // E0631
+//~ E0744 82:22
+    wants(Path::is_absolute) // E0308
+//~ E0710 84:11
+    let digits = bytes.iter().copied().all(u8::is_ascii_digit) // E0631
+//~ E0744 86:40
+    let upper: String = "a".chars().map(char::to_ascii_uppercase).collect() // E0631
+//~ E0744 88:37
+    let two = Some(p).and_then(Path::starts_with) // E0593
+//~ E0814 90:23
+    p.parent().and_then(Path::parent).is_some() && bytes.iter().all(u8::is_ascii_digit)
+}
+
+fn main() {}

@@ -1,0 +1,14 @@
+struct P3(i32, i32, i32)
+
+fn main() {
+    let t = (1, 2, 3, 4)
+    let (a,  ..) = t
+    let (f, .. , l) = t
+    let (..,z) = t
+    let P3(x, ..) = P3(4, 5, 6)
+    match t {
+        (1, ..)=> println("{a} {f} {l} {z} {x}")
+        (..) => {}
+    }
+    if let Some((q, ..)) = Some((7, 8, 9)) { println("{q}") }
+}

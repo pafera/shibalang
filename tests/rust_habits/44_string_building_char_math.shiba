@@ -1,0 +1,26 @@
+//! stdout:
+//! >bcd! 5 Some('b')
+//! 255 8 A
+//! exit: 0
+
+fn caesar(s: &str, k: u8) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                (((c as u8 - b'a' + k) % 26) + b'a') as char
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+fn main() {
+    let mut out = String::with_capacity(8);
+    out.push_str(&caesar("abc", 1));
+    out += "!";
+    out.insert(0, '>');
+    println!("{} {} {:?}", out, out.len(), out.chars().nth(1));
+    let n = 255u8 as char;
+    let d = '7'.to_digit(10).unwrap() + 1;
+    println!("{} {} {}", n as u32, d, char::from_u32(65).unwrap());
+}

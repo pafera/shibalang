@@ -1,0 +1,241 @@
+// `std::f32`: the constants of `f32`, in `consts`.
+use std::libc
+
+/// The difference between 1.0 and the next larger `f32`.
+pub const EPSILON: f32 = f32::EPSILON
+
+/// The largest finite `f32`.
+pub const MAX: f32 = f32::MAX
+
+/// The smallest finite `f32`.
+pub const MIN: f32 = f32::MIN
+
+/// The smallest positive normal `f32`.
+pub const MIN_POSITIVE: f32 = f32::MIN_POSITIVE
+
+/// The base of the exponent.
+pub const RADIX: u32 = f32::RADIX
+
+/// The significant digits in base 2.
+pub const MANTISSA_DIGITS: u32 = f32::MANTISSA_DIGITS
+
+/// The decimal digits every `f32` keeps.
+pub const DIGITS: u32 = f32::DIGITS
+
+/// One more than the smallest normal power of 2.
+pub const MIN_EXP: i32 = f32::MIN_EXP
+
+/// One more than the largest power of 2.
+pub const MAX_EXP: i32 = f32::MAX_EXP
+
+/// The smallest normal power of 10.
+pub const MIN_10_EXP: i32 = f32::MIN_10_EXP
+
+/// The largest power of 10.
+pub const MAX_10_EXP: i32 = f32::MAX_10_EXP
+
+/// Infinity.
+pub const INFINITY: f32 = f32::INFINITY
+
+/// Negative infinity.
+pub const NEG_INFINITY: f32 = f32::NEG_INFINITY
+
+/// Not a number.
+pub const NAN: f32 = f32::NAN
+
+// The libm methods of Rust's `f32`, on both backends.
+impl f32 {
+    /// The natural logarithm.
+    pub fn ln(self) -> f32 {
+        unsafe {
+            libc::logf(self)
+        }
+    }
+    /// The base-2 logarithm.
+    pub fn log2(self) -> f32 {
+        unsafe {
+            libc::log2f(self)
+        }
+    }
+    /// The base-10 logarithm.
+    pub fn log10(self) -> f32 {
+        unsafe {
+            libc::log10f(self)
+        }
+    }
+    /// e raised to `self`.
+    pub fn exp(self) -> f32 {
+        unsafe {
+            libc::expf(self)
+        }
+    }
+    /// 2 raised to `self`.
+    pub fn exp2(self) -> f32 {
+        unsafe {
+            libc::exp2f(self)
+        }
+    }
+    /// `e^self - 1`, exact near zero.
+    pub fn exp_m1(self) -> f32 {
+        unsafe {
+            libc::expm1f(self)
+        }
+    }
+    /// `ln(1 + self)`, exact near zero.
+    pub fn ln_1p(self) -> f32 {
+        unsafe {
+            libc::log1pf(self)
+        }
+    }
+    /// The cube root.
+    pub fn cbrt(self) -> f32 {
+        unsafe {
+            libc::cbrtf(self)
+        }
+    }
+    /// The sine, in radians.
+    pub fn sin(self) -> f32 {
+        unsafe {
+            libc::sinf(self)
+        }
+    }
+    /// The cosine, in radians.
+    pub fn cos(self) -> f32 {
+        unsafe {
+            libc::cosf(self)
+        }
+    }
+    /// The tangent, in radians.
+    pub fn tan(self) -> f32 {
+        unsafe {
+            libc::tanf(self)
+        }
+    }
+    /// The arcsine, in radians.
+    pub fn asin(self) -> f32 {
+        unsafe {
+            libc::asinf(self)
+        }
+    }
+    /// The arccosine, in radians.
+    pub fn acos(self) -> f32 {
+        unsafe {
+            libc::acosf(self)
+        }
+    }
+    /// The arctangent, in radians.
+    pub fn atan(self) -> f32 {
+        unsafe {
+            libc::atanf(self)
+        }
+    }
+    /// The hyperbolic sine.
+    pub fn sinh(self) -> f32 {
+        unsafe {
+            libc::sinhf(self)
+        }
+    }
+    /// The hyperbolic cosine.
+    pub fn cosh(self) -> f32 {
+        unsafe {
+            libc::coshf(self)
+        }
+    }
+    /// The hyperbolic tangent.
+    pub fn tanh(self) -> f32 {
+        unsafe {
+            libc::tanhf(self)
+        }
+    }
+    /// The inverse hyperbolic sine.
+    pub fn asinh(self) -> f32 {
+        unsafe {
+            libc::asinhf(self)
+        }
+    }
+    /// The inverse hyperbolic cosine.
+    pub fn acosh(self) -> f32 {
+        unsafe {
+            libc::acoshf(self)
+        }
+    }
+    /// The inverse hyperbolic tangent.
+    pub fn atanh(self) -> f32 {
+        // Rust's own formula.
+        0.5 * (2.0 * self / (1.0 - self)).ln_1p()
+    }
+    /// The four-quadrant arctangent of `self` (y) and `other` (x).
+    pub fn atan2(self, other: f32) -> f32 {
+        unsafe {
+            libc::atan2f(self, other)
+        }
+    }
+    /// `sqrt(self² + other²)` without overflow.
+    pub fn hypot(self, other: f32) -> f32 {
+        unsafe {
+            libc::hypotf(self, other)
+        }
+    }
+    /// `self * a + b` with one rounding.
+    pub fn mul_add(self, a: f32, b: f32) -> f32 {
+        unsafe {
+            libc::fmaf(self, a, b)
+        }
+    }
+    /// The logarithm in `base`.
+    pub fn log(self, base: f32) -> f32 {
+        self.ln() / base.ln()
+    }
+    /// The sine and cosine.
+    pub fn sin_cos(self) -> (f32, f32) {
+        (self.sin(), self.cos())
+    }
+    /// The fractional part, with `self`'s sign.
+    pub fn fract(self) -> f32 {
+        self - self.trunc()
+    }
+    /// `1 / self`.
+    pub fn recip(self) -> f32 {
+        1.0 / self
+    }
+    /// Degrees to radians.
+    pub fn to_radians(self) -> f32 {
+        self * (consts::PI / 180.0)
+    }
+    /// Radians to degrees.
+    pub fn to_degrees(self) -> f32 {
+        self * (180.0 / consts::PI)
+    }
+    /// The remainder of Euclidean division: never negative.
+    pub fn rem_euclid(self, other: f32) -> f32 {
+        let r = self % other
+        if r < 0.0 {
+            return r + other.abs()
+        }
+        r
+    }
+    /// The quotient of Euclidean division.
+    pub fn div_euclid(self, other: f32) -> f32 {
+        let q = (self / other).trunc()
+        if self % other < 0.0 {
+            if other > 0.0 {
+                return q - 1.0
+            }
+            return q + 1.0
+        }
+        q
+    }
+    /// `self` within `min..=max`; panics unless `min <= max`.
+    #[track_caller]
+    pub fn clamp(self, min: f32, max: f32) -> f32 {
+        assert(min <= max, "min > max, or either was NaN")
+        let mut x = self
+        if x < min {
+            x = min
+        }
+        if x > max {
+            x = max
+        }
+        x
+    }
+}

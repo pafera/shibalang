@@ -1,0 +1,43 @@
+//! stdout:
+//! before redirect
+//! after redirect
+//! captured one | captured two
+//! restored: true
+//! exit: 0
+//! wasm: skip redirect_fd is ENOTSUP on wasm32-wasip1 (no dup2)
+// `io::redirect_fd` points a descriptor somewhere else for as long as its
+// guard lives, then puts the original target back — the way a process sends its
+// own standard error to a log file for part of a run.
+use std::fs::File
+use std::io::fd_is_open
+use std::io::redirect_fd
+use std::time::SystemTime
+
+fn main() {
+    // One file per run, so concurrent runs of this fixture do not race.
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let owned = format("/tmp/shiba_redirect_fd_{stamp}.log")
+    let path = owned.as_str()
+    let log = File::create(path).unwrap()
+    println("before redirect")
+    let saved = {
+        let guard = redirect_fd(2, &log).unwrap()
+        // The saved copy is a descriptor of its own, off 0-2, so a later dup2 onto
+        // 2 cannot clobber the original.
+        if !fd_is_open(guard.saved()) {
+            eprintln("the saved descriptor is not open")
+        }
+        eprintln("captured one")
+        eprintln("captured two")
+        guard.saved()
+        // `guard` drops here: stderr points back at the real one and the saved
+        // copy is closed.
+    }
+    println("after redirect")
+    let text = std::fs::read_to_string(path).unwrap()
+    println("{}", text.trim_end().replace("\n", " | "))
+    // Restored: exactly the two captured lines reached the file, and the saved
+    // copy is closed rather than leaked.
+    println("restored: {}", text.lines().count() == 2 && fd_is_open(2) && !fd_is_open(saved))
+    let _ = std::fs::remove_file(path)
+}

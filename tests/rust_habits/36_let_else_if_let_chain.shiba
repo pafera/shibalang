@@ -1,0 +1,18 @@
+//! stdout:
+//! Some(1)
+//! exit: 0
+
+fn f(s: &str) -> Option<i32> {
+    let Some((a, b)) = s.split_once('=') else {
+        return None;
+    };
+    let Ok(n) = b.parse::<i32>() else { return None };
+    if a.is_empty() {
+        None
+    } else {
+        Some(n)
+    }
+}
+fn main() {
+    println!("{:?}", f("a=1"));
+}

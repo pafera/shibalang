@@ -1,0 +1,6 @@
+use std::fmt::Debug
+fn boxed<'a, T: Debug + 'a>(x: &'a T) -> usize { 1 }
+fn need<'a, T: 'a>(x: T, y: &'a str) -> usize { 1 }
+fn r1<'a, T: Debug>(x: T) -> Box<dyn Debug> { Box::new(x) }
+fn k1<'a, T: 'a>(x: T, y: &'a str) -> usize { need(x, y) }
+fn main() {}

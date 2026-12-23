@@ -1,0 +1,5 @@
+// A closure parameter with no written type needs an expected signature.
+fn main() {
+    let f = fn(x) { x }
+//~ E0722 3:16
+}

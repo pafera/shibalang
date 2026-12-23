@@ -1,0 +1,24 @@
+// What `shibac fix` splices for a `let … else` whose arms had comments.
+fn first(items: &Vec<i32>) -> i32 {
+    let Some(found) = items.first() else { 
+// the usual case
+// empty: nothing to add
+return 0 }
+    *found
+}
+
+fn last(items: &Vec<i32>) -> i32 {
+    let Some(found) = items.last() else {
+// nothing there
+
+// a value
+
+            return -1
+        }
+    *found
+}
+
+fn main() {
+    let items = Vec::from(&[3, 4])
+    println("{} {}", first(&items), last(&items))
+}

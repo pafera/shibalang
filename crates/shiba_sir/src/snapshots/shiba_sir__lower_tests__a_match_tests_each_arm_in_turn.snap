@@ -1,0 +1,154 @@
+---
+source: crates/shiba_sir/src/lower_tests.rs
+assertion_line: 157
+expression: "lower(source, \"area\")"
+---
+body {
+    let mut _0: i32;
+    let _1: Shape; // s
+    let mut _2: !;
+    let _3: i32; // v
+    let mut _4: i32;
+    let mut _5: usize;
+    let _6: i32; // r
+    let mut _7: &Shape;
+    let mut _8: &i32; // r
+    let mut _9: bool;
+    let mut _10: bool;
+    let mut _11: &Shape;
+    let mut _12: &i32;
+    let mut _13: usize;
+    let _14: i32; // r
+    let mut _15: i32;
+    let mut _16: (i32, bool);
+    let mut _17: bool;
+    let mut _18: usize;
+
+    bb0: {
+        StorageLive(_2);
+        StorageLive(_3);
+        StorageLive(_4);
+        mention _1;
+        StorageLive(_5);
+        _5 = discriminant(_1);
+        switchInt(move _5) -> [0: bb5, otherwise: bb3];
+    }
+
+    bb1: {
+        _3 = move _4;
+        StorageDead(_18);
+        StorageDead(_13);
+        StorageDead(_4);
+        StorageDead(_5);
+        _0 = copy _3;
+        StorageDead(_3);
+        return;
+    }
+
+    bb2: {
+        _4 = copy _6;
+        StorageDead(_9);
+        StorageDead(_8);
+        StorageDead(_7);
+        StorageDead(_6);
+        goto -> bb1;
+    }
+
+    bb3: {
+        StorageLive(_13);
+        _13 = discriminant(_1);
+        switchInt(move _13) -> [0: bb11, otherwise: bb9];
+    }
+
+    bb4: {
+        StorageLive(_6);
+        StorageLive(_7);
+        _7 = &_1;
+        StorageLive(_8);
+        _8 = &(_1 as 0).0;
+        StorageLive(_9);
+        StorageLive(_10);
+        _10 = Gt(copy (*_8), const 0i32);
+        _9 = move _10;
+        StorageLive(_11);
+        _11 = copy _7;
+        StorageLive(_12);
+        _12 = copy _8;
+        StorageDead(_12);
+        StorageDead(_11);
+        StorageDead(_10);
+        switchInt(copy _9) -> [1: bb6, otherwise: bb7];
+    }
+
+    bb5: {
+        goto -> bb4;
+    }
+
+    bb6: {
+        _6 = copy (_1 as 0).0;
+        goto -> bb2;
+    }
+
+    bb7: {
+        StorageDead(_9);
+        StorageDead(_8);
+        StorageDead(_7);
+        StorageDead(_6);
+        goto -> bb3;
+    }
+
+    bb8: {
+        StorageLive(_15);
+        StorageLive(_16);
+        _16 = CheckedSub(const 0i32, copy _14);
+        StorageLive(_17);
+        _17 = move _16.1;
+        assert(!move _17, "P0002") -> bb12;
+    }
+
+    bb9: {
+        StorageLive(_18);
+        _18 = discriminant(_1);
+        switchInt(move _18) -> [1: bb15, otherwise: bb14];
+    }
+
+    bb10: {
+        StorageLive(_14);
+        _14 = copy (_1 as 0).0;
+        goto -> bb8;
+    }
+
+    bb11: {
+        goto -> bb10;
+    }
+
+    bb12: {
+        _15 = move _16.0;
+        StorageDead(_17);
+        StorageDead(_16);
+        _4 = move _15;
+        StorageDead(_15);
+        StorageDead(_14);
+        goto -> bb1;
+    }
+
+    bb13: {
+        _4 = const 0i32;
+        goto -> bb1;
+    }
+
+    bb14: {
+        unreachable;
+    }
+
+    bb15: {
+        goto -> bb13;
+    }
+
+    bb16: {
+        StorageDead(_3);
+        _2 = const ();
+        _0 = move _2;
+        return;
+    }
+}

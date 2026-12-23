@@ -1,0 +1,58 @@
+// An inherent const's type may name its impl's lifetimes
+// (`impl<'b> H<'b> { const S: &'b str }`), so reading it through a path
+// relates them the way a trait const's path already does. Reading it at a
+// longer lifetime than the path names is "lifetime may not live long enough".
+struct H<'a> {
+    s: &'a str
+}
+
+impl<'b> H<'b> {
+    const S: &'b str = "x"
+
+    fn short(&self) -> &'b str {
+        Self::S
+    }
+
+    fn too_long(&self) -> &'static str {
+        Self::S
+//~ E0805 17:9
+    }
+}
+
+// Rejected: `H::<'b>::S` is a `&'b str`, not a `&'static str`.
+fn through_path<'b>(_h: &H<'b>) -> &'static str {
+    H::<'b>::S
+//~ E0805 24:5
+}
+
+// Rejected: the same through a qualified path.
+fn through_qualified<'b>(_h: &H<'b>) -> &'static str {
+    <H<'b>>::S
+//~ E0805 30:5
+}
+
+// Rejected: binding it to a `&'static str` is the same error.
+fn bound_to_static<'b>(_h: &H<'b>) -> usize {
+    let x: &'static str = H::<'b>::S
+//~ E0805 36:27
+    x.len()
+}
+
+// Accepted: the path's lifetime is the one the const was declared at.
+fn same<'b>(_h: &H<'b>) -> &'b str {
+    H::<'b>::S
+}
+
+// Accepted: an impl for `H<'static>` makes the const `&'static str`.
+fn statically() -> &'static str {
+    H::S
+}
+
+fn main() {
+    let s = "hi"
+    let h = H { s: s }
+    println("{}", h.short())
+    println("{}", same(&h))
+    println("{}", statically())
+    println("{}", bound_to_static(&h))
+}

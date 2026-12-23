@@ -1,0 +1,40 @@
+// `r as *mut _` takes its pointee from `r`.
+fn ok_plain(r: &mut i32) {
+    let _p = r as *mut _
+}
+
+fn ok_const(r: &i32) {
+    let _p = r as *const _
+}
+
+fn ok_typed(r: &mut i32) {
+    let p: *mut i32 = r as *mut _
+    unsafe { *p = 1 }
+}
+
+fn ok_closure(r: &mut i32) {
+    let mut c = fn() { unsafe { *(r as *mut _) = 1 } }
+    c()
+}
+
+fn bad_closure(r: &mut i32) {
+    let c = fn() { unsafe { *(r as *mut _) = 1 } }
+    c()
+//~ E0809 22:5
+//~ fix: mut
+}
+
+fn ok_array(a: &[i32; 3]) {
+    let _p: *const i32 = a as *const _
+}
+
+fn ok_later(a: &[i32; 3]) {
+    let p = a as *const _
+    let _q: *const i32 = p
+}
+
+fn bad_shared_to_mut(r: &i32) {
+    let _p = r as *mut _
+//~ E0722 37:24
+//~ E0718 37:14
+}

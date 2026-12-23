@@ -1,0 +1,219 @@
+//! stdout:
+//! ["ab", "cd", "ef"]
+//! Some('h') 4
+//! Some((2, 1002)) [(2, 1002), (1, 1001), (0, 1000)]
+//! Some(7) 1
+//! A "x" B ['p', 'q'] C
+//! (9, 99) 5 1
+//! 5 1
+//! Some((4, 44))
+//! nest Some(Some("in"))
+//! built one
+//! drop two
+//! drop one
+//! end
+//! 6 5
+//! Cp { it: Gen { n: 2 }, next: Some(Item(7)) } Some(Item(7))
+//! Pc { it: Ones, next: Some(9) } Pc { it: Ones, next: Some(9) } true false
+// Fields typed by a projection of a bounded parameter, as rustc.
+use std::fmt::Debug
+
+struct Peek<I> where I: Iterator {
+    it: I
+    next: Option<I::Item>
+}
+
+impl<I> Peek<I> where I: Iterator {
+    fn new(mut it: I) -> Peek<I> {
+        let next = it.next()
+        Peek { it, next }
+    }
+}
+
+impl<I> Iterator for Peek<I> where I: Iterator {
+    type Item = I::Item
+
+    fn next(&mut self) -> Option<I::Item> {
+        let out = self.next.take()
+        self.next = self.it.next()
+        out
+    }
+}
+
+struct Qualified<I> where I: Iterator {
+    it: I
+    next: Option<<I as Iterator>::Item>
+}
+
+struct Count {
+    n: u8
+}
+
+impl Iterator for Count {
+    type Item = (u8, u64)
+
+    fn next(&mut self) -> Option<(u8, u64)> {
+        if self.n == 0 {
+            return None
+        }
+        self.n -= 1
+        Some((self.n, 1000 + self.n as u64))
+    }
+}
+
+enum E<I> where I: Iterator {
+    A(I::Item)
+    B { v: Vec<I::Item> }
+    C
+}
+
+struct Tup<I>(I, I::Item, u8) where I: Iterator
+
+struct Boxed<I>(I, Box<dyn Fn() -> I::Item>) where I: Iterator
+
+type ItemOf<I> = <I as Iterator>::Item
+
+struct Aliased<I> where I: Iterator {
+    v: Option<ItemOf<I>>
+}
+
+struct W<T> {
+    v: T
+}
+
+struct Nested<I> where I: Iterator {
+    w: W<I::Item>
+    p: Option<Peek<I>>
+}
+
+struct Noisy(&'static str)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+// A loop, not `collect` (found: `collect` on an adapter whose `Item` is a projection).
+fn drain<I>(mut p: Peek<I>) -> Vec<I::Item> where I: Iterator {
+    let mut out = Vec::new()
+    while let Some(x) = p.next() {
+        out.push(x)
+    }
+    out
+}
+
+fn show<I>(e: &E<I>) -> String where I: Iterator, I::Item: Debug {
+    match e {
+        E::A(x) => format("A {:?}", x)
+        E::B { v } => format("B {:?}", v)
+        E::C => "C"
+    }
+}
+
+// A const whose field's type is a projection.
+trait Shape {
+    type Out
+}
+
+struct U
+
+impl Shape for U {
+    type Out = i64
+}
+
+struct H<S> where S: Shape {
+    o: S::Out
+}
+
+const C: H<U> = H { o: 5 }
+const D: i64 = C.o + 1
+
+// Derives bound the field's projection too (`I::Item: Clone`), as rustc's.
+#[derive(Clone, Debug)]
+struct Cp<I> where I: Iterator {
+    it: I
+    next: Option<I::Item>
+}
+
+#[derive(Clone, Debug)]
+struct Item(u8)
+
+#[derive(Clone, Debug)]
+struct Gen {
+    n: u8
+}
+
+impl Iterator for Gen {
+    type Item = Item
+
+    fn next(&mut self) -> Option<Item> {
+        Some(Item(self.n))
+    }
+}
+
+// Copy and PartialEq derived through `I::Item: Copy`, `I::Item: PartialEq`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pc<I> where I: Iterator {
+    it: I
+    next: Option<I::Item>
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ones
+
+impl Iterator for Ones {
+    type Item = i64
+
+    fn next(&mut self) -> Option<i64> {
+        Some(1)
+    }
+}
+
+fn main() {
+    let p = Peek::new(vec![String::from("ab"), String::from("cd"), String::from("ef")].into_iter())
+    println("{:?}", drain(p))
+    let c = Peek::new("héllo".chars())
+    println("{:?} {}", c.next, c.it.count())
+    let u = Peek::new(Count { n: 3 })
+    let un = u.next
+    println("{:?} {:?}", un, drain(u))
+    let mut it = vec![7, 8].into_iter()
+    let next = it.next()
+    let q = Qualified { it, next }
+    println("{:?} {}", q.next, q.it.count())
+    let a: E<std::vec::IntoIter<String>> = E::A("x")
+    let b: E<std::str::Chars> = E::B { v: vec!['p', 'q'] }
+    let z: E<Count> = E::C
+    println("{} {} {}", show(&a), show(&b), show(&z))
+    let t = Tup(Count { n: 1 }, (9, 99), 5)
+    println("{:?} {} {}", t.1, t.2, t.0.count())
+    let s = String::from("boxed")
+    let bx = Boxed(vec![1usize].into_iter(), Box::new(move fn() -> usize { s.len() }))
+    println("{} {}", (bx.1)(), bx.0.count())
+    let al: Aliased<Count> = Aliased { v: Some((4, 44)) }
+    println("{:?}", al.v)
+    // `p` first: a projection on a not-yet-known `I` does not unify (found:).
+    let n = Nested { p: Some(Peek::new(vec![String::from("in")].into_iter())), w: W { v: String::from("nest") } }
+    let inner = match n.p {
+        Some(p) => Some(p.next)
+        None => None
+    }
+    println("{} {:?}", n.w.v, inner)
+    {
+        let d = Peek::new(vec![Noisy("one"), Noisy("two")].into_iter())
+        let first = match &d.next {
+            Some(x) => x.0
+            None => "-"
+        }
+        println("built {}", first)
+    }
+    println("end")
+    println("{} {}", D, C.o)
+    let cp = Cp { it: Gen { n: 2 }, next: Some(Item(7)) }
+    let copy = cp.clone()
+    println("{:?} {:?}", copy, cp.next)
+    let pc = Pc { it: Ones, next: Some(9) }
+    let pd = pc
+    println("{:?} {:?} {} {}", pc, pd, pc == pd, pc == Pc { it: Ones, next: None })
+}

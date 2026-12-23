@@ -1,0 +1,46 @@
+//! stdout:
+//! 0
+//! 6
+//! 4
+//! 10
+//! exit: 0
+// Block-local fn items are in scope for the whole block, bodies included
+// (rustc accepts all of these): recursion, a sibling declared later, and a
+// call before the item's statement.
+fn outer() -> i32 {
+    fn walk(n: i32) -> i32 {
+        if n <= 0 {
+            0
+        } else {
+            walk(n - 1)
+        }
+    }
+    walk(3)
+}
+
+fn siblings() -> i32 {
+    fn a() -> i32 { b() }
+    fn b() -> i32 { 6 }
+    a()
+}
+
+fn fwd() -> i32 {
+    let v = later(2)
+    fn later(n: i32) -> i32 { n * 2 }
+    v
+}
+
+fn deep() -> i32 {
+    fn mid() -> i32 {
+        fn leaf() -> i32 { 10 }
+        leaf()
+    }
+    mid()
+}
+
+fn main() {
+    println("{}", outer())
+    println("{}", siblings())
+    println("{}", fwd())
+    println("{}", deep())
+}

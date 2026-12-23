@@ -1,0 +1,30 @@
+//! stdout:
+//! [1, 2, 3]
+//! [1, 10, 100, 1000]
+//! ["ab", "ab", "ab"] 4
+//! [(1, 'a'), (2, 'b')]
+//! [1, 2, 2]
+//! []
+//! exit: 0
+
+use std::iter;
+
+fn main() {
+    let mut n = 0;
+    let v: Vec<i32> = iter::from_fn(|| {
+        n += 1;
+        if n < 4 { Some(n) } else { None }
+    })
+    .collect();
+    println!("{:?}", v);
+    let p: Vec<u32> = iter::successors(Some(1u32), |x| x.checked_mul(10).filter(|y| *y < 10000)).collect();
+    println!("{:?}", p);
+    let r: Vec<String> = iter::repeat_n(String::from("ab"), 3).collect();
+    println!("{:?} {}", r, iter::repeat_n(1, 4).len());
+    let z: Vec<(i32, char)> = iter::zip(vec![1, 2, 3], "ab".chars()).collect();
+    println!("{:?}", z);
+    let o: Vec<i32> = iter::once(1).chain(iter::repeat(2).take(2)).chain(iter::empty()).collect();
+    println!("{:?}", o);
+    let none: Vec<u8> = iter::successors(None, |x: &u8| Some(*x)).collect();
+    println!("{:?}", none);
+}

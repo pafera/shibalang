@@ -1,0 +1,1999 @@
+//! Drop elaboration: insert a `Drop` terminator wherever a value that needs
+//! one goes out of scope, is overwritten, or is left behind by a return.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_hir::DefKind;
+use shiba_sir::{
+    BasicBlock, BinOp, BlockId, Body, Const, ConstKind, DropGuard, Fill, Local, LocalDecl, Operand,
+    Place, Proj, Rvalue, Stmt, Terminator, UnwindDrop,
+};
+use shiba_span::Span;
+use shiba_typeck::{type_size, AdtKind, GlobalCtxt};
+use shiba_types::{Ty, TyKind, UintTy};
+
+use crate::dataflow::Location;
+use crate::movecheck::MoveData;
+use crate::places::{MovePathIndex, MovePaths};
+
+/// A drop to insert at one point of a block.
+#[derive(Debug, Clone)]
+enum DropAction {
+    Drop {
+        place: Place,
+        /// The flag that says the value is still there, when it may not be.
+        guard: Option<usize>,
+    },
+    /// The value an assignment replaces behind a reference, a `Box` or an
+    /// index. The place is not this frame's to drop on unwind.
+    Replaced { place: Place },
+    /// What is left of a partly moved enum: `arms[v]` runs when `place`
+    /// holds variant `v`.
+    Variants {
+        place: Place,
+        guard: Option<usize>,
+        arms: Vec<Vec<DropAction>>,
+    },
+    /// What is left of a partly moved struct, tuple or array: `actions`
+    /// run once `guard` is tested and cleared.
+    Fields {
+        guard: usize,
+        actions: Vec<DropAction>,
+    },
+    /// A field inside `Fields`, dropped unconditionally; the unwind table
+    /// reads its parent's flag `table`.
+    Field { place: Place, table: usize },
+    /// Free a box whose content is gone, by `func(move place)`.
+    Free { place: Place, func: Operand },
+}
+
+/// One write to a drop flag, made at a point of a block.
+#[derive(Debug, Clone)]
+enum FlagAction {
+    /// The flag holds `value`.
+    Set(usize, bool),
+    /// A payload flag is cleared. Its own index space, not `Set`'s.
+    PayloadFlag(usize),
+    /// The payload flags of a partly moved enum, written after an
+    /// assignment to it: each is `Discriminant(place) == v`.
+    Payload {
+        place: Place,
+        flags: Vec<(usize, u32)>,
+    },
+}
+
+/// A flag for one field of one variant of a partly moved enum, which
+/// only the unwind table reads: set while the value holds that variant and
+/// the field is still there.
+#[derive(Debug)]
+struct PayloadFlag {
+    /// The field the flag stands for.
+    place: Place,
+    local: Local,
+}
+
+thread_local! {
+    /// Flag slots visited by `set_flags`/`break_into`; a scaling test reads it.
+    pub(crate) static FLAG_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn visit(n: usize) {
+    FLAG_VISITS.with(|c| c.set(c.get() + n as u64));
+}
+
+/// Insert the drops `body` needs, given what borrowck learned about its moves.
+///
+/// Every `StorageDead`, every assignment to a place that may already hold a
+/// value, and every `Return` drops what is left of the locals involved, in
+/// reverse declaration order. A place that is definitely initialised is
+/// dropped unconditionally, one that is only initialised on some paths is
+/// guarded by a flag local set `true` when the place is assigned and `false`
+/// when it is moved out, and a partially moved place drops the fields that
+/// remain.
+pub fn elaborate(ctxt: &GlobalCtxt<'_>, body: &Body, data: &MoveData) -> Body {
+    elaborate_keeping(ctxt, body, data, None)
+}
+
+/// [`elaborate`], leaving `kept` undropped at `Return`: the environment of a
+/// closure called through `Fn`/`FnMut`, which the caller still owns.
+pub fn elaborate_keeping(
+    ctxt: &GlobalCtxt<'_>,
+    body: &Body,
+    data: &MoveData,
+    kept: Option<Local>,
+) -> Body {
+    let planner = Planner {
+        ctxt,
+        body,
+        kept,
+        paths: data.paths(),
+        data,
+        drops: Vec::with_capacity(body.blocks.len()),
+        sets: Vec::with_capacity(body.blocks.len()),
+        after: vec![Vec::new(); body.blocks.len()],
+        flags: Vec::new(),
+        slots: FxHashMap::default(),
+        intact: FxHashMap::default(),
+        parts: FxHashMap::default(),
+        moved: moved_paths(body, data),
+        payload: Vec::new(),
+        payload_slots: FxHashMap::default(),
+        by_local: FxHashMap::default(),
+        wholes_by_local: FxHashMap::default(),
+        dest_paths: FxHashMap::default(),
+    };
+    let planner = planner
+        .plan()
+        .plan_unwind()
+        .plan_intact()
+        .plan_parts()
+        .plan_updates()
+        .plan_payload()
+        .plan_payload_locals();
+    let unwind = planner.unwind_table();
+    let mut wholes = Vec::new();
+    for action in planner.drops.iter().flatten().flatten() {
+        planner.wholes(action, &mut wholes);
+    }
+    Rewriter {
+        ctxt,
+        body,
+        drops: &planner.drops,
+        sets: &planner.sets,
+        after: &planner.after,
+        flags: &planner.flags,
+        intact: &planner.intact,
+        parts: &planner.parts,
+        flag_places: planner
+            .flags
+            .iter()
+            .map(|(path, _)| planner.paths.place(*path).clone())
+            .collect(),
+        payload: &planner.payload,
+        wholes: &wholes,
+        blocks: Vec::new(),
+        cur: 0,
+        map: vec![BlockId(0); body.blocks.len()],
+        copied: Vec::new(),
+        landings: Vec::new(),
+        tags: Vec::new(),
+        unwind,
+        dest_paths: &planner.dest_paths,
+        fills: Vec::new(),
+    }
+    .run()
+}
+
+/// Whether a value of `ty` has anything to drop.
+pub fn needs_drop(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    needs_drop_in(ctxt, ty, &mut Vec::new(), &mut FxHashSet::default())
+}
+
+/// `stack` holds the ADTs being expanded with their type sizes, `done` the
+/// types found not to need a drop. An ADT met again with a type no smaller
+/// is a cycle or polymorphic recursion (`E0727`) and adds nothing.
+fn needs_drop_in(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    stack: &mut Vec<(shiba_hir::DefId, usize)>,
+    done: &mut FxHashSet<Ty>,
+) -> bool {
+    let tcx = ctxt.tcx();
+    match tcx.kind(ty) {
+        TyKind::Adt(def, substs) => {
+            if has_drop_impl(ctxt, def) {
+                return true;
+            }
+            let size = type_size(tcx, ty);
+            if stack.iter().any(|&(d, s)| d == def && s <= size) || done.contains(&ty) {
+                return false;
+            }
+            let Some(adt) = ctxt.adt_def(def) else {
+                return false;
+            };
+            stack.push((def, size));
+            let needs = adt.variants.iter().any(|variant| {
+                variant
+                    .fields
+                    .iter()
+                    .any(|field| needs_drop_in(ctxt, ctxt.field_ty(field, &substs), stack, done))
+            });
+            stack.pop();
+            if !needs {
+                done.insert(ty);
+            }
+            needs
+        }
+        // A closure's arguments are its upvars after its parameters, and
+        // treating a parameter as an upvar only adds a drop whose glue is
+        // empty.
+        TyKind::Closure(_, substs) => substs
+            .ty(0)
+            .is_some_and(|env| needs_drop_in(ctxt, env, stack, done)),
+        TyKind::Tuple(items) => items
+            .iter()
+            .any(|&item| needs_drop_in(ctxt, item, stack, done)),
+        TyKind::Array(inner, len) => {
+            ctxt.tcx().const_value(len) != Some(0) && needs_drop_in(ctxt, inner, stack, done)
+        }
+        // A type parameter may need a drop once monomorphized, and the glue of
+        // a concrete instantiation that does not is empty; so may an
+        // associated type (`Option<I::Item>`) or an `impl Trait`.
+        TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) => true,
+        _ => false,
+    }
+}
+
+/// Whether `adt` has a `Drop` impl.
+fn has_drop_impl(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> bool {
+    drop_impl(ctxt, adt).is_some()
+}
+
+/// The `Drop` impl of `adt`, if it has one.
+pub fn drop_impl(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> Option<shiba_hir::DefId> {
+    ctxt.drop_impl(adt)
+}
+
+/// Whether dropping a value of `ty` may read the borrows it holds: it
+/// holds a value whose `Drop` impl is not `#[may_dangle]` (std's containers
+/// and smart pointers drop their contents only, as Rust's `#[may_dangle]`),
+/// a trait object, or a type not known here.
+pub fn drop_uses(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let tcx = ctxt.tcx();
+    let mut seen = FxHashSet::default();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        match tcx.kind(ty) {
+            TyKind::Adt(def, substs) => {
+                if let Some(impl_) = drop_impl(ctxt, def) {
+                    let dangles = ctxt
+                        .pkg()
+                        .def(impl_)
+                        .attrs
+                        .iter()
+                        .any(|attr| attr.name.name.as_str() == "may_dangle");
+                    if !dangles {
+                        return true;
+                    }
+                    stack.extend(substs.tys());
+                    continue;
+                }
+                let Some(adt) = ctxt.adt_def(def) else {
+                    continue;
+                };
+                for variant in &adt.variants {
+                    for field in &variant.fields {
+                        stack.push(ctxt.field_ty(field, &substs));
+                    }
+                }
+            }
+            TyKind::Tuple(tys) => stack.extend(tys),
+            TyKind::Array(ty, _) | TyKind::Slice(ty) => stack.push(ty),
+            TyKind::Closure(def, _) => {
+                if let Some(env) = ctxt.closure_env(def) {
+                    stack.push(env);
+                }
+            }
+            TyKind::Dyn(..)
+            | TyKind::Param(..)
+            | TyKind::Opaque(..)
+            | TyKind::Projection { .. } => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `drop` method of `adt`'s `Drop` impl, if it has one.
+pub fn drop_method(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> Option<shiba_hir::DefId> {
+    let impl_ = drop_impl(ctxt, adt)?;
+    ctxt.pkg().children(impl_).iter().copied().find(|&child| {
+        let data = ctxt.pkg().def(child);
+        data.kind == DefKind::AssocFn && data.name.as_str() == "drop"
+    })
+}
+
+/// Which drops and flag assignments belong to each point of each block.
+struct Planner<'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    body: &'a Body,
+    /// A parameter `Return` leaves alone.
+    kept: Option<Local>,
+    paths: &'a MovePaths,
+    data: &'a MoveData,
+    /// `drops[block][point]`, where `point == stmts.len()` is the terminator.
+    drops: Vec<Vec<Vec<DropAction>>>,
+    /// `sets[block][point]`: flag assignments to make before that point.
+    sets: Vec<Vec<Vec<FlagAction>>>,
+    /// `after[block]`: flag assignments once a `Call` has returned.
+    after: Vec<Vec<FlagAction>>,
+    /// The path each flag guards, in creation order.
+    flags: Vec<(MovePathIndex, Local)>,
+    slots: FxHashMap<MovePathIndex, usize>,
+    /// `intact[slot]`: a second flag for a path that may be moved out of in
+    /// part, cleared by such a move. The unwind table drops the whole place
+    /// only under this one; the path's own flag still guards what is left.
+    intact: FxHashMap<usize, usize>,
+    /// The flag of each field of a partly moved place that has
+    /// no path of its own, and of a partly moved box's allocation (keyed by
+    /// the box): set with the parent's, cleared just before its own drop, so
+    /// a panic in one field's drop still drops the fields after it.
+    parts: FxHashMap<Place, usize>,
+    /// The paths some statement moves out of.
+    moved: Vec<bool>,
+    /// The payload flags of a partly moved enum, in creation order.
+    payload: Vec<PayloadFlag>,
+    payload_slots: FxHashMap<Place, usize>,
+    /// Flag slots by root local, ascending; built by `plan_updates`.
+    by_local: FxHashMap<Local, Vec<usize>>,
+    /// Intact-flag slots by root local, ascending.
+    wholes_by_local: FxHashMap<Local, Vec<usize>>,
+    /// The path of each assignment that drops its old value, by
+    /// `(block, statement)`.
+    dest_paths: FxHashMap<(usize, usize), Place>,
+}
+
+impl Planner<'_, '_> {
+    fn plan(mut self) -> Self {
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            let block_id = BlockId(index as u32);
+            let points = block.stmts.len() + 1;
+            self.drops.push(vec![Vec::new(); points]);
+            self.sets.push(vec![Vec::new(); points]);
+            for (stmt_index, stmt) in block.stmts.iter().enumerate() {
+                let loc = Location {
+                    block: block_id,
+                    stmt: stmt_index,
+                };
+                let mut actions = Vec::new();
+                match stmt {
+                    Stmt::StorageDead(local) => {
+                        if let Some(path) = self.paths.root(*local) {
+                            self.place(path, loc, &mut actions);
+                        }
+                    }
+                    Stmt::Assign(dest, _) => {
+                        if let Some(path) = self.paths.path_of(dest) {
+                            if self.data.maybe_init(path, loc) {
+                                self.place(path, loc, &mut actions);
+                                let place = self.paths.place(path).clone();
+                                self.dest_paths.insert((index, stmt_index), place);
+                            }
+                        } else if self.holds_a_value(dest)
+                            && needs_drop(self.ctxt, dest.ty(self.body, self.ctxt))
+                        {
+                            actions.push(DropAction::Replaced {
+                                place: dest.clone(),
+                            });
+                        }
+                    }
+                    Stmt::StorageLive(_)
+                    | Stmt::Mention(_)
+                    | Stmt::FakeRead(_)
+                    | Stmt::Ascribe(..)
+                    | Stmt::Nop => {}
+                }
+                self.drops[index][stmt_index] = actions;
+            }
+            // A call overwrites its destination, so drops what it still holds
+            // unless the call takes that value as an argument.
+            if let Terminator::Call { dest, args, .. } = &block.term {
+                let taken = args.iter().any(|arg| {
+                    matches!(arg, Operand::Move(place) if place.local == dest.local
+                        && (place.proj.starts_with(&dest.proj)
+                            || dest.proj.starts_with(&place.proj)))
+                });
+                if let Some(path) = self.paths.path_of(dest).filter(|_| !taken) {
+                    let loc = Location::terminator(self.body, block_id);
+                    let mut actions = Vec::new();
+                    self.place(path, loc, &mut actions);
+                    self.drops[index][block.stmts.len()] = actions;
+                }
+            }
+            if matches!(block.term, Terminator::Return) {
+                let loc = Location::terminator(self.body, block_id);
+                let mut actions = Vec::new();
+                // Only a local that may still be initialized has a drop; a
+                // match with many returning arms has many locals and returns.
+                let mut roots: Vec<MovePathIndex> = self
+                    .data
+                    .maybe_init_paths(loc)
+                    .filter(|&path| {
+                        let place = self.paths.place(path);
+                        place.proj.is_empty()
+                            && place.local != Local::RETURN
+                            && Some(place.local) != self.kept
+                    })
+                    .collect();
+                // Paths sort by local, so this is the locals in reverse.
+                roots.reverse();
+                for path in roots {
+                    self.place(path, loc, &mut actions);
+                }
+                self.drops[index][block.stmts.len()] = actions;
+            }
+        }
+        self
+    }
+
+    /// Whether `place`, which has no move path, always holds a value: it is
+    /// behind a reference or a `Box`, or is an element. A write through a
+    /// raw pointer may be what initializes the memory, so it drops nothing.
+    fn holds_a_value(&self, place: &Place) -> bool {
+        let tcx = self.ctxt.tcx();
+        let mut behind = false;
+        for (at, proj) in place.proj.iter().enumerate() {
+            match proj {
+                Proj::Deref => {
+                    let base = Place {
+                        local: place.local,
+                        proj: place.proj[..at].to_vec(),
+                    };
+                    // `std`'s `Box` is dereferenced through the pointer it
+                    // holds. Known by identity: a user type called `Box`
+                    // owns nothing behind its pointer.
+                    let std_box = self.ctxt.lang_item("Box");
+                    let boxed = |place: &Place| {
+                        matches!(tcx.kind(place.ty(self.body, self.ctxt)),
+                            TyKind::Adt(adt, _) if std_box == Some(adt))
+                    };
+                    let owner = match base.proj.split_last() {
+                        Some((Proj::Field(0), rest)) => boxed(&Place {
+                            local: base.local,
+                            proj: rest.to_vec(),
+                        }),
+                        _ => false,
+                    };
+                    let raw = matches!(tcx.kind(base.ty(self.body, self.ctxt)), TyKind::Ptr(..));
+                    if raw && !owner {
+                        return false;
+                    }
+                    behind = true;
+                }
+                Proj::Index(_) | Proj::ConstIndex(_) => behind = true,
+                Proj::Field(_) | Proj::Downcast(_) => {}
+            }
+        }
+        behind
+    }
+
+    /// The drop actions for one path: nothing if it is definitely gone, a
+    /// single drop, under a flag if it may be gone, when nothing below it was
+    /// ever moved on its own, and otherwise the fields that may remain one at
+    /// a time, an enum's behind a switch on its variant.
+    fn place(&mut self, path: MovePathIndex, loc: Location, out: &mut Vec<DropAction>) {
+        if !self.data.maybe_init(path, loc) {
+            return;
+        }
+        let place = self.paths.place(path).clone();
+        let ty = place.ty(self.body, self.ctxt);
+        if !needs_drop(self.ctxt, ty) {
+            return;
+        }
+        // Every place the unwind table may drop carries a flag, not only one
+        // that may be gone: a place dropped unconditionally is dead after the
+        // drop, and a panic there must not drop it a second time.
+        let guard = Some(self.slot(path));
+        let partly = self
+            .paths
+            .descendants(path)
+            .any(|below| self.moved[below.index()]);
+        if !partly || self.initialized(path, loc) {
+            out.push(DropAction::Drop { place, guard });
+            return;
+        }
+        if let Some(func) = self.box_free(&place) {
+            // What is left of `*b`, then the allocation alone.
+            let mut actions = Vec::new();
+            self.field(place.deref(), guard, loc, &mut actions);
+            actions.push(DropAction::Free { place, func });
+            if let Some(guard) = guard {
+                out.push(DropAction::Fields { guard, actions });
+            }
+            return;
+        }
+        let tcx = self.ctxt.tcx();
+        let (variants, is_enum) = match tcx.kind(ty) {
+            TyKind::Adt(def, _) => match self.ctxt.adt_def(def) {
+                Some(adt) => (
+                    adt.variants.iter().map(|v| v.fields.len()).collect(),
+                    matches!(adt.kind, AdtKind::Enum),
+                ),
+                None => (Vec::new(), false),
+            },
+            TyKind::Tuple(items) => (vec![items.len()], false),
+            _ => (Vec::new(), false),
+        };
+        if is_enum && variants.len() > 1 {
+            let mut arms = Vec::with_capacity(variants.len());
+            for (variant, &count) in variants.iter().enumerate() {
+                let base = place.downcast(variant as u32);
+                let mut arm = Vec::new();
+                for index in 0..count {
+                    self.field(base.field(index as u32), None, loc, &mut arm);
+                }
+                arms.push(arm);
+            }
+            if arms.iter().any(|arm| !arm.is_empty()) {
+                out.push(DropAction::Variants { place, guard, arms });
+            }
+            return;
+        }
+        // The parent's flag is tested once: each field clearing it would
+        // skip the fields after it.
+        let fields: Vec<Place> = match (&variants[..], tcx.kind(ty)) {
+            (&[count], _) => (0..count).map(|i| place.field(i as u32)).collect(),
+            (_, TyKind::Array(_, len)) => {
+                self.array_order(&place, tcx.const_value(len).unwrap_or(0), loc)
+            }
+            _ => Vec::new(),
+        };
+        if !fields.is_empty() {
+            let mut actions = Vec::new();
+            for field in fields {
+                self.field(field, guard, loc, &mut actions);
+            }
+            if let (false, Some(guard)) = (actions.is_empty(), guard) {
+                out.push(DropAction::Fields { guard, actions });
+            }
+            return;
+        }
+        // A type whose remaining parts cannot be named drops the paths it
+        // has and leaves the rest: a leak, not a double free.
+        let children = self.children(path);
+        for child in children {
+            self.place(child, loc, out);
+        }
+    }
+
+    /// The order rustc drops an array's remaining elements in — each
+    /// maximal ascending run of consecutive ones, the rightmost run first.
+    /// `[_, a, ..]` on `[D(9), D(10), D(11)]` therefore prints `11` then `9`,
+    /// not `9` then `11`. A moved element separates two runs.
+    ///
+    /// "Remaining" is *definitely* initialized, not possibly: a refutable
+    /// pattern leaves an element maybe-initialized on one path only, and rustc
+    /// splits the run there instead of merging it with its neighbours. An
+    /// element only partly there (a nested array with one field moved) is not
+    /// a run at all; those drop after every run, in index order.
+    fn array_order(&self, place: &Place, len: u64, loc: Location) -> Vec<Place> {
+        let mut runs: Vec<Vec<Place>> = Vec::new();
+        let mut run: Vec<Place> = Vec::new();
+        let mut partial: Vec<Place> = Vec::new();
+        fn flush(run: &mut Vec<Place>, runs: &mut Vec<Vec<Place>>) {
+            if !run.is_empty() {
+                runs.push(std::mem::take(run));
+            }
+        }
+        for index in 0..len {
+            let element = place.const_index(index);
+            let Some(path) = self.paths.path_of(&element) else {
+                // No path: nothing ever moved it, or nothing below it.
+                run.push(element);
+                continue;
+            };
+            let below = self
+                .paths
+                .descendants(path)
+                .any(|child| self.data.maybe_uninit(child, loc));
+            if !self.data.maybe_uninit(path, loc) && !below {
+                run.push(element);
+            } else if below || self.data.maybe_init(path, loc) {
+                flush(&mut run, &mut runs);
+                partial.push(element);
+            } else {
+                flush(&mut run, &mut runs);
+            }
+        }
+        flush(&mut run, &mut runs);
+        runs.into_iter().rev().flatten().chain(partial).collect()
+    }
+
+    /// `Box::free_moved` for `place`, a box whose `*place` is a path.
+    fn box_free(&self, place: &Place) -> Option<Operand> {
+        self.paths.path_of(&place.deref())?;
+        let std_box = self.ctxt.lang_item("Box")?;
+        let tcx = self.ctxt.tcx();
+        let TyKind::Adt(adt, substs) = tcx.kind(place.ty(self.body, self.ctxt)) else {
+            return None;
+        };
+        if adt != std_box {
+            return None;
+        }
+        let pkg = self.ctxt.pkg();
+        let def = self.ctxt.inherent_impls_of(adt).iter().find_map(|&impl_| {
+            pkg.children(impl_).iter().copied().find(|&child| {
+                let data = pkg.def(child);
+                data.kind == DefKind::AssocFn && data.name.as_str() == "free_moved"
+            })
+        })?;
+        Some(Operand::Const(Const {
+            ty: tcx.intern(TyKind::FnDef(def, substs.clone())),
+            kind: ConstKind::FnItem(def, substs),
+            written: None,
+        }))
+    }
+
+    /// Drop one field of a partly moved value: by its own path if it has
+    /// one, and otherwise under its parent's guard, since nothing moved it.
+    fn field(
+        &mut self,
+        field: Place,
+        guard: Option<usize>,
+        loc: Location,
+        out: &mut Vec<DropAction>,
+    ) {
+        match self.paths.path_of(&field) {
+            Some(child) => self.place(child, loc, out),
+            None => {
+                if needs_drop(self.ctxt, field.ty(self.body, self.ctxt)) {
+                    out.push(match guard {
+                        Some(table) => DropAction::Field {
+                            place: field,
+                            table,
+                        },
+                        None => DropAction::Drop {
+                            place: field,
+                            guard,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether `path` and everything below it is definitely initialized.
+    fn initialized(&self, path: MovePathIndex, loc: Location) -> bool {
+        !self.data.maybe_uninit(path, loc)
+            && !self
+                .paths
+                .descendants(path)
+                .any(|below| self.data.maybe_uninit(below, loc))
+    }
+
+    /// The paths one projection below `path`.
+    fn children(&self, path: MovePathIndex) -> Vec<MovePathIndex> {
+        let place = self.paths.place(path);
+        self.paths
+            .descendants(path)
+            .filter(|child| self.paths.place(*child).proj.len() == place.proj.len() + 1)
+            .collect()
+    }
+
+    /// The flag guarding `path`, created on first use.
+    fn slot(&mut self, path: MovePathIndex) -> usize {
+        if let Some(&slot) = self.slots.get(&path) {
+            return slot;
+        }
+        let slot = self.flags.len();
+        let local = Local(self.body.locals.len() as u32 + slot as u32);
+        self.flags.push((path, local));
+        self.slots.insert(path, slot);
+        slot
+    }
+
+    /// The flagged paths `action` drops whole.
+    fn wholes(&self, action: &DropAction, out: &mut Vec<Place>) {
+        match action {
+            DropAction::Drop {
+                place,
+                guard: Some(slot),
+            } => {
+                if self.paths.place(self.flags[*slot].0) == place && !out.contains(place) {
+                    out.push(place.clone());
+                }
+            }
+            DropAction::Variants { arms, .. } => {
+                for inner in arms.iter().flatten() {
+                    self.wholes(inner, out);
+                }
+            }
+            DropAction::Fields { actions, .. } => {
+                for inner in actions {
+                    self.wholes(inner, out);
+                }
+            }
+            DropAction::Drop { .. }
+            | DropAction::Replaced { .. }
+            | DropAction::Field { .. }
+            | DropAction::Free { .. } => {}
+        }
+    }
+
+    /// A flag for every owned local a panic may find initialized, and
+    /// for the struct and tuple parts of one that may be partly moved, so the
+    /// unwind table knows exactly what is live at each panic.
+    fn plan_unwind(mut self) -> Self {
+        let mut panics = Vec::new();
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            if matches!(
+                block.term,
+                Terminator::Call { .. } | Terminator::Assert { .. } | Terminator::Drop { .. }
+            ) {
+                panics.push(Location::terminator(self.body, BlockId(index as u32)));
+            }
+            // A drop may panic too.
+            for (point, actions) in self.drops[index].iter().enumerate() {
+                if !actions.is_empty() {
+                    panics.push(Location {
+                        block: BlockId(index as u32),
+                        stmt: point,
+                    });
+                }
+            }
+        }
+        if panics.is_empty() {
+            return self;
+        }
+        for local in 1..self.body.locals.len() {
+            let local = Local(local as u32);
+            if Some(local) == self.kept {
+                continue;
+            }
+            let Some(root) = self.paths.root(local) else {
+                continue;
+            };
+            if !needs_drop(self.ctxt, self.body.local(local).ty) {
+                continue;
+            }
+            if panics.iter().any(|&loc| self.data.maybe_init(root, loc)) {
+                self.unwind_slots(root);
+            }
+        }
+        self
+    }
+
+    /// The flags of a partly moved enum's payload, written before each
+    /// panic. A field is live while the value holds its variant and the field
+    /// was not moved out; the unwind table can ask a flag, not a tag.
+    ///
+    /// Last, since `plan_updates` owns the sets at a terminator's point.
+    fn plan_payload(mut self) -> Self {
+        // One flag per droppable field of every partly moved enum, made first
+        // so the maintenance below can name them.
+        for index in 0..self.paths.len() {
+            let path = MovePathIndex(index as u32);
+            let place = self.paths.place(path).clone();
+            if place
+                .proj
+                .iter()
+                .any(|proj| matches!(proj, Proj::Downcast(_)))
+            {
+                continue;
+            }
+            if Some(place.local) == self.kept || place.local == Local::RETURN {
+                continue;
+            }
+            let TyKind::Adt(def, _) = self.ctxt.tcx().kind(place.ty(self.body, self.ctxt)) else {
+                continue;
+            };
+            let Some(adt) = self.ctxt.adt_def(def) else {
+                continue;
+            };
+            if !matches!(adt.kind, AdtKind::Enum) {
+                continue;
+            }
+            let partly = self
+                .paths
+                .descendants(path)
+                .any(|below| self.moved[below.index()]);
+            if !partly {
+                continue;
+            }
+            for (variant, data) in adt.variants.iter().enumerate() {
+                let base = place.downcast(variant as u32);
+                for index in 0..data.fields.len() {
+                    let field = base.field(index as u32);
+                    if needs_drop(self.ctxt, field.ty(self.body, self.ctxt)) {
+                        let mut units = Vec::new();
+                        self.payload_units(field, &mut units);
+                        for unit in &units {
+                            self.payload_slot(unit);
+                        }
+                    }
+                }
+            }
+        }
+        // Maintained the way an ordinary flag is: an assignment sets the
+        // flags of its variant, a move or a `StorageDead` clears them. A
+        // panic then reads a flag that is current, wherever it happens.
+        let slots = self.payload.len();
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            for (stmt_index, stmt) in block.stmts.iter().enumerate() {
+                let mut actions = Vec::new();
+                match stmt {
+                    Stmt::Assign(dest, rvalue) => {
+                        for place in moved_by_rvalue(rvalue) {
+                            self.clear_payload(place, slots, &mut actions);
+                        }
+                        self.set_payload(dest, slots, &mut actions);
+                    }
+                    Stmt::StorageDead(local) => {
+                        self.clear_payload(&Place::new(*local), slots, &mut actions);
+                    }
+                    Stmt::StorageLive(_)
+                    | Stmt::Mention(_)
+                    | Stmt::FakeRead(_)
+                    | Stmt::Ascribe(..)
+                    | Stmt::Nop => {}
+                }
+                self.sets[index][stmt_index + 1].extend(actions);
+            }
+            let position = block.stmts.len();
+            let mut actions = Vec::new();
+            for place in moved_by_terminator(&block.term) {
+                self.clear_payload(place, slots, &mut actions);
+            }
+            self.sets[index][position].extend(actions);
+            if let Terminator::Call { dest, .. } = &block.term {
+                let mut actions = Vec::new();
+                self.set_payload(dest, slots, &mut actions);
+                self.after[index].extend(actions);
+            }
+        }
+        self
+    }
+
+    /// The enum a payload flag belongs to, and the variant it names.
+    fn payload_root(&self, slot: usize) -> (Place, u32) {
+        let field = &self.payload[slot].place;
+        let at = field
+            .proj
+            .iter()
+            .position(|proj| matches!(proj, Proj::Downcast(_)))
+            .unwrap_or(field.proj.len());
+        let variant = match field.proj.get(at) {
+            Some(Proj::Downcast(variant)) => *variant,
+            _ => 0,
+        };
+        let root = Place {
+            local: field.local,
+            proj: field.proj[..at].to_vec(),
+        };
+        (root, variant)
+    }
+
+    /// An assignment to `dest` sets the payload flags of the enums it holds:
+    /// which variant they are is read back at run time.
+    fn set_payload(&self, dest: &Place, slots: usize, out: &mut Vec<FlagAction>) {
+        let dest = self.paths.canon(dest);
+        let mut by_root: Vec<(Place, Vec<(usize, u32)>)> = Vec::new();
+        for slot in 0..slots {
+            let (root, variant) = self.payload_root(slot);
+            if root.local != dest.local || !root.proj.starts_with(&dest.proj) {
+                continue;
+            }
+            match by_root.iter_mut().find(|(place, _)| *place == root) {
+                Some((_, flags)) => flags.push((slot, variant)),
+                None => by_root.push((root, vec![(slot, variant)])),
+            }
+        }
+        for (place, flags) in by_root {
+            out.push(FlagAction::Payload { place, flags });
+        }
+    }
+
+    /// A move out of `place`, or its `StorageDead`, clears the payload flags
+    /// of everything it holds.
+    fn clear_payload(&self, place: &Place, slots: usize, out: &mut Vec<FlagAction>) {
+        let place = self.paths.canon(place);
+        for slot in 0..slots {
+            let field = &self.payload[slot].place;
+            // A move inside a flagged part also takes it down: it leaks the
+            // rest on a panic rather than dropping what was moved.
+            if field.local == place.local
+                && (field.proj.starts_with(&place.proj) || place.proj.starts_with(&field.proj))
+            {
+                out.push(FlagAction::PayloadFlag(slot));
+            }
+        }
+    }
+
+    /// The payload flag of one enum field, created on first use.
+    fn payload_slot(&mut self, field: &Place) -> usize {
+        if let Some(&slot) = self.payload_slots.get(field) {
+            return slot;
+        }
+        let slot = self.payload.len();
+        self.payload.push(PayloadFlag {
+            place: field.clone(),
+            local: Local(0),
+        });
+        self.payload_slots.insert(field.clone(), slot);
+        slot
+    }
+
+    /// Where the payload flags live, once every flag local is known.
+    fn plan_payload_locals(mut self) -> Self {
+        let base = self.body.locals.len() + self.flags.len();
+        for (index, flag) in self.payload.iter_mut().enumerate() {
+            flag.local = Local((base + index) as u32);
+        }
+        self
+    }
+
+    /// The flags `unwind_entries` reads for `path` and its parts.
+    fn unwind_slots(&mut self, path: MovePathIndex) {
+        self.slot(path);
+        for child in self.unwind_children(path) {
+            if let Some(child) = child.1 {
+                self.unwind_slots(child);
+            }
+        }
+    }
+
+    /// When `path` may be partly moved and is a struct or tuple: each field
+    /// that needs a drop, with its own path if it has one. Otherwise none: an
+    /// enum's payload, an array's element or a box's contents left behind by
+    /// a partial move leak, which is safe.
+    fn unwind_children(&self, path: MovePathIndex) -> Vec<(Place, Option<MovePathIndex>)> {
+        let partly = self
+            .paths
+            .descendants(path)
+            .any(|below| self.moved[below.index()]);
+        if !partly {
+            return Vec::new();
+        }
+        let place = self.paths.place(path).clone();
+        // A box's content, then (`unwind_entries`) its allocation.
+        if self.box_free(&place).is_some() {
+            let content = place.deref();
+            if !needs_drop(self.ctxt, content.ty(self.body, self.ctxt)) {
+                return Vec::new();
+            }
+            return vec![(content.clone(), self.paths.path_of(&content))];
+        }
+        let ty = place.ty(self.body, self.ctxt);
+        let tcx = self.ctxt.tcx();
+        let count = match tcx.kind(ty) {
+            TyKind::Adt(def, _) => match self.ctxt.adt_def(def) {
+                Some(adt) if matches!(adt.kind, AdtKind::Struct(_)) && adt.variants.len() == 1 => {
+                    adt.variants[0].fields.len()
+                }
+                _ => 0,
+            },
+            TyKind::Tuple(items) => items.len(),
+            _ => 0,
+        };
+        (0..count)
+            .map(|i| place.field(i as u32))
+            .filter(|field| needs_drop(self.ctxt, field.ty(self.body, self.ctxt)))
+            .map(|field| {
+                let path = self.paths.path_of(&field);
+                (field, path)
+            })
+            .collect()
+    }
+
+    /// The frame's unwind table, in drop order: locals in reverse
+    /// declaration order, a partly moved one's remaining fields in order.
+    fn unwind_table(&self) -> Vec<UnwindDrop> {
+        let mut out = Vec::new();
+        for local in (1..self.body.locals.len()).rev() {
+            let Some(root) = self.paths.root(Local(local as u32)) else {
+                continue;
+            };
+            if self.slots.contains_key(&root) && Some(Local(local as u32)) != self.kept {
+                self.unwind_entries(root, None, &mut out);
+            }
+        }
+        out
+    }
+
+    /// `path` is live when its flag is set and `unless` is not. A partly
+    /// moved one drops whole only while intact, and else drops its parts.
+    fn unwind_entries(
+        &self,
+        path: MovePathIndex,
+        unless: Option<Local>,
+        out: &mut Vec<UnwindDrop>,
+    ) {
+        let place = self.paths.place(path).clone();
+        if !needs_drop(self.ctxt, place.ty(self.body, self.ctxt)) {
+            return;
+        }
+        let Some(&slot) = self.slots.get(&path) else {
+            return;
+        };
+        let flag = self.flags[slot].1;
+        let partly = self
+            .paths
+            .descendants(path)
+            .any(|below| self.moved[below.index()]);
+        if !partly {
+            out.push(UnwindDrop {
+                place,
+                flag,
+                unless,
+                free: false,
+                during: None,
+                fill: None,
+            });
+            return;
+        }
+        // An enum's payload, field by field, each under the flag that
+        // says the value holds its variant and the field is still there.
+        if let Some(fields) = self.payload_fields(&place) {
+            for field in fields {
+                let Some(&slot) = self.payload_slots.get(&field) else {
+                    continue;
+                };
+                out.push(UnwindDrop {
+                    place: field,
+                    flag: self.payload[slot].local,
+                    unless,
+                    free: false,
+                    during: None,
+                    fill: None,
+                });
+            }
+            return;
+        }
+        let Some(&whole) = self.intact.get(&slot) else {
+            return;
+        };
+        let intact = self.flags[whole].1;
+        out.push(UnwindDrop {
+            place: place.clone(),
+            flag: intact,
+            unless,
+            free: false,
+            during: None,
+            fill: None,
+        });
+        let part = |place: &Place| self.parts.get(place).map_or(flag, |&at| self.flags[at].1);
+        for (field, child) in self.unwind_children(path) {
+            match child {
+                Some(child) => self.unwind_entries(child, Some(intact), out),
+                None => out.push(UnwindDrop {
+                    flag: part(&field),
+                    place: field,
+                    unless: Some(intact),
+                    free: false,
+                    during: None,
+                    fill: None,
+                }),
+            }
+        }
+        // What is left of `*b`, then the allocation alone.
+        if self.box_free(&place).is_some() {
+            out.push(UnwindDrop {
+                flag: part(&place),
+                place,
+                unless: Some(intact),
+                free: true,
+                during: None,
+                fill: None,
+            });
+        }
+    }
+
+    /// The fields of a partly moved enum that need a drop, by variant.
+    fn payload_fields(&self, place: &Place) -> Option<Vec<Place>> {
+        let ty = place.ty(self.body, self.ctxt);
+        let TyKind::Adt(def, _) = self.ctxt.tcx().kind(ty) else {
+            return None;
+        };
+        let adt = self.ctxt.adt_def(def)?;
+        if !matches!(adt.kind, AdtKind::Enum) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (variant, data) in adt.variants.iter().enumerate() {
+            let base = place.downcast(variant as u32);
+            for index in 0..data.fields.len() {
+                let field = base.field(index as u32);
+                if needs_drop(self.ctxt, field.ty(self.body, self.ctxt)) {
+                    self.payload_units(field, &mut out);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The parts of an enum field that get their own payload flag: the field
+    /// itself, or, when a move takes a part of it, its droppable tuple or
+    /// struct fields, recursively, so that move clears only its own flag.
+    fn payload_units(&self, field: Place, out: &mut Vec<Place>) {
+        let partly = self.paths.path_of(&field).is_some_and(|path| {
+            self.paths
+                .descendants(path)
+                .any(|below| self.moved[below.index()])
+        });
+        let ty = field.ty(self.body, self.ctxt);
+        let count = match self.ctxt.tcx().kind(ty) {
+            _ if !partly => None,
+            TyKind::Tuple(items) => Some(items.len()),
+            TyKind::Adt(def, _) if !has_drop_impl(self.ctxt, def) => self
+                .ctxt
+                .adt_def(def)
+                .filter(|adt| matches!(adt.kind, AdtKind::Struct(..)))
+                .map(|adt| adt.variants[0].fields.len()),
+            _ => None,
+        };
+        let Some(count) = count else {
+            out.push(field);
+            return;
+        };
+        for index in 0..count {
+            let part = field.field(index as u32);
+            if needs_drop(self.ctxt, part.ty(self.body, self.ctxt)) {
+                self.payload_units(part, out);
+            }
+        }
+    }
+
+    /// Give every flagged path that may be partly moved its `intact` flag.
+    fn plan_intact(mut self) -> Self {
+        for slot in 0..self.flags.len() {
+            let path = self.flags[slot].0;
+            let partly = self
+                .paths
+                .descendants(path)
+                .any(|below| self.moved[below.index()]);
+            if partly {
+                let whole = self.flags.len();
+                let local = Local(self.body.locals.len() as u32 + whole as u32);
+                self.flags.push((path, local));
+                self.intact.insert(slot, whole);
+            }
+        }
+        self
+    }
+
+    /// A flag for each part the unwind table drops of a partly
+    /// moved place with no flag of its own. Its path is the parent's, so it
+    /// is set and cleared with it, but a drop of what is left clears each
+    /// one only as that part's drop starts.
+    fn plan_parts(mut self) -> Self {
+        let mut slots: Vec<usize> = self.intact.keys().copied().collect();
+        slots.sort_unstable();
+        for slot in slots {
+            let path = self.flags[slot].0;
+            let place = self.paths.place(path).clone();
+            let mut parts: Vec<Place> = self
+                .unwind_children(path)
+                .into_iter()
+                .filter(|(_, child)| child.is_none())
+                .map(|(field, _)| field)
+                .collect();
+            if self.box_free(&place).is_some() {
+                parts.push(place);
+            }
+            for part in parts {
+                let at = self.flags.len();
+                let local = Local(self.body.locals.len() as u32 + at as u32);
+                self.flags.push((path, local));
+                self.parts.insert(part, at);
+            }
+        }
+        self
+    }
+
+    /// The flag assignments every statement implies: an assignment makes the
+    /// flags under its place `true` and a move makes them `false`.
+    fn plan_updates(mut self) -> Self {
+        for (slot, (path, _)) in self.flags.iter().enumerate() {
+            let local = self.paths.place(*path).local;
+            self.by_local.entry(local).or_default().push(slot);
+        }
+        let mut wholes: Vec<usize> = self.intact.values().copied().collect();
+        wholes.sort_unstable();
+        for whole in wholes {
+            let local = self.paths.place(self.flags[whole].0).local;
+            self.wholes_by_local.entry(local).or_default().push(whole);
+        }
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            for (stmt_index, stmt) in block.stmts.iter().enumerate() {
+                let mut sets = Vec::new();
+                match stmt {
+                    Stmt::Assign(dest, rvalue) => {
+                        for place in moved_by_rvalue(rvalue) {
+                            self.set_flags(place, false, &mut sets);
+                            self.break_into(place, &mut sets);
+                        }
+                        self.set_flags(dest, true, &mut sets);
+                        self.mend(dest, &mut sets);
+                    }
+                    // The dead local's value was dropped: a later iteration or
+                    // exit must not find its flags still set.
+                    Stmt::StorageDead(local) => {
+                        self.set_flags(&Place::new(*local), false, &mut sets);
+                    }
+                    Stmt::StorageLive(_)
+                    | Stmt::Mention(_)
+                    | Stmt::FakeRead(_)
+                    | Stmt::Ascribe(..)
+                    | Stmt::Nop => {}
+                }
+                self.sets[index][stmt_index + 1] = sets;
+            }
+            let position = block.stmts.len();
+            let mut sets = Vec::new();
+            for place in moved_by_terminator(&block.term) {
+                self.set_flags(place, false, &mut sets);
+                self.break_into(place, &mut sets);
+            }
+            self.sets[index][position].extend(sets);
+            if let Terminator::Call { dest, .. } = &block.term {
+                let mut sets = Vec::new();
+                self.set_flags(dest, true, &mut sets);
+                self.mend(dest, &mut sets);
+                self.after[index] = sets;
+            }
+        }
+        // A parameter is live at entry, so the flags of its paths start set;
+        // every other flag starts false (`Rewriter::initialise_flags`).
+        let mut sets = Vec::new();
+        for (slot, (path, _)) in self.flags.iter().enumerate() {
+            let local = self.paths.place(*path).local.index();
+            if local >= 1 && local <= self.body.arg_count {
+                sets.push(FlagAction::Set(slot, true));
+            }
+        }
+        self.sets[0][0].extend(sets);
+        self
+    }
+
+    /// A move out of `place` leaves every path above it no longer intact.
+    fn break_into(&self, place: &Place, out: &mut Vec<FlagAction>) {
+        let place = self.paths.canon(place);
+        let wholes = self.wholes_by_local.get(&place.local);
+        visit(wholes.map_or(0, Vec::len));
+        for &whole in wholes.into_iter().flatten() {
+            let above = self.paths.place(self.flags[whole].0);
+            if above.local == place.local
+                && above.proj.len() < place.proj.len()
+                && place.proj.starts_with(&above.proj)
+            {
+                out.push(FlagAction::Set(whole, false));
+            }
+        }
+    }
+
+    /// A write into a box's content that refills every part moved
+    /// out of a place above it makes that place intact again, so a panic
+    /// drops it whole.
+    fn mend(&self, dest: &Place, out: &mut Vec<FlagAction>) {
+        let dest = self.paths.canon(dest);
+        if !dest.proj.contains(&Proj::Deref) {
+            return;
+        }
+        for &whole in self.wholes_by_local.get(&dest.local).into_iter().flatten() {
+            let path = self.flags[whole].0;
+            let above = self.paths.place(path);
+            let refilled = above.proj.len() < dest.proj.len()
+                && dest.proj.starts_with(&above.proj)
+                && self
+                    .paths
+                    .descendants(path)
+                    .filter(|below| self.moved[below.index()])
+                    .all(|below| self.paths.place(below).proj.starts_with(&dest.proj));
+            if refilled {
+                out.push(FlagAction::Set(whole, true));
+            }
+        }
+    }
+
+    fn set_flags(&self, place: &Place, value: bool, out: &mut Vec<FlagAction>) {
+        let place = self.paths.canon(place);
+        let slots = self.by_local.get(&place.local);
+        visit(slots.map_or(0, Vec::len));
+        for &slot in slots.into_iter().flatten() {
+            let flag = self.paths.place(self.flags[slot].0);
+            if flag.proj.starts_with(&place.proj) {
+                out.push(FlagAction::Set(slot, value));
+            }
+        }
+    }
+}
+
+/// Which paths some move in `body` moves out of.
+/// Where a body moves out of `kept`, which it does not own; typeck's
+/// closure kind must have made such a body `FnOnce`.
+#[must_use]
+pub fn kept_moves(body: &Body, data: &MoveData, kept: Local) -> Vec<Location> {
+    (0..body.blocks.len())
+        .flat_map(|block| data.moves_in(BlockId(block as u32)))
+        .filter(|out| data.paths().place(out.path).local == kept)
+        .map(|out| out.location)
+        .collect()
+}
+
+fn moved_paths(body: &Body, data: &MoveData) -> Vec<bool> {
+    let mut moved = vec![false; data.paths().len()];
+    for block in 0..body.blocks.len() {
+        for out in data.moves_in(BlockId(block as u32)) {
+            moved[out.path.index()] = true;
+        }
+    }
+    moved
+}
+
+/// The places `rvalue` moves out of.
+fn moved_by_rvalue(rvalue: &Rvalue) -> Vec<&Place> {
+    let mut out = Vec::new();
+    match rvalue {
+        Rvalue::Use(one)
+        | Rvalue::Repeat(one, _)
+        | Rvalue::UnOp(_, one)
+        | Rvalue::Cast(_, one, _) => {
+            push_move(one, &mut out);
+        }
+        Rvalue::BinOp(_, left, right) | Rvalue::CheckedBinOp(_, left, right) => {
+            push_move(left, &mut out);
+            push_move(right, &mut out);
+        }
+        Rvalue::Aggregate(_, operands) => {
+            for one in operands {
+                push_move(one, &mut out);
+            }
+        }
+        Rvalue::Ref(..) | Rvalue::AddrOf(..) | Rvalue::Len(_) | Rvalue::Discriminant(_) => {}
+    }
+    out
+}
+
+fn push_move<'a>(operand: &'a Operand, out: &mut Vec<&'a Place>) {
+    if let Operand::Move(place) = operand {
+        out.push(place);
+    }
+}
+
+/// The places a terminator moves out of.
+fn moved_by_terminator(term: &Terminator) -> Vec<&Place> {
+    let operands: Vec<&Operand> = match term {
+        Terminator::SwitchInt(one, _, _) => vec![one],
+        Terminator::Assert { cond, .. } => vec![cond],
+        Terminator::Call { func, args, .. } => {
+            // The callee operand is moved too: `f()` takes the closure by value.
+            let mut operands = vec![func];
+            operands.extend(args.iter());
+            operands
+        }
+        _ => Vec::new(),
+    };
+    operands
+        .into_iter()
+        .filter_map(|operand| match operand {
+            Operand::Move(place) => Some(place),
+            Operand::Copy(_) | Operand::Const(_) => None,
+        })
+        .collect()
+}
+
+/// Rebuilds the body with the planned drops inserted, splitting blocks.
+struct Rewriter<'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    body: &'a Body,
+    drops: &'a [Vec<Vec<DropAction>>],
+    sets: &'a [Vec<Vec<FlagAction>>],
+    after: &'a [Vec<FlagAction>],
+    flags: &'a [(MovePathIndex, Local)],
+    intact: &'a FxHashMap<usize, usize>,
+    parts: &'a FxHashMap<Place, usize>,
+    /// The place each flag's path names.
+    flag_places: Vec<Place>,
+    /// The payload flags of a partly moved enum.
+    payload: &'a [PayloadFlag],
+    /// The places some point drops whole.
+    wholes: &'a [Place],
+    blocks: Vec<BasicBlock>,
+    cur: usize,
+    map: Vec<BlockId>,
+    copied: Vec<usize>,
+    /// `(call, landing)`: a call block whose successor sets flags first.
+    landings: Vec<(usize, usize)>,
+    /// The types of the locals the variant switches and frees added.
+    tags: Vec<Ty>,
+    /// The unwind table.
+    unwind: Vec<UnwindDrop>,
+    dest_paths: &'a FxHashMap<(usize, usize), Place>,
+    /// Per assignment that drops, its flag, its place, its fill and
+    /// its path.
+    fills: Vec<(Local, Place, Fill, Option<Place>)>,
+}
+
+impl Rewriter<'_, '_> {
+    fn run(mut self) -> Body {
+        for (index, block) in self.body.blocks.iter().enumerate() {
+            let first = self.open();
+            self.map[index] = BlockId(first as u32);
+            self.cur = first;
+            let points = block.stmts.len();
+            for position in 0..=points {
+                let span = self.body.span_at(BlockId(index as u32), position);
+                let sets = self.sets[index][position].clone();
+                for action in &sets {
+                    self.flag_action(action, span);
+                }
+                let actions = self.drops[index][position].clone();
+                if let (Some(Stmt::Assign(dest, rvalue)), false) =
+                    (block.stmts.get(position), actions.is_empty())
+                {
+                    let span = block.spans.get(position).copied().unwrap_or(span);
+                    self.assignment(index, position, dest, rvalue, &actions, span);
+                    continue;
+                }
+                for action in &actions {
+                    self.drop_action(action, span);
+                }
+                if position < points {
+                    let stmt = block.stmts[position].clone();
+                    let span = block.spans.get(position).copied().unwrap_or(span);
+                    self.blocks[self.cur].push(stmt, span);
+                }
+            }
+            let block = &mut self.blocks[self.cur];
+            block.term = self.body.blocks[index].term.clone();
+            block.term_span = self.body.blocks[index].term_span;
+            self.copied.push(self.cur);
+            if let Terminator::Call { next, .. } = &self.body.blocks[index].term {
+                if !self.after[index].is_empty() {
+                    let span = self.body.blocks[index].term_span;
+                    let call = self.cur;
+                    let landing = self.open();
+                    self.cur = landing;
+                    for action in &self.after[index] {
+                        let action = action.clone();
+                        self.flag_action(&action, span);
+                    }
+                    self.blocks[landing].term = Terminator::Goto(*next);
+                    self.blocks[landing].term_span = span;
+                    self.copied.push(landing);
+                    self.landings.push((call, landing));
+                }
+            }
+        }
+        for index in std::mem::take(&mut self.copied) {
+            let term = self.blocks[index].term.clone();
+            self.blocks[index].term = remap(&term, &self.map);
+        }
+        for (call, landing) in std::mem::take(&mut self.landings) {
+            if let Terminator::Call { next, .. } = &mut self.blocks[call].term {
+                *next = BlockId(landing as u32);
+            }
+        }
+        self.front();
+        self.initialise_flags();
+        let mut locals = self.body.locals.clone();
+        let bool_ty = self.ctxt.tcx().bool();
+        for _ in self.flags {
+            locals.push(LocalDecl {
+                ty: bool_ty,
+                mutable: true,
+                name: None,
+                span: self.body.span,
+            });
+        }
+        for _ in self.payload {
+            locals.push(LocalDecl {
+                ty: bool_ty,
+                mutable: true,
+                name: None,
+                span: self.body.span,
+            });
+        }
+        for &ty in &self.tags {
+            locals.push(LocalDecl {
+                ty,
+                mutable: true,
+                name: None,
+                span: self.body.span,
+            });
+        }
+        Body {
+            locals,
+            blocks: self.blocks,
+            arg_count: self.body.arg_count,
+            span: self.body.span,
+            guard_views: self.body.guard_views.clone(),
+            fake_borrows: self.body.fake_borrows.clone(),
+            annotated: self.body.annotated.clone(),
+            unwind: std::mem::take(&mut self.unwind),
+            promoted: self.body.promoted.clone(),
+            // Its locations are the lowered body's; borrowck is done.
+            user_fns: Box::default(),
+        }
+    }
+
+    /// `dest = rvalue` dropping the old value (`actions`): `rvalue`
+    /// first, then the drop under a flag the table's fill reads, so a panic
+    /// in it leaves `dest` holding the new value.
+    fn assignment(
+        &mut self,
+        index: usize,
+        position: usize,
+        dest: &Place,
+        rvalue: &Rvalue,
+        actions: &[DropAction],
+        span: Span,
+    ) {
+        let tcx = self.ctxt.tcx();
+        let ty = dest.ty(self.body, self.ctxt);
+        let mut sets = Vec::new();
+        for action in &self.sets[index][position + 1] {
+            match action {
+                FlagAction::Set(slot, value) => sets.push((self.flags[*slot].1, *value)),
+                FlagAction::PayloadFlag(slot) => sets.push((self.payload[*slot].local, false)),
+                FlagAction::Payload { .. } => {}
+            }
+        }
+        let (from, stmt) = match rvalue {
+            Rvalue::Use(Operand::Move(place)) if place.proj.is_empty() => {
+                (place.local, Stmt::Assign(dest.clone(), rvalue.clone()))
+            }
+            _ => {
+                let temp = self.tag(Some(ty));
+                let eval = Stmt::Assign(Place::new(temp), rvalue.clone());
+                self.blocks[self.cur].push(eval, span);
+                // What it moved is in `temp` now, which the table never drops.
+                for &(flag, value) in &sets {
+                    if !value {
+                        self.clear(flag, span);
+                    }
+                }
+                let value = Rvalue::Use(Operand::Move(Place::new(temp)));
+                (temp, Stmt::Assign(dest.clone(), value))
+            }
+        };
+        let place = if dest.proj.iter().any(|proj| matches!(proj, Proj::Index(_))) {
+            let ptr = tcx.intern(TyKind::Ptr(shiba_ast::Mutability::Mut, ty));
+            let at = self.tag(Some(ptr));
+            let addr = Rvalue::AddrOf(shiba_ast::Mutability::Mut, dest.clone());
+            self.blocks[self.cur].push(Stmt::Assign(Place::new(at), addr), span);
+            Place::new(at).deref()
+        } else {
+            dest.clone()
+        };
+        let flag = self.tag(Some(tcx.bool()));
+        let on = Const::bool(tcx.bool(), true);
+        let set = Stmt::Assign(Place::new(flag), Rvalue::Use(Operand::Const(on)));
+        self.blocks[self.cur].push(set, span);
+        for action in actions {
+            self.drop_action(action, span);
+        }
+        self.clear(flag, span);
+        self.blocks[self.cur].push(stmt, span);
+        let path = self.dest_paths.get(&(index, position)).cloned();
+        self.fills.push((flag, place, Fill { from, sets }, path));
+    }
+
+    /// The fills and what is left of the values they replace, first.
+    fn front(&mut self) {
+        let mut front = Vec::new();
+        for (flag, place, fill, path) in &self.fills {
+            let flag = *flag;
+            if let Some(path) = path {
+                for entry in &self.unwind {
+                    if entry.place.local == path.local && entry.place.proj.starts_with(&path.proj) {
+                        front.push(UnwindDrop {
+                            unless: None,
+                            during: Some(flag),
+                            ..entry.clone()
+                        });
+                    }
+                }
+            }
+            front.push(UnwindDrop {
+                place: place.clone(),
+                flag,
+                unless: None,
+                free: false,
+                during: None,
+                fill: Some(fill.clone()),
+            });
+        }
+        front.append(&mut self.unwind);
+        self.unwind = front;
+    }
+
+    /// Write a flag, or a partly moved enum's payload flags.
+    fn flag_action(&mut self, action: &FlagAction, span: Span) {
+        let bool_ty = self.ctxt.tcx().bool();
+        match action {
+            FlagAction::Set(slot, value) => {
+                let flag = Place::new(self.flags[*slot].1);
+                let value = Const::bool(bool_ty, *value);
+                let stmt = Stmt::Assign(flag, Rvalue::Use(Operand::Const(value)));
+                self.blocks[self.cur].push(stmt, span);
+            }
+            FlagAction::PayloadFlag(slot) => {
+                let local = self.payload[*slot].local;
+                let value = Const::bool(bool_ty, false);
+                let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(Operand::Const(value)));
+                self.blocks[self.cur].push(stmt, span);
+            }
+            FlagAction::Payload { place, flags } => {
+                if flags.is_empty() {
+                    return;
+                }
+                let ty = place.ty(self.body, self.ctxt);
+                let (tag_ty, _) = self.ctxt.tag_test(ty, 0);
+                let tag = self.tag(Some(tag_ty));
+                let read = Stmt::Assign(Place::new(tag), Rvalue::Discriminant(place.clone()));
+                self.blocks[self.cur].push(read, span);
+                for &(slot, variant) in flags {
+                    let local = self.payload[slot].local;
+                    let (_, test) = self.ctxt.tag_test(ty, variant as usize);
+                    let at = Operand::Const(Const::int(tag_ty, test));
+                    let eq = Rvalue::BinOp(BinOp::Eq, Operand::Copy(Place::new(tag)), at);
+                    let flag = self.tag(None);
+                    self.blocks[self.cur].push(Stmt::Assign(Place::new(flag), eq), span);
+                    let value = Operand::Move(Place::new(flag));
+                    let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(value));
+                    self.blocks[self.cur].push(stmt, span);
+                }
+            }
+        }
+    }
+
+    /// The index of the first tag local, after every flag local.
+    fn tag_base(&self) -> usize {
+        self.body.locals.len() + self.flags.len() + self.payload.len()
+    }
+
+    /// A new local after the flags, a `usize` unless `ty` says otherwise.
+    fn tag(&mut self, ty: Option<Ty>) -> Local {
+        let local = Local((self.tag_base() + self.tags.len()) as u32);
+        let ty = ty.unwrap_or_else(|| self.ctxt.tcx().uint(UintTy::Usize));
+        self.tags.push(ty);
+        local
+    }
+
+    /// The next block, which is always fresh and so needs no remapping.
+    fn open(&mut self) -> usize {
+        self.blocks.push(BasicBlock::new());
+        self.blocks.len() - 1
+    }
+
+    /// End the current block with `term`, pointing at a fresh successor.
+    fn end(&mut self, term: impl FnOnce(BlockId) -> Terminator, span: Span) {
+        let next = self.open();
+        let block = &mut self.blocks[self.cur];
+        block.term = term(BlockId(next as u32));
+        block.term_span = span;
+        self.cur = next;
+    }
+
+    fn drop_action(&mut self, action: &DropAction, span: Span) {
+        match action {
+            // What is left of a partly moved enum is live only in one
+            // variant, which the unwind table cannot ask: it leaks there.
+            DropAction::Drop { place, guard: None } => {
+                let place = place.clone();
+                self.clear_payload(&place, span);
+                self.end(
+                    |next| Terminator::Drop {
+                        place,
+                        guard: DropGuard::Unplanned,
+                        next,
+                    },
+                    span,
+                );
+            }
+            DropAction::Replaced { place } => {
+                let place = place.clone();
+                self.end(
+                    |next| Terminator::Drop {
+                        place,
+                        guard: DropGuard::Unplanned,
+                        next,
+                    },
+                    span,
+                );
+            }
+            // The drop itself jumps to the join, so needs no block of its own.
+            DropAction::Drop {
+                place,
+                guard: Some(slot),
+            } => {
+                let flag = Place::new(self.flags[*slot].1);
+                let drop_block = self.open();
+                let skip = self.open();
+                let block = &mut self.blocks[self.cur];
+                block.term = Terminator::SwitchInt(
+                    Operand::Copy(flag.clone()),
+                    vec![(0, BlockId(skip as u32))],
+                    BlockId(drop_block as u32),
+                );
+                block.term_span = span;
+                // Cleared first, so a panic inside the drop itself cannot let
+                // the unwind table drop the place a second time.
+                let clear = Const::bool(self.ctxt.tcx().bool(), false);
+                self.blocks[drop_block]
+                    .push(Stmt::Assign(flag, Rvalue::Use(Operand::Const(clear))), span);
+                // And every flag below it, a part's or a refilled
+                // path's: the table must not drop a part of it again.
+                self.cur = drop_block;
+                let below: Vec<Local> = self
+                    .flag_places
+                    .iter()
+                    .enumerate()
+                    .filter(|&(at, above)| {
+                        !self.intact.is_empty()
+                            && at != *slot
+                            && above.local == place.local
+                            && above.proj.starts_with(&place.proj)
+                    })
+                    .map(|(at, _)| self.flags[at].1)
+                    .collect();
+                for local in below {
+                    self.clear(local, span);
+                }
+                // The table asks the `intact` flag of a whole place, if it
+                // has one: a part moved out must not be dropped again.
+                let mut guard = DropGuard::Flag(self.flags[*slot].1);
+                let whole = self
+                    .intact
+                    .get(slot)
+                    .filter(|_| self.wholes.contains(place));
+                if let Some(&whole) = whole {
+                    let table = self.flags[whole].1;
+                    guard = DropGuard::Flag(table);
+                    let clear = Const::bool(self.ctxt.tcx().bool(), false);
+                    let stmt = Stmt::Assign(Place::new(table), Rvalue::Use(Operand::Const(clear)));
+                    self.blocks[drop_block].push(stmt, span);
+                }
+                // A part of a place that is also dropped whole: the table
+                // would drop it twice, so it leaks there instead.
+                let part = self.wholes.iter().any(|above| {
+                    above.local == place.local
+                        && above.proj.len() < place.proj.len()
+                        && place.proj.starts_with(&above.proj)
+                });
+                if part {
+                    guard = DropGuard::Unplanned;
+                }
+                for local in self.payload_clears(place) {
+                    let value = Const::bool(self.ctxt.tcx().bool(), false);
+                    let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(Operand::Const(value)));
+                    self.blocks[drop_block].push(stmt, span);
+                }
+                let block = &mut self.blocks[drop_block];
+                block.term = Terminator::Drop {
+                    place: place.clone(),
+                    guard,
+                    next: BlockId(skip as u32),
+                };
+                block.term_span = span;
+                self.cur = skip;
+            }
+            DropAction::Variants { place, guard, arms } => {
+                let place = place.clone();
+                self.guarded(*guard, span, |this| {
+                    this.clear_payload(&place, span);
+                    this.variants(&place, arms, span);
+                });
+            }
+            DropAction::Fields { guard, actions } => {
+                self.guarded(Some(*guard), span, |this| {
+                    // What is left is dropped here; the table must not
+                    // drop the place whole if one of these drops panics.
+                    if let Some(&whole) = this.intact.get(guard) {
+                        let clear = Const::bool(this.ctxt.tcx().bool(), false);
+                        let table = Place::new(this.flags[whole].1);
+                        let stmt = Stmt::Assign(table, Rvalue::Use(Operand::Const(clear)));
+                        this.blocks[this.cur].push(stmt, span);
+                    }
+                    for action in actions {
+                        this.drop_action(action, span);
+                    }
+                });
+            }
+            DropAction::Free { place, func } => {
+                if let Some(&at) = self.parts.get(place) {
+                    self.clear(self.flags[at].1, span);
+                }
+                let dest = Place::new(self.tag(Some(self.ctxt.tcx().unit())));
+                let (func, args) = (func.clone(), vec![Operand::Move(place.clone())]);
+                self.end(
+                    |next| Terminator::Call {
+                        func,
+                        args,
+                        dest,
+                        next,
+                    },
+                    span,
+                );
+            }
+            DropAction::Field { place, table } => {
+                let part = self.wholes.iter().any(|above| {
+                    above.local == place.local
+                        && above.proj.len() < place.proj.len()
+                        && place.proj.starts_with(&above.proj)
+                });
+                let own = self.parts.get(place).map(|&at| self.flags[at].1);
+                let guard = if part {
+                    DropGuard::Unplanned
+                } else {
+                    DropGuard::Flag(own.unwrap_or(self.flags[*table].1))
+                };
+                if let Some(own) = own {
+                    self.clear(own, span);
+                }
+                let place = place.clone();
+                self.clear_payload(&place, span);
+                self.end(|next| Terminator::Drop { place, guard, next }, span);
+            }
+        }
+    }
+
+    /// Clear the flag `local` at the current point.
+    fn clear(&mut self, local: Local, span: Span) {
+        let value = Const::bool(self.ctxt.tcx().bool(), false);
+        let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(Operand::Const(value)));
+        self.blocks[self.cur].push(stmt, span);
+    }
+
+    /// Run `inner` only when the flag in `guard`, if any, is set.
+    fn guarded(&mut self, guard: Option<usize>, span: Span, inner: impl FnOnce(&mut Self)) {
+        let Some(slot) = guard else {
+            inner(self);
+            return;
+        };
+        let flag = Place::new(self.flags[slot].1);
+        let body = self.open();
+        let skip = self.open();
+        let block = &mut self.blocks[self.cur];
+        block.term = Terminator::SwitchInt(
+            Operand::Copy(flag.clone()),
+            vec![(0, BlockId(skip as u32))],
+            BlockId(body as u32),
+        );
+        block.term_span = span;
+        self.cur = body;
+        // Cleared before the guarded drops run, for the same reason as above.
+        let clear = Const::bool(self.ctxt.tcx().bool(), false);
+        self.blocks[body].push(Stmt::Assign(flag, Rvalue::Use(Operand::Const(clear))), span);
+        inner(self);
+        let block = &mut self.blocks[self.cur];
+        block.term = Terminator::Goto(BlockId(skip as u32));
+        block.term_span = span;
+        self.cur = skip;
+    }
+
+    /// The payload flags a drop of `place` takes down, so a later panic
+    /// does not drop a field of a value this frame no longer holds.
+    fn payload_clears(&self, place: &Place) -> Vec<Local> {
+        self.payload
+            .iter()
+            .filter(|flag| {
+                flag.place.local == place.local
+                    && (flag.place.proj.starts_with(&place.proj)
+                        || place.proj.starts_with(&flag.place.proj))
+            })
+            .map(|flag| flag.local)
+            .collect()
+    }
+
+    /// [`payload_clears`], written at the current point.
+    fn clear_payload(&mut self, place: &Place, span: Span) {
+        let bool_ty = self.ctxt.tcx().bool();
+        for local in self.payload_clears(place) {
+            let value = Const::bool(bool_ty, false);
+            let stmt = Stmt::Assign(Place::new(local), Rvalue::Use(Operand::Const(value)));
+            self.blocks[self.cur].push(stmt, span);
+        }
+    }
+
+    /// Switch on the variant `place` holds and run that variant's drops.
+    fn variants(&mut self, place: &Place, arms: &[Vec<DropAction>], span: Span) {
+        let ty = place.ty(self.body, self.ctxt);
+        let tag = self.tag(Some(self.ctxt.tag_test(ty, 0).0));
+        let read = Stmt::Assign(Place::new(tag), Rvalue::Discriminant(place.clone()));
+        self.blocks[self.cur].push(read, span);
+        let switch = self.cur;
+        let join = self.open();
+        let mut targets = Vec::new();
+        for (variant, arm) in arms.iter().enumerate() {
+            if arm.is_empty() {
+                continue;
+            }
+            let start = self.open();
+            targets.push((self.ctxt.tag_test(ty, variant).1, BlockId(start as u32)));
+            self.cur = start;
+            for action in arm {
+                self.drop_action(action, span);
+            }
+            let block = &mut self.blocks[self.cur];
+            block.term = Terminator::Goto(BlockId(join as u32));
+            block.term_span = span;
+        }
+        let block = &mut self.blocks[switch];
+        block.term = Terminator::SwitchInt(
+            Operand::Copy(Place::new(tag)),
+            targets,
+            BlockId(join as u32),
+        );
+        block.term_span = span;
+        self.cur = join;
+    }
+
+    /// A flag starts out `false`: it is set `true` where the place is
+    /// assigned.
+    fn initialise_flags(&mut self) {
+        let entry = self.map[0].index();
+        let bool_ty = self.ctxt.tcx().bool();
+        let span = self.body.span;
+        let mut stmts = Vec::new();
+        let mut spans = Vec::new();
+        for (_, local) in self.flags {
+            stmts.push(Stmt::StorageLive(*local));
+            spans.push(span);
+            let value = Const::bool(bool_ty, false);
+            let assign = Stmt::Assign(Place::new(*local), Rvalue::Use(Operand::Const(value)));
+            stmts.push(assign);
+            spans.push(span);
+        }
+        for &(flag, ..) in &self.fills {
+            let value = Const::bool(bool_ty, false);
+            stmts.push(Stmt::Assign(
+                Place::new(flag),
+                Rvalue::Use(Operand::Const(value)),
+            ));
+            spans.push(span);
+        }
+        for flag in self.payload {
+            stmts.push(Stmt::StorageLive(flag.local));
+            spans.push(span);
+            let value = Const::bool(bool_ty, false);
+            let assign = Stmt::Assign(Place::new(flag.local), Rvalue::Use(Operand::Const(value)));
+            stmts.push(assign);
+            spans.push(span);
+        }
+        stmts.extend(std::mem::take(&mut self.blocks[entry].stmts));
+        spans.extend(std::mem::take(&mut self.blocks[entry].spans));
+        self.blocks[entry].stmts = stmts;
+        self.blocks[entry].spans = spans;
+    }
+}
+
+/// Point every successor at the block that now holds it.
+fn remap(term: &Terminator, map: &[BlockId]) -> Terminator {
+    let to = |block: BlockId| map[block.index()];
+    match term {
+        Terminator::Goto(next) => Terminator::Goto(to(*next)),
+        Terminator::SwitchInt(operand, targets, otherwise) => Terminator::SwitchInt(
+            operand.clone(),
+            targets
+                .iter()
+                .map(|(value, block)| (*value, to(*block)))
+                .collect(),
+            to(*otherwise),
+        ),
+        Terminator::Call {
+            func,
+            args,
+            dest,
+            next,
+        } => Terminator::Call {
+            func: func.clone(),
+            args: args.clone(),
+            dest: dest.clone(),
+            next: to(*next),
+        },
+        Terminator::Drop { place, guard, next } => Terminator::Drop {
+            place: place.clone(),
+            guard: *guard,
+            next: to(*next),
+        },
+        Terminator::Assert {
+            cond,
+            expected,
+            code,
+            index,
+            next,
+        } => Terminator::Assert {
+            cond: cond.clone(),
+            expected: *expected,
+            code,
+            index: index.clone(),
+            next: to(*next),
+        },
+        Terminator::Return => Terminator::Return,
+        Terminator::Unreachable => Terminator::Unreachable,
+    }
+}

@@ -1,0 +1,7 @@
+//! `Default` cannot be derived for an enum without one `#[default]` unit variant.
+
+//~ E0503 4:1
+#[derive(Default)]
+enum Shape {
+    Empty
+}

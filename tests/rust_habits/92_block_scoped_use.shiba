@@ -1,0 +1,42 @@
+//! stdout:
+//! ["big", "small"] 7
+//! exit: 0
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Small,
+    Big,
+}
+
+mod shapes {
+    pub fn area(w: u32, h: u32) -> u32 {
+        w * h
+    }
+}
+
+fn label(k: Kind) -> &'static str {
+    use Kind::*;
+    match k {
+        Small => "small",
+        Big => "big",
+    }
+}
+
+fn compute() -> u32 {
+    use shapes::area;
+    let inner = {
+        use std::cmp::max;
+        max(area(2, 3), 4)
+    };
+    inner + area(1, 1)
+}
+
+fn main() {
+    use std::collections::HashMap;
+    let mut m = HashMap::new();
+    m.insert(label(Kind::Small), 1);
+    m.insert(label(Kind::Big), 2);
+    let mut keys: Vec<_> = m.keys().copied().collect();
+    keys.sort();
+    println!("{:?} {}", keys, compute());
+}

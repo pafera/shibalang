@@ -1,0 +1,65 @@
+//! stdout:
+//! subscriber 0: 15
+//! subscriber 1: 15
+//! subscriber 2: 15
+//! lagged 2, then 3
+//! closed
+//! permit taken
+//! woken
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A broadcast channel reaches every subscriber; `Notify` wakes a waiter.
+use std::sync::Arc
+use std::sync::Notify
+use std::sync::broadcast
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let (tx, _first) = broadcast::channel(8)
+    let mut handles = Vec::new()
+    for _ in 0..3 {
+        let mut rx = tx.subscribe()
+        handles.push(thread::spawn(move fn() {
+            let mut sum = 0
+            while let Ok(value) = rx.recv() {
+                sum += value
+            }
+            sum
+        }))
+    }
+    for value in 1..=5 {
+        let _ = tx.send(value)
+    }
+    drop(tx)
+    for (i, handle) in handles.into_iter().enumerate() {
+        println("subscriber {i}: {}", handle.join().unwrap())
+    }
+
+    let (tx, mut rx) = broadcast::channel(2)
+    for value in 1..=4 {
+        let _ = tx.send(value)
+    }
+    if let Err(broadcast::RecvError::Lagged(n)) = rx.recv() {
+        println("lagged {n}, then {}", rx.recv().unwrap())
+    }
+    drop(tx)
+    let _ = rx.recv()
+    if rx.recv() == Err(broadcast::RecvError::Closed) {
+        println("closed")
+    }
+
+    let notify = Arc::new(Notify::new())
+    notify.notify_one()
+    notify.notified()
+    println("permit taken")
+    let other = notify.clone()
+    let waiter = thread::spawn(move fn() { other.notified_timeout(Duration::from_secs(10)) })
+    while !waiter.is_finished() {
+        notify.notify_one()
+        thread::sleep(Duration::from_millis(1))
+    }
+    if waiter.join().unwrap() {
+        println("woken")
+    }
+}

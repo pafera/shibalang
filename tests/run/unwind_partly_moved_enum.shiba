@@ -1,0 +1,89 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! normal
+//! b5
+//! d5
+//! after
+//! d4
+//! unwind
+//! b5
+//! d5
+//! d4
+//! caught true
+//! nested
+//! cb
+//! d7
+//! d6
+//! caught true
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// A partly moved enum drops the payload it still holds, on the normal
+// edge and on the panic edge alike. `E::B(D(4), D(5))` with `b` moved out
+// keeps `D(4)`, which the unwind table drops under a per-variant flag: the
+// table can ask a flag, not a tag.
+struct D(u32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("d{}", self.0)
+    }
+}
+
+enum E {
+    A(D),
+    B(D, D),
+}
+
+fn normal() {
+    println("normal")
+    let v = E::B(D(4), D(5))
+    match v {
+        E::A(a) => {
+            println("a{}", a.0)
+        }
+        E::B(_, b) => {
+            println("b{}", b.0)
+        }
+    }
+    println("after")
+}
+
+fn unwound() {
+    println("unwind")
+    let v = E::B(D(4), D(5))
+    match v {
+        E::A(a) => {
+            println("a{}", a.0)
+        }
+        E::B(_, b) => {
+            println("b{}", b.0)
+            panic("boom")
+        }
+    }
+}
+
+// A move out of a tuple inside the variant (`Some((_, cb))`) takes only
+// that part: the panic drops `D(6)` and not the consumed box (dropped twice
+// before, a double free).
+fn nested() {
+    println("nested")
+    let k = D(7)
+    let cb: Box<dyn FnOnce()> = Box::new(move fn() {
+        let _k = &k
+        println("cb")
+        panic("boom")
+    })
+    match Some((D(6), cb)) {
+        Some((_, cb)) => cb(),
+        None => {}
+    }
+}
+
+fn main() {
+    normal()
+    let r = std::panic::catch(fn() { unwound() })
+    println("caught {}", r.is_err())
+    let r = std::panic::catch(fn() { nested() })
+    println("caught {}", r.is_err())
+}

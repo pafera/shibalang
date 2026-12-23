@@ -1,0 +1,40 @@
+//! stdout:
+//! empty 0
+//! nonblocking WouldBlock
+//! fast true
+//! after-data 4
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::time::Duration
+use std::time::Instant
+
+// A read into an empty buffer returns 0 at once, and a read on a
+// non-blocking socket with nothing to read is `WouldBlock` at once, also
+// through a clone and once data has arrived and been read.
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let target = format("127.0.0.1:{}", listener.local_addr().unwrap().port())
+    let mut client = TcpStream::connect(target.as_str()).unwrap()
+    let (mut server, _) = listener.accept().unwrap()
+    let mut none: [u8; 0] = []
+    println("empty {}", server.read(&mut none).unwrap())
+    let mut buffer = [0u8; 4]
+    server.set_nonblocking(true).unwrap()
+    let start = Instant::now()
+    println("nonblocking {:?}", server.read(&mut buffer).unwrap_err().kind())
+    println("fast {}", start.elapsed() < Duration::from_secs(2))
+    client.write_all("ping".as_bytes()).unwrap()
+    let mut got = 0
+    let begin = Instant::now()
+    while got < 4 && begin.elapsed() < Duration::from_secs(5) {
+        match server.read(&mut buffer) {
+            Ok(count) => got += count
+            Err(_) => std::thread::sleep(Duration::from_millis(5))
+        }
+    }
+    println("after-data {got}")
+}

@@ -1,0 +1,64 @@
+//! stdout:
+//! grown 3000000 ok
+//! many 300 ok
+//! threads 8000000 ok
+//! zeroed 0
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// Blocks of 32 KiB to 1 MiB live in the runtime's slots and grow in place;
+// larger ones are mapped by the runtime. Growth across both bounds keeps the
+// bytes, many slots live at once, and a block freed by another thread is
+// reused.
+use std::thread
+
+fn check(bytes: &Vec<u8>) -> bool {
+    for index in 0..bytes.len() {
+        if bytes[index] != (index % 251) as u8 {
+            return false
+        }
+    }
+    true
+}
+
+fn fill(count: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::new()
+    for index in 0..count {
+        bytes.push((index % 251) as u8)
+    }
+    bytes
+}
+
+fn main() {
+    let grown = fill(3000000)
+    println("grown {} {}", grown.len(), if check(&grown) { "ok" } else { "bad" })
+
+    let mut many: Vec<Vec<u8>> = Vec::new()
+    for index in 0..300 {
+        many.push(fill(40000 + index * 1000))
+    }
+    let mut good = true
+    for bytes in &many {
+        good = good && check(bytes)
+    }
+    println("many {} {}", many.len(), if good { "ok" } else { "bad" })
+
+    let mut handles: Vec<thread::JoinHandle<Vec<u8>>> = Vec::new()
+    for _ in 0..4 {
+        handles.push(thread::spawn(move fn() -> Vec<u8> { fill(2000000) }))
+    }
+    let mut total = 0
+    for handle in handles {
+        let bytes = handle.join().unwrap()
+        if check(&bytes) {
+            total += bytes.len()
+        }
+    }
+    println("threads {total} {}", if check(&fill(500000)) { "ok" } else { "bad" })
+
+    let zeroed = [0u8; 3000000]
+    let mut sum = 0u64
+    for byte in zeroed {
+        sum += byte as u64
+    }
+    println("zeroed {sum}")
+}

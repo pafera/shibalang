@@ -1,0 +1,59 @@
+use std::panic::panic
+
+/// The allocation functions the runtime provides.
+extern "c" {
+    /// Allocate `size` bytes aligned to `align`.
+    fn shiba_rt_alloc(size: usize, align: usize) -> *mut u8
+    /// Allocate `size` zeroed bytes aligned to `align`.
+    fn shiba_rt_alloc_zeroed(size: usize, align: usize) -> *mut u8
+    /// Grow or shrink an allocation to `size` bytes.
+    fn shiba_rt_realloc(pointer: *mut u8, old_size: usize, size: usize, align: usize) -> *mut u8
+    /// Release an allocation.
+    fn shiba_rt_free(pointer: *mut u8)
+}
+
+/// Allocate `size` bytes aligned to `align`, stopping the program when the
+/// allocator cannot.
+#[track_caller]
+pub fn alloc(size: usize, align: usize) -> *mut u8 {
+    let pointer = unsafe {
+        shiba_rt_alloc(size, align)
+    }
+    if pointer as usize == 0 {
+        panic("out of memory")
+    }
+    pointer
+}
+
+/// Allocate `size` zeroed bytes aligned to `align`, stopping the program when
+/// the allocator cannot.
+#[track_caller]
+pub fn alloc_zeroed(size: usize, align: usize) -> *mut u8 {
+    let pointer = unsafe {
+        shiba_rt_alloc_zeroed(size, align)
+    }
+    if pointer as usize == 0 {
+        panic("out of memory")
+    }
+    pointer
+}
+
+/// Grow or shrink an allocation to `size` bytes, stopping the program when the
+/// allocator cannot.
+#[track_caller]
+pub unsafe fn realloc(pointer: *mut u8, old_size: usize, size: usize, align: usize) -> *mut u8 {
+    let fresh = unsafe {
+        shiba_rt_realloc(pointer, old_size, size, align)
+    }
+    if fresh as usize == 0 {
+        panic("out of memory")
+    }
+    fresh
+}
+
+/// Release an allocation.
+pub unsafe fn dealloc(pointer: *mut u8, size: usize, align: usize) {
+    unsafe {
+        shiba_rt_free(pointer)
+    }
+}

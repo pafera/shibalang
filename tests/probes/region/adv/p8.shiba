@@ -1,0 +1,9 @@
+trait Len { fn sl(&self) -> &'static str }
+struct W<'a> { x: &'a str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn it<I: Iterator<Item = &'static str>>(mut i: I) -> &'static str { i.next().unwrap() }
+struct H<L> where L: Len { l: L }
+impl<L: Len> H<L> { fn h(&self) -> &'static str { self.l.sl() } }
+fn main() {}
+fn r10<'a>(v: &'a [W<'a>]) -> Vec<&'static str> { v.iter().map(Len::sl).collect() }

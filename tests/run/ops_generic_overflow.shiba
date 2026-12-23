@@ -1,0 +1,19 @@
+//! stdout:
+//! 127
+//! exit: 134
+// Generic arithmetic on a primitive has its checks: overflow panics.
+use std::ops::Add
+
+struct V<T>(T)
+
+impl<T> Add for V<T> where T: Add<Output = T> {
+    type Output = V<T>
+    fn add(self, o: V<T>) -> V<T> {
+        V(self.0 + o.0)
+    }
+}
+
+fn main() {
+    println("{}", (V(100i8) + V(27)).0)
+    println("{}", (V(100i8) + V(28)).0)
+}

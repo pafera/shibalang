@@ -1,0 +1,11 @@
+use std::json;
+#[derive(Serialize, Deserialize, Debug)]
+struct U {
+    name: String,
+    age: u32,
+    tags: Vec<String>,
+}
+fn main() {
+    let u: U = json::from_str("{\"name\":\"a\",\"age\":1,\"tags\":[]}").unwrap();
+    println!("{}", json::to_string(&u));
+}

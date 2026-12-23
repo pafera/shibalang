@@ -1,0 +1,56 @@
+//! html2text 0.16.7's DOM to render tree conversion (no css features), the tree a text
+//! renderer lays out: `parse` builds it, `Display` dumps it as `RenderTree`'s does.
+use pkg::build
+pub use pkg::build::ChildPosition
+pub use pkg::build::dom_to_render_tree
+pub use pkg::build::insert_child
+use pkg::config
+pub use pkg::config::Config
+pub use pkg::config::RenderTree
+pub use pkg::config::from_read
+pub use pkg::config::from_read_with_decorator
+pub use pkg::config::parse
+pub use pkg::config::plain
+pub use pkg::config::plain_no_decorate
+pub use pkg::config::render_with_context
+pub use pkg::config::with_decorator
+use pkg::debug
+pub use pkg::debug::debug_str
+use pkg::debug_table
+use pkg::decorator
+pub use pkg::decorator::PlainDecorator
+pub use pkg::decorator::TextDecorator
+pub use pkg::decorator::TrivialDecorator
+use pkg::error
+pub use pkg::error::Error
+use pkg::lines
+pub use pkg::lines::Border
+pub use pkg::lines::Elem
+pub use pkg::lines::Line
+pub use pkg::lines::Piece
+pub use pkg::lines::RenderLine
+use pkg::render
+use pkg::style
+pub use pkg::style::ComputedStyle
+pub use pkg::style::StyleData
+pub use pkg::style::WhiteSpace
+pub use pkg::style::always_takes_space
+pub use pkg::style::is_wordbreak_point
+pub use pkg::style::trim_collapsible_ws
+use pkg::subrender
+pub use pkg::subrender::RenderOptions
+pub use pkg::subrender::SubRenderer
+use pkg::tree
+pub use pkg::tree::HtmlContext
+pub use pkg::tree::ImageRenderMode
+pub use pkg::tree::Info
+pub use pkg::tree::MIN_WIDTH
+pub use pkg::tree::RenderNode
+pub use pkg::tree::RenderTable
+pub use pkg::tree::RenderTableCell
+pub use pkg::tree::RenderTableRow
+pub use pkg::tree::SizeEstimate
+pub use pkg::tree::calc_ol_prefix_size
+pub use pkg::tree::precalc_size_estimate
+pub use pkg::tree::write_tree
+use pkg::wrap

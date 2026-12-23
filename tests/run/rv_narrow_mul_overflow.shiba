@@ -1,0 +1,14 @@
+//! release
+//! stdout:
+//! 32761
+//! exit: 134
+// A narrow signed product that does not sign-extend back panics.
+use std::env
+
+fn main() {
+    let k = env::args().len() as i16
+    let a: i16 = 181 * k
+    println("{}", a * a)
+    let b: i16 = a + 1
+    println("{}", b * a) //~ P0002
+}

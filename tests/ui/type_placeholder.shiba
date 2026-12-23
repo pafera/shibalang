@@ -1,0 +1,18 @@
+// `_` in a type inside a body is an inference placeholder (SPEC §5.1); in a
+// signature it is an error.
+fn double(xs: &[i64]) -> Vec<i64> {
+    let out: Vec<_> = xs.iter().map(fn(x) { *x * 2 }).collect()
+    out
+}
+
+fn bad(xs: Vec<_>) -> usize { //~ E0701 8:16
+    xs.len()
+}
+
+fn main() {
+    let a = double(&[1, 2]).iter().map(fn(x) { *x + 1 }).collect::<Vec<_>>()
+    let parsed: Result<Vec<i32>, _> = ["1", "2"].iter().map(fn(s) { s.parse::<i32>() }).collect()
+    let n = 3 as _
+    let m: u8 = n
+    println("{} {} {m}", a.len(), parsed.is_ok())
+}

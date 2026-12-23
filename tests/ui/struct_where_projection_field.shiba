@@ -1,0 +1,53 @@
+// A field's `<I as Iterator>::Item` needs `I: Iterator` (rustc E0277).
+// The bounded forms run in tests/run/struct_projection_field.shiba.
+struct Qualified<I> {
+    it: I
+    next: Option<<I as Iterator>::Item>
+//~ E0744 5:5
+}
+
+// Its nearest sound program: the bound is written.
+struct Bounded<I> where I: Iterator {
+    it: I
+    next: Option<<I as Iterator>::Item>
+}
+
+type ItemOf<I> = <I as Iterator>::Item
+
+enum E<I> {
+    A(ItemOf<I>)
+//~ E0744 18:7
+    B { v: Vec<<I as Iterator>::Item> }
+//~ E0744 20:9
+}
+
+struct Boxed<I>(I, Box<dyn Fn() -> <I as Iterator>::Item>)
+//~ E0744 24:1
+
+struct W<T> {
+    v: T
+}
+
+struct Nested<I> where I: Clone {
+    w: W<<I as Iterator>::Item>
+//~ E0744 32:5
+}
+
+// `IntoIterator` is not `Iterator`.
+struct Other<I> where I: IntoIterator {
+    next: Option<<I as Iterator>::Item>
+//~ E0744 38:5
+}
+
+// A concrete self type that is no iterator.
+struct Concrete {
+    v: <i64 as Iterator>::Item
+//~ E0744 44:5
+}
+
+fn main() {
+    let mut it = vec![7, 8].into_iter()
+    let next = it.next()
+    let b = Bounded { it, next }
+    println("{:?} {}", b.next, b.it.count())
+}

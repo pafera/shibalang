@@ -1,0 +1,58 @@
+//! stdout:
+//! W { a: 5, b: 6 } W { a: 5, b: 6 } true
+//! true false
+//! X(P { x: 1 }) true false
+//! -1 true false
+//! W { a: P { x: 2 }, b: 0 }
+//! exit: 0
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialOrd
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct P {
+    x: i32
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct W<T> {
+    a: T
+    b: i32
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum G<T> {
+    X(T)
+    Y
+}
+
+fn sign(order: Ordering) -> i32 {
+    match order {
+        Ordering::Less => {
+            -1
+        }
+        Ordering::Equal => {
+            0
+        }
+        Ordering::Greater => {
+            1
+        }
+    }
+}
+
+fn main() {
+    // `W<i32>` is `Copy`: `w` stays usable after both moves.
+    let w = W { a: 5, b: 6 }
+    let v = w
+    let u = w
+    println("{v:?} {:?} {}", u.clone(), w.eq(&W { a: 5, b: 6 }))
+    println("{} {}", w.lt(&W { a: 6, b: 0 }), w.lt(&W { a: 5, b: 5 }))
+    let g: G<P> = G::X(P { x: 1 })
+    println("{:?} {} {}", g.clone(), g.eq(&G::X(P { x: 1 })), g.eq(&G::Y))
+    let gi: G<i32> = G::X(4)
+    let gj: G<i32> = G::X(5)
+    println("{} {} {}", sign(gi.cmp(&gj)), gi.lt(&G::Y), gi.eq(&gj))
+    let wp = W { a: P { x: 2 }, b: 0 }
+    let copied = wp
+    println("{copied:?}")
+}

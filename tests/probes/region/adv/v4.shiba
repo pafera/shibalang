@@ -1,0 +1,43 @@
+use std::sync::LazyLock
+struct W<'a> { x: &'a str }
+static G: &'static str = "g"
+static GW: W<'static> = W { x: "g" }
+const C: &'static str = "c"
+const CW: W<'static> = W { x: "c" }
+static ARR: [&'static str; 2] = ["a", "b"]
+static LAZ: LazyLock<Vec<&'static str>> = LazyLock::new(fn() { vec!["a"] })
+fn longw(w: W<'static>) -> &'static str { w.x }
+fn k1() -> &'static str { G }
+fn k2() -> &'static str { GW.x }
+fn k3() -> &'static str { C }
+fn k4() -> &'static str { CW.x }
+fn k5(i: usize) -> &'static str { ARR[i] }
+fn k6(s: &str) -> usize { G.len() + s.len() }
+fn k7() -> &'static str { LAZ[0] }
+fn k8() -> &'static str { *LAZ.first().unwrap() }
+fn k9() -> usize { LAZ.iter().count() }
+fn k10() -> &'static str { static IN: &'static str = "x"; IN }
+fn k11() -> &'static str { const IN: &'static str = "y"; IN }
+fn k12() -> &'static str { static IN: W<'static> = W { x: "z" }; IN.x }
+fn k13() -> &'static str { const IN: W<'static> = W { x: "z" }; IN.x }
+fn k14() -> &'static str { let x = &G; *x }
+fn k15() -> &'static str { static IN: &'static str = G; IN }
+fn k16() -> &'static str { const IN: &'static str = G; IN }
+fn r17(s: &str) -> &'static str { static IN: &'static str = "s"; if s.is_empty() { IN } else { s } }
+fn k18(s: &str) -> &'static str { static IN: W<'static> = W { x: "n" }; let w = W { x: s }; IN.x }
+fn k19(s: &str) -> usize { let l = LazyLock::new(fn() { s.len() }); *l }
+fn k20() -> usize { static L3: LazyLock<&'static str> = LazyLock::new(fn() { "q" }); L3.len() }
+fn k21() -> &'static str { LAZ.iter().copied().max().unwrap() }
+fn k22() -> &'static str { static IN: [&'static str; 1] = ["m"]; IN[0] }
+fn k23() -> &'static str { let v: Vec<&'static str> = vec![C, G]; v[0] }
+fn k24() -> &'static str { let w = W { x: C }; w.x }
+fn k25() -> &'static str { static IN: W<'static> = W { x: "a" }; let r = &IN; r.x }
+fn k26() -> &'static str { longw(W { x: G }) }
+fn r27(s: &str) -> &'static str { longw(W { x: s }) }
+fn k28() -> usize { ARR.iter().count() }
+fn k29() -> &'static str { let b = &GW.x; b }
+fn k30(s: &str) -> &'static str { let w = W { x: s }; static IN: &'static str = "k"; IN }
+fn r31() -> &'static mut i32 { let mut x = 0; &mut x }
+fn k32() -> &'static str { let v: Vec<&'static str> = vec!["a"]; v[0] }
+fn k33() -> &'static str { static IN: LazyLock<&'static str> = LazyLock::new(fn() { "r" }); *IN }
+fn main() {}

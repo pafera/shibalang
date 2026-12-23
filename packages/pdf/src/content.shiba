@@ -1,0 +1,25 @@
+// ! lopdf's `content.rs`: a content stream as a list of operations.
+use pkg::Error
+use pkg::object::Object
+
+/// One operator and its operands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Operation {
+    pub operator: String
+    pub operands: Vec<Object>
+}
+
+/// A decoded content stream.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Content { pub operations: Vec<Operation> }
+
+impl Content {
+    /// `Content::decode`.
+    pub fn decode(data: &[u8]) -> Result<Content, Error> {
+        pkg::parser::content(data)
+    }
+    /// `decode`, or `Ok(None)` past `max` operations.
+    pub fn decode_max(data: &[u8], max: usize) -> Result<Option<Content>, Error> {
+        pkg::parser::content_max(data, max)
+    }
+}

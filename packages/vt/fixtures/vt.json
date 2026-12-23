@@ -1,0 +1,477 @@
+{
+  "family": "vt",
+  "count": 11,
+  "cases": [
+    {
+      "name": "plain",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "hello world\nsecond line\n",
+      "contents": "hello world\n           second line",
+      "cursor": [
+        2,
+        22
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "h",
+          "e",
+          "l",
+          "l",
+          "o",
+          " ",
+          "w",
+          "o",
+          "r",
+          "l",
+          "d"
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "s",
+          "e",
+          "c",
+          "o",
+          "n",
+          "d",
+          " ",
+          "l",
+          "i",
+          "n",
+          "e"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "crlf-cr",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "line one\r\nline two\rthree\n",
+      "contents": "line one\nthreetwo",
+      "cursor": [
+        2,
+        5
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "l",
+          "i",
+          "n",
+          "e",
+          " ",
+          "o",
+          "n",
+          "e"
+        ],
+        [
+          "t",
+          "h",
+          "r",
+          "e",
+          "e",
+          "t",
+          "w",
+          "o"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "colors-cursor",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "\u001b[31mred\u001b[0m plain\u001b[2;5Hpos\u001b[1Aup\n",
+      "contents": "red plaup\n    pos",
+      "cursor": [
+        1,
+        9
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "r",
+          "e",
+          "d",
+          " ",
+          "p",
+          "l",
+          "a",
+          "u",
+          "p"
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "p",
+          "o",
+          "s"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "alt-screen",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "main\u001b[?1049hALT\u001b[?1049lback\n",
+      "contents": "mainback",
+      "cursor": [
+        1,
+        8
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "m",
+          "a",
+          "i",
+          "n",
+          "b",
+          "a",
+          "c",
+          "k"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "scroll",
+      "rows": 3,
+      "cols": 10,
+      "bytes": "one\ntwo\nthree\nfour\nfive\n",
+      "contents": " four\n     five",
+      "cursor": [
+        2,
+        9
+      ],
+      "alternate": false,
+      "size": [
+        3,
+        10
+      ],
+      "cells": [
+        [
+          "",
+          "f",
+          "o",
+          "u",
+          "r"
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "f",
+          "i",
+          "v",
+          "e"
+        ],
+        []
+      ]
+    },
+    {
+      "name": "wide-chars",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "中文 😀 end\n",
+      "contents": "中文 😀 end",
+      "cursor": [
+        1,
+        11
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "中",
+          "",
+          "文",
+          "",
+          " ",
+          "😀",
+          "",
+          " ",
+          "e",
+          "n",
+          "d"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "tabs-backspace",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "a\tb\bc\n",
+      "contents": "a       c",
+      "cursor": [
+        1,
+        9
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "a",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "c"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "erase",
+      "rows": 24,
+      "cols": 80,
+      "bytes": "abcdef\u001b[3D\u001b[Kxy\n",
+      "contents": "abcxy",
+      "cursor": [
+        1,
+        5
+      ],
+      "alternate": false,
+      "size": [
+        24,
+        80
+      ],
+      "cells": [
+        [
+          "a",
+          "b",
+          "c",
+          "x",
+          "y"
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "name": "resize",
+      "contents": "resize me please",
+      "size": [
+        5,
+        20
+      ],
+      "cursor": [
+        1,
+        16
+      ]
+    },
+    {
+      "name": "fixture:streaming_session.bin",
+      "byte_len": 8760,
+      "contents": "──────────────────────────────────────                                         │\n│                       ▒▒▒▒▒▒▒                      │ Enim's sed              │\n│                      ▒▒▒▒▒▒▒▒▒                     │ Minim `TEMPOR_ELIT_LABORIS_MAGNA_VENIAM`                                                                et                                                                              laboris                                                                         dolor                                                                           quis…                                                                           │\n│                        ▒▒ ▒▒                       │ Minim amet piscinge enimadipiscing                                                                      consectetur                                                                     (e.g.                                                                           `│⚠e3 SIT laboris enim orsitametconse · sit /sed      │ Magna minim dolorsita addolOR                                                                           orsitamet                                                                       u❯ Ullamco ipsum sit magna, minim a 6-tempor elit dolor sit sed, loremips oremipsum.                                                                            e╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                                       ●──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[░░░░░░░░░░░░░░░░] 0/1.0M (0%)Magna: Nisi 4.8sed: /ullamco/sed/aliqua-501/-Ut...Eiusmod dolor sit minim, lorem a 6-labore enim magna sit sed, ectetura ctetura✽ Spelunkdng… (4s · ↓ 25 aliqua · mipsumdo amet elit dolore",
+      "cursor": [
+        23,
+        59
+      ],
+      "alternate": true
+    },
+    {
+      "name": "fixture:startup_session.bin",
+      "byte_len": 5621,
+      "contents": "╭─────────────────────────────────────────────────╮\n│ ✨ Aliqua mdolorsit! 0.133.0 -> 0.142.3         │\n│ Sit elit eiusmod --quis minim ad labore.        │\n│                                                 │\n│ Sed quis laboris lorem:                         │\n│ ipsum://dolore.sed/veniam/lorem/ectetura/dolore │\n╰─────────────────────────────────────────────────╯\n\n• Ullamco SED labore: dolor_quis (0s • sed do tconsecte)\n\n\n› Consectet ",
+      "cursor": [
+        11,
+        12
+      ],
+      "alternate": false
+    }
+  ]
+}

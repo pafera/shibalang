@@ -1,0 +1,19 @@
+//! stdout:
+//! a 3
+//! b 2
+//! c 1
+//! exit: 0
+
+use std::collections::HashMap;
+
+fn main() {
+    let mut counts: HashMap<&str, i32> = HashMap::new();
+    for word in "a b a c b a".split(' ') {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    let mut keys: Vec<_> = counts.keys().collect();
+    keys.sort();
+    for k in keys {
+        println!("{} {}", k, counts[k]);
+    }
+}

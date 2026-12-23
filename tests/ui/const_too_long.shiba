@@ -1,0 +1,14 @@
+// Too many elements are an error, not all of memory.
+const A: [[[usize; 4000]; 4000]; 4000] = [[[1; 4000]; 4000]; 4000]
+//~ E0729 2:42
+
+const B: [(u8, &str); 100000000] = [(1, "x"); 100000000]
+//~ E0729 5:36
+
+const C: &[u8] = &[1; 100000000]
+//~ E0729 8:19
+
+const D: usize = [[[0; 4000]; 4000]; 4000].len()
+//~ E0729 11:19
+
+fn main() {}

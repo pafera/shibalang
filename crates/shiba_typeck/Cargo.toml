@@ -1,0 +1,22 @@
+[package]
+name = "shiba_typeck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+serde_json.workspace = true
+shiba_ast.workspace = true
+shiba_diag.workspace = true
+shiba_hir.workspace = true
+shiba_span.workspace = true
+shiba_types.workspace = true
+
+[dev-dependencies]
+shiba_lexer.workspace = true
+shiba_parser.workspace = true
+shiba_resolve.workspace = true

@@ -1,0 +1,25 @@
+// Copies of elements hold what the elements do.
+struct S<'a> { x: Vec<&'a str> }
+fn shorten<'b>(v: &'b [&str]) -> &'b str { v[0] }
+fn r1<'a>(v: &'a [&'a str]) -> &'static str { v.iter().copied().max().unwrap() }
+fn r2<'a, 'b>(v: &'b [&'a str]) -> &'a str { let t = vec![shorten(v)]; t.iter().copied().max().unwrap() }
+fn r3<'a, 'b>(v: &'b [&'a str]) -> &'a str { let t = vec![shorten(v)]; let mut i = t.iter().copied(); let mut j = v.iter().copied(); std::mem::swap(&mut i, &mut j); j.next().unwrap() }
+fn r4<'a, 'b>(v: &'b [&'a str]) -> &'a str { v.iter().copied().fold(shorten(v), fn(a, b) { if a > b { a } else { b } }) }
+fn r5<'a, 'b>(v: &'b [&'a str]) -> &'a str { let s = shorten(v); v.iter().copied().reduce(fn(a, b) { s }).unwrap() }
+fn r6<'a, 'b>(v: &'b [&'a str]) -> &'a str { let mut w = v; let t = vec![shorten(v)]; if v.len() > 1 { w = t.as_slice() }; w.iter().copied().max().unwrap() }
+fn r8<'a, 'b>(s: &'b S<'a>) -> &'a str { let t = [shorten(s.x.as_slice())]; t.iter().copied().max().unwrap() }
+fn r9<'a>(s: &'a S<'a>) -> &'static str { s.x.iter().copied().max().unwrap() }
+fn r10() -> usize { let m; { let s = String::from("q"); let t = [s.as_str()]; m = t.iter().copied().max() }; m.unwrap().len() }
+fn r11() -> usize { let s = String::from("q"); let t = vec![s.as_str()]; let m = t.iter().copied().collect::<Vec<_>>(); drop(s); m[0].len() }
+fn r12() -> usize { let t = vec![String::from("q")]; let m = t.iter().max(); drop(t); m.unwrap().len() }
+fn r13() -> usize { let t = vec![String::from("q")]; let u = [&t]; let m = u.iter().copied().max().unwrap(); drop(t); m.len() }
+fn r14<'b>(v: &'b [String]) -> Vec<&'static String> { let u: Vec<&String> = v.iter().collect(); u.iter().copied().collect() }
+fn r15<'a, 'b>(v: &'b [&'a str]) -> Vec<&'a &'a str> { v.iter().filter(fn(x) { x.len() > 1 }).collect() }
+fn r17() -> usize { let t = vec!["a"]; let mut i = t.iter().copied(); drop(t); i.next().unwrap().len() }
+fn r18<'a, 'b>(v: &'b [&'a str]) -> &'a str { let mut o = v[0]; let mut i = v.iter().copied(); let t = vec![shorten(v)]; let mut g = fn() { i = t.iter().copied() }; g(); i.next().unwrap() }
+fn r20<'b>(v: &'b [&str]) -> &'static str { v.iter().copied().fold("", fn(a, b) { if a > b { a } else { b } }) }
+fn r21() -> usize { let s = String::from("q"); let t = [s.as_str()]; let m = t.iter().copied().fold("", fn(a, b) { b }); drop(s); m.len() }
+fn r22() -> usize { let t = vec![String::from("q")]; let m = t.iter().fold("", fn(a, b) { b.as_str() }); drop(t); m.len() }
+fn r23() -> usize { let mut t = vec!["a"]; let mut i = t.iter().copied(); t.push("b"); i.max().unwrap().len() }
+fn r24<'a, 'b>(v: &'b [&'a str], w: &'b str) -> Option<&'a str> { let t = [w]; t.iter().copied().max() }
+fn main() {}

@@ -1,0 +1,12 @@
+//! stdout:
+//! true true 2 3
+//! false true
+//! exit: 0
+// `s.nfc()` and `s.nfd()` load `std::normalize` without a `use`.
+
+fn main() {
+    let composed = "caf\u{e9}"
+    let decomposed = "cafe\u{301}"
+    println("{} {} {} {}", composed.nfd() == decomposed, decomposed.nfc() == composed, composed.nfc().chars().count() - 2, composed.nfd().chars().count() - 2)
+    println("{} {}", std::normalize::is_nfc(decomposed), std::normalize::is_nfc(composed))
+}

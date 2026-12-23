@@ -1,0 +1,41 @@
+//! stdout:
+//! 6
+//! 8
+//! 8
+//! 10
+//! exit: 0
+
+// A `get` of the boxed value (a trait's on `Box<dyn Trait>`, or an
+// inherent one) is the one `b.get(..)` calls, as Rust's `Box` has none.
+trait Store {
+    fn get(&self, key: i32) -> i32;
+}
+
+struct Doubler;
+
+impl Store for Doubler {
+    fn get(&self, key: i32) -> i32 {
+        key * 2
+    }
+}
+
+struct Counter {
+    n: u32,
+}
+
+impl Counter {
+    fn get(&self) -> u32 {
+        self.n
+    }
+}
+
+fn main() {
+    let store: Box<dyn Store> = Box::new(Doubler);
+    println!("{}", store.get(3));
+    let concrete: Box<Doubler> = Box::new(Doubler);
+    println!("{}", concrete.get(4));
+    let counter = Box::new(Counter { n: 7 });
+    println!("{}", counter.get() + 1);
+    let stores: Vec<Box<dyn Store>> = vec![Box::new(Doubler)];
+    println!("{}", stores[0].get(5));
+}

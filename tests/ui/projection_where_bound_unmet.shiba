@@ -1,0 +1,17 @@
+// A where-clause on a projection (`I::Item: Debug`) is checked at each call:
+// `Opaque` has no `Debug`, so the call that makes it `I::Item` is `E0744`.
+use std::fmt::Debug
+
+struct Opaque {}
+
+fn show<I>(it: I) where I: Iterator, I::Item: Debug {
+    for x in it {
+        println("{x:?}")
+    }
+}
+
+fn main() {
+    show(vec![1, 2].into_iter())
+    show(vec![Opaque {}].into_iter()) //~ E0744 15:5
+//~ fix: #[derive(Debug)]
+}

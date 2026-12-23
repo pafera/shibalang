@@ -1,0 +1,161 @@
+//! stdout:
+//! one ECHO a
+//! two ECHO b
+//! many 240
+//! detached true
+//! outside false
+//! idle closed true
+//! open 0
+//! limit 2 true
+//! stopped
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// `net::Server`: two workers serve kept-alive connections parked in a poller,
+// a worker that `detach`es is replaced, idle connections are closed, the
+// connection limit holds the rest in the backlog, and `shutdown` ends it.
+use std::io::Read
+use std::io::Write
+use std::net
+use std::net::Server
+use std::net::Service
+use std::net::SocketAddr
+use std::net::Step
+use std::net::TcpListener
+use std::net::TcpStream
+use std::sync::Arc
+use std::sync::atomic::AtomicI32
+use std::thread
+use std::time::Duration
+
+struct Echo { detached: Arc<AtomicI32> }
+
+impl Service for Echo {
+    type Conn = TcpStream
+    fn on_open(&self, stream: TcpStream, peer: SocketAddr) -> Option<TcpStream> {
+        Some(stream)
+    }
+    fn on_readable(&self, conn: &mut TcpStream) -> Step {
+        let mut buffer = [0u8; 64]
+        let got = match conn.read(&mut buffer) {
+            Ok(got) => got
+            Err(_) => return Step::Close
+        }
+        if got == 0 {
+            return Step::Close
+        }
+        if buffer[0] == b'd' {
+            // A slow request: this worker leaves the pool first.
+            if net::detach() {
+                let _ = self.detached.fetch_add(1)
+            }
+            thread::sleep(Duration::from_millis(1500))
+        }
+        let mut answer: Vec<u8> = "ECHO ".as_bytes().to_vec()
+        answer.extend_from_slice(&buffer[0..got])
+        match conn.write_all(&answer) {
+            Ok(_) => Step::Keep
+            Err(_) => Step::Close
+        }
+    }
+}
+
+fn ask(stream: &mut TcpStream, text: &str) -> String {
+    stream.write_all(text.as_bytes()).unwrap()
+    let mut buffer = [0u8; 64]
+    let got = stream.read(&mut buffer).unwrap()
+    String::from_utf8(buffer[0..got].to_vec()).unwrap()
+}
+
+fn main() {
+    let detached = Arc::new(AtomicI32::new(0))
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let server = Server::new(listener, Echo { detached: detached.clone() }).workers(2).idle_timeout(
+        Some(Duration::from_millis(400)),
+    )
+    let handle = server.start().unwrap()
+    let addr = handle.local_addr().unwrap()
+
+    // One connection, two requests.
+    let mut first = TcpStream::connect_addr(addr).unwrap()
+    println("one {}", ask(&mut first, "a"))
+    println("two {}", ask(&mut first, "b"))
+
+    // Twelve connections on two workers, twenty requests each.
+    let mut clients: Vec<thread::JoinHandle<i32>> = Vec::new()
+    for _ in 0..12 {
+        clients.push(
+            thread::spawn(move fn() -> i32 {
+                let mut stream = TcpStream::connect_addr(addr).unwrap()
+                let mut good = 0
+                for _ in 0..20 {
+                    if ask(&mut stream, "x").as_str() == "ECHO x" {
+                        good += 1
+                    }
+                }
+                good
+            }),
+        )
+    }
+    let mut total = 0
+    for client in clients {
+        total += client.join().unwrap()
+    }
+    println("many {total}")
+
+    // Both workers detach into a slow request; a third request is still
+    // answered while they sleep.
+    let mut slow: Vec<thread::JoinHandle<String>> = Vec::new()
+    for _ in 0..2 {
+        slow.push(
+            thread::spawn(move fn() -> String {
+                let mut stream = TcpStream::connect_addr(addr).unwrap()
+                ask(&mut stream, "d")
+            }),
+        )
+    }
+    thread::sleep(Duration::from_millis(100))
+    let mut quick = TcpStream::connect_addr(addr).unwrap()
+    quick.set_read_timeout(Some(Duration::from_millis(1000))).unwrap()
+    let fast = ask(&mut quick, "q")
+    for client in slow {
+        let _ = client.join().unwrap()
+    }
+    println("detached {}", fast.as_str() == "ECHO q" && detached.get().load() == 2)
+    println("outside {}", net::detach())
+    drop(quick)
+
+    // Silence for longer than the idle limit closes the connection.
+    thread::sleep(Duration::from_millis(900))
+    let mut buffer = [0u8; 8]
+    first.set_read_timeout(Some(Duration::from_secs(5))).unwrap()
+    println("idle closed {}", first.read(&mut buffer).unwrap() == 0)
+    // The server sees the other clients' closes soon, not at once.
+    let mut waited = 0
+    while handle.connections() > 0 && waited < 500 {
+        thread::sleep(Duration::from_millis(10))
+        waited += 1
+    }
+    println("open {}", handle.connections())
+    handle.shutdown()
+    handle.join()
+
+    // A limit of two: the third connection waits until one closes.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let small = Server::new(listener, Echo { detached: detached.clone() }).workers(2).max_connections(2).start().unwrap()
+    let addr = small.local_addr().unwrap()
+    let mut a = TcpStream::connect_addr(addr).unwrap()
+    let mut b = TcpStream::connect_addr(addr).unwrap()
+    let _ = ask(&mut a, "a")
+    let _ = ask(&mut b, "b")
+    let mut c = TcpStream::connect_addr(addr).unwrap()
+    c.write_all("c".as_bytes()).unwrap()
+    thread::sleep(Duration::from_millis(100))
+    let held = small.connections()
+    drop(a)
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap()
+    let got = c.read(&mut buffer).unwrap()
+    println("limit {held} {}", got == 6)
+    small.shutdown()
+    small.join()
+    println("stopped")
+}

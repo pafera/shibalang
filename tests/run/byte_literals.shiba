@@ -1,0 +1,23 @@
+//! stdout:
+//! 3 31 139 255
+//! 46 10 255 39 92
+//! 1 2 0
+//! caféA 6
+//! exit: 0
+fn kind(b: u8) -> i32 {
+    match b {
+        b'a'..=b'z' => 1
+        b'.' => 2
+        _ => 0
+    }
+}
+
+fn main() {
+    let g: &[u8] = b"\x1f\x8b\xff"
+    println("{} {} {} {}", g.len(), g[0], g[1], g[2])
+    let d: u8 = b'.'
+    println("{d} {} {} {} {}", b'\n', b'\xff', b'\'', b'\\')
+    println("{} {} {}", kind(b'q'), kind(b'.'), kind(b'A'))
+    let s = "caf\u{e9}\x41"
+    println("{s} {}", s.len())
+}

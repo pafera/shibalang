@@ -1,0 +1,191 @@
+//! stdout:
+//! shape 4
+//! 3 9
+//! 2
+//! 4
+//! A B
+//! [5] [x]
+//! <5> <s>
+//! 1 b1
+//! 7
+//! [0, 2, 4, 6] [10, 20]
+//! 6 1
+//! exit: 0
+use std::fmt
+use std::fmt::Display
+
+trait Shape {
+    fn area(&self) -> f64
+    fn name(&self) -> String {
+        "shape".to_string()
+    }
+}
+
+struct Sq(f64)
+
+struct Circle { r: f64 }
+
+impl Shape for Sq {
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+}
+
+impl Shape for Circle {
+    fn area(&self) -> f64 {
+        3.0 * self.r * self.r
+    }
+    fn name(&self) -> String {
+        "circle".into()
+    }
+}
+
+fn describe(p: impl Shape) -> String {
+    format("{} {}", p.name(), p.area())
+}
+
+fn by_ref(p: &impl Shape) -> f64 {
+    p.area()
+}
+
+fn dynref(p: &dyn Shape) -> f64 {
+    p.area()
+}
+
+trait Scale {
+    fn scale(&mut self, k: f64)
+}
+
+impl Scale for Sq {
+    fn scale(&mut self, k: f64) {
+        self.0 *= k
+    }
+}
+
+fn dynmut(p: &mut dyn Scale) {
+    p.scale(2.0)
+}
+
+fn total(shapes: &[Box<dyn Shape>]) -> f64 {
+    shapes.iter().map(fn(s) { s.area() }).sum()
+}
+
+trait Handler: Send + Sync {
+    fn call(&self, x: &str) -> String
+}
+
+struct Up
+
+impl Handler for Up {
+    fn call(&self, x: &str) -> String {
+        x.to_uppercase()
+    }
+}
+
+fn run(h: &dyn Handler + Send + Sync, x: &str) -> String {
+    h.call(x)
+}
+
+fn boxed() -> Box<dyn Handler + Send + Sync> {
+    Box::new(Up)
+}
+
+struct Wrapper<T> { v: T }
+
+impl<T> fmt::Display for Wrapper<T> where T: Display {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("[{}]", self.v))
+    }
+}
+
+trait Describe {
+    fn describe(&self) -> String
+}
+
+impl<T> Describe for T where T: Display {
+    fn describe(&self) -> String {
+        format("<{}>", self)
+    }
+}
+
+trait Builder {
+    fn build(self) -> String
+    fn tag(&self) -> i32
+}
+
+struct Bone
+
+impl Builder for Bone {
+    fn build(self) -> String {
+        "b1".to_string()
+    }
+    fn tag(&self) -> i32 {
+        1
+    }
+}
+
+trait Container {
+    type Item
+    fn first(&self) -> Self::Item
+}
+
+struct Ints(Vec<i32>)
+
+impl Container for Ints {
+    type Item = i32
+    fn first(&self) -> i32 {
+        self.0[0]
+    }
+}
+
+fn show_first<C>(c: &C) -> String where C: Container<Item = i32> {
+    format("{}", c.first())
+}
+
+fn evens(n: u32) -> impl Iterator<Item = u32> {
+    (0..n).filter(fn(x) { *x % 2 == 0 })
+}
+
+fn boxed_iter(v: Vec<i32>) -> impl Iterator<Item = i32> {
+    v.into_iter().map(fn(x) { x * 10 })
+}
+
+fn sum_all(it: impl Iterator<Item = i32>) -> i32 {
+    it.sum()
+}
+
+fn count<I>(it: I) -> usize where I: Iterator<Item = String> {
+    let mut n = 0
+    for _s in it {
+        n += 1
+    }
+    n
+}
+
+fn main() {
+    println("{}", describe(Sq(2.0)))
+    println("{} {}", by_ref(&Circle { r: 1.0 }), dynref(&Sq(3.0)))
+    let mut s = Sq(1.0)
+    dynmut(&mut s)
+    println("{}", s.0)
+    let mut shapes: Vec<Box<dyn Shape>> = Vec::new()
+    shapes.push(Box::new(Sq(1.0)))
+    shapes.push(Box::new(Circle { r: 1.0 }))
+    println("{}", total(&shapes))
+    println("{} {}", run(&Up, "a"), boxed().call("b"))
+    println("{} {}", Wrapper { v: 5 }, Wrapper { v: "x" })
+    println("{} {}", 5.describe(), "s".describe())
+    let b = &Bone
+    println("{} {}", b.tag(), Bone.build())
+    println("{}", show_first(&Ints(vec![7])))
+    println(
+        "{:?} {:?}",
+        evens(7).collect::<Vec<u32>>(),
+        boxed_iter(vec![1, 2]).collect::<Vec<i32>>(),
+    )
+    println(
+        "{} {}",
+        sum_all(vec![1, 2, 3].into_iter()),
+        count(Vec::from(&["a".to_string()]).into_iter()),
+    )
+}

@@ -1,0 +1,199 @@
+//! stdout:
+//! 1
+// The nearest sound impls: lifetimes the trait's parameters give.
+trait Tr {
+    fn f(&self, x: &str, y: &str) -> usize
+}
+
+struct K {}
+
+struct W<'a> { x: &'a str }
+
+impl Tr for K {
+    fn f<'a>(&self, x: &'a str, y: &'a str) -> usize {
+        1
+    }
+}
+
+impl<'b> Tr for W<'b> {
+    fn f<'a>(&'a self, x: &'a str, y: &str) -> usize {
+        1
+    }
+}
+
+trait S {
+    fn s(&self, x: &'static str) -> usize
+}
+
+impl S for K {
+    fn s(&self, x: &str) -> usize {
+        1
+    }
+}
+
+impl<'b> S for W<'b> {
+    fn s(&self, x: &'b str) -> usize {
+        1
+    }
+}
+
+trait P {
+    fn p(&self, o: &Self) -> bool
+    fn q<'a>(&'a self, x: &'a str) -> &'a str
+}
+
+impl<'b> P for W<'b> {
+    fn p(&self, o: &W<'b>) -> bool {
+        true
+    }
+    fn q<'z>(&'z self, x: &'z str) -> &'z str {
+        x
+    }
+}
+
+trait M<T> {
+    fn m(&self, t: T) -> usize
+    fn v(&mut self, t: Vec<T>)
+}
+
+impl<'a> M<&'a str> for W<'a> {
+    fn m(&self, t: &'a str) -> usize {
+        1
+    }
+    fn v(&mut self, t: Vec<&'a str>) {}
+}
+
+impl M<&str> for K {
+    fn m(&self, t: &str) -> usize {
+        1
+    }
+    fn v(&mut self, t: Vec<&str>) {}
+}
+
+impl<'a> PartialEq for W<'a> {
+    fn eq(&self, o: &W<'_>) -> bool {
+        true
+    }
+}
+
+impl<'a> Iterator for W<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        None
+    }
+}
+
+impl<'a> From<&'a str> for W<'a> {
+    fn from(x: &'a str) -> W<'a> {
+        W { x }
+    }
+}
+
+impl<'a, 'b> P for (W<'a>, W<'b>) {
+    fn p(&self, o: &(W<'a>, W<'b>)) -> bool {
+        true
+    }
+    fn q<'z>(&'z self, x: &'z str) -> &'z str {
+        x
+    }
+}
+
+trait R {
+    fn r(&self, m: &mut Vec<&str>, f: &dyn Fn(&str) -> bool, b: Box<dyn Fn(&str) -> bool>)
+}
+
+impl R for K {
+    fn r(&self, m: &mut Vec<&str>, f: &dyn Fn(&str) -> bool, b: Box<dyn Fn(&str) -> bool>) {}
+}
+
+trait QA {
+    fn f(&self, f: fn(&str) -> usize)
+}
+
+impl QA for K {
+    fn f(&self, f: fn(&'static str) -> usize) {}
+}
+
+trait QB {
+    fn f(&self, f: &dyn Fn(&str) -> usize)
+}
+
+impl QB for K {
+    fn f(&self, f: &dyn Fn(&str) -> usize) {}
+}
+
+trait QC {
+    fn f(&self, x: &mut &str)
+}
+
+impl QC for K {
+    fn f<'a, 'b>(&self, x: &'a mut &'b str) {}
+}
+
+trait QG {
+    fn f<'a>(&self, v: &mut Vec<&'a str>, y: &'a str, z: &str)
+}
+
+impl QG for K {
+    fn f<'b>(&self, v: &mut Vec<&'b str>, y: &'b str, z: &str) {
+        v.push(y)
+    }
+}
+
+trait QH<T> {
+    fn f(&self, t: T, x: &str)
+    fn g(&self, t: &T)
+}
+
+impl<'a> QH<W<'a>> for K {
+    fn f(&self, t: W<'a>, x: &str) {}
+    fn g(&self, t: &W<'_>) {}
+}
+
+trait QI {
+    fn f(&self, v: &mut Vec<&'static str>)
+}
+
+impl QI for K {
+    fn f<'a>(&self, v: &mut Vec<&'a str>) {}
+}
+
+trait QJ {
+    fn f<'a, 'b: 'a>(&self, x: &'a str, y: &'b str) -> &'a str
+}
+
+impl QJ for K {
+    fn f<'x, 'y: 'x>(&self, x: &'x str, y: &'y str) -> &'x str {
+        y
+    }
+}
+
+trait QL {
+    fn f(&self, v: Vec<&'static str>, x: &'static str)
+}
+
+impl<'q> QL for W<'q> {
+    fn f(&self, v: Vec<&'q str>, x: &'q str) {}
+}
+
+trait QM {
+    type Item
+    fn f(&self, i: Self::Item)
+}
+
+impl<'q> QM for W<'q> {
+    type Item = &'q str
+    fn f(&self, i: &'q str) {}
+}
+
+trait QN {
+    fn f(&'static self, x: &'static str)
+}
+
+impl QN for K {
+    fn f(&'static self, x: &'static str) {}
+}
+
+fn main() {
+    println("{}", S::s(&K {}, "a"))
+}

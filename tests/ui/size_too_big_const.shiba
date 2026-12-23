@@ -1,0 +1,43 @@
+//! A constant's type, and a type a constant asks the size of, is sized
+//! whether or not the constant is used; an associated one where it is used.
+use std::mem::size_of
+
+const WRAPPED: usize = size_of::<[u64; 1 << 61]>()
+//~ E1021 5:24
+
+const BOUND: usize = size_of::<[u8; 1 << 61]>()
+//~ E1021 8:22
+
+const TABLE: [u8; 1 << 61] = [0; 1 << 61]
+//~ E1021 11:1
+
+static HELD: [u8; 1 << 61] = [0; 1 << 61]
+//~ E1021 14:1
+
+struct Table
+
+impl Table {
+    const LEN: usize = size_of::<[u8; 1 << 61]>()
+    const UNUSED: usize = size_of::<[u8; 1 << 61]>()
+}
+
+const fn bytes<const N: usize>() -> usize {
+    size_of::<[u8; N]>()
+}
+
+const CALLED: usize = bytes::<{ 1 << 61 }>()
+//~ E1021 28:23
+
+fn used(x: usize) -> bool {
+    if x == Table::LEN {
+//~ E1021 32:13
+        return true
+    }
+    match x {
+        Table::LEN => true
+//~ E1021 37:9
+        _ => false
+    }
+}
+
+fn main() {}

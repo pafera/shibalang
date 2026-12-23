@@ -1,0 +1,85 @@
+// `let _ = s` and other bindings that bind nothing by value do not consume `s`.
+struct P {
+    a: String
+    b: String
+}
+
+fn ok_wild() {
+    let s = String::new()
+    let c = fn() {
+        let _ = s
+        let _y = &s
+    }
+    c()
+    c()
+}
+
+fn ok_tuple_wild() {
+    let s = (String::new(), String::new())
+    let c = fn() {
+        let (_, _) = s
+        let _y = &s.0
+    }
+    c()
+    c()
+}
+
+fn ok_struct_wild() {
+    let s = P { a: String::new(), b: String::new() }
+    let c = fn() {
+        let P { a: _, b: _ } = s
+        let _y = &s.a
+    }
+    c()
+    c()
+}
+
+fn ok_ref_binding() {
+    let s = String::new()
+    let c = fn() {
+        let ref t = s
+        let _y = &s
+    }
+    c()
+    c()
+}
+
+fn bad_move() {
+    let s = String::new()
+    let c = fn() { let _y = s }
+    c()
+    c()
+//~ E0801 51:5
+}
+
+fn bad_move_with_wild() {
+    let s = String::new()
+    let c = fn() {
+        let _ = s
+        let _y = s
+    }
+    c()
+    c()
+//~ E0801 62:5
+}
+
+fn bad_tuple_field() {
+    let s = (String::new(), String::new())
+    let c = fn() {
+        let (a, _) = s
+        let _y = &s.1
+    }
+    c()
+    c()
+//~ E0801 73:5
+}
+
+fn bad_call_arg() {
+    let s = String::new()
+    let c = fn() {
+        let _ = drop(s)
+    }
+    c()
+    c()
+//~ E0801 83:5
+}

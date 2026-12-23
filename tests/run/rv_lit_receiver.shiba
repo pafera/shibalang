@@ -1,0 +1,18 @@
+//! stdout:
+//! 3 4
+//! 3 7
+//! 2.5 1
+//! 9 200
+//! exit: 0
+fn main() {
+    println("{} {}", 3.min(4), 3.max(4))
+    let x = 3
+    let y = 7
+    println("{} {}", x.min(4), x.max(y))
+    // `max` on an unannotated literal is rustc's E0689.
+    println("{} {}", 2.5f64.max(1.0), 1.0f64.min(2.0))
+    let a: u8 = 9
+    let b = 200
+    let c: u8 = b
+    println("{} {}", a.min(10), c.max(b))
+}

@@ -1,0 +1,47 @@
+//! stdout:
+//! true true
+//! 255 3 5 3
+//! 1 7 1 3 3
+// A length's casts to and from 128-bit types keep the bits, and its
+// `u128` arithmetic reaches `u128::MAX`.
+const MAX: usize = -1i8 as u128 as usize
+
+const TOP: usize = usize::MAX
+
+const NEXT: usize = TOP - 1
+
+const ALL: [(); MAX] = [(); TOP]
+
+const DIRECT: [(); -2i64 as u128 as u64 as usize] = [(); NEXT]
+
+const HIGH: [(); ((-1i8 as u128) >> 120) as usize] = [(); 255]
+
+const DIV: [(); (-1i8 as u128 / 0x55555555555555555555555555555555u128) as usize] = [(); 3]
+
+const REM: [(); (-1i8 as u128 % 10u128) as usize] = [(); 5]
+
+const LITERAL: [(); (0xffffffffffffffffffffffffffffffffu128 >> 126) as usize] = [(); 3]
+
+const BACK: [(); (-1i8 as u128 as i128 + 2i128) as usize] = [(); 1]
+
+const NOT: [(); (!0u128 >> 125) as usize] = [(); 7]
+
+const LESS: [(); (5u128 < -1i8 as u128) as usize] = [(); 1]
+
+const METHOD: [(); (-1i8 as u128).wrapping_add(4) as usize] = [(); 3]
+
+const fn above(a: u128) -> usize {
+    if a > 10 {
+        3
+    } else {
+        4
+    }
+}
+
+const CALLED: [(); above(-1i8 as u128)] = [(); 3]
+
+fn main() {
+    println("{} {}", ALL.len() == TOP, DIRECT.len() == NEXT)
+    println("{} {} {} {}", HIGH.len(), DIV.len(), REM.len(), LITERAL.len())
+    println("{} {} {} {} {}", BACK.len(), NOT.len(), LESS.len(), METHOD.len(), CALLED.len())
+}

@@ -1,0 +1,50 @@
+// A path through an alias is a path through its type, arguments and all.
+type V = Vec<i64>
+
+type R = Q
+//~ E0701 4:10
+
+type Q = R
+//~ E0701 7:10
+
+struct G<T> { v: T }
+
+impl<T> G<T> {
+    fn new(v: T) -> G<T> {
+        G { v: v }
+    }
+}
+
+type GS = G<String>
+
+mod m {
+    pub struct P {}
+
+    impl P {
+        fn hidden() -> i64 {
+            1
+        }
+    }
+
+    pub type A = P
+}
+
+fn arguments() {
+    let v: Vec<String> = V::new()
+//~ E0710 33:26
+    let g = GS::new(3)
+//~ E0710 35:21
+    let h = V::<u8>::new()
+//~ E0702 37:13
+}
+
+fn missing() {
+    let a = V::nope()
+//~ E0409 42:16
+    let b = m::A::hidden()
+//~ E0407 44:19
+    let c = R::s()
+//~ E0409 46:16
+}
+
+fn main() {}

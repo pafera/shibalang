@@ -1,0 +1,2725 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::collections::VecDeque
+use std::convert::AsRef
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
+use std::marker::Send
+use std::marker::Static
+use std::marker::Sync
+use std::mem
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::ops::FnOnce
+use std::option::Option
+use std::panic::panic
+use std::panic::panic_with
+use std::ptr
+use std::result::Result
+use std::sync::atomic::AtomicBool
+use std::time::Duration
+use std::time::Instant
+
+/// The lock calls of the runtime (`runtime/shiba_rt/thread.c`). A lock is a
+/// word that is 0 until its first use makes the native lock (so a `static`
+/// lock needs no initialization call); the calls take the word's address.
+extern "c" {
+    fn shiba_rt_mutex_free(mutex: *mut u8)
+    fn shiba_rt_mutex_lock(slot: *mut u8) -> i32
+    fn shiba_rt_mutex_lock_unpoisoned(slot: *mut u8) -> i32
+    fn shiba_rt_mutex_poison(slot: *mut u8)
+    fn shiba_rt_mutex_try_lock(slot: *mut u8) -> i32
+    fn shiba_rt_mutex_unlock(slot: *mut u8)
+    fn shiba_rt_mutex_poisoned(slot: *mut u8) -> i32
+    fn shiba_rt_rwlock_free(lock: *mut u8)
+    fn shiba_rt_rwlock_lock(slot: *mut u8, write: i32, attempt: i32) -> i32
+    fn shiba_rt_rwlock_lock_unpoisoned(slot: *mut u8, write: i32) -> i32
+    fn shiba_rt_rwlock_unlock(slot: *mut u8, write: i32)
+    fn shiba_rt_rwlock_poisoned(slot: *mut u8) -> i32
+    fn shiba_rt_condvar_free(condvar: *mut u8)
+    fn shiba_rt_condvar_wait(slot: *mut u8, mutex: *mut u8, nanos: u64) -> i32
+    fn shiba_rt_condvar_notify(slot: *mut u8, all: i32)
+    fn shiba_rt_once_begin(state: *mut u32) -> i32
+    fn shiba_rt_once_end(state: *mut u32)
+    fn shiba_rt_atomic_rmw_64(target: *mut u64, op: i32, value: u64) -> u64
+    fn shiba_rt_atomic_load_64(target: *mut u64) -> u64
+    fn shiba_rt_atomic_load_32(target: *mut u32) -> u32
+    fn shiba_rt_atomic_cas_64(target: *mut u64, expected: u64, desired: u64) -> u64
+    fn shiba_rt_thread_spawn(start: fn(*mut u8), argument: *mut u8, handle: *mut *mut u8) -> i32
+    fn shiba_rt_thread_release(handle: *mut u8)
+    fn shiba_rt_thread_join(handle: *mut u8) -> i32
+}
+
+/// The address of a lock word, for the runtime.
+fn slot(raw: &usize) -> *mut u8 {
+    raw as *const usize as *mut u8
+}
+
+/// Panic with `P0008` for a lock a panicking thread left behind.
+#[cold]
+#[track_caller]
+fn poisoned() -> ! {
+    panic_with("P0008", "a thread panicked while holding this lock")
+}
+
+/// Panic with `P0009` for a lock this thread already holds: the second lock
+/// would wait for a guard that cannot drop until it returns.
+#[cold]
+#[track_caller]
+fn deadlock(what: &str) -> ! {
+    panic_with("P0009", what)
+}
+
+// ---- Mutex ---------------------------------------------------------------
+/// A value only one thread at a time may reach, through `lock`.
+///
+/// When a thread panics while holding the lock, the lock is poisoned and
+/// every later `lock` panics with `P0008`.
+pub struct Mutex<T> {
+    raw: usize
+    value: T
+}
+
+unsafe impl<T> Send for Mutex<T> where T: Send {}
+
+unsafe impl<T> Sync for Mutex<T> where T: Send {}
+
+impl<T> Mutex<T> {
+    /// An unlocked mutex holding `value`.
+    pub const fn new(value: T) -> Mutex<T> {
+        Mutex {
+            raw: 0,
+            value,
+        }
+    }
+    /// Block until the lock is free, then hold it until the guard drops.
+    /// Locking it again from the same thread panics with `P0009` instead of
+    /// waiting for the guard this thread itself holds.
+    #[track_caller]
+    pub fn lock(&self) -> MutexGuard<T> {
+        let state = unsafe {
+            shiba_rt_mutex_lock(slot(&self.raw))
+        }
+        if state == 1 {
+            poisoned()
+        }
+        if state != 0 {
+            deadlock(
+                "deadlock: this thread already holds this Mutex (a guard from an earlier lock() is still alive; drop it or end its block first)",
+            )
+        }
+        MutexGuard { lock: self }
+    }
+    /// The lock if it is free now, without blocking.
+    #[track_caller]
+    pub fn try_lock(&self) -> Option<MutexGuard<T>> {
+        let state = unsafe {
+            shiba_rt_mutex_try_lock(slot(&self.raw))
+        }
+        if state == 1 {
+            poisoned()
+        }
+        if state != 0 {
+            return None
+        }
+        Some(MutexGuard { lock: self })
+    }
+    /// Whether a thread panicked while holding the lock.
+    pub fn is_poisoned(&self) -> bool {
+        unsafe {
+            shiba_rt_mutex_poisoned(slot(&self.raw))
+        } != 0
+    }
+    /// Lock it even when a panicking holder poisoned it: the guard is taken
+    /// anyway, so the caller can inspect and repair the value.
+    #[track_caller]
+    pub fn lock_ignore_poison(&self) -> MutexGuard<T> {
+        let state = unsafe {
+            shiba_rt_mutex_lock_unpoisoned(slot(&self.raw))
+        }
+        if state != 0 {
+            deadlock(
+                "deadlock: this thread already holds this Mutex (a guard from an earlier lock() is still alive; drop it or end its block first)",
+            )
+        }
+        MutexGuard { lock: self }
+    }
+    /// Mark the lock poisoned, as a panicking holder does (a test hook).
+    #[cfg(test)]
+    pub(package) fn poison(&self) {
+        unsafe {
+            shiba_rt_mutex_poison(slot(&self.raw))
+        }
+    }
+    /// The value, reached through the exclusive borrow without locking.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+    /// Run `f` on the guarded value and release the lock when it returns.
+    ///
+    /// The guard cannot escape the call, so a borrow of the value cannot
+    /// outlive the lock. This is the form that cannot hold a lock across I/O.
+    #[track_caller]
+    pub fn with<R, F>(&self, f: F) -> R where F: FnOnce(&T) -> R {
+        let guard = self.lock()
+        f(&*guard)
+    }
+    /// The same, with the value mutable.
+    #[track_caller]
+    pub fn with_mut<R, F>(&self, f: F) -> R where F: FnOnce(&mut T) -> R {
+        let mut guard = self.lock()
+        f(&mut *guard)
+    }
+    /// The value, taking the mutex apart.
+    #[track_caller]
+    pub fn into_inner(self) -> T {
+        if self.is_poisoned() {
+            poisoned()
+        }
+        let value = unsafe {
+            ptr::read(&self.value as *const T)
+        }
+        unsafe {
+            shiba_rt_mutex_free(self.raw as *mut u8)
+        }
+        mem::forget(self)
+        value
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Mutex<T> {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_mutex_free(self.raw as *mut u8)
+        }
+    }
+}
+
+/// The held lock of a `Mutex`, which reaches its value; dropping it unlocks.
+pub struct MutexGuard<'a, T> { lock: &'a Mutex<T> }
+
+unsafe impl<'a, T> Sync for MutexGuard<'a, T> where T: Sync {}
+
+impl<'a, T> MutexGuard<'a, T> {
+    /// The guarded value (what `*` would give).
+    pub fn value(&self) -> &T {
+        &self.lock.value
+    }
+    /// The guarded value, mutably.
+    pub fn value_mut(&mut self) -> &mut T {
+        self.deref_mut()
+    }
+}
+
+impl<'a, T> Deref for MutexGuard<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.lock.value
+    }
+}
+
+impl<'a, T> DerefMut for MutexGuard<'a, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *(&self.lock.value as *const T as *mut T)
+        }
+    }
+}
+
+impl<'a, T> Drop for MutexGuard<'a, T> {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_mutex_unlock(slot(&self.lock.raw))
+        }
+    }
+}
+
+// ---- RwLock --------------------------------------------------------------
+/// A value many threads may read at once, or one may write.
+///
+/// A panic while writing poisons the lock: later locks panic with `P0008`.
+pub struct RwLock<T> {
+    raw: usize
+    value: T
+}
+
+unsafe impl<T> Send for RwLock<T> where T: Send {}
+
+unsafe impl<T> Sync for RwLock<T> where T: Send + Sync {}
+
+impl<T> RwLock<T> {
+    /// An unlocked lock holding `value`.
+    pub const fn new(value: T) -> RwLock<T> {
+        RwLock {
+            raw: 0,
+            value,
+        }
+    }
+    /// Block until no thread writes, then read until the guard drops. Reading
+    /// while this thread writes panics with `P0009`, as does writing while it
+    /// reads or writes.
+    #[track_caller]
+    pub fn read(&self) -> RwLockReadGuard<T> {
+        self.acquire(0)
+        RwLockReadGuard { lock: self }
+    }
+    /// Block until no thread reads or writes, then write until the guard
+    /// drops.
+    #[track_caller]
+    pub fn write(&self) -> RwLockWriteGuard<T> {
+        self.acquire(1)
+        RwLockWriteGuard { lock: self }
+    }
+    /// Read it even when a panicking writer poisoned it.
+    #[track_caller]
+    pub fn read_ignore_poison(&self) -> RwLockReadGuard<T> {
+        self.acquire_ignore_poison(0)
+        RwLockReadGuard { lock: self }
+    }
+    /// Write it even when a panicking writer poisoned it.
+    #[track_caller]
+    pub fn write_ignore_poison(&self) -> RwLockWriteGuard<T> {
+        self.acquire_ignore_poison(1)
+        RwLockWriteGuard { lock: self }
+    }
+    /// Whether a thread panicked while holding the lock for writing.
+    pub fn is_poisoned(&self) -> bool {
+        unsafe {
+            shiba_rt_rwlock_poisoned(slot(&self.raw))
+        } != 0
+    }
+    /// The value, reached through the exclusive borrow without locking.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+    /// Run `f` on the guarded value with the read lock held, then release it.
+    #[track_caller]
+    pub fn with<R, F>(&self, f: F) -> R where F: FnOnce(&T) -> R {
+        let guard = self.read()
+        f(&*guard)
+    }
+    /// The same, with the write lock.
+    #[track_caller]
+    pub fn with_mut<R, F>(&self, f: F) -> R where F: FnOnce(&mut T) -> R {
+        let mut guard = self.write()
+        f(&mut *guard)
+    }
+    #[track_caller]
+    fn acquire(&self, write: i32) {
+        let state = unsafe {
+            shiba_rt_rwlock_lock(slot(&self.raw), write, 0)
+        }
+        if state == 1 {
+            poisoned()
+        }
+        if state != 0 {
+            deadlock(
+                "deadlock: this thread already holds this RwLock (a guard from an earlier read() or write() is still alive; drop it or end its block first)",
+            )
+        }
+    }
+    #[track_caller]
+    fn acquire_ignore_poison(&self, write: i32) {
+        if unsafe {
+            shiba_rt_rwlock_lock_unpoisoned(slot(&self.raw), write)
+        } != 0 {
+            deadlock(
+                "deadlock: this thread already holds this RwLock (a guard from an earlier read() or write() is still alive; drop it or end its block first)",
+            )
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for RwLock<T> {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_rwlock_free(self.raw as *mut u8)
+        }
+    }
+}
+
+/// A shared hold on an `RwLock`.
+pub struct RwLockReadGuard<'a, T> { lock: &'a RwLock<T> }
+
+unsafe impl<'a, T> Sync for RwLockReadGuard<'a, T> where T: Sync {}
+
+impl<'a, T> RwLockReadGuard<'a, T> {
+    /// The guarded value (what `*` would give).
+    pub fn value(&self) -> &T {
+        &self.lock.value
+    }
+}
+
+impl<'a, T> Deref for RwLockReadGuard<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.lock.value
+    }
+}
+
+impl<'a, T> Drop for RwLockReadGuard<'a, T> {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_rwlock_unlock(slot(&self.lock.raw), 0)
+        }
+    }
+}
+
+/// An exclusive hold on an `RwLock`.
+pub struct RwLockWriteGuard<'a, T> { lock: &'a RwLock<T> }
+
+unsafe impl<'a, T> Sync for RwLockWriteGuard<'a, T> where T: Sync {}
+
+impl<'a, T> RwLockWriteGuard<'a, T> {
+    /// The guarded value (what `*` would give).
+    pub fn value(&self) -> &T {
+        &self.lock.value
+    }
+    /// The guarded value, mutably.
+    pub fn value_mut(&mut self) -> &mut T {
+        self.deref_mut()
+    }
+}
+
+impl<'a, T> Deref for RwLockWriteGuard<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.lock.value
+    }
+}
+
+impl<'a, T> DerefMut for RwLockWriteGuard<'a, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *(&self.lock.value as *const T as *mut T)
+        }
+    }
+}
+
+impl<'a, T> Drop for RwLockWriteGuard<'a, T> {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_rwlock_unlock(slot(&self.lock.raw), 1)
+        }
+    }
+}
+
+// ---- Condvar -------------------------------------------------------------
+/// Whether a timed wait gave up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitTimeoutResult { timed_out: bool }
+
+impl WaitTimeoutResult {
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+}
+
+/// A place threads wait until another notifies them, always with a `Mutex`
+/// held. A wait may also end spuriously, so wait in a loop on a condition.
+pub struct Condvar { raw: usize }
+
+unsafe impl Send for Condvar {}
+
+unsafe impl Sync for Condvar {}
+
+impl Condvar {
+    pub const fn new() -> Condvar {
+        Condvar { raw: 0 }
+    }
+    /// Release `guard`'s lock, wait for a notification, and lock it again.
+    #[track_caller]
+    pub fn wait<T>(&self, guard: &mut MutexGuard<T>) {
+        let raw = slot(&guard.lock.raw)
+        unsafe {
+            shiba_rt_condvar_wait(slot(&self.raw), raw, 18446744073709551615)
+        }
+        if unsafe {
+            shiba_rt_mutex_poisoned(raw)
+        } != 0 {
+            poisoned()
+        }
+    }
+    /// `wait`, giving up after `timeout`: whether it timed out.
+    #[track_caller]
+    pub fn wait_timeout<T>(&self, guard: &mut MutexGuard<T>, timeout: Duration) -> bool {
+        let raw = slot(&guard.lock.raw)
+        let wanted = timeout.saturating_nanos()
+        // `u64::MAX` means no timeout to the runtime.
+        let nanos = if wanted == 18446744073709551615 {
+            wanted - 1
+        } else {
+            wanted
+        }
+        let timed_out = unsafe {
+            shiba_rt_condvar_wait(slot(&self.raw), raw, nanos)
+        }
+        if unsafe {
+            shiba_rt_mutex_poisoned(raw)
+        } != 0 {
+            poisoned()
+        }
+        timed_out != 0
+    }
+    /// Wait while `condition` holds, at most `timeout` in all.
+    #[track_caller]
+    pub fn wait_timeout_while<'a, T, F>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        timeout: Duration,
+        condition: F,
+    ) -> (MutexGuard<'a, T>, WaitTimeoutResult) where F: std::ops::FnMut(&mut T) -> bool {
+        let mut guard = guard
+        let mut condition = condition
+        let start = Instant::now()
+        while condition(&mut *guard) {
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return (guard, WaitTimeoutResult { timed_out: true })
+            }
+            self.wait_timeout(&mut guard, timeout - waited)
+        }
+        (guard, WaitTimeoutResult { timed_out: false })
+    }
+    /// Wake one waiting thread.
+    pub fn notify_one(&self) {
+        unsafe {
+            shiba_rt_condvar_notify(slot(&self.raw), 0)
+        }
+    }
+    /// Wake every waiting thread.
+    pub fn notify_all(&self) {
+        unsafe {
+            shiba_rt_condvar_notify(slot(&self.raw), 1)
+        }
+    }
+}
+
+impl Drop for Condvar {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_condvar_free(self.raw as *mut u8)
+        }
+    }
+}
+
+// ---- Notify --------------------------------------------------------------
+/// Wakes threads waiting in `notified`. A `notify_one` with no thread waiting
+/// stores one permit, which the next `notified` takes without waiting.
+pub struct Notify {
+    state: Mutex<NotifyState>
+    woke: Condvar
+}
+
+struct NotifyState {
+    permit: bool
+    next: u64
+    /// Waiters not yet woken, oldest first.
+    waiting: Vec<u64>
+    /// Waiters woken but not yet returned.
+    woken: Vec<u64>
+}
+
+impl Notify {
+    pub const fn new() -> Notify {
+        Notify {
+            state: Mutex::new(
+                NotifyState {
+                    permit: false,
+                    next: 0,
+                    waiting: Vec::new(),
+                    woken: Vec::new(),
+                },
+            ),
+            woke: Condvar::new(),
+        }
+    }
+    /// Wake the longest-waiting thread, or store the permit if none waits.
+    pub fn notify_one(&self) {
+        let mut state = self.state.lock()
+        let state = state.deref_mut()
+        if state.waiting.is_empty() {
+            state.permit = true
+            return
+        }
+        let id = state.waiting.remove(0)
+        state.woken.push(id)
+        self.woke.notify_all()
+    }
+    /// Wake every thread waiting now; stores no permit.
+    pub fn notify_waiters(&self) {
+        let mut state = self.state.lock()
+        let state = state.deref_mut()
+        while let Some(id) = state.waiting.pop() {
+            state.woken.push(id)
+        }
+        self.woke.notify_all()
+    }
+    /// Wait for a notification (or take the stored permit).
+    pub fn notified(&self) {
+        let _ = self.wait(None)
+    }
+    /// `notified`, giving up after `timeout`: whether it was notified.
+    pub fn notified_timeout(&self, timeout: Duration) -> bool {
+        self.wait(Some(timeout))
+    }
+    fn wait(&self, timeout: Option<Duration>) -> bool {
+        let start = Instant::now()
+        let mut guard = self.state.lock()
+        if guard.deref_mut().permit {
+            guard.deref_mut().permit = false
+            return true
+        }
+        let id = guard.deref_mut().next
+        guard.deref_mut().next += 1
+        guard.deref_mut().waiting.push(id)
+        loop {
+            if let Some(at) = guard.deref_mut().woken.position(&id) {
+                guard.deref_mut().woken.swap_remove(at)
+                return true
+            }
+            match timeout {
+                None => self.woke.wait(&mut guard)
+                Some(limit) => {
+                    let waited = start.elapsed()
+                    if waited >= limit {
+                        let state = guard.deref_mut()
+                        if let Some(at) = state.waiting.position(&id) {
+                            state.waiting.remove(at)
+                        }
+                        return false
+                    }
+                    self.woke.wait_timeout(&mut guard, limit - waited)
+                }
+            }
+        }
+    }
+}
+
+// ---- Once ----------------------------------------------------------------
+/// A one-time initialization: the first `call_once` runs its closure, the
+/// others wait for it and then do nothing.
+pub struct Once { state: u32 }
+
+impl Once {
+    pub const fn new() -> Once {
+        Once { state: 0 }
+    }
+    /// Run `f` unless some `call_once` on this `Once` already did. Panics
+    /// with `P0008` if that earlier run panicked.
+    #[track_caller]
+    pub fn call_once<F>(&self, f: F) where F: FnOnce() {
+        let state = &self.state as *const u32 as *mut u32
+        let claim = unsafe {
+            shiba_rt_once_begin(state)
+        }
+        if claim == 2 {
+            poisoned()
+        }
+        if claim == 1 {
+            f()
+            unsafe {
+                shiba_rt_once_end(state)
+            }
+        }
+    }
+    /// Whether a `call_once` has finished.
+    pub fn is_completed(&self) -> bool {
+        unsafe {
+            shiba_rt_atomic_load_32(&self.state as *const u32 as *mut u32)
+        } == 2
+    }
+}
+
+// ---- OnceLock and LazyLock -------------------------------------------------
+/// A cell written at most once, then read from any thread. Its `new` is a
+/// `const fn`, so it can be a `static`.
+pub struct OnceLock<T> {
+    once: Once
+    value: Option<T>
+}
+
+unsafe impl<T> Send for OnceLock<T> where T: Send {}
+
+unsafe impl<T> Sync for OnceLock<T> where T: Send + Sync {}
+
+impl<T> OnceLock<T> {
+    /// An empty cell.
+    pub const fn new() -> OnceLock<T> {
+        OnceLock {
+            once: Once::new(),
+            value: None,
+        }
+    }
+    /// The value, once set.
+    pub fn get(&self) -> Option<&T> {
+        if !self.once.is_completed() {
+            return None
+        }
+        match &self.value {
+            Some(value) => {
+                Some(value)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// Store `value` if the cell is empty; else hand it back in `Err`.
+    pub fn set(&self, value: T) -> Result<(), T> {
+        let mut slot = Some(value)
+        self.once.call_once(fn() { self.put(slot.take()) })
+        match slot {
+            Some(value) => {
+                Err(value)
+            }
+            None => {
+                Ok(())
+            }
+        }
+    }
+    /// The value, made by `f` if the cell is empty. Another thread calling
+    /// meanwhile waits for it; `f` runs once.
+    #[track_caller]
+    pub fn get_or_init<F>(&self, f: F) -> &T where F: FnOnce() -> T {
+        self.once.call_once(fn() { self.put(Some(f())) })
+        self.get().unwrap()
+    }
+    /// Write the value, inside the `Once`.
+    fn put(&self, value: Option<T>) {
+        unsafe {
+            ptr::write(&self.value as *const Option<T> as *mut Option<T>, value)
+        }
+    }
+}
+
+/// A value made by `init` on first use, from any thread. Its `new` is a
+/// `const fn`, so `static TABLE: LazyLock<Map<String, u32>> =
+/// LazyLock::new(build)` holds a value built at run time. `F` defaults to a
+/// bare `fn` pointer, so a `static` may name one argument; a closure that
+/// captures still works through inference at the call site.
+pub struct LazyLock<T, F = fn() -> T> {
+    cell: OnceLock<T>
+    init: Option<F>
+}
+
+unsafe impl<T, F> Send for LazyLock<T, F> where T: Send, F: Send {}
+
+// `F` is moved out from under the `Once`, never shared, so `Sync` needs only
+// that it may be sent, as Rust's own `LazyLock` has it.
+unsafe impl<T, F> Sync for LazyLock<T, F> where T: Send + Sync, F: Send {}
+
+impl<T, F> LazyLock<T, F> {
+    /// A value `init` will make on first use.
+    pub const fn new(init: F) -> LazyLock<T, F> where F: FnOnce() -> T {
+        LazyLock {
+            cell: OnceLock::new(),
+            init: Some(init),
+        }
+    }
+    /// The value, made now if it was not yet.
+    #[track_caller]
+    pub fn force(&self) -> &T where F: FnOnce() -> T {
+        // `F: FnOnce` takes ownership, and this closure runs at most once
+        // (`get_or_init` says so), so the initializer is read out of its slot
+        // and the slot cleared: leaving it there would drop what the closure
+        // captured a second time, when the `LazyLock` drops.
+        self.cell.get_or_init(
+            fn() -> T {
+                let taken = unsafe {
+                    ptr::read(&self.init as *const Option<F>)
+                }
+                unsafe {
+                    ptr::write(&self.init as *const Option<F> as *mut Option<F>, None)
+                }
+                match taken {
+                    Some(init) => {
+                        init()
+                    }
+                    None => {
+                        panic("a `LazyLock` initializer ran twice")
+                    }
+                }
+            },
+        )
+    }
+}
+
+impl<T, F> Deref for LazyLock<T, F> where F: FnOnce() -> T {
+    type Target = T
+    fn deref(&self) -> &T {
+        self.force()
+    }
+}
+
+// ---- Arc -----------------------------------------------------------------
+/// A thread-safe reference-counted pointer: `Rc` with an atomic count.
+/// `pointer` is the value's address; the strong and weak counts are the
+/// `ARC_HEAD` bytes before it. A pointer to the value, not to a struct
+/// holding it, is what lets `Arc<T>` coerce to `Arc<dyn Trait>` as `Box`
+/// does. As in Rust, the `Arc`s together hold one weak count, so the block
+/// is freed when `weak` reaches zero and the value dropped when `strong` does.
+pub struct Arc<T> { pointer: *mut T }
+
+unsafe impl<T> Send for Arc<T> where T: ?Sized + Send + Sync {}
+
+unsafe impl<T> Sync for Arc<T> where T: ?Sized + Send + Sync {}
+
+/// `weak` while `get_mut` checks uniqueness.
+const LOCKED: u64 = 18446744073709551615
+
+/// The count words before an `Arc`'s value. No type is aligned past 16, so
+/// a block aligned to the value's alignment keeps the value aligned.
+const ARC_HEAD: usize = 16
+
+/// `-ARC_HEAD`: `offset`, not `sub`, keeps the drop path free of a checked
+/// subtraction, so it stays `nounwind`.
+const ARC_BACK: isize = -16
+
+/// The strong and weak count words of `pointer`'s block.
+fn arc_strong<T>(pointer: *mut T) -> *mut u64 where T: ?Sized {
+    (pointer as *mut u8).offset(ARC_BACK) as *mut u64
+}
+
+fn arc_weak<T>(pointer: *mut T) -> *mut u64 where T: ?Sized {
+    (pointer as *mut u8).offset(-8) as *mut u64
+}
+
+/// Drop one weak count of `pointer`'s block; free it at zero. The load
+/// skips the atomic write when only the `Arc`s' own weak count is left: no
+/// `Weak` exists then, and none can be made.
+fn arc_release_weak<T>(pointer: *mut T) where T: ?Sized {
+    let weak = arc_weak(pointer)
+    if unsafe {
+        shiba_rt_atomic_load_64(weak)
+    } == 1 ||
+        unsafe {
+            shiba_rt_atomic_rmw_64(weak, 1, 1)
+        } == 1 {
+        unsafe {
+            alloc::dealloc((pointer as *mut u8).offset(ARC_BACK), 0, ARC_HEAD)
+        }
+    }
+}
+
+impl<T> Arc<T> {
+    /// Move `value` onto the heap with a count of one.
+    pub fn new(value: T) -> Arc<T> {
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(ARC_HEAD + size_of::<T>(), align)
+        let pointer = block.add(ARC_HEAD) as *mut T
+        unsafe {
+            ptr::write(block as *mut u64, 1)
+            ptr::write(arc_weak(pointer), 1)
+            ptr::write(pointer, value)
+        }
+        Arc { pointer }
+    }
+}
+
+/// The value may be `dyn` or `str`, as Rust's `Arc` allows.
+impl<T> Arc<T> where T: ?Sized {
+    /// The shared value (what `*` gives).
+    pub fn get(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+    /// The number of `Arc`s sharing `this` value.
+    pub fn strong_count(this: &Arc<T>) -> usize {
+        unsafe {
+            shiba_rt_atomic_load_64(arc_strong(this.pointer))
+        } as usize
+    }
+    /// The number of `Weak`s of `this` value.
+    pub fn weak_count(this: &Arc<T>) -> usize {
+        let weak = unsafe {
+            shiba_rt_atomic_load_64(arc_weak(this.pointer))
+        }
+        if weak == LOCKED {
+            return 0
+        }
+        (weak - 1) as usize
+    }
+    /// A `Weak` of `this` value.
+    pub fn downgrade(this: &Arc<T>) -> Weak<T> {
+        let weak = arc_weak(this.pointer)
+        loop {
+            let seen = unsafe {
+                shiba_rt_atomic_load_64(weak)
+            }
+            // `get_mut` holds it for two loads.
+            if seen == LOCKED {
+                continue
+            }
+            if seen > 9223372036854775807 {
+                panic("too many `Weak`s of one value")
+            }
+            if unsafe {
+                shiba_rt_atomic_cas_64(weak, seen, seen + 1)
+            } == seen {
+                return Weak { pointer: this.pointer }
+            }
+        }
+    }
+}
+
+impl<T> Arc<T> {
+    /// The value, when `this` is its only `Arc`; otherwise `this` back.
+    pub fn try_unwrap(this: Arc<T>) -> Result<T, Arc<T>> {
+        if unsafe {
+            shiba_rt_atomic_cas_64(arc_strong(this.pointer), 1, 0)
+        } != 1 {
+            return Err(this)
+        }
+        let pointer = this.pointer
+        mem::forget(this)
+        let value = unsafe {
+            ptr::read(pointer as *const T)
+        }
+        arc_release_weak(pointer)
+        Ok(value)
+    }
+    /// The value, when `this` is its last `Arc`; `None` otherwise (and the
+    /// count drops). Of two threads calling it on the last two `Arc`s, one
+    /// gets the value.
+    pub fn into_inner(this: Arc<T>) -> Option<T> {
+        let pointer = this.pointer
+        mem::forget(this)
+        if unsafe {
+            shiba_rt_atomic_rmw_64(arc_strong(pointer), 1, 1)
+        } != 1 {
+            return None
+        }
+        let value = unsafe {
+            ptr::read(pointer as *const T)
+        }
+        arc_release_weak(pointer)
+        Some(value)
+    }
+    /// The value mutably, when no other `Arc` or `Weak` shares it.
+    pub fn get_mut(this: &mut Arc<T>) -> Option<&mut T> {
+        if !this.is_unique() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *this.pointer
+            },
+        )
+    }
+}
+
+impl<T> Arc<T> where T: ?Sized {
+    /// The pointer to the shared value.
+    pub fn as_ptr(this: &Arc<T>) -> *const T {
+        unsafe {
+            this.pointer as *const T
+        }
+    }
+    /// Whether `a` and `b` share one value.
+    pub fn ptr_eq(a: &Arc<T>, b: &Arc<T>) -> bool {
+        a.pointer as *mut u8 as usize == b.pointer as *mut u8 as usize
+    }
+    /// No other `Arc` and no `Weak`: `weak` is locked while `strong` is read,
+    /// so no `Weak` can upgrade in between.
+    fn is_unique(&self) -> bool {
+        let weak = arc_weak(self.pointer)
+        if unsafe {
+            shiba_rt_atomic_cas_64(weak, 1, LOCKED)
+        } != 1 {
+            return false
+        }
+        let unique = unsafe {
+            shiba_rt_atomic_load_64(arc_strong(self.pointer))
+        } == 1
+        unsafe {
+            shiba_rt_atomic_cas_64(weak, LOCKED, 1)
+        }
+        unique
+    }
+}
+
+impl<T> Arc<T> where T: Clone {
+    /// The value mutably: cloned into a new `Arc` first when another `Arc`
+    /// shares it, moved into one when only `Weak`s do (they then upgrade to
+    /// `None`), as Rust's `Arc::make_mut`.
+    pub fn make_mut(this: &mut Arc<T>) -> &mut T {
+        let strong = arc_strong(this.pointer)
+        if unsafe {
+            shiba_rt_atomic_cas_64(strong, 1, 0)
+        } != 1 {
+            let fresh = Arc::new(this.get().clone())
+            *this = fresh
+        } else if unsafe {
+            shiba_rt_atomic_load_64(arc_weak(this.pointer))
+        } != 1 {
+            let old = this.pointer
+            let value = unsafe {
+                ptr::read(old as *const T)
+            }
+            mem::forget(mem::replace(this, Arc::new(value)))
+            arc_release_weak(old)
+        } else {
+            unsafe {
+                shiba_rt_atomic_rmw_64(strong, 0, 1)
+            }
+        }
+        unsafe {
+            &mut *this.pointer
+        }
+    }
+}
+
+impl<T> Clone for Arc<T> where T: ?Sized {
+    fn clone(&self) -> Arc<T> {
+        let before = unsafe {
+            shiba_rt_atomic_rmw_64(arc_strong(self.pointer), 0, 1)
+        }
+        if before > 9223372036854775807 {
+            panic("too many `Arc`s of one value")
+        }
+        Arc { pointer: self.pointer }
+    }
+}
+
+/// Rust's `arc.as_ref()`: the shared value, as `&*arc` reads it.
+impl<T> AsRef<T> for Arc<T> where T: ?Sized {
+    fn as_ref(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+}
+
+/// rustc `impl<T> From<T> for Arc<T>`. Without it a user's
+/// `impl From<S> for Arc<S>` had nothing to conflict with, so the orphan rule
+/// let it through where rustc says E0119.
+impl<T> From<T> for Arc<T> {
+    fn from(value: T) -> Arc<T> {
+        Arc::new(value)
+    }
+}
+
+impl<T> Deref for Arc<T> where T: ?Sized {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.pointer
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Arc<T> where T: ?Sized {
+    fn drop(&mut self) {
+        let before = unsafe {
+            shiba_rt_atomic_rmw_64(arc_strong(self.pointer), 1, 1)
+        }
+        if before == 1 {
+            unsafe {
+                ptr::drop_in_place(
+                    unsafe {
+                        self.pointer
+                    },
+                )
+            }
+            arc_release_weak(self.pointer)
+        }
+    }
+}
+
+/// A non-owning handle to an `Arc`'s value: it keeps the block, not the
+/// value, alive; `upgrade` gives an `Arc` while one still exists.
+pub struct Weak<T> { pointer: *mut T }
+
+unsafe impl<T> Send for Weak<T> where T: ?Sized + Send + Sync {}
+
+unsafe impl<T> Sync for Weak<T> where T: ?Sized + Send + Sync {}
+
+/// What `Weak::new` points at: no block.
+const DANGLING: usize = usize::MAX
+
+impl<T> Weak<T> where T: ?Sized {
+    /// A `Weak` of no value: `upgrade` gives `None`.
+    pub const fn new() -> Weak<T> {
+        Weak { pointer: DANGLING as *mut T }
+    }
+    /// An `Arc` of the value, unless every `Arc` of it is gone.
+    pub fn upgrade(&self) -> Option<Arc<T>> {
+        if self.pointer as *mut u8 as usize == DANGLING {
+            return None
+        }
+        let strong = arc_strong(self.pointer)
+        loop {
+            let seen = unsafe {
+                shiba_rt_atomic_load_64(strong)
+            }
+            if seen == 0 {
+                return None
+            }
+            if seen > 9223372036854775807 {
+                panic("too many `Arc`s of one value")
+            }
+            if unsafe {
+                shiba_rt_atomic_cas_64(strong, seen, seen + 1)
+            } == seen {
+                return Some(Arc { pointer: self.pointer })
+            }
+        }
+    }
+    /// The number of `Arc`s of the value.
+    pub fn strong_count(&self) -> usize {
+        if self.pointer as *mut u8 as usize == DANGLING {
+            return 0
+        }
+        unsafe {
+            shiba_rt_atomic_load_64(arc_strong(self.pointer))
+        } as usize
+    }
+    /// The number of `Weak`s of the value; 0 once no `Arc` is left.
+    pub fn weak_count(&self) -> usize {
+        if self.pointer as *mut u8 as usize == DANGLING {
+            return 0
+        }
+        let weak = unsafe {
+            shiba_rt_atomic_load_64(arc_weak(self.pointer))
+        }
+        if unsafe {
+            shiba_rt_atomic_load_64(arc_strong(self.pointer))
+        } == 0 {
+            return 0
+        }
+        (weak - 1) as usize
+    }
+    /// Whether both point at one block (or both are `Weak::new()`).
+    pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+        self.pointer as *mut u8 as usize == other.pointer as *mut u8 as usize
+    }
+}
+
+impl<T> Clone for Weak<T> where T: ?Sized {
+    fn clone(&self) -> Weak<T> {
+        if self.pointer as *mut u8 as usize != DANGLING {
+            unsafe {
+                shiba_rt_atomic_rmw_64(arc_weak(self.pointer), 0, 1)
+            }
+        }
+        Weak { pointer: self.pointer }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Weak<T> where T: ?Sized {
+    fn drop(&mut self) {
+        if self.pointer as *mut u8 as usize != DANGLING {
+            arc_release_weak(self.pointer)
+        }
+    }
+}
+
+impl<T> Debug for Weak<T> where T: ?Sized {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("(Weak)")
+    }
+}
+
+impl<T> Default for Weak<T> where T: ?Sized {
+    fn default() -> Weak<T> {
+        Weak::new()
+    }
+}
+
+impl<T> Display for Arc<T> where T: ?Sized + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Display::fmt(self.deref(), formatter)
+    }
+}
+
+impl<T> Debug for Arc<T> where T: ?Sized + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        Debug::fmt(self.deref(), formatter)
+    }
+}
+
+// ---- channels ------------------------------------------------------------
+/// What a channel's ends share.
+struct Channel<T> {
+    state: Mutex<State<T>>
+    /// Signalled when an item arrives or the last sender leaves.
+    ready: Condvar
+    /// Signalled when an item leaves a bounded channel or the receiver goes.
+    space: Condvar
+    /// The most items a bounded channel holds; 0 for unbounded.
+    bound: usize
+    /// `sync_channel(0)`: a send returns once a receiver has taken the value
+    /// (`bound` is 1: the one slot where the value waits).
+    rendezvous: bool
+}
+
+struct State<T> {
+    items: VecDeque<T>
+    senders: usize
+    receiving: bool
+    /// The `Select`s waiting on this channel.
+    waiters: Vec<Arc<Waiter>>
+    /// Items ever queued, and ever taken out (a rendezvous send waits for
+    /// `taken` to pass its number).
+    queued: u64
+    taken: u64
+    /// Receivers blocked in `recv`/`recv_timeout` (what a rendezvous
+    /// `try_send` needs).
+    recv_waiting: usize
+    /// Rendezvous senders parked with their value in the slot.
+    parked_senders: usize
+}
+
+/// The sending end of a channel; clone it for more senders.
+pub struct Sender<T> { channel: Arc<Channel<T>> }
+
+/// The receiving end of a channel. Only one thread uses it at a time: it is
+/// `Send` but not `Sync`.
+pub struct Receiver<T> { channel: Arc<Channel<T>> }
+
+/// A value that could not be sent because the receiver is gone.
+pub struct SendError<T> { value: T }
+
+impl<T> SendError<T> {
+    /// The value that was not sent.
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl<T> Debug for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_struct("SendError").finish_non_exhaustive()
+    }
+}
+
+impl<T> Display for SendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad("sending on a closed channel")
+    }
+}
+
+/// Why `try_send` did not queue its value, which it gives back.
+pub enum TrySendError<T> {
+    /// A bounded channel is full, and a receiver remains.
+    Full(T)
+    /// The receiver is gone.
+    Disconnected(T)
+}
+
+impl<T> TrySendError<T> {
+    /// The value that was not sent.
+    pub fn into_inner(self) -> T {
+        match self {
+            TrySendError::Full(value) => value
+            TrySendError::Disconnected(value) => value
+        }
+    }
+    /// Whether the channel was full, so a later send may succeed.
+    pub fn is_full(&self) -> bool {
+        match self {
+            TrySendError::Full(_) => true
+            TrySendError::Disconnected(_) => false
+        }
+    }
+}
+
+impl<T> Debug for TrySendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TrySendError::Full(_) => formatter.write_str("TrySendError::Full(..)")
+            TrySendError::Disconnected(_) => formatter.write_str("TrySendError::Disconnected(..)")
+        }
+    }
+}
+
+impl<T> Display for TrySendError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TrySendError::Full(_) => formatter.pad("sending on a full channel")
+            TrySendError::Disconnected(_) => {
+                formatter.pad("sending on a closed channel")
+            }
+        }
+    }
+}
+
+/// Why `send_timeout` did not send; the value comes back.
+pub enum SendTimeoutError<T> {
+    /// Nothing took (or had room for) the value in time.
+    Timeout(T)
+    /// The receiver is gone.
+    Disconnected(T)
+}
+
+impl<T> SendTimeoutError<T> {
+    /// The value that was not sent.
+    pub fn into_inner(self) -> T {
+        match self {
+            SendTimeoutError::Timeout(value) => value
+            SendTimeoutError::Disconnected(value) => value
+        }
+    }
+}
+
+impl<T> Debug for SendTimeoutError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            SendTimeoutError::Timeout(_) => formatter.write_str("Timeout(..)")
+            SendTimeoutError::Disconnected(_) => formatter.write_str("Disconnected(..)")
+        }
+    }
+}
+
+impl<T> Display for SendTimeoutError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            SendTimeoutError::Timeout(_) => formatter.pad("timed out waiting on send operation")
+            SendTimeoutError::Disconnected(_) => {
+                formatter.pad("sending on a closed channel")
+            }
+        }
+    }
+}
+
+/// Why `send_until` did not send; the value comes back.
+pub enum SendUntilError<T> {
+    /// The token was cancelled first.
+    Cancelled(T)
+    /// The receiver is gone.
+    Disconnected(T)
+}
+
+impl<T> SendUntilError<T> {
+    /// The value that was not sent.
+    pub fn into_inner(self) -> T {
+        match self {
+            SendUntilError::Cancelled(value) => value
+            SendUntilError::Disconnected(value) => value
+        }
+    }
+}
+
+impl<T> Debug for SendUntilError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            SendUntilError::Cancelled(_) => formatter.write_str("Cancelled(..)")
+            SendUntilError::Disconnected(_) => formatter.write_str("Disconnected(..)")
+        }
+    }
+}
+
+impl<T> Display for SendUntilError<T> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            SendUntilError::Cancelled(_) => formatter.pad("send cancelled")
+            SendUntilError::Disconnected(_) => {
+                formatter.pad("sending on a closed channel")
+            }
+        }
+    }
+}
+
+/// The channel is empty and every sender is gone.
+pub struct RecvError {}
+
+impl Debug for RecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("RecvError")
+    }
+}
+
+impl Display for RecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad("receiving on a closed channel")
+    }
+}
+
+/// Why `try_recv` or `recv_timeout` returned no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryRecvError {
+    /// Nothing is queued (or nothing came in time), but a sender remains.
+    Empty
+    /// Nothing is queued and every sender is gone.
+    Disconnected
+}
+
+impl Display for TryRecvError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            TryRecvError::Empty => formatter.pad("receiving on an empty channel")
+            TryRecvError::Disconnected => formatter.pad("receiving on a closed channel")
+        }
+    }
+}
+
+impl std::error::Error for TryRecvError {}
+
+/// An unbounded channel: `send` never blocks.
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    make(0, false)
+}
+
+/// A channel holding at most `bound` items: `send` blocks while it is full.
+/// With `bound` 0 it is a rendezvous channel, as Rust's: `send` blocks until
+/// a receiver takes the value, and `try_send` succeeds only while a receiver
+/// is blocked in `recv`/`recv_timeout` (a `Select` waiting does not count).
+pub fn sync_channel<T>(bound: usize) -> (Sender<T>, Receiver<T>) {
+    if bound == 0 {
+        return make(1, true)
+    }
+    make(bound, false)
+}
+
+fn make<T>(bound: usize, rendezvous: bool) -> (Sender<T>, Receiver<T>) {
+    let channel = Arc::new(
+        Channel {
+            state: Mutex::new(
+                State {
+                    items: VecDeque::new(),
+                    senders: 1,
+                    receiving: true,
+                    waiters: Vec::new(),
+                    queued: 0,
+                    taken: 0,
+                    recv_waiting: 0,
+                    parked_senders: 0,
+                },
+            ),
+            ready: Condvar::new(),
+            space: Condvar::new(),
+            bound,
+            rendezvous,
+        },
+    )
+    (Sender { channel: channel.clone() }, Receiver { channel })
+}
+
+/// Why a send gave its value back.
+enum Refused {
+    Gone
+    TimedOut
+    Cancelled
+}
+
+/// Take the first item out, counting it.
+fn pop_item<T>(state: &mut State<T>) -> Option<T> {
+    let item = state.items.pop_front()
+    if item.is_some() {
+        state.taken += 1
+    }
+    item
+}
+
+impl<T> Sender<T> {
+    /// Queue `value`, waiting for room in a full bounded channel; on a
+    /// rendezvous channel, until a receiver has taken it. Gives the value
+    /// back when the receiver is gone.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        match self.send_core(value, None, None) {
+            Ok(_) => Ok(())
+            Err((_, value)) => Err(SendError { value })
+        }
+    }
+    /// `send`, giving the value back as `Timeout` if it is not queued (taken,
+    /// on a rendezvous channel) within `timeout`. Nothing is left queued.
+    pub fn send_timeout(&self, value: T, timeout: Duration) -> Result<(), SendTimeoutError<T>> {
+        let deadline = Instant::now().checked_add(timeout)
+        match self.send_core(value, deadline, None) {
+            Ok(_) => Ok(())
+            Err((Refused::Gone, value)) => Err(SendTimeoutError::Disconnected(value))
+            Err((_, value)) => Err(SendTimeoutError::Timeout(value))
+        }
+    }
+    /// The one wait: for room, then (rendezvous) for a taker. `deadline`
+    /// and `token` end it, giving the value back with the reason.
+    fn send_core(&self, value: T, deadline: Option<Instant>, token: Option<&CancelToken>) -> Result<
+        (),
+        (Refused, T),
+    > {
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        loop {
+            if !state.deref_mut().receiving {
+                return Err((Refused::Gone, value))
+            }
+            if channel.bound == 0 || state.deref_mut().items.len() < channel.bound {
+                break
+            }
+            if let Some(why) = send_stop(deadline, token) {
+                return Err((why, value))
+            }
+            send_wait(&channel.space, &mut state, deadline)
+        }
+        let number = state.deref_mut().queued
+        {
+            let state = state.deref_mut()
+            state.items.push_back(value)
+            state.queued += 1
+            channel.ready.notify_one()
+            if !state.waiters.is_empty() {
+                wake_all(&state.waiters)
+            }
+        }
+        if !channel.rendezvous {
+            return Ok(())
+        }
+        state.deref_mut().parked_senders += 1
+        loop {
+            if state.deref_mut().taken > number {
+                state.deref_mut().parked_senders -= 1
+                return Ok(())
+            }
+            let why = if !state.deref_mut().receiving {
+                Some(Refused::Gone)
+            } else {
+                send_stop(deadline, token)
+            }
+            if let Some(why) = why {
+                // Still in the slot: take the value back.
+                let state = state.deref_mut()
+                state.parked_senders -= 1
+                state.taken += 1
+                let back = state.items.pop_front().unwrap()
+                channel.space.notify_all()
+                return Err((why, back))
+            }
+            send_wait(&channel.space, &mut state, deadline)
+        }
+    }
+    /// Queue `value` without waiting: a full bounded channel gives it back
+    /// as `Full`, a channel whose receiver is gone as `Disconnected`. A
+    /// rendezvous channel accepts it only while a receiver is blocked in
+    /// `recv`.
+    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        if !state.deref_mut().receiving {
+            return Err(TrySendError::Disconnected(value))
+        }
+        let full = if channel.rendezvous {
+            !state.deref_mut().items.is_empty() || state.deref_mut().recv_waiting == 0
+        } else {
+            channel.bound != 0 && state.deref_mut().items.len() >= channel.bound
+        }
+        if full {
+            return Err(TrySendError::Full(value))
+        }
+        let state = state.deref_mut()
+        state.items.push_back(value)
+        state.queued += 1
+        channel.ready.notify_one()
+        if !state.waiters.is_empty() {
+            wake_all(&state.waiters)
+        }
+        Ok(())
+    }
+}
+
+impl<T> Sender<T> where T: Send + Static {
+    /// `send` that also stops when `token` is cancelled, giving the value back
+    /// as `Cancelled` (nothing is left queued).
+    pub fn send_until(&self, value: T, token: &CancelToken) -> Result<(), SendUntilError<T>> {
+        let channel = self.channel.clone()
+        let _wake = token.on_cancel(
+            move fn() {
+                let _state = channel.deref().state.lock()
+                channel.deref().space.notify_all()
+            },
+        )
+        match self.send_core(value, None, Some(token)) {
+            Ok(_) => Ok(())
+            Err((Refused::Cancelled, value)) => Err(SendUntilError::Cancelled(value))
+            Err((_, value)) => Err(SendUntilError::Disconnected(value))
+        }
+    }
+}
+
+/// The reason a blocked send should stop, if there is one.
+fn send_stop(deadline: Option<Instant>, token: Option<&CancelToken>) -> Option<Refused> {
+    if let Some(token) = token {
+        if token.is_cancelled() {
+            return Some(Refused::Cancelled)
+        }
+    }
+    if let Some(at) = deadline {
+        if Instant::now() >= at {
+            return Some(Refused::TimedOut)
+        }
+    }
+    None
+}
+
+/// Wait on `space` until woken or `deadline`.
+fn send_wait<T>(space: &Condvar, state: &mut MutexGuard<State<T>>, deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => {
+            let now = Instant::now()
+            if at > now {
+                space.wait_timeout(state, at - now)
+            }
+        }
+        None => space.wait(state)
+    }
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Sender<T> {
+        self.channel.deref().state.lock().deref_mut().senders += 1
+        Sender { channel: self.channel.clone() }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        let state = state.deref_mut()
+        state.senders -= 1
+        if state.senders == 0 {
+            channel.ready.notify_all()
+            wake_all(&state.waiters)
+        }
+    }
+}
+
+impl<T> Receiver<T> {
+    /// The next value, waiting for one; `Err` once the channel is empty and
+    /// every sender is gone.
+    pub fn recv(&self) -> Result<T, RecvError> {
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        loop {
+            if let Some(value) = pop_item(state.deref_mut()) {
+                channel.space.notify_all()
+                return Ok(value)
+            }
+            if state.deref_mut().senders == 0 {
+                return Err(RecvError {})
+            }
+            state.deref_mut().recv_waiting += 1
+            channel.ready.wait(&mut state)
+            state.deref_mut().recv_waiting -= 1
+        }
+    }
+    /// The next value if one is queued, without waiting.
+    pub fn try_recv(&self) -> Result<T, TryRecvError> {
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        if let Some(value) = pop_item(state.deref_mut()) {
+            channel.space.notify_all()
+            return Ok(value)
+        }
+        if state.deref_mut().senders == 0 {
+            return Err(TryRecvError::Disconnected)
+        }
+        Err(TryRecvError::Empty)
+    }
+    /// `recv`, giving up with `Timeout` after `timeout` (Rust's error).
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+        let deadline = Instant::now()
+        let channel = self.channel.deref()
+        let mut state = channel.state.lock()
+        loop {
+            if let Some(value) = pop_item(state.deref_mut()) {
+                channel.space.notify_all()
+                return Ok(value)
+            }
+            if state.deref_mut().senders == 0 {
+                return Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            }
+            let waited = deadline.elapsed()
+            if waited >= timeout {
+                return Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            }
+            state.deref_mut().recv_waiting += 1
+            channel.ready.wait_timeout(&mut state, timeout - waited)
+            state.deref_mut().recv_waiting -= 1
+        }
+    }
+    /// The values as they arrive; ends once every sender is gone.
+    pub fn iter(&self) -> Iter<'_, T> {
+        Iter { receiver: self }
+    }
+    /// The values queued now, without waiting.
+    pub fn try_iter(&self) -> TryIter<'_, T> {
+        TryIter { receiver: self }
+    }
+}
+
+/// `Receiver::iter`: blocks for each value.
+pub struct Iter<'a, T> { receiver: &'a Receiver<T> }
+
+impl<'a, T> Iterator for Iter<'a, T> {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        self.receiver.recv().ok()
+    }
+}
+
+/// `Receiver::try_iter`: ends when nothing is queued.
+pub struct TryIter<'a, T> { receiver: &'a Receiver<T> }
+
+impl<'a, T> Iterator for TryIter<'a, T> {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        self.receiver.try_recv().ok()
+    }
+}
+
+/// `Receiver::into_iter`: owns the receiver.
+pub struct IntoIter<T> { receiver: Receiver<T> }
+
+impl<T> Iterator for IntoIter<T> {
+    type Item = T
+    fn next(&mut self) -> Option<T> {
+        self.receiver.recv().ok()
+    }
+}
+
+impl<T> IntoIterator for Receiver<T> {
+    type Item = T
+    type IntoIter = IntoIter<T>
+    fn into_iter(self) -> IntoIter<T> {
+        IntoIter { receiver: self }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Receiver<T> {
+    type Item = T
+    type IntoIter = Iter<'a, T>
+    fn into_iter(self) -> Iter<'a, T> {
+        Iter { receiver: self }
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        let channel = self.channel.deref()
+        // What was queued is dropped here, outside the lock, as Rust drops it
+        // with the receiver. A rendezvous sender parked on its value keeps it
+        // to take back.
+        let _unreceived = {
+            let mut state = channel.state.lock()
+            let state = state.deref_mut()
+            state.receiving = false
+            channel.space.notify_all()
+            if channel.rendezvous && state.parked_senders > 0 {
+                VecDeque::new()
+            } else {
+                mem::take(&mut state.items)
+            }
+        }
+    }
+}
+
+// ---- Select --------------------------------------------------------------
+/// What one `Select::wait` parks on: every source it waits for holds it in
+/// its waiter list and calls `wake` (with the source's own lock held) when it
+/// becomes ready. Lock order: a source's lock, then this one.
+pub(package) struct Waiter {
+    fired: Mutex<bool>
+    woke: Condvar
+}
+
+impl Waiter {
+    pub(package) fn wake(&self) {
+        let mut fired = self.fired.lock()
+        *fired = true
+        self.woke.notify_one()
+    }
+}
+
+/// Wake every waiter of `list`.
+pub(package) fn wake_all(list: &Vec<Arc<Waiter>>) {
+    for waiter in list {
+        waiter.wake()
+    }
+}
+
+/// Drop `waiter` from `list`.
+pub(package) fn unlist(list: &mut Vec<Arc<Waiter>>, waiter: &Arc<Waiter>) {
+    list.retain(fn(other: &Arc<Waiter>) -> bool { !Arc::ptr_eq(other, waiter) })
+}
+
+/// One source of a `Select`, type-erased.
+pub(package) trait SelectSource {
+    /// Whether it is ready now; when it is not, `waiter` is added to its
+    /// list under the same lock, so no wake-up falls between.
+    fn arm(&self, waiter: &Arc<Waiter>) -> bool
+    /// Take `waiter` off its list.
+    fn disarm(&self, waiter: &Arc<Waiter>)
+    /// Whether it is ready now.
+    fn ready(&self) -> bool
+}
+
+/// What `Select::recv` accepts: an `mpsc::Receiver`, a `broadcast::Receiver`
+/// or a `CancelToken`.
+pub trait Selectable {
+    /// The handle a `Select` keeps; it shares the source, not the borrow.
+    fn select_handle(&self) -> SelectHandle
+}
+
+/// A source as a `Select` holds it.
+pub struct SelectHandle { source: Box<dyn SelectSource + Send> }
+
+impl SelectHandle {
+    pub(package) fn of(source: Box<dyn SelectSource + Send>) -> SelectHandle {
+        SelectHandle { source }
+    }
+}
+
+/// Waits on several sources at once — channels of different element types,
+/// broadcast receivers, cancel tokens — and returns the index of one that is
+/// ready, so the following `try_recv` (or `is_cancelled`) does not block.
+///
+/// A receiver is ready when a value is queued or every sender is gone (its
+/// `try_recv` then gives `Disconnected`); a broadcast receiver also when it
+/// lagged; a token once cancelled. The scan starts after the index returned
+/// last, so a busy source cannot starve the others. Waiting parks the thread
+/// on one condvar that each source signals: no polling, no helper thread.
+pub struct Select {
+    sources: Vec<Option<SelectHandle>>
+    waiter: Arc<Waiter>
+    /// Where the next scan starts.
+    next: usize
+}
+
+impl Select {
+    pub fn new() -> Select {
+        Select {
+            sources: Vec::new(),
+            waiter: Arc::new(
+                Waiter {
+                    fired: Mutex::new(false),
+                    woke: Condvar::new(),
+                },
+            ),
+            next: 0,
+        }
+    }
+    /// Add `source`; its index, counting from 0 in the order added.
+    pub fn recv<S>(&mut self, source: &S) -> usize where S: Selectable {
+        self.sources.push(Some(source.select_handle()))
+        self.sources.len() - 1
+    }
+    /// Stop waiting on the source at `index`; the other indices stay.
+    #[track_caller]
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.sources.len() || self.sources[index].is_none() {
+            panic("Select::remove: no source at this index")
+        }
+        self.sources[index] = None
+    }
+    /// The index of a ready source, waiting for one. Panics when there is
+    /// no source to wait on.
+    #[track_caller]
+    pub fn wait(&mut self) -> usize {
+        if !self.sources.iter().any(
+            fn(source: &Option<SelectHandle>) -> bool { source.is_some() },
+        ) {
+            panic("Select::wait with no source would wait forever")
+        }
+        self.run(None).unwrap()
+    }
+    /// `wait`, giving up with `None` after `timeout`.
+    pub fn wait_timeout(&mut self, timeout: Duration) -> Option<usize> {
+        match Instant::now().checked_add(timeout) {
+            Some(deadline) => self.run(Some(deadline))
+            // Past the clock's range: as long as it takes.
+            None => self.run(None)
+        }
+    }
+    /// The index of a source ready now, without waiting.
+    pub fn try_wait(&mut self) -> Option<usize> {
+        self.scan()
+    }
+    /// The first ready source from `next` on, wrapping.
+    fn scan(&mut self) -> Option<usize> {
+        let count = self.sources.len()
+        let mut step = 0
+        while step < count {
+            let index = (self.next + step) % count
+            if let Some(handle) = &self.sources[index] {
+                if handle.source.ready() {
+                    self.next = index + 1
+                    return Some(index)
+                }
+            }
+            step += 1
+        }
+        None
+    }
+    fn run(&mut self, deadline: Option<Instant>) -> Option<usize> {
+        loop {
+            if let Some(index) = self.scan() {
+                return Some(index)
+            }
+            *self.waiter.fired.lock() = false
+            let count = self.sources.len()
+            let mut armed = Vec::new()
+            let mut hit = None
+            let mut step = 0
+            while step < count {
+                let index = (self.next + step) % count
+                if let Some(handle) = &self.sources[index] {
+                    if handle.source.arm(&self.waiter) {
+                        hit = Some(index)
+                        break
+                    }
+                    armed.push(index)
+                }
+                step += 1
+            }
+            let mut expired = false
+            if hit.is_none() {
+                let mut fired = self.waiter.fired.lock()
+                while !*fired {
+                    match deadline {
+                        None => self.waiter.woke.wait(&mut fired)
+                        Some(at) => {
+                            let now = Instant::now()
+                            if now >= at {
+                                expired = true
+                                break
+                            }
+                            self.waiter.woke.wait_timeout(&mut fired, at - now)
+                        }
+                    }
+                }
+            }
+            for index in armed {
+                if let Some(handle) = &self.sources[index] {
+                    handle.source.disarm(&self.waiter)
+                }
+            }
+            if let Some(index) = hit {
+                self.next = index + 1
+                return Some(index)
+            }
+            if let Some(index) = self.scan() {
+                return Some(index)
+            }
+            if expired {
+                return None
+            }
+        }
+    }
+}
+
+impl Default for Select {
+    fn default() -> Select {
+        Select::new()
+    }
+}
+
+/// A `Receiver`'s channel, as a `Select` source.
+struct ChannelSource<T> { channel: Arc<Channel<T>> }
+
+impl<T> SelectSource for ChannelSource<T> {
+    fn arm(&self, waiter: &Arc<Waiter>) -> bool {
+        let mut state = self.channel.deref().state.lock()
+        let state = state.deref_mut()
+        if !state.items.is_empty() || state.senders == 0 {
+            return true
+        }
+        state.waiters.push(waiter.clone())
+        false
+    }
+    fn disarm(&self, waiter: &Arc<Waiter>) {
+        let mut state = self.channel.deref().state.lock()
+        unlist(&mut state.deref_mut().waiters, waiter)
+    }
+    fn ready(&self) -> bool {
+        let mut state = self.channel.deref().state.lock()
+        let state = state.deref_mut()
+        !state.items.is_empty() || state.senders == 0
+    }
+}
+
+impl<T> Selectable for Receiver<T> where T: Send + Static {
+    fn select_handle(&self) -> SelectHandle {
+        SelectHandle::of(Box::new(ChannelSource { channel: self.channel.clone() }))
+    }
+}
+
+// ---- CancelToken ---------------------------------------------------------
+/// What the clones of one `CancelToken` share.
+struct TokenInner {
+    state: Mutex<TokenState>
+    /// Signalled on cancel, for `wait`, `wait_timeout` and `sleep`.
+    woke: Condvar
+    cancelled: AtomicBool
+    /// The parent's children entry, removed when this token goes.
+    parent: Option<(Weak<TokenInner>, u64)>
+}
+
+struct TokenState {
+    next: u64
+    /// Callbacks not yet run, oldest first.
+    callbacks: Vec<(u64, Box<dyn FnOnce() + Send>)>
+    children: Vec<(u64, Weak<TokenInner>)>
+    waiters: Vec<Arc<Waiter>>
+}
+
+/// A cancellation flag shared by its clones, with children and callbacks.
+///
+/// `cancel` sets it once: callbacks registered with `on_cancel` run (each
+/// exactly once, on a helper thread the cancelling thread waits for, without
+/// any lock held; a panicking callback does not stop the others, and `cancel`
+/// then panics itself, except when the timer fires it, which only keeps
+/// going), every
+/// `child` is cancelled, and `wait`/`wait_timeout`/`sleep` return at once.
+/// Cancelling a child leaves its parent alone. A clone is one atomic add.
+pub struct CancelToken { inner: Arc<TokenInner> }
+
+/// Keeps an `on_cancel` callback registered; dropping it unregisters the
+/// callback if it has not started.
+pub struct Registration {
+    token: Weak<TokenInner>
+    id: u64
+}
+
+impl CancelToken {
+    /// A token not cancelled.
+    pub fn new() -> CancelToken {
+        CancelToken::with_parent(None)
+    }
+    fn with_parent(parent: Option<(Weak<TokenInner>, u64)>) -> CancelToken {
+        CancelToken { inner: Arc::new(
+            TokenInner {
+                state: Mutex::new(
+                    TokenState {
+                        next: 0,
+                        callbacks: Vec::new(),
+                        children: Vec::new(),
+                        waiters: Vec::new(),
+                    },
+                ),
+                woke: Condvar::new(),
+                cancelled: AtomicBool::new(false),
+                parent,
+            },
+        ) }
+    }
+    /// Whether `cancel` was called on this token or an ancestor.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load()
+    }
+    /// Cancel this token and its children; a second call does nothing.
+    /// Every callback runs even if another panics: callbacks run on a helper
+    /// thread (a panic there ends only that thread, and a fresh helper takes
+    /// up the rest), and once all have run, the first panic is reported by
+    /// panicking here, on the cancelling thread. Not run on this thread, so
+    /// thread-locals are the helper's.
+    pub fn cancel(&self) {
+        if self.cancel_quiet() {
+            panic("an on_cancel callback panicked (see the record above)")
+        }
+    }
+    /// `cancel` without the report: whether a callback panicked.
+    fn cancel_quiet(&self) -> bool {
+        let inner = self.inner.deref()
+        if inner.cancelled.swap(true) {
+            return false
+        }
+        let children = {
+            let mut state = inner.state.lock()
+            let state = state.deref_mut()
+            wake_all(&state.waiters)
+            inner.woke.notify_all()
+            mem::take(&mut state.children)
+        }
+        let mut panicked = false
+        for (_, child) in children {
+            if let Some(child) = child.upgrade() {
+                if (CancelToken { inner: child }.cancel_quiet()) {
+                    panicked = true
+                }
+            }
+        }
+        // One at a time, so a callback may drop another's registration.
+        loop {
+            if !has_callbacks(inner) {
+                return panicked
+            }
+            if !run_callbacks_on_helper(&self.inner) {
+                panicked = true
+            }
+        }
+    }
+    /// A token cancelled with this one (now, if this one already is), which
+    /// can also be cancelled alone.
+    pub fn child(&self) -> CancelToken {
+        let mut state = self.inner.state.lock()
+        let state = state.deref_mut()
+        let id = state.next
+        state.next += 1
+        let child = CancelToken::with_parent(Some((Arc::downgrade(&self.inner), id)))
+        // Checked under the lock `cancel` takes the children with.
+        if self.is_cancelled() {
+            child.inner.cancelled.store(true)
+        } else {
+            state.children.push((id, Arc::downgrade(&child.inner)))
+        }
+        child
+    }
+    /// Run `callback` once when the token is cancelled — now, on this
+    /// thread, if it already is. A callback may register or drop
+    /// registrations, on this token or another, without deadlock.
+    pub fn on_cancel<F>(&self, callback: F) -> Registration where F: FnOnce() + Send + Static {
+        let id = {
+            let mut state = self.inner.state.lock()
+            let state = state.deref_mut()
+            let id = state.next
+            state.next += 1
+            if !self.is_cancelled() {
+                state.callbacks.push((id, Box::new(callback)))
+                return Registration {
+                    token: Arc::downgrade(&self.inner),
+                    id,
+                }
+            }
+            id
+        }
+        callback()
+        Registration {
+            token: Arc::downgrade(&self.inner),
+            id,
+        }
+    }
+    /// Wait until the token is cancelled.
+    pub fn wait(&self) {
+        let inner = self.inner.deref()
+        let mut state = inner.state.lock()
+        while !self.is_cancelled() {
+            inner.woke.wait(&mut state)
+        }
+    }
+    /// Wait until the token is cancelled or `timeout` passes: whether it is
+    /// cancelled.
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
+        let start = Instant::now()
+        let inner = self.inner.deref()
+        let mut state = inner.state.lock()
+        loop {
+            if self.is_cancelled() {
+                return true
+            }
+            let waited = start.elapsed()
+            if waited >= timeout {
+                return false
+            }
+            inner.woke.wait_timeout(&mut state, timeout - waited)
+        }
+    }
+    /// `thread::sleep` that ends early on cancel: whether the token is
+    /// cancelled (the same as `wait_timeout`).
+    pub fn sleep(&self, duration: Duration) -> bool {
+        self.wait_timeout(duration)
+    }
+    /// Cancel the token once `delay` has passed. One timer thread, started on
+    /// the first call, serves every token; it sleeps while no deadline is
+    /// pending. The pending deadline holds the token weakly.
+    pub fn cancel_after(&self, delay: Duration) {
+        let at = Instant::now().checked_add(delay)
+        match at {
+            Some(at) => timer_add(at, Arc::downgrade(&self.inner))
+            // Past the clock's range: never.
+            None => {}
+        }
+    }
+}
+
+impl Clone for CancelToken {
+    fn clone(&self) -> CancelToken {
+        CancelToken { inner: self.inner.clone() }
+    }
+}
+
+impl Default for CancelToken {
+    fn default() -> CancelToken {
+        CancelToken::new()
+    }
+}
+
+impl Debug for CancelToken {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("CancelToken { cancelled: ")
+        formatter.write_debug(&self.is_cancelled())
+        formatter.write_str(" }")
+    }
+}
+
+impl Drop for TokenInner {
+    fn drop(&mut self) {
+        if let Some((parent, id)) = &self.parent {
+            if let Some(parent) = parent.upgrade() {
+                let mut state = parent.state.lock()
+                let children = &mut state.deref_mut().children
+                if let Some(at) = children.iter().position(
+                    fn(entry: &(u64, Weak<TokenInner>)) -> bool { entry.0 == *id },
+                ) {
+                    children.swap_remove(at)
+                }
+            }
+        }
+    }
+}
+
+impl Registration {
+    /// Keep the callback registered for the token's lifetime, dropping only
+    /// this handle.
+    pub fn detach(self) {
+        let mut this = self
+        this.id = 18446744073709551615
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if self.id == 18446744073709551615 {
+            return
+        }
+        if let Some(token) = self.token.upgrade() {
+            let removed = {
+                let mut state = token.state.lock()
+                let callbacks = &mut state.deref_mut().callbacks
+                let id = self.id
+                match callbacks.iter().position(
+                    fn(entry: &(u64, Box<dyn FnOnce() + Send>)) -> bool { entry.0 == id },
+                ) {
+                    Some(at) => Some(callbacks.remove(at))
+                    None => None
+                }
+            }
+            // The callback drops here, outside the lock.
+            drop(removed)
+        }
+    }
+}
+
+impl SelectSource for CancelToken {
+    fn arm(&self, waiter: &Arc<Waiter>) -> bool {
+        let mut state = self.inner.state.lock()
+        if self.is_cancelled() {
+            return true
+        }
+        state.deref_mut().waiters.push(waiter.clone())
+        false
+    }
+    fn disarm(&self, waiter: &Arc<Waiter>) {
+        let mut state = self.inner.state.lock()
+        unlist(&mut state.deref_mut().waiters, waiter)
+    }
+    fn ready(&self) -> bool {
+        self.is_cancelled()
+    }
+}
+
+impl Selectable for CancelToken {
+    fn select_handle(&self) -> SelectHandle {
+        SelectHandle::of(Box::new(self.clone()))
+    }
+}
+
+type TokenRef = Arc<TokenInner>
+
+/// Whether `inner` has a callback not yet run.
+fn has_callbacks(inner: &TokenInner) -> bool {
+    let mut state = inner.state.lock()
+    !state.deref_mut().callbacks.is_empty()
+}
+
+/// Run `inner`'s callbacks one at a time, none under a lock, until none is
+/// left.
+fn run_callbacks(inner: &TokenInner) {
+    loop {
+        let next = {
+            let mut state = inner.state.lock()
+            let callbacks = &mut state.deref_mut().callbacks
+            if callbacks.is_empty() {
+                None
+            } else {
+                Some(callbacks.remove(0))
+            }
+        }
+        match next {
+            Some((_, callback)) => callback()
+            None => return
+        }
+    }
+}
+
+/// Run the callbacks on a short-lived helper thread and wait for it: whether
+/// it finished without a panic. A panic ends the helper only (callbacks it
+/// had not reached stay queued for the next helper); this works the same
+/// whether panics unwind or abort the thread. Runs them here if no thread can
+/// be started.
+fn run_callbacks_on_helper(token: &Arc<TokenInner>) -> bool {
+    let raw = alloc::alloc(size_of::<Arc<TokenInner>>(), align_of::<Arc<TokenInner>>())
+    let block = raw as *mut TokenRef
+    unsafe {
+        ptr::write(block, token.clone())
+    }
+    let mut handle = ptr::null_mut::<u8>()
+    let start: fn(*mut u8) = shiba_std_callbacks_start
+    if unsafe {
+        shiba_rt_thread_spawn(start, block as *mut u8, &mut handle as *mut *mut u8)
+    } != 0 {
+        let unused = unsafe {
+            ptr::read(block)
+        }
+        drop(unused)
+        unsafe {
+            alloc::dealloc(
+                block as *mut u8,
+                size_of::<Arc<TokenInner>>(),
+                align_of::<Arc<TokenInner>>(),
+            )
+        }
+        run_callbacks(token.deref())
+        return true
+    }
+    let panicked = unsafe {
+        shiba_rt_thread_join(handle)
+    }
+    unsafe {
+        shiba_rt_thread_release(handle)
+    }
+    panicked == 0
+}
+
+extern "c" fn shiba_std_callbacks_start(block: *mut u8) {
+    let token = unsafe {
+        ptr::read(block as *mut TokenRef)
+    }
+    unsafe {
+        alloc::dealloc(block, size_of::<Arc<TokenInner>>(), align_of::<Arc<TokenInner>>())
+    }
+    run_callbacks(token.deref())
+}
+
+/// The deadlines of `cancel_after`, earliest first, and the one thread
+/// that fires them.
+struct Timers {
+    /// (deadline, token); a token gone or cancelled meanwhile is skipped.
+    pending: Vec<(Instant, Weak<TokenInner>)>
+    started: bool
+}
+
+static TIMERS: Mutex<Timers> = Mutex::new(
+    Timers {
+        pending: Vec::new(),
+        started: false,
+    },
+)
+
+static TIMERS_WOKE: Condvar = Condvar::new()
+
+fn timer_add(at: Instant, token: Weak<TokenInner>) {
+    let mut timers = TIMERS.lock()
+    let timers = timers.deref_mut()
+    let mut index = timers.pending.len()
+    while index > 0 && timers.pending[index - 1].0 > at {
+        index -= 1
+    }
+    timers.pending.insert(index, (at, token))
+    if !timers.started {
+        timers.started = true
+        // The runtime's spawn, not `std::thread`'s: `sync` is loaded by
+        // every program, `thread` only by those naming it.
+        let mut handle = ptr::null_mut::<u8>()
+        let start: fn(*mut u8) = shiba_std_timer_start
+        if unsafe {
+            shiba_rt_thread_spawn(start, ptr::null_mut::<u8>(), &mut handle as *mut *mut u8)
+        } != 0 {
+            panic("failed to spawn the timer thread")
+        }
+        unsafe {
+            shiba_rt_thread_release(handle)
+        }
+    } else if index == 0 {
+        TIMERS_WOKE.notify_one()
+    }
+}
+
+extern "c" fn shiba_std_timer_start(unused: *mut u8) {
+    timer_loop()
+}
+
+/// The timer thread: parks while nothing is pending.
+fn timer_loop() {
+    let mut timers = TIMERS.lock()
+    loop {
+        let now = Instant::now()
+        let mut due = Vec::new()
+        {
+            let pending = &mut timers.deref_mut().pending
+            let mut count = 0
+            while count < pending.len() && pending[count].0 <= now {
+                count += 1
+            }
+            if count > 0 {
+                let rest = pending.split_off(count)
+                due = mem::replace(pending, rest)
+            }
+        }
+        if !due.is_empty() {
+            drop(timers)
+            for (_, token) in due {
+                if let Some(token) = token.upgrade() {
+                    // A callback's panic ends its helper, not this thread.
+                    let _ = CancelToken { inner: token }.cancel_quiet()
+                }
+            }
+            timers = TIMERS.lock()
+            continue
+        }
+        let first = timers.deref_mut().pending.first().map(
+            fn(entry: &(Instant, Weak<TokenInner>)) -> Instant { entry.0 },
+        )
+        match first {
+            None => TIMERS_WOKE.wait(&mut timers)
+            Some(at) => {
+                TIMERS_WOKE.wait_timeout(&mut timers, at - now)
+            }
+        }
+    }
+}
+
+// ---- Semaphore -----------------------------------------------------------
+/// A counting semaphore: `acquire` takes one of `n` permits, waiting in
+/// first-come order while none is free; the `Permit` gives it back when it
+/// drops. Clones share the permits.
+pub struct Semaphore { inner: Arc<SemaphoreInner> }
+
+struct SemaphoreInner {
+    state: Mutex<SemaphoreState>
+    /// Signalled when a permit is released or the head of the queue leaves.
+    woke: Condvar
+}
+
+struct SemaphoreState {
+    permits: usize
+    taken: usize
+    next: u64
+    /// Waiting acquirers, oldest first; only the first may take a permit.
+    queue: Vec<u64>
+}
+
+/// One permit of a `Semaphore`, released when it drops.
+pub struct Permit { inner: Arc<SemaphoreInner> }
+
+impl Semaphore {
+    /// A semaphore with `permits` permits.
+    pub fn new(permits: usize) -> Semaphore {
+        Semaphore { inner: Arc::new(
+            SemaphoreInner {
+                state: Mutex::new(
+                    SemaphoreState {
+                        permits,
+                        taken: 0,
+                        next: 0,
+                        queue: Vec::new(),
+                    },
+                ),
+                woke: Condvar::new(),
+            },
+        ) }
+    }
+    /// A permit, waiting behind earlier callers until one is free.
+    pub fn acquire(&self) -> Permit {
+        self.take(None).unwrap()
+    }
+    /// A permit if one is free now and nobody is waiting for it.
+    pub fn try_acquire(&self) -> Option<Permit> {
+        let mut state = self.inner.state.lock()
+        let state = state.deref_mut()
+        if !state.queue.is_empty() || state.taken >= state.permits {
+            return None
+        }
+        state.taken += 1
+        Some(Permit { inner: self.inner.clone() })
+    }
+    /// `acquire`, giving up with `None` after `timeout`.
+    pub fn acquire_timeout(&self, timeout: Duration) -> Option<Permit> {
+        self.take(Some(timeout))
+    }
+    /// Set the number of permits. Shrinking below the permits in use takes
+    /// effect as they are released; growing wakes waiters.
+    pub fn set_permits(&self, permits: usize) {
+        let mut state = self.inner.state.lock()
+        state.deref_mut().permits = permits
+        self.inner.woke.notify_all()
+    }
+    /// The permits free now (0 while more are in use than allowed).
+    pub fn available_permits(&self) -> usize {
+        let mut state = self.inner.state.lock()
+        let state = state.deref_mut()
+        if state.taken >= state.permits {
+            0
+        } else {
+            state.permits - state.taken
+        }
+    }
+    /// The acquirers waiting now.
+    pub(package) fn waiting(&self) -> usize {
+        self.inner.state.lock().deref_mut().queue.len()
+    }
+    fn take(&self, timeout: Option<Duration>) -> Option<Permit> {
+        let start = Instant::now()
+        let inner = self.inner.deref()
+        let mut guard = inner.state.lock()
+        let id = {
+            let state = guard.deref_mut()
+            if state.queue.is_empty() && state.taken < state.permits {
+                state.taken += 1
+                return Some(Permit { inner: self.inner.clone() })
+            }
+            let id = state.next
+            state.next += 1
+            state.queue.push(id)
+            id
+        }
+        loop {
+            {
+                let state = guard.deref_mut()
+                if state.queue.first() == Some(&id) && state.taken < state.permits {
+                    state.queue.remove(0)
+                    state.taken += 1
+                    // The next in line may find a permit too.
+                    if !state.queue.is_empty() && state.taken < state.permits {
+                        inner.woke.notify_all()
+                    }
+                    return Some(Permit { inner: self.inner.clone() })
+                }
+            }
+            match timeout {
+                None => inner.woke.wait(&mut guard)
+                Some(limit) => {
+                    let waited = start.elapsed()
+                    if waited >= limit {
+                        let state = guard.deref_mut()
+                        if let Some(at) = state.queue.iter().position(
+                            fn(other: &u64) -> bool { *other == id },
+                        ) {
+                            state.queue.remove(at)
+                        }
+                        // A new head may take a free permit.
+                        inner.woke.notify_all()
+                        return None
+                    }
+                    inner.woke.wait_timeout(&mut guard, limit - waited)
+                }
+            }
+        }
+    }
+}
+
+impl Clone for Semaphore {
+    fn clone(&self) -> Semaphore {
+        Semaphore { inner: self.inner.clone() }
+    }
+}
+
+impl Debug for Semaphore {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Semaphore { available: ")
+        formatter.write_debug(&self.available_permits())
+        formatter.write_str(" }")
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let inner = self.inner.deref()
+        let mut state = inner.state.lock()
+        let state = state.deref_mut()
+        state.taken -= 1
+        if !state.queue.is_empty() && state.taken < state.permits {
+            inner.woke.notify_all()
+        }
+    }
+}
+
+impl<T> PartialEq<Arc<T>> for Arc<T> where T: ?Sized + PartialEq<T> {
+    fn eq(&self, other: &Arc<T>) -> bool {
+        self.get().eq(other.get())
+    }
+}
+
+impl<T> Eq for Arc<T> where T: ?Sized + Eq {}
+
+impl<T> PartialOrd<Arc<T>> for Arc<T> where T: ?Sized + PartialOrd<T> {
+    fn partial_cmp(&self, other: &Arc<T>) -> Option<Ordering> {
+        self.get().partial_cmp(other.get())
+    }
+}
+
+impl<T> Ord for Arc<T> where T: ?Sized + Ord {
+    fn cmp(&self, other: &Arc<T>) -> Ordering {
+        self.get().cmp(other.get())
+    }
+}
+
+impl<T> Hash for Arc<T> where T: ?Sized + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        self.get().hash(&mut *state)
+    }
+}
+
+impl<T> Default for Arc<T> where T: Default {
+    fn default() -> Arc<T> {
+        Arc::new(T::default())
+    }
+}
+
+impl<'a, T> Debug for MutexGuard<'a, T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&**self)
+    }
+}
+
+impl<'a, T> Display for MutexGuard<'a, T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&**self)
+    }
+}
+
+impl<'a, T> Debug for RwLockReadGuard<'a, T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&**self)
+    }
+}
+
+impl<'a, T> Display for RwLockReadGuard<'a, T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&**self)
+    }
+}
+
+impl<'a, T> Debug for RwLockWriteGuard<'a, T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&**self)
+    }
+}
+
+impl<'a, T> Display for RwLockWriteGuard<'a, T> where T: Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&**self)
+    }
+}
+
+impl<T> Debug for Mutex<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_entry(true, "Mutex {", true)
+        formatter.write_literal("data: ")
+        match self.try_lock() {
+            Some(guard) => {
+                formatter.write_debug(guard.value())
+            }
+            None => {
+                formatter.write_literal("<locked>")
+            }
+        }
+        formatter.debug_entry(false, "", true)
+        formatter.write_literal("poisoned: ")
+        formatter.write_debug(&self.is_poisoned())
+        formatter.debug_entry(false, "", true)
+        formatter.write_literal("..")
+        if formatter.alternate() {
+            formatter.write_literal("\n")
+            formatter.debug_close(false, "", "}", true)
+        } else {
+            formatter.write_literal(" }")
+        }
+    }
+}
+
+impl<T> Default for Mutex<T> where T: Default {
+    fn default() -> Mutex<T> {
+        Mutex::new(T::default())
+    }
+}
+
+impl<T> Debug for RwLock<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.debug_entry(true, "RwLock {", true)
+        formatter.write_literal("data: ")
+        formatter.write_debug(self.read().value())
+        formatter.debug_entry(false, "", true)
+        formatter.write_literal("poisoned: false")
+        formatter.debug_entry(false, "", true)
+        formatter.write_literal("..")
+        if formatter.alternate() {
+            formatter.write_literal("\n")
+            formatter.debug_close(false, "", "}", true)
+        } else {
+            formatter.write_literal(" }")
+        }
+    }
+}
+
+impl<T> Default for RwLock<T> where T: Default {
+    fn default() -> RwLock<T> {
+        RwLock::new(T::default())
+    }
+}
+
+// Rust's `lock()`, `read()` and `write()` give a `Result`; these make the
+// `.unwrap()` a port writes after them a no-op (`W0006` removes it).
+impl<'a, T> MutexGuard<'a, T> {
+    /// The guard itself.
+    pub fn unwrap(self) -> MutexGuard<'a, T> {
+        self
+    }
+    /// The guard itself.
+    pub fn expect(self, message: &str) -> MutexGuard<'a, T> {
+        self
+    }
+}
+
+impl<'a, T> RwLockReadGuard<'a, T> {
+    /// The guard itself.
+    pub fn unwrap(self) -> RwLockReadGuard<'a, T> {
+        self
+    }
+    /// The guard itself.
+    pub fn expect(self, message: &str) -> RwLockReadGuard<'a, T> {
+        self
+    }
+}
+
+impl<'a, T> RwLockWriteGuard<'a, T> {
+    /// The guard itself.
+    pub fn unwrap(self) -> RwLockWriteGuard<'a, T> {
+        self
+    }
+    /// The guard itself.
+    pub fn expect(self, message: &str) -> RwLockWriteGuard<'a, T> {
+        self
+    }
+}

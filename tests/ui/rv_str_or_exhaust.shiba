@@ -1,0 +1,18 @@
+fn f(x: &str) -> i32 {
+    match x { //~ E0330 2:5
+    //~ fix: _ => { todo() }
+        "a" | "b" => { 1 }
+    }
+}
+
+fn g(x: &Option<&str>) -> i32 {
+    match x { //~ E0330 9:5
+    //~ fix: &Some(_) => { todo() }
+        Some("a" | "b") => { 1 }
+        None => { 0 }
+    }
+}
+
+fn main() {
+    println("{} {}", f("a"), g(&None))
+}

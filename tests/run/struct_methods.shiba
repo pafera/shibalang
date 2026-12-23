@@ -1,0 +1,31 @@
+//! stdout:
+//! 5
+//! 15
+//! 20
+//! exit: 0
+struct Counter {
+    count: i32
+}
+
+impl Counter {
+    fn new(start: i32) -> Counter {
+        Counter { count: start }
+    }
+
+    fn bump(&mut self, by: i32) {
+        self.count = self.count + by
+    }
+
+    fn value(&self) -> i32 {
+        self.count
+    }
+}
+
+fn main() {
+    let mut counter = Counter::new(5)
+    println("{}", counter.value())
+    counter.bump(10)
+    println("{}", counter.value())
+    let other = Counter { count: 20 }
+    println("{}", other.value())
+}

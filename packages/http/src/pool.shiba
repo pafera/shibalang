@@ -1,0 +1,91 @@
+//! Idle keep-alive connections, per `scheme://host:port`.
+use std::sync::Mutex
+use std::sync::atomic::AtomicU64
+use std::time::Duration
+use std::time::Instant
+
+use pkg::conn::Conn
+
+pub(package) struct Pool {
+    idle: Mutex<Vec<Conn>>
+    /// Idle connections kept per key; 0 keeps none.
+    pub max_per_host: usize
+    /// How long an idle connection is kept; `None` is as long as it stays up.
+    pub idle_timeout: Option<Duration>
+    /// Connections opened and reused, for tests and metrics.
+    pub opened: AtomicU64
+    pub reused: AtomicU64
+}
+
+impl Pool {
+    pub(package) fn new(max_per_host: usize, idle_timeout: Option<Duration>) -> Pool {
+        Pool {
+            idle: Mutex::new(Vec::new()),
+            max_per_host,
+            idle_timeout,
+            opened: AtomicU64::new(0),
+            reused: AtomicU64::new(0),
+        }
+    }
+    fn expired(&self, conn: &Conn, now: Instant) -> bool {
+        match self.idle_timeout {
+            Some(limit) => now.duration_since(conn.idle_since) >= limit
+            None => false
+        }
+    }
+    /// The most recently parked live connection for `key`.
+    pub(package) fn take(&self, key: &str) -> Option<Conn> {
+        if self.max_per_host == 0 {
+            return None
+        }
+        let mut dead: Vec<Conn> = Vec::new()
+        let mut found: Option<Conn> = None
+        {
+            let mut guard = self.idle.lock()
+            let idle = guard.deref_mut()
+            let now = Instant::now()
+            let mut index = idle.len()
+            while index > 0 {
+                index -= 1
+                if self.expired(&idle[index], now) {
+                    dead.push(idle.remove(index))
+                    continue
+                }
+                if found.is_none() && idle[index].key == key {
+                    found = Some(idle.remove(index))
+                }
+            }
+        }
+        // Closed outside the lock: a TLS close writes.
+        drop(dead)
+        let conn = found?
+        if !conn.looks_alive() {
+            return None
+        }
+        let _ = self.reused.fetch_add(1)
+        Some(conn)
+    }
+    /// Parks `conn` unless its key already has `max_per_host` idle.
+    pub(package) fn put(&self, mut conn: Conn) {
+        if self.max_per_host == 0 {
+            return
+        }
+        conn.idle_since = Instant::now()
+        let mut idle = self.idle.lock()
+        let mut same = 0
+        for other in idle.iter() {
+            if other.key == conn.key {
+                same += 1
+            }
+        }
+        if same >= self.max_per_host {
+            drop(idle)
+            return
+        }
+        idle.push(conn)
+    }
+    /// How many connections are parked.
+    pub(package) fn idle_count(&self) -> usize {
+        self.idle.lock().len()
+    }
+}

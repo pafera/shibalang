@@ -1,0 +1,5 @@
+vowels 5 longest quick letters 19
+vowels 9 longest lorem letters 26
+vowels 1 longest a letters 1
+vowels 0 longest - letters 0
+vowels 0 longest - letters 3

@@ -1,0 +1,12 @@
+//! A `&str` constant is never an exhaustive pattern: the text is unbounded,
+//! so a `_` arm is needed, exactly as for a string literal.
+const ALLOW: &str = "allow"
+
+fn main() {
+    let s = "allow"
+    let n = match s { //~ E0330 7:13
+        //~ fix: _ => { todo() }
+        ALLOW => 1
+    }
+    println("{n}")
+}

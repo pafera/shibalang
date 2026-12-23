@@ -1,0 +1,98 @@
+// `a += r` with `r: &T` is a call of `AddAssign<&T>`: `a` is borrowed
+// before the right side runs, and both are at the call (rustc: E0502, E0506,
+// E0499). Sound neighbours: tests/run/compound_assign_order.shiba.
+struct Pair {
+    x: i32
+    y: i32
+}
+
+fn both_live() {
+    let mut a = 1
+    let r = &a
+    a += r
+//~ E0802 12:5
+//~ W0006 12:10
+//~ fix: *
+    a += &a
+//~ E0802 16:5
+//~ W0006 16:10
+//~ fix: *(
+    let mut v = vec![1, 2]
+    v[0] += &v[1]
+//~ E0803 21:13
+//~ W0006 21:13
+    let mut p = Pair { x: 1, y: 2 }
+    let q = &p
+    p.x += &q.x
+//~ E0802 26:5
+//~ W0006 26:12
+//~ fix: *(
+    p.x += &p.y
+//~ W0006 30:12
+//~ fix: *(
+}
+
+fn three() -> i32 {
+    3
+}
+
+fn read_after() -> i32 {
+    let mut p = Pair { x: 1, y: 2 }
+    let shown = &p
+    p.y += &three()
+//~ E0802 42:5
+//~ W0006 42:12
+    shown.y
+}
+
+fn changed_by_the_value() {
+    let five = 5
+    let mut a = Box::new(1)
+    *a += {
+//~ W0006 51:11
+        a = Box::new(10)
+//~ E0804 53:9
+        &five
+    }
+    let mut n = 1
+    n += &{
+//~ W0006 58:10
+        n += 1
+//~ E0804 60:9
+        n
+    }
+    n += &{
+//~ W0006 64:10
+        let r = &mut n
+//~ E0802 66:17
+        *r += 5
+        1
+    }
+    let mut add = fn() {
+        n += 1
+        2
+    }
+    n += &add()
+//~ E0802 75:5
+//~ W0006 75:10
+    let mut v = vec![1, 2, 3]
+    v[2] += {
+//~ W0006 79:13
+        v = vec![9]
+//~ E0804 81:9
+        &five
+    }
+    let mut i = 2
+    let mut b = [1, 2, 3]
+    b[i] += {
+//~ W0006 87:13
+        i = 0
+        &five
+    }
+}
+
+fn main() {
+    both_live()
+    let _ = read_after()
+    changed_by_the_value()
+}

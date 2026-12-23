@@ -1,0 +1,513 @@
+// ! The entropy-coded bit reader of zune-jpeg 0.5.15 (`bitstream.rs`): refill
+// ! with marker detection, Huffman decode, baseline blocks and the four
+// ! progressive passes. Shifts and adds wrap as the release-built crate does.
+use pkg::jpeg::JErr
+use pkg::jpeg::Marker
+use pkg::jpeg::Reader
+use pkg::jpeg::UN_ZIGZAG
+use pkg::jpeg::huffman::HuffmanTable
+
+/// `BitStream`.
+pub struct BitStream {
+    pub buffer: u64
+    pub aligned: u64
+    pub bits_left: u8
+    pub marker: Option<Marker>
+    pub low_mask: i16
+    pub spec_start: u8
+    pub spec_end: u8
+    pub eob_run: i32
+    pub overread_by: usize
+    pub seen_eoi: bool
+}
+
+/// `x << n` with the shift count taken mod 64.
+fn shl(x: u64, n: u8) -> u64 {
+    x.wrapping_shl(n as u32)
+}
+
+/// `has_byte(b, 255)`.
+fn has_ff(b: u32) -> bool {
+    let v = b ^ 4294967295
+    !((v & 2139062143).wrapping_add(2139062143) | v | 2139062143) != 0
+}
+
+/// `huff_extend`.
+#[inline]
+fn extend(x: i32, s: i32) -> i32 {
+    x + (((x - (1i32 << (s - 1) as u32)) >> 31) & (-1i32 << s as u32) + 1)
+}
+
+impl BitStream {
+    pub fn new() -> BitStream {
+        BitStream {
+            buffer: 0,
+            aligned: 0,
+            bits_left: 0,
+            marker: None,
+            low_mask: 1,
+            spec_start: 0,
+            spec_end: 0,
+            eob_run: 0,
+            overread_by: 0,
+            seen_eoi: false,
+        }
+    }
+    pub fn new_progressive(al: u8, spec_start: u8, spec_end: u8) -> BitStream {
+        let mut b = BitStream::new()
+        b.low_mask = 1i16.wrapping_shl(al as u32)
+        b.spec_start = spec_start
+        b.spec_end = spec_end
+        b
+    }
+    /// One byte of the slow refill; `Some(r)` ends the refill with `r`.
+    #[inline(never)]
+    fn refill_byte(&mut self, rd: &mut Reader) -> Result<bool, JErr> {
+        let byte = rd.read_u8() as u64
+        if rd.eof() {
+            self.overread_by += 1
+        }
+        self.buffer = (self.buffer << 8) | byte
+        self.bits_left = self.bits_left.wrapping_add(8)
+        if byte == 255 {
+            let mut next = rd.read_u8()
+            if next != 0 {
+                while next == 255 {
+                    next = rd.read_u8()
+                }
+                if next != 0 {
+                    self.buffer >>= 8
+                    self.bits_left = self.bits_left.wrapping_sub(8)
+                    if self.bits_left != 0 {
+                        self.aligned = shl(self.buffer, 64u8.wrapping_sub(self.bits_left))
+                    }
+                    let m = Marker::from_u8(next)
+                    self.marker = Some(m)
+                    if let Marker::Unknown(_) = m {
+                        return Err(JErr::Quoted("Unknown marker in bit stream".to_string()))
+                    }
+                    if next == 217 {
+                        self.buffer <<= 8
+                        self.bits_left = self.bits_left.wrapping_add(8)
+                        self.aligned = shl(self.buffer, 64u8.wrapping_sub(self.bits_left))
+                    }
+                    return Ok(true)
+                }
+            }
+        }
+        Ok(false)
+    }
+    /// `refill`: top the buffer up to at least 32 bits.
+    #[inline(always)]
+    pub fn refill(&mut self, rd: &mut Reader) -> Result<(), JErr> {
+        if self.bits_left >= b' ' {
+            return Ok(())
+        }
+        if self.marker.is_some() || self.seen_eoi {
+            self.buffer <<= 32
+            self.bits_left += 32
+            self.aligned = shl(self.buffer, 64 - self.bits_left)
+            return Ok(())
+        }
+        if self.overread_by > 0 {
+            if self.bits_left == 0 {
+                return Err(JErr::Exhausted)
+            }
+            return Ok(())
+        }
+        if let Some(w) = rd.read4() {
+            if !has_ff(w) {
+                self.bits_left += 32
+                self.buffer = (self.buffer << 32) | w as u64
+                self.aligned = shl(self.buffer, 64 - self.bits_left)
+                return Ok(())
+            }
+            rd.pos -= 4
+        }
+        for _ in 0..4 {
+            if self.refill_byte(rd)? {
+                return Ok(())
+            }
+        }
+        self.aligned = shl(self.buffer, 64u8.wrapping_sub(self.bits_left))
+        Ok(())
+    }
+    #[inline]
+    pub fn peek9(&self) -> usize {
+        (self.aligned >> 55) as usize
+    }
+    #[inline]
+    pub fn drop_bits(&mut self, n: u8) {
+        self.bits_left = self.bits_left.saturating_sub(n)
+        self.aligned = shl(self.aligned, n)
+    }
+    #[inline]
+    pub fn get_bits(&mut self, n: u8) -> i32 {
+        let mask = (1u64 << n as u32) - 1
+        self.aligned = self.aligned.rotate_left(n as u32)
+        let bits = (self.aligned & mask) as i32
+        self.bits_left = self.bits_left.wrapping_sub(n)
+        bits
+    }
+    fn get_bit(&mut self) -> u8 {
+        let k = (self.aligned >> 63) as u8
+        self.drop_bits(1)
+        k
+    }
+    /// `decode_huff!` after the lookahead: the symbol of the code at the front.
+    #[inline(always)]
+    fn decode_huff(&mut self, look: i32, table: &HuffmanTable) -> Result<i32, JErr> {
+        let code_length = look >> 9
+        if code_length > 9 || code_length > self.bits_left as i32 {
+            return self.decode_huff_slow(look, table)
+        }
+        self.drop_bits(code_length as u8)
+        Ok(look & 511)
+    }
+    #[inline(never)]
+    fn decode_huff_slow(&mut self, look: i32, table: &HuffmanTable) -> Result<i32, JErr> {
+        let mut code_length = look >> 9
+        let mut symbol = look & 511
+        if code_length > 9 {
+            symbol = (self.aligned >> 48) as i32
+            while code_length < 17 {
+                if symbol < table.maxcode[code_length as usize] {
+                    break
+                }
+                code_length += 1
+            }
+            if code_length == 17 {
+                return Err(JErr::Quoted(format("Bad Huffman Code 0x{symbol:X}, corrupt JPEG")))
+            }
+            symbol >>= 16 - code_length
+            symbol = table.values[(symbol + table.offset[code_length as usize] &
+                255) as usize] as i32
+        }
+        if code_length > self.bits_left as i32 {
+            return Err(
+                JErr::Quoted(
+                    format("Code length {code_length}  more than bits left {}", self.bits_left),
+                ),
+            )
+        }
+        self.drop_bits(code_length as u8)
+        Ok(symbol)
+    }
+    #[inline(always)]
+    fn decode_dc(&mut self, rd: &mut Reader, dc: &HuffmanTable, pred: &mut i32) -> Result<
+        (),
+        JErr,
+    > {
+        if self.bits_left < b' ' {
+            self.refill(rd)?
+        }
+        let mut symbol = self.decode_huff(dc.lookup[self.peek9()], dc)?
+        if symbol != 0 {
+            let r = self.get_bits(symbol as u8)
+            symbol = extend(r, symbol)
+        }
+        *pred = pred.wrapping_add(symbol)
+        Ok(())
+    }
+    /// `decode_mcu_block`: dequantized coefficients into `block`; the end position.
+    #[inline(never)]
+    pub fn decode_block(
+        &mut self,
+        rd: &mut Reader,
+        dc: &HuffmanTable,
+        ac: &HuffmanTable,
+        qt: &[i32; 64],
+        block: &mut [i32; 64],
+        pred: &mut i32,
+    ) -> Result<usize, JErr> {
+        if self.bits_left < 1 && self.marker.is_some() {
+            return Err(JErr::Quoted("No more bytes left in stream before marker".to_string()))
+        }
+        self.decode_dc(rd, dc, pred)?
+        block[0] = pred.wrapping_mul(qt[0])
+        // `aligned`/`bits_left` in locals (registers); synced around the slow calls.
+        let mut aligned = self.aligned
+        let mut left = self.bits_left
+        let mut pos: usize = 1
+        while pos < 64 {
+            if left < b' ' {
+                self.aligned = aligned
+                self.bits_left = left
+                let r = self.refill(rd)
+                aligned = self.aligned
+                left = self.bits_left
+                r?
+            }
+            let look = (aligned >> 55) as usize
+            let fast = ac.ac_lookup[look] as i32
+            if fast != 0 {
+                pos += ((fast >> 4) & 15) as usize
+                let t = UN_ZIGZAG[pos.min(63)] & 63
+                block[t] = (fast >> 8).wrapping_mul(qt[t])
+                let n = (fast & 15) as u8
+                left = left.saturating_sub(n)
+                aligned = shl(aligned, n)
+                pos += 1
+            } else {
+                let lk = ac.lookup[look]
+                let cl = lk >> 9
+                let mut symbol = lk & 511
+                if cl > 9 || cl > left as i32 {
+                    self.aligned = aligned
+                    self.bits_left = left
+                    let r = self.decode_huff_slow(lk, ac)
+                    aligned = self.aligned
+                    left = self.bits_left
+                    symbol = r?
+                } else {
+                    left = left.saturating_sub(cl as u8)
+                    aligned = shl(aligned, cl as u8)
+                }
+                let r = symbol >> 4
+                symbol &= 15
+                if symbol != 0 {
+                    pos += r as usize
+                    // `get_bits` + `huff_extend`; 1 <= symbol <= 15.
+                    let mask = (1u64 << symbol as u32) - 1
+                    aligned = aligned.rotate_left(symbol as u32)
+                    let bits = (aligned & mask) as i32
+                    left = left.wrapping_sub(symbol as u8)
+                    let v = bits.wrapping_add(
+                        (bits.wrapping_sub(1i32 << (symbol - 1) as u32) >> 31) &
+                            (-1i32 << symbol as u32).wrapping_add(1),
+                    )
+                    let t = UN_ZIGZAG[pos & 63] & 63
+                    block[t] = v.wrapping_mul(qt[t])
+                    pos += 1
+                } else if r != 15 {
+                    self.aligned = aligned
+                    self.bits_left = left
+                    return Ok(pos)
+                } else {
+                    pos += 16
+                }
+            }
+        }
+        self.aligned = aligned
+        self.bits_left = left
+        Ok(64)
+    }
+    /// `discard_mcu_block`: decode a block whose samples are not needed.
+    pub fn discard_block(
+        &mut self,
+        rd: &mut Reader,
+        dc: &HuffmanTable,
+        ac: &HuffmanTable,
+    ) -> Result<usize, JErr> {
+        if self.bits_left < b' ' {
+            self.refill(rd)?
+        }
+        let symbol = self.decode_huff(dc.lookup[self.peek9()], dc)?
+        if symbol != 0 {
+            let _ = self.get_bits(symbol as u8)
+        }
+        let mut pos: usize = 1
+        while pos < 64 {
+            self.refill(rd)?
+            let look = self.peek9()
+            let fast = ac.ac_lookup[look] as i32
+            if fast != 0 {
+                pos += ((fast >> 4) & 15) as usize
+                self.drop_bits((fast & 15) as u8)
+                pos += 1
+            } else {
+                let mut symbol = self.decode_huff(ac.lookup[look], ac)?
+                let r = symbol >> 4
+                symbol &= 15
+                if symbol != 0 {
+                    pos += r as usize
+                    let _ = self.get_bits(symbol as u8)
+                    pos += 1
+                } else if r != 15 {
+                    return Ok(pos)
+                } else {
+                    pos += 16
+                }
+            }
+        }
+        Ok(64)
+    }
+    pub fn dc_first(
+        &mut self,
+        rd: &mut Reader,
+        dc: &HuffmanTable,
+        block: &mut i16,
+        pred: &mut i32,
+    ) -> Result<(), JErr> {
+        self.decode_dc(rd, dc, pred)?
+        *block = (*pred as i16).wrapping_mul(self.low_mask)
+        Ok(())
+    }
+    pub fn dc_refine(&mut self, rd: &mut Reader, block: &mut i16) -> Result<(), JErr> {
+        if self.bits_left < 1 {
+            self.refill(rd)?
+            if self.bits_left < 1 {
+                return Err(
+                    JErr::Quoted("Marker found where not expected in refine bit".to_string()),
+                )
+            }
+        }
+        if self.get_bit() == 1 {
+            *block = block.wrapping_add(self.low_mask)
+        }
+        Ok(())
+    }
+    pub fn ac_first(&mut self, rd: &mut Reader, ac: &HuffmanTable, block: &mut [i16]) -> Result<
+        (),
+        JErr,
+    > {
+        let bit = self.low_mask
+        let mut k = self.spec_start as usize
+        loop {
+            self.refill(rd)?
+            let look = self.peek9()
+            let fac = ac.ac_lookup[look]
+            if fac != 0 {
+                k += ((fac >> 4) & 15) as usize
+                block[UN_ZIGZAG[k.min(63)] & 63] = (fac >> 8).wrapping_mul(bit)
+                self.drop_bits((fac & 15) as u8)
+                k += 1
+            } else {
+                let mut symbol = self.decode_huff(ac.lookup[look], ac)?
+                let r = symbol >> 4
+                symbol &= 15
+                if symbol != 0 {
+                    k += r as usize
+                    let bits = self.get_bits(symbol as u8)
+                    symbol = extend(bits, symbol)
+                    block[UN_ZIGZAG[k & 63] & 63] = (symbol as i16).wrapping_mul(bit)
+                    k += 1
+                } else {
+                    if r != 15 {
+                        self.eob_run = 1i32 << r as u32
+                        self.eob_run = self.eob_run.wrapping_add(self.get_bits(r as u8))
+                        self.eob_run = self.eob_run.wrapping_sub(1)
+                        break
+                    }
+                    k += 16
+                }
+            }
+            if k > self.spec_end as usize {
+                break
+            }
+        }
+        Ok(())
+    }
+    pub fn ac_refine(&mut self, rd: &mut Reader, table: &HuffmanTable, block: &mut [i16]) -> Result<
+        (),
+        JErr,
+    > {
+        let bit = self.low_mask
+        let mut k = self.spec_start as usize
+        if self.eob_run == 0 {
+            loop {
+                self.refill(rd)?
+                let mut symbol = self.decode_huff(table.lookup[self.peek9()], table)?
+                let mut r = symbol >> 4
+                symbol &= 15
+                if symbol == 0 {
+                    if r != 15 {
+                        self.eob_run = 1i32 << r as u32
+                        self.eob_run = self.eob_run.wrapping_add(self.get_bits(r as u8))
+                        break
+                    }
+                } else {
+                    if self.get_bit() == 1 {
+                        symbol = bit as i32
+                    } else {
+                        symbol = -(bit as i32)
+                    }
+                }
+                if k <= self.spec_end as usize {
+                    loop {
+                        let at = UN_ZIGZAG[k & 63] & 63
+                        let c = block[at]
+                        if c != 0 {
+                            if self.bits_left < 1 {
+                                self.refill(rd)?
+                                if self.bits_left < 1 && self.marker.is_some() {
+                                    return Err(
+                                        JErr::Quoted(
+                                            "Marker found where not expected in refine bit".to_string(),
+                                        ),
+                                    )
+                                }
+                            }
+                            if self.get_bit() == 1 && (c & bit) == 0 {
+                                if c > 0 {
+                                    block[at] = c.wrapping_add(bit)
+                                } else {
+                                    block[at] = c.wrapping_sub(bit)
+                                }
+                            }
+                        } else {
+                            r -= 1
+                            if r < 0 {
+                                break
+                            }
+                        }
+                        if k == self.spec_end as usize {
+                            break
+                        }
+                        k += 1
+                    }
+                }
+                if symbol != 0 {
+                    block[UN_ZIGZAG[k & 63] & 63] = symbol as i16
+                }
+                k += 1
+                if k > self.spec_end as usize {
+                    break
+                }
+            }
+        }
+        if self.eob_run > 0 {
+            let mut any = false
+            for i in 1..64 {
+                if block[i] != 0 {
+                    any = true
+                    break
+                }
+            }
+            if any {
+                self.refill(rd)?
+                while k <= self.spec_end as usize {
+                    let at = UN_ZIGZAG[k & 63] & 63
+                    let c = block[at]
+                    if c != 0 && self.get_bit() == 1 {
+                        if (c & bit) == 0 {
+                            if c >= 0 {
+                                block[at] = c.wrapping_add(bit)
+                            } else {
+                                block[at] = c.wrapping_sub(bit)
+                            }
+                        }
+                    }
+                    if self.bits_left < 1 {
+                        self.refill(rd)?
+                    }
+                    k += 1
+                }
+            }
+            self.eob_run -= 1
+        }
+        Ok(())
+    }
+    pub fn update_progressive(&mut self, al: u8, spec_start: u8, spec_end: u8) {
+        self.low_mask = 1i16.wrapping_shl(al as u32)
+        self.spec_start = spec_start
+        self.spec_end = spec_end
+    }
+    pub fn reset(&mut self) {
+        self.bits_left = 0
+        self.marker = None
+        self.buffer = 0
+        self.aligned = 0
+        self.eob_run = 0
+    }
+}

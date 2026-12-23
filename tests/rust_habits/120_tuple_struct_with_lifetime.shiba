@@ -1,0 +1,31 @@
+//! stdout:
+//! drop a
+//! b
+//! drop b
+//! a a
+//! drop a
+//! drop a
+//! exit: 0
+
+// A tuple struct with a lifetime, built by its constructor, holds the
+// borrow it was given (was E0810 "has no lifetime parameter").
+struct Guard<'a>(&'a String);
+
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let s = String::from("a");
+    let first = Guard(&s);
+    let mut second = Guard(&s);
+    {
+        let t = String::from("b");
+        let inner = Guard(&t);
+        second = Guard(&s);
+        println!("{}", inner.0);
+    }
+    println!("{} {}", first.0, second.0);
+}

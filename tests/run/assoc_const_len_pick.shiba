@@ -1,0 +1,43 @@
+//! stdout:
+//! 2 2 3
+// An array length / const argument `G::<u8>::S` (and through an
+// alias) takes the impl that applies at that type (rustc lengths 3 and 2),
+// not the resolver's first impl.
+trait A {
+    const S: usize
+}
+
+struct G<T> {
+    t: T
+}
+
+impl A for G<u8> {
+    const S: usize = 3
+}
+
+impl A for G<i32> {
+    const S: usize = 2
+}
+
+type GI = G<i32>
+
+fn by_turbofish() -> usize {
+    let a = [0u8; G::<i32>::S]
+    a.len()
+}
+
+fn by_alias() -> usize {
+    let a = [0u8; GI::S]
+    a.len()
+}
+
+fn by_arg() -> usize {
+    fn g<const N: usize>() -> usize {
+        N
+    }
+    g::<{ G::<u8>::S }>()
+}
+
+fn main() {
+    println("{} {} {}", by_turbofish(), by_alias(), by_arg())
+}

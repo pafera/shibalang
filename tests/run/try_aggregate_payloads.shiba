@@ -1,0 +1,170 @@
+//! stdout:
+//! Some(2)
+//! None
+//! Some("n2!")
+//! None
+//! Some(2)
+//! None
+//! A7
+//! none
+//! Some(12)
+//! None
+//! Some(42)
+//! None
+//! 1 x
+//! 3:s3
+//! neg -3
+//! 40
+//! bad -4
+
+// `?` on `Option` and `Result` with non-reference payloads (BUGS: E1009).
+
+struct One {
+    v: i64
+}
+
+enum E {
+    A(i64)
+    B(i64)
+}
+
+enum Fail {
+    Io(String)
+}
+
+struct Wrapped {
+    msg: String
+}
+
+impl From<String> for Wrapped {
+    fn from(s: String) -> Wrapped {
+        Wrapped { msg: s }
+    }
+}
+
+fn half(x: i64) -> Option<i64> {
+    if x % 2 == 0 {
+        return Some(x / 2)
+    }
+    None
+}
+
+fn quarter(x: i64) -> Option<i64> {
+    let h = half(x)?
+    half(h)
+}
+
+fn name(x: i64) -> Option<String> {
+    let h = half(x)?
+    Some(format("n{h}"))
+}
+
+fn shout(x: i64) -> Option<String> {
+    let s = name(x)?
+    Some(format("{s}!"))
+}
+
+fn one(x: i64) -> Option<One> {
+    let h = half(x)?
+    Some(One { v: h })
+}
+
+fn one_v(x: i64) -> Option<i64> {
+    let o = one(x)?
+    Some(o.v)
+}
+
+fn first(v: Option<i64>) -> Option<E> {
+    let x = v?
+    Some(E::A(x))
+}
+
+fn pair(x: i64) -> Option<(i64, String)> {
+    let s = name(x)?
+    Some((x, s))
+}
+
+fn pair_len(x: i64) -> Option<i64> {
+    let (a, s) = pair(x)?
+    Some(a + s.len() as i64)
+}
+
+fn mixed(x: i64, r: &i64) -> Option<&i64> {
+    let _h = half(x)?
+    Some(r)
+}
+
+fn pick<'a, 'b, K, V>(a: &'a K, b: &'b V) -> Option<(&'a K, &'b V)> {
+    let held = Some(a)?
+    Some((held, b))
+}
+
+fn parse(x: i64) -> Result<(i64, String), Fail> {
+    if x < 0 {
+        return Err(Fail::Io(format("neg {x}")))
+    }
+    Ok((x, format("s{x}")))
+}
+
+fn use_parse(x: i64) -> Result<String, Fail> {
+    let (n, s) = parse(x)?
+    Ok(format("{n}:{s}"))
+}
+
+fn raw(x: i64) -> Result<i64, String> {
+    if x < 0 {
+        return Err(format("bad {x}"))
+    }
+    Ok(x)
+}
+
+fn conv(x: i64) -> Result<i64, Wrapped> {
+    let v = raw(x)?
+    Ok(v * 10)
+}
+
+fn show_e(e: Option<E>) -> String {
+    match e {
+        Some(E::A(n)) => { format("A{n}") }
+        Some(E::B(n)) => { format("B{n}") }
+        None => { "none".to_string() }
+    }
+}
+
+fn main() {
+    println(format("{:?}", quarter(8)))
+    println(format("{:?}", quarter(6)))
+    println(format("{:?}", shout(4)))
+    println(format("{:?}", shout(3)))
+    println(format("{:?}", one_v(4)))
+    println(format("{:?}", one_v(5)))
+    println(show_e(first(Some(7))))
+    println(show_e(first(None)))
+    println(format("{:?}", pair_len(10)))
+    println(format("{:?}", pair_len(9)))
+    let r = 42
+    println(format("{:?}", mixed(2, &r)))
+    println(format("{:?}", mixed(3, &r)))
+    let one = 1
+    let x = "x"
+    match pick(&one, &x) {
+        Some((a, b)) => { println(format("{a} {b}")) }
+        None => { println("none") }
+    }
+    match use_parse(3) {
+        Ok(s) => { println(s) }
+        Err(Fail::Io(m)) => { println(m) }
+    }
+    match use_parse(-3) {
+        Ok(s) => { println(s) }
+        Err(Fail::Io(m)) => { println(m) }
+    }
+    match conv(4) {
+        Ok(v) => { println(format("{v}")) }
+        Err(w) => { println(w.msg) }
+    }
+    match conv(-4) {
+        Ok(v) => { println(format("{v}")) }
+        Err(w) => { println(w.msg) }
+    }
+}

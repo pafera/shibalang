@@ -1,0 +1,27 @@
+// `&'a (dyn Tr + 'b)` implies `'b: 'a`, as rustc's well-formedness
+// of `&'a T` does, so a `'b` borrow may be returned as `'a`.
+trait Tr {
+    fn n(&self) -> usize
+}
+fn ok1<'a, 'b>(_x: &'a (dyn Tr + 'b), y: &'b str) -> &'a str {
+    y
+}
+fn ok2<'a>(_x: &'a (dyn Tr + 'static), y: &'static str) -> &'a str {
+    y
+}
+fn ok3<'a, 'b, 'c>(_x: &'a &'c (dyn Tr + 'b), y: &'b str) -> &'a str {
+    y
+}
+// The bound is one-way: `'a` does not outlive `'b`.
+fn bad<'a, 'b>(_x: &'a (dyn Tr + 'b), y: &'a str) -> &'b str { //~ E0805 17:5
+    y
+}
+fn main() {
+    println("{}", ok1(&S {}, "a").len())
+}
+struct S {}
+impl Tr for S {
+    fn n(&self) -> usize {
+        1
+    }
+}

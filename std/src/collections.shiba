@@ -1,0 +1,5015 @@
+use std::alloc
+use std::clone::Clone
+use std::cmp::Eq
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::cmp::PartialOrd
+use std::convert::From
+use std::default::Default
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::hash
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+use std::intrinsics
+use std::iter::DoubleEndedIterator
+use std::iter::Drain
+use std::iter::ExactSizeIterator
+use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::iter_ext::Extend
+use std::iter_ext::FromIterator
+use std::iter_ext::IntoVec
+use std::iter_ext::IterExt
+use std::libc
+use std::mem
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Bound
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::ops::FnMut
+use std::ops::FnOnce
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::RangeBounds
+use std::option::Option
+use std::panic::index_oob
+use std::panic::insert_oob
+use std::panic::panic
+use std::panic::panic_with
+use std::panic::range_oob
+use std::ptr
+use std::result::Result
+use std::slice::SliceRange
+use std::vec::Vec
+
+/// One stored key and value. A removed entry stays in the array, dead, until
+/// the array is compacted; its key and value have already been dropped, and
+/// `dead` marks it.
+struct Bucket<K, V> {
+    key: K
+    value: V
+}
+
+/// A hash map that iterates in insertion order.
+///
+/// `entries` holds the pairs in insertion order and `slots` is an
+/// open-addressing table, probed linearly, of the entry number plus one in
+/// the low 32 bits and the high 32 bits of its hash in the high ones (0 is
+/// empty). A probe compares hashes without touching the entries. A removal shifts the following probe run back, so the table never
+/// holds tombstones and a slot is reused at once; the entry stays behind as a
+/// dead hole that the next growth of the array compacts away.
+pub struct Map<K, V> {
+    entries: *mut Bucket<K, V>
+    used: usize
+    capacity: usize
+    slots: *mut usize
+    nslots: usize
+    len: usize
+    /// The per-process hash key, read once here so hashing need not check it.
+    key: u64
+    /// A byte per entry, nonzero when it is dead; null while none is.
+    dead: *mut u8
+    /// Slots hold the entry number alone and `hashes` its hash, once the
+    /// table outgrows what a 32-bit entry number can address.
+    wide: bool
+    /// One full hash per slot when `wide`; null otherwise.
+    hashes: *mut usize
+}
+
+/// The capacity at which slots switch to the two-word form. A test lowers it,
+/// so the wide form is reachable without a map of two billion entries.
+pub static mut WIDE_AT: usize = 2147483648
+
+/// [`WIDE_AT`], read.
+#[cfg(target_pointer_width = "64")]
+fn wide_at() -> usize {
+    unsafe {
+        WIDE_AT
+    }
+}
+
+/// A 32-bit slot has no room for a tag, so the table is always wide.
+#[cfg(target_pointer_width = "32")]
+fn wide_at() -> usize {
+    0
+}
+
+/// 2^32: a narrow slot's tag is its high half.
+#[cfg(target_pointer_width = "64")]
+const SLOT_HIGH: usize = 4294967296
+
+/// The tag bits of a narrow slot.
+#[cfg(target_pointer_width = "64")]
+const SLOT_TAG: usize = 18446744069414584320
+
+/// Bound on `capacity` times an entry's size.
+#[cfg(target_pointer_width = "64")]
+const MAX_BYTES: usize = 1152921504606846976
+
+/// Bound on the slot count.
+#[cfg(target_pointer_width = "64")]
+const MAX_SLOTS: usize = 4294967296
+
+// Narrow slots are unused at 32 bits; these only typecheck.
+#[cfg(target_pointer_width = "32")]
+const SLOT_HIGH: usize = 65536
+
+#[cfg(target_pointer_width = "32")]
+const SLOT_TAG: usize = 4294901760
+
+#[cfg(target_pointer_width = "32")]
+const MAX_BYTES: usize = 268435456
+
+#[cfg(target_pointer_width = "32")]
+const MAX_SLOTS: usize = 268435456
+
+impl<K, V> Map<K, V> {
+    /// An empty map.
+    pub fn new() -> Map<K, V> {
+        Map {
+            entries: ptr::null_mut::<Bucket<K, V>>(),
+            used: 0,
+            capacity: 0,
+            slots: ptr::null_mut::<usize>(),
+            nslots: 0,
+            len: 0,
+            key: hash::key(),
+            dead: ptr::null_mut::<u8>(),
+            wide: false,
+            hashes: ptr::null_mut::<usize>(),
+        }
+    }
+    /// The number of live entries.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// Whether there are no live entries.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// The value stored for `key`. A key may be looked up by any type it
+    /// compares with and hashes like: a `Map<String, V>` by `&str`.
+    pub fn get<Q>(&self, key: &Q) -> Option<&V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+        match self.find(self.hash_of(key), key) {
+            Some(slot) => {
+                Some(
+                    unsafe {
+                        &(*self.entry_of(slot)).value
+                    },
+                )
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The value stored for `key`, mutably.
+    pub fn get_mut<Q>(
+        &mut self,
+        key: &Q,
+    ) -> Option<&mut V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+        match self.find(self.hash_of(key), key) {
+            Some(slot) => {
+                Some(
+                    unsafe {
+                        &mut (*self.entry_of(slot)).value
+                    },
+                )
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// Whether `key` has a value.
+    pub fn contains_key<Q>(&self, key: &Q) -> bool where Q: ?Sized + Hash, K: PartialEq<Q> {
+        self.find(self.hash_of(key), key).is_some()
+    }
+    /// Store `value` under `key`, returning the value it replaced.
+    #[inline]
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> where K: Hash + PartialEq<K> {
+        let hash = self.hash_of(&key)
+        let probe = self.probe(hash, &key)
+        if probe.0 {
+            let entry = self.entry_of(probe.1)
+            let old = unsafe {
+                mem::replace(&mut (*entry).value, value)
+            }
+            return Some(old)
+        }
+        // The free slot the probe ended at holds the entry, unless making
+        // room rebuilt the table.
+        // `len <= used < 2^31` (see `grow_entries`): nothing here wraps.
+        let mut vacant = true
+        let wanted = intrinsics::int_wrapping_mul(intrinsics::int_wrapping_add(self.len, 1), 4)
+        if self.used == self.capacity || wanted > self.nslots * 3 {
+            vacant = self.make_room()
+        }
+        let at = self.used
+        unsafe {
+            ptr::write(
+                self.entry_at(at),
+                Bucket {
+                    key,
+                    value,
+                },
+            )
+        }
+        self.used = intrinsics::int_wrapping_add(at, 1)
+        self.len = intrinsics::int_wrapping_add(self.len, 1)
+        if vacant {
+            self.put_slot(probe.1, hash, at)
+        } else {
+            self.place(hash, at)
+        }
+        None
+    }
+    /// Add an entry for a key the map does not hold, and return its number.
+    /// No key is compared: `K`'s `eq` cannot make it land elsewhere.
+    fn push_entry(&mut self, key: K, value: V) -> usize where K: Hash {
+        let hash = self.hash_of(&key)
+        if self.used == self.capacity || (self.len + 1) * 4 > self.nslots * 3 {
+            self.make_room()
+        }
+        let at = self.used
+        unsafe {
+            ptr::write(
+                self.entry_at(at),
+                Bucket {
+                    key,
+                    value,
+                },
+            )
+        }
+        self.used = at + 1
+        self.len += 1
+        self.place(hash, at)
+        at
+    }
+    /// Make room for one more entry, off the hot path of `insert`. Returns
+    /// whether the slot table is the one before.
+    #[cold]
+    fn make_room(&mut self) -> bool where K: Hash {
+        let mut kept = true
+        if self.used == self.capacity {
+            if self.used >= 8 && self.used - self.len >= self.used / 2 {
+                self.compact()
+                self.rehash(slots_for(self.len))
+                kept = false
+            } else {
+                self.grow_entries()
+            }
+        }
+        if !self.wide && self.capacity > wide_at() {
+            // An entry number no longer fits the low half of a slot, so every
+            // slot gains a word and the table is built again.
+            self.wide = true
+            self.rehash(slots_for(self.len))
+            kept = false
+        } else if (self.len + 1) * 4 > self.nslots * 3 {
+            self.rebuild(slots_for(self.len))
+            kept = false
+        }
+        kept
+    }
+    /// Remove the value stored for `key`.
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+        let (_key, value) = self.remove_entry(key)?
+        Some(value)
+    }
+    /// Remove `key`, returning the stored key and value.
+    pub fn remove_entry<Q>(&mut self, key: &Q) -> Option<(K, V)> where Q: ?Sized + Hash,
+        K: PartialEq<Q> {
+        let slot = self.find(self.hash_of(key), key)?
+        let index = self.slot_index(slot)
+        let entry = self.entry_at(index)
+        // The pair moves out of the entry; the dead flag keeps it from being
+        // dropped again. The entry is dead and `len` right *before* the key is
+        // dropped, so a `Drop` that panicked there cannot leave an entry the
+        // map drops a second time.
+        let value = unsafe {
+            ptr::read(&(*entry).value)
+        }
+        self.kill(index)
+        self.len -= 1
+        self.unlink(slot)
+        if self.len == 0 {
+            self.used = 0
+            self.revive()
+        }
+        let stored = unsafe {
+            ptr::read(&(*entry).key)
+        }
+        Some((stored, value))
+    }
+    /// The live keys, in insertion order.
+    pub fn keys(&self) -> Keys<K, V> {
+        let left = self.len
+        Keys {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+    /// The keys by value, in insertion order.
+    pub fn into_keys(self) -> IntoKeys<K, V> {
+        IntoKeys { inner: self.into_iter() }
+    }
+    /// The values by value, in insertion order.
+    pub fn into_values(self) -> IntoValues<K, V> {
+        IntoValues { inner: self.into_iter() }
+    }
+    /// The live values, in insertion order.
+    pub fn values(&self) -> Values<K, V> {
+        let left = self.len
+        Values {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+    /// Entry number `index`.
+    fn entry_at(&self, index: usize) -> *mut Bucket<K, V> {
+        unsafe {
+            (intrinsics::ptr_offset(
+                self.entries as *const Bucket<K, V>,
+                index as isize,
+            ) as *mut Bucket<K, V>)
+        }
+    }
+    /// The entry the occupied slot `slot` points at.
+    fn entry_of(&self, slot: usize) -> *mut Bucket<K, V> {
+        self.entry_at(self.slot_index(slot))
+    }
+    /// The entry number in the occupied slot `slot`.
+    fn slot_index(&self, slot: usize) -> usize {
+        let value = self.slot_value(slot)
+        if self.wide {
+            return intrinsics::int_wrapping_sub(value, 1)
+        }
+        // An occupied slot's entry number plus one is at least 1.
+        intrinsics::int_wrapping_sub(int_low(value), 1)
+    }
+    /// The hash bits the occupied slot `slot` recorded. A narrow slot stores
+    /// only the tag, in its high half, so the whole word is returned: dividing
+    /// it by 2^32 gives the tag back.
+    fn slot_hash(&self, slot: usize) -> u64 {
+        if self.wide {
+            return unsafe {
+                *intrinsics::ptr_offset(self.hashes as *const usize, slot as isize)
+            } as u64
+        }
+        self.slot_value(slot) as u64
+    }
+    /// Record `hash` beside slot `slot`; a narrow slot already holds it.
+    fn set_hash(&mut self, slot: usize, hash: u64) {
+        if self.wide {
+            unsafe {
+                ptr::write(
+                    intrinsics::ptr_offset(
+                        self.hashes as *const usize,
+                        slot as isize,
+                    ) as *mut usize,
+                    hash as usize,
+                )
+            }
+        }
+    }
+    /// Record entry `index`, whose hash is `hash`, in the free slot `slot`.
+    fn put_slot(&mut self, slot: usize, hash: u64, index: usize) {
+        if self.wide {
+            self.set_slot(slot, intrinsics::int_wrapping_add(index, 1))
+            self.set_hash(slot, hash)
+            return
+        }
+        self.set_slot(slot, slot_value_of(hash, index))
+    }
+    /// Whether entry `index` (below `used`) is live.
+    fn live(&self, index: usize) -> bool {
+        self.dead as usize == 0 ||
+            unsafe {
+                *intrinsics::ptr_offset(self.dead as *const u8, index as isize)
+            } == 0
+    }
+    /// Mark entry `index` dead.
+    fn kill(&mut self, index: usize) {
+        if self.dead as usize == 0 {
+            self.dead = alloc::alloc_zeroed(self.capacity, 1)
+        }
+        unsafe {
+            ptr::write(intrinsics::ptr_offset(self.dead as *const u8, index as isize) as *mut u8, 1)
+        }
+    }
+    /// Forget the dead marks, once no entry below `used` is dead.
+    fn revive(&mut self) {
+        if self.dead as usize != 0 {
+            unsafe {
+                alloc::dealloc(self.dead, self.capacity, 1)
+            }
+            self.dead = ptr::null_mut::<u8>()
+        }
+    }
+    fn slot_value(&self, slot: usize) -> usize {
+        unsafe {
+            *intrinsics::ptr_offset(self.slots as *const usize, slot as isize)
+        }
+    }
+    fn set_slot(&mut self, slot: usize, value: usize) {
+        unsafe {
+            ptr::write(
+                intrinsics::ptr_offset(self.slots as *const usize, slot as isize) as *mut usize,
+                value,
+            )
+        }
+    }
+    /// The hash of `key`.
+    fn hash_of<Q>(&self, key: &Q) -> u64 where Q: ?Sized + Hash {
+        let mut hasher = KeyedHasher::keyed(self.key)
+        key.hash(&mut hasher)
+        word_hash(hasher.finish())
+    }
+    /// The slot that holds `key`, whose hash is `hash`.
+    fn find<Q>(&self, hash: u64, key: &Q) -> Option<usize> where Q: ?Sized, K: PartialEq<Q> {
+        let probe = self.probe(hash, key)
+        if probe.0 {
+            return Some(probe.1)
+        }
+        None
+    }
+    /// Whether `key`, whose hash is `hash`, has a slot, and that slot, or
+    /// else the free slot its probe ends at (0 in an empty table).
+    fn probe<Q>(&self, hash: u64, key: &Q) -> (bool, usize) where Q: ?Sized, K: PartialEq<Q> {
+        if self.wide {
+            return self.probe_wide(hash, key)
+        }
+        self.probe_narrow(hash, key)
+    }
+    fn probe_narrow<Q>(&self, hash: u64, key: &Q) -> (bool, usize) where Q: ?Sized,
+        K: PartialEq<Q> {
+        let nslots = self.nslots
+        if nslots == 0 {
+            return (false, 0)
+        }
+        let slots = self.slots as *const usize
+        let entries = (self.entries as *const Bucket<K, V>)
+        let mut slot = bucket(hash, nslots)
+        loop {
+            let value = unsafe {
+                *intrinsics::ptr_offset(slots, slot as isize)
+            }
+            if value == 0 {
+                return (false, slot)
+            }
+            if value / SLOT_HIGH == (hash / 4294967296) as usize {
+                // An occupied slot's entry number plus one is at least 1.
+                let entry = unsafe {
+                    &*intrinsics::ptr_offset(
+                        entries,
+                        intrinsics::int_wrapping_sub(int_low(value), 1) as isize,
+                    )
+                }
+                if entry.key.eq(key) {
+                    return (true, slot)
+                }
+            }
+            // A power of two: the mask wraps to 0.
+            slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
+        }
+    }
+    /// [`Map::probe_narrow`] for a table whose slots hold a full entry number
+    /// and whose hashes are beside them.
+    fn probe_wide<Q>(&self, hash: u64, key: &Q) -> (bool, usize) where Q: ?Sized, K: PartialEq<Q> {
+        let nslots = self.nslots
+        if nslots == 0 {
+            return (false, 0)
+        }
+        let slots = self.slots as *const usize
+        let hashes = self.hashes as *const usize
+        let entries = (self.entries as *const Bucket<K, V>)
+        let mut slot = bucket(hash, nslots)
+        loop {
+            let value = unsafe {
+                *intrinsics::ptr_offset(slots, slot as isize)
+            }
+            if value == 0 {
+                return (false, slot)
+            }
+            if unsafe {
+                *intrinsics::ptr_offset(hashes, slot as isize)
+            } as u64 == hash {
+                let entry = unsafe {
+                    &*intrinsics::ptr_offset(
+                        entries,
+                        intrinsics::int_wrapping_sub(value, 1) as isize,
+                    )
+                }
+                if entry.key.eq(key) {
+                    return (true, slot)
+                }
+            }
+            // A power of two: the mask wraps to 0.
+            slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
+        }
+    }
+    /// Put entry `index`, whose hash is `hash`, in the first free slot its
+    /// hash reaches.
+    fn place(&mut self, hash: u64, index: usize) {
+        if self.wide {
+            self.place_wide(hash, index)
+            return
+        }
+        self.place_narrow(slot_value_of(hash, index))
+    }
+    /// [`Map::place`] for a narrow table, from a tagged slot value.
+    fn place_narrow(&mut self, value: usize) {
+        // Fields read once, so the loop keeps them in registers.
+        let slots = self.slots as *const usize
+        let nslots = self.nslots
+        let mut slot = bucket(value as u64, nslots)
+        while unsafe {
+            *intrinsics::ptr_offset(slots, slot as isize)
+        } != 0 {
+            // A power of two: the mask wraps to 0.
+            slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
+        }
+        self.set_slot(slot, value)
+    }
+    /// [`Map::place`] for a wide table.
+    fn place_wide(&mut self, hash: u64, index: usize) {
+        let slots = self.slots as *const usize
+        let nslots = self.nslots
+        let mut slot = bucket(hash, nslots)
+        while unsafe {
+            *intrinsics::ptr_offset(slots, slot as isize)
+        } != 0 {
+            slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
+        }
+        self.put_slot(slot, hash, index)
+    }
+    /// Empty the slot `hole`, shifting back each entry of the probe run that
+    /// follows whose home lies at or before the hole.
+    fn unlink(&mut self, hole: usize) {
+        let mut hole = hole
+        let mut next = hole + 1
+        if next == self.nslots {
+            next = 0
+        }
+        loop {
+            let value = self.slot_value(next)
+            if value == 0 {
+                break
+            }
+            let hash = self.slot_hash(next)
+            let home = bucket(hash, self.nslots)
+            let mut from_home = next + self.nslots - home
+            if next >= home {
+                from_home = next - home
+            }
+            let mut from_hole = next + self.nslots - hole
+            if next >= hole {
+                from_hole = next - hole
+            }
+            if from_home >= from_hole {
+                self.set_slot(hole, value)
+                self.set_hash(hole, hash)
+                hole = next
+            }
+            next += 1
+            if next == self.nslots {
+                next = 0
+            }
+        }
+        self.set_slot(hole, 0)
+    }
+    /// Close the dead holes in `entries`, keeping insertion order.
+    fn compact(&mut self) {
+        let mut to = 0
+        let mut from = 0
+        while from < self.used {
+            let source = self.entry_at(from)
+            if self.live(from) {
+                if from != to {
+                    unsafe {
+                        ptr::copy_nonoverlapping(
+                            source as *const Bucket<K, V>,
+                            self.entry_at(to),
+                            1,
+                        )
+                    }
+                }
+                to += 1
+            }
+            from += 1
+        }
+        self.used = to
+        self.revive()
+    }
+    /// Double the room for entries.
+    fn grow_entries(&mut self) {
+        let mut capacity = 8
+        if self.capacity > 0 {
+            capacity = self.capacity * 2
+        }
+        let size = size_of::<Bucket<K, V>>()
+        // The array is `capacity * size` bytes, which a `usize` must count.
+        if capacity > MAX_BYTES / size {
+            panic("map too large")
+        }
+        if self.dead as usize != 0 {
+            self.dead = unsafe {
+                alloc::realloc(self.dead, self.capacity, capacity, 1)
+            }
+            let _cleared = unsafe {
+                libc::memset(
+                    intrinsics::ptr_offset(
+                        self.dead as *const u8,
+                        self.capacity as isize,
+                    ) as *mut u8,
+                    0,
+                    capacity - self.capacity,
+                )
+            }
+        }
+        let fresh = unsafe {
+            alloc::realloc(
+                self.entries as *mut u8,
+                self.capacity * size,
+                capacity * size,
+                align_of::<Bucket<K, V>>(),
+            )
+        }
+        (self.entries = fresh as *mut Bucket<K, V>)
+        self.capacity = capacity
+    }
+    /// Replace the slot table by an empty one of `nslots` slots, returning
+    /// the old one.
+    fn fresh_slots(&mut self, nslots: usize) -> (*mut usize, usize) {
+        if nslots > MAX_SLOTS {
+            panic("map too large")
+        }
+        let old = (self.slots, self.nslots)
+        let bytes = nslots * size_of::<usize>()
+        self.slots = alloc::alloc_zeroed(bytes, align_of::<usize>()) as *mut usize
+        if self.wide {
+            self.hashes = alloc::alloc_zeroed(bytes, align_of::<usize>()) as *mut usize
+        }
+        self.nslots = nslots
+        old
+    }
+    /// Move every slot to a table of `nslots` slots.
+    fn rebuild(&mut self, nslots: usize) {
+        let old_slots = self.slots
+        let old_hashes = self.hashes
+        let old_count = self.nslots
+        let old_wide = self.wide
+        let old = self.fresh_slots(nslots)
+        for slot in 0..old_count {
+            let value = unsafe {
+                *intrinsics::ptr_offset(old_slots as *const usize, slot as isize)
+            }
+            if value != 0 {
+                if old_wide {
+                    let hash = unsafe {
+                        *intrinsics::ptr_offset(old_hashes as *const usize, slot as isize)
+                    } as u64
+                    self.place(hash, intrinsics::int_wrapping_sub(value, 1))
+                } else {
+                    self.place_narrow(value)
+                }
+            }
+        }
+        if old.1 > 0 {
+            unsafe {
+                alloc::dealloc(old.0 as *mut u8, old.1 * size_of::<usize>(), align_of::<usize>())
+            }
+            if old_wide {
+                unsafe {
+                    alloc::dealloc(
+                        old_hashes as *mut u8,
+                        old.1 * size_of::<usize>(),
+                        align_of::<usize>(),
+                    )
+                }
+            }
+        }
+    }
+    /// Place every live entry, hashed again, in a table of `nslots` slots;
+    /// entry numbers have moved.
+    fn rehash(&mut self, nslots: usize) where K: Hash {
+        let old_hashes = self.hashes
+        let old_count = self.nslots
+        let old_wide = self.wide
+        let old = self.fresh_slots(nslots)
+        if old_count > 0 {
+            unsafe {
+                alloc::dealloc(
+                    old.0 as *mut u8,
+                    old_count * size_of::<usize>(),
+                    align_of::<usize>(),
+                )
+            }
+            if old_wide {
+                unsafe {
+                    alloc::dealloc(
+                        old_hashes as *mut u8,
+                        old_count * size_of::<usize>(),
+                        align_of::<usize>(),
+                    )
+                }
+            }
+        }
+        let mut index = 0
+        while index < self.used {
+            if self.live(index) {
+                let hash = self.hash_of(
+                    unsafe {
+                        &(*self.entry_at(index)).key
+                    },
+                )
+                self.place(hash, index)
+            }
+            index += 1
+        }
+    }
+}
+
+#[may_dangle]
+impl<K, V> Drop for Map<K, V> {
+    fn drop(&mut self) {
+        let mut index = 0
+        while index < self.used {
+            let entry = self.entry_at(index)
+            if self.live(index) {
+                unsafe {
+                    ptr::drop_in_place(entry)
+                }
+            }
+            index = index.wrapping_add(1)
+        }
+        if self.capacity > 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.entries as *mut u8,
+                    self.capacity.wrapping_mul(size_of::<Bucket<K, V>>()),
+                    align_of::<Bucket<K, V>>(),
+                )
+            }
+        }
+        if self.nslots > 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.slots as *mut u8,
+                    self.nslots.wrapping_mul(size_of::<usize>()),
+                    align_of::<usize>(),
+                )
+            }
+            if self.wide {
+                unsafe {
+                    alloc::dealloc(
+                        self.hashes as *mut u8,
+                        self.nslots.wrapping_mul(size_of::<usize>()),
+                        align_of::<usize>(),
+                    )
+                }
+            }
+        }
+        self.revive()
+    }
+}
+
+/// The slot value of entry `index`, whose hash is `hash`. A narrow slot has
+/// 32 bits for each: `index + 1 < 2^32`, which the switch to the wide form
+/// keeps true.
+fn slot_value_of(hash: u64, index: usize) -> usize {
+    (hash as usize & SLOT_TAG) | intrinsics::int_wrapping_add(index, 1)
+}
+
+/// The low 32 bits of a slot value: the entry number plus one.
+fn int_low(value: usize) -> usize {
+    value & 4294967295
+}
+
+/// The slot for `hash` (or a slot value) in a table of `count` slots, a
+/// power of two at most 2^32: the high 32 bits masked.
+#[cfg(target_pointer_width = "64")]
+fn bucket(hash: u64, count: usize) -> usize {
+    // `count > 0`: the subtraction cannot wrap.
+    (hash / 4294967296) as usize & intrinsics::int_wrapping_sub(count, 1)
+}
+
+/// [`bucket`] at 32 bits, where [`word_hash`] already kept the high half.
+#[cfg(target_pointer_width = "32")]
+fn bucket(hash: u64, count: usize) -> usize {
+    hash as usize & intrinsics::int_wrapping_sub(count, 1)
+}
+
+/// A map's hash as stored: whole at 64 bits.
+#[cfg(target_pointer_width = "64")]
+fn word_hash(hash: u64) -> u64 {
+    hash
+}
+
+/// At 32 bits the high half, so a wide slot's `usize` holds all of it.
+#[cfg(target_pointer_width = "32")]
+fn word_hash(hash: u64) -> u64 {
+    hash / 4294967296
+}
+
+/// The smallest power-of-two table size, at least 8, that holds `len + 1`
+/// entries at most half full.
+fn slots_for(len: usize) -> usize {
+    let mut count = 8
+    // At most three quarters full, so a rebuild is rare and a probe short.
+    while count * 3 < (len + 1) * 4 {
+        count = count * 2
+    }
+    count
+}
+
+/// The live keys of a `Map`, in insertion order, found one at a time.
+pub struct Keys<'a, K, V> {
+    map: &'a Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<'a, K, V> Iterator for Keys<'a, K, V> {
+    type Item = &'a K
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<&'a K> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                let entry = self.map.entry_at(index)
+                return Some(
+                    unsafe {
+                        &(*entry).key
+                    },
+                )
+            }
+        }
+        None
+    }
+}
+
+/// The live values of a `Map`, in insertion order, found one at a time.
+pub struct Values<'a, K, V> {
+    map: &'a Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<'a, K, V> Iterator for Values<'a, K, V> {
+    type Item = &'a V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<&'a V> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                return Some(value_ref(self.map.entry_at(index)))
+            }
+        }
+        None
+    }
+}
+
+/// The live key/value pairs of a `Map`, in insertion order, one at a time.
+pub struct Iter<'a, K, V> {
+    map: &'a Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<'a, K, V> Iterator for Iter<'a, K, V> {
+    type Item = (&'a K, &'a V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<(&'a K, &'a V)> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                let entry = self.map.entry_at(index)
+                return Some((key_ref(entry), value_ref(entry)))
+            }
+        }
+        None
+    }
+}
+
+/// The live key/mutable-value pairs of a `Map`, in insertion order, one at a
+/// time. The map is borrowed mutably for as long as this lives, so no other
+/// access to it is possible while it is in use.
+pub struct IterMut<'a, K, V> {
+    map: &'a mut Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<'a, K, V> Iterator for IterMut<'a, K, V> {
+    type Item = (&'a K, &'a mut V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                let entry = self.map.entry_at(index)
+                return Some((key_ref(entry), value_mut(entry)))
+            }
+        }
+        None
+    }
+}
+
+/// The live values of a `Map`, mutably, in insertion order, one at a time.
+pub struct ValuesMut<'a, K, V> {
+    map: &'a mut Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<'a, K, V> Iterator for ValuesMut<'a, K, V> {
+    type Item = &'a mut V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<&'a mut V> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                return Some(value_mut(self.map.entry_at(index)))
+            }
+        }
+        None
+    }
+}
+
+/// The keys of a consumed `Map`.
+pub struct IntoKeys<K, V> { inner: MapIntoIter<K, V> }
+
+impl<K, V> Iterator for IntoKeys<K, V> {
+    type Item = K
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+    fn next(&mut self) -> Option<K> {
+        let (k, _) = self.inner.next()?
+        Some(k)
+    }
+}
+
+/// The values of a consumed `Map`.
+pub struct IntoValues<K, V> { inner: MapIntoIter<K, V> }
+
+impl<K, V> Iterator for IntoValues<K, V> {
+    type Item = V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+    fn next(&mut self) -> Option<V> {
+        let (_, v) = self.inner.next()?
+        Some(v)
+    }
+}
+
+/// A `Map` consumed by `into_iter`: it owns the table, yields each entry once
+/// and frees what is left when dropped.
+pub struct MapIntoIter<K, V> {
+    map: Map<K, V>
+    /// The next entry to look at.
+    index: usize
+    left: usize
+}
+
+impl<K, V> Iterator for MapIntoIter<K, V> {
+    type Item = (K, V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+    fn next(&mut self) -> Option<(K, V)> {
+        while self.index < self.map.used {
+            let index = self.index
+            self.index += 1
+            if self.map.live(index) {
+                self.left -= 1
+                let entry = self.map.entry_at(index)
+                // The value is moved out, so the entry must not be dropped
+                // again; `kill` marks it dead for the map's own drop.
+                self.map.kill(index)
+                let key = unsafe {
+                    ptr::read(&(*entry).key as *const K)
+                }
+                let value = unsafe {
+                    ptr::read(&(*entry).value as *const V)
+                }
+                return Some((key, value))
+            }
+        }
+        None
+    }
+}
+
+impl<'a, K, V> IntoVec<&'a K> for Keys<'a, K, V> {
+    fn into_vec(self) -> Vec<&'a K> {
+        let mut iter = self
+        iter.drain_all()
+    }
+}
+
+/// A set that iterates in insertion order.
+pub struct Set<T> { map: Map<T, ()> }
+
+impl<T> Set<T> {
+    /// An empty set.
+    pub fn new() -> Set<T> {
+        Set { map: Map::new() }
+    }
+    /// The number of members.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    /// Whether there are no members.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    /// Add `value` to the set.
+    pub fn insert(&mut self, value: T) -> bool where T: Hash + PartialEq<T> {
+        self.map.insert(value, ()).is_none()
+    }
+    /// Whether `value` is a member.
+    pub fn contains<Q>(&self, value: &Q) -> bool where Q: ?Sized + Hash, T: PartialEq<Q> {
+        self.map.contains_key(value)
+    }
+}
+
+// ---- std API expansion: iteration, entries, traits ---------------------------
+impl<K, V> Map<K, V> {
+    /// Remove every entry.
+    pub fn clear(&mut self) {
+        // Empty before the first drop: a `Drop` that panicked here would
+        // otherwise leave entries this map drops a second time. What is left
+        // of the walk leaks instead. The dead marks stay readable until the
+        // walk is over, so an entry that was already removed — its key and
+        // value dropped then — is not dropped again here.
+        let count = self.used
+        self.used = 0
+        self.len = 0
+        if self.nslots > 0 {
+            let _cleared = unsafe {
+                libc::memset(self.slots as *mut u8, 0, self.nslots * size_of::<usize>())
+            }
+        }
+        for index in 0..count {
+            if self.live(index) {
+                unsafe {
+                    ptr::drop_in_place(self.entry_at(index))
+                }
+            }
+        }
+        self.revive()
+    }
+    /// The keys and values, in insertion order.
+    pub fn iter(&self) -> Iter<K, V> {
+        let left = self.len
+        Iter {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+    /// The keys and mutable values, in insertion order.
+    pub fn iter_mut(&mut self) -> IterMut<K, V> {
+        let left = self.len
+        IterMut {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+    /// The values, mutably, in insertion order.
+    pub fn values_mut(&mut self) -> ValuesMut<K, V> {
+        let left = self.len
+        ValuesMut {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+    /// The entry for `key`, to read or fill in place.
+    pub fn entry(&mut self, key: K) -> Entry<K, V> where K: Hash + PartialEq<K> {
+        match self.find(self.hash_of(&key), &key) {
+            Some(slot) => {
+                let index = self.slot_index(slot)
+                Entry::Occupied(OccupiedEntry { map: self, index })
+            }
+            None => Entry::Vacant(VacantEntry { map: self, key })
+        }
+    }
+    /// Keep the entries for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&K, &mut V) -> bool {
+        let mut index = 0
+        while index < self.used {
+            let entry = self.entry_at(index)
+            let live = self.live(index)
+            if live {
+                let wanted = keep(key_ref(entry), value_mut(entry))
+                if !wanted {
+                    let slot = self.slot_of_entry(index)
+                    // Dead and uncounted before the drops, so a panicking
+                    // `Drop` cannot leave an entry the map drops again.
+                    self.kill(index)
+                    self.len -= 1
+                    self.unlink(slot)
+                    unsafe {
+                        ptr::drop_in_place(key_ptr(entry))
+                    }
+                    unsafe {
+                        ptr::drop_in_place(value_ptr(entry))
+                    }
+                }
+            }
+            index += 1
+        }
+    }
+    /// The slot whose entry number is `index`.
+    fn slot_of_entry(&self, index: usize) -> usize {
+        let mut slot = 0
+        while slot < self.nslots {
+            if self.slot_value(slot) != 0 && self.slot_index(slot) == index {
+                return slot
+            }
+            slot += 1
+        }
+        panic("map slot missing")
+    }
+}
+
+/// `T::default()`; a type parameter of an impl cannot call it directly.
+fn default_value<T>() -> T where T: Default {
+    T::default()
+}
+
+/// The key of `entry`, tied to no borrow.
+fn key_ref<'a, K, V>(entry: *mut Bucket<K, V>) -> &'a K {
+    unsafe {
+        &(*entry).key
+    }
+}
+
+/// The value of `entry`, tied to no borrow.
+fn value_ref<'a, K, V>(entry: *mut Bucket<K, V>) -> &'a V {
+    unsafe {
+        &(*entry).value
+    }
+}
+
+/// The value of `entry`, mutably and tied to no borrow.
+fn value_mut<'a, K, V>(entry: *mut Bucket<K, V>) -> &'a mut V {
+    unsafe {
+        &mut (*entry).value
+    }
+}
+
+fn key_ptr<K, V>(entry: *mut Bucket<K, V>) -> *mut K {
+    unsafe {
+        &mut (*entry).key as *mut K
+    }
+}
+
+fn value_ptr<K, V>(entry: *mut Bucket<K, V>) -> *mut V {
+    unsafe {
+        &mut (*entry).value as *mut V
+    }
+}
+
+/// A view of one key of a map, which may or may not have a value yet.
+pub enum Entry<'a, K, V> {
+    Occupied(OccupiedEntry<'a, K, V>)
+    Vacant(VacantEntry<'a, K, V>)
+}
+
+/// A key that has a value.
+pub struct OccupiedEntry<'a, K, V> {
+    map: &'a mut Map<K, V>
+    index: usize
+}
+
+/// A key that has no value.
+pub struct VacantEntry<'a, K, V> {
+    map: &'a mut Map<K, V>
+    key: K
+}
+
+impl<'a, K, V> OccupiedEntry<'a, K, V> {
+    /// The map's key.
+    pub fn key(&self) -> &K {
+        key_ref(self.map.entry_at(self.index))
+    }
+    /// The value.
+    pub fn get(&self) -> &V {
+        value_ref(self.map.entry_at(self.index))
+    }
+    /// The value, mutably.
+    pub fn get_mut(&mut self) -> &mut V {
+        value_mut(self.map.entry_at(self.index))
+    }
+    /// The value, for as long as the map is borrowed.
+    pub fn into_mut(self) -> &'a mut V {
+        value_mut(self.map.entry_at(self.index))
+    }
+    /// Store `value` and return the old one.
+    pub fn insert(&mut self, value: V) -> V {
+        mem::replace(self.get_mut(), value)
+    }
+    /// Take the key and value out of the map.
+    pub fn remove_entry(self) -> (K, V) where K: Hash + PartialEq<K> {
+        let map = self.map
+        let key: &K = key_ref(map.entry_at(self.index))
+        map.remove_entry(key).unwrap_or_else(
+            move fn() -> (K, V) { panic_with("P0001", "map slot missing") },
+        )
+    }
+    /// Take the value out of the map.
+    pub fn remove(self) -> V where K: Hash + PartialEq<K> {
+        let (_, value) = self.remove_entry()
+        value
+    }
+}
+
+impl<'a, K, V> VacantEntry<'a, K, V> {
+    /// The key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+    /// The key, by value.
+    pub fn into_key(self) -> K {
+        self.key
+    }
+    /// Store `value` for the key.
+    pub fn insert(self, value: V) -> &'a mut V where K: Hash + PartialEq<K> {
+        let map = self.map
+        let at = map.push_entry(self.key, value)
+        value_mut(map.entry_at(at))
+    }
+}
+
+impl<'a, K, V> Entry<'a, K, V> {
+    /// The key.
+    pub fn key(&self) -> &K {
+        match self {
+            Entry::Occupied(entry) => entry.key()
+            Entry::Vacant(entry) => entry.key()
+        }
+    }
+    /// The value, putting `default` there first when there is none.
+    pub fn or_insert(self, default: V) -> &'a mut V where K: Hash + PartialEq<K> {
+        match self {
+            Entry::Occupied(entry) => entry.into_mut()
+            Entry::Vacant(entry) => entry.insert(default)
+        }
+    }
+    /// The value, putting what `make` returns there first when there is none.
+    pub fn or_insert_with<F>(
+        self,
+        make: F,
+    ) -> &'a mut V where K: Hash + PartialEq<K>, F: FnOnce() -> V {
+        match self {
+            Entry::Occupied(entry) => entry.into_mut()
+            Entry::Vacant(entry) => entry.insert(make())
+        }
+    }
+    /// [`Entry::or_insert_with`], given the key.
+    pub fn or_insert_with_key<F>(
+        self,
+        make: F,
+    ) -> &'a mut V where K: Hash + PartialEq<K>, F: FnOnce(&K) -> V {
+        match self {
+            Entry::Occupied(entry) => entry.into_mut()
+            Entry::Vacant(entry) => {
+                let value = make(&entry.key)
+                entry.insert(value)
+            }
+        }
+    }
+    /// The value, putting `V::default()` there first when there is none.
+    pub fn or_default(self) -> &'a mut V where K: Hash + PartialEq<K>, V: Default {
+        match self {
+            Entry::Occupied(entry) => entry.into_mut()
+            Entry::Vacant(entry) => entry.insert(default_value())
+        }
+    }
+    /// Run `f` on the value when there is one.
+    pub fn and_modify<F>(self, f: F) -> Entry<'a, K, V> where F: FnOnce(&mut V) {
+        match self {
+            Entry::Occupied(mut entry) => {
+                f(entry.get_mut())
+                Entry::Occupied(entry)
+            }
+            Entry::Vacant(entry) => Entry::Vacant(entry)
+        }
+    }
+}
+
+impl<K, V, Q> Index<&Q> for Map<K, V> where Q: ?Sized + Hash, K: PartialEq<Q> {
+    type Output = V
+    #[track_caller]
+    fn index(&self, key: &Q) -> &V {
+        match self.get(key) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0001", "key not found in map")
+            }
+        }
+    }
+}
+
+impl<K, V> IntoIterator for Map<K, V> {
+    type Item = (K, V)
+    type IntoIter = MapIntoIter<K, V>
+    fn into_iter(self) -> MapIntoIter<K, V> {
+        let left = self.len
+        MapIntoIter {
+            map: self,
+            index: 0,
+            left,
+        }
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a Map<K, V> {
+    type Item = (&'a K, &'a V)
+    type IntoIter = Iter<'a, K, V>
+    fn into_iter(self) -> Iter<'a, K, V> {
+        self.iter()
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a mut Map<K, V> {
+    type Item = (&'a K, &'a mut V)
+    type IntoIter = IterMut<'a, K, V>
+    fn into_iter(self) -> IterMut<'a, K, V> {
+        self.iter_mut()
+    }
+}
+
+impl<K, V> Debug for Map<K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut first = true
+        let mut index = 0
+        while index < self.used {
+            let entry = self.entry_at(index)
+            if self.live(index) {
+                formatter.debug_entry(first, "{", false)
+                first = false
+                formatter.write_debug(key_ref(entry))
+                formatter.write_literal(": ")
+                formatter.write_debug(value_ref(entry))
+            }
+            index += 1
+        }
+        formatter.debug_close(!first, "{", "}", false)
+    }
+}
+
+impl<K, V> Clone for Map<K, V> where K: Clone + Hash + PartialEq<K>, V: Clone {
+    fn clone(&self) -> Map<K, V> {
+        let mut out: Map<K, V> = Map::new()
+        let mut index = 0
+        while index < self.used {
+            let entry = self.entry_at(index)
+            if self.live(index) {
+                let old = out.insert(key_ref(entry).clone(), value_ref(entry).clone())
+            }
+            index += 1
+        }
+        out
+    }
+}
+
+impl<K, V> Default for Map<K, V> {
+    fn default() -> Map<K, V> {
+        Map::new()
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for Map<K, V> where K: Hash + PartialEq<K> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = (K, V)> {
+        let mut items: Vec<(K, V)> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<(K, V)>) -> Map<K, V> {
+        let mut map: Map<K, V> = Map::new()
+        for (key, value) in items {
+            map.insert(key, value)
+        }
+        map
+    }
+}
+
+impl<K, V> IntoVec<(K, V)> for Map<K, V> {
+    fn into_vec(self) -> Vec<(K, V)> {
+        let mut iter = self.into_iter()
+        let mut out: Vec<(K, V)> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(pair) => {
+                    out.push(pair)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+impl<K, V> IntoVec<(K, V)> for MapIntoIter<K, V> {
+    fn into_vec(self) -> Vec<(K, V)> {
+        let mut iter = self
+        let mut out: Vec<(K, V)> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(pair) => {
+                    out.push(pair)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+impl<T> Set<T> {
+    /// Remove `value`, saying whether it was a member.
+    pub fn remove<Q>(&mut self, value: &Q) -> bool where Q: ?Sized + Hash, T: PartialEq<Q> {
+        self.map.remove(value).is_some()
+    }
+    /// Keep the members for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
+        self.map.retain(fn(key: &T, _: &mut ()) -> bool { keep(key) })
+    }
+    /// Remove every member.
+    pub fn clear(&mut self) {
+        self.map.clear()
+    }
+    /// The members, in insertion order.
+    pub fn iter(&self) -> Keys<T, ()> {
+        self.map.keys()
+    }
+    /// The members of `self` or `other`, `self`'s first.
+    pub fn union<'a>(&'a self, other: &'a Set<T>) -> Union<'a, T> {
+        Union {
+            first: self.iter(),
+            second: other.iter(),
+            seen: self,
+            first_done: false,
+        }
+    }
+    /// The members of both `self` and `other`.
+    pub fn intersection<'a>(&'a self, other: &'a Set<T>) -> Intersection<'a, T> {
+        Intersection {
+            iter: self.iter(),
+            other,
+        }
+    }
+    /// The members of `self` that `other` lacks.
+    pub fn difference<'a>(&'a self, other: &'a Set<T>) -> Difference<'a, T> {
+        Difference {
+            iter: self.iter(),
+            other,
+        }
+    }
+    /// The members of exactly one of `self` and `other`.
+    pub fn symmetric_difference<'a>(&'a self, other: &'a Set<T>) -> SymmetricDifference<'a, T> {
+        SymmetricDifference {
+            first: self.iter(),
+            second: other.iter(),
+            left: self,
+            right: other,
+            first_done: false,
+        }
+    }
+    /// Whether every member of `self` is in `other`.
+    pub fn is_subset(&self, other: &Set<T>) -> bool where T: Hash + PartialEq<T> {
+        for value in self.iter() {
+            if !other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+    /// Whether `self` and `other` share no member.
+    pub fn is_disjoint(&self, other: &Set<T>) -> bool where T: Hash + PartialEq<T> {
+        for value in self.iter() {
+            if other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl<T> IntoIterator for Set<T> {
+    type Item = T
+    type IntoIter = SetIntoIter<T>
+    fn into_iter(self) -> SetIntoIter<T> {
+        SetIntoIter { inner: self.map.into_iter() }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Set<T> {
+    type Item = &'a T
+    type IntoIter = Keys<'a, T, ()>
+    fn into_iter(self) -> Keys<'a, T, ()> {
+        self.iter()
+    }
+}
+
+/// A `Set` consumed by `into_iter`: it owns the map and yields each member
+/// once, freeing what is left when dropped.
+pub struct SetIntoIter<T> { inner: MapIntoIter<T, ()> }
+
+impl<T> Iterator for SetIntoIter<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+    fn next(&mut self) -> Option<T> {
+        match self.inner.next() {
+            Some((key, _)) => {
+                Some(key)
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+/// The members of one `Set` or another, `self`'s first; see [`Set::union`].
+pub struct Union<'a, T> {
+    first: Keys<'a, T, ()>
+    second: Keys<'a, T, ()>
+    /// The set whose members come first, which the second half checks against.
+    seen: &'a Set<T>
+    first_done: bool
+}
+
+impl<'a, T> Iterator for Union<'a, T> where T: Hash + PartialEq<T> {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (a, _) = self.first.size_hint()
+        let (b, _) = self.second.size_hint()
+        let low = if self.first_done {
+            0
+        } else if a > b {
+            a
+        } else {
+            b
+        }
+        (low, Some(a + b))
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if !self.first_done {
+            match self.first.next() {
+                Some(value) => {
+                    return Some(value)
+                }
+                None => {
+                    self.first_done = true
+                }
+            }
+        }
+        loop {
+            match self.second.next() {
+                Some(value) => {
+                    if !self.seen.contains(value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+/// The members of both sets; see [`Set::intersection`].
+pub struct Intersection<'a, T> {
+    iter: Keys<'a, T, ()>
+    other: &'a Set<T>
+}
+
+impl<'a, T> Iterator for Intersection<'a, T> where T: Hash + PartialEq<T> {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Looser than Rust's, which walks the smaller set.
+        let (a, _) = self.iter.size_hint()
+        let b = self.other.len()
+        (
+            0,
+            Some(
+                if a < b {
+                    a
+                } else {
+                    b
+                },
+            ),
+        )
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        loop {
+            match self.iter.next() {
+                Some(value) => {
+                    if self.other.contains(value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+/// The members of one set that the other lacks; see [`Set::difference`].
+pub struct Difference<'a, T> {
+    iter: Keys<'a, T, ()>
+    other: &'a Set<T>
+}
+
+impl<'a, T> Iterator for Difference<'a, T> where T: Hash + PartialEq<T> {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (_, high) = self.iter.size_hint()
+        (0, high)
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        loop {
+            match self.iter.next() {
+                Some(value) => {
+                    if !self.other.contains(value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+/// The members of exactly one set; see [`Set::symmetric_difference`].
+pub struct SymmetricDifference<'a, T> {
+    first: Keys<'a, T, ()>
+    second: Keys<'a, T, ()>
+    left: &'a Set<T>
+    right: &'a Set<T>
+    first_done: bool
+}
+
+impl<'a, T> Iterator for SymmetricDifference<'a, T> where T: Hash + PartialEq<T> {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (a, _) = self.first.size_hint()
+        let (b, _) = self.second.size_hint()
+        (
+            0,
+            Some(
+                if self.first_done {
+                    b
+                } else {
+                    a + b
+                },
+            ),
+        )
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if !self.first_done {
+            loop {
+                match self.first.next() {
+                    Some(value) => {
+                        if !self.right.contains(value) {
+                            return Some(value)
+                        }
+                    }
+                    None => {
+                        self.first_done = true
+                        break
+                    }
+                }
+            }
+        }
+        loop {
+            match self.second.next() {
+                Some(value) => {
+                    if !self.left.contains(value) {
+                        return Some(value)
+                    }
+                }
+                None => {
+                    return None
+                }
+            }
+        }
+    }
+}
+
+impl<T> Debug for Set<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut first = true
+        for value in self.iter() {
+            formatter.debug_entry(first, "{", false)
+            first = false
+            formatter.write_debug(value)
+        }
+        formatter.debug_close(!first, "{", "}", false)
+    }
+}
+
+impl<T> Clone for Set<T> where T: Clone + Hash + PartialEq<T> {
+    fn clone(&self) -> Set<T> {
+        Set { map: self.map.clone() }
+    }
+}
+
+impl<T> Default for Set<T> {
+    fn default() -> Set<T> {
+        Set::new()
+    }
+}
+
+impl<T> FromIterator<T> for Set<T> where T: Hash + PartialEq<T> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = T> {
+        let mut items: Vec<T> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<T>) -> Set<T> {
+        let mut set: Set<T> = Set::new()
+        for item in items {
+            set.insert(item)
+        }
+        set
+    }
+}
+
+impl<T> IntoVec<T> for Set<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self.into_iter()
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+impl<T> IntoVec<T> for SetIntoIter<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+// ---- VecDeque ----------------------------------------------------------------
+/// A double-ended queue in a ring buffer.
+pub struct VecDeque<T> {
+    pointer: *mut T
+    capacity: usize
+    head: usize
+    len: usize
+}
+
+impl<T> VecDeque<T> {
+    /// An empty queue that has not allocated yet.
+    pub fn new() -> VecDeque<T> {
+        VecDeque {
+            pointer: ptr::null_mut::<T>(),
+            capacity: 0,
+            head: 0,
+            len: 0,
+        }
+    }
+    /// An empty queue with room for `capacity` elements.
+    pub fn with_capacity(capacity: usize) -> VecDeque<T> {
+        let mut queue: VecDeque<T> = VecDeque::new()
+        if capacity > 0 {
+            queue.resize_to(capacity)
+        }
+        queue
+    }
+    /// The number of elements.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// A queue of `items`' elements: an array or a `Vec`.
+    pub fn from<S>(items: S) -> VecDeque<T> where S: Into<VecDeque<T>> {
+        items.into()
+    }
+    /// Moves the first `n` elements to the back; panics when `n > len`.
+    pub fn rotate_left(&mut self, n: usize) {
+        if n > self.len {
+            panic("assertion failed: n <= self.len()")
+        }
+        for _ in 0..n {
+            if let Some(item) = self.pop_front() {
+                self.push_back(item)
+            }
+        }
+    }
+    /// Moves the last `n` elements to the front; panics when `n > len`.
+    pub fn rotate_right(&mut self, n: usize) {
+        if n > self.len {
+            panic("assertion failed: n <= self.len()")
+        }
+        for _ in 0..n {
+            if let Some(item) = self.pop_back() {
+                self.push_front(item)
+            }
+        }
+    }
+    /// Whether there are no elements.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// The number of elements the buffer has room for without growing.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    /// Shrink the buffer toward `min_capacity` elements; it keeps at least
+    /// `len` and never grows.
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        let target = if min_capacity > self.len {
+            min_capacity
+        } else {
+            self.len
+        }
+        if target >= self.capacity {
+            return
+        }
+        if target == 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.pointer as *mut u8,
+                    self.capacity * size_of::<T>(),
+                    align_of::<T>(),
+                )
+            }
+            self.pointer = ptr::null_mut::<T>()
+            self.capacity = 0
+            self.head = 0
+            return
+        }
+        self.resize_to(target)
+    }
+    /// Give back capacity the queue does not use. It may keep some.
+    pub fn shrink_to_fit(&mut self) {
+        self.shrink_to(self.len)
+    }
+    /// The address of the element `logical` places after the front.
+    fn slot(&self, logical: usize) -> *mut T {
+        // `head < capacity` and `logical < capacity`: no overflow.
+        let mut physical = self.head.wrapping_add(logical)
+        if physical >= self.capacity {
+            physical = physical.wrapping_sub(self.capacity)
+        }
+        unsafe {
+            intrinsics::ptr_offset(self.pointer as *const T, physical as isize) as *mut T
+        }
+    }
+    /// Move the elements, in order, into a buffer of `capacity` elements.
+    fn resize_to(&mut self, capacity: usize) {
+        let size = size_of::<T>()
+        let fresh = alloc::alloc(capacity * size, align_of::<T>()) as *mut T
+        let mut index = 0
+        while index < self.len {
+            let to = unsafe {
+                intrinsics::ptr_offset(fresh as *const T, index as isize) as *mut T
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(self.slot(index) as *const T, to, 1)
+            }
+            index += 1
+        }
+        if self.capacity > 0 {
+            unsafe {
+                alloc::dealloc(self.pointer as *mut u8, self.capacity * size, align_of::<T>())
+            }
+        }
+        self.pointer = fresh
+        self.capacity = capacity
+        self.head = 0
+    }
+    fn grow(&mut self) {
+        if self.len == self.capacity {
+            let mut capacity = 4
+            if self.capacity > 0 {
+                capacity = self.capacity * 2
+            }
+            self.resize_to(capacity)
+        }
+    }
+    /// Append `value` at the back.
+    pub fn push_back(&mut self, value: T) {
+        self.grow()
+        unsafe {
+            ptr::write(self.slot(self.len), value)
+        }
+        self.len += 1
+    }
+    /// Prepend `value` at the front.
+    pub fn push_front(&mut self, value: T) {
+        self.grow()
+        if self.head == 0 {
+            self.head = self.capacity - 1
+        } else {
+            self.head -= 1
+        }
+        unsafe {
+            ptr::write(self.slot(0), value)
+        }
+        self.len += 1
+    }
+    /// Remove and return the first element.
+    pub fn pop_front(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
+        let value = unsafe {
+            ptr::read(self.slot(0) as *const T)
+        }
+        self.head += 1
+        if self.head == self.capacity {
+            self.head = 0
+        }
+        self.len -= 1
+        Some(value)
+    }
+    /// Remove and return the last element.
+    pub fn pop_back(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
+        self.len -= 1
+        Some(
+            unsafe {
+                ptr::read(self.slot(self.len) as *const T)
+            },
+        )
+    }
+    /// The element at `index`, counted from the front.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len {
+            return None
+        }
+        Some(
+            unsafe {
+                &*self.slot(index)
+            },
+        )
+    }
+    /// The element at `index`, mutably.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.len {
+            return None
+        }
+        Some(slot_mut(self.slot(index)))
+    }
+    /// The first element.
+    pub fn front(&self) -> Option<&T> {
+        self.get(0)
+    }
+    /// The last element.
+    pub fn back(&self) -> Option<&T> {
+        if self.len == 0 {
+            return None
+        }
+        self.get(self.len - 1)
+    }
+    /// The first element, mutably.
+    pub fn front_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+    /// The last element, mutably.
+    pub fn back_mut(&mut self) -> Option<&mut T> {
+        if self.len == 0 {
+            return None
+        }
+        let last = self.len - 1
+        self.get_mut(last)
+    }
+    /// Drop every element.
+    pub fn clear(&mut self) {
+        let count = self.len
+        self.len = 0
+        for index in 0..count {
+            unsafe {
+                ptr::drop_in_place(self.slot(index))
+            }
+        }
+        self.head = 0
+    }
+    /// The elements in the two slices the ring holds them in (see
+    /// `make_contiguous`): the first runs from the front to the end of
+    /// the buffer, the second from its start. One is empty when the
+    /// elements are not wrapped.
+    pub fn as_slices(&self) -> (&[T], &[T]) {
+        if self.len == 0 {
+            let empty: &[T] = &[]
+            return (empty, empty)
+        }
+        let head_at = self.slot(0) as *const T
+        let first = if self.head + self.len <= self.capacity {
+            self.len
+        } else {
+            self.capacity - self.head
+        }
+        unsafe {
+            (
+                intrinsics::slice_from_raw_parts(head_at, first),
+                intrinsics::slice_from_raw_parts(self.pointer as *const T, self.len - first),
+            )
+        }
+    }
+    /// Rearranges the buffer so the elements sit in one slice, and gives
+    /// that slice mutably: afterwards `as_slices` puts everything in the
+    /// first slice.
+    pub fn make_contiguous(&mut self) -> &mut [T] {
+        if self.len > 0 && self.head != 0 {
+            if self.head + self.len <= self.capacity {
+                // Not wrapped, just offset: rotate the spare room to the
+                // front. The head region and the gap do not overlap here
+                // (`head + len <= capacity`), so the copy is plain; the
+                // gap aliases nothing live.
+                let size = size_of::<T>()
+                let gap = self.pointer as *mut u8
+                unsafe {
+                    ptr::copy(self.slot(0) as *const u8, gap, self.len * size)
+                }
+            } else {
+                // Wrapped: rotate the head region to the back in place
+                // (the queue is full or nearly, so there may be no free
+                // slot to copy through). Reversing the whole buffer,
+                // then its two parts, is a left rotation by `head`.
+                let whole = unsafe {
+                    intrinsics::slice_from_raw_parts_mut(self.pointer, self.capacity)
+                }
+                whole.reverse()
+                let first = unsafe {
+                    intrinsics::slice_from_raw_parts_mut(self.pointer, self.capacity - self.head)
+                }
+                first.reverse()
+                let rest = unsafe {
+                    intrinsics::slice_from_raw_parts_mut(
+                        intrinsics::ptr_offset(
+                            self.pointer as *const T,
+                            (self.capacity - self.head) as isize,
+                        ) as *mut T,
+                        self.head,
+                    )
+                }
+                rest.reverse()
+            }
+            self.head = 0
+        }
+        if self.capacity == 0 {
+            // No allocation: an empty slice at a dangling pointer.
+            unsafe {
+                intrinsics::slice_from_raw_parts_mut(self.pointer, 0)
+            }
+        } else {
+            unsafe {
+                intrinsics::slice_from_raw_parts_mut(self.pointer, self.len)
+            }
+        }
+    }
+    /// The elements, front to back.
+    pub fn iter(&self) -> IterDeque<T> {
+        IterDeque {
+            queue: self,
+            front: 0,
+            back: self.len,
+        }
+    }
+    /// The elements, mutably, front to back.
+    pub fn iter_mut(&mut self) -> IterMutDeque<T> {
+        let back = self.len
+        IterMutDeque {
+            queue: self,
+            front: 0,
+            back,
+        }
+    }
+    /// Whether `value` is one of the elements.
+    pub fn contains(&self, value: &T) -> bool where T: PartialEq<T> {
+        let mut index = 0
+        while index < self.len {
+            if unsafe {
+                (*self.slot(index)).eq(value)
+            } {
+                return true
+            }
+            index += 1
+        }
+        false
+    }
+    /// Insert `value` at `index`, shifting the later elements back; panics
+    /// when `index > len`.
+    #[track_caller]
+    pub fn insert(&mut self, index: usize, value: T) {
+        if index > self.len {
+            insert_oob(index, self.len)
+        }
+        self.grow()
+        let mut at = self.len
+        while at > index {
+            unsafe {
+                ptr::write(self.slot(at), ptr::read(self.slot(at - 1) as *const T))
+            }
+            at -= 1
+        }
+        unsafe {
+            ptr::write(self.slot(index), value)
+        }
+        self.len += 1
+    }
+    /// Remove and return the element at `index`, shifting the later ones
+    /// forward; `None` when `index >= len`.
+    pub fn remove(&mut self, index: usize) -> Option<T> {
+        if index >= self.len {
+            return None
+        }
+        let value = unsafe {
+            ptr::read(self.slot(index) as *const T)
+        }
+        let mut at = index
+        while at + 1 < self.len {
+            unsafe {
+                ptr::write(self.slot(at), ptr::read(self.slot(at + 1) as *const T))
+            }
+            at += 1
+        }
+        self.len -= 1
+        Some(value)
+    }
+    /// Swap the elements at `a` and `b`; panics when either is past `len`.
+    #[track_caller]
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if a >= self.len || b >= self.len {
+            let bad = if a >= self.len {
+                a
+            } else {
+                b
+            }
+            index_oob(bad, self.len)
+        }
+        if a != b {
+            mem::swap(slot_mut(self.slot(a)), slot_mut(self.slot(b)))
+        }
+    }
+    /// Binary search a queue in ascending order; `Ok(index)` or `Err(where
+    /// it belongs)`.
+    pub fn binary_search(&self, value: &T) -> Result<usize, usize> where T: Ord {
+        let mut low = 0
+        let mut high = self.len
+        while low < high {
+            let middle = low + (high - low) / 2
+            let item: &T = unsafe {
+                &*self.slot(middle)
+            }
+            match item.cmp(value) {
+                Ordering::Less => {
+                    low = middle + 1
+                }
+                Ordering::Greater => {
+                    high = middle
+                }
+                Ordering::Equal => {
+                    return Ok(middle)
+                }
+            }
+        }
+        Err(low)
+    }
+    /// Keep the elements for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
+        // As Rust: swap the kept ones forward, then truncate. A panicking
+        // `keep` leaves every element in the queue.
+        let mut kept = 0
+        let mut index = 0
+        while index < self.len {
+            let wanted = {
+                let element: &T = unsafe {
+                    &*self.slot(index)
+                }
+                keep(element)
+            }
+            if wanted {
+                if kept != index {
+                    self.swap(kept, index)
+                }
+                kept += 1
+            }
+            index += 1
+        }
+        self.truncate(kept)
+    }
+    /// Keep the first `len` elements and drop the rest.
+    pub fn truncate(&mut self, len: usize) {
+        if self.len <= len {
+            return
+        }
+        // Rust order: front to back; `len` is set first, as a panic safeguard.
+        let end = self.len
+        self.len = len
+        let mut index = len
+        while index < end {
+            unsafe {
+                ptr::drop_in_place(self.slot(index))
+            }
+            index += 1
+        }
+    }
+    /// Grow to `len` with clones of `value`, or drop the elements past it.
+    pub fn resize(&mut self, len: usize, value: T) where T: Clone {
+        self.truncate(len)
+        while self.len < len {
+            self.push_back(value.clone())
+        }
+    }
+    /// Remove the elements in `range` and give them back, in order:
+    /// `q.drain(..2)`, `q.drain(1..)`, `q.drain(..)`. The ones not taken are
+    /// dropped, front to back, with the iterator.
+    #[track_caller]
+    pub fn drain<'a, R>(&'a mut self, range: R) -> Drain<'a, T> where R: SliceRange {
+        let (start, end) = range.bounds(self.len)
+        if start > end || end > self.len {
+            range_oob(start, end, self.len)
+        }
+        let count = end - start
+        let mut out: Vec<T> = Vec::with_capacity(count)
+        if count > 0 {
+            let mut at = start
+            while at < end {
+                out.push(
+                    unsafe {
+                        ptr::read(self.slot(at) as *const T)
+                    },
+                )
+                at += 1
+            }
+            if start < self.len - end {
+                // The front part is the shorter: slide it up over the gap.
+                let mut from = start
+                while from > 0 {
+                    from -= 1
+                    unsafe {
+                        ptr::write(self.slot(from + count), ptr::read(self.slot(from) as *const T))
+                    }
+                }
+                self.head += count
+                if self.head >= self.capacity {
+                    self.head -= self.capacity
+                }
+            } else {
+                let mut from = end
+                while from < self.len {
+                    unsafe {
+                        ptr::write(self.slot(from - count), ptr::read(self.slot(from) as *const T))
+                    }
+                    from += 1
+                }
+            }
+            self.len -= count
+        }
+        Drain::new(out.into_iter())
+    }
+}
+
+/// A reference to the element at `pointer`, tied to no borrow.
+fn slot_mut<'a, T>(pointer: *mut T) -> &'a mut T {
+    unsafe {
+        &mut *pointer
+    }
+}
+
+impl<T> IndexMut<usize> for VecDeque<T> {
+    #[track_caller]
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        if index >= self.len {
+            index_oob(index, self.len)
+        }
+        slot_mut(self.slot(index))
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for VecDeque<T> {
+    fn drop(&mut self) {
+        // If an element's drop panics, `rest` drops the later ones
+        // and frees the buffer.
+        let mut rest = DequeRest::<T> {
+            pointer: self.pointer,
+            capacity: self.capacity,
+            head: self.head,
+            index: 0,
+            len: self.len,
+        }
+        rest.drop_elements()
+    }
+}
+
+/// What is left of a queue being dropped.
+struct DequeRest<T> {
+    pointer: *mut T
+    capacity: usize
+    head: usize
+    index: usize
+    len: usize
+}
+
+impl<T> DequeRest<T> {
+    fn drop_elements(&mut self) {
+        while intrinsics::needs_drop::<T>() && self.index < self.len {
+            let at = self.index
+            self.index = at.wrapping_add(1)
+            // `head < capacity` and `at < capacity`: no overflow.
+            let mut physical = self.head.wrapping_add(at)
+            if physical >= self.capacity {
+                physical = physical.wrapping_sub(self.capacity)
+            }
+            unsafe {
+                ptr::drop_in_place(
+                    intrinsics::ptr_offset(self.pointer as *const T, physical as isize) as *mut T,
+                )
+            }
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for DequeRest<T> {
+    fn drop(&mut self) {
+        self.drop_elements()
+        if self.capacity > 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.pointer as *mut u8,
+                    self.capacity.wrapping_mul(size_of::<T>()),
+                    align_of::<T>(),
+                )
+            }
+        }
+    }
+}
+
+impl<T> Index<usize> for VecDeque<T> {
+    type Output = T
+    #[track_caller]
+    fn index(&self, index: usize) -> &T {
+        if index >= self.len {
+            index_oob(index, self.len)
+        }
+        unsafe {
+            &*self.slot(index)
+        }
+    }
+}
+
+impl<T> IntoIterator for VecDeque<T> {
+    type Item = T
+    type IntoIter = VecDequeIntoIter<T>
+    fn into_iter(self) -> VecDequeIntoIter<T> {
+        VecDequeIntoIter { queue: self }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a VecDeque<T> {
+    type Item = &'a T
+    type IntoIter = IterDeque<'a, T>
+    fn into_iter(self) -> IterDeque<'a, T> {
+        self.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut VecDeque<T> {
+    type Item = &'a mut T
+    type IntoIter = IterMutDeque<'a, T>
+    fn into_iter(self) -> IterMutDeque<'a, T> {
+        self.iter_mut()
+    }
+}
+
+/// A `VecDeque` consumed by `into_iter`: it owns the ring and pops from the
+/// front, so the rest is freed by the queue's own drop.
+pub struct VecDequeIntoIter<T> { queue: VecDeque<T> }
+
+impl<T> Iterator for VecDequeIntoIter<T> {
+    type Item = T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.queue.len()
+        (left, Some(left))
+    }
+    fn next(&mut self) -> Option<T> {
+        // `pop_front` decrements `len`, so the queue's drop sees only what is
+        // still here and never frees a value twice.
+        self.queue.pop_front()
+    }
+}
+
+/// The elements of a `VecDeque`, front to back, from either end.
+pub struct IterDeque<'a, T> {
+    queue: &'a VecDeque<T>
+    /// The next element from the front.
+    front: usize
+    /// One past the next element from the back.
+    back: usize
+}
+
+impl<'a, T> Iterator for IterDeque<'a, T> {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.front >= self.back {
+            return None
+        }
+        let at = self.front
+        self.front += 1
+        Some(
+            unsafe {
+                &*self.queue.slot(at)
+            },
+        )
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for IterDeque<'a, T> {
+    fn next_back(&mut self) -> Option<&'a T> {
+        if self.front >= self.back {
+            return None
+        }
+        self.back -= 1
+        Some(
+            unsafe {
+                &*self.queue.slot(self.back)
+            },
+        )
+    }
+}
+
+impl<'a, T> ExactSizeIterator for IterDeque<'a, T> {
+    fn len(&self) -> usize {
+        self.back - self.front
+    }
+}
+
+/// The elements of a `VecDeque`, mutably, front to back, from either end.
+pub struct IterMutDeque<'a, T> {
+    queue: &'a mut VecDeque<T>
+    /// The next element from the front.
+    front: usize
+    /// One past the next element from the back.
+    back: usize
+}
+
+impl<'a, T> Iterator for IterMutDeque<'a, T> {
+    type Item = &'a mut T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<&'a mut T> {
+        if self.front >= self.back {
+            return None
+        }
+        let at = self.front
+        self.front += 1
+        Some(slot_mut(self.queue.slot(at)))
+    }
+}
+
+impl<'a, T> DoubleEndedIterator for IterMutDeque<'a, T> {
+    fn next_back(&mut self) -> Option<&'a mut T> {
+        if self.front >= self.back {
+            return None
+        }
+        self.back -= 1
+        Some(slot_mut(self.queue.slot(self.back)))
+    }
+}
+
+impl<'a, T> ExactSizeIterator for IterMutDeque<'a, T> {
+    fn len(&self) -> usize {
+        self.back - self.front
+    }
+}
+
+impl<T> Debug for VecDeque<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut index = 0
+        while index < self.len {
+            formatter.debug_entry(index == 0, "[", false)
+            formatter.write_debug(
+                unsafe {
+                    &*self.slot(index)
+                },
+            )
+            index += 1
+        }
+        formatter.debug_close(index > 0, "[", "]", false)
+    }
+}
+
+impl<T> Clone for VecDeque<T> where T: Clone {
+    fn clone(&self) -> VecDeque<T> {
+        let mut out: VecDeque<T> = VecDeque::new()
+        let mut index = 0
+        while index < self.len {
+            out.push_back(
+                unsafe {
+                    (*self.slot(index)).clone()
+                },
+            )
+            index += 1
+        }
+        out
+    }
+}
+
+impl<T> Default for VecDeque<T> {
+    fn default() -> VecDeque<T> {
+        VecDeque::new()
+    }
+}
+
+impl<T> PartialEq<VecDeque<T>> for VecDeque<T> where T: PartialEq<T> {
+    fn eq(&self, other: &VecDeque<T>) -> bool {
+        if self.len != other.len {
+            return false
+        }
+        let mut index = 0
+        while index < self.len {
+            let same = unsafe {
+                (*self.slot(index)).eq(&*other.slot(index))
+            }
+            if !same {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+}
+
+impl<T> FromIterator<T> for VecDeque<T> {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = T> {
+        let mut items: Vec<T> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<T>) -> VecDeque<T> {
+        let mut queue: VecDeque<T> = VecDeque::new()
+        for item in items {
+            queue.push_back(item)
+        }
+        queue
+    }
+}
+
+impl<T> IntoVec<T> for VecDeque<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self.into_iter()
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+impl<T> IntoVec<T> for VecDequeIntoIter<T> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next() {
+                Some(value) => {
+                    out.push(value)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+// ---- BTreeMap ----------------------------------------------------------------
+/// The most entries one chunk of a `BTreeMap` holds.
+const BTREE_CHUNK: usize = 64
+
+/// A map ordered by key: a sorted run of sorted chunks of at most
+/// `BTREE_CHUNK` entries, so `insert` and `remove` shift one chunk.
+pub struct BTreeMap<K, V> {
+    chunks: Vec<BTreeChunk<K, V>>
+    len: usize
+}
+
+/// One non-empty, sorted chunk of a `BTreeMap`.
+struct BTreeChunk<K, V> {
+    keys: Vec<K>
+    values: Vec<V>
+}
+
+impl<K, V> BTreeChunk<K, V> {
+    /// `Ok(offset)` of `key`, or `Err(offset)` it would be inserted at.
+    fn search_by<Q>(&self, key: &Q) -> Result<usize, usize> where Q: ?Sized, K: PartialOrd<Q> {
+        let keys = self.keys.as_slice()
+        let mut low = 0
+        let mut high = keys.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            match keys[middle].partial_cmp(key) {
+                Some(Ordering::Less) => {
+                    low = middle + 1
+                }
+                Some(Ordering::Equal) => {
+                    return Ok(middle)
+                }
+                _ => {
+                    high = middle
+                }
+            }
+        }
+        Err(low)
+    }
+}
+
+impl<K, V> Clone for BTreeChunk<K, V> where K: Clone, V: Clone {
+    fn clone(&self) -> BTreeChunk<K, V> {
+        BTreeChunk {
+            keys: self.keys.clone(),
+            values: self.values.clone(),
+        }
+    }
+}
+
+/// The positions `(chunk, offset)` of a `BTreeMap` from the front
+/// one up to the back one (exclusive), `left` of them.
+struct BTreeSpan {
+    front_chunk: usize
+    front_at: usize
+    back_chunk: usize
+    back_at: usize
+    left: usize
+}
+
+impl BTreeSpan {
+    /// Take the front position.
+    fn next_front<K, V>(&mut self, chunks: &[BTreeChunk<K, V>]) -> Option<(usize, usize)> {
+        if self.left == 0 {
+            return None
+        }
+        self.left -= 1
+        let at = (self.front_chunk, self.front_at)
+        self.front_at += 1
+        if self.front_at == chunks[self.front_chunk].keys.len() {
+            self.front_chunk += 1
+            self.front_at = 0
+        }
+        Some(at)
+    }
+    /// Take the back position.
+    fn next_back<K, V>(&mut self, chunks: &[BTreeChunk<K, V>]) -> Option<(usize, usize)> {
+        if self.left == 0 {
+            return None
+        }
+        self.left -= 1
+        if self.back_at == 0 {
+            self.back_chunk -= 1
+            self.back_at = chunks[self.back_chunk].keys.len()
+        }
+        self.back_at -= 1
+        Some((self.back_chunk, self.back_at))
+    }
+}
+
+/// The key and value at `(chunk, at)`, tied to no borrow; a mutable
+/// iterator hands each position out once.
+fn btree_pair<'a, K, V>(chunks: *mut BTreeChunk<K, V>, chunk: usize, at: usize) -> (
+    &'a K,
+    &'a mut V,
+) {
+    unsafe {
+        let entry = intrinsics::ptr_offset(chunks as *const BTreeChunk<K, V>, chunk as isize)
+        let key = intrinsics::ptr_offset((*entry).keys.as_ptr(), at as isize)
+        let value = intrinsics::ptr_offset((*entry).values.as_ptr(), at as isize) as *mut V
+        (&*key, &mut *value)
+    }
+}
+
+impl<K, V> BTreeMap<K, V> {
+    /// An empty map.
+    pub fn new() -> BTreeMap<K, V> {
+        BTreeMap {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+    /// The number of entries.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// Remove every entry.
+    pub fn clear(&mut self) {
+        self.len = 0
+        self.chunks.clear()
+    }
+    /// The chunk `key` belongs in: the first whose last key is not below it,
+    /// or `chunks.len()` when it is past them all.
+    fn chunk_of<Q>(&self, key: &Q) -> usize where Q: ?Sized, K: PartialOrd<Q> {
+        let chunks = self.chunks.as_slice()
+        let mut low = 0
+        let mut high = chunks.len()
+        while low < high {
+            let middle = low + (high - low) / 2
+            let keys = chunks[middle].keys.as_slice()
+            let last: &K = &keys[keys.len() - 1]
+            match last.partial_cmp(key) {
+                Some(Ordering::Less) => {
+                    low = middle + 1
+                }
+                _ => {
+                    high = middle
+                }
+            }
+        }
+        low
+    }
+    /// `Ok((chunk, offset))` of `key`, or `Err` of where it would be inserted;
+    /// past every entry is `Err((chunks.len(), 0))`.
+    fn search_by<Q>(&self, key: &Q) -> Result<(usize, usize), (usize, usize)> where Q: ?Sized,
+        K: PartialOrd<Q> {
+        let chunk = self.chunk_of(key)
+        if chunk == self.chunks.len() {
+            return Err((chunk, 0))
+        }
+        match self.chunks.as_slice()[chunk].search_by(key) {
+            Ok(at) => {
+                Ok((chunk, at))
+            }
+            Err(at) => {
+                Err((chunk, at))
+            }
+        }
+    }
+    /// `search_by` with the key's own order.
+    fn search(&self, key: &K) -> Result<(usize, usize), (usize, usize)> where K: Ord {
+        self.search_by(key)
+    }
+    /// The position after `(chunk, at)`.
+    fn after(&self, chunk: usize, at: usize) -> (usize, usize) {
+        if at + 1 == self.chunks.as_slice()[chunk].keys.len() {
+            (chunk + 1, 0)
+        } else {
+            (chunk, at + 1)
+        }
+    }
+    /// The value at `(chunk, at)`, as an entry hands it out.
+    fn value_ptr(&self, chunk: usize, at: usize) -> *mut V {
+        unsafe {
+            intrinsics::ptr_offset(
+                self.chunks.as_slice()[chunk].values.as_ptr(),
+                at as isize,
+            ) as *mut V
+        }
+    }
+    /// Put `key` at `place` (from `search`), splitting a full chunk first;
+    /// returns where it ended up.
+    fn insert_at(&mut self, place: (usize, usize), key: K, value: V) -> (usize, usize) {
+        let (mut chunk, mut at) = place
+        let count = self.chunks.len()
+        if chunk == count {
+            // Past every entry: the last chunk's end, or a new chunk.
+            if count > 0 && self.chunks.as_slice()[count - 1].keys.len() < BTREE_CHUNK {
+                chunk = count - 1
+                at = self.chunks.as_slice()[chunk].keys.len()
+            } else {
+                self.chunks.push(
+                    BTreeChunk {
+                        keys: Vec::new(),
+                        values: Vec::new(),
+                    },
+                )
+                at = 0
+            }
+        } else if self.chunks.as_slice()[chunk].keys.len() == BTREE_CHUNK {
+            let half = BTREE_CHUNK / 2
+            let tail = {
+                let full = &mut self.chunks.as_mut_slice()[chunk]
+                BTreeChunk {
+                    keys: full.keys.split_off(half),
+                    values: full.values.split_off(half),
+                }
+            }
+            self.chunks.insert(chunk + 1, tail)
+            if at > half {
+                chunk += 1
+                at -= half
+            }
+        }
+        let target = &mut self.chunks.as_mut_slice()[chunk]
+        target.keys.insert(at, key)
+        target.values.insert(at, value)
+        self.len += 1
+        (chunk, at)
+    }
+    /// Take the entry at `(chunk, at)` out, dropping a chunk it empties and
+    /// folding a small one into a neighbour with room.
+    fn remove_at(&mut self, chunk: usize, at: usize) -> (K, V) {
+        let target = &mut self.chunks.as_mut_slice()[chunk]
+        let key = target.keys.remove(at)
+        let value = target.values.remove(at)
+        let left = target.keys.len()
+        self.len -= 1
+        if left == 0 {
+            self.chunks.remove(chunk)
+        } else if left < BTREE_CHUNK / 4 {
+            self.fold(chunk, left)
+        }
+        (key, value)
+    }
+    /// Merge chunk `chunk` (`left` entries) with a neighbour they fit in.
+    fn fold(&mut self, chunk: usize, left: usize) {
+        let count = self.chunks.len()
+        let into = if chunk + 1 < count &&
+            left + self.chunks.as_slice()[chunk + 1].keys.len() <= BTREE_CHUNK {
+            chunk
+        } else if chunk > 0 && left + self.chunks.as_slice()[chunk - 1].keys.len() <= BTREE_CHUNK {
+            chunk - 1
+        } else {
+            return
+        }
+        let next = self.chunks.remove(into + 1)
+        let target = &mut self.chunks.as_mut_slice()[into]
+        for key in next.keys {
+            target.keys.push(key)
+        }
+        for value in next.values {
+            target.values.push(value)
+        }
+    }
+    /// Every position, front to back.
+    fn whole(&self) -> BTreeSpan {
+        BTreeSpan {
+            front_chunk: 0,
+            front_at: 0,
+            back_chunk: self.chunks.len(),
+            back_at: 0,
+            left: self.len,
+        }
+    }
+    /// The positions from `low` up to `high`.
+    fn span(&self, low: (usize, usize), high: (usize, usize)) -> BTreeSpan {
+        // Past a chunk's last key is the next chunk's first. Only an `Ord`
+        // that contradicts itself finds such a place.
+        let mut low = low
+        if low.0 < self.chunks.len() && low.1 == self.chunks.as_slice()[low.0].keys.len() {
+            low = (low.0 + 1, 0)
+        }
+        let mut left = 0
+        if low.0 < high.0 || (low.0 == high.0 && low.1 < high.1) {
+            let mut chunk = low.0
+            while chunk < high.0 {
+                left += self.chunks.as_slice()[chunk].keys.len()
+                chunk += 1
+            }
+            left = left + high.1 - low.1
+        }
+        BTreeSpan {
+            front_chunk: low.0,
+            front_at: low.1,
+            back_chunk: high.0,
+            back_at: high.1,
+            left,
+        }
+    }
+    /// The keys and values as two vectors, in key order.
+    fn into_vecs(self) -> (Vec<K>, Vec<V>) {
+        let mut keys: Vec<K> = Vec::with_capacity(self.len)
+        let mut values: Vec<V> = Vec::with_capacity(self.len)
+        for chunk in self.chunks {
+            for key in chunk.keys {
+                keys.push(key)
+            }
+            for value in chunk.values {
+                values.push(value)
+            }
+        }
+        (keys, values)
+    }
+    /// The value stored for `key`. A key may be looked up by any type it
+    /// orders against: a `BTreeMap<String, V>` by `&str`.
+    pub fn get<Q>(&self, key: &Q) -> Option<&V> where Q: ?Sized, K: PartialOrd<Q> {
+        match self.search_by(key) {
+            Ok((chunk, at)) => {
+                self.chunks.as_slice()[chunk].values.get(at)
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    /// The value stored for `key`, mutably.
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V> where Q: ?Sized, K: PartialOrd<Q> {
+        match self.search_by(key) {
+            Ok((chunk, at)) => {
+                self.chunks.as_mut_slice()[chunk].values.get_mut(at)
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    /// Whether `key` has a value.
+    pub fn contains_key<Q>(&self, key: &Q) -> bool where Q: ?Sized, K: PartialOrd<Q> {
+        self.search_by(key).is_ok()
+    }
+    /// Store `value` under `key`, returning the value it replaced.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> where K: Ord {
+        // An append to a last chunk with room: one comparison, two pushes.
+        if let Some(last) = self.chunks.last_mut() {
+            let count = last.keys.len()
+            if count < BTREE_CHUNK && last.keys.as_slice()[count - 1].cmp(&key) == Ordering::Less {
+                last.keys.push(key)
+                last.values.push(value)
+                self.len += 1
+                return None
+            }
+        }
+        match self.search(&key) {
+            Ok((chunk, at)) => {
+                Some(
+                    mem::replace(
+                        &mut self.chunks.as_mut_slice()[chunk].values.as_mut_slice()[at],
+                        value,
+                    ),
+                )
+            }
+            Err(place) => {
+                self.insert_at(place, key, value)
+                None
+            }
+        }
+    }
+    /// Take out the entries from `key` on, as a map of their own.
+    pub fn split_off<Q>(&mut self, key: &Q) -> BTreeMap<K, V> where Q: ?Sized, K: PartialOrd<Q> {
+        let (chunk, at) = match self.search_by(key) {
+            Ok(place) => place
+            Err(place) => place
+        }
+        let mut tail: Vec<BTreeChunk<K, V>> = Vec::new()
+        let mut whole = chunk
+        if at > 0 {
+            // `key` lands inside this chunk: its end starts the new map.
+            let cut = &mut self.chunks.as_mut_slice()[chunk]
+            // An `Ord` that contradicts itself can land past the end.
+            if at < cut.keys.len() {
+                tail.push(
+                    BTreeChunk {
+                        keys: cut.keys.split_off(at),
+                        values: cut.values.split_off(at),
+                    },
+                )
+            }
+            whole += 1
+        }
+        tail.append(&mut self.chunks.split_off(whole))
+        let mut moved = 0
+        for part in tail.iter() {
+            moved += part.keys.len()
+        }
+        self.len -= moved
+        BTreeMap {
+            chunks: tail,
+            len: moved,
+        }
+    }
+    /// Remove the value stored for `key`.
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V> where Q: ?Sized, K: PartialOrd<Q> {
+        match self.search_by(key) {
+            Ok((chunk, at)) => {
+                let (removed, value) = self.remove_at(chunk, at)
+                Some(value)
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    /// The smallest key and its value.
+    pub fn first_key_value(&self) -> Option<(&K, &V)> {
+        let chunk = self.chunks.first()?
+        Some((&chunk.keys.as_slice()[0], &chunk.values.as_slice()[0]))
+    }
+    /// The largest key and its value.
+    pub fn last_key_value(&self) -> Option<(&K, &V)> {
+        let chunk = self.chunks.last()?
+        let last = chunk.keys.len() - 1
+        Some((&chunk.keys.as_slice()[last], &chunk.values.as_slice()[last]))
+    }
+    /// Remove and return the smallest entry.
+    pub fn pop_first(&mut self) -> Option<(K, V)> {
+        if self.len == 0 {
+            return None
+        }
+        Some(self.remove_at(0, 0))
+    }
+    /// Remove and return the largest entry.
+    pub fn pop_last(&mut self) -> Option<(K, V)> {
+        if self.len == 0 {
+            return None
+        }
+        let chunk = self.chunks.len() - 1
+        let at = self.chunks.as_slice()[chunk].keys.len() - 1
+        Some(self.remove_at(chunk, at))
+    }
+    /// The keys, in order.
+    pub fn keys(&self) -> BTreeKeys<K, V> {
+        BTreeKeys {
+            map: self,
+            span: self.whole(),
+        }
+    }
+    /// The keys by value, in order.
+    pub fn into_keys(self) -> BTreeIntoKeys<K, V> {
+        let (keys, values) = self.into_vecs()
+        BTreeIntoKeys {
+            inner: keys.into_iter(),
+            other: values.into_iter(),
+        }
+    }
+    /// The values by value, in key order.
+    pub fn into_values(self) -> BTreeIntoValues<K, V> {
+        let (keys, values) = self.into_vecs()
+        BTreeIntoValues {
+            inner: values.into_iter(),
+            other: keys.into_iter(),
+        }
+    }
+    /// The values, in key order.
+    pub fn values(&self) -> BTreeValues<K, V> {
+        BTreeValues {
+            map: self,
+            span: self.whole(),
+        }
+    }
+    /// The values, mutably, in key order.
+    pub fn values_mut(&mut self) -> BTreeValuesMut<K, V> {
+        let span = self.whole()
+        BTreeValuesMut {
+            chunks: self.chunks.as_mut_slice(),
+            span,
+        }
+    }
+    /// The keys and values, in key order.
+    pub fn iter(&self) -> BTreeIter<K, V> {
+        BTreeIter {
+            map: self,
+            span: self.whole(),
+        }
+    }
+    /// The keys and mutable values, in key order.
+    pub fn iter_mut(&mut self) -> BTreeIterMut<K, V> {
+        let span = self.whole()
+        BTreeIterMut {
+            chunks: self.chunks.as_mut_slice(),
+            span,
+        }
+    }
+    /// The positions `range` covers, found by bisection. Panics, as Rust,
+    /// when the start is past the end.
+    #[track_caller]
+    fn range_span<Q, R>(
+        &self,
+        range: &R,
+    ) -> BTreeSpan where Q: ?Sized, K: PartialOrd<Q>, Q: PartialOrd<Q>, R: RangeBounds<Q> {
+        let start = range.start_bound()
+        let end = range.end_bound()
+        if let (Some(a), Some(b)) = (bound_value(start), bound_value(end)) {
+            match a.partial_cmp(b) {
+                Some(Ordering::Greater) => {
+                    panic("range start is greater than range end in BTreeMap")
+                }
+                Some(Ordering::Equal) => {
+                    if bound_excluded(start) && bound_excluded(end) {
+                        panic("range start and end are equal and excluded in BTreeMap")
+                    }
+                }
+                _ => {}
+            }
+        }
+        let low = match start {
+            Bound::Unbounded => {
+                (0, 0)
+            }
+            Bound::Included(key) => {
+                match self.search_by(key) {
+                    Ok(at) => {
+                        at
+                    }
+                    Err(at) => {
+                        at
+                    }
+                }
+            }
+            Bound::Excluded(key) => {
+                match self.search_by(key) {
+                    Ok((chunk, at)) => {
+                        self.after(chunk, at)
+                    }
+                    Err(at) => {
+                        at
+                    }
+                }
+            }
+        }
+        let high = match end {
+            Bound::Unbounded => {
+                (self.chunks.len(), 0)
+            }
+            Bound::Included(key) => {
+                match self.search_by(key) {
+                    Ok((chunk, at)) => {
+                        self.after(chunk, at)
+                    }
+                    Err(at) => {
+                        at
+                    }
+                }
+            }
+            Bound::Excluded(key) => {
+                match self.search_by(key) {
+                    Ok(at) => {
+                        at
+                    }
+                    Err(at) => {
+                        at
+                    }
+                }
+            }
+        }
+        self.span(low, high)
+    }
+    /// The entries whose keys lie in `range`, in key order: `m.range(2..)`,
+    /// `m.range(..=5)`. A `String` key may be ranged by `str` bounds.
+    #[track_caller]
+    pub fn range<Q, R>(&self, range: R) -> BTreeIter<K, V> where Q: ?Sized, K: PartialOrd<Q>,
+        Q: PartialOrd<Q>, R: RangeBounds<Q> {
+        BTreeIter {
+            map: self,
+            span: self.range_span(&range),
+        }
+    }
+    /// The entries whose keys lie in `range`, with mutable values.
+    #[track_caller]
+    pub fn range_mut<Q, R>(&mut self, range: R) -> BTreeIterMut<K, V> where K: PartialOrd<Q>,
+        Q: PartialOrd<Q>, R: RangeBounds<Q> {
+        let span = self.range_span(&range)
+        BTreeIterMut {
+            chunks: self.chunks.as_mut_slice(),
+            span,
+        }
+    }
+    /// The entry for `key`, to read or fill in place.
+    pub fn entry(&mut self, key: K) -> BTreeEntry<K, V> where K: Ord {
+        BTreeEntry {
+            map: self,
+            key,
+        }
+    }
+}
+
+/// The value a bound holds, if it holds one.
+fn bound_value<T>(bound: Bound<&T>) -> Option<&T> where T: ?Sized {
+    match bound {
+        Bound::Included(value) => {
+            Some(value)
+        }
+        Bound::Excluded(value) => {
+            Some(value)
+        }
+        Bound::Unbounded => {
+            None
+        }
+    }
+}
+
+fn bound_excluded<T>(bound: Bound<&T>) -> bool where T: ?Sized {
+    match bound {
+        Bound::Excluded(_) => {
+            true
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// A view of one key of a `BTreeMap`.
+pub struct BTreeEntry<'a, K, V> {
+    map: &'a mut BTreeMap<K, V>
+    key: K
+}
+
+impl<'a, K, V> BTreeEntry<'a, K, V> {
+    /// The key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+    /// The entry's value, inserting what `make` returns first when there is none.
+    fn place<F>(self, make: F) -> &'a mut V where K: Ord, F: FnOnce() -> V {
+        let map = self.map
+        let key = self.key
+        let found = unsafe {
+            (*map).search(&key)
+        }
+        let (chunk, at) = match found {
+            Ok(place) => {
+                place
+            }
+            Err(place) => {
+                let value = make()
+                unsafe {
+                    (*map).insert_at(place, key, value)
+                }
+            }
+        }
+        unsafe {
+            &mut *(*map).value_ptr(chunk, at)
+        }
+    }
+    /// The value, putting `default` there first when there is none.
+    pub fn or_insert(self, default: V) -> &'a mut V where K: Ord {
+        self.place(move fn() -> V { default })
+    }
+    /// The value, putting what `make` returns there first when there is none.
+    pub fn or_insert_with<F>(self, make: F) -> &'a mut V where K: Ord, F: FnOnce() -> V {
+        self.place(make)
+    }
+    /// The value, putting `V::default()` there first when there is none.
+    pub fn or_default(self) -> &'a mut V where K: Ord, V: Default {
+        let map = self.map
+        let key = self.key
+        let found = unsafe {
+            (*map).search(&key)
+        }
+        let (chunk, at) = match found {
+            Ok(place) => {
+                place
+            }
+            Err(place) => {
+                unsafe {
+                    (*map).insert_at(place, key, default_value())
+                }
+            }
+        }
+        unsafe {
+            &mut *(*map).value_ptr(chunk, at)
+        }
+    }
+    /// Run `f` on the value when there is one.
+    pub fn and_modify<F>(self, f: F) -> BTreeEntry<'a, K, V> where K: Ord, F: FnOnce(&mut V) {
+        let map = self.map
+        let key = self.key
+        let found = unsafe {
+            (*map).search(&key)
+        }
+        if let Ok((chunk, at)) = found {
+            f(
+                slot_mut(
+                    unsafe {
+                        (*map).value_ptr(chunk, at)
+                    },
+                ),
+            )
+        }
+        BTreeEntry {
+            map,
+            key,
+        }
+    }
+}
+
+impl<K, V, Q> Index<&Q> for BTreeMap<K, V> where K: PartialOrd<Q>, Q: ?Sized {
+    type Output = V
+    #[track_caller]
+    fn index(&self, key: &Q) -> &V {
+        match self.get(key) {
+            Some(value) => {
+                value
+            }
+            None => {
+                panic_with("P0001", "key not found in map")
+            }
+        }
+    }
+}
+
+impl<K, V> IntoIterator for BTreeMap<K, V> {
+    type Item = (K, V)
+    type IntoIter = BTreeMapIntoIter<K, V>
+    fn into_iter(self) -> BTreeMapIntoIter<K, V> {
+        let (keys, values) = self.into_vecs()
+        BTreeMapIntoIter {
+            keys: keys.into_iter(),
+            values: values.into_iter(),
+        }
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a BTreeMap<K, V> {
+    type Item = (&'a K, &'a V)
+    type IntoIter = BTreeIter<'a, K, V>
+    fn into_iter(self) -> BTreeIter<'a, K, V> {
+        self.iter()
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a mut BTreeMap<K, V> {
+    type Item = (&'a K, &'a mut V)
+    type IntoIter = BTreeIterMut<'a, K, V>
+    fn into_iter(self) -> BTreeIterMut<'a, K, V> {
+        self.iter_mut()
+    }
+}
+
+/// A `BTreeMap` consumed by `into_iter`: its chunks joined into two vectors
+/// in key order, so each `next` pulls one from each.
+pub struct BTreeMapIntoIter<K, V> {
+    keys: IntoIter<K>
+    values: IntoIter<V>
+}
+
+impl<K, V> Iterator for BTreeMapIntoIter<K, V> {
+    type Item = (K, V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<(K, V)> {
+        let key = self.keys.next()?
+        match self.values.next() {
+            Some(value) => {
+                Some((key, value))
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<K, V> DoubleEndedIterator for BTreeMapIntoIter<K, V> {
+    fn next_back(&mut self) -> Option<(K, V)> {
+        let key = self.keys.next_back()?
+        let value = self.values.next_back()?
+        Some((key, value))
+    }
+}
+
+impl<K, V> ExactSizeIterator for BTreeMapIntoIter<K, V> {
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+// rustc drops each remaining key with its value (`k1 v1 k2 v2`), not
+// all keys and then all values, so the two iterators' own drops cannot run.
+impl<K, V> Drop for BTreeMapIntoIter<K, V> {
+    fn drop(&mut self) {
+        let keys = mem::replace(&mut self.keys, Vec::new().into_iter())
+        let values = mem::replace(&mut self.values, Vec::new().into_iter())
+        let mut rest = BTreeIntoRest::<K, V> {
+            keys,
+            values,
+        }
+        rest.drop_pairs()
+    }
+}
+
+/// What is left of a `BTreeMapIntoIter` being dropped, one pair at a
+/// time so a panicking drop still reaches the pairs after it.
+struct BTreeIntoRest<K, V> {
+    keys: IntoIter<K>
+    values: IntoIter<V>
+}
+
+impl<K, V> BTreeIntoRest<K, V> {
+    fn drop_pairs(&mut self) {
+        while let Some(key) = self.keys.next() {
+            let value = self.values.next()
+            drop(key)
+            drop(value)
+        }
+    }
+}
+
+impl<K, V> Drop for BTreeIntoRest<K, V> {
+    fn drop(&mut self) {
+        self.drop_pairs()
+    }
+}
+
+/// The keys of a consumed `BTreeMap`, in order; each value is dropped as
+/// its key is yielded, as Rust's.
+pub struct BTreeIntoKeys<K, V> {
+    inner: IntoIter<K>
+    other: IntoIter<V>
+}
+
+impl<K, V> Iterator for BTreeIntoKeys<K, V> {
+    type Item = K
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<K> {
+        let _ = self.other.next()
+        self.inner.next()
+    }
+}
+
+impl<K, V> DoubleEndedIterator for BTreeIntoKeys<K, V> {
+    fn next_back(&mut self) -> Option<K> {
+        let _ = self.other.next_back()
+        self.inner.next_back()
+    }
+}
+
+impl<K, V> ExactSizeIterator for BTreeIntoKeys<K, V> {
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+/// The values of a consumed `BTreeMap`, in key order; each key is dropped as
+/// its value is yielded.
+pub struct BTreeIntoValues<K, V> {
+    inner: IntoIter<V>
+    other: IntoIter<K>
+}
+
+impl<K, V> Iterator for BTreeIntoValues<K, V> {
+    type Item = V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<V> {
+        let _ = self.other.next()
+        self.inner.next()
+    }
+}
+
+impl<K, V> DoubleEndedIterator for BTreeIntoValues<K, V> {
+    fn next_back(&mut self) -> Option<V> {
+        let _ = self.other.next_back()
+        self.inner.next_back()
+    }
+}
+
+impl<K, V> ExactSizeIterator for BTreeIntoValues<K, V> {
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+/// The keys of a `BTreeMap`, in order, from either end.
+pub struct BTreeKeys<'a, K, V> {
+    map: &'a BTreeMap<K, V>
+    span: BTreeSpan
+}
+
+impl<'a, K, V> Iterator for BTreeKeys<'a, K, V> {
+    type Item = &'a K
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<&'a K> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_front(chunks)?
+        chunks[chunk].keys.get(at)
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for BTreeKeys<'a, K, V> {
+    fn next_back(&mut self) -> Option<&'a K> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_back(chunks)?
+        chunks[chunk].keys.get(at)
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for BTreeKeys<'a, K, V> {
+    fn len(&self) -> usize {
+        self.span.left
+    }
+}
+
+/// The values of a `BTreeMap`, in key order, from either end.
+pub struct BTreeValues<'a, K, V> {
+    map: &'a BTreeMap<K, V>
+    span: BTreeSpan
+}
+
+impl<'a, K, V> Iterator for BTreeValues<'a, K, V> {
+    type Item = &'a V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<&'a V> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_front(chunks)?
+        chunks[chunk].values.get(at)
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for BTreeValues<'a, K, V> {
+    fn next_back(&mut self) -> Option<&'a V> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_back(chunks)?
+        chunks[chunk].values.get(at)
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for BTreeValues<'a, K, V> {
+    fn len(&self) -> usize {
+        self.span.left
+    }
+}
+
+/// The values of a `BTreeMap`, mutably, in key order, from either end.
+pub struct BTreeValuesMut<'a, K, V> {
+    chunks: &'a mut [BTreeChunk<K, V>]
+    span: BTreeSpan
+}
+
+impl<'a, K, V> Iterator for BTreeValuesMut<'a, K, V> {
+    type Item = &'a mut V
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<&'a mut V> {
+        let (chunk, at) = self.span.next_front(self.chunks)?
+        Some(btree_pair(self.chunks.as_mut_ptr(), chunk, at).1)
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for BTreeValuesMut<'a, K, V> {
+    fn next_back(&mut self) -> Option<&'a mut V> {
+        let (chunk, at) = self.span.next_back(self.chunks)?
+        Some(btree_pair(self.chunks.as_mut_ptr(), chunk, at).1)
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for BTreeValuesMut<'a, K, V> {
+    fn len(&self) -> usize {
+        self.span.left
+    }
+}
+
+/// The keys and values of a `BTreeMap`, in key order, from either end.
+pub struct BTreeIter<'a, K, V> {
+    map: &'a BTreeMap<K, V>
+    span: BTreeSpan
+}
+
+impl<'a, K, V> Iterator for BTreeIter<'a, K, V> {
+    type Item = (&'a K, &'a V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<(&'a K, &'a V)> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_front(chunks)?
+        let entry = &chunks[chunk]
+        Some((&entry.keys.as_slice()[at], &entry.values.as_slice()[at]))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for BTreeIter<'a, K, V> {
+    fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+        let chunks = self.map.chunks.as_slice()
+        let (chunk, at) = self.span.next_back(chunks)?
+        let entry = &chunks[chunk]
+        Some((&entry.keys.as_slice()[at], &entry.values.as_slice()[at]))
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for BTreeIter<'a, K, V> {
+    fn len(&self) -> usize {
+        self.span.left
+    }
+}
+
+/// The keys and mutable values of a `BTreeMap`, in key order.
+pub struct BTreeIterMut<'a, K, V> {
+    chunks: &'a mut [BTreeChunk<K, V>]
+    span: BTreeSpan
+}
+
+impl<'a, K, V> Iterator for BTreeIterMut<'a, K, V> {
+    type Item = (&'a K, &'a mut V)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+        let (chunk, at) = self.span.next_front(self.chunks)?
+        Some(btree_pair(self.chunks.as_mut_ptr(), chunk, at))
+    }
+}
+
+impl<'a, K, V> DoubleEndedIterator for BTreeIterMut<'a, K, V> {
+    fn next_back(&mut self) -> Option<(&'a K, &'a mut V)> {
+        let (chunk, at) = self.span.next_back(self.chunks)?
+        Some(btree_pair(self.chunks.as_mut_ptr(), chunk, at))
+    }
+}
+
+impl<'a, K, V> ExactSizeIterator for BTreeIterMut<'a, K, V> {
+    fn len(&self) -> usize {
+        self.span.left
+    }
+}
+
+impl<K, V> Debug for BTreeMap<K, V> where K: Debug, V: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut first = true
+        for (key, value) in self.iter() {
+            formatter.debug_entry(first, "{", false)
+            formatter.write_debug(key)
+            formatter.write_literal(": ")
+            formatter.write_debug(value)
+            first = false
+        }
+        formatter.debug_close(!first, "{", "}", false)
+    }
+}
+
+impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
+    fn clone(&self) -> BTreeMap<K, V> {
+        BTreeMap {
+            chunks: self.chunks.clone(),
+            len: self.len,
+        }
+    }
+}
+
+impl<K, V> Default for BTreeMap<K, V> {
+    fn default() -> BTreeMap<K, V> {
+        BTreeMap::new()
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for BTreeMap<K, V> where K: Ord {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = (K, V)> {
+        let mut items: Vec<(K, V)> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<(K, V)>) -> BTreeMap<K, V> {
+        let mut map: BTreeMap<K, V> = BTreeMap::new()
+        for (key, value) in items {
+            map.insert(key, value)
+        }
+        map
+    }
+}
+
+/// A set ordered by value.
+pub struct BTreeSet<T> { map: BTreeMap<T, ()> }
+
+impl<T> BTreeSet<T> {
+    /// An empty set.
+    pub fn new() -> BTreeSet<T> {
+        BTreeSet { map: BTreeMap::new() }
+    }
+    /// The number of members.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    /// Whether there are no members.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    /// Add `value`; false when it was already a member.
+    pub fn insert(&mut self, value: T) -> bool where T: Ord {
+        self.map.insert(value, ()).is_none()
+    }
+    /// Whether `value` is a member.
+    pub fn contains<Q>(&self, value: &Q) -> bool where Q: ?Sized, T: PartialOrd<Q> {
+        self.map.contains_key(value)
+    }
+    /// Remove `value`, saying whether it was a member.
+    pub fn remove<Q>(&mut self, value: &Q) -> bool where Q: ?Sized, T: PartialOrd<Q> {
+        self.map.remove(value).is_some()
+    }
+    /// Take out the members from `value` on, as a set of their own.
+    pub fn split_off<Q>(&mut self, value: &Q) -> BTreeSet<T> where Q: ?Sized, T: PartialOrd<Q> {
+        BTreeSet { map: self.map.split_off(value) }
+    }
+    /// Remove every member.
+    pub fn clear(&mut self) {
+        self.map.clear()
+    }
+    /// The members, in order.
+    pub fn iter(&self) -> BTreeKeys<T, ()> {
+        self.map.keys()
+    }
+    /// The members in `range`, in order: `s.range(2..)`.
+    #[track_caller]
+    pub fn range<Q, R>(&self, range: R) -> BTreeKeys<T, ()> where Q: ?Sized, T: PartialOrd<Q>,
+        Q: PartialOrd<Q>, R: RangeBounds<Q> {
+        BTreeKeys {
+            map: &self.map,
+            span: self.map.range_span(&range),
+        }
+    }
+    /// The smallest member.
+    pub fn first(&self) -> Option<&T> {
+        self.map.keys().next()
+    }
+    /// The largest member.
+    pub fn last(&self) -> Option<&T> {
+        self.map.keys().next_back()
+    }
+    /// The members of `self` or `other`, in order, once each.
+    pub fn union<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeUnion<'a, T> {
+        BTreeUnion {
+            left: None,
+            right: None,
+            a: self.iter(),
+            b: other.iter(),
+        }
+    }
+    /// The members of both `self` and `other`, in order.
+    pub fn intersection<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeIntersection<'a, T> {
+        BTreeIntersection {
+            left: None,
+            right: None,
+            a: self.iter(),
+            b: other.iter(),
+        }
+    }
+    /// The members of `self` that `other` lacks, in order.
+    pub fn difference<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeDifference<'a, T> {
+        BTreeDifference {
+            left: None,
+            right: None,
+            a: self.iter(),
+            b: other.iter(),
+        }
+    }
+    /// The members of exactly one of `self` and `other`, in order.
+    pub fn symmetric_difference<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeSymmetricDifference<
+        'a,
+        T,
+    > {
+        BTreeSymmetricDifference {
+            left: None,
+            right: None,
+            a: self.iter(),
+            b: other.iter(),
+        }
+    }
+    /// Whether every member of `self` is in `other`.
+    pub fn is_subset(&self, other: &BTreeSet<T>) -> bool where T: Ord {
+        for value in self.iter() {
+            if !other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+    /// Whether `self` and `other` share no member.
+    pub fn is_disjoint(&self, other: &BTreeSet<T>) -> bool where T: Ord {
+        for value in self.iter() {
+            if other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+/// The members of one `BTreeSet` or another, in order; see
+/// `BTreeSet::union`.
+pub struct BTreeUnion<'a, T> {
+    left: Option<&'a T>
+    right: Option<&'a T>
+    a: BTreeKeys<'a, T, ()>
+    b: BTreeKeys<'a, T, ()>
+}
+
+impl<'a, T> Iterator for BTreeUnion<'a, T> where T: Ord {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (mut a, _) = self.a.size_hint()
+        if self.left.is_some() {
+            a += 1
+        }
+        let (mut b, _) = self.b.size_hint()
+        if self.right.is_some() {
+            b += 1
+        }
+        (
+            if a > b {
+                a
+            } else {
+                b
+            },
+            Some(a + b),
+        )
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.left.is_none() {
+            self.left = self.a.next()
+        }
+        if self.right.is_none() {
+            self.right = self.b.next()
+        }
+        match (self.left, self.right) {
+            (Some(x), Some(y)) => match x.cmp(y) {
+                Ordering::Less => {
+                    self.left = None
+                    Some(x)
+                }
+                Ordering::Greater => {
+                    self.right = None
+                    Some(y)
+                }
+                Ordering::Equal => {
+                    self.left = None
+                    self.right = None
+                    Some(x)
+                }
+            }
+            (Some(x), None) => {
+                self.left = None
+                Some(x)
+            }
+            (None, Some(y)) => {
+                self.right = None
+                Some(y)
+            }
+            (None, None) => None
+        }
+    }
+}
+
+/// The members of both sets, in order; see `BTreeSet::intersection`.
+pub struct BTreeIntersection<'a, T> {
+    left: Option<&'a T>
+    right: Option<&'a T>
+    a: BTreeKeys<'a, T, ()>
+    b: BTreeKeys<'a, T, ()>
+}
+
+impl<'a, T> Iterator for BTreeIntersection<'a, T> where T: Ord {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (mut a, _) = self.a.size_hint()
+        if self.left.is_some() {
+            a += 1
+        }
+        let (mut b, _) = self.b.size_hint()
+        if self.right.is_some() {
+            b += 1
+        }
+        (
+            0,
+            Some(
+                if a < b {
+                    a
+                } else {
+                    b
+                },
+            ),
+        )
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.left.is_none() {
+            self.left = self.a.next()
+        }
+        if self.right.is_none() {
+            self.right = self.b.next()
+        }
+        loop {
+            match (self.left, self.right) {
+                (Some(x), Some(y)) => match x.cmp(y) {
+                    Ordering::Less => {
+                        self.left = self.a.next()
+                    }
+                    Ordering::Greater => {
+                        self.right = self.b.next()
+                    }
+                    Ordering::Equal => {
+                        self.left = None
+                        self.right = None
+                        return Some(x)
+                    }
+                }
+                _ => {
+                    self.left = None
+                    self.right = None
+                    return None
+                }
+            }
+        }
+    }
+}
+
+/// The members of one set that the other lacks, in order; see
+/// `BTreeSet::difference`.
+pub struct BTreeDifference<'a, T> {
+    left: Option<&'a T>
+    right: Option<&'a T>
+    a: BTreeKeys<'a, T, ()>
+    b: BTreeKeys<'a, T, ()>
+}
+
+impl<'a, T> Iterator for BTreeDifference<'a, T> where T: Ord {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (mut a, _) = self.a.size_hint()
+        if self.left.is_some() {
+            a += 1
+        }
+        let (mut b, _) = self.b.size_hint()
+        if self.right.is_some() {
+            b += 1
+        }
+        (
+            if a > b {
+                a - b
+            } else {
+                0
+            },
+            Some(a),
+        )
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.left.is_none() {
+            self.left = self.a.next()
+        }
+        if self.right.is_none() {
+            self.right = self.b.next()
+        }
+        loop {
+            match (self.left, self.right) {
+                (Some(x), Some(y)) => match x.cmp(y) {
+                    Ordering::Less => {
+                        self.left = None
+                        return Some(x)
+                    }
+                    Ordering::Greater => {
+                        self.right = self.b.next()
+                    }
+                    Ordering::Equal => {
+                        self.left = self.a.next()
+                        self.right = self.b.next()
+                    }
+                }
+                (Some(x), None) => {
+                    self.left = None
+                    return Some(x)
+                }
+                (None, _) => {
+                    self.left = None
+                    self.right = None
+                    return None
+                }
+            }
+        }
+    }
+}
+
+/// The members of exactly one set, in order; see
+/// `BTreeSet::symmetric_difference`.
+pub struct BTreeSymmetricDifference<'a, T> {
+    left: Option<&'a T>
+    right: Option<&'a T>
+    a: BTreeKeys<'a, T, ()>
+    b: BTreeKeys<'a, T, ()>
+}
+
+impl<'a, T> Iterator for BTreeSymmetricDifference<'a, T> where T: Ord {
+    type Item = &'a T
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (mut a, _) = self.a.size_hint()
+        if self.left.is_some() {
+            a += 1
+        }
+        let (mut b, _) = self.b.size_hint()
+        if self.right.is_some() {
+            b += 1
+        }
+        (0, Some(a + b))
+    }
+    fn next(&mut self) -> Option<&'a T> {
+        if self.left.is_none() {
+            self.left = self.a.next()
+        }
+        if self.right.is_none() {
+            self.right = self.b.next()
+        }
+        loop {
+            match (self.left, self.right) {
+                (Some(x), Some(y)) => match x.cmp(y) {
+                    Ordering::Less => {
+                        self.left = None
+                        return Some(x)
+                    }
+                    Ordering::Greater => {
+                        self.right = None
+                        return Some(y)
+                    }
+                    Ordering::Equal => {
+                        self.left = self.a.next()
+                        self.right = self.b.next()
+                    }
+                }
+                (Some(x), None) => {
+                    self.left = None
+                    return Some(x)
+                }
+                (None, Some(y)) => {
+                    self.right = None
+                    return Some(y)
+                }
+                (None, None) => return None
+            }
+        }
+    }
+}
+
+impl<T> IntoIterator for BTreeSet<T> {
+    type Item = T
+    type IntoIter = IntoIter<T>
+    fn into_iter(self) -> IntoIter<T> {
+        self.map.into_vecs().0.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a BTreeSet<T> {
+    type Item = &'a T
+    type IntoIter = BTreeKeys<'a, T, ()>
+    fn into_iter(self) -> BTreeKeys<'a, T, ()> {
+        self.iter()
+    }
+}
+
+impl<T> IntoVec<T> for BTreeMapIntoIter<T, ()> {
+    fn into_vec(self) -> Vec<T> {
+        let mut iter = self
+        let mut out: Vec<T> = Vec::new()
+        loop {
+            match iter.next() {
+                Some((key, _)) => {
+                    out.push(key)
+                }
+                None => {
+                    return out
+                }
+            }
+        }
+    }
+}
+
+impl<T> Debug for BTreeSet<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut first = true
+        for member in self.map.keys() {
+            formatter.debug_entry(first, "{", false)
+            formatter.write_debug(member)
+            first = false
+        }
+        formatter.debug_close(!first, "{", "}", false)
+    }
+}
+
+impl<T> Clone for BTreeSet<T> where T: Clone {
+    fn clone(&self) -> BTreeSet<T> {
+        BTreeSet { map: self.map.clone() }
+    }
+}
+
+impl<T> Default for BTreeSet<T> {
+    fn default() -> BTreeSet<T> {
+        BTreeSet::new()
+    }
+}
+
+impl<T> FromIterator<T> for BTreeSet<T> where T: Ord {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = T> {
+        let mut items: Vec<T> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<T>) -> BTreeSet<T> {
+        let mut set: BTreeSet<T> = BTreeSet::new()
+        for item in items {
+            set.insert(item)
+        }
+        set
+    }
+}
+
+/// A binary heap: `peek` is always the largest value it holds.
+pub struct BinaryHeap<T> { items: Vec<T> }
+
+impl<T> BinaryHeap<T> where T: Ord {
+    /// An empty heap.
+    pub fn new() -> BinaryHeap<T> {
+        BinaryHeap { items: Vec::new() }
+    }
+    /// An empty heap with room for `capacity` values.
+    pub fn with_capacity(capacity: usize) -> BinaryHeap<T> {
+        BinaryHeap { items: Vec::with_capacity(capacity) }
+    }
+    /// A heap holding `items`' values: a `Vec` or an array.
+    pub fn from<S>(items: S) -> BinaryHeap<T> where S: Into<BinaryHeap<T>> {
+        items.into()
+    }
+    /// A heap holding `items`, arranged in place.
+    fn from_vec(items: Vec<T>) -> BinaryHeap<T> {
+        let mut heap = BinaryHeap { items }
+        heap.rebuild()
+        heap
+    }
+    /// Arrange every value: sift each parent down, last parent first.
+    fn rebuild(&mut self) {
+        let mut parent = self.items.len() / 2
+        while parent > 0 {
+            parent -= 1
+            self.sift_down(parent)
+        }
+    }
+    /// Restore the heap after `start..` changed: rebuild it all, or sift each
+    /// new value up, whichever Rust's heuristic says is cheaper.
+    fn rebuild_tail(&mut self, start: usize) {
+        let len = self.items.len()
+        if start == len {
+            return
+        }
+        let tail = len - start
+        let rebuild_all = if start < tail {
+            true
+        } else if len <= 2048 {
+            2 * len < tail * (size_of::<usize>() as u32 * 8 - start.leading_zeros() - 1) as usize
+        } else {
+            2 * len < tail * 11
+        }
+        if rebuild_all {
+            self.rebuild()
+        } else {
+            let mut at = start
+            while at < len {
+                self.sift_up(at)
+                at += 1
+            }
+        }
+    }
+    /// Move the value at `at` up until its parent is not smaller.
+    fn sift_up(&mut self, at: usize) {
+        let count = self.items.len()
+        let base = self.items.as_mut_ptr()
+        let moving = unsafe {
+            ptr::read(heap_at(base, at))
+        }
+        unsafe {
+            self.items.set_len(0)
+        }
+        let mut hole = at
+        while hole > 0 {
+            let parent = (hole - 1) / 2
+            if unsafe {
+                (*heap_at(base, parent)).cmp(&moving)
+            } != Ordering::Less {
+                break
+            }
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, parent)))
+            }
+            hole = parent
+        }
+        unsafe {
+            ptr::write(heap_at(base, hole), moving)
+            self.items.set_len(count)
+        }
+    }
+    /// The values in the heap's own order, as a `Vec`.
+    pub fn into_vec(self) -> Vec<T> {
+        self.items
+    }
+    /// The values in the heap's own order.
+    pub fn as_slice(&self) -> &[T] {
+        self.items.as_slice()
+    }
+    /// How many values the heap holds without growing.
+    pub fn capacity(&self) -> usize {
+        self.items.capacity()
+    }
+    /// Room for `additional` more values.
+    pub fn reserve(&mut self, additional: usize) {
+        self.items.reserve(additional)
+    }
+    /// Give back capacity the heap does not use. It may keep some.
+    pub fn shrink_to_fit(&mut self) {
+        self.items.shrink_to_fit()
+    }
+    /// Drop every value.
+    pub fn clear(&mut self) {
+        self.items.clear()
+    }
+    /// Remove every value and give them back, in the heap's own order.
+    pub fn drain<'a>(&'a mut self) -> Drain<'a, T> {
+        Drain::new(mem::take(&mut self.items).into_iter())
+    }
+    /// Keep the values for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
+        let old = mem::take(&mut self.items)
+        let mut kept: Vec<T> = Vec::with_capacity(old.len())
+        let mut first_removed = old.len()
+        let mut index = 0
+        for item in old {
+            if keep(&item) {
+                kept.push(item)
+            } else if index < first_removed {
+                first_removed = index
+            }
+            index += 1
+        }
+        self.items = kept
+        self.rebuild_tail(first_removed)
+    }
+    /// Move every value of `other` into this heap.
+    pub fn append(&mut self, other: &mut BinaryHeap<T>) {
+        if self.items.len() < other.items.len() {
+            mem::swap(&mut self.items, &mut other.items)
+        }
+        let start = self.items.len()
+        self.items.append(&mut other.items)
+        self.rebuild_tail(start)
+    }
+    /// The largest value, to read or change; the heap is put back in order
+    /// when the guard drops.
+    pub fn peek_mut(&mut self) -> Option<PeekMut<T>> {
+        if self.items.is_empty() {
+            return None
+        }
+        Some(
+            PeekMut {
+                heap: self,
+                changed: false,
+            },
+        )
+    }
+    /// How many values the heap holds.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    /// Whether the heap holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.items.len() == 0
+    }
+    /// The largest value, without removing it.
+    pub fn peek(&self) -> Option<&T> {
+        self.items.as_slice().get(0)
+    }
+    /// Add `value`.
+    pub fn push(&mut self, value: T) {
+        self.items.push(value)
+        let count = self.items.len()
+        if count == 1 {
+            return
+        }
+        // Read the new value out and shift its ancestors down into the hole it
+        // leaves, rather than swapping at every level. The length is zeroed
+        // while the value is out so a panic from `cmp` cannot drop it twice.
+        let base = self.items.as_mut_ptr()
+        let moving = unsafe {
+            ptr::read(heap_at(base, count - 1))
+        }
+        unsafe {
+            self.items.set_len(0)
+        }
+        let mut hole = count - 1
+        while hole > 0 {
+            let parent = (hole - 1) / 2
+            if unsafe {
+                (*heap_at(base, parent)).cmp(&moving)
+            } != Ordering::Less {
+                break
+            }
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, parent)))
+            }
+            hole = parent
+        }
+        unsafe {
+            ptr::write(heap_at(base, hole), moving)
+            self.items.set_len(count)
+        }
+    }
+    /// Remove and return the largest value.
+    pub fn pop(&mut self) -> Option<T> {
+        let count = self.items.len()
+        if count == 0 {
+            return None
+        }
+        let last = self.items.pop()
+        if count == 1 {
+            return last
+        }
+        // Take the top out and sift the old last value down from the hole.
+        let base = self.items.as_mut_ptr()
+        let top = unsafe {
+            ptr::read(base)
+        }
+        if let Some(value) = last {
+            self.sift_to_bottom(value)
+        }
+        Some(top)
+    }
+    /// The values in the heap's own order, without removing them.
+    pub fn iter(&self) -> slice::Iter<T> {
+        self.items.iter()
+    }
+    /// The values in ascending order.
+    pub fn into_sorted_vec(mut self) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new()
+        while let Some(value) = self.pop() {
+            out.push(value)
+        }
+        out.reverse()
+        out
+    }
+    /// Move the value at `index` down until neither child is larger.
+    fn sift_down(&mut self, index: usize) {
+        let base = self.items.as_mut_ptr()
+        let moving = unsafe {
+            ptr::read(heap_at(base, index))
+        }
+        self.sift_from(index, moving)
+    }
+    /// Fill the empty slot 0 with `moving`: move the hole to the bottom along
+    /// the larger children, then sift `moving` back up (fewer comparisons).
+    fn sift_to_bottom(&mut self, moving: T) {
+        let count = self.items.len()
+        let base = self.items.as_mut_ptr()
+        unsafe {
+            self.items.set_len(0)
+        }
+        let mut hole = 0
+        let mut child = 1
+        // `child` < `count` <= isize::MAX: none of this index math can overflow.
+        let end = count.saturating_sub(2)
+        while child <= end {
+            if unsafe {
+                (*heap_at(base, child.wrapping_add(1))).cmp(&*heap_at(base, child))
+            } != Ordering::Less {
+                child = child.wrapping_add(1)
+            }
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, child)))
+            }
+            hole = child
+            child = hole.wrapping_add(hole).wrapping_add(1)
+        }
+        if child.wrapping_add(1) == count {
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, child)))
+            }
+            hole = child
+        }
+        while hole > 0 {
+            let parent = (hole - 1) / 2
+            if unsafe {
+                (*heap_at(base, parent)).cmp(&moving)
+            } != Ordering::Less {
+                break
+            }
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, parent)))
+            }
+            hole = parent
+        }
+        unsafe {
+            ptr::write(heap_at(base, hole), moving)
+            self.items.set_len(count)
+        }
+    }
+    /// Fill the empty slot `index` with `moving`, sifting it down.
+    fn sift_from(&mut self, index: usize, moving: T) {
+        let count = self.items.len()
+        let base = self.items.as_mut_ptr()
+        // As in `push`: one write back, and the length zeroed meanwhile so a
+        // panicking `cmp` cannot leave a duplicated element.
+        unsafe {
+            self.items.set_len(0)
+        }
+        let mut hole = index
+        loop {
+            // `hole` < `count` <= isize::MAX, so these cannot overflow.
+            let left = hole.wrapping_add(hole).wrapping_add(1)
+            if left >= count {
+                break
+            }
+            let right = left.wrapping_add(1)
+            let mut child = left
+            if right < count {
+                let larger = unsafe {
+                    (*heap_at(base, right)).cmp(&*heap_at(base, left))
+                }
+                if larger == Ordering::Greater {
+                    child = right
+                }
+            }
+            let raised = unsafe {
+                (*heap_at(base, child)).cmp(&moving)
+            }
+            if raised != Ordering::Greater {
+                break
+            }
+            unsafe {
+                ptr::write(heap_at(base, hole), ptr::read(heap_at(base, child)))
+            }
+            hole = child
+        }
+        unsafe {
+            ptr::write(heap_at(base, hole), moving)
+            self.items.set_len(count)
+        }
+    }
+}
+
+/// The largest value of a `BinaryHeap`, mutably. When it has been changed the
+/// heap is put back in order as the guard drops.
+pub struct PeekMut<'a, T> {
+    heap: &'a mut BinaryHeap<T>
+    changed: bool
+}
+
+impl<'a, T> PeekMut<'a, T> where T: Ord {
+    /// Remove the largest value from the heap and return it.
+    pub fn pop(this: PeekMut<'a, T>) -> T {
+        let mut guard = this
+        guard.changed = false
+        guard.heap.pop().unwrap()
+    }
+}
+
+impl<'a, T> Deref for PeekMut<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        &self.heap.items.as_slice()[0]
+    }
+}
+
+impl<'a, T> DerefMut for PeekMut<'a, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.changed = true
+        &mut self.heap.items.as_mut_slice()[0]
+    }
+}
+
+impl<'a, T> Drop for PeekMut<'a, T> where T: Ord {
+    fn drop(&mut self) {
+        if self.changed && !self.heap.items.is_empty() {
+            self.heap.sift_down(0)
+        }
+    }
+}
+
+impl<T> From<Vec<T>> for BinaryHeap<T> where T: Ord {
+    fn from(value: Vec<T>) -> BinaryHeap<T> {
+        BinaryHeap::from_vec(value)
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for BinaryHeap<T> where T: Ord {
+    fn from(value: [T; N]) -> BinaryHeap<T> {
+        BinaryHeap::from_vec(Vec::from(value))
+    }
+}
+
+impl<T> From<BinaryHeap<T>> for Vec<T> {
+    fn from(value: BinaryHeap<T>) -> Vec<T> {
+        value.items
+    }
+}
+
+impl<T> Clone for BinaryHeap<T> where T: Clone {
+    fn clone(&self) -> BinaryHeap<T> {
+        BinaryHeap { items: self.items.clone() }
+    }
+}
+
+impl<T> Default for BinaryHeap<T> where T: Ord {
+    fn default() -> BinaryHeap<T> {
+        BinaryHeap::new()
+    }
+}
+
+impl<T> Debug for BinaryHeap<T> where T: Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let mut index = 0
+        while index < self.items.len() {
+            formatter.debug_entry(index == 0, "[", false)
+            formatter.write_debug(&self.items.as_slice()[index])
+            index += 1
+        }
+        formatter.debug_close(index > 0, "[", "]", false)
+    }
+}
+
+impl<T> IntoIterator for BinaryHeap<T> {
+    type Item = T
+    type IntoIter = IntoIter<T>
+    fn into_iter(self) -> IntoIter<T> {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a BinaryHeap<T> where T: Ord {
+    type Item = &'a T
+    type IntoIter = slice::Iter<'a, T>
+    fn into_iter(self) -> slice::Iter<'a, T> {
+        self.iter()
+    }
+}
+
+/// The `index`th element of the heap's buffer.
+#[inline]
+fn heap_at<T>(base: *mut T, index: usize) -> *mut T {
+    unsafe {
+        intrinsics::ptr_offset(base as *const T, index as isize) as *mut T
+    }
+}
+
+impl<T> FromIterator<T> for BinaryHeap<T> where T: Ord {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = T> {
+        let mut items: Vec<T> = Vec::new()
+        for item in iter {
+            items.push(item)
+        }
+        Self::from_items(items)
+    }
+    fn from_items(items: Vec<T>) -> BinaryHeap<T> {
+        BinaryHeap::from_vec(items)
+    }
+}
+
+impl<K, V> PartialEq<Map<K, V>> for Map<K, V> where K: Hash + PartialEq<K>, V: PartialEq<V> {
+    fn eq(&self, other: &Map<K, V>) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        for (key, value) in self.iter() {
+            match other.get(key) {
+                Some(theirs) => {
+                    if !value.eq(theirs) {
+                        return false
+                    }
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+        true
+    }
+}
+
+impl<K, V> Eq for Map<K, V> where K: Hash + Eq, V: Eq {}
+
+impl<T> PartialEq<Set<T>> for Set<T> where T: Hash + PartialEq<T> {
+    fn eq(&self, other: &Set<T>) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        for value in self.iter() {
+            if !other.contains(value) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl<T> Eq for Set<T> where T: Hash + Eq {}
+
+impl<T> Eq for VecDeque<T> where T: Eq {}
+
+impl<T> Hash for VecDeque<T> where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(self.len())
+        for value in self.iter() {
+            value.hash(&mut *state)
+        }
+    }
+}
+
+impl<T> PartialOrd<VecDeque<T>> for VecDeque<T> where T: Ord {
+    fn partial_cmp(&self, other: &VecDeque<T>) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for VecDeque<T> where T: Ord {
+    fn cmp(&self, other: &VecDeque<T>) -> Ordering {
+        let mut theirs = other.iter()
+        for value in self.iter() {
+            match theirs.next() {
+                Some(their) => {
+                    let order = value.cmp(their)
+                    if order != Ordering::Equal {
+                        return order
+                    }
+                }
+                None => {
+                    return Ordering::Greater
+                }
+            }
+        }
+        self.len().cmp(&other.len())
+    }
+}
+
+impl<K, V> PartialEq<BTreeMap<K, V>> for BTreeMap<K, V> where K: PartialEq<K>, V: PartialEq<V> {
+    fn eq(&self, other: &BTreeMap<K, V>) -> bool {
+        if self.len != other.len {
+            return false
+        }
+        let mut theirs = other.iter()
+        for (key, value) in self.iter() {
+            match theirs.next() {
+                Some((their_key, their_value)) => {
+                    if !key.eq(their_key) || !value.eq(their_value) {
+                        return false
+                    }
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+        true
+    }
+}
+
+impl<K, V> Eq for BTreeMap<K, V> where K: Eq, V: Eq {}
+
+impl<K, V> Hash for BTreeMap<K, V> where K: Hash, V: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(self.len)
+        for (key, value) in self.iter() {
+            key.hash(&mut *state)
+            value.hash(&mut *state)
+        }
+    }
+}
+
+impl<K, V> PartialOrd<BTreeMap<K, V>> for BTreeMap<K, V> where K: Ord, V: Ord {
+    fn partial_cmp(&self, other: &BTreeMap<K, V>) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<K, V> Ord for BTreeMap<K, V> where K: Ord, V: Ord {
+    fn cmp(&self, other: &BTreeMap<K, V>) -> Ordering {
+        let mut theirs = other.iter()
+        for (key, value) in self.iter() {
+            match theirs.next() {
+                Some((their_key, their_value)) => {
+                    let order = key.cmp(their_key)
+                    if order != Ordering::Equal {
+                        return order
+                    }
+                    let order = value.cmp(their_value)
+                    if order != Ordering::Equal {
+                        return order
+                    }
+                }
+                None => {
+                    return Ordering::Greater
+                }
+            }
+        }
+        self.len.cmp(&other.len)
+    }
+}
+
+impl<T> PartialEq<BTreeSet<T>> for BTreeSet<T> where T: PartialEq<T> {
+    fn eq(&self, other: &BTreeSet<T>) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let mut theirs = other.iter()
+        for member in self.iter() {
+            match theirs.next() {
+                Some(their) => {
+                    if !member.eq(their) {
+                        return false
+                    }
+                }
+                None => {
+                    return false
+                }
+            }
+        }
+        true
+    }
+}
+
+impl<T> Eq for BTreeSet<T> where T: Eq {}
+
+impl<T> Hash for BTreeSet<T> where T: Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_usize(self.len())
+        for member in self.iter() {
+            member.hash(&mut *state)
+        }
+    }
+}
+
+impl<T> PartialOrd<BTreeSet<T>> for BTreeSet<T> where T: Ord {
+    fn partial_cmp(&self, other: &BTreeSet<T>) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for BTreeSet<T> where T: Ord {
+    fn cmp(&self, other: &BTreeSet<T>) -> Ordering {
+        let mut theirs = other.iter()
+        for member in self.iter() {
+            match theirs.next() {
+                Some(their) => {
+                    let order = member.cmp(their)
+                    if order != Ordering::Equal {
+                        return order
+                    }
+                }
+                None => {
+                    return Ordering::Greater
+                }
+            }
+        }
+        self.len().cmp(&other.len())
+    }
+}
+
+// Rust's names for `Map` and `Set`.
+pub use std::collections::Map as HashMap
+pub use std::collections::Set as HashSet
+
+/// Rust's `std::collections::hash_map` names.
+pub mod hash_map {
+    pub use std::collections::Entry
+    pub use std::collections::Map as HashMap
+    pub use std::collections::OccupiedEntry
+    pub use std::collections::VacantEntry
+    pub use std::hash::DefaultHasher
+}
+
+/// Rust's `std::collections::hash_set` names.
+pub mod hash_set {
+    pub use std::collections::Set as HashSet
+}
+
+impl<K, V> Map<K, V> {
+    /// An empty map; `capacity` is a hint it does not act on.
+    pub fn with_capacity(capacity: usize) -> Map<K, V> {
+        Map::new()
+    }
+}
+
+impl<T> Set<T> {
+    /// An empty set; `capacity` is a hint it does not act on.
+    pub fn with_capacity(capacity: usize) -> Set<T> {
+        Set::new()
+    }
+}
+
+impl<K, V, const N: usize> From<[(K, V); N]> for Map<K, V> where K: Hash + PartialEq<K> {
+    fn from(value: [(K, V); N]) -> Map<K, V> {
+        let mut out: Map<K, V> = Map::new()
+        for (key, item) in Vec::from(value) {
+            out.insert(key, item)
+        }
+        out
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Set<T> where T: Hash + PartialEq<T> {
+    fn from(value: [T; N]) -> Set<T> {
+        let mut out: Set<T> = Set::new()
+        for item in Vec::from(value) {
+            out.insert(item)
+        }
+        out
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for VecDeque<T> {
+    fn from(value: [T; N]) -> VecDeque<T> {
+        let mut out: VecDeque<T> = VecDeque::with_capacity(N)
+        for item in Vec::from(value) {
+            out.push_back(item)
+        }
+        out
+    }
+}
+
+impl<T> From<Vec<T>> for VecDeque<T> {
+    fn from(value: Vec<T>) -> VecDeque<T> {
+        let mut out: VecDeque<T> = VecDeque::with_capacity(value.len())
+        for item in value {
+            out.push_back(item)
+        }
+        out
+    }
+}
+
+impl<K, V, const N: usize> From<[(K, V); N]> for BTreeMap<K, V> where K: Ord {
+    fn from(value: [(K, V); N]) -> BTreeMap<K, V> {
+        let mut out: BTreeMap<K, V> = BTreeMap::new()
+        for (key, item) in Vec::from(value) {
+            out.insert(key, item)
+        }
+        out
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for BTreeSet<T> where T: Ord {
+    fn from(value: [T; N]) -> BTreeSet<T> {
+        let mut out: BTreeSet<T> = BTreeSet::new()
+        for item in Vec::from(value) {
+            out.insert(item)
+        }
+        out
+    }
+}
+
+impl<K, V> Extend<(K, V)> for Map<K, V> where K: Hash + PartialEq<K> {
+    fn extend_one(&mut self, item: (K, V)) {
+        let _ = self.insert(item.0, item.1)
+    }
+}
+
+impl<T> Extend<T> for Set<T> where T: Hash + PartialEq<T> {
+    fn extend_one(&mut self, item: T) {
+        let _ = self.insert(item)
+    }
+}
+
+impl<K, V> Extend<(K, V)> for BTreeMap<K, V> where K: Ord {
+    fn extend_one(&mut self, item: (K, V)) {
+        let _ = self.insert(item.0, item.1)
+    }
+}
+
+impl<T> Extend<T> for BTreeSet<T> where T: Ord {
+    fn extend_one(&mut self, item: T) {
+        let _ = self.insert(item)
+    }
+}
+
+impl<T> Extend<T> for VecDeque<T> {
+    fn extend_one(&mut self, item: T) {
+        self.push_back(item)
+    }
+}
+
+impl<K, V> Extend<(&K, &V)> for Map<K, V> where K: Hash + PartialEq<K> + Clone, V: Clone {
+    fn extend_one(&mut self, item: (&K, &V)) {
+        let _ = self.insert(item.0.clone(), item.1.clone())
+    }
+}
+
+impl<T> Extend<&T> for Set<T> where T: Hash + PartialEq<T> + Clone {
+    fn extend_one(&mut self, item: &T) {
+        let _ = self.insert(item.clone())
+    }
+}
+
+impl<K, V> Extend<(&K, &V)> for BTreeMap<K, V> where K: Ord + Clone, V: Clone {
+    fn extend_one(&mut self, item: (&K, &V)) {
+        let _ = self.insert(item.0.clone(), item.1.clone())
+    }
+}
+
+impl<T> Extend<&T> for BTreeSet<T> where T: Ord + Clone {
+    fn extend_one(&mut self, item: &T) {
+        let _ = self.insert(item.clone())
+    }
+}
+
+impl<T> Extend<&T> for VecDeque<T> where T: Clone {
+    fn extend_one(&mut self, item: &T) {
+        self.push_back(item.clone())
+    }
+}
+
+impl<T> Extend<T> for BinaryHeap<T> where T: Ord {
+    fn extend_one(&mut self, item: T) {
+        self.push(item)
+    }
+}
+
+impl<T> Extend<&T> for BinaryHeap<T> where T: Ord + Clone {
+    fn extend_one(&mut self, item: &T) {
+        self.push(item.clone())
+    }
+}

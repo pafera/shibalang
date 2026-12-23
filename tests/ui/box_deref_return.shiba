@@ -1,0 +1,46 @@
+// A `Box`'s contents live in the local that holds the box, so `&*b`
+// of a local `Box` is a borrow of the local: returning it past the box is
+// rustc's E0515 ("cannot return reference to local data `*b`"). A reference
+// or a raw pointer is not: what those point at is not tracked.
+fn z1() -> &'static u8 {
+    let b: Box<u8> = Box::new(1)
+    &*b
+//~ E0805 7:5
+}
+
+fn z2() -> &'static str {
+    let b: Box<str> = Box::from("hi")
+    &*b
+//~ E0805 13:5
+}
+
+fn z3() -> &'static [u8] {
+    let b: Box<[u8]> = Box::from([1u8])
+    &*b
+//~ E0805 19:5
+}
+
+// Accepted: the box is an argument, so what it points at outlives the call.
+fn ok_param<'a>(b: &'a Box<u8>) -> &'a u8 {
+    &**b
+}
+
+// Accepted: a reborrow of a reference the caller owns.
+fn ok_ref<'a>(r: &'a u8) -> &'a u8 {
+    &*r
+}
+
+// Accepted: `Box::leak` gives the contents `'static`.
+fn ok_leak() -> &'static u8 {
+    Box::leak(Box::new(1u8))
+}
+
+// Accepted: the box is not returned from; it is read and dropped.
+fn ok_local() -> u8 {
+    let b: Box<u8> = Box::new(1)
+    *b
+}
+
+fn main() {
+    println("{} {} {} {} {} {}", ok_param(&Box::new(1)), ok_ref(&2), ok_leak(), ok_local(), z1(), z2())
+}

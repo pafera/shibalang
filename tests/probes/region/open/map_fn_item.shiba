@@ -1,0 +1,2 @@
+fn id(x: &str) -> &str { x }
+fn main() { let s = String::from("zz"); let x = Some(s.as_str()).map(id); drop(s); println("{}", x.unwrap()) }

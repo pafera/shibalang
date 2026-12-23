@@ -1,0 +1,103 @@
+//! stdout:
+//! Config { count: 3, ratio: 0.5, name: "cfg", tags: ["a", "b"], nick: Some("c"), flag: true, letter: 'z' }
+//! true
+//! false
+//! true
+//! [Dot, Circle(1.5), Rect { w: 2, h: 3 }]
+//! true
+//! 7 2.5 'x'
+//! 0 0 false
+//! '\0' ""
+//! [] None
+//! 3 4 5
+//! ()
+//! Less true
+//! true false
+//! true true
+//! true
+//! (1, "two", 3.5) [1, 2, 3]
+//! true Greater
+//! exit: 0
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+#[derive(Debug, Clone, PartialEq)]
+struct Config {
+    count: i32
+    ratio: f64
+    name: String
+    tags: Vec<String>
+    nick: Option<String>
+    flag: bool
+    letter: char
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Id {
+    a: u8
+    b: i64
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Dot
+    Circle(f64)
+    Rect {
+        w: i32
+        h: i32
+    }
+}
+
+fn hash_of<T>(value: &T) -> u64 where T: Hash {
+    let mut hasher = KeyedHasher::new()
+    value.hash(&mut hasher)
+    hasher.finish()
+}
+
+fn copy_all<T>(values: &Vec<T>) -> Vec<T> where T: Clone {
+    values.clone()
+}
+
+fn main() {
+    let config = Config {
+        count: 3,
+        ratio: 0.5,
+        name: String::from("cfg"),
+        tags: copy_all(&Vec::from(&[String::from("a"), String::from("b")])),
+        nick: Some(String::from("c")),
+        flag: true,
+        letter: 'z',
+    }
+    let twin = config.clone()
+    println("{twin:?}")
+    println("{}", config == twin)
+    let mut other = twin.clone()
+    other.count = 4
+    println("{}", config == other)
+    println("{}", config != other)
+    let shapes = Vec::from(&[Shape::Dot, Shape::Circle(1.5), Shape::Rect { w: 2, h: 3 }])
+    let copied = shapes.clone()
+    println("{copied:?}")
+    println("{}", shapes == copied)
+    // primitives are Clone, Default, Debug
+    let n: i32 = 7
+    let m: u64 = n.clone() as u64
+    println("{m} {:?} {:?}", 2.5f32.clone(), 'x'.clone())
+    println("{} {} {}", i32::default(), f64::default(), bool::default())
+    println("{:?} {:?}", char::default(), String::default())
+    let dv: Vec<i32> = Vec::default()
+    let dopt: Option<i32> = Option::default()
+    println("{dv:?} {dopt:?}")
+    println("{:?} {:?} {:?}", 3i8, 4u16, 5isize)
+    println("{:?}", ())
+    // ordering and hashing of derived and primitive types
+    let id1 = Id { a: 1, b: -5 }
+    let id2 = Id { a: 1, b: 7 }
+    println("{:?} {}", id1.cmp(&id2), id1 < id2)
+    println("{} {}", hash_of(&id1) == hash_of(&id1.clone()), hash_of(&id1) == hash_of(&id2))
+    println("{} {}", hash_of(&'a') == hash_of(&'a'), hash_of(&"ab") == hash_of(&String::from("ab")))
+    println("{}", hash_of(&(1, 2)) == hash_of(&(1, 2)))
+    println("{:?} {:?}", (1, "two", 3.5), [1, 2, 3])
+    println("{:?} {:?}", (1, 2) < (1, 3), (2, 0).cmp(&(1, 9)))
+}

@@ -1,0 +1,7 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+trait Make<T> { fn make(&self, x: T) -> &'static str }
+fn f<M: Make<W<'static>>>(m: M, x: &str) -> &'static str { m.make(W { x }) }
+struct K
+impl Make<W<'static>> for K { fn make(&self, x: W<'static>) -> &'static str { x.x } }
+fn main() { let s = String::from("zz"); let r = f(K, s.as_str()); drop(s); println("{r}") }

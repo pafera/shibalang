@@ -1,0 +1,12 @@
+// A closure returned without `move` borrows the local it captures. Rust
+// rejects it too (E0373) and says which keyword fixes it; the fix inserts it.
+fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    fn(x) { x + n } //~ E0805 4:5
+    //~ note: use the `move` keyword
+    //~ fix: move
+    //~ fix-ok
+}
+
+fn main() {
+    println("{}", adder(3)(4))
+}

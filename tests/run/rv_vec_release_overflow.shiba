@@ -1,0 +1,19 @@
+//! release
+//! stdout:
+//! 18446744073709551615
+//! exit: 134
+// `i < n` rules out `i + 1` overflowing, `i <= n` does not.
+use std::env
+
+fn main() {
+    let mut i: u64 = 18446744073709551610
+    let n: u64 = 18446744073709551614 + env::args().len() as u64
+    while i < n {
+        i += 1
+    }
+    println("{i}")
+    while i <= n {
+        i += 1 //~ P0002
+    }
+    println("unreachable {i}")
+}

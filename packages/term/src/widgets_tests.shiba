@@ -1,0 +1,557 @@
+//! The widgets.
+//!
+//! The tests are ratatui's own where they port directly — `Clear`'s three are
+//! copied from its `clear.rs` — and otherwise check these rules: a title costs the same row as a border, a
+//! paragraph cuts a long line instead of wrapping it, a list clamps a
+//! selection past its end, and a table puts one blank column between columns.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::Alignment
+use pkg::Block
+use pkg::Borders
+use pkg::Buffer
+use pkg::Clear
+use pkg::Color
+use pkg::Constraint
+use pkg::Line
+use pkg::List
+use pkg::ListItem
+use pkg::ListState
+use pkg::Modifier
+use pkg::Paragraph
+use pkg::Rect
+use pkg::Row
+use pkg::Span
+use pkg::StatefulWidget
+use pkg::Style
+use pkg::Table
+use pkg::TableState
+use pkg::Widget
+
+/// The buffer drawn as text rows, one string per row, trailing spaces kept so
+/// a width mistake is visible.
+fn rows_of(buffer: &Buffer) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    let mut y = buffer.area.top()
+    while y < buffer.area.bottom() {
+        let mut row = String::new()
+        let mut x = buffer.area.left()
+        while x < buffer.area.right() {
+            row.push_str(buffer.get(x, y).symbol())
+            x += 1
+        }
+        out.push(row)
+        y += 1
+    }
+    out
+}
+
+/// A buffer of `lines` at the given width, so a test can state what it expects
+/// as text.
+fn buffer_of(lines: Vec<&str>) -> Buffer {
+    let mut converted: Vec<Line> = Vec::new()
+    for line in &lines {
+        converted.push(Line::from(*line))
+    }
+    Buffer::with_lines(converted)
+}
+
+/// Draw `widget` into a fresh `width` by `height` buffer.
+fn draw(widget: &dyn Widget, width: u16, height: u16) -> Buffer {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, width, height))
+    widget.render(buffer.area, &mut buffer)
+    buffer
+}
+
+// ---- Clear ---------------------------------------------------------------
+#[test]
+fn clear_blanks_the_area_it_covers() {
+    // From ratatui-widgets `clear.rs`.
+    let mut buffer = buffer_of(vec!["xxxxxxxxxxxxxxx"; 7])
+    let clear = Clear {}
+    clear.render(Rect::new(1, 2, 3, 4), &mut buffer)
+    let expected = buffer_of(
+        vec![
+            "xxxxxxxxxxxxxxx",
+            "xxxxxxxxxxxxxxx",
+            "x   xxxxxxxxxxx",
+            "x   xxxxxxxxxxx",
+            "x   xxxxxxxxxxx",
+            "x   xxxxxxxxxxx",
+            "xxxxxxxxxxxxxxx",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn clear_clips_a_partly_out_of_bounds_area() {
+    // From ratatui-widgets `clear.rs`.
+    let mut buffer = buffer_of(vec!["xxxxxxxxxxxxxxx"; 7])
+    let clear = Clear {}
+    clear.render(Rect::new(2, 0, 100, 100), &mut buffer)
+    let expected = buffer_of(vec!["xx             "; 7])
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn clear_leaves_a_fully_out_of_bounds_area_alone() {
+    // From ratatui-widgets `clear.rs`.
+    let mut buffer = buffer_of(vec!["xxxxxxxxxxxxxxx"; 7])
+    let clear = Clear {}
+    clear.render(Rect::new(100, 0, 100, 100), &mut buffer)
+    let expected = buffer_of(vec!["xxxxxxxxxxxxxxx"; 7])
+    assert_eq(buffer, expected)
+}
+
+// ---- Borders and Block ---------------------------------------------------
+#[test]
+fn border_bits_match_ratatui() {
+    // rw/borders.rs:12-25: TOP 1, RIGHT 2, BOTTOM 4, LEFT 8.
+    assert_eq(Borders::NONE.bits, 0)
+    assert_eq(Borders::TOP.bits, 0b0001)
+    assert_eq(Borders::RIGHT.bits, 0b0010)
+    assert_eq(Borders::BOTTOM.bits, 0b0100)
+    assert_eq(Borders::LEFT.bits, 0b1000)
+    assert_eq(Borders::ALL.bits, 0b1111)
+    assert(Borders::ALL.contains(Borders::LEFT), "ALL has LEFT")
+    assert(Borders::ALL.intersects(Borders::TOP), "ALL meets TOP")
+    assert(!Borders::TOP.intersects(Borders::BOTTOM), "TOP does not meet BOTTOM")
+    assert_eq(Borders::TOP.union(Borders::BOTTOM), Borders { bits: 0b0101 })
+    assert(Borders::empty().is_empty(), "empty has no bits")
+}
+
+#[test]
+fn a_bordered_block_draws_a_plain_frame() {
+    let block = Block::bordered()
+    let buffer = draw(&block, 6, 3)
+    let expected = buffer_of(
+        vec![
+            "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}",
+            "\u{2502}    \u{2502}",
+            "\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_block_with_no_borders_draws_nothing() {
+    let block = Block::new()
+    let buffer = draw(&block, 4, 2)
+    assert_eq(buffer, Buffer::empty(Rect::new(0, 0, 4, 2)))
+}
+
+#[test]
+fn a_single_border_draws_only_that_side() {
+    // The TUI's picker draws only a top border over the list.
+    let block = Block::default().borders(Borders::TOP)
+    let buffer = draw(&block, 4, 3)
+    let expected = buffer_of(vec!["\u{2500}\u{2500}\u{2500}\u{2500}", "    ", "    "])
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_blocks_inner_area_gives_up_a_row_per_border() {
+    let area = Rect::new(0, 0, 10, 5)
+    assert_eq(Block::new().inner(area), area)
+    assert_eq(Block::bordered().inner(area), Rect::new(1, 1, 8, 3))
+    // Each side costs one row or column on its own.
+    assert_eq(Block::new().borders(Borders::TOP).inner(area), Rect::new(0, 1, 10, 4))
+    assert_eq(Block::new().borders(Borders::LEFT).inner(area), Rect::new(1, 0, 9, 5))
+    assert_eq(Block::new().borders(Borders::BOTTOM).inner(area), Rect::new(0, 0, 10, 4))
+    assert_eq(Block::new().borders(Borders::RIGHT).inner(area), Rect::new(0, 0, 9, 5))
+}
+
+#[test]
+fn a_title_costs_the_row_a_border_would() {
+    // rw/block.rs:768-777: a title needs a row to sit in, so a titled block
+    // gives it up even with no top border — otherwise the text would sit under
+    // the title.
+    let area = Rect::new(0, 0, 10, 5)
+    assert_eq(Block::new().title("t").inner(area), Rect::new(0, 1, 10, 4))
+    assert_eq(Block::new().title_bottom("t").inner(area), Rect::new(0, 0, 10, 4))
+    // With the border too, it still costs only one row.
+    assert_eq(Block::bordered().title("t").inner(area), Rect::new(1, 1, 8, 3))
+}
+
+#[test]
+fn a_title_is_drawn_inside_the_corners() {
+    let block = Block::bordered().title("hi")
+    let buffer = draw(&block, 6, 3)
+    let expected = buffer_of(
+        vec![
+            "\u{250c}hi\u{2500}\u{2500}\u{2510}",
+            "\u{2502}    \u{2502}",
+            "\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_title_can_be_aligned() {
+    let block = Block::bordered().title("hi").title_alignment(Alignment::Right)
+    let buffer = draw(&block, 8, 3)
+    assert_eq(
+        rows_of(&buffer)[0],
+        String::from("\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}hi\u{2510}"),
+    )
+    let centered = Block::bordered().title("hi").title_alignment(Alignment::Center)
+    let buffer = draw(&centered, 8, 3)
+    assert_eq(
+        rows_of(&buffer)[0],
+        String::from("\u{250c}\u{2500}\u{2500}hi\u{2500}\u{2500}\u{2510}"),
+    )
+}
+
+#[test]
+fn a_border_style_colours_the_frame_but_not_the_fill() {
+    let block = Block::bordered().border_style(Style::new().fg(Color::Red)).style(
+        Style::new().bg(Color::Blue),
+    )
+    let buffer = draw(&block, 4, 3)
+    // The corner is border style over the block's fill.
+    assert_eq(buffer.get(0, 0).fg, Color::Red)
+    assert_eq(buffer.get(0, 0).bg, Color::Blue)
+    // The interior keeps the fill only.
+    assert_eq(buffer.get(1, 1).fg, Color::Reset)
+    assert_eq(buffer.get(1, 1).bg, Color::Blue)
+}
+
+// ---- Paragraph -----------------------------------------------------------
+#[test]
+fn a_paragraph_draws_its_lines_top_down() {
+    let paragraph = Paragraph::new("one\ntwo")
+    let buffer = draw(&paragraph, 5, 3)
+    assert_eq(rows_of(&buffer), vec![String::from("one  "), "two  ", "     "])
+}
+
+#[test]
+fn a_paragraph_cuts_a_long_line_instead_of_wrapping_it() {
+    // ratatui's `LineTruncator`: wrapping is `term::wrap`'s job, so a
+    // paragraph never flows onto the next row.
+    let paragraph = Paragraph::new("abcdef")
+    let buffer = draw(&paragraph, 3, 2)
+    assert_eq(rows_of(&buffer), vec![String::from("abc"), "   "])
+}
+
+#[test]
+fn a_paragraph_keeps_a_wide_glyph_whole() {
+    // 3 cells of "世" and "a" fit in 3; the next glyph is cut, and the wide
+    // glyph is never split across the edge.
+    let paragraph = Paragraph::new("\u{4e16}a")
+    let buffer = draw(&paragraph, 3, 1)
+    assert_eq(buffer.get(0, 0).symbol(), "\u{4e16}")
+    assert_eq(buffer.get(2, 0).symbol(), "a")
+}
+
+#[test]
+fn a_paragraph_aligns_its_lines() {
+    let centered = Paragraph::new("ab").centered()
+    let buffer = draw(&centered, 6, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("  ab  "))
+    let right = Paragraph::new("ab").right_aligned()
+    let buffer = draw(&right, 6, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("    ab"))
+    let left = Paragraph::new("ab").left_aligned()
+    let buffer = draw(&left, 6, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("ab    "))
+}
+
+#[test]
+fn a_lines_own_alignment_beats_the_paragraphs() {
+    let mut text = pkg::Text::from(Line::from("ab").centered())
+    text.push_line(Line::from("cd"))
+    let paragraph = Paragraph::new(text).right_aligned()
+    let buffer = draw(&paragraph, 6, 2)
+    // The first line is centred by its own alignment, the second right by the
+    // paragraph's.
+    assert_eq(rows_of(&buffer), vec![String::from("  ab  "), "    cd"])
+}
+
+#[test]
+fn a_paragraph_scrolls_by_rows() {
+    let paragraph = Paragraph::new("one\ntwo\nthree").scroll((0, 1))
+    let buffer = draw(&paragraph, 6, 2)
+    assert_eq(rows_of(&buffer), vec![String::from("two   "), "three "])
+}
+
+#[test]
+fn a_paragraph_scrolls_by_columns() {
+    let paragraph = Paragraph::new("abcdef").scroll((2, 0))
+    let buffer = draw(&paragraph, 6, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("cdef  "))
+}
+
+#[test]
+fn a_paragraph_draws_inside_its_block() {
+    let paragraph = Paragraph::new("hi").block(Block::bordered())
+    let buffer = draw(&paragraph, 6, 3)
+    let expected = buffer_of(
+        vec![
+            "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}",
+            "\u{2502}hi  \u{2502}",
+            "\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_paragraph_style_fills_its_area() {
+    let paragraph = Paragraph::new("x").style(Style::new().bg(Color::Green))
+    let buffer = draw(&paragraph, 3, 2)
+    assert_eq(buffer.get(2, 1).bg, Color::Green)
+}
+
+// ---- List ----------------------------------------------------------------
+#[test]
+fn a_list_draws_its_items_top_down() {
+    let list = List::new(vec!["Item 0", "Item 1", "Item 2"])
+    let buffer = draw(&list, 10, 4)
+    let expected = buffer_of(vec!["Item 0    ", "Item 1    ", "Item 2    ", "          "])
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_list_marks_its_selected_row() {
+    let list = List::new(vec!["Item 0", "Item 1"]).highlight_symbol(">>")
+    let mut state = ListState::default().with_selected(Some(1))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2))
+    list.render_stateful(buffer.area, &mut buffer, &mut state)
+    let expected = buffer_of(vec!["  Item 0  ", ">>Item 1  "])
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_selection_past_the_end_lands_on_the_last_item() {
+    // rw/list/rendering.rs:52-55: a stale selection is clamped, not ignored, so
+    // a row is always highlighted.
+    let list = List::new(vec!["Item 0", "Item 1"]).highlight_symbol(">>")
+    let mut state = ListState::default().with_selected(Some(9))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2))
+    list.render_stateful(buffer.area, &mut buffer, &mut state)
+    assert_eq(state.selected, Some(1))
+    assert_eq(rows_of(&buffer)[1], String::from(">>Item 1  "))
+}
+
+#[test]
+fn an_empty_list_selects_nothing() {
+    let list = List::new(Vec::<ListItem>::new())
+    let mut state = ListState::default().with_selected(Some(0))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2))
+    list.render_stateful(buffer.area, &mut buffer, &mut state)
+    assert_eq(state.selected, None)
+    assert_eq(buffer, Buffer::empty(Rect::new(0, 0, 10, 2)))
+}
+
+#[test]
+fn a_list_scrolls_to_keep_the_selection_visible() {
+    let mut items: Vec<ListItem> = Vec::new()
+    for index in 0..6 {
+        items.push(ListItem::new(format("Item {index}")))
+    }
+    let list = List::new(items)
+    let mut state = ListState::default().with_selected(Some(5))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 3))
+    list.render_stateful(buffer.area, &mut buffer, &mut state)
+    // Three rows show the last three items, and the offset records where the
+    // view starts.
+    assert_eq(state.offset, 3)
+    assert_eq(rows_of(&buffer), vec![String::from("Item 3  "), "Item 4  ", "Item 5  "])
+}
+
+#[test]
+fn a_list_highlight_style_covers_the_whole_row() {
+    let list = List::new(vec!["ab"]).highlight_symbol("> ").highlight_style(
+        Style::new().bg(Color::Red).add_modifier(Modifier::BOLD),
+    )
+    let mut state = ListState::default().with_selected(Some(0))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1))
+    list.render_stateful(buffer.area, &mut buffer, &mut state)
+    // Every cell of the row is highlighted, including the symbol's column and
+    // the empty space after the text.
+    assert_eq(buffer.get(0, 0).bg, Color::Red)
+    assert_eq(buffer.get(1, 0).bg, Color::Red)
+    assert_eq(buffer.get(5, 0).bg, Color::Red)
+    assert(buffer.get(3, 0).modifier.contains(Modifier::BOLD), "bold row")
+}
+
+#[test]
+fn a_list_draws_inside_its_block() {
+    let list = List::new(vec!["a"]).block(Block::bordered())
+    let buffer = draw(&list, 4, 3)
+    let expected = buffer_of(
+        vec![
+            "\u{250c}\u{2500}\u{2500}\u{2510}",
+            "\u{2502}a \u{2502}",
+            "\u{2514}\u{2500}\u{2500}\u{2518}",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_multi_line_item_takes_a_row_per_line() {
+    let list = List::new(vec!["a\nb", "c"])
+    let buffer = draw(&list, 4, 4)
+    assert_eq(rows_of(&buffer), vec![String::from("a   "), "b   ", "c   ", "    "])
+}
+
+#[test]
+fn list_state_moves_and_clamps() {
+    let mut state = ListState::new()
+    assert_eq(state.selected, None)
+    state.select_next(3)
+    assert_eq(state.selected, Some(0))
+    state.select_next(3)
+    assert_eq(state.selected, Some(1))
+    state.select_previous()
+    assert_eq(state.selected, Some(0))
+    state.select_previous()
+    assert_eq(state.selected, Some(0))
+    state.select_last(3)
+    assert_eq(state.selected, Some(2))
+    // The last item is the end, not a wrap.
+    state.select_next(3)
+    assert_eq(state.selected, Some(2))
+    state.select_first()
+    assert_eq(state.selected, Some(0))
+}
+
+// ---- Table ---------------------------------------------------------------
+#[test]
+fn a_table_draws_a_header_above_its_rows() {
+    let widths = vec![Constraint::Length(3), Constraint::Length(3)]
+    let table = Table::new(vec![Row::new(vec!["a", "b"]), Row::new(vec!["c", "d"])], widths).header(
+        Row::new(vec!["h1", "h2"]),
+    ).column_spacing(1)
+    let buffer = draw(&table, 7, 3)
+    // ratatui's `Layout::horizontal(..).spacing(1)` puts the
+    // columns at x=0 and x=4, so the second column starts after the blank.
+    assert_eq(rows_of(&buffer), vec![String::from("h1  h2 "), "a   b  ", "c   d  "])
+}
+
+#[test]
+fn a_table_puts_one_blank_column_between_columns() {
+    // Two 2-wide columns with the default spacing of 1 take 5 cells, and the
+    // second column starts at x=3.
+    let table = Table::new(
+        vec![Row::new(vec!["ab", "cd"])],
+        vec![Constraint::Length(2), Constraint::Length(2)],
+    )
+    let buffer = draw(&table, 5, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("ab cd"))
+    assert_eq(buffer.get(2, 0).symbol(), " ")
+}
+
+#[test]
+fn a_table_highlight_covers_the_selected_row() {
+    let table = Table::new(
+        vec![Row::new(vec!["a"]), Row::new(vec!["b"])],
+        vec![Constraint::Length(2)],
+    ).row_highlight_style(Style::new().bg(Color::Red))
+    let mut state = TableState::default().with_selected(Some(1))
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2))
+    table.render_stateful(buffer.area, &mut buffer, &mut state)
+    assert_eq(buffer.get(0, 0).bg, Color::Reset)
+    assert_eq(buffer.get(0, 1).bg, Color::Red)
+    assert_eq(buffer.get(3, 1).bg, Color::Red)
+}
+
+#[test]
+fn a_table_cuts_a_cell_to_its_column() {
+    let table = Table::new(vec![Row::new(vec!["abcdef"])], vec![Constraint::Length(3)])
+    let buffer = draw(&table, 6, 1)
+    assert_eq(rows_of(&buffer)[0], String::from("abc   "))
+}
+
+#[test]
+fn a_table_draws_inside_its_block() {
+    let table = Table::new(vec![Row::new(vec!["a"])], vec![Constraint::Length(2)]).block(
+        Block::bordered(),
+    )
+    let buffer = draw(&table, 4, 3)
+    let expected = buffer_of(
+        vec![
+            "\u{250c}\u{2500}\u{2500}\u{2510}",
+            "\u{2502}a \u{2502}",
+            "\u{2514}\u{2500}\u{2500}\u{2518}",
+        ],
+    )
+    assert_eq(buffer, expected)
+}
+
+#[test]
+fn a_table_row_can_be_taller_than_one_line() {
+    let table = Table::new(vec![Row::new(vec!["a"]).height(2)], vec![Constraint::Length(2)])
+    let buffer = draw(&table, 4, 3)
+    assert_eq(rows_of(&buffer), vec![String::from("a   "), "    ", "    "])
+}
+
+#[test]
+fn a_table_with_no_widths_shares_them_equally() {
+    let table = Table::new(vec![Row::new(vec!["a", "b"])], Vec::<Constraint>::new()).column_spacing(
+        0,
+    )
+    let buffer = draw(&table, 4, 1)
+    // Two equal columns of 2 with no spacing.
+    assert_eq(buffer.get(0, 0).symbol(), "a")
+    assert_eq(buffer.get(2, 0).symbol(), "b")
+}
+
+// ---- The trait itself ----------------------------------------------------
+#[test]
+fn a_widget_can_be_drawn_through_a_trait_object() {
+    // `Frame::render_widget` is generic, but a caller that keeps a list of
+    // widgets to draw needs the object form.
+    let widgets: Vec<Box<dyn Widget>> = vec![
+        Box::new(Clear {}),
+        Box::new(Paragraph::new("x")),
+        Box::new(Block::bordered()),
+    ]
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1))
+    for widget in &widgets {
+        widget.render(Rect::new(0, 0, 3, 1), &mut buffer)
+    }
+    // The block drew last, so its frame is what remains.
+    assert_eq(rows_of(&buffer)[0], String::from("\u{250c}\u{2500}\u{2510}"))
+}
+
+#[test]
+fn a_widget_clips_an_area_the_buffer_does_not_cover() {
+    // A layout can hand a widget a rect past the buffer's edge; that must draw
+    // what fits rather than panic on the cells it cannot reach. The block
+    // clips to the buffer and then frames the clipped rect, so a 40x20 request
+    // against a 4x2 buffer draws a 4x2 frame.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2))
+    let block = Block::bordered()
+    block.render(Rect::new(0, 0, 40, 20), &mut buffer)
+    assert_eq(
+        rows_of(&buffer),
+        vec![String::from("\u{250c}\u{2500}\u{2500}\u{2510}"), "\u{2514}\u{2500}\u{2500}\u{2518}"],
+    )
+    // And an area entirely off the buffer draws nothing.
+    let mut untouched = Buffer::empty(Rect::new(0, 0, 4, 2))
+    block.render(Rect::new(10, 10, 4, 2), &mut untouched)
+    assert_eq(untouched, Buffer::empty(Rect::new(0, 0, 4, 2)))
+}
+
+#[test]
+fn a_span_and_a_line_convert_into_a_list_item_and_a_row_cell() {
+    // The TUI builds both from spans and lines, so the conversions are part of
+    // the contract.
+    let item = ListItem::new(Line::from(Span::styled("x", Style::new().fg(Color::Red))))
+    assert_eq(item.height(), 1)
+    let row = Row::new(vec![Span::raw("y"), Span::raw("z")])
+    assert_eq(row.cells().len(), 2)
+    assert_eq(row.row_height(), 1)
+    // A line converts too, as a cell of its own.
+    let from_line = Row::new(vec![Line::from("z")])
+    assert_eq(from_line.cells().len(), 1)
+    let from_string: ListItem = ListItem::from(String::from("s"))
+    assert_eq(from_string.height(), 1)
+}

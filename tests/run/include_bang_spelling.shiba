@@ -1,0 +1,40 @@
+//! stdout:
+//! hello from include_data
+//! 24 24
+//! 307200 307200 2362238023199783730 2362238023199783730
+//! same text, same bytes
+//! exit: 0
+// Rust writes `include_str!("…")`; shiba's canonical form is
+// `include_str("…")`. Both spellings compile and read the same bytes, and
+// `shibac fmt` rewrites the `!` form (W0006).
+use std::include::include_bytes
+use std::include::include_str
+
+fn checksum(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 14695981039346656037
+    for byte in bytes {
+        hash = hash.bit_xor(*byte as u64).wrapping_mul(1099511628211)
+    }
+    hash
+}
+
+fn main() {
+    // Rust's spelling, with the `!`.
+    let text_bang = include_str!("include_data/hello.txt")
+    let blob_bang = include_bytes!("include_data/blob.bin")
+    // shiba's canonical spelling, without it.
+    let text_plain = include_str("include_data/hello.txt")
+    let blob_plain = include_bytes("include_data/blob.bin")
+    print(text_bang)
+    println("{} {}", text_bang.len(), text_plain.len())
+    println(
+        "{} {} {} {}",
+        blob_bang.len(),
+        blob_plain.len(),
+        checksum(blob_bang),
+        checksum(blob_plain),
+    )
+    if text_bang == text_plain && blob_bang == blob_plain {
+        println("same text, same bytes")
+    }
+}

@@ -1,0 +1,28 @@
+//! stdout:
+//! 1 2
+// An inherent const is the impl that applies at the path's type,
+// not the first inherent impl (rustc prints 1 2). The trait impl beside
+// them does not win over an applicable inherent const.
+struct G<T> {
+    t: T
+}
+
+impl G<i32> {
+    const S: i32 = 1
+}
+
+impl G<u8> {
+    const S: i32 = 2
+}
+
+trait B {
+    const S: i32
+}
+
+impl B for G<u8> {
+    const S: i32 = 9
+}
+
+fn main() {
+    println("{} {}", G::<i32>::S, G::<u8>::S)
+}

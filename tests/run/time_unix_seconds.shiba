@@ -1,0 +1,16 @@
+//! stdout:
+//! recent true
+//! agrees true
+//! exit: 0
+// `SystemTime::unix_seconds` is the whole seconds since `UNIX_EPOCH`.
+
+use std::time::SystemTime
+use std::time::UNIX_EPOCH
+
+fn main() {
+    let now = SystemTime::now()
+    let secs = now.unix_seconds()
+    println("recent {}", secs > 1_700_000_000)
+    let since = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    println("agrees {}", (secs - since).abs() <= 1)
+}

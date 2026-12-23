@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+argon2 = { path = "../../../packages/argon2" }
+digest = { path = "../../../packages/digest" }
+encoding = { path = "../../../packages/encoding" }
+flate = { path = "../../../packages/flate" }
+hexsum = { path = "hexsum" }
+regex = { path = "../../../packages/regex" }

@@ -1,0 +1,631 @@
+use std::alloc
+use std::boxed::Box
+use std::collections::VecDeque
+use std::error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::fmt::format
+use std::intrinsics
+use std::marker::Send
+use std::marker::Static
+use std::marker::Sync
+use std::mem
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::DerefMut
+use std::ops::Drop
+use std::ops::FnOnce
+use std::option::Option
+use std::panic::catch_contained
+use std::panic::panic
+use std::panic::panic_of
+use std::panic::panic_with
+use std::ptr
+use std::result::Result
+use std::string::String
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+use std::time::Duration
+
+/// The thread calls of the runtime (`runtime/shiba_rt/thread.c`).
+extern "c" {
+    fn shiba_rt_thread_spawn(start: fn(*mut u8), argument: *mut u8, handle: *mut *mut u8) -> i32
+    fn shiba_rt_thread_join(handle: *mut u8) -> i32
+    fn shiba_rt_thread_contain(call: fn(*mut u8), argument: *mut u8) -> i32
+    fn shiba_rt_thread_current() -> *mut u8
+    fn shiba_rt_thread_panic_code(handle: *mut u8) -> *const u8
+    fn shiba_rt_thread_panic_message(handle: *mut u8, length: *mut usize) -> *const u8
+    fn shiba_rt_thread_finished(handle: *mut u8) -> i32
+    fn shiba_rt_thread_release(handle: *mut u8)
+    fn shiba_rt_thread_id() -> u64
+    fn shiba_rt_thread_sleep(nanos: u64)
+    fn shiba_rt_thread_yield()
+    fn shiba_rt_thread_parallelism() -> usize
+    fn strlen(text: *const u8) -> usize
+}
+
+/// The job a new thread runs, boxed so its start function is not generic; a
+/// scoped job borrows, so it is not `Static`.
+type Job = Box<dyn FnOnce() + '_>
+
+/// Where a thread leaves its result for `join`.
+struct Packet<T> { result: Mutex<Option<T>> }
+
+/// Run `f` on a new OS thread.
+///
+/// `f` and its result move between threads, so both must be `Send`, and the
+/// thread may outlive the caller, so `f` must own what it uses (`Static`).
+///
+/// A boxed closure is `Static` unless it names a lifetime:
+/// `Box<dyn Fn() -> i32 + Send>` may be moved into a spawned thread, where
+/// `Box<dyn Fn() -> i32 + Send + '_>` may not.
+///
+/// Panics with `P0007` when the OS cannot start a thread.
+pub fn spawn<F, T>(f: F) -> JoinHandle<T> where F: FnOnce() -> T + Send + Static,
+    T: Send + Static {
+    let packet = Arc::new(Packet { result: Mutex::new(None) })
+    let mine = packet.clone()
+    let job: Job = Box::new(
+        move fn() {
+            let mut value = Some(f())
+            let mut slot = mine.get().result.lock()
+            mem::swap(slot.deref_mut(), &mut value)
+        },
+    )
+    let block = alloc::alloc(size_of::<Job>(), align_of::<Job>()) as *mut Job
+    unsafe {
+        ptr::write(block, job)
+    }
+    let mut handle = ptr::null_mut::<u8>()
+    let start: fn(*mut u8) = shiba_std_thread_start
+    let failed = unsafe {
+        shiba_rt_thread_spawn(start, block as *mut u8, &mut handle as *mut *mut u8)
+    }
+    if failed != 0 {
+        let job = unsafe {
+            ptr::read(block)
+        }
+        unsafe {
+            alloc::dealloc(block as *mut u8, size_of::<Job>(), align_of::<Job>())
+        }
+        panic("failed to spawn thread")
+    }
+    JoinHandle {
+        handle,
+        packet,
+    }
+}
+
+/// The start of every spawned thread: run the boxed job at `block`.
+extern "c" fn shiba_std_thread_start(block: *mut u8) {
+    let job = unsafe {
+        ptr::read(block as *mut Job)
+    }
+    unsafe {
+        alloc::dealloc(block, size_of::<Job>(), align_of::<Job>())
+    }
+    job()
+}
+
+/// A call `contain` runs.
+pub(package) type Contained = Box<dyn FnMut() + '_>
+
+/// Run `call`; true when it panicked. On a spawned thread the panic ends only
+/// the call, so a worker loop can carry on; on the main thread it still ends
+/// the process. `std` only: the language has no `catch_unwind`.
+pub(package) fn contain(call: &mut Contained) -> bool {
+    let start: fn(*mut u8) = shiba_std_thread_contained
+    let panicked = unsafe {
+        shiba_rt_thread_contain(start, call as *mut Contained as *mut u8)
+    }
+    panicked != 0
+}
+
+extern "c" fn shiba_std_thread_contained(call: *mut u8) {
+    let call = unsafe {
+        &mut *(call as *mut Contained)
+    }
+    call()
+}
+
+/// An owned permission to wait for a thread and take its result. Dropping
+/// it detaches the thread.
+pub struct JoinHandle<T> {
+    handle: *mut u8
+    packet: Arc<Packet<T>>
+}
+
+// The runtime handle is only used through `&mut self` or `self`.
+unsafe impl<T> Send for JoinHandle<T> where T: Send {}
+
+unsafe impl<T> Sync for JoinHandle<T> where T: Send {}
+
+impl<T> JoinHandle<T> {
+    /// Wait for the thread to finish: its result, or how it panicked.
+    pub fn join(self) -> Result<T, Panic> {
+        let mut this = self
+        let handle = this.handle
+        this.handle = ptr::null_mut()
+        let panicked = unsafe {
+            shiba_rt_thread_join(handle)
+        }
+        if panicked != 0 {
+            let raw_code = unsafe {
+                shiba_rt_thread_panic_code(handle)
+            }
+            let code = String::from(
+                counted(
+                    raw_code,
+                    unsafe {
+                        strlen(raw_code)
+                    },
+                ),
+            )
+            let mut length = 0
+            let raw_message = unsafe {
+                shiba_rt_thread_panic_message(handle, &mut length as *mut usize)
+            }
+            let message = String::from(counted(raw_message, length))
+            unsafe {
+                shiba_rt_thread_release(handle)
+            }
+            return Err(panic_of(code, message))
+        }
+        unsafe {
+            shiba_rt_thread_release(handle)
+        }
+        // The thread is done, so the slot is ours; a raw pointer keeps the
+        // result from looking borrowed from `this`.
+        let slot = (this.packet.get().result.lock().deref_mut() as *mut Option<T>)
+        let taken = unsafe {
+            ptr::read(slot)
+        }
+        unsafe {
+            ptr::write(slot, None)
+        }
+        match taken {
+            Some(value) => {
+                Ok(value)
+            }
+            None => {
+                panic("a joined thread left no result")
+            }
+        }
+    }
+    /// Whether the thread has finished, so `join` would not wait.
+    pub fn is_finished(&self) -> bool {
+        unsafe {
+            shiba_rt_thread_finished(self.handle)
+        } != 0
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for JoinHandle<T> {
+    fn drop(&mut self) {
+        if self.handle as usize != 0 {
+            unsafe {
+                shiba_rt_thread_release(self.handle)
+            }
+        }
+    }
+}
+
+/// How a joined thread panicked: `panic::Panic`.
+pub use std::panic::Panic
+
+/// A running thread, as `current` sees it.
+pub struct Thread { id: u64 }
+
+impl Thread {
+    /// A number no other thread of this process has: 1 for the first thread
+    /// that asks (normally `main`), then counting up.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+/// The calling thread.
+pub fn current() -> Thread {
+    Thread { id: unsafe {
+        shiba_rt_thread_id()
+    } }
+}
+
+/// Block the calling thread for at least `duration`.
+pub fn sleep(duration: Duration) {
+    unsafe {
+        shiba_rt_thread_sleep(duration.saturating_nanos())
+    }
+}
+
+/// Let another thread run.
+pub fn yield_now() {
+    unsafe {
+        shiba_rt_thread_yield()
+    }
+}
+
+/// How many threads can run at once: the number of online CPUs.
+pub fn available_parallelism() -> usize {
+    unsafe {
+        shiba_rt_thread_parallelism()
+    }
+}
+
+/// The `length` bytes at `pointer`, as text.
+fn counted(pointer: *const u8, length: usize) -> &'static str {
+    let bytes = unsafe {
+        intrinsics::slice_from_raw_parts(pointer, length)
+    }
+    unsafe {
+        intrinsics::str_from_utf8_unchecked(bytes)
+    }
+}
+
+// ---- scoped threads -------------------------------------------------------
+/// A scope: every thread spawned from it is joined before `scope` returns, so
+/// a spawned closure may borrow anything the `scope` call outlives.
+pub struct Scope {
+    handles: Mutex<Vec<*mut u8>>
+    failure: Mutex<Option<Panic>>
+}
+
+impl Scope {
+    /// Run `f` on a new thread, joined before `scope` returns.
+    ///
+    /// The closure may borrow anything that outlives the `scope` call, but
+    /// nothing local to the closure `scope` was given: the borrow is stored in
+    /// `*self` (`#[stores_args]`) and checked like any other borrow that
+    /// outlives its owner.
+    #[stores_args]
+    pub fn spawn<F, T>(&self, f: F) -> ScopedJoinHandle<T> where F: FnOnce() -> T + Send, T: Send {
+        let packet = Arc::new(Packet { result: Mutex::new(None) })
+        let mine = packet.clone()
+        let job: Job = Box::new(
+            move fn() {
+                let mut value = Some(f())
+                let mut slot = mine.get().result.lock()
+                mem::swap(slot.deref_mut(), &mut value)
+            },
+        )
+        let block = alloc::alloc(size_of::<Job>(), align_of::<Job>()) as *mut Job
+        unsafe {
+            ptr::write(block, job)
+        }
+        let mut handle = ptr::null_mut::<u8>()
+        let start: fn(*mut u8) = shiba_std_thread_start
+        let failed = unsafe {
+            shiba_rt_thread_spawn(start, block as *mut u8, &mut handle as *mut *mut u8)
+        }
+        if failed != 0 {
+            let job = unsafe {
+                ptr::read(block)
+            }
+            unsafe {
+                alloc::dealloc(block as *mut u8, size_of::<Job>(), align_of::<Job>())
+            }
+            panic("failed to spawn thread")
+        }
+        self.handles.lock().deref_mut().push(handle)
+        ScopedJoinHandle {
+            scope: self,
+            handle,
+            packet,
+        }
+    }
+    /// Join every thread still here, then report the first panic: the closure
+    /// that spawned it did not, so the scope does it and panics on its behalf.
+    fn join_all(&self) {
+        self.join_threads()
+        let failure = mem::replace(self.failure.lock().deref_mut(), None)
+        if let Some(panic) = failure {
+            panic_with(panic.code(), panic.message())
+        }
+    }
+    /// Wait for every thread, recording the first panic.
+    fn join_threads(&self) {
+        let handles = mem::replace(self.handles.lock().deref_mut(), Vec::new())
+        for index in 0..handles.len() {
+            let handle = handles[index]
+            let panicked = unsafe {
+                shiba_rt_thread_join(handle)
+            }
+            if panicked != 0 {
+                let failure = self.failure_of(handle)
+                let mut held = self.failure.lock()
+                if held.deref_mut().is_none() {
+                    *held.deref_mut() = Some(failure)
+                }
+            }
+            unsafe {
+                shiba_rt_thread_release(handle)
+            }
+        }
+    }
+    /// How the thread behind `handle` panicked.
+    fn failure_of(&self, handle: *mut u8) -> Panic {
+        let raw_code = unsafe {
+            shiba_rt_thread_panic_code(handle)
+        }
+        let code = String::from(
+            counted(
+                raw_code,
+                unsafe {
+                    strlen(raw_code)
+                },
+            ),
+        )
+        let mut length = 0
+        let raw_message = unsafe {
+            shiba_rt_thread_panic_message(handle, &mut length as *mut usize)
+        }
+        panic_of(code, String::from(counted(raw_message, length)))
+    }
+    /// Drop `handle` from the list: it has been joined already.
+    fn forget(&self, handle: *mut u8) {
+        let mut held = self.handles.lock()
+        let handles = held.deref_mut()
+        let mut index = 0
+        while index < handles.len() {
+            if handles[index] as usize == handle as usize {
+                let _removed = handles.remove(index)
+                return
+            }
+            index += 1
+        }
+    }
+}
+
+/// A thread spawned from a `Scope`: joining it takes the result, and the scope
+/// joins whatever is left when the closure returns.
+pub struct ScopedJoinHandle<'a, T> {
+    scope: &'a Scope
+    handle: *mut u8
+    packet: Arc<Packet<T>>
+}
+
+impl<'a, T> ScopedJoinHandle<'a, T> {
+    /// Wait for the thread: its result, or how it panicked. The scope does not
+    /// join it again.
+    pub fn join(self) -> Result<T, Panic> {
+        let handle = self.handle
+        let panicked = unsafe {
+            shiba_rt_thread_join(handle)
+        }
+        self.scope.forget(handle)
+        let failure = if panicked != 0 {
+            Some(self.scope.failure_of(handle))
+        } else {
+            None
+        }
+        unsafe {
+            shiba_rt_thread_release(handle)
+        }
+        if let Some(panic) = failure {
+            return Err(panic)
+        }
+        // The thread is done, so the slot is ours.
+        let slot = (self.packet.get().result.lock().deref_mut() as *mut Option<T>)
+        let taken = unsafe {
+            ptr::read(slot)
+        }
+        unsafe {
+            ptr::write(slot, None)
+        }
+        match taken {
+            Some(value) => {
+                Ok(value)
+            }
+            None => {
+                panic("a joined thread left no result")
+            }
+        }
+    }
+}
+
+/// Run `f` with a scope: every thread it spawns is joined before this returns,
+/// so a spawned closure may borrow what the call outlives.
+///
+/// The closure writes its result into a captured local rather than returning
+/// it: a call through a type parameter makes the result hold every borrowing
+/// argument's loans, so a returned `R` would be a borrow of this frame.
+pub fn scope<F>(f: F) where F: FnOnce(&Scope) {
+    let scope = Scope {
+        handles: Mutex::new(Vec::new()),
+        failure: Mutex::new(None),
+    }
+    // A panic in `f` must not skip the joins, since the threads
+    // borrow from the frames it abandons: catch it, join, then raise it again.
+    let mut state: (Option<F>, &Scope) = (Some(f), &scope)
+    let failed = {
+        let place = &mut state
+        let mut job: Contained = Box::new(fn() { run_scope(&mut *place) })
+        catch_contained(&mut job)
+    }
+    if let Some(panic) = failed {
+        let _ = mem::replace(scope.failure.lock().deref_mut(), None)
+        scope.join_threads()
+        panic_with(panic.code(), panic.message())
+    }
+    scope.join_all()
+}
+
+/// Run the scope body `state` holds, once.
+fn run_scope<F>(state: &mut (Option<F>, &Scope)) where F: FnOnce(&Scope) {
+    if let Some(f) = state.0.take() {
+        f(state.1)
+    }
+}
+
+// ---- worker pool ----------------------------------------------------------
+/// A job a `Pool` runs.
+type PoolJob = Box<dyn FnOnce() + Send>
+
+/// What a `Pool`'s workers share: the jobs waiting, oldest first.
+struct PoolQueue {
+    jobs: VecDeque<PoolJob>
+    closed: bool
+    /// The first job panic, for `join`.
+    panic: Option<Panic>
+}
+
+struct PoolShared {
+    queue: Mutex<PoolQueue>
+    ready: Condvar
+}
+
+/// A fixed set of threads that run the jobs given to `execute`, oldest first.
+///
+/// A job that panics ends only itself: its worker takes the next job, and
+/// `join` reports the first panic. Dropping the pool joins it. For jobs that borrow from the
+/// caller use `thread::scope`.
+pub struct Pool {
+    shared: Arc<PoolShared>
+    workers: Vec<JoinHandle<()>>
+}
+
+impl Pool {
+    /// A pool of `threads` workers; 0 asks for one per CPU
+    /// (`available_parallelism`).
+    pub fn new(threads: usize) -> Pool {
+        let count = if threads == 0 {
+            available_parallelism()
+        } else {
+            threads
+        }
+        let shared = Arc::new(
+            PoolShared {
+                queue: Mutex::new(
+                    PoolQueue {
+                        jobs: VecDeque::new(),
+                        closed: false,
+                        panic: None,
+                    },
+                ),
+                ready: Condvar::new(),
+            },
+        )
+        let mut workers: Vec<JoinHandle<()>> = Vec::new()
+        for _ in 0..count {
+            let mine = shared.clone()
+            workers.push(spawn(move fn() { pool_work(mine) }))
+        }
+        Pool {
+            shared,
+            workers,
+        }
+    }
+    /// How many workers the pool was made with.
+    pub fn threads(&self) -> usize {
+        self.workers.len()
+    }
+    /// Queue `f` for the next free worker.
+    pub fn execute<F>(&self, f: F) where F: FnOnce() + Send + Static {
+        let job: PoolJob = Box::new(f)
+        let shared = self.shared.get()
+        shared.queue.lock().deref_mut().jobs.push_back(job)
+        shared.ready.notify_one()
+    }
+    /// How many jobs wait for a worker.
+    pub fn queued(&self) -> usize {
+        self.shared.get().queue.lock().deref_mut().jobs.len()
+    }
+    /// Run every job queued so far, stop the workers and wait for them: the
+    /// first panic of a job, if one panicked.
+    pub fn join(self) -> Result<(), Panic> {
+        let mut this = self
+        this.finish()
+    }
+    fn finish(&mut self) -> Result<(), Panic> {
+        let shared = self.shared.get()
+        shared.queue.lock().deref_mut().closed = true
+        shared.ready.notify_all()
+        let mut first: Option<Panic> = None
+        while let Some(worker) = self.workers.pop() {
+            if let Err(panic) = worker.join() {
+                if first.is_none() {
+                    first = Some(panic)
+                }
+            }
+        }
+        let job_panic = shared.queue.lock().deref_mut().panic.take()
+        match job_panic.or(first) {
+            Some(panic) => Err(panic)
+            None => Ok(())
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let _ = self.finish()
+    }
+}
+
+/// One worker: run jobs until the queue is closed and empty. A job that
+/// panics ends only itself; the first panic is kept for `join`.
+fn pool_work(shared: Arc<PoolShared>) {
+    let shared = shared.get()
+    loop {
+        let mut job = match pool_next(shared) {
+            Some(job) => Some(job)
+            None => return
+        }
+        let panicked = {
+            let mut call: Contained = Box::new(
+                fn() {
+                    if let Some(job) = job.take() {
+                        job()
+                    }
+                },
+            )
+            contain(&mut call)
+        }
+        if panicked {
+            let mut queue = shared.queue.lock()
+            if queue.deref_mut().panic.is_none() {
+                queue.deref_mut().panic = Some(contained_panic())
+            }
+        }
+    }
+}
+
+/// The panic `contain` last caught on this spawned thread.
+fn contained_panic() -> Panic {
+    let handle = unsafe {
+        shiba_rt_thread_current()
+    }
+    let raw_code = unsafe {
+        shiba_rt_thread_panic_code(handle)
+    }
+    let code = String::from(
+        counted(
+            raw_code,
+            unsafe {
+                strlen(raw_code)
+            },
+        ),
+    )
+    let mut length = 0
+    let raw_message = unsafe {
+        shiba_rt_thread_panic_message(handle, &mut length as *mut usize)
+    }
+    panic_of(code, String::from(counted(raw_message, length)))
+}
+
+/// The oldest job, waiting for one; `None` once the queue is closed and empty.
+fn pool_next(shared: &PoolShared) -> Option<PoolJob> {
+    let mut queue = shared.queue.lock()
+    loop {
+        if let Some(job) = queue.deref_mut().jobs.pop_front() {
+            return Some(job)
+        }
+        if queue.deref_mut().closed {
+            return None
+        }
+        shared.ready.wait(&mut queue)
+    }
+}

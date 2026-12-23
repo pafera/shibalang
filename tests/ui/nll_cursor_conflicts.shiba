@@ -1,0 +1,62 @@
+struct Node {
+    value: i64
+    next: Option<Box<Node>>
+}
+
+// Writing through `cur` while a binding still borrows `*cur`.
+fn write_while_bound(head: &mut Option<Box<Node>>) -> i64 {
+    let mut cur = head
+    match cur {
+        Some(node) => {
+            *cur = None //~ E0804 11:13
+            node.value
+        }
+        None => {
+            0
+        }
+    }
+}
+
+// Repointing `cur` keeps the loan on `*node` it was taken through.
+fn reuse_old_loan(head: &mut Option<Box<Node>>) {
+    let mut cur = head
+    loop {
+        match cur {
+//~ W0008 24:15
+//~ fix: let Some(node) = 
+            Some(node) => {
+                cur = &mut node.next
+                let whole = &mut *node //~ E0802 29:29
+                *cur = None
+                whole.value = 1
+            }
+            None => {
+                return
+            }
+        }
+    }
+}
+
+// Two live `&mut` through the cursor.
+fn two_live(head: &mut Option<Box<Node>>) -> i64 {
+    let mut cur = head
+    let a = &mut *cur
+    let b = &mut *cur //~ E0802 44:13
+    *a = None
+    0
+}
+
+// The old loan still guards the local the cursor started from.
+fn local_root() -> i64 {
+    let mut root: Option<Box<Node>> = None
+    let mut cur = &mut root
+    while let Some(node) = cur {
+        cur = &mut node.next
+    }
+    root = None //~ E0804 56:5
+    *cur = Some(Box::new(Node { value: 1, next: None }))
+    0
+}
+
+fn main() {
+}

@@ -1,0 +1,54 @@
+//! windows: skip openat-style Dir descriptors are not implemented on Windows (Dir reports Unsupported)
+//! stdout:
+//! missing NotFound
+//! separator InvalidInput
+//! file NotADirectory
+//! same inode true
+//! sub true
+//! exit: 0
+//! wasm: skip dirfd (Dir is Unsupported on wasm32-wasip1)
+// `Dir::open` keeps a directory open, and `open_dir_at` opens a child by
+// name relative to it, so the path is resolved once. A name holding `/` is
+// refused, and a file is not a directory.
+
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = format("/tmp/shiba_dir_open_{stamp}")
+    fs::create_dir(root.as_str()).unwrap()
+    fs::create_dir(format!("{root}/sub").as_str()).unwrap()
+    fs::write(format!("{root}/sub/f").as_str(), "hello").unwrap()
+    let dir = fs::Dir::open(root.as_str()).unwrap()
+    match dir.open_dir_at("nope") {
+        Ok(_) => {
+            println("missing opened")
+        }
+        Err(error) => {
+            println("missing {:?}", error.kind())
+        }
+    }
+    match dir.open_dir_at("sub/f") {
+        Ok(_) => {
+            println("separator opened")
+        }
+        Err(error) => {
+            println("separator {:?}", error.kind())
+        }
+    }
+    match fs::Dir::open(format!("{root}/sub/f").as_str()) {
+        Ok(_) => {
+            println("file opened")
+        }
+        Err(error) => {
+            println("file {:?}", error.kind())
+        }
+    }
+    let opened = dir.metadata().unwrap()
+    let by_path = fs::metadata(root.as_str()).unwrap()
+    println("same inode {}", opened.ino() == by_path.ino() && opened.dev() == by_path.dev())
+    let sub = dir.open_dir_at("sub").unwrap()
+    println("sub {}", sub.metadata().unwrap().is_dir())
+    fs::remove_dir_all(root.as_str()).unwrap()
+}

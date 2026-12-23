@@ -1,0 +1,19 @@
+//! stdout:
+//! 0
+//! [1, 4, 9]
+//! [0, 1, 4]
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::thread
+
+// `join` on an element of a `Vec<_>` that only `collect` decides.
+fn main() {
+    let mut v: Vec<_> = (0..4).map(fn(i) { thread::spawn(move fn() { i * i }) }).collect()
+    println("{}", v.remove(0).join().unwrap())
+    let rest: Vec<i32> = v.into_iter().map(fn(h) { h.join().unwrap() }).collect()
+    println("{:?}", rest)
+    let w: Vec<_> = (0..3).map(fn(i) { thread::spawn(move fn() { i * i }) }).collect()
+    let mut results: Vec<i32> = w.into_iter().map(fn(h) { h.join().unwrap() }).collect()
+    results.sort()
+    println("{:?}", results)
+}

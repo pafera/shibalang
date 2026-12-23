@@ -1,0 +1,138 @@
+//! A frame's escape bytes: what changed since the last one, and nothing else.
+//!
+//! The whole frame is one `Vec<u8>` so the caller writes it once. Only the
+//! cells that differ are painted, and the cursor is moved only when the next
+//! changed cell is not already under it — a one-cell edit costs one move, one
+//! SGR change and one character.
+use std::string::String
+use std::vec::Vec
+
+use pkg::color::Depth
+use pkg::color::bg_params
+use pkg::color::downgrade
+use pkg::color::fg_params
+use pkg::color::modifier_params
+use pkg::grid::Cell
+use pkg::grid::Grid
+
+/// The escape that starts a synchronized update (DEC 2026).
+pub const SYNC_BEGIN: &str = "\u{1b}[?2026h"
+
+/// The escape that ends one.
+pub const SYNC_END: &str = "\u{1b}[?2026l"
+
+/// One frame: a grid ready to be turned into bytes.
+#[derive(Clone, Debug)]
+pub struct GridFrame { pub grid: Grid }
+
+impl GridFrame {
+    /// A frame over `grid`.
+    pub fn new(grid: Grid) -> GridFrame {
+        GridFrame { grid }
+    }
+    /// The escapes that turn `prev` into `next` at full colour.
+    pub fn diff(prev: &Grid, next: &Grid) -> Vec<u8> {
+        diff_with(prev, next, Depth::TrueColor)
+    }
+}
+
+/// The escapes that turn `prev` into `next` at `depth`.
+///
+/// Cells a wide character covers are skipped: the character before them paints
+/// both columns. A colour the terminal cannot show is downgraded first, so the
+/// SGR bytes never name a colour that would be ignored.
+pub fn diff_with(prev: &Grid, next: &Grid, depth: Depth) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut cursor: Option<(u16, u16)> = None
+    let mut painted: Option<(pkg::color::Color, pkg::color::Color, u16)> = None
+    let mut y: u16 = 0
+    while y < next.height {
+        let mut x: u16 = 0
+        while x < next.width {
+            let Some(cell) = next.get(x, y) else {
+                break
+            }
+            if cell.is_continuation() {
+                x += 1
+                continue
+            }
+            if unchanged(prev, next, x, y) {
+                x += 1
+                continue
+            }
+            let width = cell.width()
+            if cursor != Some((x, y)) {
+                move_to(&mut out, x, y)
+            }
+            let style = (cell.fg, cell.bg, cell.modifiers)
+            if painted != Some(style) {
+                set_style(&mut out, cell, depth)
+                painted = Some(style)
+            }
+            text(&mut out, &cell.symbol)
+            let advance = if width == 0 {
+                1
+            } else {
+                width
+            }
+            cursor = Some((x + u16::saturating_from(advance), y))
+            x += u16::saturating_from(advance)
+        }
+        y += 1
+    }
+    if painted.is_some() {
+        text(&mut out, "\u{1b}[0m")
+    }
+    out
+}
+
+fn unchanged(prev: &Grid, next: &Grid, x: u16, y: u16) -> bool {
+    let Some(after) = next.get(x, y) else {
+        return false
+    }
+    match prev.get(x, y) {
+        Some(before) => before.same_as(after)
+        None => false
+    }
+}
+
+/// Wrap `bytes` in a synchronized update when the terminal supports one, so
+/// the frame appears all at once instead of being torn across a repaint.
+pub fn sync_wrap(bytes: &[u8], supported: bool) -> Vec<u8> {
+    if !supported {
+        return bytes.to_vec()
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() + 16)
+    text(&mut out, SYNC_BEGIN)
+    out.extend_from_slice(bytes)
+    text(&mut out, SYNC_END)
+    out
+}
+
+/// The escape that puts the cursor at column `x`, row `y` (both 0-based).
+pub fn move_to(out: &mut Vec<u8>, x: u16, y: u16) {
+    text(out, &format("\u{1b}[{};{}H", y + 1, x + 1))
+}
+
+fn set_style(out: &mut Vec<u8>, cell: &Cell, depth: Depth) {
+    let mut params = String::from("0")
+    let modifiers = modifier_params(cell.modifiers)
+    if !modifiers.is_empty() {
+        params.push_str(";")
+        params.push_str(&modifiers)
+    }
+    if downgrade(cell.fg, depth) != pkg::color::Color::Reset {
+        params.push_str(";")
+        params.push_str(&fg_params(cell.fg, depth))
+    }
+    if downgrade(cell.bg, depth) != pkg::color::Color::Reset {
+        params.push_str(";")
+        params.push_str(&bg_params(cell.bg, depth))
+    }
+    text(out, &format("\u{1b}[{params}m"))
+}
+
+/// Append `value`'s bytes to `out`.
+pub fn text(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(value.as_bytes())
+}

@@ -1,0 +1,16 @@
+// A foreign function is not a safe `fn` pointer.
+extern "C" {
+    fn abs(x: i32) -> i32
+}
+
+fn app<F>(f: F) -> i32 where F: Fn(i32) -> i32 {
+    f(-4)
+}
+
+fn main() {
+    let f: fn(i32) -> i32 = abs
+//~ E0710 11:29
+    println("{} {}", f(-1), app(abs))
+//~ E0744 13:29
+    println("{}", app(fn(x) { unsafe { abs(x) } }))
+}

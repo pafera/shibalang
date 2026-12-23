@@ -1,0 +1,280 @@
+//! System keychain access: the macOS Keychain (Security.framework generic passwords) and
+//! the Linux Secret Service (libsecret), plus an in-memory backend.
+//!
+//! Both system libraries are `dlopen`ed by `csrc/shiba_keyring.c` on the first call, so
+//! a program that never touches the keyring neither links nor loads them. Entries have
+//! the shape of the Rust `keyring` crate 3.x: an item written by one is read by the
+//! other (service and account; see the README for the attributes). A missing item is
+//! `Ok(None)`, not an error.
+use std::collections::Map
+use std::sync::Arc
+use std::sync::Mutex
+
+import c "shiba_keyring.h" as ffi
+
+const OK: i32 = 0
+
+const NO_ENTRY: i32 = 1
+
+const DENIED: i32 = 2
+
+const UNAVAILABLE: i32 = 3
+
+const INVALID: i32 = 5
+
+const ERR_CAP: usize = 512
+
+const START_CAP: usize = 4096
+
+/// Why a call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyringError {
+    /// The store refused: locked, prompt dismissed, not allowed to interact.
+    Denied(String)
+    /// No keychain, no secret service, library missing, or the unavailable backend.
+    Unavailable(String)
+    /// An empty or NUL-containing service or account.
+    Invalid(String)
+    /// Anything else, including a stored value that is not UTF-8 for `get_password`.
+    Other(String)
+}
+
+pub type Result<T> = std::result::Result<T, KeyringError>
+
+impl std::fmt::Display for KeyringError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let (kind, msg) = match self {
+            KeyringError::Denied(m) => ("keyring access denied", m)
+            KeyringError::Unavailable(m) => ("keyring unavailable", m)
+            KeyringError::Invalid(m) => ("invalid keyring entry", m)
+            KeyringError::Other(m) => ("keyring error", m)
+        }
+        f.write_str(format("{kind}: {msg}").as_str())
+    }
+}
+
+impl std::error::Error for KeyringError {}
+
+/// A process-local store; clones share it. Nothing touches the system.
+#[derive(Clone)]
+pub struct MemoryStore { items: Arc<Mutex<Map<String, Vec<u8>>>> }
+
+impl MemoryStore {
+    pub fn new() -> MemoryStore {
+        MemoryStore { items: Arc::new(Mutex::new(Map::new())) }
+    }
+}
+
+/// Where an `Entry` lives.
+#[derive(Clone)]
+pub enum Backend {
+    /// The platform store: macOS Keychain, libsecret or Windows Credential Manager.
+    System
+    /// A `MemoryStore`.
+    Memory(MemoryStore)
+    /// Every call fails with `Unavailable` (a build or run with no keyring).
+    Unavailable
+}
+
+/// One secret, named by service and account.
+#[derive(Clone)]
+pub struct Entry {
+    backend: Backend
+    service: String
+    account: String
+}
+
+fn check(service: &str, account: &str) -> Result<()> {
+    if service.is_empty() || account.is_empty() {
+        return Err(KeyringError::Invalid("service and account must not be empty".to_string()))
+    }
+    if service.contains("\0") || account.contains("\0") {
+        return Err(KeyringError::Invalid("service and account must not contain NUL".to_string()))
+    }
+    Ok(())
+}
+
+/// The message the shim left in `buffer`.
+fn err_text(buffer: &[u8]) -> String {
+    let mut end = 0
+    while end < buffer.len() && buffer[end] != 0 {
+        end += 1
+    }
+    String::from_utf8_lossy(&buffer[..end]).to_string()
+}
+
+fn fail(code: i32, err: &[u8]) -> KeyringError {
+    let text = err_text(err)
+    match code {
+        DENIED => KeyringError::Denied(text)
+        UNAVAILABLE => KeyringError::Unavailable(text)
+        INVALID => KeyringError::Invalid(text)
+        _ => KeyringError::Other(text)
+    }
+}
+
+impl Entry {
+    /// An entry in the system store.
+    pub fn new(service: &str, account: &str) -> Result<Entry> {
+        Entry::with_backend(Backend::System, service, account)
+    }
+    /// An entry in `backend`.
+    pub fn with_backend(backend: Backend, service: &str, account: &str) -> Result<Entry> {
+        check(service, account)?
+        Ok(Entry { backend, service: service.to_string(), account: account.to_string() })
+    }
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+    fn key(&self) -> String {
+        format("{}\0{}", self.service, self.account)
+    }
+    /// The secret, `None` when there is no such item.
+    pub fn get_secret(&self) -> Result<Option<Vec<u8>>> {
+        match &self.backend {
+            Backend::Memory(store) => Ok(store.items.lock().get(&self.key()).cloned())
+            Backend::Unavailable => Err(unavailable())
+            Backend::System => self.system_get()
+        }
+    }
+    /// The secret as text; `Other` when it is not UTF-8.
+    pub fn get_password(&self) -> Result<Option<String>> {
+        match self.get_secret()? {
+            None => Ok(None)
+            Some(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => Ok(Some(text))
+                Err(_) => Err(KeyringError::Other("stored secret is not UTF-8".to_string()))
+            }
+        }
+    }
+    /// Stores `secret`, replacing any existing one.
+    pub fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        match &self.backend {
+            Backend::Memory(store) => {
+                let _ = store.items.lock().insert(self.key(), secret.to_vec())
+                Ok(())
+            }
+            Backend::Unavailable => Err(unavailable())
+            Backend::System => self.system_set(secret)
+        }
+    }
+    pub fn set_password(&self, password: &str) -> Result<()> {
+        self.set_secret(password.as_bytes())
+    }
+    /// Removes the item; `false` when there was none.
+    pub fn delete(&self) -> Result<bool> {
+        match &self.backend {
+            Backend::Memory(store) => Ok(store.items.lock().remove(&self.key()).is_some())
+            Backend::Unavailable => Err(unavailable())
+            Backend::System => self.system_delete()
+        }
+    }
+    fn system_get(&self) -> Result<Option<Vec<u8>>> {
+        let mut cap = START_CAP
+        loop {
+            let mut out = vec![0u8; cap]
+            let mut len = vec![0i32; 1]
+            let mut err = vec![0u8; ERR_CAP]
+            let code = unsafe {
+                ffi::shiba_keyring_get(
+                    self.service.as_ptr(),
+                    n32(self.service.len()),
+                    self.account.as_ptr(),
+                    n32(self.account.len()),
+                    out.as_mut_ptr(),
+                    n32(cap),
+                    len.as_mut_ptr(),
+                    err.as_mut_ptr(),
+                    n32(ERR_CAP),
+                )
+            }
+            if code == NO_ENTRY {
+                return Ok(None)
+            }
+            if code != OK {
+                return Err(fail(code, &err))
+            }
+            let n = usize::saturating_from(len[0])
+            if n <= cap {
+                out.truncate(n)
+                return Ok(Some(out))
+            }
+            cap = n
+        }
+    }
+    fn system_set(&self, secret: &[u8]) -> Result<()> {
+        let mut err = vec![0u8; ERR_CAP]
+        let code = unsafe {
+            ffi::shiba_keyring_set(
+                self.service.as_ptr(),
+                n32(self.service.len()),
+                self.account.as_ptr(),
+                n32(self.account.len()),
+                secret.as_ptr(),
+                n32(secret.len()),
+                err.as_mut_ptr(),
+                n32(ERR_CAP),
+            )
+        }
+        if code == OK {
+            return Ok(())
+        }
+        Err(fail(code, &err))
+    }
+    fn system_delete(&self) -> Result<bool> {
+        let mut err = vec![0u8; ERR_CAP]
+        let code = unsafe {
+            ffi::shiba_keyring_delete(
+                self.service.as_ptr(),
+                n32(self.service.len()),
+                self.account.as_ptr(),
+                n32(self.account.len()),
+                err.as_mut_ptr(),
+                n32(ERR_CAP),
+            )
+        }
+        match code {
+            OK => Ok(true)
+            NO_ENTRY => Ok(false)
+            _ => Err(fail(code, &err))
+        }
+    }
+}
+
+fn unavailable() -> KeyringError {
+    KeyringError::Unavailable("no keyring backend".to_string())
+}
+
+/// macOS: with `false` a locked keychain fails with `Denied` instead of showing the
+/// unlock dialog. For tests and CI; `Unavailable` elsewhere.
+pub fn set_interaction_allowed(allowed: bool) -> Result<()> {
+    let code = unsafe {
+        ffi::shiba_keyring_interaction(i32::from(allowed))
+    }
+    if code == OK {
+        return Ok(())
+    }
+    Err(KeyringError::Unavailable("not supported on this platform".to_string()))
+}
+
+/// `"macos"`, `"libsecret"` or `"wincred"`: which system store `Backend::System` talks to.
+pub fn platform() -> &'static str {
+    let p = unsafe {
+        ffi::shiba_keyring_platform()
+    }
+    if p == 1 {
+        "macos"
+    } else if p == 3 {
+        "wincred"
+    } else {
+        "libsecret"
+    }
+}
+
+/// A length as the shim's `int32_t`, clamped.
+fn n32(n: usize) -> i32 {
+    i32::saturating_from(n)
+}

@@ -1,0 +1,28 @@
+//! stdout:
+//! made 7
+//! entry 8
+//! exit: 0
+// A method named `main` is an ordinary function. If it were emitted
+// under `_S_shiba_main` too, two functions would claim the entry point and LLVM
+// would rename the later one with a suffix that depends on emission order. The
+// right entry has to be the free `fn main` at the package root.
+struct Counter {
+    count: i32
+}
+
+impl Counter {
+    // The same name as the program's entry point, with a different shape.
+    fn main() -> Counter {
+        Counter { count: 7 }
+    }
+
+    fn bump(&self, by: i32) -> i32 {
+        self.count + by
+    }
+}
+
+fn main() {
+    let counter = Counter::main()
+    println("made {}", counter.count)
+    println("entry {}", counter.bump(1))
+}

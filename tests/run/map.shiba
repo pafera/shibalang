@@ -1,0 +1,108 @@
+//! stdout:
+//! 3
+//! 10
+//! none
+//! replaced 20
+//! 3 1 2
+//! 30 10 21
+//! removed 1
+//! 2
+//! false true
+//! 3 2 4
+//! 30 21 40
+//! none
+//! 20 170 true
+//! exit: 0
+fn show(map: &Map<i32, i32>) {
+    let keys: Vec<&i32> = map.keys().collect()
+    let values: Vec<&i32> = map.values().collect()
+    let mut index = 0
+    let mut line = String::new()
+    while index < keys.len() {
+        if index > 0 {
+            line.push(' ')
+        }
+        line.push_str(format("{}", *keys.as_slice()[index]).as_str())
+        index += 1
+    }
+    println("{line}")
+    let mut text = String::new()
+    index = 0
+    while index < values.len() {
+        if index > 0 {
+            text.push(' ')
+        }
+        text.push_str(format("{}", *values.as_slice()[index]).as_str())
+        index += 1
+    }
+    println("{text}")
+}
+
+fn main() {
+    let mut map: Map<i32, i32> = Map::new()
+    map.insert(3, 30)
+    map.insert(1, 10)
+    map.insert(2, 20)
+    println("{}", map.len())
+    match map.get(&1) {
+        Some(value) => {
+            println("{}", *value)
+        }
+        None => {
+            println("none")
+        }
+    }
+    match map.get(&9) {
+        Some(value) => {
+            println("{}", *value)
+        }
+        None => {
+            println("none")
+        }
+    }
+    match map.insert(2, 21) {
+        Some(old) => {
+            println("replaced {old}")
+        }
+        None => {
+            println("new")
+        }
+    }
+    show(&map)
+    match map.remove(&1) {
+        Some(old) => {
+            println("removed {}", old / 10)
+        }
+        None => {
+            println("missing")
+        }
+    }
+    println("{}", map.len())
+    println("{} {}", map.contains_key(&1), map.contains_key(&3))
+    map.insert(4, 40)
+    show(&map)
+    match map.remove(&1) {
+        Some(old) => {
+            println("removed {old}")
+        }
+        None => {
+            println("none")
+        }
+    }
+    let mut many: Map<i32, i32> = Map::new()
+    let mut key = 0
+    while key < 20 {
+        many.insert(key, key * 10)
+        key += 1
+    }
+    let found = match many.get(&17) {
+        Some(value) => {
+            *value
+        }
+        None => {
+            0
+        }
+    }
+    let many_keys: Vec<&i32> = many.keys().collect()
+    println("{} {found} {}", many.len(), *many_keys.as_slice()[19] == 19)
+}

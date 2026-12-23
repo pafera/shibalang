@@ -1,0 +1,1304 @@
+//! What `shibac import` left to do: the checks of the new packages, and
+//! `PORT.md` (docs/design/importer.md §5.5, §5.6).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use shiba_diag::Severity;
+use shiba_driver::Emit;
+use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
+
+use crate::cli::Globals;
+use crate::context::Context;
+use crate::report::Report;
+use crate::{commands, tools};
+
+/// `PORT.md` is read whole by a model before it starts.
+const CAP: usize = 24 * 1024;
+
+/// One error of a package's own files.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Problem {
+    /// Relative to the new project.
+    pub file: PathBuf,
+    pub line: u32,
+    pub col: u32,
+    pub code: String,
+    pub message: String,
+    pub note: String,
+    /// The macro `E0013` is about.
+    makro: String,
+    /// The word it points at.
+    word: String,
+    /// The line it points at.
+    source: String,
+}
+
+/// What `shibac check` says of one package.
+#[derive(Debug, Clone, Default)]
+pub struct Checked {
+    pub errors: Vec<Problem>,
+    /// Errors by program, when there are several.
+    pub programs: Vec<(String, Result<usize, String>)>,
+    pub fixes: u64,
+    /// Why there is no answer.
+    pub failed: Option<String>,
+}
+
+/// Check every package where it now is; with `fix`, `shibac fix` it first.
+pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> Vec<Checked> {
+    let target = std::env::temp_dir().join(format!("shibac-import-{}", std::process::id()));
+    let mut own = globals.clone();
+    own.stdout_tty = Some(false);
+    own.in_process = true;
+    own.offline = true;
+    own.error_limit = 0;
+    own.strict = false;
+    own.features = Vec::new();
+    own.no_default_features = false;
+    own.target_dir = Some(target.clone());
+    if imported.hangs {
+        return unchecked(imported, "`shibac check` would not end");
+    }
+    let guarded = |work: &dyn Fn() -> Checked| {
+        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
+    };
+    let mut fixes = vec![Checked::default(); imported.packages.len()];
+    if fix {
+        for at in order(&imported.packages) {
+            let root = dest.join(&imported.packages[at].dir);
+            fixes[at] = guarded(&|| fixed(&root, &own));
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
+    std::thread::scope(|scope| {
+        for _ in 0..imported.packages.len().min(3) {
+            let work = || loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(package) = imported.packages.get(at) else {
+                    return;
+                };
+                let root = dest.join(&package.dir);
+                let mut checked = guarded(&|| check_one(dest, &root, &own));
+                checked.fixes = fixes[at].fixes;
+                done.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(at, checked);
+            };
+            // As deep as the main thread's.
+            let thread = std::thread::Builder::new().stack_size(commands::PROGRAM_STACK);
+            if thread.spawn_scoped(scope, work).is_err() {
+                break;
+            }
+        }
+    });
+    let _ = std::fs::remove_dir_all(target);
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    (0..imported.packages.len())
+        .map(|at| {
+            done.remove(&at)
+                .unwrap_or_else(|| failed("no thread to check it"))
+        })
+        .collect()
+}
+
+/// No package's errors are known.
+pub fn unchecked(imported: &Imported, why: &str) -> Vec<Checked> {
+    imported.packages.iter().map(|_| failed(why)).collect()
+}
+
+fn failed(why: &str) -> Checked {
+    Checked {
+        failed: Some(why.to_string()),
+        ..Checked::default()
+    }
+}
+
+/// The first thing `report` says is wrong.
+fn first_message(report: Report) -> Checked {
+    let found = report.diagnostics.into_iter().next();
+    failed(&found.map_or_else(
+        || report.text.unwrap_or_default().trim().to_string(),
+        |diag| diag.message,
+    ))
+}
+
+fn fixed(root: &Path, globals: &Globals) -> Checked {
+    match Context::load_at(globals.clone(), root.to_path_buf()) {
+        Ok(ctx) => Checked {
+            fixes: tools::fix(&ctx, &[], None, &[]).data["fixes"]
+                .as_u64()
+                .unwrap_or(0),
+            ..Checked::default()
+        },
+        Err(report) => first_message(report),
+    }
+}
+
+fn check_one(dest: &Path, root: &Path, globals: &Globals) -> Checked {
+    let ctx = match Context::load_at(globals.clone(), root.to_path_buf()) {
+        Ok(ctx) => ctx,
+        Err(report) => return first_message(report),
+    };
+    let programs = match commands::programs(&ctx, None) {
+        Ok(programs) => programs,
+        Err(report) => return first_message(report),
+    };
+    let mut out = Checked::default();
+    let mut all = BTreeSet::new();
+    let several = programs.len() > 1;
+    for program in programs {
+        let name = program.as_ref().map_or_else(
+            || ctx.root_package().manifest.package.name.clone(),
+            |bin| bin.name.clone(),
+        );
+        *ctx.bin.borrow_mut() = program;
+        let report = ctx.compile(Emit::Check);
+        let found = problems(dest, &ctx, &report);
+        let mut count = Ok(found.len());
+        if found.is_empty() && report.has_errors() {
+            // In no file of the package: a dependency's, or the build's own.
+            let elsewhere = (report.diagnostics.iter())
+                .find(|diag| diag.severity == Severity::Error)
+                .map(|diag| {
+                    let span = diag.spans.first().map(|(span, _)| *span);
+                    let file = span.filter(|span| !span.is_dummy());
+                    if file.is_some_and(|span| report.sources.path(span.file).starts_with(dest)) {
+                        "the packages it uses have errors".to_string()
+                    } else {
+                        diag.message.clone()
+                    }
+                });
+            count = Err(elsewhere.unwrap_or_else(|| "the check failed".to_string()));
+        }
+        out.programs.push((name, count));
+        all.extend(found);
+    }
+    if out.programs.iter().all(|(_, count)| count.is_err()) {
+        out.failed = (out.programs.first()).and_then(|(_, count)| count.clone().err());
+    }
+    if !several {
+        out.programs.clear();
+    }
+    out.errors = all.into_iter().collect();
+    out
+}
+
+/// The path before the `!` at or after `at`, whichever part of it `at` is in.
+fn makro(text: &str, at: usize) -> String {
+    let part = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | ':');
+    let (Some(before), Some(after)) = (text.get(..at), text.get(at..)) else {
+        return String::new();
+    };
+    let start = before.trim_end_matches('!').trim_end_matches(part).len();
+    let end = at + after.len() - after.trim_start_matches(part).len();
+    text[start..end].trim_end_matches('!').to_string()
+}
+
+fn problems(dest: &Path, ctx: &Context, report: &Report) -> BTreeSet<Problem> {
+    let mut found = BTreeSet::new();
+    let mut owned: HashMap<PathBuf, bool> = HashMap::new();
+    for diag in &report.diagnostics {
+        if diag.severity != Severity::Error {
+            continue;
+        }
+        let Some((span, _)) = diag.spans.first().filter(|(span, _)| !span.is_dummy()) else {
+            continue;
+        };
+        let path = report.sources.path(span.file);
+        if !*owned
+            .entry(path.to_path_buf())
+            .or_insert_with(|| ctx.owns(path))
+        {
+            continue;
+        }
+        let place = report.sources.lookup(*span);
+        let file = path.strip_prefix(dest).unwrap_or(path).to_path_buf();
+        found.insert(Problem {
+            file,
+            line: place.line,
+            col: place.col,
+            code: diag.code.to_string(),
+            message: diag.message.clone(),
+            note: diag
+                .extra
+                .get("note")
+                .and_then(|note| note.as_str())
+                .unwrap_or("")
+                .to_string(),
+            makro: if diag.code.to_string() == "E0013" {
+                makro(report.sources.text(span.file), span.lo as usize)
+            } else {
+                String::new()
+            },
+            word: (report.sources.text(span.file).get(span.lo as usize..))
+                .unwrap_or("")
+                .chars()
+                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .collect(),
+            source: report
+                .sources
+                .line_text(span.file, place.line)
+                .trim()
+                .to_string(),
+        });
+    }
+    found
+}
+
+/// The packages, each after what it depends on.
+fn order(packages: &[Package]) -> Vec<usize> {
+    let owner = owners(packages);
+    let edges: Vec<BTreeSet<usize>> = (packages.iter().enumerate())
+        .map(|(at, package)| {
+            let uses = package.sources.iter().flat_map(|source| &source.uses);
+            uses.filter_map(|file| owner.get(file.as_path()).copied())
+                .filter(|to| *to != at)
+                .collect()
+        })
+        .collect();
+    leaves_first(&edges).into_iter().flatten().collect()
+}
+
+fn owners(packages: &[Package]) -> HashMap<&Path, usize> {
+    let mut owner = HashMap::new();
+    for (at, package) in packages.iter().enumerate() {
+        for source in &package.sources {
+            owner.insert(source.out.as_path(), at);
+        }
+    }
+    owner
+}
+
+/// Tarjan's algorithm: groups that lead to each other, each after the groups
+/// it leads to.
+fn leaves_first(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
+    let mut index = vec![usize::MAX; edges.len()];
+    let mut low = vec![0; edges.len()];
+    let mut open = vec![false; edges.len()];
+    let (mut stack, mut groups, mut count) = (Vec::new(), Vec::new(), 0);
+    for start in 0..edges.len() {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        let mut work = vec![(start, edges[start].iter())];
+        (index[start], low[start], open[start]) = (count, count, true);
+        count += 1;
+        stack.push(start);
+        while let Some((at, next)) = work.last_mut() {
+            let at = *at;
+            if let Some(&to) = next.next() {
+                if index[to] == usize::MAX {
+                    (index[to], low[to], open[to]) = (count, count, true);
+                    count += 1;
+                    stack.push(to);
+                    work.push((to, edges[to].iter()));
+                } else if open[to] {
+                    low[at] = low[at].min(index[to]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some((parent, _)) = work.last() {
+                low[*parent] = low[*parent].min(low[at]);
+            }
+            if low[at] == index[at] {
+                let from = stack.iter().rposition(|other| *other == at).unwrap_or(0);
+                let mut group = stack.split_off(from);
+                for member in &group {
+                    open[*member] = false;
+                }
+                group.sort_unstable();
+                groups.push(group);
+            }
+        }
+    }
+    groups
+}
+
+/// Files that lead to each other, the ones that need fewest others first.
+fn untangled(group: &[usize], edges: &[BTreeSet<usize>]) -> Vec<usize> {
+    let mut left: BTreeSet<usize> = group.iter().copied().collect();
+    let mut out = Vec::new();
+    while let Some(next) = left
+        .iter()
+        .copied()
+        .min_by_key(|at| edges[*at].intersection(&left).count())
+    {
+        left.remove(&next);
+        out.push(next);
+    }
+    out
+}
+
+/// Turn the extension methods that a method of `std`'s type hides into findings.
+pub fn hidden(imported: &mut Imported, std: Option<&Path>) {
+    if imported.extensions.is_empty() {
+        return;
+    }
+    let mut known: BTreeSet<(String, String)> = BTreeSet::new();
+    for module in [
+        "string",
+        "str",
+        "vec",
+        "slice",
+        "option",
+        "result",
+        "prim",
+        "f64",
+        "f32",
+        "num",
+        "char",
+        "collections",
+        "time",
+        "path",
+        "json",
+    ] {
+        let report = tools::api_std(
+            std.map(Path::to_path_buf),
+            &format!("std::{module}"),
+            false,
+            None,
+        );
+        for line in report.text.unwrap_or_default().lines() {
+            let Some((_, name)) = line.split_once("fn ") else {
+                continue;
+            };
+            let head = name.split('(').next().unwrap_or(name);
+            let Some((ty, method)) = head.split_once("::") else {
+                continue;
+            };
+            // `Vec<T>::len`, `Option<T>::map<U, F>`.
+            let ty = ty.split('<').next().unwrap_or(ty);
+            let method = method.split('<').next().unwrap_or(method);
+            known.insert((ty.to_string(), method.to_string()));
+        }
+    }
+    for extension in std::mem::take(&mut imported.extensions) {
+        let ty = match extension.ty.as_str() {
+            "HashMap" => "Map",
+            "HashSet" => "Set",
+            other => other,
+        };
+        if known.contains(&(ty.to_string(), extension.method)) {
+            imported.findings.push(extension.finding);
+        }
+    }
+}
+
+/// True of every program, so said once.
+const ALWAYS: [&str; 4] = [
+    "Integer overflow panics in a release build too: use `wrapping_`, `checked_` or `saturating_` \
+     where Rust's release build was meant to wrap",
+    "An integer that nothing gives a type is `i64`, not `i32`: `1 << 31` is positive",
+    "A shift by the type's width or more does not panic",
+    "A panic ends the program with exit code 134, not 101; with `panic = \"abort\"` nothing is \
+     dropped, `main`'s values included",
+];
+
+/// Why an error is there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    /// A name of an outside crate, by Cargo package.
+    Crate(String),
+    /// A type unknown because of another error.
+    Follows,
+    /// The code, and the message without its names.
+    Other(String, String),
+}
+
+/// The parts of `text` in backquotes.
+fn quoted(text: &str) -> impl Iterator<Item = &str> {
+    text.split('`').skip(1).step_by(2)
+}
+
+fn blank(text: &str) -> String {
+    let mut out = String::new();
+    for (at, part) in text.split('`').enumerate() {
+        if at % 2 == 0 {
+            // `17 methods named` and `4 methods named` are one cause.
+            let mut digits = false;
+            for ch in part.chars() {
+                if !ch.is_ascii_digit() {
+                    out.push(ch);
+                } else if !digits {
+                    out.push('N');
+                }
+                digits = ch.is_ascii_digit();
+            }
+        } else {
+            out.push_str("`…`");
+        }
+    }
+    out
+}
+
+/// Whether a type in `text` is `_`, alone or as an argument.
+fn unknown_type(text: &str) -> bool {
+    quoted(text).any(|name| {
+        name.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '\''))
+            .any(|word| word == "_")
+    })
+}
+
+fn cause(problem: &Problem, package: &Package, sources: &[&Source]) -> Cause {
+    let message = problem.message.as_str();
+    let named =
+        if message.starts_with("cannot find `") || message.starts_with("unresolved import `") {
+            quoted(message).next()
+        } else if problem.code == "E0702" {
+            // `Result<i64>`, whose `Result` is a crate's.
+            Some(problem.word.as_str())
+        } else if problem.code == "E0013" {
+            Some(problem.makro.as_str())
+        } else {
+            None
+        };
+    if let Some(head) = named.and_then(|name| name.split("::").next()) {
+        let head = head.trim();
+        let from = (sources.iter().find_map(|source| source.names.get(head)))
+            .or_else(|| package.externs.get(head));
+        if let Some(from) = from {
+            return Cause::Crate(from.clone());
+        }
+    }
+    let inferred = match problem.code.as_str() {
+        "E0714" | "E0715" | "E0716" => {
+            unknown_type(message) || message.contains("receiver is not known")
+        }
+        "E0722" => unknown_type(message) || message.contains("never constrained"),
+        _ => false,
+    };
+    if inferred {
+        return Cause::Follows;
+    }
+    // Which macro is what tells these apart.
+    let text = match named {
+        Some(name) if problem.code == "E0013" && !name.is_empty() && name.len() < 40 => {
+            format!("{message}: `{}!`", name.trim())
+        }
+        _ => blank(message),
+    };
+    Cause::Other(problem.code.clone(), text)
+}
+
+/// Every error by cause, the largest first.
+pub fn causes<'a>(imported: &Imported, checked: &'a [Checked]) -> Vec<(Cause, Vec<&'a Problem>)> {
+    let mut found: BTreeMap<Cause, Vec<&Problem>> = BTreeMap::new();
+    for (package, checked) in imported.packages.iter().zip(checked) {
+        for problem in &checked.errors {
+            // An inlined module's names are in its parent's file.
+            let sources: Vec<&Source> = (package.sources.iter())
+                .filter(|source| source.out == problem.file)
+                .collect();
+            found
+                .entry(cause(problem, package, &sources))
+                .or_default()
+                .push(problem);
+        }
+    }
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_by_key(|(_, problems)| std::cmp::Reverse(problems.len()));
+    found
+}
+
+pub fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+pub fn dir_name(package: &Package) -> String {
+    if package.dir == Path::new("") {
+        ".".to_string()
+    } else {
+        slashed(&package.dir)
+    }
+}
+
+/// `text` on one line of at most `most` characters, safe inside backquotes.
+fn code(text: &str, most: usize) -> String {
+    let line = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('`', "'");
+    if line.chars().count() <= most {
+        return line;
+    }
+    line.chars().take(most).chain(['…']).collect()
+}
+
+/// The commonest of `names`, each with its count.
+fn ranked<'a>(names: impl Iterator<Item = (&'a str, usize)>, most: usize) -> String {
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    for (name, times) in names {
+        *count.entry(name).or_default() += times;
+    }
+    let total = count.len();
+    let mut names: Vec<_> = count.into_iter().collect();
+    names.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+    let mut out: Vec<String> = (names.iter().take(most))
+        .map(|(name, times)| format!("`{}` {times}", code(name, 60)))
+        .collect();
+    if total > most {
+        out.push(format!("{} more", total - most));
+    }
+    out.join(", ")
+}
+
+/// The first five places, the file named once.
+fn sites(problems: &[&Problem]) -> String {
+    let mut out = String::new();
+    let mut last = None;
+    for problem in problems.iter().take(5) {
+        if last == Some(&problem.file) {
+            let _ = write!(out, ", {}", problem.line);
+        } else {
+            let comma = if last.is_some() { ", " } else { "" };
+            let _ = write!(out, "{comma}`{}` {}", slashed(&problem.file), problem.line);
+        }
+        last = Some(&problem.file);
+    }
+    out
+}
+
+#[derive(Default)]
+struct Section {
+    title: &'static str,
+    intro: String,
+    lines: Vec<String>,
+    /// Bytes its lines may take.
+    limit: usize,
+    ordered: bool,
+    /// What each line stands for, when a line is not one thing.
+    weights: Vec<usize>,
+    /// Lines that name only some of their places, whole.
+    whole: Vec<String>,
+    /// Where the lines left out are, when not in the second file.
+    rest: Option<&'static str>,
+}
+
+/// `PORT.md`, and what did not fit in it.
+pub struct Written {
+    pub port: String,
+    pub rest: Option<String>,
+}
+
+pub const REST: &str = "PORT-rest.md";
+
+/// `checked` is `None` while the packages are being checked.
+pub fn write(
+    dest: &Path,
+    imported: &Imported,
+    checked: Option<&[Checked]>,
+    std: Option<&Path>,
+) -> Written {
+    let mut sections = vec![state(imported, checked)];
+    let mut first = Vec::new();
+    let mut not = Vec::new();
+    for finding in &imported.findings {
+        if finding.kind == Kind::Check {
+            first.push(finding);
+        } else {
+            not.push(finding);
+        }
+    }
+    let places = Places::new(dest, imported);
+    sections.push(Section {
+        title: "Check these first",
+        intro: "This code may compile and behave differently from the Rust.".to_string(),
+        lines: (ALWAYS.iter().map(|text| format!("- {text}")))
+            .chain(places.lines(&first, PLACES))
+            .collect(),
+        limit: 3584,
+        whole: places.cut(&first),
+        ..Section::default()
+    });
+    let causes = checked
+        .map(|checked| self::causes(imported, checked))
+        .unwrap_or_default();
+    sections.push(decisions(imported, checked.map(|_| &causes[..]), std));
+    if let Some(checked) = checked {
+        sections.push(work(imported, checked));
+        sections.push(errors(&causes));
+    }
+    sections.push(changed(imported, checked.unwrap_or(&[])));
+    if let Some(checked) = checked {
+        sections.push(gaps(checked));
+    }
+    sections.push(Section {
+        title: "Not converted",
+        intro: String::new(),
+        lines: places.lines(&not, PLACES),
+        whole: places.cut(&not),
+        limit: 2048,
+        ..Section::default()
+    });
+    sections.push(tests(imported));
+    render(sections)
+}
+
+fn render(sections: Vec<Section>) -> Written {
+    let mut rest = String::new();
+    let mut shown: Vec<String> = Vec::new();
+    // The errors get what the others leave, so they are laid out last.
+    let mut late = None;
+    let mut used = 256;
+    let mut lay = |section: &Section, limit: usize| {
+        let mut text = format!("\n## {}\n\n", section.title);
+        if !section.intro.is_empty() {
+            let _ = writeln!(text, "{}\n", section.intro);
+        }
+        let mut size = 0;
+        let mut full = false;
+        let mut left = Vec::new();
+        for (at, line) in section.lines.iter().enumerate() {
+            // Where the order counts, none is shown after one that is not.
+            full = full && (section.ordered || section.rest.is_some())
+                || size + line.len() + 1 > limit;
+            if full {
+                left.push(at);
+            } else {
+                size += line.len() + 1;
+                let _ = writeln!(text, "{line}");
+            }
+        }
+        if !left.is_empty() {
+            let place = section.rest.map_or_else(
+                || {
+                    let _ = writeln!(rest, "\n## {}\n", section.title);
+                    if section.lines[0].starts_with("| ") {
+                        let _ = writeln!(rest, "{}\n{}", section.lines[0], section.lines[1]);
+                    }
+                    // The package that lines cut away from it are of.
+                    let own = section.lines[..left[0]]
+                        .iter()
+                        .rfind(|line| line.starts_with("- "));
+                    if let Some(own) = own.filter(|_| section.lines[left[0]].starts_with("  ")) {
+                        let _ = writeln!(rest, "{own}");
+                    }
+                    for at in &left {
+                        let _ = writeln!(rest, "{}", section.lines[*at]);
+                    }
+                    format!("in `{REST}`")
+                },
+                ToString::to_string,
+            );
+            let weight: usize = left.iter().filter_map(|at| section.weights.get(*at)).sum();
+            let left = left.len();
+            let _ = if weight > 0 {
+                writeln!(text, "- {left} more causes, {weight} errors: {place}")
+            } else {
+                writeln!(text, "- {left} more: {place}")
+            };
+        }
+        if !section.whole.is_empty() {
+            let _ = writeln!(rest, "\n## {}: every place\n", section.title);
+            for line in &section.whole {
+                let _ = writeln!(rest, "{line}");
+            }
+        }
+        text
+    };
+    for (at, section) in sections.iter().enumerate() {
+        if section.lines.is_empty() {
+            shown.push(String::new());
+        } else if section.limit == usize::MAX {
+            late = Some(at);
+            shown.push(String::new());
+        } else {
+            let text = lay(section, section.limit);
+            used += text.len();
+            shown.push(text);
+        }
+    }
+    if let Some(at) = late {
+        let frame = sections[at].intro.len() + 200;
+        shown[at] = lay(&sections[at], CAP.saturating_sub(used + frame));
+    }
+    Written {
+        port: format!(
+            "# Port status\n\nWritten by `shibac import`, once: it is not kept up to date.\n{}",
+            shown.concat()
+        ),
+        rest: (!rest.is_empty()).then(|| format!("# What did not fit in `PORT.md`\n{rest}")),
+    }
+}
+
+fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
+    let mut lines = vec![
+        "| package | directory | from | files | lines | tests | errors |".to_string(),
+        "|---|---|---|---:|---:|---:|---|".to_string(),
+    ];
+    for (at, package) in imported.packages.iter().enumerate() {
+        let errors = match checked.map(|checked| &checked[at]) {
+            None => "not checked".to_string(),
+            Some(checked) => {
+                let mut text = checked.errors.len().to_string();
+                if !checked.programs.is_empty() {
+                    let each = checked.programs.iter().map(|(name, count)| match count {
+                        Ok(count) => format!("`{name}` {count}"),
+                        Err(why) => {
+                            let why = code(why, 200).replace('|', "\\|");
+                            format!("`{name}` not known: {why}")
+                        }
+                    });
+                    let _ = write!(text, " ({})", each.collect::<Vec<_>>().join(", "));
+                }
+                if let Some(why) = &checked.failed {
+                    text = format!("not known: {}", code(why, 200).replace('|', "\\|"));
+                }
+                text
+            }
+        };
+        lines.push(format!(
+            "| `{}` | `{}` | `{}` | {} | {} | {} | {errors} |",
+            package.name,
+            code(&dir_name(package), 200).replace('|', "\\|"),
+            package.cargo,
+            package.files,
+            package.lines,
+            package.tests
+        ));
+    }
+    Section {
+        title: "State",
+        intro: "`shibac check --no-tests --error-limit 0` in a package's directory shows its \
+                errors; with several programs it stops at the first that fails. Test code was \
+                not checked."
+            .to_string(),
+        lines,
+        limit: 2560,
+        ..Section::default()
+    }
+}
+
+/// Where findings are in the new files.
+pub struct Places<'a> {
+    /// By Rust file, its first shiba file.
+    files: HashMap<&'a Path, &'a Source>,
+    /// By shiba file, its lines and whether it holds other modules.
+    texts: HashMap<&'a Path, (Vec<String>, bool)>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(dest: &Path, imported: &'a Imported) -> Places<'a> {
+        let wanted: BTreeSet<&Path> = (imported.findings.iter())
+            .map(|found| found.file.as_path())
+            .collect();
+        let mut files = HashMap::new();
+        let mut texts: HashMap<&Path, (Vec<String>, bool)> = HashMap::new();
+        let sources = || {
+            imported
+                .packages
+                .iter()
+                .flat_map(|package| &package.sources)
+        };
+        for source in sources().filter(|source| wanted.contains(source.rust.as_path())) {
+            files.entry(source.rust.as_path()).or_insert(source);
+            texts.entry(source.out.as_path()).or_insert_with(|| {
+                let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+                (text.lines().map(str::to_string).collect(), false)
+            });
+        }
+        for source in sources().filter(|source| source.inlined) {
+            if let Some((_, holds)) = texts.get_mut(source.out.as_path()) {
+                *holds = true;
+            }
+        }
+        Places { files, texts }
+    }
+
+    /// The shiba file of `found`, and the line when it is known: in the
+    /// function of that name, the line that has its words.
+    pub fn line(&self, found: &Finding) -> Option<(&'a Source, Option<usize>)> {
+        let source = *self.files.get(found.file.as_path())?;
+        Some((source, self.place(source, found)))
+    }
+
+    fn place(&self, source: &Source, found: &Finding) -> Option<usize> {
+        let within = found.within.as_ref()?;
+        let (lines, holds) = self.texts.get(source.out.as_path())?;
+        let starts = lines.iter().enumerate().filter(|(_, line)| {
+            line.split_once("fn ").is_some_and(|(before, name)| {
+                let name = name.strip_prefix("r#").unwrap_or(name);
+                !before.contains("//")
+                    && name
+                        .strip_prefix(within.name.trim_start_matches("r#"))
+                        .is_some_and(|rest| rest.starts_with(['(', '<']))
+            })
+        });
+        let mut starts: Vec<usize> = starts.map(|(at, _)| at).collect();
+        if *holds {
+            // Functions of other files are among them, so only a name that is
+            // there once is sure.
+            starts.truncate(usize::from(starts.len() == 1));
+        } else {
+            starts = starts.get(within.nth).copied().into_iter().collect();
+        }
+        let start = *starts.first()?;
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let depth = indent(&lines[start]);
+        let end = (lines[start + 1..].iter())
+            .position(|line| line.trim_start().starts_with('}') && indent(line) <= depth)
+            .map_or(lines.len(), |rows| start + 1 + rows);
+        let wanted = shiba_rsimport::words(&within.code);
+        // Most of the words, then fewest others.
+        let score = |at: usize| {
+            let own = shiba_rsimport::words(&lines[at]);
+            let shared = own.intersection(&wanted).count();
+            (shared, std::cmp::Reverse(own.len() - shared))
+        };
+        let best = (start..end).map(score).max()?;
+        if best.0 * 2 < wanted.len() || best.0 == 0 {
+            return None;
+        }
+        let mut same = (start..end).filter(|at| score(*at) == best);
+        same.nth(within.same).map(|at| at + 1)
+    }
+
+    /// One line for each different text, with its places.
+    fn lines(&self, found: &[&Finding], most: usize) -> Vec<String> {
+        let mut texts: Vec<(&str, Vec<String>)> = Vec::new();
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for finding in found {
+            let rust = slashed(&finding.file);
+            let line = finding.line;
+            let place = match self.line(finding) {
+                _ if rust.is_empty() => String::new(),
+                Some((source, at)) => {
+                    let out = slashed(&source.out);
+                    // An inlined module's lines are another file's.
+                    let from = if source.inlined {
+                        format!("`{rust}` {line}")
+                    } else {
+                        line.to_string()
+                    };
+                    match at {
+                        _ if line == 0 => format!("`{out}`"),
+                        Some(at) => format!("`{out}:{at}` (Rust {from})"),
+                        None => format!("`{out}` (Rust {from})"),
+                    }
+                }
+                None if line == 0 => format!("`{rust}` (Rust)"),
+                None => format!("`{rust}:{line}` (Rust)"),
+            };
+            let at = *index.entry(&finding.text).or_insert_with(|| {
+                texts.push((&finding.text, Vec::new()));
+                texts.len() - 1
+            });
+            texts[at].1.push(place);
+        }
+        texts
+            .into_iter()
+            .map(|(text, places)| {
+                let more = places.len().saturating_sub(most);
+                if places.iter().all(String::is_empty) {
+                    return format!("- {text}");
+                }
+                let mut line = format!("- {text}: {}", places[..places.len() - more].join(", "));
+                if more > 0 {
+                    let _ = write!(line, " and {more} more, in `{REST}`");
+                }
+                line
+            })
+            .collect()
+    }
+
+    /// The lines that name only some of their places, whole.
+    fn cut(&self, found: &[&Finding]) -> Vec<String> {
+        let short = self.lines(found, PLACES);
+        let whole = self.lines(found, usize::MAX);
+        (short.iter().zip(whole))
+            .filter(|(short, whole)| *short != whole)
+            .map(|(_, whole)| whole)
+            .collect()
+    }
+}
+
+/// How many places a line of `PORT.md` names.
+const PLACES: usize = 8;
+
+/// The outside crates, the ones with most errors first.
+fn decisions(
+    imported: &Imported,
+    causes: Option<&[(Cause, Vec<&Problem>)]>,
+    std: Option<&Path>,
+) -> Section {
+    let mut used: BTreeMap<&str, (CrateUse, bool)> = BTreeMap::new();
+    for package in &imported.packages {
+        for dep in &package.unmapped {
+            let (_, dev) = used
+                .entry(&dep.name)
+                .or_insert_with(|| (CrateUse::default(), true));
+            *dev &= dep.dev;
+        }
+        for (name, new) in &package.crates {
+            let (all, _) = used.entry(name).or_default();
+            for (item, times) in &new.items {
+                *all.items.entry(item.clone()).or_default() += times;
+            }
+            for (item, times) in &new.dropped {
+                *all.dropped.entry(item.clone()).or_default() += times;
+            }
+            all.files.extend(new.files.iter().cloned());
+        }
+    }
+    let failing = |name: &str| {
+        let wanted = Cause::Crate(name.to_string());
+        (causes.iter().copied().flatten())
+            .find(|(cause, _)| *cause == wanted)
+            .map_or(0, |(_, all)| all.len())
+    };
+    let mut used: Vec<_> = used
+        .into_iter()
+        .map(|(name, data)| (failing(name), name, data))
+        .collect();
+    // A dropped attribute is work too, and no error shows it.
+    used.sort_by_key(|(errors, _, (used, _))| {
+        let sum = |counts: &BTreeMap<String, usize>| counts.values().sum::<usize>();
+        std::cmp::Reverse((errors + sum(&used.dropped), sum(&used.items)))
+    });
+    let mut lines = Vec::new();
+    let mut unused = Vec::new();
+    for (errors, name, (used, dev)) in used {
+        let entry = shiba_rsimport::table().get(name);
+        if errors == 0 && used.items.is_empty() && used.dropped.is_empty() {
+            unused.push(format!("`{name}`"));
+            continue;
+        }
+        let times: usize = used.items.values().sum();
+        let mut line = format!("- **`{name}`**");
+        if dev {
+            line.push_str(" (tests)");
+        }
+        let files = used.files.len();
+        line.push_str(": ");
+        if causes.is_some() {
+            let _ = write!(line, "{errors} errors, ");
+        }
+        let _ = write!(line, "{times} uses in {files} files");
+        if errors > 0 || entry.is_none_or(|entry| entry.to.is_none()) {
+            let items = used
+                .items
+                .iter()
+                .map(|(item, times)| (item.as_str(), *times));
+            let items = ranked(items, 8);
+            if !items.is_empty() {
+                let _ = write!(line, ": {items}");
+            }
+        }
+        line.push('.');
+        if !used.dropped.is_empty() {
+            let dropped = used
+                .dropped
+                .iter()
+                .map(|(item, times)| (item.as_str(), *times));
+            let _ = write!(
+                line,
+                " Attributes and derives dropped: {}.",
+                ranked(dropped, 5)
+            );
+        }
+        match entry {
+            None => line.push_str(
+                " No replacement is known: `shibac api --search <word>`, or write what is used.",
+            ),
+            Some(entry) => {
+                if let Some(package) = &entry.package {
+                    let _ = write!(line, " Use the package `{package}`: `shibac add {package}`, `shibac api {package}`.");
+                }
+                if let Some(advice) = &entry.advice {
+                    let mut chars = advice.chars();
+                    let first = chars.next().map(|ch| ch.to_ascii_uppercase());
+                    let _ = write!(line, " {}{}.", first.unwrap_or_default(), chars.as_str());
+                }
+                for (item, change) in &entry.changed {
+                    if let Some(times) = used.items.get(item) {
+                        let _ = write!(line, " `{item}` ({times} uses) {}.", change.text);
+                    }
+                }
+                for item in &entry.api {
+                    let report = tools::api_std(std.map(Path::to_path_buf), item, false, None);
+                    let text = report.text.unwrap_or_default();
+                    let functions = text.lines().filter(|line| !line.starts_with("pub field"));
+                    for signature in functions.take(8) {
+                        let _ = write!(line, "\n  - `{signature}`");
+                    }
+                }
+            }
+        }
+        lines.push(line);
+    }
+    if !unused.is_empty() {
+        lines.push(format!(
+            "- In `Cargo.toml` and not named in the code: {}.",
+            unused.join(", ")
+        ));
+    }
+    Section {
+        title: "Decisions",
+        intro: if causes.is_some() {
+            "Outside crates. Settle these before the errors: many errors go with them."
+        } else {
+            "Outside crates."
+        }
+        .to_string(),
+        lines,
+        limit: 5632,
+        ordered: true,
+        ..Section::default()
+    }
+}
+
+/// The files with errors, those that use no other first.
+fn work(imported: &Imported, checked: &[Checked]) -> Section {
+    let mut lines = Vec::new();
+    for at in order(&imported.packages) {
+        let package = &imported.packages[at];
+        let mut counts: BTreeMap<&Path, usize> = BTreeMap::new();
+        for problem in &checked[at].errors {
+            *counts.entry(&problem.file).or_default() += 1;
+        }
+        if counts.is_empty() {
+            continue;
+        }
+        let mut files: Vec<&Path> = package
+            .sources
+            .iter()
+            .map(|source| source.out.as_path())
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        let index: HashMap<&Path, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(at, file)| (*file, at))
+            .collect();
+        let mut edges = vec![BTreeSet::new(); files.len()];
+        for source in &package.sources {
+            let uses = source
+                .uses
+                .iter()
+                .filter_map(|file| index.get(file.as_path()));
+            edges[index[source.out.as_path()]].extend(uses);
+        }
+        lines.push(format!("- `{}`:", code(&dir_name(package), 200)));
+        let show = |file: &Path| {
+            let own = file.strip_prefix(&package.dir).unwrap_or(file);
+            counts
+                .get(file)
+                .map(|count| format!("`{}` {count}", slashed(own)))
+        };
+        let mut plain: Vec<String> = Vec::new();
+        for group in leaves_first(&edges) {
+            let group = untangled(&group, &edges);
+            let shown: Vec<String> = group.iter().filter_map(|at| show(files[*at])).collect();
+            if shown.len() < 2 {
+                plain.extend(shown);
+                continue;
+            }
+            if !plain.is_empty() {
+                lines.extend(
+                    plain
+                        .chunks(8)
+                        .map(|some| format!("  - {}", some.join(", "))),
+                );
+                plain.clear();
+            }
+            for (at, some) in shown.chunks(8).enumerate() {
+                let title = if at == 0 {
+                    "these use each other: "
+                } else {
+                    "and with those: "
+                };
+                lines.push(format!("  - {title}{}", some.join(", ")));
+            }
+        }
+        lines.extend(
+            plain
+                .chunks(8)
+                .map(|some| format!("  - {}", some.join(", "))),
+        );
+    }
+    Section {
+        title: "Order of work",
+        intro:
+            "Files with errors and how many, what the others use first. `shibac check --no-tests \
+                --error-limit 0 --only src/<file>` shows one file's; those of a package's \
+                second program show once the first has none."
+                .to_string(),
+        lines,
+        limit: 2560,
+        ordered: true,
+        ..Section::default()
+    }
+}
+
+fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
+    let mut lines = Vec::new();
+    for (cause, problems) in causes {
+        let count = problems.len();
+        let mut line = match cause {
+            Cause::Crate(name) => format!("- **{count}** from the crate `{name}`"),
+            Cause::Follows => format!(
+                "- **{count}** where a type is not known, mostly because of another error: fix the others first."
+            ),
+            Cause::Other(code, text) if text.contains('…') && !text.starts_with("cannot find") => {
+                format!("- **{count}** `{code}` like: {}", problems[0].message)
+            }
+            Cause::Other(code, text) => format!("- **{count}** `{code}` {text}"),
+        };
+        if *cause != Cause::Follows {
+            let first = problems[0];
+            if matches!(cause, Cause::Crate(_)) || first.message.starts_with("cannot find `") {
+                let names = problems.iter().filter_map(|problem| {
+                    if problem.code == "E0013" {
+                        Some(problem.makro.as_str())
+                    } else {
+                        quoted(&problem.message).next()
+                    }
+                });
+                let _ = write!(line, ": {}", ranked(names.map(|name| (name, 1)), 8));
+            } else {
+                let _ = write!(line, ", as in `{}`", code(&first.source, 90));
+            }
+            let _ = write!(line, "; {}", sites(problems));
+        }
+        lines.push(line);
+    }
+    Section {
+        title: "Causes",
+        intro: "Errors by cause. `shibac explain E0715` explains a code; `shibac check --no-tests \
+                --error-limit 0 | grep E0715` shows the rest of them."
+            .to_string(),
+        lines,
+        limit: usize::MAX,
+        weights: causes.iter().map(|(_, problems)| problems.len()).collect(),
+        rest: Some("`shibac check` shows them"),
+        ..Section::default()
+    }
+}
+
+fn changed(imported: &Imported, checked: &[Checked]) -> Section {
+    let mut lines = Vec::new();
+    for (at, package) in imported.packages.iter().enumerate() {
+        let mut rules: Vec<String> = (package.rules.iter())
+            .map(|(rule, times)| {
+                // `R4` and the like are the rule names of docs/design/importer.md §5.4.
+                let name = rule.split_once(' ').map_or(*rule, |(_, name)| name);
+                format!("{name} {times}")
+            })
+            .collect();
+        if let Some(fixes) = checked
+            .get(at)
+            .map(|checked| checked.fixes)
+            .filter(|fixes| *fixes > 0)
+        {
+            rules.push(format!("`shibac fix` {fixes}"));
+        }
+        lines.push(format!(
+            "- `{}`: {}; functions compared {}, skipped {}; files formatted {}",
+            package.name,
+            if rules.is_empty() {
+                "nothing".to_string()
+            } else {
+                rules.join(", ")
+            },
+            package.compared,
+            package.skipped,
+            package.formatted
+        ));
+    }
+    Section {
+        title: "What the importer changed",
+        intro: "Each function was then read by Rust's parser and by shiba's, and compared; one \
+                with a syntax error was skipped."
+            .to_string(),
+        lines,
+        limit: 2048,
+        ..Section::default()
+    }
+}
+
+/// What shiba lacks, as far as its own errors tell.
+fn gaps(checked: &[Checked]) -> Section {
+    let mut std: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut compiler: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut lines = Vec::new();
+    for checked in checked {
+        if let Some(why) = checked
+            .failed
+            .as_ref()
+            .filter(|why| why.contains("crashed"))
+        {
+            lines.push(format!("- {why}; `shibac check` shows where"));
+        }
+        for problem in &checked.errors {
+            let lists =
+                quoted(&problem.note).find_map(|text| text.strip_prefix("shibac api std::"));
+            // A method of what an `Arc` holds says nothing of `Arc`.
+            let lists =
+                lists.filter(|owner| !matches!(*owner, "sync::Arc" | "rc::Rc" | "boxed::Box"));
+            if let (Some(owner), true) = (lists, problem.message.starts_with("no method `")) {
+                std.entry(owner)
+                    .or_default()
+                    .extend(quoted(&problem.message).next());
+            } else if problem.note.contains("gap in the compiler") {
+                let site = format!("`{}:{}`", slashed(&problem.file), problem.line);
+                compiler
+                    .entry(problem.message.clone())
+                    .or_default()
+                    .push(site);
+            }
+        }
+    }
+    for (message, sites) in compiler {
+        let more = sites.len().saturating_sub(5);
+        let mut line = format!("- {message}: {}", sites[..sites.len() - more].join(", "));
+        if more > 0 {
+            let _ = write!(line, " and {more} more");
+        }
+        lines.push(line);
+    }
+    let mut std: Vec<_> = std.into_iter().collect();
+    std.sort_by_key(|(_, names)| std::cmp::Reverse(names.len()));
+    for (owner, names) in std {
+        let names = ranked(names.into_iter().map(|name| (name, 1)), 8);
+        lines.push(format!("- `std::{owner}` has no {names}"));
+    }
+    Section {
+        title: "Compiler and std gaps",
+        intro: "Not faults of the program, unless a method was called on the wrong type."
+            .to_string(),
+        lines,
+        limit: 2048,
+        ..Section::default()
+    }
+}
+
+fn tests(imported: &Imported) -> Section {
+    let with: Vec<String> = (imported.packages.iter())
+        .filter(|package| package.tests > 0)
+        .map(|package| format!("`{}` {}", dir_name(package), package.tests))
+        .collect();
+    let first = "- When no package has an error: `shibac check`, which then checks test code \
+                 too, and `shibac test`."
+        .to_string();
+    let counts = with.chunks(6).enumerate().map(|(at, some)| {
+        let title = if at == 0 { "Tests: " } else { "" };
+        format!("- {title}{}", some.join(", "))
+    });
+    let lines = std::iter::once(first).chain(counts).collect();
+    Section {
+        title: "Last step: tests",
+        intro: String::new(),
+        lines,
+        limit: 512,
+        ..Section::default()
+    }
+}

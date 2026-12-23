@@ -1,0 +1,10 @@
+//! stdout:
+//! 5
+//! 10
+//! exit: 0
+const LIMIT: i32 = 5
+
+fn main() {
+    println("{LIMIT}")
+    println("{}", LIMIT * 2)
+}

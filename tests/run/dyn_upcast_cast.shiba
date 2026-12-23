@@ -1,0 +1,86 @@
+//! stdout:
+//! 1 7
+//! 1 7
+//! 1
+//! 7 7 7
+//! 11 12 10
+//! exit: 0
+// `&dyn Sub as &dyn Super` must not keep `Sub`'s vtable, whose
+// slots are `Sub`'s methods; it takes the supertrait's own vtable instead.
+// What stays allowed: dropping an auto trait, and the same trait.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Other {
+    fn o(&self) -> i32
+}
+trait Both: Speak + Other {}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Other for Dog {
+    fn o(&self) -> i32 {
+        7
+    }
+}
+impl Both for Dog {}
+fn same(b: &dyn Both) -> i32 {
+    let s = b as &dyn Both
+    s.say()
+}
+fn drop_send(b: &(dyn Speak + Send)) -> i32 {
+    let s = b as &dyn Speak
+    s.say()
+}
+trait Top {
+    fn top(&self) -> i32
+}
+trait Mid: Top {
+    fn mid(&self) -> i32
+}
+trait Low: Mid {
+    fn low(&self) -> i32
+}
+impl Top for Dog {
+    fn top(&self) -> i32 {
+        10
+    }
+}
+impl Mid for Dog {
+    fn mid(&self) -> i32 {
+        11
+    }
+}
+impl Low for Dog {
+    fn low(&self) -> i32 {
+        12
+    }
+}
+fn chain(l: &dyn Low) -> (i32, i32, i32) {
+    let m = l as &dyn Mid
+    let t = m as &dyn Top
+    (m.mid(), l.low(), t.top())
+}
+fn raw(b: &dyn Both) -> i32 {
+    let p = b as *const dyn Both
+    let q = p as *const dyn Other
+    unsafe {
+        (*q).o()
+    }
+}
+fn main() {
+    let d = Dog {}
+    let b: &dyn Both = &d
+    // Both methods through the one vtable the value has.
+    println("{} {}", b.say(), b.o())
+    println("{} {}", same(b), b.o())
+    // An auto trait may be dropped: the vtable does not hold one.
+    let s: &(dyn Speak + Send) = &d
+    println("{}", drop_send(s))
+    println("{} {} {}", raw(b), b.o(), same(b) + 6)
+    let (m, l, t) = chain(&d)
+    println("{} {} {}", m, l, t)
+}

@@ -1,0 +1,46 @@
+//! stdout:
+//! hello from include_data
+//! 307200 2362238023199783730
+//! 307200 2362238023199783730
+//! 307200 2362238023199783730 hello from include_data
+//! 5400 8114411470872611057 8114411470872611057 8114411470872611057
+//! exit: 0
+// Every file a program ships is read at compile time: the text and a 300 KiB
+// binary, whose bytes must be exactly what is on disk.
+use std::include::include_bytes
+use std::include::include_str
+
+// A `static` or `const` may be initialized from an include too.
+static ASSET: &[u8] = include_bytes("include_data/blob.bin")
+const BLOB: &[u8] = include_bytes("include_data/blob.bin")
+const TEXT: &str = include_str("include_data/hello.txt")
+// Over 4 KiB: kept out of the string interner.
+const LONG: &str = include_str("include_data/long.txt")
+static LONG_TEXT: &str = include_str("include_data/long.txt")
+
+/// FNV-1a, 64-bit: a checksum small enough to write out and strong enough
+/// that a byte changed anywhere in 300 KiB shows up.
+fn checksum(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 14695981039346656037
+    for byte in bytes {
+        hash = hash.bit_xor(*byte as u64).wrapping_mul(1099511628211)
+    }
+    hash
+}
+
+fn main() {
+    let text = include_str("include_data/hello.txt")
+    println("{}", text.trim_end())
+    let blob = include_bytes("include_data/blob.bin")
+    println("{} {}", blob.len(), checksum(blob))
+    println("{} {}", ASSET.len(), checksum(ASSET))
+    println("{} {} {}", BLOB.len(), checksum(BLOB), TEXT.trim_end())
+    let long = include_str("include_data/long.txt")
+    println(
+        "{} {} {} {}",
+        LONG.len(),
+        checksum(LONG.as_bytes()),
+        checksum(long.as_bytes()),
+        checksum(LONG_TEXT.as_bytes()),
+    )
+}

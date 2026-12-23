@@ -1,0 +1,6 @@
+z.txt 5
+sub/b.txt 10
+a.txt 3
+sub/deep/c.txt 0
+sub/a.txt 7
+sub/deep/er/d.bin 1200

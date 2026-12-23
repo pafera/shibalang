@@ -1,0 +1,58 @@
+//! release
+//! stdout:
+//! 0 700 1500000
+//! 50 21 3
+//! 0
+//! exit: 0
+// Release: `huge`'s 500 MB array must stay out of `main`'s frame.
+static mut FLAG: i32 = 0
+
+#[derive(Clone, Copy)]
+struct P {
+    x: i32
+    y: i64
+}
+
+fn sum_u8(a: &[u8]) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < a.len() {
+        total += a[i] as i64
+        i += 1
+    }
+    total
+}
+
+fn huge() -> usize {
+    let a = [7u8; 500000000]
+    a.len()
+}
+
+fn main() {
+    let zeros = [0u8; 100000]
+    let sevens = [7u8; 100]
+    let threes = [3i32; 500000]
+    let mut big = 0
+    let mut i = 0
+    while i < threes.len() {
+        big += threes[i] as i64
+        i += 1
+    }
+    println("{} {} {big}", sum_u8(&zeros), sum_u8(&sevens))
+    let ps = [P { x: 2, y: 3 }; 10]
+    let mut x = 0
+    let mut y = 0
+    for p in ps {
+        x += p.x
+        y += p.y
+    }
+    let few = [1i64; 3]
+    println("{} {} {}", x as i64 + y, few[0] + few[1] + few[2] + 18, ps.len() as i64 - 7)
+    let empty = [5i32; 0]
+    println("{}", empty.len())
+    unsafe {
+        if FLAG != 0 {
+            println("{}", huge())
+        }
+    }
+}

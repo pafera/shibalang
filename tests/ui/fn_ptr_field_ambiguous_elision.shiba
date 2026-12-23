@@ -1,0 +1,8 @@
+// A `fn` type returning a reference needs one input reference.
+struct Two {
+    f: fn(&str, &str) -> &str
+//~ E0706 3:8
+}
+
+fn main() {
+}

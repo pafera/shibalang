@@ -1,0 +1,40 @@
+// `Static` leaks through a fn's `-> impl Trait` from its hidden type,
+// and a trait method's `-> impl Trait` at an unknown `Self` is only what it
+// names: neither is `Send` or `Static` by default.
+use std::rc::Rc
+use std::thread
+
+fn borrowing(s: &String) -> impl Fn() -> usize {
+    move fn() { s.len() }
+}
+
+fn spawn_borrow() -> usize {
+    let s = "abc".to_string()
+    let f = borrowing(&s)
+    let h = thread::spawn(f) //~ E0748 14:13
+    drop(s)
+    h.join().unwrap()
+}
+
+trait Mk {
+    fn mk(&self) -> impl Fn() -> i64
+}
+
+struct S {}
+
+impl Mk for S {
+    fn mk(&self) -> impl Fn() -> i64 {
+        let rc = Rc::new(1)
+        move fn() { *rc }
+    }
+}
+
+fn go<T>(t: T) -> i64 where T: Mk {
+    let f = t.mk()
+    thread::spawn(f).join().unwrap() //~ E0747 34:5
+    //~ E0748 34:5
+}
+
+fn main() {
+    println("{} {}", spawn_borrow(), go(S {}))
+}

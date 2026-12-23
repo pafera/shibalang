@@ -1,0 +1,19 @@
+//! stdout:
+//! a b c
+
+// An item used as a `fn` pointer binds its own lifetimes, so the pointer
+// type prints without them (`fn(&str) -> &str`).
+fn one<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+fn two<'a>(x: &'a str, y: &str) -> &'a str {
+    x
+}
+
+fn main() {
+    let f: fn(&str) -> &str = one
+    let g: fn(&str, &str) -> &str = two
+    let h: fn(&'static str) -> &'static str = one
+    println("{} {} {}", f("a"), g("b", "x"), h("c"))
+}

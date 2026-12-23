@@ -1,0 +1,17 @@
+//! Interned types, substitutions and trait references.
+
+mod ctxt;
+mod display;
+mod fold;
+mod ty;
+
+pub use ctxt::{type_bytes, Memo, TyCtxt, TyStore};
+pub use display::{DisplayRegion, DisplaySubsts, DisplayTraitRef, DisplayTy};
+pub use fold::{fold_substs, fold_ty, Folder};
+pub use ty::{
+    ConstKind, FloatTy, GenericArg, InferVar, IntTy, Region, RegionVar, Substs, TraitRef, Ty,
+    TyFlags, TyKind, UintTy,
+};
+
+#[cfg(test)]
+mod tests;

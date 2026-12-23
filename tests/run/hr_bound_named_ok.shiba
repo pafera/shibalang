@@ -1,0 +1,64 @@
+//! stdout:
+//! abc y 2 4 2
+// The nearest sound programs: an argument that is the bound's own
+// lifetime, also through a closure.
+fn call<'a, F>(x: &'a String, f: F) -> usize where F: Fn(&'a str) -> usize {
+    f(x.as_str()) + f("l")
+}
+
+fn annotated<'a, T>(x: &'a String) -> T where T: From<&'a str> {
+    let r: &'a str = x.as_str()
+    T::from(r)
+}
+
+fn captured<'a, T>(x: &'a str) -> T where T: From<&'a str> {
+    let f = fn() -> T { T::from(x) }
+    f()
+}
+
+trait Put<X> {
+    fn put(&mut self, x: X)
+}
+
+struct V<'a> { items: Vec<&'a str> }
+
+impl<'a> Put<&'a str> for V<'a> {
+    fn put(&mut self, x: &'a str) {
+        self.items.push(x)
+    }
+}
+
+fn put_own<'a, P>(p: &mut P, x: &'a str) where P: Put<&'a str> {
+    p.put(x)
+    let f = move fn() -> &'a str { x }
+    p.put(f())
+}
+
+struct Wrap<'a> { s: &'a str }
+
+trait Look<X> {
+    fn look(&self, x: &X) -> usize
+}
+
+struct L {}
+
+impl<'a> Look<Wrap<'a>> for L {
+    fn look(&self, x: &Wrap<'a>) -> usize {
+        x.s.len()
+    }
+}
+
+fn behind<'a, T>(t: T, keep: &'a str) -> usize where T: Look<Wrap<'a>> {
+    let w = Wrap { s: keep }
+    t.look(&w)
+}
+
+fn main() {
+    let s = String::from("abc")
+    let a: &str = annotated(&s)
+    let c: String = captured("y")
+    let mut v = V { items: Vec::new() }
+    put_own(&mut v, "k")
+    let n = v.items.len()
+    println("{a} {c} {n} {} {}", call(&s, fn(v) { v.len() }), behind(L {}, "kk"))
+}

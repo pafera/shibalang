@@ -1,0 +1,38 @@
+// An `if`'s branches join as an array's elements do — the first arm
+// fixes the type and the second must unify, so a higher-ranked `fn` pointer and
+// an instance one have no join (rustc E0308).
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+fn h_then_g<'a>(c: bool, s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let k = if c { h } else { g }
+//~ E0710 10:29
+    k(s)
+}
+
+fn g_then_h<'a>(c: bool, s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let k = if c { g } else { h }
+//~ E0710 17:29
+    k(s)
+}
+
+// An annotated `let` is a coercion site for both arms, as rustc's is.
+fn annotated<'a>(c: bool, s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let g: fn(&str) -> &str = id
+    let k: fn(&'a str) -> &'a str = if c { h } else { g }
+    k(s)
+}
+
+// Two pointers of the same shape join.
+fn same<'a>(c: bool, s: &'a str, h: fn(&'a str) -> &'a str) -> &'a str {
+    let k = if c { h } else { h }
+    k(s)
+}
+
+fn main() {
+    let _ = (h_then_g(true, "a", id), g_then_h(true, "a", id))
+    let _ = (annotated(true, "a", id), same(true, "a", id))
+}

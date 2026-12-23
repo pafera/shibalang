@@ -1,0 +1,46 @@
+struct W<'a> { x: &'a str }
+struct V<'a> { x: &'a str }
+trait Tr<T> { fn g(&self) -> T }
+trait P<A> { fn p(&self, a: A) -> A }
+trait Two<A, B> { fn two(&self, a: A) -> B }
+impl<'a> Tr<&'a str> for V<'a> { fn g(&self) -> &'a str { self.x } }
+impl<'a, 'b> Tr<&'a str> for W<'b> { fn g(&self) -> &'a str { "lit" } }
+impl<'a, 'b> P<&'a str> for W<'b> { fn p(&self, a: &'a str) -> &'a str { a } }
+impl<'a, 'b> Two<&'a str, &'b str> for V<'b> { fn two(&self, a: &'a str) -> &'b str { self.x } }
+fn take<G: Tr<&'static str>>(g: G) -> &'static str { g.g() }
+fn takeref<'z, G: Tr<&'z str>>(g: &'z G) -> &'z str { g.g() }
+fn apply<F: Fn(&str) -> usize>(f: F, s: &str) -> usize { f(s) }
+fn apply2<F: Fn(&str) -> &str>(f: F, s: &str) -> &str { f(s) }
+fn apit(x: impl Tr<&'static str>) -> &'static str { x.g() }
+fn apitr(x: impl AsRef<str>) -> usize { x.as_ref().len() }
+fn r1(s: &str) -> &'static str { take(V { x: s }) }
+fn k2(s: &str) -> &'static str { take(W { x: s }) }
+fn r3(s: &str) -> &'static str { V { x: s }.g() }
+fn k4(s: &str) -> &'static str { W { x: s }.g() }
+fn k5<'a>(w: &'a W<'a>) -> &'a str { w.g() }
+fn k6<'a, 'b>(w: &'a W<'b>) -> &'a str { w.g() }
+fn r7(s: &str) -> &'static str { let w = W { x: s }; takeref(&w) }
+fn r8(s: &str) -> &'static str { let w = V { x: s }; takeref(&w) }
+fn k9(s: &str) -> &'static str { W { x: s }.p("k") }
+fn r10(s: &str) -> &'static str { W { x: s }.p(s) }
+fn k11<'a, 'b>(v: &'b V<'b>, a: &'a str) -> &'b str { v.two(a) }
+fn r12<'a, 'b>(v: &'b V<'b>, a: &'a str) -> &'static str { v.two(a) }
+fn k13(v: &'static V<'static>, a: &str) -> &'static str { v.two(a) }
+fn r14() -> usize { apply(fn(s: &'static str) { s.len() }, "abc") }
+fn k15() -> usize { apply(fn(s: &str) { s.len() }, "abc") }
+fn r16(s: &str) -> &str { apply2(fn(x: &'static str) { x }, s) }
+fn k17(s: &str) -> &str { apply2(fn(x: &str) { x }, s) }
+fn k18(s: &str) -> usize { let f = fn(x: &str) { x.len() }; apply(f, s) }
+fn k19(s: &str) -> &'static str { apit(W { x: s }) }
+fn r20(s: &str) -> &'static str { apit(V { x: s }) }
+fn k21(s: &str) -> impl Tr<&'static str> { W { x: s } }
+fn r22(s: &str) -> impl Tr<&'static str> { V { x: s } }
+fn k23<'a>(s: &'a str) -> impl Tr<&'a str> + 'a { V { x: s } }
+fn r24() -> impl Tr<&'static str> { V { x: String::from("a").as_str() } }
+fn r25() -> impl Fn(&str) -> usize { fn(s: &'static str) { s.len() } }
+fn k26(s: &str) -> impl Fn() -> usize + '_ { move fn() { s.len() } }
+fn k27(s: &'static str) -> impl Fn(&str) -> usize { move fn(x: &str) { x.len() + s.len() } }
+fn k28<'a>(s: &'a str) -> impl Fn(&str) -> usize + 'a { move fn(x: &str) { x.len() + s.len() } }
+fn k29(s: &str) -> usize { apitr(s) }
+fn k30() -> usize { apitr(String::from("a")) }
+fn main() {}

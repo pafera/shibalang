@@ -1,0 +1,38 @@
+fn main() {
+    let a = 1
+    println!("{a}") //~ W0006 3:12
+    //~ fix:
+    print!("x") //~ W0006 5:10
+    //~ fix:
+    eprintln!("e") //~ W0006 7:13
+    //~ fix:
+    eprint!("f") //~ W0006 9:11
+    //~ fix:
+    let s = format!("{a}") //~ W0006 11:19
+    //~ fix:
+    assert!(a == 1) //~ W0006 13:11
+    //~ fix:
+    assert!(a == 2, "no {}", a) //~ W0006 15:11
+    //~ fix: assert(a == 2, &format("no {a}"))
+    assert_eq!(a, 1) //~ W0006 17:14
+    //~ fix:
+    assert_ne!(a, 2) //~ W0006 19:14
+    //~ fix:
+    let v = vec![] //~ W0006 21:16
+    //~ fix: Vec::new()
+    let w = vec![1, 2, 3]
+    let u = vec![0; 3]
+    let p = panic!("boom") //~ W0006 25:18
+    //~ fix:
+    let q = panic!("boom {}", a) //~ W0006 27:18
+    //~ fix: panic(&format("boom {a}"))
+    if a == 9 {
+        todo!() //~ W0006 30:13
+        //~ fix:
+    }
+    if a == 8 {
+        unreachable!() //~ W0006 34:20
+        //~ fix:
+    }
+    foo!(1) //~ E0013 37:8
+}

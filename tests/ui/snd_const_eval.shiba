@@ -1,0 +1,16 @@
+// A constant must have a value: no overflow, no division by zero, only
+// constant expressions, and its own type.
+
+const SMALL: u8 = 200 + 100 //~ E0729 4:19
+const ZERO: i32 = 1 / 0 //~ E0729 5:19
+const NAME: &str = 5 //~ E0710 6:20
+const CALL: i32 = make() //~ E0729 7:19
+const LOOP: i32 = LOOP + 1 //~ E0729 8:19
+
+fn make() -> i32 {
+    1
+}
+
+fn main() {
+    println("{SMALL} {ZERO} {NAME} {CALL} {LOOP}")
+}

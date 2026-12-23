@@ -1,0 +1,58 @@
+//! stdout:
+//! 11 distinct words
+//! fox 3
+//! the 3
+//! a 2
+//! naïve 2
+//! total 17
+//! Some(("quick", 1))
+//! BROWN,CAFÉ,DOG,END,IS,LAZY,QUICK
+//! 0 {}
+//! {"a": 2, "b": 1} 2
+//! []
+//! exit: 0
+// The word-frequency counter of the audit (features p1/w1), written the way a
+// Rust programmer would: split, lowercase, count in a Map, sort, print.
+fn count_words(text: &str) -> Map<String, i64> {
+    let mut counts: Map<String, i64> = Map::new()
+    for word in text.split_whitespace() {
+        let cleaned = word.trim_end_matches(',').trim_end_matches('.').to_lowercase()
+        if cleaned.is_empty() {
+            continue
+        }
+        *counts.entry(cleaned).or_insert(0) += 1
+    }
+    counts
+}
+
+fn main() {
+    let text = "The quick brown fox. The lazy dog, the end.\nA fox is a fox\n\n  naïve café NAÏVE   "
+    let counts = count_words(text)
+    println("{} distinct words", counts.len())
+    let mut entries: Vec<(String, i64)> = counts.into_iter().collect()
+    entries.sort_by(fn(a: &(String, i64), b: &(String, i64)) -> Ordering { b.1.cmp(&a.1).then(a.0.cmp(&b.0)) })
+    for entry in entries.iter().take(4) {
+        println("{} {}", entry.0, entry.1)
+    }
+    let total: i64 = entries.iter().map(fn(e: &(String, i64)) -> i64 { e.1 }).sum()
+    println("total {total}")
+    let longest = entries.iter().max_by_key(fn(e: &&(String, i64)) -> usize { (**e).0.chars().count() })
+    println("{longest:?}")
+    let report: Vec<String> = entries.iter().filter(fn(e: &&(String, i64)) -> bool { (**e).1 == 1 }).map(fn(e: &(String, i64)) -> String { e.0.to_uppercase() }).collect()
+    println("{}", report.join(","))
+    let empty = count_words("")
+    println("{} {empty:?}", empty.len())
+    // the same count through a lookup that may miss, as the original wrote it
+    let mut by_hand: Map<String, i64> = Map::new()
+    for word in "a b a".split(' ') {
+        let key = String::from(word)
+        let current = match by_hand.get(&key) {
+            Some(n) => { *n }
+            None => { 0 }
+        }
+        by_hand.insert(key, current + 1)
+    }
+    println("{by_hand:?} {}", *by_hand.get(&String::from("a")).unwrap())
+    let v: Vec<i32> = Vec::new()
+    println("{v:?}")
+}

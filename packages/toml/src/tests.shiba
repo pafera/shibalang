@@ -1,0 +1,391 @@
+// ! The public toml-test corpus, results recorded from toml 1.x, and unit tests.
+use std::include::include_str
+use std::json
+
+use pkg::Datetime
+use pkg::Value
+use pkg::parse
+use pkg::to_string_json
+
+const CORPUS: &'static str = include_str("../tests/data/toml-test.jsonl")
+
+/// toml-test's tagged JSON against a parsed value; `Err` says where it differs.
+fn matches(expected: &json::Value, actual: &Value, at: &str) -> Result<(), String> {
+    match expected {
+        json::Value::Array(items) => {
+            let Value::Array(got) = actual else {
+                return Err(format("{at}: expected an array, got {}", actual.type_name()))
+            }
+            if items.len() != got.len() {
+                return Err(format("{at}: array length {} != {}", items.len(), got.len()))
+            }
+            for i in 0..items.len() {
+                matches(&items[i], &got[i], &format("{at}[{i}]"))?
+            }
+            Ok(())
+        }
+        json::Value::Object(members) => {
+            if members.len() == 2 && members.contains_key("type") && members.contains_key("value") {
+                if let (Some(kind), Some(text)) = (
+                    expected.get_str("type"),
+                    expected.get_str("value"),
+                ) {
+                    return scalar(kind, text, actual, at)
+                }
+            }
+            let Value::Table(got) = actual else {
+                return Err(format("{at}: expected a table, got {}", actual.type_name()))
+            }
+            if members.len() != got.len() {
+                return Err(format("{at}: table has {} keys, expected {}", got.len(), members.len()))
+            }
+            for (key, want) in members.iter() {
+                let Some(have) = got.get(key.as_str()) else {
+                    return Err(format("{at}: missing key {key:?}"))
+                }
+                matches(want, have, &format("{at}.{key}"))?
+            }
+            Ok(())
+        }
+        _ => Err(format("{at}: unexpected expectation"))
+    }
+}
+
+/// toml-test writes `07:32` as `07:32:00`.
+fn with_seconds(d: &Datetime) -> Datetime {
+    let mut out = d.clone()
+    if let Some(time) = &mut out.time {
+        if time.second.is_none() {
+            time.second = Some(0)
+        }
+    }
+    out
+}
+
+fn scalar(kind: &str, text: &str, actual: &Value, at: &str) -> Result<(), String> {
+    let bad = fn() { Err(format("{at}: expected {kind} {text:?}, got {actual:?}")) }
+    match kind {
+        "string" => if actual.as_str() == Some(text) {
+            Ok(())
+        } else {
+            bad()
+        }
+        "bool" => if actual.as_bool() == Some(text == "true") {
+            Ok(())
+        } else {
+            bad()
+        }
+        "integer" => match actual {
+            Value::Integer(n) => if n.to_string() == text {
+                Ok(())
+            } else {
+                bad()
+            }
+            _ => bad()
+        }
+        "float" => match actual {
+            Value::Float(f) => {
+                let ok = if text.ends_with("nan") {
+                    f.is_nan()
+                } else if text.ends_with("inf") {
+                    f.is_infinite() && (*f < 0.0) == text.starts_with('-')
+                } else {
+                    match text.parse::<f64>() {
+                        Ok(want) => want == *f
+                        Err(_) => false
+                    }
+                }
+                if ok {
+                    Ok(())
+                } else {
+                    bad()
+                }
+            }
+            _ => bad()
+        }
+        _ => match actual {
+            Value::Datetime(d) => match Datetime::parse(text) {
+                Ok(want) => if with_seconds(&want).canonical() == with_seconds(d).canonical() {
+                    Ok(())
+                } else {
+                    bad()
+                }
+                Err(_) => bad()
+            }
+            _ => bad()
+        }
+    }
+}
+
+#[test]
+fn toml_test_corpus() {
+    let mut valid_pass = 0
+    let mut valid_total = 0
+    let mut invalid_pass = 0
+    let mut invalid_total = 0
+    let mut failures: Vec<String> = Vec::new()
+    for line in CORPUS.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let case = json::parse(line).unwrap()
+        let name = case.get_str("name").unwrap()
+        let text = case.get_str("toml").unwrap()
+        let ok = case.get_bool("ok").unwrap()
+        // `real`: whether toml 1.1.4 accepts it, which differs from toml-test's
+        // expectation where TOML 1.1 relaxed a 1.0 rule
+        let want_ok = match case.get_bool("real") {
+            Some(real) => real
+            None => ok
+        }
+        let result = parse(text)
+        if ok {
+            valid_total += 1
+        } else {
+            invalid_total += 1
+        }
+        let verdict: Result<(), String> = match (&result, want_ok) {
+            (Ok(value), true) => match case.get("json") {
+                Some(expected) => matches(expected, value, "$")
+                None => Ok(())
+            }
+            (Ok(_), false) => Err(String::from("accepted, should fail"))
+            (Err(e), true) => Err(format("rejected: {e}"))
+            (Err(_), false) => Ok(())
+        }
+        match verdict {
+            Ok(_) => {
+                if ok {
+                    valid_pass += 1
+                } else {
+                    invalid_pass += 1
+                }
+            }
+            Err(why) => failures.push(format("{name}: {why}"))
+        }
+    }
+    let summary = format("valid {valid_pass}/{valid_total} invalid {invalid_pass}/{invalid_total}")
+    assert(failures.is_empty(), &format("{summary}\n{}", failures.join("\n")))
+}
+
+const ORACLE: &'static str = include_str("../tests/data/toml.json")
+
+/// A recorded JSON expectation (tables sorted, `$float`/`$datetime` objects)
+/// against a parsed value.
+fn same(expected: &json::Value, actual: &Value, at: &str) -> Result<(), String> {
+    match expected {
+        json::Value::Array(items) => {
+            let Value::Array(got) = actual else {
+                return Err(format("{at}: expected an array, got {}", actual.type_name()))
+            }
+            if items.len() != got.len() {
+                return Err(format("{at}: array length {} != {}", items.len(), got.len()))
+            }
+            for i in 0..items.len() {
+                same(&items[i], &got[i], &format("{at}[{i}]"))?
+            }
+            Ok(())
+        }
+        json::Value::Object(members) => {
+            if let Some(text) = expected.get_str("$float") {
+                return match actual {
+                    Value::Float(f) => {
+                        let ok = if text == "NaN" {
+                            f.is_nan()
+                        } else {
+                            f.is_infinite() && (*f < 0.0) == text.starts_with('-')
+                        }
+                        if ok {
+                            Ok(())
+                        } else {
+                            Err(format("{at}: expected {text}, got {f}"))
+                        }
+                    }
+                    _ => Err(format("{at}: expected float {text}"))
+                }
+            }
+            if let Some(text) = expected.get_str("$datetime") {
+                return match actual {
+                    Value::Datetime(d) => if d.canonical() == text {
+                        Ok(())
+                    } else {
+                        Err(format("{at}: expected {text}, got {}", d.canonical()))
+                    }
+                    _ => Err(format("{at}: expected datetime {text}"))
+                }
+            }
+            let Value::Table(got) = actual else {
+                return Err(format("{at}: expected a table, got {}", actual.type_name()))
+            }
+            if members.len() != got.len() {
+                return Err(format("{at}: table has {} keys, expected {}", got.len(), members.len()))
+            }
+            for (key, want) in members.iter() {
+                let Some(have) = got.get(key.as_str()) else {
+                    return Err(format("{at}: missing key {key:?}"))
+                }
+                same(want, have, &format("{at}.{key}"))?
+            }
+            Ok(())
+        }
+        json::Value::String(want) => if actual.as_str() == Some(want.as_str()) {
+            Ok(())
+        } else {
+            Err(format("{at}: expected {want:?}, got {actual:?}"))
+        }
+        json::Value::Bool(want) => if actual.as_bool() == Some(*want) {
+            Ok(())
+        } else {
+            Err(format("{at}: expected {want}"))
+        }
+        json::Value::Number(want) => match actual {
+            Value::Integer(n) => if want.as_i64() == Some(*n) && !want.is_f64() {
+                Ok(())
+            } else {
+                Err(format("{at}: expected {want}, got integer {n}"))
+            }
+            Value::Float(f) => if want.is_f64() && want.as_f64() == *f {
+                Ok(())
+            } else {
+                Err(format("{at}: expected {want}, got float {f}"))
+            }
+            _ => Err(format("{at}: expected a number"))
+        }
+        json::Value::Null => Err(format("{at}: null"))
+    }
+}
+
+#[test]
+fn oracle_parse() {
+    let doc = json::parse(ORACLE).unwrap()
+    let cases = doc.get_array("cases").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    let mut count = 0
+    for case in cases {
+        if case.get_str("kind") != Some("parse") {
+            continue
+        }
+        count += 1
+        let label = case.get_str("label").unwrap()
+        let input = case.get_str("input").unwrap()
+        let expected = case.get("expected").unwrap()
+        let result = parse(input)
+        if let Some(err) = expected.get("error") {
+            match result {
+                Ok(_) => failures.push(format("{label}: accepted, should fail"))
+                Err(e) => {
+                    let line = err.get_i64("line").unwrap() as usize
+                    let col = err.get_i64("col").unwrap() as usize
+                    let message = err.get_str("message").unwrap()
+                    let display = err.get_str("display").unwrap()
+                    let span = err.get("span").unwrap().as_array().unwrap()
+                    let want = (
+                        span[0].as_i64().unwrap() as usize,
+                        span[1].as_i64().unwrap() as usize,
+                    )
+                    if e.to_string() != display || e.span != Some(want) {
+                        failures.push(
+                            format(
+                                "{label}: display {:?} span {:?}, want {display:?} {want:?}",
+                                e.to_string(),
+                                e.span,
+                            ),
+                        )
+                    }
+                    if e.line != line || e.col != col || e.message != message {
+                        failures.push(
+                            format(
+                                "{label}: got {}:{} {:?}, want {line}:{col} {message:?}",
+                                e.line,
+                                e.col,
+                                e.message,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            match result {
+                Ok(value) => {
+                    if let Err(why) = same(expected.get("json").unwrap(), &value, "$") {
+                        failures.push(format("{label}: {why}"))
+                    }
+                }
+                Err(e) => failures.push(format("{label}: rejected: {e}"))
+            }
+        }
+    }
+    assert(failures.is_empty(), &format("{count} parse cases\n{}", failures.join("\n")))
+}
+
+/// `toml::Table` is a `BTreeMap`: the expected text has sorted keys.
+fn sorted(value: &json::Value) -> json::Value {
+    match value {
+        json::Value::Object(members) => {
+            let mut keys: Vec<&String> = members.keys().collect()
+            keys.sort()
+            let mut out = json::Object::new()
+            for key in keys {
+                out.insert(key.clone(), sorted(members.get(key.as_str()).unwrap()))
+            }
+            json::Value::Object(out)
+        }
+        json::Value::Array(items) => json::Value::Array(
+            items.iter().map(fn(item) { sorted(item) }).collect(),
+        )
+        other => other.clone()
+    }
+}
+
+#[test]
+fn oracle_serialize() {
+    let doc = json::parse(ORACLE).unwrap()
+    let cases = doc.get_array("cases").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    let mut count = 0
+    for case in cases {
+        let kind = case.get_str("kind").unwrap()
+        if kind == "serialize" {
+            let label = case.get_str("label").unwrap()
+            let input = case.get("input").unwrap()
+            for (field, pretty) in [("to_string", false), ("to_string_pretty", true)] {
+                count += 1
+                let want = case.get(field).unwrap()
+                let got = to_string_json(input, pretty, true)
+                match (want.get_str("ok"), want.get_str("error")) {
+                    (Some(text), _) => match got {
+                        Ok(s) => if s != text {
+                            failures.push(format("{label} {field}: got {s:?}, want {text:?}"))
+                        }
+                        Err(e) => failures.push(format("{label} {field}: error {e}"))
+                    }
+                    (_, Some(message)) => match got {
+                        Ok(s) => failures.push(
+                            format("{label} {field}: got {s:?}, want error {message}"),
+                        )
+                        Err(e) => if e.message != message {
+                            failures.push(
+                                format("{label} {field}: error {:?}, want {message:?}", e.message),
+                            )
+                        }
+                    }
+                    _ => failures.push(format("{label}: bad vector"))
+                }
+            }
+        } else if kind == "table_display" {
+            count += 1
+            let value = parse(case.get_str("input").unwrap()).unwrap()
+            let got = to_string_json(&sorted(&value.to_json()), false, true).unwrap()
+            let want = case.get_str("expected").unwrap()
+            if got != want {
+                failures.push(
+                    format(
+                        "table_display {:?}: got {got:?}, want {want:?}",
+                        case.get_str("input").unwrap(),
+                    ),
+                )
+            }
+        }
+    }
+    assert(failures.is_empty(), &format("{count} serialize cases\n{}", failures.join("\n")))
+}

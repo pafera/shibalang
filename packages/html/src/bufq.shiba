@@ -1,0 +1,204 @@
+//! The input queue of html5ever's tokenizer (`markup5ever::buffer_queue`): a
+//! deque of string chunks that the tokenizer reads, peeks and pushes back to.
+use std::collections::VecDeque
+
+/// What `pop_except_from` found: one character of the set, or the run of
+/// characters before the first one of the set.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SetResult {
+    FromSet(char)
+    NotFromSet(String)
+}
+
+struct Buf {
+    s: String
+    pos: usize
+}
+
+/// A queue of non-empty chunks, consumed from the front.
+pub struct BufferQueue { bufs: VecDeque<Buf> }
+
+/// The character at byte `i` of `b` (valid UTF-8) and its length.
+fn decode(b: &[u8], i: usize) -> (char, usize) {
+    let c0 = b[i] as u32
+    if c0 < 0x80 {
+        return (c0 as u8 as char, 1)
+    }
+    let (code, n) = if c0 < 0xE0 {
+        (((c0 & 0x1F) << 6) | (b[i + 1] as u32 & 0x3F), 2)
+    } else if c0 < 0xF0 {
+        (((c0 & 0x0F) << 12) | ((b[i + 1] as u32 & 0x3F) << 6) | (b[i + 2] as u32 & 0x3F), 3)
+    } else {
+        (
+            ((c0 & 0x07) << 18) | ((b[i + 1] as u32 & 0x3F) << 12) |
+                ((b[i + 2] as u32 & 0x3F) << 6) |
+                (b[i + 3] as u32 & 0x3F),
+            4,
+        )
+    }
+    (char::from_u32(code).unwrap_or('\u{fffd}'), n)
+}
+
+/// Bytes `< 64` are tested against `set` (bit `b`); all others are never members.
+fn nonmember_prefix_len(set: u64, b: &[u8], from: usize) -> usize {
+    let mut i = from
+    let n = b.len()
+    while i < n {
+        let x = b[i]
+        if x < b'@' && ((set >> x as u64) & 1) != 0 {
+            break
+        }
+        i += 1
+    }
+    i - from
+}
+
+impl BufferQueue {
+    pub fn new() -> BufferQueue {
+        BufferQueue { bufs: VecDeque::new() }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bufs.is_empty()
+    }
+    /// Append a chunk (an empty one is ignored).
+    pub fn push_back(&mut self, s: String) {
+        if s.len() > 0 {
+            self.bufs.push_back(Buf { s, pos: 0 })
+        }
+    }
+    /// Put a chunk back in front of everything (an empty one is ignored).
+    pub fn push_front(&mut self, s: String) {
+        if s.len() > 0 {
+            self.bufs.push_front(Buf { s, pos: 0 })
+        }
+    }
+    /// The whole first chunk (its unread part).
+    pub fn pop_front(&mut self) -> Option<String> {
+        let b = self.bufs.pop_front()?
+        if b.pos == 0 {
+            return Some(b.s)
+        }
+        Some(b.s[b.pos..].to_string())
+    }
+    pub fn peek(&self) -> Option<char> {
+        let b = self.bufs.front()?
+        let (c, _) = decode(b.s.as_bytes(), b.pos)
+        Some(c)
+    }
+    pub fn next(&mut self) -> Option<char> {
+        let (c, n, done) = {
+            let b = self.bufs.front()?
+            let (c, n) = decode(b.s.as_bytes(), b.pos)
+            (c, n, b.pos + n >= b.s.len())
+        }
+        if done {
+            self.bufs.pop_front()
+        } else if let Some(b) = self.bufs.front_mut() {
+            b.pos += n
+        }
+        Some(c)
+    }
+    /// One character of `set` (a 64-bit mask over bytes `< 64`), or the longest
+    /// run of the first chunk that has none of them.
+    pub fn pop_except_from(&mut self, set: u64) -> Option<SetResult> {
+        let (res, done) = {
+            let b = self.bufs.front_mut()?
+            let bytes = b.s.as_bytes()
+            let n = nonmember_prefix_len(set, bytes, b.pos)
+            if n > 0 {
+                let out = b.s[b.pos..b.pos + n].to_string()
+                b.pos += n
+                (SetResult::NotFromSet(out), b.pos >= b.s.len())
+            } else {
+                let (c, l) = decode(bytes, b.pos)
+                b.pos += l
+                (SetResult::FromSet(c), b.pos >= b.s.len())
+            }
+        }
+        if done {
+            self.bufs.pop_front()
+        }
+        Some(res)
+    }
+    /// The data-state fast path: the first character is not one of `\n \r \0 & <`
+    /// (the caller checked), so take the run up to the next `\r \0 & <`, newlines
+    /// included, and count its newlines. `None` when the queue is empty.
+    pub fn pop_data_run(&mut self) -> Option<(String, u64)> {
+        let (out, lines, done) = {
+            let b = self.bufs.front_mut()?
+            let bytes = b.s.as_bytes()
+            let mut i = b.pos
+            let n = bytes.len()
+            let mut lines: u64 = 0
+            while i < n {
+                let x = bytes[i]
+                if x == b'<' || x == b'&' || x == 13 || x == 0 {
+                    break
+                }
+                if x == 10 {
+                    lines += 1
+                }
+                i += 1
+            }
+            let out = b.s[b.pos..i].to_string()
+            b.pos = i
+            (out, lines, i >= n)
+        }
+        if done {
+            self.bufs.pop_front()
+        }
+        Some((out, lines))
+    }
+    /// The first character of the first chunk, if any.
+    pub fn peek_byte(&self) -> Option<u8> {
+        let b = self.bufs.front()?
+        Some(b.s.as_bytes()[b.pos])
+    }
+    /// Whether the input starts with `pat` (ASCII, compared case-insensitively
+    /// when `ci`), across chunks; consumed when it does. `None` when the queue
+    /// ends before the answer is known.
+    pub fn eat(&mut self, pat: &str, ci: bool) -> Option<bool> {
+        self.bufs.front()?
+        let mut exhausted = 0
+        let mut consumed = 0
+        let pb = pat.as_bytes()
+        for &item in pb {
+            if exhausted >= self.bufs.len() {
+                return None
+            }
+            let buf = self.bufs.get(exhausted).unwrap()
+            let at = if exhausted == 0 {
+                buf.pos + consumed
+            } else {
+                consumed
+            }
+            let x = buf.s.as_bytes()[at]
+            let p = item
+            let same = if ci {
+                x.to_ascii_lowercase() == p.to_ascii_lowercase()
+            } else {
+                x == p
+            }
+            if !same {
+                return Some(false)
+            }
+            consumed += 1
+            let len = if exhausted == 0 {
+                buf.s.len() - buf.pos
+            } else {
+                buf.s.len()
+            }
+            if consumed >= len {
+                exhausted += 1
+                consumed = 0
+            }
+        }
+        for _ in 0..exhausted {
+            self.bufs.pop_front()
+        }
+        if let Some(b) = self.bufs.front_mut() {
+            b.pos += consumed
+        }
+        Some(true)
+    }
+}

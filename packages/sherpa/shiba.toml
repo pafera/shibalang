@@ -1,0 +1,11 @@
+[package]
+name = "sherpa"
+version = "0.1.0"
+description = "sherpa-onnx offline recognizer (pinned 2.0.4 C API) loaded lazily with dlopen"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies.c]
+shiba_sherpa = { header = "csrc/shiba_sherpa.h", sources = ["csrc/shiba_sherpa.c"], include = ["csrc"] }
+
+[profile.debug]
+panic = "unwind"

@@ -1,0 +1,272 @@
+// ! SHA-256, FIPS 180-4.
+use std::intrinsics
+
+use pkg::to_hex
+
+/// The round constants: the first 32 bits of the cube roots of the first 64
+/// primes.
+const K: [u32; 64] = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+]
+
+/// The initial state: the first 32 bits of the square roots of the first 8
+/// primes.
+const IV: [u32; 8] = [
+    1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225,
+]
+
+/// A streaming SHA-256.
+pub struct Sha256 {
+    state: [u32; 8]
+    buffer: [u8; 64]
+    held: usize
+    length: u64
+}
+
+impl Sha256 {
+    /// A hash with nothing fed to it yet.
+    pub fn new() -> Sha256 {
+        Sha256 {
+            state: IV,
+            buffer: [0; 64],
+            held: 0,
+            length: 0,
+        }
+    }
+    /// Feed `data` to the hash.
+    pub fn update(&mut self, data: &[u8]) {
+        self.length = add64(self.length, data.len() as u64)
+        let n = data.len()
+        let mut i = 0
+        // Top up a partial block first, then compress whole blocks in place.
+        if self.held > 0 {
+            while i < n && self.held < 64 {
+                self.buffer[self.held] = data[i]
+                self.held += 1
+                i += 1
+            }
+            if self.held == 64 {
+                self.state = compress(self.state, &self.buffer)
+                self.held = 0
+            }
+        }
+        while i + 64 <= n {
+            self.state = compress(self.state, data.slice(i, i + 64))
+            i += 64
+        }
+        while i < n {
+            self.buffer[self.held] = data[i]
+            self.held += 1
+            i += 1
+        }
+    }
+    /// Pad, and return the digest.
+    pub fn finish(self) -> [u8; 32] {
+        let bits = self.length.wrapping_mul(8)
+        let mut block = self.buffer
+        block[self.held] = 128
+        for i in self.held + 1..64 {
+            block[i] = 0
+        }
+        let mut state = self.state
+        if self.held >= 56 {
+            state = compress(state, &block)
+            for j in 0..64 {
+                block[j] = 0
+            }
+        }
+        for k in 0..8 {
+            let shift = intrinsics::int_wrapping_mul(7 - k, 8) as u32
+            block[56 + k] = (bits >> shift) as u8
+        }
+        state = compress(state, &block)
+        let mut out: [u8; 32] = [0; 32]
+        for w in 0..8 {
+            let word = state[w]
+            out[w * 4] = (word >> 24) as u8
+            out[w * 4 + 1] = (word >> 16) as u8
+            out[w * 4 + 2] = (word >> 8) as u8
+            out[w * 4 + 3] = word as u8
+        }
+        out
+    }
+}
+
+/// SHA-256 of `data` in one call.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new()
+    hash.update(data)
+    hash.finish()
+}
+
+/// The compression function: one 64-byte block folded into the state.
+fn compress(state: [u32; 8], block: &[u8]) -> [u32; 8] {
+    let mut w: [u32; 64] = [0; 64]
+    let mut i = 0
+    while i < 16 {
+        w[i] = be_word(block, i * 4)
+        i += 1
+    }
+    while i < 64 {
+        let first = w[i - 15]
+        let second = w[i - 2]
+        let s0 = xor3(rotr(first, 7), rotr(first, 18), first >> 3)
+        let s1 = xor3(rotr(second, 17), rotr(second, 19), second >> 10)
+        let mut value = add(w[i - 16], s0)
+        value = add(value, w[i - 7])
+        w[i] = add(value, s1)
+        i += 1
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    let mut f = state[5]
+    let mut g = state[6]
+    let mut h = state[7]
+    for round in 0..64 {
+        let s1 = xor3(rotr(e, 6), rotr(e, 11), rotr(e, 25))
+        let choice = (e & f) ^ (intrinsics::int_bitnot(e) & g)
+        let mut temp1 = add(h, s1)
+        temp1 = add(temp1, choice)
+        temp1 = add(temp1, K[round])
+        temp1 = add(temp1, w[round])
+        let s0 = xor3(rotr(a, 2), rotr(a, 13), rotr(a, 22))
+        let majority = xor3(a & b, a & c, b & c)
+        let temp2 = add(s0, majority)
+        h = g
+        g = f
+        f = e
+        e = add(d, temp1)
+        d = c
+        c = b
+        b = a
+        a = add(temp1, temp2)
+    }
+    let mut out: [u32; 8] = [0; 8]
+    out[0] = add(state[0], a)
+    out[1] = add(state[1], b)
+    out[2] = add(state[2], c)
+    out[3] = add(state[3], d)
+    out[4] = add(state[4], e)
+    out[5] = add(state[5], f)
+    out[6] = add(state[6], g)
+    out[7] = add(state[7], h)
+    out
+}
+
+/// The big-endian 32-bit word at `offset`.
+fn be_word(block: &[u8], offset: usize) -> u32 {
+    let high = (block[offset] as u32) << 24
+    let second = (block[offset + 1] as u32) << 16
+    let third = (block[offset + 2] as u32) << 8
+    high | second | (third | block[offset + 3] as u32)
+}
+
+/// A 32-bit word rotated right by `count` bits.
+fn rotr(word: u32, count: u32) -> u32 {
+    if count == 0 {
+        return word
+    }
+    let low = word >> count
+    let high = word << intrinsics::int_wrapping_sub(32, count)
+    low | high
+}
+
+fn xor3(a: u32, b: u32, c: u32) -> u32 {
+    a ^ b ^ c
+}
+
+fn add(a: u32, b: u32) -> u32 {
+    intrinsics::int_wrapping_add(a, b)
+}
+
+fn add64(a: u64, b: u64) -> u64 {
+    intrinsics::int_wrapping_add(a, b)
+}
+
+#[test]
+fn fips_180_4_vectors() {
+    let empty = to_hex(&sha256("".as_bytes()))
+    assert(empty == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "empty")
+    let abc = to_hex(&sha256("abc".as_bytes()))
+    assert(abc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "abc")
+    let two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    let short = to_hex(&sha256(two.as_bytes()))
+    assert(short == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "448 bits")
+    let long = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    let wide = to_hex(&sha256(long.as_bytes()))
+    assert(wide == "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1", "896 bits")
+}
+
+#[test]
+fn one_million_a() {
+    let mut hash = Sha256::new()
+    let block = "a".as_bytes()
+    for i in 0..1000000 {
+        hash.update(block)
+    }
+    let digest = to_hex(&hash.finish())
+    assert(
+        digest == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+        "million a",
+    )
+}
+
+#[test]
+fn feeding_in_pieces_matches_one_call() {
+    let whole = sha256("the quick brown fox jumps over the lazy dog".as_bytes())
+    let mut hash = Sha256::new()
+    hash.update("the quick brown ".as_bytes())
+    hash.update("fox jumps over".as_bytes())
+    hash.update(" the lazy dog".as_bytes())
+    let pieces = hash.finish()
+    for i in 0..32 {
+        assert(whole[i] == pieces[i], "byte")
+    }
+}
+
+#[test]
+fn every_length_around_a_block_pads() {
+    let mut bytes = Vec::new()
+    for i in 0..200 {
+        bytes.push(intrinsics::int_wrapping_mul(i, 41) as u8)
+    }
+    // 55, 56, 63, 64 and 65 are where the padding rules change.
+    let lengths = [55, 56, 57, 63, 64, 65, 119, 120]
+    for &item in &lengths {
+        let length = item as usize
+        let one = sha256(bytes.slice(0, length))
+        let mut hash = Sha256::new()
+        for j in 0..length {
+            hash.update(bytes.slice(j, j + 1))
+        }
+        let piece = hash.finish()
+        for k in 0..32 {
+            assert(one[k] == piece[k], "byte")
+        }
+    }
+}
+
+#[bench]
+pub fn sixteen_mebibytes(b: &mut Bencher) {
+    b.iter(
+        fn() -> i64 {
+            let block: [u8; 1024] = [0; 1024]
+            let mut hash = Sha256::new()
+            for i in 0..16384 {
+                hash.update(&block)
+            }
+            let digest = hash.finish()
+            black_box(digest[0] as i64)
+        },
+    )
+}

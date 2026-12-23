@@ -1,0 +1,151 @@
+//! A v2 request: method, URL, headers in order, a body, per-request limits.
+use std::cell::RefCell
+use std::io::Read
+use std::time::Duration
+
+/// What a request sends.
+pub enum Payload {
+    Empty
+    Bytes(Vec<u8>)
+    /// Read once while sending; `Some(n)` sends `Content-Length: n`, `None`
+    /// sends it chunked. Not replayable: no redirect, no stale retry.
+    Reader(RefCell<Option<Box<dyn Read + Send>>>, Option<u64>)
+}
+
+pub struct Request {
+    pub method: String
+    pub url: String
+    /// In insertion order, names as written.
+    pub headers: Vec<(String, String)>
+    pub payload: Payload
+    pub connect_timeout: Option<Duration>
+    pub first_byte_timeout: Option<Duration>
+    pub idle_timeout: Option<Duration>
+    pub total_timeout: Option<Duration>
+    pub redirects: Option<u32>
+    /// Names of headers never forwarded to another origin (lower case).
+    pub sensitive: Vec<String>
+    pub decode: Option<bool>
+    /// Turn the client's limit of that name off for this request.
+    pub no_connect: bool
+    pub no_first_byte: bool
+    pub no_idle: bool
+    pub no_total: bool
+}
+
+impl Request {
+    pub fn new(method: &str, url: &str) -> Request {
+        Request {
+            method: method.to_string(),
+            url: url.to_string(),
+            headers: Vec::new(),
+            payload: Payload::Empty,
+            connect_timeout: None,
+            first_byte_timeout: None,
+            idle_timeout: None,
+            total_timeout: None,
+            redirects: None,
+            sensitive: Vec::new(),
+            decode: None,
+            no_connect: false,
+            no_first_byte: false,
+            no_idle: false,
+            no_total: false,
+        }
+    }
+    pub fn get(url: &str) -> Request {
+        Request::new("GET", url)
+    }
+    pub fn post(url: &str) -> Request {
+        Request::new("POST", url)
+    }
+    /// Appends a header; an earlier one of the same name stays.
+    pub fn header(mut self, name: &str, value: &str) -> Request {
+        self.headers.push((name.to_string(), value.to_string()))
+        self
+    }
+    /// Appends a header whose value is dropped on a redirect to another origin.
+    pub fn sensitive_header(mut self, name: &str, value: &str) -> Request {
+        self.sensitive.push(name.to_ascii_lowercase())
+        self.header(name, value)
+    }
+    /// `Authorization: Bearer <token>`.
+    pub fn bearer(self, token: &str) -> Request {
+        self.header("Authorization", &format("Bearer {token}"))
+    }
+    pub fn body(mut self, bytes: Vec<u8>) -> Request {
+        self.payload = Payload::Bytes(bytes)
+        self
+    }
+    /// A body streamed from `reader`: `length` bytes, or chunked when `None`.
+    pub fn body_reader(mut self, reader: Box<dyn Read + Send>, length: Option<u64>) -> Request {
+        self.payload = Payload::Reader(RefCell::new(Some(reader)), length)
+        self
+    }
+    /// Overrides the client's connect timeout (TCP, tunnel and TLS).
+    pub fn connect_timeout(mut self, limit: Duration) -> Request {
+        self.connect_timeout = Some(limit)
+        self.no_connect = false
+        self
+    }
+    /// Overrides the client's first-byte timeout (request written to the
+    /// first response byte).
+    pub fn first_byte_timeout(mut self, limit: Duration) -> Request {
+        self.first_byte_timeout = Some(limit)
+        self.no_first_byte = false
+        self
+    }
+    /// Overrides the client's idle timeout (between reads or writes).
+    pub fn idle_timeout(mut self, limit: Duration) -> Request {
+        self.idle_timeout = Some(limit)
+        self.no_idle = false
+        self
+    }
+    /// Overrides the client's total timeout (`send` to the end of the body).
+    pub fn total_timeout(mut self, limit: Duration) -> Request {
+        self.total_timeout = Some(limit)
+        self.no_total = false
+        self
+    }
+    /// Overrides the client's redirect limit; 0 returns a 3xx as it is.
+    pub fn max_redirects(mut self, count: u32) -> Request {
+        self.redirects = Some(count)
+        self
+    }
+    /// Overrides whether gzip/deflate bodies are decoded (and asked for).
+    pub fn decode(mut self, on: bool) -> Request {
+        self.decode = Some(on)
+        self
+    }
+    /// No connect timeout for this request, whatever the client's.
+    pub fn no_connect_timeout(mut self) -> Request {
+        self.connect_timeout = None
+        self.no_connect = true
+        self
+    }
+    /// No first-byte timeout for this request, whatever the client's.
+    pub fn no_first_byte_timeout(mut self) -> Request {
+        self.first_byte_timeout = None
+        self.no_first_byte = true
+        self
+    }
+    /// No idle timeout for this request, whatever the client's.
+    pub fn no_idle_timeout(mut self) -> Request {
+        self.idle_timeout = None
+        self.no_idle = true
+        self
+    }
+    /// No total timeout for this request, whatever the client's.
+    pub fn no_total_timeout(mut self) -> Request {
+        self.total_timeout = None
+        self.no_total = true
+        self
+    }
+    /// Whether the body can be sent again.
+    pub fn replayable(&self) -> bool {
+        match &self.payload {
+            Payload::Reader(_, _) => false
+            _ => true
+        }
+    }
+}

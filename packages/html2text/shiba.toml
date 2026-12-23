@@ -1,0 +1,13 @@
+[package]
+name = "html2text"
+version = "0.1.0"
+description = "HTML to wrapped plain text, matching the html2text 0.16.7 crate (no css features)"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+html = { path = "../html" }
+unicode_width = { path = "../unicode_width" }
+
+[profile.dev]
+# release-style Cranelift inlining for the tests (debug checks kept).
+opt = 2

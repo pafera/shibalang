@@ -1,0 +1,107 @@
+//! stdout:
+//! build only
+//! platform ok
+//! arch ok
+//! combined ok
+//! checked
+//! live
+//! live 2 3
+//! exit: 0
+// A `#[cfg]` that is false drops the item before it is collected. Each pair
+// below declares one name twice under opposite conditions, so a filter that
+// kept both would be a duplicate definition and one that kept neither an
+// unresolved name — and the program prints the same thing on every host.
+
+#[cfg(test)]
+fn only_in_tests() {
+    println("test only")
+}
+
+#[cfg(not(test))]
+fn only_in_build() {
+    println("build only")
+}
+
+#[cfg(target_os = "macos")]
+fn platform() -> i32 {
+    1
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform() -> i32 {
+    1
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn arch() -> i32 {
+    1
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn arch() -> i32 {
+    1
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn combined() -> i32 {
+    1
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+fn combined() -> i32 {
+    1
+}
+
+#[cfg(debug_assertions)]
+fn profile() -> i32 {
+    1
+}
+
+#[cfg(not(debug_assertions))]
+fn profile() -> i32 {
+    1
+}
+
+struct Config {
+    #[cfg(test)]
+    debug_field: i32
+    name: i32
+}
+
+enum Mode {
+    #[cfg(test)]
+    Test
+    Live
+}
+
+fn main() {
+    only_in_build()
+    if platform() == 1 {
+        println("platform ok")
+    }
+    if arch() == 1 {
+        println("arch ok")
+    }
+    if combined() == 1 {
+        println("combined ok")
+    }
+    if profile() == 1 {
+        println("checked")
+    }
+    // A statement and a match arm are filtered too.
+    #[cfg(test)]
+    let chosen = 1
+    #[cfg(not(test))]
+    let chosen = 2
+    let config = Config { name: 3 }
+    match Mode::Live {
+        #[cfg(test)]
+        Mode::Test => {
+            println("test")
+        }
+        Mode::Live => {
+            println("live")
+        }
+    }
+    println("live {chosen} {}", config.name)
+}

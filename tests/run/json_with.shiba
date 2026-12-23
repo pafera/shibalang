@@ -1,0 +1,185 @@
+//! stdout:
+//! {"name":"a","g":"AQAAAAAAAAACAQAAAAAAAA==","h":"BwAAAAAAAAA="}
+//! a [1, 258] [7]
+//! {"name":"b","g":null}
+//! b true true
+//! c true true
+//! d [7] [1, 258]
+//! field `g`: expected base64 text
+//! {"size":"42"} 42
+//! missing field `size`
+//! exit: 0
+// `#[json(with = "m")]` encodes a field through `m::to_json`/`m::from_json`:
+// here an `Option<Vec<u64>>` as little-endian base64 text. It combines with
+// `rename`, `alias`, `default` and `skip_if_none`.
+use std::json
+
+mod codec {
+    use std::json
+
+    const TABLE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    pub fn to_json(value: &Option<Vec<u64>>) -> json::Value {
+        let Some(words) = value else {
+            return json::Value::Null
+        }
+        let mut bytes: Vec<u8> = Vec::new()
+        for word in words.iter() {
+            let mut shift = 0
+            while shift < 64 {
+                bytes.push(((*word >> shift) & 255) as u8)
+                shift += 8
+            }
+        }
+        json::Value::String(encode(&bytes))
+    }
+
+    pub fn from_json(value: &json::Value) -> Result<Option<Vec<u64>>, json::JsonError> {
+        if value.is_null() {
+            return Ok(None)
+        }
+        let Some(text) = value.as_str() else {
+            return Err(json::JsonError::of("expected base64 text"))
+        }
+        let bytes = decode(text)?
+        if bytes.len() % 8 != 0 {
+            return Err(json::JsonError::of("expected whole u64s"))
+        }
+        let mut words: Vec<u64> = Vec::new()
+        let mut at = 0
+        while at < bytes.len() {
+            let mut word: u64 = 0
+            for index in 0..8 {
+                word |= u64::from(bytes[at + index]) << index * 8
+            }
+            words.push(word)
+            at += 8
+        }
+        Ok(Some(words))
+    }
+
+    fn encode(bytes: &[u8]) -> String {
+        let table = TABLE.as_bytes()
+        let mut out = String::new()
+        let mut at = 0
+        while at < bytes.len() {
+            let count = (bytes.len() - at).min(3)
+            let mut group: u32 = 0
+            for index in 0..3 {
+                group = group << 8
+                if index < count {
+                    group |= u32::from(bytes[at + index])
+                }
+            }
+            for digit in 0..4 {
+                if digit <= count {
+                    let sextet = ((group >> 18 - digit * 6) & 63) as usize
+                    out.push(table[sextet] as char)
+                } else {
+                    out.push('=')
+                }
+            }
+            at += 3
+        }
+        out
+    }
+
+    fn decode(text: &str) -> Result<Vec<u8>, json::JsonError> {
+        let mut out: Vec<u8> = Vec::new()
+        let mut group: u32 = 0
+        let mut bits: u32 = 0
+        for byte in text.as_bytes().iter() {
+            if *byte == b'=' {
+                break
+            }
+            let Some(sextet) = TABLE.find(*byte as char) else {
+                return Err(json::JsonError::of("expected base64 text"))
+            }
+            group = (group << 6) | u32::try_from(sextet).unwrap()
+            bits += 6
+            if bits >= 8 {
+                bits -= 8
+                out.push(((group >> bits) & 255) as u8)
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Entry {
+    name: String
+    #[json(with = "codec", default)]
+    g: Option<Vec<u64>>
+    #[json(with = "codec", rename = "h", alias = "hh", skip_if_none)]
+    extra: Option<Vec<u64>>
+}
+
+mod decimal {
+    use std::json
+
+    pub fn to_json(value: &u64) -> json::Value {
+        json::Value::String(format("{value}"))
+    }
+
+    pub fn from_json(value: &json::Value) -> Result<u64, json::JsonError> {
+        let Some(text) = value.as_str() else {
+            return Err(json::JsonError::of("expected decimal text"))
+        }
+        u64::from_str_radix(text, 10).map_err(
+            fn(_) { json::JsonError::of("expected decimal text") },
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Strict {
+    #[json(with = "decimal")]
+    size: u64
+}
+
+fn show(entry: &Entry) {
+    println(
+        "{} {:?} {:?}",
+        entry.name,
+        entry.g.clone().unwrap_or_default(),
+        entry.extra.clone().unwrap_or_default(),
+    )
+}
+
+fn main() {
+    let entry = Entry {
+        name: "a",
+        g: Some(vec![1, 258]),
+        extra: Some(vec![7]),
+    }
+    let text = json::to_string(&entry)
+    println("{text}")
+    let back: Entry = json::from_str(&text).unwrap()
+    show(&back)
+    // `None` is `null`; `skip_if_none` drops the member.
+    let empty = Entry {
+        name: "b",
+        g: None,
+        extra: None,
+    }
+    let text = json::to_string(&empty)
+    println("{text}")
+    let back: Entry = json::from_str(&text).unwrap()
+    println("{} {} {}", back.name, back.g.is_none(), back.extra.is_none())
+    // A missing key takes the default.
+    let back: Entry = json::from_str("{\"name\": \"c\"}").unwrap()
+    println("{} {} {}", back.name, back.g.is_none(), back.extra.is_none())
+    // An alias is read through the module too.
+    let back: Entry = json::from_str(
+        "{\"name\": \"d\", \"g\": \"BwAAAAAAAAA=\", \"hh\": \"AQAAAAAAAAACAQAAAAAAAA==\"}",
+    ).unwrap()
+    show(&back)
+    // The module's error names the member; a missing key with no default is an error.
+    let wrong: Result<Entry, json::JsonError> = json::from_str("{\"name\": \"e\", \"g\": 5}")
+    println("{}", wrong.unwrap_err().message())
+    let strict: Strict = json::from_str("{\"size\": \"42\"}").unwrap()
+    println("{} {}", json::to_string(&strict), strict.size)
+    let missing: Result<Strict, json::JsonError> = json::from_str("{}")
+    println("{}", missing.unwrap_err().message())
+}

@@ -1,0 +1,33 @@
+// `W0008` `owned_copy`: a copy of a `String` a call returned is that `String`.
+fn make(n: i32) -> String {
+    n.to_string()
+}
+
+fn copies(n: i32, bytes: &[u8]) -> usize {
+    let a = make(n).clone()
+//~ W0008 7:13
+//~ fix:
+    let b = String::from_utf8_lossy(bytes).into_owned()
+//~ W0008 10:13
+//~ fix:
+    let c = make(n).to_string()
+//~ W0008 13:13
+//~ fix:
+    let d = make(n).to_owned()
+//~ W0008 16:13
+//~ fix:
+    a.len() + b.len() + c.len() + d.len()
+}
+
+// Not rewritten: a place, a `&String`, and a `&str` result.
+fn kept(s: &String, t: String) -> usize {
+    let a = s.clone()
+    let b = t.clone()
+    let c = s.as_str().to_string()
+    a.len() + b.len() + c.len()
+}
+
+fn main() {
+    println("{} {}", copies(7, b"ab"), kept(&"x".to_string(), "y".to_string()))
+}
+//~ fix-ok

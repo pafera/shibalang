@@ -1,0 +1,64 @@
+// A shared borrow in and a unique one out is not a pass-through.
+// `tie`'s result items keep `'a`, so they outlive the `&mut` that was meant to
+// bound them. rustc E0502; following this call is the hole.
+fn tie_shared<'a>(v: &'a Vec<i32>) -> &'a mut Vec<&'a i32> {
+    panic("never")
+}
+
+fn shared_in_unique_out() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let t: Vec<&i32> = tie_shared(&v).drain(..).collect()
+    v.push(4)
+//~ E0802 11:5
+    println("{}", t.len())
+}
+
+// The same through `Option` and `unwrap` (rustc E0502).
+fn tie_optional<'a>(v: &'a Vec<i32>) -> Option<&'a mut Vec<&'a i32>> {
+    None
+}
+
+fn shared_in_unique_out_unwrap() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let t: Vec<&i32> = tie_optional(&v).unwrap().drain(..).collect()
+    v.push(4)
+//~ E0802 24:5
+    println("{}", t.len())
+}
+
+// Elided: a `&self` receiver with a `&mut` result (rustc E0502).
+struct Elided {
+    v: Vec<i32>
+}
+
+impl Elided {
+    fn refs(&self) -> &mut Vec<&i32> {
+        panic("never")
+    }
+}
+
+fn elided_shared_in_unique_out() {
+    let mut s = Elided { v: vec![1, 2, 3] }
+    let t: Vec<&i32> = s.refs().drain(..).collect()
+    s.v.push(4)
+//~ E0802 43:5
+    println("{}", t.len())
+}
+
+// Accepted (rustc accepts): a `&mut` in and a `&mut` out still passes on.
+fn tie_mut<'a>(v: &'a mut Vec<i32>) -> &'a mut Vec<&'a i32> {
+    panic("never")
+}
+
+fn unique_in_unique_out() {
+    let mut v: Vec<i32> = vec![1, 2, 3]
+    let t: Vec<&i32> = tie_mut(&mut v).drain(..).collect()
+    println("{}", t.len())
+}
+
+fn main() {
+    shared_in_unique_out()
+    shared_in_unique_out_unwrap()
+    elided_shared_in_unique_out()
+    unique_in_unique_out()
+}

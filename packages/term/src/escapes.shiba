@@ -1,0 +1,171 @@
+//! The escape sequences a TUI sends to configure a terminal.
+//!
+//! crossterm's `execute!`/`queue!` commands reduced to the bytes they produce.
+//! Nothing here writes: every function returns a `String` (or is a `const`), so
+//! a caller decides when the bytes go out and a test can read them back.
+//!
+//! Only the sequences a TUI commonly sends are here. The two OSC
+//! helpers are the ones a TUI needs and a terminal protocol provides: OSC 9 for
+//! a desktop notification and OSC 52 for a clipboard write that works over ssh.
+use std::string::String
+
+use encoding::Engine
+
+/// Turn bracketed paste on: a paste arrives wrapped in `CSI 200~`/`CSI 201~`,
+/// so the decoder can tell it from typing.
+pub const ENABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004h"
+
+/// Turn bracketed paste off.
+pub const DISABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004l"
+
+/// Ask the terminal to report focus changes (`CSI I`/`CSI O`).
+pub const ENABLE_FOCUS_CHANGE: &str = "\u{1b}[?1004h"
+
+/// Stop reporting focus changes.
+pub const DISABLE_FOCUS_CHANGE: &str = "\u{1b}[?1004l"
+
+/// Turn mouse reporting on: SGR coordinates plus every button/motion mode
+/// crossterm enables, in crossterm's order.
+pub const ENABLE_MOUSE_CAPTURE: &str = "\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1003h\u{1b}[?1015h\u{1b}[?1006h"
+
+/// Turn mouse reporting off. The reverse order of `ENABLE_MOUSE_CAPTURE`: a
+/// terminal applies these in sequence, and unwinding in the same order keeps
+/// the intermediate states the ones it already handled on the way in.
+pub const DISABLE_MOUSE_CAPTURE: &str = "\u{1b}[?1006l\u{1b}[?1015l\u{1b}[?1003l\u{1b}[?1002l\u{1b}[?1000l"
+
+/// Show the cursor.
+pub const SHOW_CURSOR: &str = "\u{1b}[?25h"
+
+/// Hide the cursor.
+pub const HIDE_CURSOR: &str = "\u{1b}[?25l"
+
+/// The kitty keyboard protocol flag that makes `Esc` and modified keys
+/// unambiguous. Without it a terminal cannot distinguish `Ctrl+I` from `Tab`.
+pub const DISAMBIGUATE_ESCAPE_CODES: u8 = 1
+
+/// The kitty keyboard protocol flag that makes key *releases* arrive too.
+pub const REPORT_EVENT_TYPES: u8 = 2
+
+/// The kitty keyboard protocol flag for alternate keys (the base character of
+/// a shifted key, for layouts where `Shift+2` is not `@`).
+pub const REPORT_ALTERNATE_KEYS: u8 = 4
+
+/// Push `bits` onto the kitty keyboard protocol's stack.
+pub fn push_keyboard_enhancement_flags(bits: u8) -> String {
+    format("\u{1b}[>{bits}u")
+}
+
+/// Pop one entry off the kitty keyboard protocol's stack.
+pub const POP_KEYBOARD_ENHANCEMENT_FLAGS: &str = "\u{1b}[<1u"
+
+/// Which shape and blink the cursor has (DECSCUSR, `CSI Ps SP q`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CursorStyle {
+    /// Whatever the terminal was configured with.
+    Default
+    /// A block that blinks.
+    BlinkingBlock
+    /// A block that does not blink.
+    SteadyBlock
+    /// An underline that blinks.
+    BlinkingUnderline
+    /// An underline that does not blink.
+    SteadyUnderline
+    /// A bar that blinks.
+    BlinkingBar
+    /// A bar that does not blink.
+    SteadyBar
+}
+
+impl CursorStyle {
+    /// The DECSCUSR parameter. The space before `q` is the intermediate byte
+    /// that makes this a DEC private sequence rather than an ordinary CSI.
+    pub fn param(&self) -> u8 {
+        match self {
+            CursorStyle::Default => 0
+            CursorStyle::BlinkingBlock => 1
+            CursorStyle::SteadyBlock => 2
+            CursorStyle::BlinkingUnderline => 3
+            CursorStyle::SteadyUnderline => 4
+            CursorStyle::BlinkingBar => 5
+            CursorStyle::SteadyBar => 6
+        }
+    }
+}
+
+/// Set the cursor's shape and blink.
+pub fn set_cursor_style(style: CursorStyle) -> String {
+    format("\u{1b}[{} q", style.param())
+}
+
+/// Which part of the screen a clear erases (crossterm's `ClearType`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClearType {
+    /// Everything, and the cursor goes home.
+    All
+    /// Everything, and the scrollback goes too.
+    Purge
+    /// From the cursor to the end.
+    FromCursorDown
+    /// From the start to the cursor.
+    FromCursorUp
+    /// The cursor's whole line.
+    CurrentLine
+    /// From the cursor to the end of its line.
+    UntilNewLine
+}
+
+/// The bytes that clear.
+pub fn clear(kind: ClearType) -> &'static str {
+    match kind {
+        ClearType::All => "\u{1b}[2J"
+        ClearType::Purge => "\u{1b}[3J"
+        ClearType::FromCursorDown => "\u{1b}[J"
+        ClearType::FromCursorUp => "\u{1b}[1J"
+        ClearType::CurrentLine => "\u{1b}[2K"
+        ClearType::UntilNewLine => "\u{1b}[K"
+    }
+}
+
+/// Longest summary an OSC 9 notification keeps, after the control characters
+/// are dropped.
+pub const OSC9_MAX_CHARS: usize = 120
+
+/// An OSC 9 desktop notification followed by a standalone BEL.
+///
+/// Most terminal emulators relay OSC 9 to the OS as an urgency hint or a system
+/// notification; the BEL is the fallback for one that does not. Control
+/// characters are stripped, because the summary is model output — untrusted —
+/// and an ESC in it would otherwise reach the user's terminal as a sequence.
+pub fn osc9_notify(summary: &str) -> String {
+    let mut clean = String::new()
+    let mut taken = 0
+    for c in summary.chars() {
+        if taken >= OSC9_MAX_CHARS {
+            break
+        }
+        if is_control(c) {
+            continue
+        }
+        clean.push(c)
+        taken += 1
+    }
+    format("\u{1b}]9;{clean}\u{07}\u{07}")
+}
+
+/// An OSC 52 clipboard write of `text`.
+///
+/// The clipboard is the terminal's, not the program's, so this works over ssh
+/// and inside a multiplexer that supports the sequence — the reason `/copy`
+/// uses it rather than an OS clipboard API. `c` selects the system clipboard.
+pub fn osc52_copy(text: &str) -> String {
+    let encoded = Engine::Standard.encode(text.as_bytes())
+    format("\u{1b}]52;c;{encoded}\u{07}")
+}
+
+/// Rust `char::is_control`: General_Category `Cc` — C0, DEL and C1. Format
+/// characters (`Cf`) are not control in Rust, so they are kept here too.
+fn is_control(c: char) -> bool {
+    let n = c as u32
+    n < 0x20 || n == 0x7f || (n >= 0x80 && n <= 0x9f)
+}

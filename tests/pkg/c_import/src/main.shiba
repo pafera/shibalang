@@ -1,0 +1,30 @@
+import c "clib.h" as clib
+use std::ptr
+
+fn double_x(point: *mut clib::Point, context: *mut u8) -> i32 {
+    unsafe {
+        (*point).x = (*point).x * 2
+    }
+    0
+}
+
+fn main() {
+    let version = unsafe { clib::clib_version() }
+    println("version {version}")
+    println("define {}", clib::CLIB_VERSION)
+    let mut point = clib::Point { x: 3, y: 4.0 }
+    let norm = unsafe { clib::point_norm(&point as *const clib::Point) }
+    println("norm {norm}")
+    let scale = unsafe { clib::point_scale(&point as *const clib::Point, 2.0) }
+    println("scale {scale}")
+    let color = unsafe { clib::point_color(&point as *const clib::Point) }
+    println("color {color}")
+    unsafe {
+        clib::point_apply(
+            &mut point as *mut clib::Point,
+            double_x,
+            ptr::null_mut(),
+        )
+    }
+    println("x {}", point.x)
+}

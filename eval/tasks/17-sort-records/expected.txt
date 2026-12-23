@@ -1,0 +1,27 @@
+by score:
+judy sales 26 99
+carol eng 29 95
+erin ops 31 95
+alice eng 34 88
+heidi ops 45 88
+ivan eng 41 88
+grace sales 52 81
+bob ops 45 72
+dave sales 38 72
+frank eng 29 60
+by dept, age:
+carol eng 29 95
+frank eng 29 60
+alice eng 34 88
+ivan eng 41 88
+erin ops 31 95
+bob ops 45 72
+heidi ops 45 88
+judy sales 26 99
+dave sales 38 72
+grace sales 52 81
+best per dept:
+eng carol 95
+ops erin 95
+sales judy 99
+mean score 83.80

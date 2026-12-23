@@ -1,0 +1,7 @@
+//! stdout:
+//! ("h", "éllo")
+//! exit: 134
+fn main() {
+    println("{:?}", "héllo".split_at(1))
+    println("{:?}", "héllo".split_at(2))
+}

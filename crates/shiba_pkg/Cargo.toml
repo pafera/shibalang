@@ -1,0 +1,22 @@
+[package]
+name = "shiba_pkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shiba_diag.workspace = true
+shiba_span.workspace = true
+toml.workspace = true
+toml_edit = "0.22"
+
+[dev-dependencies]
+tempfile.workspace = true

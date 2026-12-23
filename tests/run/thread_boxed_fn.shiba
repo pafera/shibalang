@@ -1,0 +1,21 @@
+//! stdout:
+//! 42
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::marker::Static
+use std::thread
+
+// A boxed closure that names `Static` in its own bounds may be captured by a
+// spawned thread.
+fn main() {
+    let job: Box<dyn Fn() -> i32 + Send + Static> = Box::new(move fn() -> i32 { 42 })
+    let handle = thread::spawn(move fn() -> i32 { job() })
+    match handle.join() {
+        Ok(value) => {
+            println("{value}")
+        }
+        Err(_) => {
+            println("panicked")
+        }
+    }
+}

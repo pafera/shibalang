@@ -1,0 +1,30 @@
+// A callable or iterator whose `'static` result or item is not.
+fn cl<F: Fn() -> &'static str>(f: F) -> &'static str { f() }
+fn cl1<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn clh<F: Fn(&str) -> &'static str>(f: F, s: &str) -> &'static str { f(s) }
+fn cld(f: &dyn Fn(&str) -> &'static str, s: &str) -> &'static str { f(s) }
+fn id(x: &str) -> &str { x }
+fn keep(x: &'static str) -> usize { x.len() }
+fn it<I: Iterator<Item = &'static str>>(mut i: I) -> &'static str { i.next().unwrap() }
+fn r13(s: &str) -> &'static str { cl(fn() { s }) }
+fn r14(s: &str) -> &'static str { cl1(s, fn(x) { x }) }
+fn r15(s: &str) -> &'static str { clh(id, s) }
+fn r16(s: &str) -> &'static str { clh(fn(x) { x }, s) }
+fn r17(s: &str) -> &'static str { cld(&id, s) }
+fn r18(s: &str) -> &'static str { let f = fn(x: &str) -> &str { x }; cld(&f, s) }
+fn r19(s: &str) -> &'static str { let b: Box<dyn Fn(&str) -> &'static str> = Box::new(id); b(s) }
+fn r20(s: &str) -> usize { Some(s).map(keep).unwrap() }
+fn r22(s: &str) -> &'static str { it(Some(s).into_iter()) }
+fn o24(s: &str) -> impl Fn() -> &'static str { move fn() { s } }
+fn o28(s: &str) -> impl Iterator<Item = &'static str> + '_ { vec![s].into_iter() }
+fn o30(s: &str) -> &'static str { let f: Box<dyn Fn() -> &'static str + '_> = Box::new(move fn() { s }); f() }
+fn q3(s: &str) -> usize { let mut i = vec![s].into_iter(); let d: &mut dyn Iterator<Item = &'static str> = &mut i; d.next().unwrap().len() }
+fn q5(s: String) -> &'static str { it(vec![s.as_str()].into_iter()) }
+fn c1<'b>(v: &'b [String]) -> Vec<&'static String> { let u: Vec<&String> = v.iter().collect(); u }
+fn c2<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u }
+fn c3<'b>(v: &'b [String]) -> Vec<&'static String> { v.iter().collect() }
+fn c4<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u.iter().copied().collect() }
+fn c5<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u.clone() }
+fn c7<'b>(v: &'b [String]) -> &'static String { let u = v.iter().collect::<Vec<_>>(); u.iter().copied().max().unwrap() }
+fn c8<'b>(v: &'b [String]) -> Vec<&'static String> { let u = vec![&v[0]]; u.iter().copied().collect() }
+fn main() {}

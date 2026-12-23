@@ -1,0 +1,1154 @@
+// ! Scan decoding of zune-jpeg 0.5.15: baseline (`mcu.rs`), progressive
+// ! (`mcu_prog.rs`) and the per-MCU-row upsample + colour convert
+// ! (`mcu.rs` `post_process`, `worker.rs`).
+use pkg::jpeg::ColorSpace
+use pkg::jpeg::Component
+use pkg::jpeg::JErr
+use pkg::jpeg::Jpeg
+use pkg::jpeg::Marker
+use pkg::jpeg::Ratio
+use pkg::jpeg::Reader
+use pkg::jpeg::Up
+use pkg::jpeg::bits::BitStream
+use pkg::jpeg::dsp
+use pkg::jpeg::filled_i16
+use pkg::jpeg::huffman::HuffmanTable
+
+/// `McuContinuation`.
+enum Cont {
+    Ok
+    AnotherSos
+    InterScan(Marker)
+    Terminate
+}
+
+/// `calculate_padded_width`.
+fn padded_width(w: usize, r: Ratio) -> usize {
+    match r {
+        Ratio::Same | Ratio::V => (w + 7) / 8 * 8
+        Ratio::H | Ratio::HV => (w + 15) / 16 * 16
+        Ratio::Generic(h, _) => {
+            let m = h * 8
+            (w + m.saturating_sub(1)) / m * m
+        }
+    }
+}
+
+/// `get_marker`: the pending marker, else the next `FF xx` in the input.
+fn get_marker(rd: &mut Reader, bs: &mut BitStream) -> Result<Marker, JErr> {
+    if let Some(m) = bs.marker {
+        bs.marker = None
+        return Ok(m)
+    }
+    while !rd.eof() {
+        let b = rd.read_u8_err()?
+        if b == 255 {
+            let mut r = rd.read_u8_err()?
+            while r == 255 {
+                r = rd.read_u8_err()?
+            }
+            if r != 0 {
+                return Ok(Marker::from_u8(r))
+            }
+        }
+    }
+    Err(JErr::Exhausted)
+}
+
+fn table<'t>(tables: &'t Vec<Option<HuffmanTable>>, i: usize) -> Option<&'t HuffmanTable> {
+    if i < tables.len() {
+        tables[i].as_ref()
+    } else {
+        None
+    }
+}
+
+/// The output image, `total` bytes, grown as rows are written: bytes past
+/// `buf.len()` read as 0 (no up-front zero pass over a cold buffer).
+pub struct Pixels {
+    pub buf: Vec<u8>
+    pub total: usize
+}
+
+impl Pixels {
+    pub fn new(total: usize) -> Pixels {
+        Pixels { buf: Vec::with_capacity(total), total }
+    }
+    /// Append copies of `v` up to `n` bytes.
+    fn grow(&mut self, n: usize, v: u8) {
+        let block: [u8; 1024] = [v; 1024]
+        while self.buf.len() < n {
+            let k = (n - self.buf.len()).min(1024)
+            self.buf.extend_from_slice(block.slice(0, k))
+        }
+    }
+    /// `[at, at + n)`, `at + n <= total`.
+    fn row(&mut self, at: usize, n: usize) -> &mut [u8] {
+        self.grow(at + n, 0)
+        &mut self.buf[at..at + n]
+    }
+    /// The full `total` bytes.
+    pub fn finish(mut self) -> Vec<u8> {
+        let t = self.total
+        self.grow(t, 0)
+        self.buf
+    }
+}
+
+fn fill_from(pixels: &mut Pixels, from: usize, v: u8) {
+    if from < pixels.total {
+        let n = pixels.buf.len()
+        if from < n {
+            pixels.buf[from..n].fill(v)
+        }
+        let t = pixels.total
+        pixels.grow(t, v)
+    }
+}
+
+impl<'a> Jpeg<'a> {
+    /// `check_tables`.
+    fn check_tables(&self) -> Result<(), JErr> {
+        for c in &self.components {
+            if c.dc_table >= 4 {
+                return Err(JErr::Huff(format("No Huffman DC table for component {} ", c.id_name())))
+            }
+            if self.dc_tables[c.dc_table].is_none() {
+                return Err(JErr::Huff(format("No DC table for component {}", c.id_name())))
+            }
+            if c.ac_table >= 4 {
+                return Err(JErr::Huff(format("No Huffman AC table for component {} ", c.id_name())))
+            }
+            if self.ac_tables[c.ac_table].is_none() {
+                return Err(JErr::Huff(format("No AC table for component {}", c.id_name())))
+            }
+        }
+        Ok(())
+    }
+    /// `decode_mcu_ycbcr_baseline`.
+    pub fn decode_baseline(&mut self, pixels: &mut Pixels) -> Result<(), JErr> {
+        self.setup_component_params()?
+        self.check_tables()?
+        let mut mcu_width: usize = 0
+        let mut mcu_height: usize = 0
+        if self.is_interleaved {
+            self.set_upsampling()
+            mcu_width = self.mcu_x
+            mcu_height = self.mcu_y
+        } else {
+            mcu_width = (self.width as usize + 7) / 8
+            mcu_height = (self.height as usize + 7) / 8
+        }
+        if self.is_interleaved && self.input.num_components() > 1 &&
+            self.out.num_components() == 1 &&
+            (self.sample_ratio == Ratio::V || self.sample_ratio == Ratio::HV) {
+            mcu_height = mcu_height * self.v_max / self.h_max
+            self.coeff = 2
+        }
+        if self.input == ColorSpace::Luma && self.is_interleaved {
+            self.reset_params()
+            mcu_width = (self.width as usize + 7) / 8
+            mcu_height = (self.height as usize + 7) / 8
+        }
+        let width = self.width as usize
+        let padded = padded_width(width, self.sample_ratio)
+        let mut bs = BitStream::new()
+        let mut tmp: [i32; 64] = [0; 64]
+        let comp_len = self.components.len()
+        let out_n = self.out.num_components()
+        for pos in 0..comp_len {
+            let c = &mut self.components[pos]
+            if (out_n - 1).min(pos) == pos || comp_len == 4 {
+                c.needed = true
+                c.raw_coeff = filled_i16(c.width_stride * c.vs * 8, 0)
+            } else {
+                c.needed = false
+            }
+        }
+        let all_first = self.num_scans as usize == comp_len
+        let mut prog: Vec<Vec<i16>> = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+        if !all_first {
+            for k in 0..comp_len {
+                let c = &self.components[k]
+                let elems = mcu_width.saturating_mul(c.vs * c.hs).saturating_mul(
+                    mcu_height,
+                ).saturating_mul(64)
+                self.charge_coeffs(elems)?
+                let c = &self.components[k]
+                prog[k] = filled_i16(mcu_width * c.vs * c.hs * mcu_height * 64, 0)
+            }
+        }
+        let mut written: usize = 0
+        let mut scratch_len = 0
+        if self.is_interleaved {
+            for c in &self.components {
+                scratch_len = scratch_len.max(c.width_stride)
+            }
+        }
+        let mut scratch = filled_i16(scratch_len * 8, 0)
+        let mut restart = true
+        while restart {
+            restart = false
+            let mut i = 0
+            while i < mcu_height {
+                if bs.overread_by > 0 {
+                    fill_from(pixels, written, 128)
+                    break
+                }
+                let terminate = self.decode_mcu_width(
+                    !all_first,
+                    mcu_width,
+                    i,
+                    &mut tmp,
+                    &mut bs,
+                    &mut prog,
+                )?
+                if all_first {
+                    self.post_process(
+                        pixels,
+                        i,
+                        mcu_height,
+                        width,
+                        padded,
+                        &mut written,
+                        &mut scratch,
+                    )?
+                }
+                match terminate {
+                    Cont::Ok => {}
+                    Cont::AnotherSos => {
+                        if all_first {
+                            return Ok(())
+                        }
+                        restart = true
+                        break
+                    }
+                    Cont::InterScan(m) => {
+                        if self.advance_to_next_sos(m, &mut bs)? {
+                            restart = true
+                        }
+                        break
+                    }
+                    Cont::Terminate => {
+                        fill_from(pixels, written, 128)
+                        return Ok(())
+                    }
+                }
+                i += 1
+            }
+        }
+        if !all_first {
+            self.finish_baseline(&prog, pixels)?
+        }
+        Ok(())
+    }
+    /// `finish_baseline_decoding`: colour convert the buffered multi-scan image.
+    fn finish_baseline(&mut self, block: &Vec<Vec<i16>>, pixels: &mut Pixels) -> Result<(), JErr> {
+        let mcu_height = self.mcu_y
+        let scratch_len = if self.is_interleaved {
+            self.components[0].width_stride
+        } else {
+            0
+        }
+        let width = self.width as usize
+        let padded = padded_width(width, self.sample_ratio)
+        let mut scratch = filled_i16(scratch_len, 0)
+        let out_n = self.out.num_components()
+        let cmyk = self.input == ColorSpace::Ycck || self.input == ColorSpace::Cmyk
+        for pos in 0..self.components.len() {
+            self.components[pos].needed = (out_n - 1).min(pos) == pos || cmyk
+        }
+        let mut written: usize = 0
+        for i in 0..mcu_height {
+            for pos in 0..self.components.len() {
+                let c = &mut self.components[pos]
+                if !c.needed {
+                    continue
+                }
+                let step = block[pos].len() / mcu_height
+                let src = &block[pos][i * step..i * step + step]
+                if c.raw_coeff.len() < step {
+                    return Err(JErr::Panic("raw_coeff shorter than a row of blocks".to_string()))
+                }
+                let dst = &mut c.raw_coeff[0..step]
+                dst.copy_from_slice(src)
+            }
+            self.post_process(pixels, i, mcu_height, width, padded, &mut written, &mut scratch)?
+        }
+        Ok(())
+    }
+    /// `decode_mcu_width` / `inner_decode_mcu_width`: one row of MCUs (or of
+    /// one component's blocks when `progressive`, i.e. a multi-scan baseline).
+    fn decode_mcu_width(
+        &mut self,
+        progressive: bool,
+        mcu_width: usize,
+        row: usize,
+        tmp: &mut [i32; 64],
+        bs: &mut BitStream,
+        prog: &mut Vec<Vec<i16>>,
+    ) -> Result<Cont, JErr> {
+        let sampled = self.scan_subsampled
+        let ns = self.num_scans as usize
+        let z = self.z_order
+        let mut clobber_all = true
+        let mut du_width = mcu_width
+        if progressive {
+            let c = &self.components[z[0]]
+            du_width = (self.width as usize * c.hs + self.h_max * 8 - 1) / (self.h_max * 8)
+            if ns > 1 {
+                let mut min_du = usize::MAX
+                for s in 0..ns {
+                    min_du = min_du.min(self.components[z[s]].width_stride / 8)
+                }
+                du_width = du_width.min(min_du)
+            }
+        }
+        for j in 0..du_width {
+            for s in 0..ns {
+                let k = z[s]
+                let c = &mut self.components[k]
+                let Some(dc) = table(&self.dc_tables, c.dc_table % 4) else {
+                    return Err(JErr::Quoted("DC table not found".to_string()))
+                }
+                let Some(ac) = table(&self.ac_tables, c.ac_table % 4) else {
+                    return Err(JErr::Quoted("AC table not found".to_string()))
+                }
+                // Sizes of allocated buffers: the products cannot wrap.
+                let offset = row.wrapping_mul(c.width_stride).wrapping_mul(8).wrapping_mul(c.vs)
+                if progressive && offset >= prog[k].len() {
+                    return Err(JErr::Quoted("Would panic on slice iteration".to_string()))
+                }
+                let (vn, hn) = if sampled && !progressive {
+                    (c.vs, c.hs)
+                } else {
+                    (1, 1)
+                }
+                for v in 0..vn {
+                    for h in 0..hn {
+                        let result = if c.needed {
+                            let n = if clobber_all {
+                                64
+                            } else {
+                                32
+                            }
+                            for x in 0..n {
+                                tmp[x] = 0
+                            }
+                            bs.decode_block(&mut self.rd, dc, ac, &c.qt, tmp, &mut c.dc_pred)
+                        } else {
+                            bs.discard_block(&mut self.rd, dc, ac)
+                        }
+                        let Ok(len) = result else {
+                            return Ok(Cont::Terminate)
+                        }
+                        if c.needed {
+                            clobber_all = len > 10
+                            let stride = c.width_stride
+                            let at = if progressive {
+                                j.wrapping_mul(8)
+                            } else {
+                                stride.wrapping_mul(v).wrapping_mul(8).wrapping_add(
+                                    j.wrapping_mul(c.hs).wrapping_add(h).wrapping_mul(8),
+                                )
+                            }
+                            let channel: &mut [i16] = if progressive {
+                                &mut prog[k][offset..]
+                            } else {
+                                &mut c.raw_coeff
+                            }
+                            if at > channel.len() {
+                                return Err(
+                                    JErr::Panic("idct position past the channel".to_string()),
+                                )
+                            }
+                            let out = &mut channel[at..]
+                            let ok = if len <= 1 {
+                                dsp::idct_1x1(tmp, out, stride)
+                            } else if len <= 10 {
+                                dsp::idct_4x4(tmp, out, stride)
+                            } else {
+                                dsp::idct_int(tmp, out, stride)
+                            }
+                            if !ok {
+                                return Err(JErr::Panic("idct past the channel".to_string()))
+                            }
+                        }
+                    }
+                }
+            }
+            self.todo = self.todo.wrapping_sub(1)
+            if self.todo == 0 {
+                self.handle_rst_main(bs)?
+                continue
+            }
+            if bs.marker.is_some() && bs.bits_left == 0 {
+                break
+            }
+        }
+        self.check_marker_after_row(bs)
+    }
+    /// `check_stream_marker_after_mcu_width`.
+    fn check_marker_after_row(&mut self, bs: &mut BitStream) -> Result<Cont, JErr> {
+        let Some(m) = bs.marker else {
+            return Ok(Cont::Ok)
+        }
+        match m {
+            Marker::Eoi => {
+                bs.marker = None
+                bs.seen_eoi = true
+            }
+            Marker::Rst(_) => {
+                if self.todo == 0 {
+                    self.handle_rst(bs)
+                }
+            }
+            Marker::Sos => {
+                self.parse_marker(m)?
+                bs.marker = None
+                bs.reset()
+                return Ok(Cont::AnotherSos)
+            }
+            Marker::Dht | Marker::Dqt | Marker::Dri | Marker::Com | Marker::App(_) => {
+                bs.marker = None
+                return Ok(Cont::InterScan(m))
+            }
+            _ => {
+                self.parse_marker(m)?
+                bs.marker = None
+                bs.reset()
+                return Ok(Cont::Terminate)
+            }
+        }
+        Ok(Cont::Ok)
+    }
+    /// `advance_to_next_sos`: true when another SOS follows.
+    fn advance_to_next_sos(&mut self, first: Marker, bs: &mut BitStream) -> Result<bool, JErr> {
+        self.parse_marker(first)?
+        bs.reset()
+        for _ in 0..64 {
+            let m = get_marker(&mut self.rd, bs)?
+            match m {
+                Marker::Sos => {
+                    self.parse_marker(Marker::Sos)?
+                    bs.reset()
+                    return Ok(true)
+                }
+                Marker::Eoi => {
+                    bs.seen_eoi = true
+                    return Ok(false)
+                }
+                Marker::Dht | Marker::Dqt | Marker::Dri | Marker::Com | Marker::App(_) => {
+                    self.parse_marker(m)?
+                }
+                _ => {
+                    let length = self.rd.get_u16_be_err()?
+                    if length >= 2 {
+                        self.rd.skip((length - 2) as usize)
+                    }
+                }
+            }
+        }
+        Err(JErr::Quoted("Too many markers between scans (exceeded limit of 64)".to_string()))
+    }
+    /// `handle_rst`.
+    fn handle_rst(&mut self, bs: &mut BitStream) {
+        self.todo = self.restart_interval
+        if let Some(Marker::Rst(_)) = bs.marker {
+            bs.reset()
+            for c in &mut self.components {
+                c.dc_pred = 0
+            }
+        }
+    }
+    /// `handle_rst_main`.
+    fn handle_rst_main(&mut self, bs: &mut BitStream) -> Result<(), JErr> {
+        if self.todo == 0 {
+            bs.refill(&mut self.rd)?
+        }
+        if self.todo == 0 && self.restart_interval != 0 && bs.marker.is_none() && !bs.seen_eoi {
+            if let Ok(m) = get_marker(&mut self.rd, bs) {
+                bs.marker = Some(m)
+            }
+        }
+        if self.todo == 0 {
+            self.handle_rst(bs)
+        }
+        Ok(())
+    }
+    /// `post_process`: upsample MCU row `i` and colour convert it into `pixels`.
+    fn post_process(
+        &mut self,
+        pixels: &mut Pixels,
+        i: usize,
+        mcu_height: usize,
+        width: usize,
+        padded: usize,
+        written: &mut usize,
+        scratch: &mut Vec<i16>,
+    ) -> Result<(), JErr> {
+        let out_n = self.out.num_components()
+        let mut px = *written
+        let mut vert = false
+        for c in &self.components {
+            if c.ratio == Ratio::HV || c.ratio == Ratio::V {
+                vert = true
+            }
+        }
+        let mut comp_len = self.components.len()
+        if out_n < comp_len && self.out == ColorSpace::Luma {
+            comp_len = out_n
+        }
+        let conv = Conv { input: self.input, out: self.out, width, padded, comp_len }
+        if self.is_interleaved && self.out != ColorSpace::Luma {
+            for c in &mut self.components {
+                upsample(c, mcu_height, i, scratch, vert)?
+            }
+            if vert {
+                if i > 0 {
+                    let n = self.coeff * self.v_max
+                    let mut s: Vec<&[i16]> = Vec::new()
+                    for c in &self.components {
+                        s.push(&c.first_row)
+                    }
+                    conv.rows(pixels, &mut px, n, &s)?
+                }
+                for c in &mut self.components {
+                    if c.ratio != Ratio::H {
+                        let size = c.vs * c.width_stride * c.ratio.sample()
+                        if size == 0 || c.raw_coeff.len() < size || c.first_row.len() != size {
+                            return Err(JErr::Panic("first row copy".to_string()))
+                        }
+                        let start = c.raw_coeff.len() - size
+                        let src = &c.raw_coeff[start..start + size]
+                        c.first_row.copy_from_slice(src)
+                    }
+                }
+            }
+            let mut s: Vec<&[i16]> = Vec::new()
+            for c in &self.components {
+                if c.ratio == Ratio::Same {
+                    s.push(&c.raw_coeff)
+                } else {
+                    s.push(&c.upsample_dest)
+                }
+            }
+            let last = vert && i != mcu_height.saturating_sub(1)
+            let n = (8 -
+                if last {
+                    1
+                } else {
+                    0
+                }) *
+                self.coeff *
+                self.v_max
+            conv.rows(pixels, &mut px, n, &s)?
+        } else {
+            let mut s: Vec<&[i16]> = Vec::new()
+            for c in &self.components {
+                s.push(&c.raw_coeff)
+            }
+            let n = if let Ratio::Generic(_, v) = self.sample_ratio {
+                8 * v * self.coeff
+            } else {
+                8 * self.coeff
+            }
+            conv.rows(pixels, &mut px, n, &s)?
+        }
+        *written = px
+        Ok(())
+    }
+    /// `decode_mcu_ycbcr_progressive`.
+    pub fn decode_progressive(&mut self, pixels: &mut Pixels) -> Result<(), JErr> {
+        self.setup_component_params()?
+        let mut seen_scans = 1
+        if self.input == ColorSpace::Luma && self.is_interleaved {
+            self.reset_params()
+        }
+        if self.is_interleaved {
+            self.set_upsampling()
+        }
+        let mut mcu_width: usize = 0
+        let mut mcu_height: usize = 0
+        if self.is_interleaved {
+            mcu_width = self.mcu_x
+            mcu_height = self.mcu_y
+        } else {
+            mcu_width = (self.width as usize + 7) / 8
+            mcu_height = (self.height as usize + 7) / 8
+        }
+        if self.is_interleaved && self.input.num_components() > 1 &&
+            self.out.num_components() == 1 &&
+            (self.sample_ratio == Ratio::V || self.sample_ratio == Ratio::HV) {
+            mcu_height = mcu_height * self.v_max / self.h_max
+            self.coeff = 2
+        }
+        mcu_width *= 64
+        let mut block: Vec<Vec<i16>> = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+        let nc = self.input.num_components()
+        if nc > self.components.len() || nc > 4 {
+            return Err(JErr::Panic("more colour components than frame components".to_string()))
+        }
+        for i in 0..nc {
+            let c = &self.components[i]
+            let elems = mcu_width.saturating_mul(c.vs * c.hs).saturating_mul(mcu_height)
+            self.charge_coeffs(elems)?
+            let c = &self.components[i]
+            block[i] = filled_i16(mcu_width * c.vs * c.hs * mcu_height, 0)
+        }
+        let mut bs = BitStream::new_progressive(self.succ_low, self.spec_start, self.spec_end)
+        if self.parse_entropy(&mut bs, &mut block).is_err() {
+            return self.finish_progressive(&block, pixels)
+        }
+        let Some(first) = bs.marker else {
+            return Err(JErr::Quoted("Marker missing where expected".to_string()))
+        }
+        bs.marker = None
+        let mut marker = first
+        while marker != Marker::Eoi {
+            match marker {
+                Marker::Sos => {
+                    self.parse_sos()?
+                    bs.update_progressive(self.succ_low, self.spec_start, self.spec_end)
+                    if self.parse_entropy(&mut bs, &mut block).is_err() {
+                        break
+                    }
+                    let Ok(m) = get_marker(&mut self.rd, &mut bs) else {
+                        break
+                    }
+                    marker = m
+                    seen_scans += 1
+                    if seen_scans > 100 {
+                        return Err(
+                            JErr::Quoted("Too many scans, exceeded limit of 100".to_string()),
+                        )
+                    }
+                    bs.reset()
+                    continue
+                }
+                Marker::Rst(_) => self.handle_rst(&mut bs)
+                _ => self.parse_marker(marker)?
+            }
+            let Ok(m) = get_marker(&mut self.rd, &mut bs) else {
+                break
+            }
+            marker = m
+        }
+        self.finish_progressive(&block, pixels)
+    }
+    /// `parse_entropy_coded_data`: one progressive scan into the coefficient buffers.
+    fn parse_entropy(&mut self, bs: &mut BitStream, buffer: &mut Vec<Vec<i16>>) -> Result<
+        (),
+        JErr,
+    > {
+        bs.reset()
+        for c in &mut self.components {
+            c.dc_pred = 0
+        }
+        self.todo = if self.restart_interval != 0 {
+            self.restart_interval
+        } else {
+            usize::MAX
+        }
+        let ns = self.num_scans as usize
+        if ns > self.input.num_components() {
+            return Err(
+                JErr::Quoted(
+                    format(
+                        "Number of scans {ns} cannot be greater than number of components, {}",
+                        self.input.num_components(),
+                    ),
+                ),
+            )
+        }
+        if ns == 1 {
+            if self.spec_end != 0 && self.spec_start == 0 {
+                return Err(JErr::Quoted("Can't merge DC and AC corrupt jpeg".to_string()))
+            }
+            let k = self.z_order[0]
+            if k >= self.components.len() {
+                return Err(JErr::Quoted(format("Cannot find component {k}, corrupt image")))
+            }
+            let (hs, vs, ws) = {
+                let c = &self.components[k]
+                (c.hs, c.vs, c.width_stride)
+            }
+            let mw = (self.width as usize * hs + self.h_max * 8 - 1) / (self.h_max * 8)
+            let mh = (self.height as usize * vs + self.v_max * 8 - 1) / (self.v_max * 8)
+            for i in 0..mh {
+                for j in 0..mw {
+                    if self.spec_start != 0 && self.succ_high == 0 && bs.eob_run > 0 {
+                        bs.eob_run -= 1
+                    } else {
+                        let start = 64 * (j + i * (ws / 8))
+                        if start + 64 > buffer[k].len() {
+                            return Err(JErr::Quoted("Slice to Small".to_string()))
+                        }
+                        let data = &mut buffer[k][start..start + 64]
+                        let c = &mut self.components[k]
+                        if self.spec_start == 0 {
+                            let Some(dc) = table(&self.dc_tables, c.dc_table & 3) else {
+                                return Err(
+                                    JErr::Quoted(
+                                        "Huffman table at index  {} not initialized".to_string(),
+                                    ),
+                                )
+                            }
+                            if self.succ_high == 0 {
+                                bs.dc_first(&mut self.rd, dc, &mut data[0], &mut c.dc_pred)?
+                            } else {
+                                bs.dc_refine(&mut self.rd, &mut data[0])?
+                            }
+                        } else {
+                            let pos = c.ac_table
+                            if pos >= 4 {
+                                return Err(
+                                    JErr::Quoted(format("No huffman table for component:{pos}")),
+                                )
+                            }
+                            let Some(ac) = table(&self.ac_tables, pos) else {
+                                return Err(
+                                    JErr::Quoted(
+                                        format("Huffman table at index  {pos} not initialized"),
+                                    ),
+                                )
+                            }
+                            if self.succ_high == 0 {
+                                bs.ac_first(&mut self.rd, ac, data)?
+                            } else {
+                                bs.ac_refine(&mut self.rd, ac, data)?
+                            }
+                        }
+                    }
+                    self.todo = self.todo.wrapping_sub(1)
+                    self.handle_rst_main(bs)?
+                }
+            }
+        } else {
+            if self.spec_end != 0 {
+                return Err(JErr::Huff("Can't merge dc and AC corrupt jpeg".to_string()))
+            }
+            for s in 0..ns {
+                let n = self.z_order[s]
+                if n >= self.components.len() {
+                    return Err(JErr::Quoted(format("Cannot find component {n}, corrupt image")))
+                }
+                let t = self.components[n].dc_table
+                if t >= 4 {
+                    return Err(JErr::Quoted(format("No huffman table for component:{t}")))
+                }
+                if self.dc_tables[t].is_none() {
+                    return Err(JErr::Quoted(format("Huffman table at index  {t} not initialized")))
+                }
+            }
+            for i in 0..self.mcu_y {
+                for j in 0..self.mcu_x {
+                    for s in 0..ns {
+                        let n = self.z_order[s]
+                        let c = &mut self.components[n]
+                        let Some(dc) = table(&self.dc_tables, c.dc_table) else {
+                            return Err(
+                                JErr::Quoted("Huffman table at index not initialized".to_string()),
+                            )
+                        }
+                        for v in 0..c.vs {
+                            for h in 0..c.hs {
+                                let x2 = j * c.hs + h
+                                let y2 = i * c.vs + v
+                                let position = 64 * (x2 + y2 * c.width_stride / 8)
+                                if position >= buffer[n].len() {
+                                    return Err(JErr::Quoted("Invalid image".to_string()))
+                                }
+                                let data = &mut buffer[n][position]
+                                if self.succ_high == 0 {
+                                    bs.dc_first(&mut self.rd, dc, data, &mut c.dc_pred)?
+                                } else {
+                                    bs.dc_refine(&mut self.rd, data)?
+                                }
+                            }
+                        }
+                    }
+                    self.todo = self.todo.wrapping_sub(1)
+                    self.handle_rst_main(bs)?
+                }
+            }
+        }
+        Ok(())
+    }
+    /// `finish_progressive_decoding`: dequantize, IDCT, post-process each MCU row.
+    fn finish_progressive(&mut self, block: &Vec<Vec<i16>>, pixels: &mut Pixels) -> Result<
+        (),
+        JErr,
+    > {
+        let mcu_height = if self.is_interleaved {
+            self.mcu_y
+        } else {
+            (self.height as usize + 7) / 8
+        }
+        let scratch_len = if self.is_interleaved {
+            self.components[0].width_stride
+        } else {
+            0
+        }
+        let width = self.width as usize
+        let padded = padded_width(width, self.sample_ratio)
+        let mut scratch = filled_i16(scratch_len, 0)
+        let mut tmp: [i32; 64] = [0; 64]
+        let out_n = self.out.num_components()
+        let cmyk = self.input == ColorSpace::Ycck || self.input == ColorSpace::Cmyk
+        for pos in 0..self.components.len() {
+            let c = &mut self.components[pos]
+            if (out_n - 1).min(pos) == pos || cmyk {
+                c.needed = true
+                c.raw_coeff = filled_i16(c.width_stride * c.vs * 8, 0)
+            } else {
+                c.needed = false
+            }
+        }
+        let mut written: usize = 0
+        for i in 0..mcu_height {
+            for pos in 0..self.components.len() {
+                let c = &mut self.components[pos]
+                if !c.needed {
+                    continue
+                }
+                let step = block[pos].len() / mcu_height
+                let row = &block[pos][i * step..i * step + step]
+                let mcu_x = c.width_stride / 8
+                for k in 0..c.vs {
+                    for j in 0..mcu_x {
+                        let start = j * 64 + k * 8 * c.width_stride
+                        if start + 64 > row.len() {
+                            return Err(
+                                JErr::Quoted(
+                                    "Invalid slice , would panic, invalid image".to_string(),
+                                ),
+                            )
+                        }
+                        let src = &row[start..start + 64]
+                        for x in 0..64 {
+                            tmp[x] = (src[x] as i32).wrapping_mul(c.qt[x])
+                        }
+                        if c.idct_pos > c.raw_coeff.len() {
+                            return Err(JErr::Panic("idct position past the channel".to_string()))
+                        }
+                        let at = c.idct_pos
+                        c.idct_pos += 8
+                        let stride = c.width_stride
+                        let _ = dsp::idct_int(&mut tmp, &mut c.raw_coeff[at..], stride)
+                    }
+                    c.idct_pos += 7 * c.width_stride
+                }
+                c.idct_pos = 0
+            }
+            self.post_process(pixels, i, mcu_height, width, padded, &mut written, &mut scratch)?
+        }
+        Ok(())
+    }
+}
+
+/// `upsample` (`worker.rs`) for one component and MCU row `i`.
+fn upsample(
+    c: &mut Component,
+    mcu_height: usize,
+    i: usize,
+    scratch: &mut Vec<i16>,
+    has_vertical: bool,
+) -> Result<(), JErr> {
+    let ws = c.width_stride
+    match c.ratio {
+        Ratio::V | Ratio::HV => {
+            let mut dest_start = 0
+            let sbw = ws * c.ratio.sample()
+            if i > 0 {
+                if sbw > c.first_row.len() || ws > c.raw_coeff.len() {
+                    return Err(JErr::Panic("upsample first row".to_string()))
+                }
+                let ok = up_call(
+                    c.up,
+                    &c.row,
+                    &c.row_up,
+                    &c.raw_coeff[0..ws],
+                    scratch,
+                    &mut c.first_row[0..sbw],
+                )
+                if !ok {
+                    return Err(JErr::Panic("upsampler assertion".to_string()))
+                }
+            }
+            let mut active = true
+            let stride = ws * c.vs
+            if ws == 0 {
+                return Err(JErr::Panic("zero width stride".to_string()))
+            }
+            let len = c.raw_coeff.len()
+            let stop = len / ws
+            if len != stop * stride {
+                return Err(JErr::Quoted("Invalid component dimensions, would panic".to_string()))
+            }
+            for pos in 0..stop {
+                let cur = pos * ws
+                let (up_at, down_at) = if i == 0 && pos == 0 {
+                    (pos * stride, (pos + 1) * stride)
+                } else if i > 0 && pos == 0 {
+                    (usize::MAX, (pos + 1) * stride)
+                } else if i == mcu_height.saturating_sub(1) && pos == stop - 1 {
+                    ((pos - 1) * stride, pos * stride)
+                } else if pos > 0 && pos < stop - 1 {
+                    ((pos - 1) * stride, (pos + 1) * stride)
+                } else if pos == stop - 1 {
+                    let prev = (pos - 1) * stride
+                    if prev + stride > len || c.row_up.len() != stride || c.row.len() != ws {
+                        return Err(JErr::Panic("upsample row save".to_string()))
+                    }
+                    let pr = &c.raw_coeff[prev..prev + stride]
+                    c.row_up.copy_from_slice(pr)
+                    let cr = &c.raw_coeff[cur..cur + ws]
+                    c.row.copy_from_slice(cr)
+                    active = false
+                    (0, 0)
+                } else {
+                    return Err(JErr::Panic("unreachable upsample row".to_string()))
+                }
+                if active {
+                    if down_at + stride > len || (up_at != usize::MAX && up_at + stride > len) ||
+                        dest_start + sbw > c.upsample_dest.len() {
+                        return Err(JErr::Panic("upsample slice".to_string()))
+                    }
+                    let up: &[i16] = if up_at == usize::MAX {
+                        &c.row
+                    } else {
+                        &c.raw_coeff[up_at..up_at + stride]
+                    }
+                    let ok = up_call(
+                        c.up,
+                        &c.raw_coeff[cur..cur + ws],
+                        up,
+                        &c.raw_coeff[down_at..down_at + stride],
+                        scratch,
+                        &mut c.upsample_dest[dest_start..dest_start + sbw],
+                    )
+                    if !ok {
+                        return Err(JErr::Panic("upsampler assertion".to_string()))
+                    }
+                    dest_start += sbw
+                }
+            }
+        }
+        Ratio::H => {
+            let want = c.raw_coeff.len() * 2
+            if c.upsample_dest.len() > want {
+                c.upsample_dest.truncate(want)
+            } else if c.upsample_dest.len() < want {
+                let more = filled_i16(want - c.upsample_dest.len(), 0)
+                c.upsample_dest.extend_from_slice(&more)
+            }
+            if has_vertical {
+                let n = c.first_row.len()
+                if n == 0 || c.upsample_dest.len() < n {
+                    return Err(JErr::Panic("first row save".to_string()))
+                }
+                let start = c.upsample_dest.len() - n
+                let src = &c.upsample_dest[start..start + n]
+                c.first_row.copy_from_slice(src)
+            }
+            if ws == 0 {
+                return Err(JErr::Panic("zero width stride".to_string()))
+            }
+            let rows = (c.raw_coeff.len() / ws).min(c.upsample_dest.len() / (ws * 2))
+            for r in 0..rows {
+                let ok = up_call(
+                    c.up,
+                    &c.raw_coeff[r * ws..r * ws + ws],
+                    &[],
+                    &[],
+                    scratch,
+                    &mut c.upsample_dest[r * ws * 2..r * ws * 2 + ws * 2],
+                )
+                if !ok {
+                    return Err(JErr::Panic("upsampler assertion".to_string()))
+                }
+            }
+        }
+        Ratio::Generic(h, v) => {
+            let out_stride = ws * h * v
+            if ws == 0 || out_stride == 0 {
+                return Err(JErr::Panic("zero width stride".to_string()))
+            }
+            let rows = (c.raw_coeff.len() / ws).min(c.upsample_dest.len() / out_stride)
+            for r in 0..rows {
+                for q in 0..v {
+                    let o = r * out_stride + q * ws * h
+                    let ok = up_call(
+                        c.up,
+                        &c.raw_coeff[r * ws..r * ws + ws],
+                        &[],
+                        &[],
+                        scratch,
+                        &mut c.upsample_dest[o..o + ws * h],
+                    )
+                    if !ok {
+                        return Err(JErr::Panic("upsampler assertion".to_string()))
+                    }
+                }
+            }
+        }
+        Ratio::Same => {}
+    }
+    Ok(())
+}
+
+/// Call the component's upsampler; false where the crate asserts.
+fn up_call(
+    up: Up,
+    input: &[i16],
+    near: &[i16],
+    far: &[i16],
+    scratch: &mut Vec<i16>,
+    out: &mut [i16],
+) -> bool {
+    match up {
+        Up::NoOp => true
+        Up::H => dsp::up_h(input, out)
+        Up::V => dsp::up_v(input, near, far, out)
+        Up::HV => dsp::up_hv(input, near, far, scratch, out)
+        Up::Generic => {
+            dsp::up_generic(input, out)
+            true
+        }
+    }
+}
+
+/// What `color_convert` needs about the frame.
+struct Conv {
+    input: ColorSpace
+    out: ColorSpace
+    width: usize
+    padded: usize
+    comp_len: usize
+}
+
+impl Conv {
+    /// The colour-convert closure of `post_process`: up to `n` rows from `samples`.
+    fn rows(&self, pixels: &mut Pixels, px: &mut usize, n: usize, samples: &Vec<&[i16]>) -> Result<
+        (),
+        JErr,
+    > {
+        let out_n = self.out.num_components()
+        let row_bytes = self.width * out_n
+        let pw = self.padded
+        let mut pos = 0
+        while pos < n && row_bytes > 0 && *px <= pixels.total && pixels.total - *px >= row_bytes {
+            let mut rs: [&[i16]; 4] = [&[], &[], &[], &[]]
+            for j in 0..self.comp_len {
+                let s = if j < samples.len() {
+                    samples[j]
+                } else {
+                    &[]
+                }
+                if (pos + 1) * pw > s.len() {
+                    return Err(JErr::Quoted("Missing samples".to_string()))
+                }
+                rs[j] = &s[pos * pw..(pos + 1) * pw]
+            }
+            if self.input == ColorSpace::YCbCr && self.out == ColorSpace::Rgb &&
+                *px == pixels.buf.len() {
+                // Hot path: append, no zero pass. Short rows write nothing (`ycbcr`).
+                let w = self.width
+                if rs[0].len() >= w && rs[1].len() >= w && rs[2].len() >= w {
+                    dsp::ycbcr_append(rs[0], rs[1], rs[2], &mut pixels.buf, w)
+                } else {
+                    pixels.grow(*px + row_bytes, 0)
+                }
+            } else {
+                let out = pixels.row(*px, row_bytes)
+                self.convert(&rs, out)?
+            }
+            *px += row_bytes
+            pos += 1
+        }
+        Ok(())
+    }
+    /// `color_convert` for one row.
+    fn convert(&self, s: &[&[i16]; 4], out: &mut [u8]) -> Result<(), JErr> {
+        let w = self.width
+        let inn = self.input.num_components()
+        if inn == 3 && self.input == self.out {
+            for x in 0..w.min(s[0].len()).min(s[1].len()).min(s[2].len()) {
+                out[3 * x] = s[0][x] as u8
+                out[3 * x + 1] = s[1][x] as u8
+                out[3 * x + 2] = s[2][x] as u8
+            }
+            return Ok(())
+        }
+        match (self.input, self.out) {
+            (ColorSpace::YCbCr, ColorSpace::Luma) | (ColorSpace::Luma, ColorSpace::Luma) => {
+                for x in 0..w.min(s[0].len()) {
+                    out[x] = s[0][x] as u8
+                }
+            }
+            (ColorSpace::YCbCr, ColorSpace::Rgb) => self.ycbcr(s, out)?
+            (ColorSpace::Ycck, ColorSpace::Rgb) => {
+                self.ycbcr(s, out)?
+                let k = s[3]
+                for x in 0..w.min(k.len()) {
+                    let m = k[x] as u8
+                    out[3 * x] = dsp::blinn(255 - out[3 * x], m)
+                    out[3 * x + 1] = dsp::blinn(255 - out[3 * x + 1], m)
+                    out[3 * x + 2] = dsp::blinn(255 - out[3 * x + 2], m)
+                }
+            }
+            (ColorSpace::Cmyk, ColorSpace::Rgb) => {
+                let n = w.min(s[0].len()).min(s[1].len()).min(s[2].len()).min(s[3].len())
+                for x in 0..n {
+                    let k = s[3][x] as u8
+                    out[3 * x] = dsp::blinn(s[0][x] as u8, k)
+                    out[3 * x + 1] = dsp::blinn(s[1][x] as u8, k)
+                    out[3 * x + 2] = dsp::blinn(s[2][x] as u8, k)
+                }
+            }
+            (ColorSpace::MultiBand(n), _) => {
+                if n != 2 {
+                    return Err(
+                        JErr::Quoted(format("Unknown multiband sample ({n}), please share sample")),
+                    )
+                }
+                if out.len() >= w * 2 {
+                    for x in 0..w.min(s[0].len()).min(s[1].len()) {
+                        out[2 * x] = s[0][x] as u8
+                        out[2 * x + 1] = s[1][x] as u8
+                    }
+                }
+            }
+            (ColorSpace::Luma, ColorSpace::Rgb) => {
+                for x in 0..w.min(s[0].len()) {
+                    let v = s[0][x] as u8
+                    out[3 * x] = v
+                    out[3 * x + 1] = v
+                    out[3 * x + 2] = v
+                }
+            }
+            _ => {
+                return Err(
+                    JErr::Quoted(
+                        format(
+                            "Unimplemented colorspace mapping from {} to {}",
+                            self.input.name(),
+                            self.out.name(),
+                        ),
+                    ),
+                )
+            }
+        }
+        Ok(())
+    }
+    fn ycbcr(&self, s: &[&[i16]; 4], out: &mut [u8]) -> Result<(), JErr> {
+        let w = self.width
+        // The crate zips the rows: a missing component writes nothing.
+        if s[0].len() < w || s[1].len() < w || s[2].len() < w {
+            return Ok(())
+        }
+        dsp::ycbcr_row(s[0], s[1], s[2], out, w)
+        Ok(())
+    }
+}

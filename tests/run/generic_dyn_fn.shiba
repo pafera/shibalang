@@ -1,0 +1,39 @@
+//! stdout:
+//! 3
+//! 4
+//! 5 x
+//! 6
+//! 7
+//! 8
+// `Fn(T) -> T` with a type parameter `T` is `Fn<(T,), T>` once;
+// resolving a `dyn` does not re-substitute its own arguments.
+fn h<T: 'static>(v: T) -> T {
+    let g: Box<dyn Fn(T) -> T> = Box::new(fn(x: T) -> T { x })
+    g(v)
+}
+
+fn f<T>() -> &'static dyn Fn(T) -> T where T: 'static { &fn(x: T) -> T { x } }
+
+fn k<T: 'static, U: 'static>(a: T, b: U) -> (T, U) {
+    let g: Box<dyn Fn(T, U) -> (T, U)> = Box::new(fn(x: T, y: U) -> (T, U) { (x, y) })
+    g(a, b)
+}
+
+fn imp<T>() -> impl Fn(T) -> T { fn(x: T) -> T { x } }
+
+fn wh<T, F>(g: F, v: T) -> T where F: Fn(T) -> T { g(v) }
+
+fn nest<T: Clone + 'static>(v: T) -> T {
+    let ap: Box<dyn Fn(Box<dyn Fn(T) -> T>) -> T> = Box::new(move fn(g: Box<dyn Fn(T) -> T>) -> T { g(v.clone()) })
+    ap(Box::new(fn(x: T) -> T { x }))
+}
+
+fn main() {
+    println("{}", h(3))
+    println("{}", f::<i32>()(4))
+    let (a, b) = k(5, "x")
+    println("{} {}", a, b)
+    println("{}", imp::<i32>()(6))
+    println("{}", wh(fn(x: i32) -> i32 { x }, 7))
+    println("{}", nest(8))
+}

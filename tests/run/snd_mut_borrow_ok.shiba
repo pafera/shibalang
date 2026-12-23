@@ -1,0 +1,55 @@
+//! stdout:
+//! 2 3 [5, 1] 8 11 7
+//! 2 9
+//! exit: 0
+
+struct S {
+    v: Vec<i32>
+}
+
+fn bump(x: &mut i32) {
+    *x = *x + 1
+}
+
+fn reborrow(r: &mut i32) {
+    bump(&mut *r)
+    let again = &mut *r
+    bump(again)
+}
+
+fn field(s: &mut S) {
+    let m = &mut s.v
+    m.push(1)
+    bump(&mut s.v[0])
+}
+
+fn twice(r: &mut &mut i32) {
+    bump(&mut **r)
+}
+
+fn main() {
+    let mut x = 1
+    bump(&mut x)
+    let mut y = 1
+    reborrow(&mut y)
+    let mut s = S { v: Vec::new() }
+    s.v.push(3)
+    field(&mut s)
+    s.v[0] = s.v[0] + 1
+    let mut b = Box::new(7)
+    bump(&mut *b)
+    let mut z = 10
+    let mut rz = &mut z
+    twice(&mut rz)
+    let mut w = 6
+    let mut f = fn() { bump(&mut w) }
+    f()
+    println("{x} {y} [{}, {}] {} {z} {w}", s.v[0], s.v[1], *b)
+    let mut list: Vec<i32> = Vec::new()
+    let mut add = fn(n: i32) {
+        list.push(n)
+    }
+    add(4)
+    add(5)
+    println("{} {}", list.len(), list[0] + list[1])
+}

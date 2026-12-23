@@ -1,0 +1,21 @@
+//! stdout:
+//! 2 1 a:2 b:1 7
+// The nearest sound uses of an entry: its value used before the map is
+// touched again.
+use std::collections::BTreeMap
+
+fn main() {
+    let mut b: BTreeMap<String, i64> = BTreeMap::new()
+    for word in ["a", "b", "a"] {
+        *b.entry(word.to_string()).or_insert(0) += 1
+    }
+    let a = *b.entry("a".to_string()).or_default()
+    let n = b.entry("b".to_string()).and_modify(fn(v) { *v *= 1 }).or_insert(9)
+    let one = *n
+    let mut parts = Vec::new()
+    for (k, v) in b.iter() {
+        parts.push(format("{k}:{v}"))
+    }
+    let seven = *b.entry("c".to_string()).or_insert_with(fn() { 7 })
+    println("{a} {one} {} {seven}", parts.join(" "))
+}

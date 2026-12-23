@@ -1,0 +1,48 @@
+// A declaration that fails to parse silences its own module's uses (and
+// `a::point`, and `use pkg::a::point`'s name), not another module's `point`.
+
+mod a {
+    pub struct point { x: i32 } //~ E0010 5:16
+
+    pub fn make() -> point {
+        point { x: 1 }
+    }
+}
+
+mod b {
+    use pkg::a::point //~ E0405 13:5
+
+    fn use_imported(p: point) -> i32 {
+        p.x
+    }
+}
+
+mod c {
+    fn qualified(p: pkg::a::point) -> i32 {
+        p.x
+    }
+
+    fn unrelated(p: point) -> i32 { //~ E0409 25:21
+        p.x
+    }
+}
+
+mod e {
+    use pkg::a::*
+
+    fn use_glob(p: point) -> i32 {
+        p.x
+    }
+}
+
+mod f {
+    use pkg::a::point as P //~ E0405 39:5
+
+    fn use_alias(p: P) -> i32 {
+        p.x
+    }
+}
+
+fn main() {
+    let q: point = 1 //~ E0409 47:12
+}

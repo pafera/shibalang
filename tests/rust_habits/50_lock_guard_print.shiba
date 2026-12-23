@@ -1,0 +1,19 @@
+//! stdout:
+//! [1, 2]
+//! 3
+//! "cfg"
+//! cfg!
+//! exit: 0
+
+use std::sync::{Mutex, RwLock};
+
+fn main() {
+    let m = Mutex::new(vec![1, 2]);
+    println!("{:?}", m.lock().unwrap());
+    m.lock().unwrap().push(3);
+    println!("{}", m.lock().unwrap().len());
+    let rw = RwLock::new(String::from("cfg"));
+    println!("{:?}", rw.read().unwrap());
+    rw.write().unwrap().push('!');
+    println!("{}", rw.read().unwrap());
+}

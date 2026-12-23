@@ -1,0 +1,46 @@
+//! stdout:
+//! 1 1 1 Some("s") Some("s") 1
+//! x
+//! drop x
+//! exit: 0
+
+// A container or smart pointer holding a borrow may outlive its referent;
+// a type whose own `Drop` reads the borrow may not.
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+struct Loud<'a> {
+    name: &'a str,
+}
+
+impl Drop for Loud<'_> {
+    fn drop(&mut self) {
+        println!("drop {}", self.name);
+    }
+}
+
+fn main() {
+    // Containers and smart pointers drop their contents only: a borrow they
+    // hold may dangle when they are dropped.
+    let mut v: Vec<&String> = Vec::new();
+    let mut m: HashMap<&str, usize> = HashMap::new();
+    let mut q: VecDeque<&String> = VecDeque::new();
+    let mut b: Option<Box<&String>> = None;
+    let mut r: Option<Rc<&String>> = None;
+    let mut a: Option<Arc<Mutex<Vec<&String>>>> = None;
+    let s = String::from("s");
+    v.push(&s);
+    m.insert(s.as_str(), 1);
+    q.push_back(&s);
+    b = Some(Box::new(&s));
+    r = Some(Rc::new(&s));
+    a = Some(Arc::new(Mutex::new(vec![&s])));
+    let n = a.as_ref().map_or(0, |a| a.lock().unwrap().len());
+    println!("{} {} {} {:?} {:?} {}", v.len(), m.len(), q.len(), b, r, n);
+    // A value whose own `Drop` reads the borrow is declared after it.
+    let name = String::from("x");
+    let loud = Loud { name: &name };
+    let _boxed: Box<dyn Fn() -> usize + '_> = Box::new(|| name.len());
+    println!("{}", loud.name);
+}

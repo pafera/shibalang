@@ -1,0 +1,11 @@
+//! stdout:
+//! yes
+//! 10
+//! exit: 0
+fn main() {
+    let flag = true
+    let label = if flag { "yes" } else { "no" }
+    println("{label}")
+    let value = if flag { 10 } else { 20 }
+    println("{value}")
+}

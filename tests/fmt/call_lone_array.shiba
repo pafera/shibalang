@@ -1,0 +1,18 @@
+// A call whose only argument is an array hugs it, as rustfmt.
+fn main() {
+    let x = 1
+    let y = 2
+    let o = Object::from([("alpha", x.into()), ("beta", y.into()), ("gamma", x.into()), ("delta", y.into())])
+    let mut v: Vec<i64> = Vec::new()
+    v.extend([1111111111111, 2222222222222, 3333333333333, 4444444444444, 5555555555555, 6666666, 7])
+    let short = Vec::from([1, 2])
+    let commented = Vec::from(
+        // kept
+        [1111111111111, 2222222222222, 3333333333333, 4444444444444, 5555555555555, 66666],
+    )
+    let inner = Vec::from([
+        1, // one
+        2,
+    ])
+    println("{} {} {} {}", o, v.len(), short.len(), commented.len() + inner.len())
+}

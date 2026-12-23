@@ -1,0 +1,111 @@
+// A callee's `&'static U` owes `U: 'static`, as a `dyn` does:
+// the demand path of `well_formed` asks it, never assumes it.
+//
+// D, not S: shibalang drops `impl Trait + 'a` (W0006), so `rpit` below is
+// accepted where rustc gives E0310; the opaque captures `T`, and a caller that
+// needs it `'static` is refused (`rpit_caller`).
+use std::fmt::Debug
+
+fn need<U: Debug>(_u: Option<&'static U>) {}
+//~ W0006 20:16
+//~ fix: 
+
+fn wf_call<T: Debug>(_x: T) {
+//~ W0006 9:10
+//~ fix: 
+    need::<T>(None)
+//~ E0805 16:5
+}
+
+fn wf_call_ok<T: Debug + 'static>(_x: T) {
+//~ W0006 13:13
+//~ fix: 
+    need::<T>(None)
+}
+
+fn wf_call_concrete() {
+    need::<u8>(None)
+}
+
+fn needs_static<T: 'static>(_x: T) {}
+//~ W0006 30:18
+//~ fix: 
+
+fn bound_call<T>(x: T) {
+    needs_static(x)
+//~ E0748 35:5
+}
+
+fn bound_call_ok<T: 'static>(x: T) {
+//~ W0006 39:19
+//~ fix: 
+    needs_static(x)
+}
+
+// An ADT's implied bound is a demand too: `S<'static, U>` asks `U: 'static`.
+struct S<'a, T>(&'a T)
+
+fn need_adt<U: Debug>(_u: Option<S<'static, U>>) {}
+//~ W0006 72:14
+//~ fix: 
+
+fn adt_call<T: Debug>(_x: T) {
+//~ W0006 48:14
+//~ fix: 
+    need_adt::<T>(None)
+//~ E0805 55:5
+}
+
+fn adt_call_ok<T: Debug + 'static>(_x: T) {
+//~ W0006 52:14
+//~ fix: 
+    need_adt::<T>(None)
+}
+
+// So is a result type's.
+fn make<U: Debug>() -> Option<&'static U> {
+//~ W0006 59:17
+//~ fix: 
+    None
+}
+
+fn ret_call<T: Debug>(_x: T) {
+//~ W0006 66:10
+//~ fix: 
+    let _r = make::<T>()
+//~ E0805 75:14
+}
+
+fn rpit<T: Debug>(x: T) -> impl Debug + 'static {
+//~ W0006 79:10
+//~ fix: 
+//~ W0006 79:41
+//~ fix: 
+    x
+}
+
+fn rpit_elided<T: Debug>(x: &T) -> impl Debug + '_ {
+//~ W0006 87:17
+//~ fix: 
+//~ W0006 87:49
+//~ fix: 
+    x
+}
+
+fn rpit_caller() -> Box<dyn Debug> {
+    let s = String::from("a")
+    Box::new(rpit(&s))
+//~ E0805 97:19
+}
+
+// `Box::leak` returns `&'static mut T` (a free `'a` there trips loans.rs's
+// static-borrow check), so a short leak is refused where rustc accepts
+// it.
+fn leak_short<'a, T: 'a>(b: Box<T>) -> &'a mut T {
+//~ W0006 104:20
+//~ fix: 
+    Box::leak(b)
+//~ E0805 107:5
+}
+
+fn main() {}

@@ -1,0 +1,5 @@
+use pkg::Nope //~ E0405 1:1
+use Nope::Other //~ E0406 2:1
+
+fn main() {
+}

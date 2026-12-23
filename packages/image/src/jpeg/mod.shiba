@@ -1,0 +1,1202 @@
+// ! JPEG decoding as zune-jpeg 0.5.15 wrapped by `image` 0.25.10
+// ! (`codecs/jpeg/decoder.rs`): non-strict mode, no size limits inside zune,
+// ! output RGB for every colour space but Luma and RGB. Headers, markers and
+// ! errors follow `decoder.rs`, `headers.rs`, `components.rs`, `misc.rs`;
+// ! scans are in `scan.shiba`. Every count and offset from the input is
+// ! checked; where the crate would panic this returns an error instead.
+use std::fmt::Debug
+use std::fmt::Formatter
+
+use pkg::Limits
+use pkg::dynimage::DynamicImage
+use pkg::dynimage::Img8
+use pkg::error::ImageError
+use pkg::error::ImageFormat
+use pkg::error::LimitKind
+use pkg::jpeg::huffman::HuffmanTable
+
+/// `UN_ZIGZAG`.
+pub const UN_ZIGZAG: [usize; 80] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63,
+]
+
+/// `DecodeErrors`; `text()` is its Debug (= Display) output.
+pub enum JErr {
+    /// `Format` / `FormatStatic`: the message as a Rust `{:?}` string.
+    Quoted(String)
+    Huff(String)
+    Zero
+    Dqt(String)
+    Sos(String)
+    Sof(String)
+    Exhausted
+    /// `IoErrors(NotEnoughBytes(found, expected))`.
+    Io(usize, usize)
+    /// Where the crate panics (never compared: goldens skip panics).
+    Panic(String)
+    /// The coefficient planes would pass `Limits::max_alloc` (the crate has no such check).
+    Limits
+}
+
+/// Rust's `{:?}` of a `str`.
+pub fn debug_str(s: &str) -> String {
+    let mut out = String::from("\"")
+    for ch in s.chars() {
+        if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\\' {
+            out.push_str("\\\\")
+        } else if ch == '\n' {
+            out.push_str("\\n")
+        } else if ch == '\r' {
+            out.push_str("\\r")
+        } else if ch == '\t' {
+            out.push_str("\\t")
+        } else if ch == '\0' {
+            out.push_str("\\0")
+        } else if (ch as u32) < 32 || ch as u32 == 127 {
+            out.push_str(&format("\\u{{{:x}}}", ch as u32))
+        } else {
+            out.push(ch)
+        }
+    }
+    out.push('"')
+    out
+}
+
+impl Jpeg {
+    /// Charge `elems` i16 coefficients to what `max_alloc` leaves.
+    pub fn charge_coeffs(&mut self, elems: usize) -> Result<(), JErr> {
+        let bytes = (elems as u64).saturating_mul(2)
+        if bytes > self.alloc_left {
+            return Err(JErr::Limits)
+        }
+        self.alloc_left -= bytes
+        Ok(())
+    }
+}
+
+impl Debug for JErr {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text())
+    }
+}
+
+impl JErr {
+    pub fn text(&self) -> String {
+        match self {
+            JErr::Quoted(m) => debug_str(m)
+            JErr::Huff(m) => format("Error decoding huffman values: {m}")
+            JErr::Zero => "Image width or height is set to zero, cannot continue".to_string()
+            JErr::Dqt(m) => format("Error parsing DQT segment. Reason:{m}")
+            JErr::Sos(m) => format("Error parsing SOS Segment. Reason:{m}")
+            JErr::Sof(m) => format("Error parsing SOF segment. Reason:{m}")
+            JErr::Exhausted => "Exhausted data in the image".to_string()
+            JErr::Io(found, expected) => {
+                format("I/O errors Not enough bytes, expected {expected} but found {found}\n")
+            }
+            JErr::Panic(m) => format("panic: {m}")
+            JErr::Limits => "Memory limit exceeded".to_string()
+        }
+    }
+}
+
+/// `Marker`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Marker {
+    Sof(u8)
+    Dht
+    Dac
+    Rst(u8)
+    Soi
+    Eoi
+    Sos
+    Dqt
+    Dnl
+    Dri
+    App(u8)
+    Com
+    Unknown(u8)
+}
+
+impl Marker {
+    pub fn from_u8(n: u8) -> Marker {
+        match n {
+            254 => Marker::Com
+            192 => Marker::Sof(0)
+            193 => Marker::Sof(1)
+            194 => Marker::Sof(2)
+            196 => Marker::Dht
+            204 => Marker::Dac
+            208..=215 => Marker::Rst(n - 208)
+            216 => Marker::Soi
+            217 => Marker::Eoi
+            218 => Marker::Sos
+            219 => Marker::Dqt
+            220 => Marker::Dnl
+            221 => Marker::Dri
+            224 => Marker::App(0)
+            225 => Marker::App(1)
+            226 => Marker::App(2)
+            237 => Marker::App(13)
+            238 => Marker::App(14)
+            _ => Marker::Unknown(n)
+        }
+    }
+    /// `{:?}`.
+    pub fn name(&self) -> String {
+        match self {
+            Marker::Sof(v) => format("SOF({v})")
+            Marker::Dht => "DHT".to_string()
+            Marker::Dac => "DAC".to_string()
+            Marker::Rst(v) => format("RST({v})")
+            Marker::Soi => "SOI".to_string()
+            Marker::Eoi => "EOI".to_string()
+            Marker::Sos => "SOS".to_string()
+            Marker::Dqt => "DQT".to_string()
+            Marker::Dnl => "DNL".to_string()
+            Marker::Dri => "DRI".to_string()
+            Marker::App(v) => format("APP({v})")
+            Marker::Com => "COM".to_string()
+            Marker::Unknown(v) => format("UNKNOWN({v})")
+        }
+    }
+}
+
+/// The `zune_core::ColorSpace` values the decoder can reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColorSpace {
+    Rgb
+    YCbCr
+    Luma
+    Ycck
+    Cmyk
+    MultiBand(u32)
+}
+
+impl ColorSpace {
+    pub fn num_components(&self) -> usize {
+        match self {
+            ColorSpace::Rgb => 3
+            ColorSpace::YCbCr => 3
+            ColorSpace::Luma => 1
+            ColorSpace::Ycck => 4
+            ColorSpace::Cmyk => 4
+            ColorSpace::MultiBand(n) => *n as usize
+        }
+    }
+    pub fn name(&self) -> String {
+        match self {
+            ColorSpace::Rgb => "RGB".to_string()
+            ColorSpace::YCbCr => "YCbCr".to_string()
+            ColorSpace::Luma => "Luma".to_string()
+            ColorSpace::Ycck => "YCCK".to_string()
+            ColorSpace::Cmyk => "CMYK".to_string()
+            ColorSpace::MultiBand(n) => format("MultiBand({n})")
+        }
+    }
+}
+
+/// `SampleRatios`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ratio {
+    HV
+    V
+    H
+    Generic(usize, usize)
+    Same
+}
+
+impl Ratio {
+    pub fn sample(&self) -> usize {
+        match self {
+            Ratio::HV => 4
+            Ratio::V => 2
+            Ratio::H => 2
+            Ratio::Generic(a, b) => *a * *b
+            Ratio::Same => 1
+        }
+    }
+}
+
+/// Which upsampler a component uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Up {
+    NoOp
+    H
+    V
+    HV
+    Generic
+}
+
+/// `Components`.
+pub struct Component {
+    /// Position in the frame: 0 = Y, 1 = Cb, 2 = Cr, 3 = Q.
+    pub cid: usize
+    pub vs: usize
+    pub hs: usize
+    pub dc_table: usize
+    pub ac_table: usize
+    pub qt_number: u8
+    pub qt: [i32; 64]
+    pub dc_pred: i32
+    pub up: Up
+    pub width_stride: usize
+    pub id: u8
+    pub needed: bool
+    pub raw_coeff: Vec<i16>
+    pub upsample_dest: Vec<i16>
+    pub row_up: Vec<i16>
+    pub row: Vec<i16>
+    pub first_row: Vec<i16>
+    pub idct_pos: usize
+    pub ratio: Ratio
+    pub fix: usize
+}
+
+const CID_NAMES: [&str; 4] = ["Y", "Cb", "Cr", "Q"]
+
+impl Component {
+    fn from(a: &[u8], pos: u8) -> Result<Component, JErr> {
+        if pos > 3 {
+            return Err(
+                JErr::Quoted(
+                    format("Unknown component id found,{pos}, expected value between 1 and 4"),
+                ),
+            )
+        }
+        let hs = (a[1] >> 4) as usize
+        let vs = (a[1] & 15) as usize
+        if hs > 4 {
+            return Err(JErr::Quoted(format("Bogus Horizontal Sampling Factor {hs}")))
+        }
+        if vs > 4 {
+            return Err(JErr::Quoted(format("Bogus Vertical Sampling Factor {vs}")))
+        }
+        let qn = a[2]
+        if qn >= 4 {
+            return Err(
+                JErr::Quoted(
+                    format("Too large quantization number :{qn}, expected value between 0 and 4"),
+                ),
+            )
+        }
+        if hs != 1 && hs != 2 && hs != 4 {
+            return Err(
+                JErr::Quoted(format("Horizontal sample is not a power of two({hs}) cannot decode")),
+            )
+        }
+        if vs == 0 {
+            return Err(JErr::Quoted("Vertical sample is zero".to_string()))
+        }
+        Ok(
+            Component {
+                cid: pos as usize,
+                vs,
+                hs,
+                dc_table: 0,
+                ac_table: 0,
+                qt_number: qn,
+                qt: [0; 64],
+                dc_pred: 0,
+                up: Up::NoOp,
+                width_stride: hs,
+                id: a[0],
+                needed: true,
+                raw_coeff: Vec::new(),
+                upsample_dest: Vec::new(),
+                row_up: Vec::new(),
+                row: Vec::new(),
+                first_row: Vec::new(),
+                idct_pos: 0,
+                ratio: Ratio::Same,
+                fix: 1,
+            },
+        )
+    }
+    pub fn id_name(&self) -> &'static str {
+        CID_NAMES[self.cid]
+    }
+    /// `setup_upsample_scanline`.
+    fn setup_upsample_scanline(&mut self) {
+        self.row = filled_i16(self.width_stride * self.vs, 0)
+        self.row_up = filled_i16(self.width_stride * self.vs, 0)
+        self.first_row = filled_i16(self.vs * self.width_stride * self.ratio.sample(), 128)
+        self.upsample_dest = filled_i16(self.width_stride * self.ratio.sample() * self.fix * 8, 0)
+    }
+}
+
+/// `n` copies of `v`, a block at a time.
+pub fn filled_i16(n: usize, v: i16) -> Vec<i16> {
+    let block: [i16; 512] = [v; 512]
+    let mut out: Vec<i16> = Vec::with_capacity(n)
+    while out.len() < n {
+        let k = (n - out.len()).min(512)
+        out.extend_from_slice(block.slice(0, k))
+    }
+    out
+}
+
+/// `n` zero bytes, a block at a time.
+pub fn zeroed_u8(n: usize) -> Vec<u8> {
+    let block: [u8; 4096] = [0; 4096]
+    let mut out: Vec<u8> = Vec::with_capacity(n)
+    while out.len() < n {
+        let k = (n - out.len()).min(4096)
+        out.extend_from_slice(block.slice(0, k))
+    }
+    out
+}
+
+/// `ZReader<ZCursor<&[u8]>>` through zune-core's std `BufRead + Seek` impl:
+/// the position may pass the end (by `skip`); short reads leave it unmoved.
+pub struct Reader<'a> {
+    pub data: &'a [u8]
+    pub pos: usize
+}
+
+impl<'a> Reader<'a> {
+    pub fn avail(&self) -> usize {
+        if self.pos >= self.data.len() {
+            0
+        } else {
+            self.data.len() - self.pos
+        }
+    }
+    pub fn eof(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+    /// `read_u8`: 0 at the end.
+    #[inline]
+    pub fn read_u8(&mut self) -> u8 {
+        if self.pos < self.data.len() {
+            let b = self.data[self.pos]
+            self.pos += 1
+            b
+        } else {
+            0
+        }
+    }
+    pub fn read_u8_err(&mut self) -> Result<u8, JErr> {
+        if self.pos < self.data.len() {
+            let b = self.data[self.pos]
+            self.pos += 1
+            Ok(b)
+        } else {
+            Err(JErr::Io(0, 1))
+        }
+    }
+    /// `read_exact_bytes` of `n` bytes: their offset.
+    pub fn read_exact(&mut self, n: usize) -> Result<usize, JErr> {
+        let a = self.avail()
+        if a < n {
+            return Err(JErr::Io(a, n))
+        }
+        let at = self.pos
+        self.pos += n
+        Ok(at)
+    }
+    /// `peek_at(0, n)`: the offset of `n` available bytes.
+    pub fn peek(&self, n: usize) -> Result<usize, JErr> {
+        let a = self.avail()
+        if a < n {
+            return Err(JErr::Io(a, n))
+        }
+        Ok(self.pos)
+    }
+    pub fn peek_is(&self, n: usize, want: &[u8]) -> Result<bool, JErr> {
+        let at = self.peek(n)?
+        Ok(&self.data[at..at + n] == want)
+    }
+    pub fn get_u16_be_err(&mut self) -> Result<u16, JErr> {
+        let at = self.read_exact(2)?
+        Ok(((self.data[at] as u16) << 8) | self.data[at + 1] as u16)
+    }
+    /// `get_u16_be`: a short read keeps what it got (`[b, 0]`).
+    pub fn get_u16_be(&mut self) -> u16 {
+        let a = self.avail()
+        if a >= 2 {
+            let v = ((self.data[self.pos] as u16) << 8) | self.data[self.pos + 1] as u16
+            self.pos += 2
+            v
+        } else if a == 1 {
+            let v = (self.data[self.pos] as u16) << 8
+            self.pos += 1
+            v
+        } else {
+            0
+        }
+    }
+    pub fn skip(&mut self, n: usize) {
+        self.pos = self.pos.saturating_add(n)
+    }
+    /// `read_fixed_bytes_or_error::<4>` as a big-endian word.
+    #[inline]
+    pub fn read4(&mut self) -> Option<u32> {
+        if self.pos + 4 <= self.data.len() {
+            let d = self.data
+            let p = self.pos
+            self.pos = p + 4
+            Some(
+                ((d[p] as u32) << 24) | ((d[p + 1] as u32) << 16) | ((d[p + 2] as u32) << 8) |
+                    d[p + 3] as u32,
+            )
+        } else {
+            None
+        }
+    }
+}
+
+/// `JpegDecoder` (fields the decode path reads).
+pub struct Jpeg<'a> {
+    pub width: u16
+    pub height: u16
+    pub info_components: u8
+    pub sample_ratio: Ratio
+    pub qt_tables: Vec<Option<[i32; 64]>>
+    pub dc_tables: Vec<Option<HuffmanTable>>
+    pub ac_tables: Vec<Option<HuffmanTable>>
+    pub components: Vec<Component>
+    pub h_max: usize
+    pub v_max: usize
+    pub mcu_x: usize
+    pub mcu_y: usize
+    pub is_interleaved: bool
+    pub input: ColorSpace
+    pub out: ColorSpace
+    pub is_progressive: bool
+    /// What `max_alloc` leaves after the pixels.
+    pub alloc_left: u64
+    pub spec_start: u8
+    pub spec_end: u8
+    pub succ_high: u8
+    pub succ_low: u8
+    pub num_scans: u8
+    pub scan_subsampled: bool
+    pub z_order: [usize; 4]
+    pub restart_interval: usize
+    pub todo: usize
+    pub rd: Reader<'a>
+    pub seen_sof: bool
+    pub is_mjpeg: bool
+    pub coeff: usize
+}
+
+impl<'a> Jpeg<'a> {
+    pub fn new(data: &'a [u8]) -> Jpeg<'a> {
+        Jpeg {
+            width: 0,
+            height: 0,
+            info_components: 0,
+            sample_ratio: Ratio::Same,
+            qt_tables: vec![None, None, None, None],
+            dc_tables: vec![None, None, None, None],
+            ac_tables: vec![None, None, None, None],
+            components: Vec::new(),
+            h_max: 1,
+            v_max: 1,
+            mcu_x: 0,
+            mcu_y: 0,
+            is_interleaved: false,
+            input: ColorSpace::YCbCr,
+            out: ColorSpace::Rgb,
+            is_progressive: false,
+            alloc_left: u64::MAX,
+            spec_start: 0,
+            spec_end: 0,
+            succ_high: 0,
+            succ_low: 0,
+            num_scans: 0,
+            scan_subsampled: false,
+            z_order: [0; 4],
+            restart_interval: 0,
+            todo: 2147483647,
+            rd: Reader { data, pos: 0 },
+            seen_sof: false,
+            is_mjpeg: false,
+            coeff: 1,
+        }
+    }
+    /// `decode_headers_internal`: up to and including the first SOS.
+    pub fn decode_headers(&mut self) -> Result<(), JErr> {
+        let magic = self.rd.get_u16_be_err()?
+        if magic != 65496 {
+            return Err(JErr::Quoted(format("Error parsing image. Illegal start bytes:{magic:X}")))
+        }
+        let mut last: u8 = 0
+        loop {
+            let mut m = self.rd.read_u8_err()?
+            if (m == 255 || m == 0) && last == 255 {
+                while m == 255 || m == 0 {
+                    last = m
+                    m = self.rd.read_u8_err()?
+                }
+            }
+            if last == 255 {
+                let marker = Marker::from_u8(m)
+                self.parse_marker(marker)?
+                if marker == Marker::Sos {
+                    let mut is_rgb = self.components.len() == 3
+                    let chars: [u8; 3] = [82, 71, 66]
+                    for i in 0..self.components.len().min(3) {
+                        is_rgb = is_rgb && self.components[i].id == chars[i]
+                    }
+                    if is_rgb {
+                        self.input = ColorSpace::Rgb
+                    }
+                    return Ok(())
+                }
+            }
+            last = m
+        }
+    }
+    /// `parse_marker_inner`.
+    pub fn parse_marker(&mut self, m: Marker) -> Result<(), JErr> {
+        match m {
+            Marker::Sof(v) => {
+                if v == 2 {
+                    self.is_progressive = true
+                }
+                self.parse_sof()
+            }
+            Marker::App(0) => {
+                let mut length = self.rd.get_u16_be_err()?
+                if length < 2 {
+                    return Err(
+                        JErr::Quoted(format("Found a marker with invalid length:{length}\n")),
+                    )
+                }
+                if length > 5 {
+                    let at = self.rd.read_exact(5)?
+                    if &self.rd.data[at..at + 5] == b"AVI1\0" {
+                        self.is_mjpeg = true
+                    }
+                    length -= 5
+                }
+                self.rd.skip(length.saturating_sub(2) as usize)
+                Ok(())
+            }
+            Marker::App(1) => self.parse_app1()
+            Marker::App(2) => self.parse_app2()
+            Marker::Dqt => self.parse_dqt()
+            Marker::Dht => self.parse_dht()
+            Marker::Sos => self.parse_sos()
+            Marker::Eoi => Err(JErr::Quoted("Premature End of image".to_string()))
+            Marker::Dac | Marker::Dnl => {
+                Err(
+                    JErr::Quoted(
+                        format(
+                            "Parsing of the following header `{}` is not supported,cannot continue",
+                            m.name(),
+                        ),
+                    ),
+                )
+            }
+            Marker::Dri => {
+                if self.rd.get_u16_be_err()? != 4 {
+                    return Err(JErr::Quoted("Bad DRI length, Corrupt JPEG".to_string()))
+                }
+                self.restart_interval = self.rd.get_u16_be_err()? as usize
+                self.todo = self.restart_interval
+                Ok(())
+            }
+            Marker::App(14) => self.parse_app14()
+            Marker::App(13) => self.parse_app13()
+            _ => {
+                let length = self.rd.get_u16_be_err()?
+                if length < 2 {
+                    return Err(
+                        JErr::Quoted(format("Found a marker with invalid length:{length}\n")),
+                    )
+                }
+                self.rd.skip((length - 2) as usize)
+                Ok(())
+            }
+        }
+    }
+    fn parse_dht(&mut self) -> Result<(), JErr> {
+        let raw = self.rd.get_u16_be_err()?
+        if raw < 2 {
+            return Err(JErr::Quoted("Invalid Huffman length in image".to_string()))
+        }
+        let mut dht_length = (raw - 2) as i32
+        while dht_length > 16 {
+            let info = self.rd.read_u8_err()?
+            let class = (info >> 4) & 15
+            let index = (info & 15) as usize
+            if index >= 4 {
+                return Err(
+                    JErr::Huff(format("Invalid DHT index {index}, expected between 0 and 3")),
+                )
+            }
+            if class > 1 {
+                return Err(JErr::Huff(format("Invalid DHT position {class}, should be 0 or 1")))
+            }
+            let at = self.rd.read_exact(16)?
+            let mut counts: [u8; 17] = [0; 17]
+            let mut sum: i32 = 0
+            for i in 0..16 {
+                counts[i + 1] = self.rd.data[at + i]
+                sum += counts[i + 1] as i32
+            }
+            dht_length -= 17
+            if sum > 256 {
+                return Err(
+                    JErr::Quoted(
+                        "Encountered Huffman table with excessive length in DHT".to_string(),
+                    ),
+                )
+            }
+            if sum > dht_length {
+                return Err(
+                    JErr::Huff(
+                        format(
+                            "Excessive Huffman table of length {sum} found when header length is {dht_length}",
+                        ),
+                    ),
+                )
+            }
+            dht_length -= sum
+            let at = self.rd.read_exact(sum as usize)?
+            let mut symbols: [u8; 256] = [0; 256]
+            for i in 0..sum as usize {
+                symbols[i] = self.rd.data[at + i]
+            }
+            let table = HuffmanTable::new(&counts, symbols, class == 0)?
+            if class == 0 {
+                self.dc_tables[index] = Some(table)
+            } else {
+                self.ac_tables[index] = Some(table)
+            }
+        }
+        if dht_length > 0 {
+            return Err(JErr::Quoted("Bogus Huffman table definition".to_string()))
+        }
+        Ok(())
+    }
+    fn parse_dqt(&mut self) -> Result<(), JErr> {
+        let raw = self.rd.get_u16_be_err()?
+        if raw < 2 {
+            return Err(
+                JErr::Quoted("Invalid DQT length. Length should be greater than 2".to_string()),
+            )
+        }
+        let mut qt_length = raw - 2
+        while qt_length > 0 {
+            let info = self.rd.read_u8_err()?
+            let precision = (info >> 4) as usize
+            let position = (info & 15) as usize
+            let pv = 64 * (precision + 1)
+            if (pv + 1) as u16 > qt_length {
+                return Err(
+                    JErr::Dqt(
+                        format(
+                            "Invalid QT table bytes left :{qt_length}. Too small to construct a valid qt table which should be {} long",
+                            pv + 1,
+                        ),
+                    ),
+                )
+            }
+            let mut zz: [i32; 64] = [0; 64]
+            if precision == 0 {
+                let at = self.rd.read_exact(64)?
+                for i in 0..64 {
+                    zz[i] = self.rd.data[at + i] as i32
+                }
+            } else if precision == 1 {
+                for i in 0..64 {
+                    zz[i] = self.rd.get_u16_be_err()? as i32
+                }
+            } else {
+                return Err(
+                    JErr::Dqt(
+                        format("Expected QT precision value of either 0 or 1, found {precision}"),
+                    ),
+                )
+            }
+            qt_length -= (pv + 1) as u16
+            if position >= 4 {
+                return Err(
+                    JErr::Dqt(
+                        format(
+                            "Too large table position for QT :{position}, expected between 0 and 3",
+                        ),
+                    ),
+                )
+            }
+            let mut t: [i32; 64] = [0; 64]
+            for i in 0..64 {
+                t[UN_ZIGZAG[i]] = zz[i]
+            }
+            self.qt_tables[position] = Some(t)
+        }
+        Ok(())
+    }
+    fn parse_sof(&mut self) -> Result<(), JErr> {
+        if self.seen_sof {
+            return Err(JErr::Sof("Two Start of Frame Markers".to_string()))
+        }
+        let length = self.rd.get_u16_be_err()?
+        let precision = self.rd.read_u8_err()?
+        if precision != 8 {
+            return Err(
+                JErr::Sof(
+                    format(
+                        "The library can only parse 8-bit images, the image has {precision} bits of precision",
+                    ),
+                ),
+            )
+        }
+        self.height = self.rd.get_u16_be_err()?
+        self.width = self.rd.get_u16_be_err()?
+        if self.width == 0 || self.height == 0 {
+            return Err(JErr::Zero)
+        }
+        let n = self.rd.read_u8_err()?
+        if n == 0 {
+            return Err(JErr::Sof("Number of components cannot be zero.".to_string()))
+        }
+        let expected = 8 + 3 * n as u16
+        if length != expected {
+            return Err(
+                JErr::Sof(
+                    format(
+                        "Length of start of frame differs from expected {expected},value is {length}",
+                    ),
+                ),
+            )
+        }
+        if n == 1 {
+            self.input = ColorSpace::Luma
+        }
+        if n == 4 && self.input == ColorSpace::YCbCr {
+            self.input = ColorSpace::Cmyk
+        }
+        self.info_components = n
+        let mut comps: Vec<Component> = Vec::new()
+        for pos in 0..n {
+            let at = self.rd.read_exact(3)?
+            let c = Component::from(&self.rd.data[at..at + 3], pos)?
+            comps.push(c)
+        }
+        self.seen_sof = true
+        let mut h = 1
+        let mut v = 1
+        for c in &comps {
+            h = h.max(c.hs)
+            v = v.max(c.vs)
+        }
+        self.components = comps
+        self.sample_ratio = if h == 1 && v == 1 {
+            Ratio::Same
+        } else if h == 1 && v == 2 {
+            Ratio::V
+        } else if h == 2 && v == 1 {
+            Ratio::H
+        } else if h == 2 && v == 2 {
+            Ratio::HV
+        } else {
+            Ratio::Generic(h, v)
+        }
+        Ok(())
+    }
+    /// `parse_sos`.
+    pub fn parse_sos(&mut self) -> Result<(), JErr> {
+        let ls = self.rd.get_u16_be_err()? as usize
+        let ns = self.rd.read_u8_err()?
+        let mut seen: [i32; 5] = [-1; 5]
+        self.num_scans = ns
+        let smallest = 6 + 2 * ns as usize
+        if ls != smallest {
+            return Err(JErr::Sos(format("Bad SOS length {ls},corrupt jpeg")))
+        }
+        if ns < 1 || ns > 4 {
+            return Err(
+                JErr::Sos(
+                    format(
+                        "Invalid number of components in start of scan {ns}, expected in range 1..5",
+                    ),
+                ),
+            )
+        }
+        if self.info_components == 0 {
+            return Err(
+                JErr::Quoted(
+                    "Error decoding SOF Marker, Number of components cannot be zero.".to_string(),
+                ),
+            )
+        }
+        self.scan_subsampled = false
+        for i in 0..ns as usize {
+            let id = self.rd.read_u8_err()?
+            for s in 0..5 {
+                if seen[s] == id as i32 {
+                    return Err(
+                        JErr::Sof(format("Duplicate ID {id} seen twice in the same component")),
+                    )
+                }
+            }
+            seen[i] = id as i32
+            let y = self.rd.read_u8_err()?
+            let mut j: usize = 0
+            while j < self.info_components as usize {
+                if self.components[j].id == id {
+                    break
+                }
+                j += 1
+            }
+            if j == self.info_components as usize {
+                let ids: Vec<String> = self.components.iter().map(
+                    fn(c) { format("{}", c.id) },
+                ).collect()
+                return Err(
+                    JErr::Sof(
+                        format(
+                            "Invalid component id {id}, expected one one of [{}]",
+                            ids.join(", "),
+                        ),
+                    ),
+                )
+            }
+            let c = &mut self.components[j]
+            c.dc_table = ((y >> 4) & 15) as usize
+            c.ac_table = (y & 15) as usize
+            self.z_order[i] = j
+            if c.vs != 1 || c.hs != 1 {
+                self.scan_subsampled = true
+            }
+        }
+        self.spec_start = self.rd.read_u8_err()?
+        self.spec_end = self.rd.read_u8_err()?
+        let approx = self.rd.read_u8_err()?
+        self.succ_high = approx >> 4
+        if self.spec_end > b'?' {
+            return Err(
+                JErr::Sos(format("Invalid Se parameter {}, range should be 0-63", self.spec_end)),
+            )
+        }
+        if self.spec_start > b'?' {
+            return Err(
+                JErr::Sos(format("Invalid Ss parameter {}, range should be 0-63", self.spec_start)),
+            )
+        }
+        if self.succ_high > 13 {
+            // The crate prints the previous scan's Al here.
+            return Err(
+                JErr::Sos(format("Invalid Ah parameter {}, range should be 0-13", self.succ_low)),
+            )
+        }
+        self.succ_low = approx & 15
+        if self.succ_low > 13 {
+            return Err(
+                JErr::Sos(format("Invalid Al parameter {}, range should be 0-13", self.succ_low)),
+            )
+        }
+        Ok(())
+    }
+    fn parse_app13(&mut self) -> Result<(), JErr> {
+        let mut length = self.rd.get_u16_be() as usize
+        if length < 2 {
+            return Err(JErr::Quoted("Too small APP13 length".to_string()))
+        }
+        length -= 2
+        if length > 14 && self.rd.peek_is(14, b"Photoshop 3.0\0")? {
+            self.rd.skip(14)
+            length -= 14
+            self.rd.peek(length)?
+        }
+        self.rd.skip(length)
+        Ok(())
+    }
+    fn parse_app14(&mut self) -> Result<(), JErr> {
+        let mut length = self.rd.get_u16_be() as usize
+        if length < 2 {
+            return Err(JErr::Quoted("Too small APP14 length".to_string()))
+        }
+        if self.rd.peek_is(5, b"Adobe")? {
+            if length < 14 {
+                return Err(JErr::Quoted("Too short of a length for App14 segment".to_string()))
+            }
+            self.rd.skip(11)
+            let transform = self.rd.read_u8()
+            if transform == 0 {
+                self.input = ColorSpace::Cmyk
+            } else if transform == 1 {
+                self.input = ColorSpace::YCbCr
+            } else if transform == 2 {
+                self.input = ColorSpace::Ycck
+            } else {
+                return Err(JErr::Quoted(format("Unknown Adobe colorspace {transform}")))
+            }
+            length = length.saturating_sub(14)
+        } else {
+            length = length.saturating_sub(2)
+        }
+        self.rd.skip(length)
+        Ok(())
+    }
+    fn parse_app1(&mut self) -> Result<(), JErr> {
+        let xmp: &[u8] = b"http://ns.adobe.com/xap/1.0/\0"
+        let ext: &[u8] = b"http://ns.adobe.com/xmp/extension/\0"
+        let mut length = self.rd.get_u16_be() as usize
+        if length < 2 {
+            return Err(JErr::Quoted("Too small app1 length".to_string()))
+        }
+        length -= 2
+        if length > 6 && self.rd.peek_is(6, b"Exif\0\0")? {
+            self.rd.skip(6)
+            length -= 6
+            self.rd.peek(length)?
+        } else if length > xmp.len() && self.rd.peek_is(xmp.len(), xmp)? {
+            self.rd.skip(xmp.len())
+            length -= xmp.len()
+            self.rd.peek(length)?
+        } else if length > ext.len() && self.rd.peek_is(ext.len(), ext)? {
+            self.rd.skip(ext.len())
+            length -= ext.len()
+            if length < 40 {
+                return Err(JErr::Quoted("Too small Extended XMP segment".to_string()))
+            }
+            self.rd.peek(40)?
+            // `peek_at(40, length - 40)`.
+            let left = self.rd.avail().saturating_sub(40)
+            if left < length - 40 {
+                return Err(JErr::Io(left, length - 40))
+            }
+        }
+        self.rd.skip(length)
+        Ok(())
+    }
+    fn parse_app2(&mut self) -> Result<(), JErr> {
+        let hdr: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0"
+        let mut length = self.rd.get_u16_be() as usize
+        if length < 2 {
+            return Err(JErr::Quoted("Too small app2 segment".to_string()))
+        }
+        length -= 2
+        if length > 14 && self.rd.peek_is(12, b"ICC_PROFILE\0")? {
+            length -= 12
+            self.rd.skip(12)
+            let _ = self.rd.read_u8()
+            let _ = self.rd.read_u8()
+            length -= 2
+            self.rd.peek(length)?
+        } else if length > hdr.len() && self.rd.peek_is(hdr.len(), hdr)? {
+            length -= hdr.len()
+            self.rd.skip(hdr.len())
+            if length == 4 {
+                let _ = self.rd.get_u16_be()
+                let _ = self.rd.get_u16_be()
+                length -= 4
+            } else if length > 4 {
+                self.rd.peek(length)?
+                self.rd.skip(length)
+                length = 0
+            }
+        } else if length > 4 && self.rd.peek_is(4, b"MPF\0")? {
+            length -= 4
+            self.rd.skip(4)
+            self.rd.peek(length)?
+            self.rd.skip(length)
+            length = 0
+        }
+        self.rd.skip(length)
+        Ok(())
+    }
+    /// `setup_component_params`.
+    pub fn setup_component_params(&mut self) -> Result<(), JErr> {
+        if self.components.len() == 3 && self.input == ColorSpace::Cmyk {
+            self.input = ColorSpace::Rgb
+        }
+        let w = self.width as usize
+        let h = self.height as usize
+        for c in &mut self.components {
+            self.h_max = self.h_max.max(c.hs)
+            self.v_max = self.v_max.max(c.vs)
+            let mcu_w = self.h_max * 8
+            let mcu_h = self.v_max * 8
+            self.mcu_x = (w + mcu_w - 1) / mcu_w
+            self.mcu_y = (h + mcu_h - 1) / mcu_h
+            if self.h_max != 1 || self.v_max != 1 {
+                self.is_interleaved = true
+            }
+            let Some(qt) = self.qt_tables[c.qt_number as usize] else {
+                return Err(JErr::Dqt(format("No quantization table for component {}", c.id_name())))
+            }
+            c.qt = qt
+            c.width_stride *= self.mcu_x * 8
+        }
+        let mut fix_bug = false
+        for c in &self.components {
+            if c.cid == 0 {
+                if c.hs == 2 || c.vs == 2 {
+                    fix_bug = true
+                }
+                break
+            }
+        }
+        if fix_bug {
+            for c in &mut self.components {
+                if c.cid != 0 && (c.hs != 1 || c.vs != 1) {
+                    c.fix = 2
+                }
+            }
+        }
+        if self.is_mjpeg {
+            self.fill_mjpeg_tables()
+        }
+        if self.input.num_components() > self.components.len() {
+            if self.input == ColorSpace::Ycck {
+                self.input = ColorSpace::YCbCr
+            } else if self.components.len() > 0 {
+                self.input = ColorSpace::MultiBand(self.components.len() as u32)
+            }
+        }
+        Ok(())
+    }
+    fn fill_mjpeg_tables(&mut self) {
+        if self.dc_tables[0].is_none() {
+            let c: [u8; 17] = [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+            let v: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            self.dc_tables[0] = Some(HuffmanTable::from_parts(&c, &v, true))
+        }
+        if self.dc_tables[1].is_none() {
+            let c: [u8; 17] = [0, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+            let v: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            self.dc_tables[1] = Some(HuffmanTable::from_parts(&c, &v, true))
+        }
+        if self.ac_tables[0].is_none() {
+            let c: [u8; 17] = [0, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+            self.ac_tables[0] = Some(HuffmanTable::from_parts(&c, &MJPEG_AC0, false))
+        }
+        if self.ac_tables[1].is_none() {
+            let c: [u8; 17] = [0, 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+            self.ac_tables[1] = Some(HuffmanTable::from_parts(&c, &MJPEG_AC1, false))
+        }
+    }
+    /// `set_upsampling`.
+    pub fn set_upsampling(&mut self) {
+        if self.h_max == self.v_max && self.h_max == 1 {
+            return
+        }
+        for c in &mut self.components {
+            let hs = self.h_max / c.hs
+            let vs = self.v_max / c.vs
+            if hs == 1 && vs == 1 {
+                c.ratio = Ratio::Same
+                c.up = Up::NoOp
+            } else if hs == 2 && vs == 1 {
+                c.ratio = Ratio::H
+                c.up = Up::H
+            } else if hs == 1 && vs == 2 {
+                c.ratio = Ratio::V
+                c.up = Up::V
+            } else if hs == 2 && vs == 2 {
+                c.ratio = Ratio::HV
+                c.up = Up::HV
+            } else {
+                c.ratio = Ratio::Generic(hs, vs)
+                c.up = Up::Generic
+            }
+            c.setup_upsample_scanline()
+        }
+    }
+    /// `reset_params`: a "subsampled" grayscale image decoded as 1x1.
+    pub fn reset_params(&mut self) {
+        self.h_max = 1
+        self.v_max = 1
+        self.sample_ratio = Ratio::Same
+        self.is_interleaved = false
+        let w = self.width as usize
+        let c = &mut self.components[0]
+        c.vs = 1
+        c.width_stride = (w + 7) / 8 * 8
+        c.hs = 1
+    }
+}
+
+const MJPEG_AC0: [u8; 162] = [
+    1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35,
+    66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40,
+    41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89,
+    90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132,
+    133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165,
+    166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198,
+    199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230,
+    231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250,
+]
+
+const MJPEG_AC1: [u8; 162] = [
+    0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161,
+    177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26,
+    38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87,
+    88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130,
+    131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163,
+    164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196,
+    197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229,
+    230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250,
+]
+
+fn to_image_error(e: JErr) -> ImageError {
+    if let JErr::Limits = e {
+        return ImageError::Limits(LimitKind::InsufficientMemory)
+    }
+    ImageError::decoding(ImageFormat::Jpeg, &e.text())
+}
+
+/// Decode a JPEG as `image::load_from_memory` does, under `limits`.
+pub fn decode(data: &[u8], limits: &Limits) -> Result<DynamicImage, ImageError> {
+    let mut d = Jpeg::new(data)
+    d.decode_headers().map_err(to_image_error)?
+    let w = d.width as u32
+    let h = d.height as u32
+    let luma = d.input == ColorSpace::Luma
+    let rgb_in = d.input == ColorSpace::Rgb
+    let bpp: u64 = if luma {
+        1
+    } else {
+        3
+    }
+    // `limits.reserve(total_bytes)`, then `set_limits` → `check_dimensions`.
+    let total = w as u64 * h as u64 * bpp
+    if let Some(max) = limits.max_alloc {
+        if max < total {
+            return Err(ImageError::Limits(LimitKind::InsufficientMemory))
+        }
+    }
+    if let Some(mw) = limits.max_image_width {
+        if w > mw {
+            return Err(ImageError::Limits(LimitKind::Dimension))
+        }
+    }
+    if let Some(mh) = limits.max_image_height {
+        if h > mh {
+            return Err(ImageError::Limits(LimitKind::Dimension))
+        }
+    }
+    if let Some(max) = limits.max_alloc {
+        d.alloc_left = max - total
+    }
+    d.out = if luma {
+        ColorSpace::Luma
+    } else {
+        ColorSpace::Rgb
+    }
+    let mut pixels = pkg::jpeg::scan::Pixels::new(total as usize)
+    let r = if d.is_progressive {
+        d.decode_progressive(&mut pixels)
+    } else {
+        d.decode_baseline(&mut pixels)
+    }
+    r.map_err(to_image_error)?
+    let img = Img8 { width: w, height: h, data: pixels.finish() }
+    let _ = rgb_in
+    if luma {
+        Ok(DynamicImage::L8(img))
+    } else {
+        Ok(DynamicImage::Rgb8(img))
+    }
+}

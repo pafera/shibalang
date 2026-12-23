@@ -1,0 +1,59 @@
+// `W0008` `for_range`: a step right before each `continue` is the `for`'s own.
+fn odd_sum(values: &[i64], limit: usize) -> i64 {
+    let mut sum = 0
+    let mut index = 0
+    while index < limit {
+//~ W0008 5:11
+//~ fix: for index in 0..
+        if values[index] % 2 == 0 {
+            index += 1
+            continue
+        }
+        sum += values[index]
+        index += 1
+    }
+    sum
+}
+
+// Not rewritten: this `continue` skips the step, so the loop never ends
+// once it is taken.
+fn stuck(values: &[i64]) -> i64 {
+    let mut sum = 0
+    let mut index = 0
+    while index < values.len() {
+        if values[index] < 0 {
+            return sum
+        }
+        if values[index] == 0 {
+            continue
+        }
+        sum += values[index]
+        index += 1
+    }
+    sum
+}
+
+// Not rewritten: the step before `continue` belongs to an inner loop.
+fn nested(rows: &[i64]) -> i64 {
+    let mut total = 0
+    let mut row = 0
+    while row < rows.len() {
+        let mut col = 0
+        loop {
+            if col > 3 {
+                break
+            }
+            col += 1
+            row += 1
+            continue
+        }
+        total += col
+        row += 1
+    }
+    total
+}
+
+fn main() {
+    let values = [1, 2, 3, -1]
+    println("{} {} {}", odd_sum(&values, 3), stuck(&values), nested(&values))
+}

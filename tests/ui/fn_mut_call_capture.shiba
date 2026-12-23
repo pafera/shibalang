@@ -1,0 +1,32 @@
+// Calling a captured `FnMut` writes it, so the closure is `FnMut`.
+fn fnf<F>(f: F) -> i64 where F: Fn() -> i64 {
+    f() + f()
+}
+
+fn plain<F>(f: F) -> i64 where F: FnMut() -> i64 {
+    fnf(fn() { f() })
+//~ E0744 7:5
+}
+
+fn both<F>(f: F) where F: Fn() + Sync {
+    f()
+}
+
+fn race<F>(f: F) where F: FnMut() + Sync {
+    both(fn() { f() })
+//~ E0744 16:5
+}
+
+fn main() {
+    let mut t = 0
+    let mut v: Vec<i64> = Vec::new()
+    println("{} {}", plain(fn() {
+        t += 1
+        t
+    }), {
+        race(fn() {
+            v.push(1)
+        })
+        v.len()
+    })
+}

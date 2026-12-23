@@ -1,0 +1,3 @@
+fn call<T, F: Fn(T) -> &'static str>(t: T, f: F) -> &'static str { f(t) }
+fn id(x: &str) -> &str { x }
+fn main() { let s = String::from("zz"); let r = call(s.as_str(), id); drop(s); println("{r}") }

@@ -1,0 +1,31 @@
+//! stdout:
+//! 3 3 7
+// `dyn Send + T` is `dyn T + Send`.
+trait T {
+    fn a(&self) -> i64
+}
+
+impl dyn Send + T {
+    fn b(&self) -> i64 {
+        self.a() + 1
+    }
+}
+
+struct S
+
+impl T for S {
+    fn a(&self) -> i64 {
+        2
+    }
+}
+
+// `impl dyn Send + T` is `+ 'static`, so `b` needs it (rustc E0521).
+fn call(x: &(dyn Send + T + 'static)) -> i64 {
+    x.b()
+}
+
+fn main() {
+    let r: &(dyn T + Send) = &S
+    let b: Box<dyn Sync + Send + T> = Box::new(S)
+    println("{} {} {}", r.b(), call(r), b.a() + 5)
+}

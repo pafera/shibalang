@@ -1,0 +1,75 @@
+// An impl must have the associated types its trait's supertraits bind.
+use std::ops::Add
+
+struct F<'a>(&'a str)
+
+impl<'a> Add for F<'a> {
+    type Output = F<'static>
+    fn add(self, _o: F<'a>) -> F<'static> {
+        F("s")
+    }
+}
+
+trait Cat: Add<Output = Self> {}
+
+impl<'a> Cat for F<'a> {}
+//~ E0744 15:18
+
+struct W<T>(T)
+
+impl<T> Add for W<T> where T: Add {
+    type Output = W<T::Output>
+    fn add(self, o: W<T>) -> W<T::Output> {
+        W(self.0 + o.0)
+    }
+}
+
+trait Num: Add<Output = Self> {}
+
+impl<T> Num for W<T> where T: Add {}
+//~ E0744 29:17
+
+trait Src {
+    type It
+    fn it(&self) -> Self::It
+}
+
+trait StrSrc: Src<It = &'static str> {}
+
+impl<'a> Src for F<'a> {
+    type It = &'a str
+    fn it(&self) -> &'a str {
+        "a"
+    }
+}
+
+impl<'a> StrSrc for F<'a> {}
+//~ E0744 46:21
+
+#[derive(Clone, Copy)]
+struct B(i64)
+
+impl Add for B {
+    type Output = String
+    fn add(self, o: B) -> String {
+        "x"
+    }
+}
+
+trait Sum: Copy + Add<Output = Self> {}
+
+impl Sum for B {}
+//~ E0744 61:14
+
+fn f<T>(a: T, b: T) -> T where T: Sum {
+    a + b
+}
+
+fn main() {
+    println("{}", f(B(1), B(2)).0)
+}
+
+trait Whole: Copy + Add<Output = Self> {}
+
+impl<T> Whole for T where T: Copy + Add {}
+//~ E0744 74:19

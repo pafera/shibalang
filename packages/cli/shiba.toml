@@ -1,0 +1,5 @@
+[package]
+name = "cli"
+version = "0.1.0"
+description = "table-driven command-line argument parsing, clap-compatible errors and help"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

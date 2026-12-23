@@ -1,0 +1,28 @@
+//! stdout:
+//! written
+//! drop 2
+//! exit: 0
+// A write through a raw pointer drops nothing, also when the pointer is the
+// first field of a user type that happens to be called `Box`.
+struct Noisy {
+    id: i32
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct Box {
+    pointer: *mut Noisy
+}
+
+fn main() {
+    let mut a = Noisy { id: 1 }
+    let holder = Box { pointer: &mut a as *mut Noisy }
+    unsafe {
+        *holder.pointer = Noisy { id: 2 }
+    }
+    println("written")
+}

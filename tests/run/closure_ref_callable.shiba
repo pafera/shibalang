@@ -1,0 +1,36 @@
+//! stdout:
+//! 103
+//! 10
+//! 30
+//! 15
+//! exit: 0
+use std::boxed::Box
+
+// A visitor threaded through a `&mut F` is called as the closure is.
+fn visit_twice<F>(visit: &mut F) -> i32 where F: FnMut(i32) -> i32 {
+    let first = visit(1)
+    let second = visit(2)
+    first * 100 + second
+}
+
+fn main() {
+    let mut n = 0
+    let mut f = move fn(x: i32) -> i32 {
+        n += x
+        n
+    }
+    println("{}", visit_twice(&mut f))
+    // A `move` closure boxed as a trait object is called twice.
+    let mut g = move fn(x: i32) -> i32 {
+        n += x
+        n
+    }
+    let mut boxed: Box<dyn FnMut(i32) -> i32> = Box::new(g)
+    println("{}", boxed(10))
+    println("{}", boxed(20))
+    // A shared reference to an `Fn` closure calls it too.
+    let k = 3
+    let h = fn(x: i32) -> i32 { x * k }
+    let r = &h
+    println("{}", r(5))
+}

@@ -1,0 +1,216 @@
+use std::boxed::Box
+use std::clone::Clone
+use std::cmp::PartialEq
+use std::convert::AsRef
+use std::convert::From
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::ops::Deref
+use std::panic::panic
+use std::rc::Rc
+use std::string::String
+use std::sync::Arc
+use std::vec::Vec
+
+/// A cheap view of `self` as `&B` that hashes and compares like the value:
+/// `String` borrows as `str`, `Vec<T>` as `[T]`. A generic lookup writes
+/// `K: Borrow<Q>` to take either the owned key or the borrowed one.
+/// `#[not_prelude]`: as in Rust, `.borrow()` resolves here only where
+/// `Borrow` is imported, so `rc.borrow()` stays `RefCell::borrow`.
+#[not_prelude]
+pub trait Borrow<B> where B: ?Sized {
+    /// The view.
+    fn borrow(&self) -> &B
+}
+
+impl<T> Borrow<T> for T where T: ?Sized {
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T> Borrow<T> for &T where T: ?Sized {
+    fn borrow(&self) -> &T {
+        *self
+    }
+}
+
+impl<T> Borrow<T> for &mut T where T: ?Sized {
+    fn borrow(&self) -> &T {
+        *self
+    }
+}
+
+impl Borrow<str> for String {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl<T> Borrow<[T]> for Vec<T> {
+    fn borrow(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T, const N: usize> Borrow<[T]> for [T; N] {
+    fn borrow(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> Borrow<T> for Box<T> where T: ?Sized {
+    fn borrow(&self) -> &T {
+        self.deref()
+    }
+}
+
+impl<T> Borrow<T> for Rc<T> where T: ?Sized {
+    fn borrow(&self) -> &T {
+        self.deref()
+    }
+}
+
+impl<T> Borrow<T> for Arc<T> where T: ?Sized {
+    fn borrow(&self) -> &T {
+        self.deref()
+    }
+}
+
+/// Rust's `ToOwned`: the owned form of a borrowed value.
+#[not_prelude]
+pub trait ToOwned {
+    type Owned: Borrow<Self>
+    fn to_owned(&self) -> Self::Owned
+}
+
+impl ToOwned for str {
+    type Owned = String
+    fn to_owned(&self) -> String {
+        String::from(self)
+    }
+}
+
+impl<T> ToOwned for [T] where T: Clone {
+    type Owned = Vec<T>
+    fn to_owned(&self) -> Vec<T> {
+        self.to_vec()
+    }
+}
+
+impl<T> ToOwned for T where T: Clone {
+    type Owned = T
+    fn to_owned(&self) -> T {
+        self.clone()
+    }
+}
+
+/// A value borrowed until it has to be owned.
+#[not_prelude]
+pub enum Cow<'a, B> where B: ?Sized + ToOwned {
+    Borrowed(&'a B)
+    Owned(B::Owned)
+}
+
+impl<'a, B> Cow<'a, B> where B: ?Sized + ToOwned {
+    /// The owned value, cloning a borrowed one.
+    pub fn into_owned(self) -> B::Owned {
+        match self {
+            Cow::Borrowed(value) => value.to_owned()
+            Cow::Owned(value) => value
+        }
+    }
+    /// The owned value in place, cloning a borrowed one first.
+    pub fn to_mut(&mut self) -> &mut B::Owned {
+        if let Cow::Borrowed(value) = *self {
+            *self = Cow::Owned(value.to_owned())
+        }
+        match self {
+            Cow::Borrowed(_) => panic("unreachable")
+            Cow::Owned(value) => value
+        }
+    }
+}
+
+impl<'a, B> Deref for Cow<'a, B> where B: ?Sized + ToOwned {
+    type Target = B
+    fn deref(&self) -> &B {
+        match self {
+            Cow::Borrowed(value) => value
+            Cow::Owned(value) => value.borrow()
+        }
+    }
+}
+
+impl<'a, B> AsRef<B> for Cow<'a, B> where B: ?Sized + ToOwned {
+    fn as_ref(&self) -> &B {
+        self.deref()
+    }
+}
+
+impl<'a, B> Clone for Cow<'a, B> where B: ?Sized + ToOwned {
+    fn clone(&self) -> Cow<'a, B> {
+        match *self {
+            Cow::Borrowed(value) => Cow::Borrowed(value)
+            Cow::Owned(ref value) => {
+                let view: &B = value.borrow()
+                Cow::Owned(view.to_owned())
+            }
+        }
+    }
+}
+
+impl<'a, B> Display for Cow<'a, B> where B: ?Sized + ToOwned + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.deref().fmt(formatter)
+    }
+}
+
+impl<'a, B> Debug for Cow<'a, B> where B: ?Sized + ToOwned + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        self.deref().fmt(formatter)
+    }
+}
+
+impl<'a, 'b, B> PartialEq<Cow<'b, B>> for Cow<'a, B> where B: ?Sized + ToOwned + PartialEq<B> {
+    fn eq(&self, other: &Cow<'b, B>) -> bool {
+        self.deref() == other.deref()
+    }
+}
+
+impl<'a, 'b> PartialEq<&'b str> for Cow<'a, str> {
+    fn eq(&self, other: &&'b str) -> bool {
+        self.deref() == *other
+    }
+}
+
+impl<'a> From<&'a str> for Cow<'a, str> {
+    fn from(value: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(value)
+    }
+}
+
+impl<'a> From<String> for Cow<'a, str> {
+    fn from(value: String) -> Cow<'a, str> {
+        Cow::Owned(value)
+    }
+}
+
+impl<'a> From<&'a String> for Cow<'a, str> {
+    fn from(value: &'a String) -> Cow<'a, str> {
+        Cow::Borrowed(value.as_str())
+    }
+}
+
+impl<'a, T> From<&'a [T]> for Cow<'a, [T]> where T: Clone {
+    fn from(value: &'a [T]) -> Cow<'a, [T]> {
+        Cow::Borrowed(value)
+    }
+}
+
+impl<'a, T> From<Vec<T>> for Cow<'a, [T]> where T: Clone {
+    fn from(value: Vec<T>) -> Cow<'a, [T]> {
+        Cow::Owned(value)
+    }
+}

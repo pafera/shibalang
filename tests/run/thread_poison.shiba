@@ -1,0 +1,20 @@
+//! stdout:
+//! joined false
+//! exit: 134
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::sync::Mutex
+use std::thread
+
+// A thread panicked while holding the lock, so locking it again panics.
+fn main() {
+    let shared = Arc::new(Mutex::new(0))
+    let inner = shared.clone()
+    let holder = thread::spawn(move fn() -> i32 {
+        let mut guard = inner.get().lock()
+        *guard.value_mut() = 1
+        panic("half done")
+    })
+    println("joined {}", holder.join().is_ok())
+    let guard = shared.get().lock() //~ P0008 here
+    println("unreachable {}", *guard.value())
+}

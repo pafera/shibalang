@@ -1,0 +1,8 @@
+fn twice() {
+}
+
+fn twice() { //~ E0404 4:1
+}
+
+fn main() {
+}

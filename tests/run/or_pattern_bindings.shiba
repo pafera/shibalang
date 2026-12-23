@@ -1,0 +1,87 @@
+//! stdout:
+//! 3 5
+//! 9 7 0
+//! 4 9
+//! chain else
+//! [1, 2]
+//! 3 None
+//! got b
+//! drop b
+//! after
+//! bound err
+//! drop err
+//! exit: 0
+// An or-pattern binds from the alternative that matched.
+struct D { name: String }
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+const fn first(r: Result<i32, i32>) -> i32 {
+    match r {
+        Ok(n) | Err(n) => n
+    }
+}
+
+const fn big(t: (Option<i32>, Option<i32>)) -> i32 {
+    match t {
+        (Some(n), _) | (_, Some(n)) if n > 5 => n
+        _ => 0
+    }
+}
+
+const X: i32 = first(Err(4))
+const Y: i32 = big((Some(1), Some(9)))
+
+fn value(r: Result<i64, i64>) -> i64 {
+    match r {
+        Ok(n) | Err(n) => n
+    }
+}
+
+fn pick(t: (Option<i32>, Option<i32>)) -> i32 {
+    match t {
+        (Some(n), _) | (_, Some(n)) if n > 5 => n
+        _ => 0
+    }
+}
+
+fn main() {
+    println("{} {}", value(Ok(3)), value(Err(5)))
+    println("{} {} {}", pick((Some(1), Some(9))), pick((Some(7), Some(1))), pick((None, None)))
+    println("{} {}", X, Y)
+    let t = (Some(1), Some(9))
+    // A let-chain does not retry the other alternative.
+    if let (Some(x), _) | (_, Some(x)) = t && x > 5 {
+        println("chain {}", x)
+    } else {
+        println("chain else")
+    }
+    // A let-chain's condition is not a match guard.
+    let mut v = Some(vec![1])
+    if let Some(ref mut x) = v && {
+        x.push(2)
+        true
+    } {
+        println("{:?}", x)
+    }
+    let mut k = Some(3)
+    if let Some(n) = k && {
+        k = None
+        true
+    } {
+        println("{} {:?}", n, k)
+    }
+    let pair = (None, Some(D { name: "b".to_string() }))
+    match pair {
+        (Some(d), _) | (_, Some(d)) => println("got {}", d.name)
+        _ => println("none")
+    }
+    println("after")
+    let res: Result<D, D> = Err(D { name: "err".to_string() })
+    let Ok(d) | Err(d) = res
+    println("bound {}", d.name)
+}

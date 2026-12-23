@@ -1,0 +1,9 @@
+fn r1<'b>(v: &'b [String]) -> &'static String { let u = vec![&v[0]]; u.iter().copied().max().unwrap() }
+fn r2<'b>(v: &'b [String]) -> &'static String { let u = v.iter().collect::<Vec<_>>(); let m = u.iter().copied().max(); m.unwrap() }
+fn r3<'b>(v: &'b [String]) -> Option<&'static String> { let u = v.iter().collect::<Vec<&String>>(); u.iter().copied().max() }
+fn r4() -> usize { let w = vec![String::from("a")]; let u = w.iter().collect::<Vec<_>>(); let m = u.iter().copied().max(); drop(w); m.unwrap().len() }
+fn r5() -> usize { let w = vec![String::from("a")]; let mut o = None; { let u = w.iter().map(fn(x) { x.as_str() }).collect::<Vec<_>>(); o = u.iter().copied().max() }; drop(w); o.unwrap().len() }
+fn r6() -> usize { let w = String::from("a"); let u: Vec<&str> = Some(w.as_str()).map(str::trim).into_iter().collect(); let m = u.iter().copied().max(); drop(w); m.unwrap().len() }
+fn r7<'a, 'b>(v: &'b [&str], w: &'a str) -> Vec<&'a str> { v.iter().copied().collect() }
+fn r8<'b>(v: &'b [String]) -> Vec<&'static String> { let u: Vec<&String> = Some(&v[0]).into_iter().collect(); u.iter().copied().filter(fn(x) { x.len() > 1 }).collect() }
+fn main() {}

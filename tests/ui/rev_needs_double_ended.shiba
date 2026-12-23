@@ -1,0 +1,5 @@
+// `rev` needs `DoubleEndedIterator`, and a `&str` pattern is never
+// double-ended (Rust's `Split<&str>` has no `DoubleEndedIterator` either).
+fn main() {
+    "a b".split("b").rev().into_vec() //~ E0744 4:22
+}

@@ -1,0 +1,6 @@
+fn main() {
+    let d = Duration::from_secs(1) //~ W0006 2:13
+    //~ fix: use std::time::Duration
+    //~ fix-ok
+    println("{}", d.as_secs())
+}

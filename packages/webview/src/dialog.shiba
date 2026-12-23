@@ -1,0 +1,141 @@
+//! Native open/save panels and alerts.
+//!
+//! A call blocks until the user answers: on the main thread it runs the
+//! panel inline in a nested run loop, off it the `App` methods dispatch
+//! there and wait. `None` is a cancel. Enter confirms a panel, and in an
+//! alert it presses the button at the caller's `default` index — the C side
+//! gives that button the "\r" key equivalent AppKit treats as its default
+//! and every other button "". No live panel is driven from a test (it
+//! would wait for a person), so the answer shaping — newline-joined
+//! paths, the pressed label — is the pure part kept here.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+/// What an open panel may choose. `file_extensions` restricts files (not
+/// directories) to those extensions, without a leading dot; empty means any.
+pub struct OpenDialogSpec {
+    pub title: Option<String>
+    pub directory: Option<String>
+    pub can_choose_files: bool
+    pub can_choose_directories: bool
+    pub allows_multiple_selection: bool
+    pub file_extensions: Vec<String>
+}
+
+/// The first buffer an open/save panel answer is read into: 64 KiB, so a
+/// realistic answer (even thousands of chosen paths) fits without a retry.
+/// A still-larger answer is re-encoded from the C side's retained full copy
+/// (`shiba_wv_dialog_last_answer`), never by showing a second panel.
+pub const PANEL_BUFFER: usize = 65536
+
+/// The largest buffer an open/save panel answer may grow to: 4 MiB. An
+/// answer needing more is an error, never a truncated answer passed off
+/// as success.
+pub const PANEL_MAX: usize = 4194304
+
+/// What one sizing step of a panel answer needs next: the answer fits,
+/// a bigger buffer must be allocated and the retained answer re-encoded
+/// into it, or it is past the cap and the call is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelStep {
+    /// `need` (including the NUL) fits the buffer it was measured against.
+    Fits
+    /// Grow the buffer to `need` bytes and re-encode the retained answer.
+    Grow(usize)
+    /// Past `PANEL_MAX`: an error, never a cut answer.
+    TooBig
+}
+
+/// Decide one sizing step from the needed length `need` (including the
+/// NUL) a panel encode just reported. Pure, so the grow/retry decisions
+/// are pinned headlessly: fits → use the buffer; larger but at most
+/// `PANEL_MAX` → grow to `need` and re-encode the retained answer from
+/// C (never a second modal panel); larger still → `TooBig`.
+pub fn panel_step(need: usize, cap: usize) -> PanelStep {
+    if need <= cap {
+        PanelStep::Fits
+    } else if need <= PANEL_MAX {
+        PanelStep::Grow(need)
+    } else {
+        PanelStep::TooBig
+    }
+}
+
+/// Whether a dialog runs inline on the calling thread or is dispatched to
+/// the main thread (see `dialog_route`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogRoute {
+    /// Already on the main thread: run the panel inline there.
+    Inline
+    /// Anywhere else: dispatch to the main thread and wait.
+    Dispatch
+}
+
+/// Which way a dialog runs, from whether the caller is on the main thread:
+/// there the panel runs inline (queueing to itself and then blocking would
+/// deadlock, since the caller is the thread that must run the job); anywhere
+/// else the job is dispatched to the main thread and the caller waits.
+/// Pure, so the branch choice is pinned headlessly; `App` asks C's
+/// `shiba_wv_is_main_thread` for the fact and routes through this, the
+/// single source of truth for the decision.
+pub fn dialog_route(on_main: bool) -> DialogRoute {
+    if on_main {
+        DialogRoute::Inline
+    } else {
+        DialogRoute::Dispatch
+    }
+}
+
+/// The extensions as one comma-separated string ("" for none), the form the
+/// C side splits back apart.
+pub fn extensions_text(spec: &OpenDialogSpec) -> String {
+    let mut out = String::new()
+    let mut at = 0
+    while at < spec.file_extensions.len() {
+        if at > 0 {
+            out.push(',')
+        }
+        out.push_str(&spec.file_extensions[at])
+        at += 1
+    }
+    out
+}
+
+/// Split newline-joined paths (the panel answer's form) back into paths.
+/// `""` is a cancel's answer, which is no paths.
+pub fn split_paths(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new()
+    if text.is_empty() {
+        return out
+    }
+    let mut parts = text.split('\n')
+    while let Some(part) = parts.next() {
+        out.push(String::from(part))
+    }
+    out
+}
+
+/// The pressed button's label, or `None` when the alert was dismissed with
+/// no button (no button is the default, so Enter presses nothing and only a
+/// click dismisses).
+pub fn pressed_label(buttons: &[String], index: i32) -> Option<String> {
+    if index < 0 || index as usize >= buttons.len() {
+        return None
+    }
+    Some(buttons[index as usize].clone())
+}
+
+/// The button labels newline-joined, the form the C side splits back apart.
+pub fn buttons_text(buttons: &[String]) -> String {
+    let mut out = String::new()
+    let mut at = 0
+    while at < buttons.len() {
+        if at > 0 {
+            out.push('\n')
+        }
+        out.push_str(&buttons[at])
+        at += 1
+    }
+    out
+}

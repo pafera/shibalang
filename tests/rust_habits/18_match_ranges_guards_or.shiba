@@ -1,0 +1,16 @@
+//! stdout:
+//! odd
+//! exit: 0
+
+fn c(n: i32) -> &'static str {
+    match n {
+        i32::MIN..=-1 => "neg",
+        0 => "zero",
+        1 | 2 => "small",
+        x if x % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+fn main() {
+    println!("{}", c(5));
+}

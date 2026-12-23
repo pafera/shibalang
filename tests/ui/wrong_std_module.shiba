@@ -1,0 +1,8 @@
+// A member of the wrong `std` module names the module that holds it:
+// `stderr_fd` is `std::io`'s, not `std::env`'s.
+use std::env
+
+fn main() {
+    let fd = env::stderr_fd() //~ E0409 6:19
+    println("{fd}")
+}

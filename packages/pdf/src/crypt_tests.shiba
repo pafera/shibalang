@@ -1,0 +1,981 @@
+// ! Known-answer tests for the primitives: MD5 (RFC 1321), RC4 (RFC 6229 and
+// ! lopdf's `rc4_works`), AES (FIPS-197, SP 800-38A CBC), SHA-384 (FIPS 180-4).
+use std::fs
+use std::json
+use std::time::Instant
+
+use digest::sha256::sha256
+use digest::sha512::sha384
+use digest::to_hex
+
+use pkg::Dictionary
+use pkg::Document
+use pkg::Error
+use pkg::ExtractError
+use pkg::Object
+use pkg::algorithms::PasswordAlgorithm
+use pkg::crypt::CryptFilter
+use pkg::crypt::DecryptionError
+use pkg::crypto::aes::Aes128
+use pkg::crypto::aes::Aes256
+use pkg::crypto::aes::Cipher
+use pkg::crypto::aes::cbc_decrypt
+use pkg::crypto::aes::cbc_encrypt
+use pkg::crypto::md5::Md5
+use pkg::crypto::md5::md5
+use pkg::crypto::rc4::Rc4
+use pkg::extract_text_by_pages
+
+fn unhex_or_empty(text: &str) -> Vec<u8> {
+    unhex(text)
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let b = text.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < b.len() {
+        let hi = (b[i] as char).to_digit(16).unwrap()
+        let lo = (b[i + 1] as char).to_digit(16).unwrap()
+        out.push((hi * 16 + lo) as u8)
+        i += 2
+    }
+    out
+}
+
+#[test]
+fn md5_rfc_1321_suite() {
+    let cases = [
+        ("", "d41d8cd98f00b204e9800998ecf8427e"),
+        ("a", "0cc175b9c0f1b6a831c399e269772661"),
+        ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+        ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+        ("abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"),
+        (
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+            "d174ab98d277d9f5a5611c2c9f419d9f",
+        ),
+        (
+            "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+            "57edf4a22be3c955ac49da2e2107b67a",
+        ),
+    ]
+    for (input, want) in cases {
+        assert_eq(to_hex(&md5(input.as_bytes())), want.to_string())
+        let mut h = Md5::new()
+        for b in input.as_bytes() {
+            h.update(&[*b])
+        }
+        assert_eq(to_hex(&h.finish()), want.to_string())
+    }
+}
+
+#[test]
+fn rc4_works() {
+    let cases = [("Key", "Plaintext", "BBF316E8D940AF0AD3"), ("Wiki", "pedia", "1021BF0420")]
+    for (key, plain, cipher) in cases {
+        let got = Rc4::new(key.as_bytes()).decrypt(unhex(cipher).as_slice())
+        assert_eq(got, plain.as_bytes().to_vec())
+    }
+}
+
+#[test]
+fn rc4_rfc_6229_subset() {
+    // Key 0x0102030405 (40 bits): key stream offsets 0 and 16.
+    let stream = Rc4::new(unhex("0102030405").as_slice()).decrypt(&[0u8; 32])
+    assert_eq(to_hex(stream.slice(0, 16)), "b2396305f03dc027ccc3524a0a1118a8".to_string())
+    assert_eq(to_hex(stream.slice(16, 32)), "6982944f18fc82d589c403a47a0d0919".to_string())
+    // Key 0x0102030405060708090a0b0c0d0e0f10 (128 bits): offset 0.
+    let stream = Rc4::new(unhex("0102030405060708090a0b0c0d0e0f10").as_slice()).decrypt(&[0u8; 16])
+    assert_eq(to_hex(stream.as_slice()), "9ac7cc9a609d1ef7b2932899cde41b97".to_string())
+}
+
+#[test]
+fn aes_fips_197() {
+    let pt = unhex("00112233445566778899aabbccddeeff")
+    let mut k16: [u8; 16] = [0; 16]
+    let mut k32: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        k32[i] = i as u8
+        if i < 16 {
+            k16[i] = i as u8
+        }
+    }
+    let mut block = pt.clone()
+    let a = Aes128::new(&k16)
+    a.encrypt4(block.as_mut_slice())
+    assert_eq(to_hex(block.as_slice()), "69c4e0d86a7b0430d8cdb78070b4c55a".to_string())
+    a.decrypt4(block.as_mut_slice())
+    assert_eq(block, pt)
+    let b = Aes256::new(&k32)
+    b.encrypt4(block.as_mut_slice())
+    assert_eq(to_hex(block.as_slice()), "8ea2b7ca516745bfeafc49904b496089".to_string())
+    b.decrypt4(block.as_mut_slice())
+    assert_eq(block, pt)
+}
+
+#[test]
+fn aes_sp_800_38a_cbc() {
+    let iv = unhex("000102030405060708090a0b0c0d0e0f")
+    let pt = unhex(
+        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+    )
+    let mut k16: [u8; 16] = [0; 16]
+    let k = unhex("2b7e151628aed2a6abf7158809cf4f3c")
+    for i in 0..16 {
+        k16[i] = k[i]
+    }
+    let c128 = Cipher::A128(Aes128::new(&k16))
+    let mut data = pt.clone()
+    cbc_encrypt(&c128, iv.as_slice(), data.as_mut_slice())
+    assert_eq(
+        to_hex(data.as_slice()),
+        "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7".to_string(),
+    )
+    cbc_decrypt(&c128, iv.as_slice(), data.as_mut_slice())
+    assert_eq(data, pt)
+    let mut k32: [u8; 32] = [0; 32]
+    let k = unhex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    for i in 0..32 {
+        k32[i] = k[i]
+    }
+    let c256 = Cipher::A256(Aes256::new(&k32))
+    let mut data = pt.clone()
+    cbc_encrypt(&c256, iv.as_slice(), data.as_mut_slice())
+    assert_eq(
+        to_hex(data.as_slice()),
+        "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b".to_string(),
+    )
+    // Five blocks: one full batch of four and a tail of one.
+    let mut five = data.clone()
+    five.extend_from_slice(data.slice(0, 16))
+    cbc_decrypt(&c256, iv.as_slice(), five.as_mut_slice())
+    assert_eq(five.slice(0, 64).to_vec(), pt)
+}
+
+// ---- Goldens: fixtures/crypt.json from tools/gen_pdf_crypt.rs ----
+fn sha_hex(bytes: &[u8]) -> String {
+    to_hex(&sha256(bytes))
+}
+
+fn canon_dict(dict: &Dictionary) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    for (key, value) in dict.iter() {
+        parts.push(format("{}={}", to_hex(key.as_slice()), canon(value)))
+    }
+    format("<<{}>>", parts.join(" "))
+}
+
+/// `canon(o, decode = true)` of the generator.
+fn canon(object: &Object) -> String {
+    match object {
+        Object::Stream(stream) => {
+            let tail = match stream.decompressed_content() {
+                Ok(data) => sha_hex(data.as_slice())
+                Err(why) => format("ERR:{why}")
+            }
+            format("stream{}#{tail}", canon_dict(&stream.dict))
+        }
+        Object::Array(items) => {
+            let mut parts: Vec<String> = Vec::new()
+            for item in items {
+                parts.push(canon(item))
+            }
+            format("[{}]", parts.join(" "))
+        }
+        Object::Dictionary(dict) => canon_dict(dict)
+        other => other.canonical()
+    }
+}
+
+fn apply(mut data: Vec<u8>, edits: &Vec<json::Value>) -> Vec<u8> {
+    for edit in edits {
+        let kind = edit.at(0).unwrap().as_str().unwrap()
+        let n = fn(i: usize) -> usize { edit.at(i).unwrap().as_u64().unwrap() as usize }
+        if kind == "trunc" {
+            data.truncate(n(1))
+        } else if kind == "set" {
+            if n(1) < data.len() {
+                data[n(1)] = n(2) as u8
+            }
+        } else if kind == "xor" {
+            if n(1) < data.len() {
+                data[n(1)] = data[n(1)] ^ n(2) as u8
+            }
+        } else if kind == "del" {
+            let at = n(1).min(data.len())
+            let end = (at + n(2)).min(data.len())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(data.slice(end, data.len()))
+            data = out
+        }
+    }
+    data
+}
+
+fn golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/crypt.json").unwrap()).unwrap()
+}
+
+fn same(got: &str, want: &str, label: &str) -> Result<(), String> {
+    if got != want {
+        return Err(format("{label}: got {got}, want {want}"))
+    }
+    Ok(())
+}
+
+/// `doc_value` of the generator against this package's document.
+fn check_doc(doc: &Document, want: &json::Value, label: &str) -> Result<(), String> {
+    same(&canon_dict(&doc.trailer), want.get_str("trailer").unwrap(), &format("{label} trailer"))?
+    same(
+        &doc.is_encrypted().to_string(),
+        &want.get_bool("encrypted").unwrap().to_string(),
+        &format("{label} encrypted"),
+    )?
+    same(
+        &doc.was_encrypted().to_string(),
+        &want.get_bool("was_encrypted").unwrap().to_string(),
+        &format("{label} was_encrypted"),
+    )?
+    let objects = want.get_array("objects").unwrap()
+    if doc.objects.len() != objects.len() {
+        return Err(format("{label}: {} objects, want {}", doc.objects.len(), objects.len()))
+    }
+    let mut i = 0
+    for (id, object) in doc.objects.iter() {
+        let want_id = objects[i].at(0).unwrap().as_str().unwrap()
+        same(&format("{} {}", id.0, id.1), want_id, &format("{label} object id"))?
+        same(
+            &canon(object),
+            objects[i].at(1).unwrap().as_str().unwrap(),
+            &format("{label} object {want_id}"),
+        )?
+        i += 1
+    }
+    let pages = want.get_array("pages").unwrap()
+    let contents = want.get_array("contents").unwrap()
+    let found = doc.get_pages()
+    if found.len() != pages.len() {
+        return Err(format("{label}: {} pages, want {}", found.len(), pages.len()))
+    }
+    i = 0
+    for (number, id) in found.iter() {
+        same(
+            &format("{number} {} {}", id.0, id.1),
+            &format(
+                "{} {}",
+                pages[i].at(0).unwrap().as_u64().unwrap(),
+                pages[i].at(1).unwrap().as_str().unwrap(),
+            ),
+            &format("{label} page"),
+        )?
+        let text = match doc.get_page_content(*id) {
+            Ok(data) => sha_hex(data.as_slice())
+            Err(why) => format("ERR:{why}")
+        }
+        same(
+            &text,
+            contents[i].at(1).unwrap().as_str().unwrap(),
+            &format("{label} page {number} content"),
+        )?
+        i += 1
+    }
+    Ok(())
+}
+
+/// `expect` of the generator: the load, then `maybe_decrypt`. Returns the
+/// error pdf-extract would see from these two steps, if any.
+fn check_expect(got: Result<Document, Error>, want: &json::Value, label: &str) -> Result<
+    Option<String>,
+    String,
+> {
+    if want.get_bool("panic").is_some() {
+        return match got {
+            Ok(_) => Err(format("{label}: lopdf panics, the port loaded"))
+            Err(why) => Ok(Some(why.to_string()))
+        }
+    }
+    let mut doc = match got {
+        Ok(doc) => doc
+        Err(why) => {
+            return match want.get_str("err") {
+                Some(text) => {
+                    same(&why.to_string(), text, label)?
+                    Ok(Some(why.to_string()))
+                }
+                None => Err(format("{label}: got Err({why}), want Ok"))
+            }
+        }
+    }
+    let ok = want.get("ok").ok_or_else(
+        fn() { format("{label}: loaded, want Err({})", want.get_str("err").unwrap_or("?")) },
+    )?
+    check_doc(&doc, ok, &format("{label} load"))?
+    let decrypt = want.get("decrypt").unwrap()
+    if decrypt.is_null() {
+        if doc.is_encrypted() {
+            return Err(format("{label}: still encrypted, lopdf's is not"))
+        }
+        return Ok(None)
+    }
+    match doc.decrypt() {
+        Ok(()) => match decrypt.get("ok") {
+            Some(after) => {
+                check_doc(&doc, after, &format("{label} decrypt"))?
+                Ok(None)
+            }
+            None => Err(format("{label}: decrypt Ok, want Err"))
+        }
+        Err(why) => match decrypt.get_str("err") {
+            Some(text) => {
+                same(&why.to_string(), text, &format("{label} decrypt"))?
+                Ok(Some(why.to_string()))
+            }
+            None => Err(format("{label}: decrypt Err({why}), want Ok"))
+        }
+    }
+}
+
+fn check_with_password(input: &[u8], want: &json::Value, label: &str) -> Result<(), String> {
+    let pw = want.get_str("password").unwrap().as_bytes()
+    let got = pkg::reader::load_mem_with_raw_password(input, pw)
+    check_expect(got, want.get("load").unwrap(), &format("{label} with password"))?
+    let decrypt_raw = want.get("decrypt_raw").unwrap()
+    if let Ok(mut doc) = Document::load_mem(input) {
+        if let Ok(algorithm) = PasswordAlgorithm::try_from(&doc) {
+            let keys = want.get_array("keys").unwrap()
+            for item in keys {
+                let candidate = item.at(0).unwrap().as_str().unwrap()
+                let key = match algorithm.compute_file_encryption_key(&doc, candidate.as_bytes()) {
+                    Ok(key) => to_hex(key.as_slice())
+                    Err(why) => format("ERR:{why}")
+                }
+                same(
+                    &key,
+                    item.at(1).unwrap().as_str().unwrap(),
+                    &format("{label} key {candidate}"),
+                )?
+                let auth = match doc.authenticate_raw_password(candidate.as_bytes()) {
+                    Ok(()) => "ok".to_string()
+                    Err(why) => format("ERR:{why}")
+                }
+                same(
+                    &auth,
+                    item.at(2).unwrap().as_str().unwrap(),
+                    &format("{label} auth {candidate}"),
+                )?
+            }
+        }
+        if doc.is_encrypted() {
+            match doc.decrypt_raw(pw) {
+                Ok(()) => match decrypt_raw.get("ok") {
+                    Some(after) => check_doc(&doc, after, &format("{label} decrypt_raw"))?
+                    None => {
+                        return Err(format("{label}: decrypt_raw Ok, want Err"))
+                    }
+                }
+                Err(why) => same(
+                    &why.to_string(),
+                    decrypt_raw.get_str("err").unwrap_or("Ok"),
+                    &format("{label} decrypt_raw"),
+                )?
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_case(case: &json::Value) -> Result<(), String> {
+    let name = case.get_str("name").unwrap()
+    let base = fs::read(&format("fixtures/{}", case.get_str("base").unwrap())).unwrap()
+    let input = apply(base, case.get_array("mut").unwrap())
+    let failed = check_expect(
+        Document::load_mem(input.as_slice()),
+        case.get("expect").unwrap(),
+        name,
+    )?
+    // text_tests.shiba checks pdf-extract's text; its errors from loading and decrypting are checked here.
+    if let Some(why) = failed {
+        let extract = case.get("extract").unwrap()
+        if extract.get_bool("panic").is_none() {
+            same(
+                &format("PDF error: {why}"),
+                extract.get_str("err").unwrap_or("(text)"),
+                &format("{name} extract"),
+            )?
+        }
+    }
+    if let Some(with) = case.get("with_password") {
+        check_with_password(input.as_slice(), with, name)?
+    }
+    Ok(())
+}
+
+/// pdf-extract's text (or error, or panic) for every golden, after `decrypt("")`.
+#[test]
+fn golden_crypt_text_matches_pdf_extract() {
+    let doc = golden()
+    let cases = doc.get_array("cases").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    let mut panics = 0
+    for case in cases {
+        let name = case.get_str("name").unwrap()
+        let base = fs::read(&format("fixtures/{}", case.get_str("base").unwrap())).unwrap()
+        let input = apply(base, case.get_array("mut").unwrap())
+        let want = case.get("extract").unwrap()
+        match extract_text_by_pages(input.as_slice()) {
+            Ok(pages) => {
+                let mut wanted: Vec<String> = Vec::new()
+                if let Some(list) = want.get_array("pages") {
+                    for p in list {
+                        wanted.push(p.as_str().unwrap().to_string())
+                    }
+                    if pages != wanted {
+                        failures.push(format("{name}: text differs"))
+                    }
+                } else {
+                    failures.push(format("{name}: got ok, want error or panic"))
+                }
+            }
+            Err(ExtractError::Output(why)) => {
+                if want.get_str("err") != Some(format("{why}").as_str()) {
+                    failures.push(format("{name}: got err {why}"))
+                }
+            }
+            Err(ExtractError::Unsupported(_)) => {
+                if want.get_bool("panic").is_none() {
+                    failures.push(format("{name}: got panic"))
+                }
+                panics += 1
+            }
+        }
+    }
+    for f in failures.iter().take(40) {
+        println("FAIL {f}")
+    }
+    assert_eq(failures.len(), 0)
+    assert_eq(panics, 12)
+}
+
+#[test]
+fn golden_crypt_cases() {
+    let doc = golden()
+    let cases = doc.get_array("cases").unwrap()
+    let mut failures: Vec<String> = Vec::new()
+    for case in cases {
+        if let Err(why) = check_case(case) {
+            failures.push(why)
+        }
+    }
+    if !failures.is_empty() {
+        let shown = failures.len().min(60)
+        panic(
+            &format(
+                "{} of {} crypt cases differ:\n{}",
+                failures.len(),
+                cases.len(),
+                failures.slice(0, shown).join("\n"),
+            ),
+        )
+    }
+    assert(cases.len() >= 300, "crypt case count")
+}
+
+#[test]
+fn golden_crypto_vectors() {
+    let doc = golden()
+    let vectors = doc.get("vectors").unwrap()
+    for item in vectors.get_array("md5").unwrap() {
+        let data = unhex_or_empty(item.at(0).unwrap().as_str().unwrap())
+        assert_eq(to_hex(&md5(data.as_slice())), item.at(1).unwrap().as_str().unwrap().to_string())
+    }
+    for item in vectors.get_array("sha384").unwrap() {
+        let data = unhex_or_empty(item.at(0).unwrap().as_str().unwrap())
+        assert_eq(
+            to_hex(&sha384(data.as_slice())),
+            item.at(1).unwrap().as_str().unwrap().to_string(),
+        )
+    }
+    for item in vectors.get_array("aes_ecb").unwrap() {
+        let key = unhex(item.at(0).unwrap().as_str().unwrap())
+        let pt = unhex(item.at(1).unwrap().as_str().unwrap())
+        let mut enc = pt.clone()
+        let mut dec = pt.clone()
+        if key.len() == 16 {
+            let mut k: [u8; 16] = [0; 16]
+            for i in 0..16 {
+                k[i] = key[i]
+            }
+            let c = Aes128::new(&k)
+            c.encrypt4(enc.as_mut_slice())
+            c.decrypt4(dec.as_mut_slice())
+        } else {
+            let mut k: [u8; 32] = [0; 32]
+            for i in 0..32 {
+                k[i] = key[i]
+            }
+            let c = Aes256::new(&k)
+            c.encrypt4(enc.as_mut_slice())
+            c.decrypt4(dec.as_mut_slice())
+        }
+        assert_eq(to_hex(enc.as_slice()), item.at(2).unwrap().as_str().unwrap().to_string())
+        assert_eq(to_hex(dec.as_slice()), item.at(3).unwrap().as_str().unwrap().to_string())
+    }
+    for item in vectors.get_array("filters").unwrap() {
+        let filter = match item.at(0).unwrap().as_str().unwrap() {
+            "V2" => CryptFilter::Rc4
+            "AESV2" => CryptFilter::Aes128
+            _ => CryptFilter::Aes256
+        }
+        let key = unhex(item.at(1).unwrap().as_str().unwrap())
+        let id = (
+            item.at(2).unwrap().as_u64().unwrap() as u32,
+            item.at(3).unwrap().as_u64().unwrap() as u16,
+        )
+        let object_key = filter.compute_key(key.as_slice(), id)
+        assert_eq(to_hex(object_key.as_slice()), item.at(4).unwrap().as_str().unwrap().to_string())
+        let ct = unhex(item.at(5).unwrap().as_str().unwrap())
+        let out = match filter.decrypt(object_key.as_slice(), ct.as_slice()) {
+            Ok(plain) => to_hex(plain.as_slice())
+            Err(why) => format("ERR:{why}")
+        }
+        assert_eq(out, item.at(6).unwrap().as_str().unwrap().to_string())
+    }
+}
+
+// ---- lopdf's tests, by name (the encrypting halves are the generator's) ----
+fn fixture(name: &str) -> Vec<u8> {
+    fs::read(&format("fixtures/crypt/{name}.pdf")).unwrap()
+}
+
+/// A document whose user password is "secret" and owner password "owner",
+/// loaded with the wrong (empty) password: only `/Encrypt` is in it.
+fn authenticate_case(name: &str, revision: i64) {
+    let doc = Document::load_mem(fixture(name).as_slice()).unwrap()
+    assert(doc.is_encrypted(), "still encrypted")
+    let algorithm = PasswordAlgorithm::try_from(&doc).unwrap()
+    assert_eq(algorithm.revision, revision)
+    assert(algorithm.authenticate_owner_password(&doc, b"owner").is_ok(), "owner")
+    assert(algorithm.authenticate_user_password(&doc, b"secret").is_ok(), "user")
+    assert(algorithm.authenticate_owner_password(&doc, b"secret").is_err(), "swapped owner")
+    assert(algorithm.authenticate_user_password(&doc, b"owner").is_err(), "swapped user")
+    assert(algorithm.authenticate_user_password(&doc, b"").is_err(), "empty")
+}
+
+#[test]
+fn authenticate_password_r2() {
+    authenticate_case("v1_secret", 2)
+}
+
+#[test]
+fn authenticate_password_r3() {
+    authenticate_case("v2_40_secret", 3)
+}
+
+#[test]
+fn authenticate_password_r4() {
+    authenticate_case("v4_aes_secret", 4)
+}
+
+#[test]
+fn authenticate_password_r5() {
+    authenticate_case("r5_secret", 5)
+}
+
+#[test]
+fn authenticate_password_r6() {
+    authenticate_case("v5_secret", 6)
+}
+
+/// An in-memory document whose `/Encrypt` is `dict`.
+fn with_encrypt(dict: Dictionary) -> Document {
+    let mut doc = Document::new()
+    doc.objects.insert((1, 0), Object::Dictionary(dict))
+    doc.trailer.set(b"Encrypt", Object::Reference((1, 0)))
+    doc
+}
+
+fn r6_dict(o_len: usize, u_len: usize) -> Dictionary {
+    let mut o = vec![0xAAu8; 48]
+    o.resize(o_len, 0)
+    let mut u = vec![0xBBu8; 48]
+    u.resize(u_len, 0)
+    if o_len < 48 {
+        o.truncate(o_len)
+    }
+    let mut d = Dictionary::new()
+    d.set(b"Filter", Object::Name(b"Standard".to_vec()))
+    d.set(b"V", Object::Integer(5))
+    d.set(b"R", Object::Integer(6))
+    d.set(b"Length", Object::Integer(256))
+    d.set(b"O", Object::string_literal(o))
+    d.set(b"OE", Object::string_literal(vec![0xCCu8; 32]))
+    d.set(b"U", Object::string_literal(u))
+    d.set(b"UE", Object::string_literal(vec![0xDDu8; 32]))
+    d.set(b"P", Object::Integer(-3388))
+    d.set(b"Perms", Object::string_literal(vec![0xEEu8; 16]))
+    d
+}
+
+#[test]
+fn r6_padded_owner_user_values_accepted() {
+    let doc = with_encrypt(r6_dict(127, 127))
+    let algorithm = PasswordAlgorithm::try_from(&doc).unwrap()
+    assert_eq(algorithm.owner_value, vec![0xAAu8; 48])
+    assert_eq(algorithm.user_value, vec![0xBBu8; 48])
+}
+
+#[test]
+fn r6_short_owner_user_values_rejected() {
+    let doc = with_encrypt(r6_dict(47, 48))
+    let Err(why) = PasswordAlgorithm::try_from(&doc) else {
+        panic("a 47-byte /O was accepted")
+    }
+    assert_eq(why.to_string(), "decryption error: invalid hash length".to_string())
+}
+
+#[test]
+fn sanitize_empty_password_is_empty_for_r2_to_r6() {
+    for revision in 2..7 {
+        let mut d = r6_dict(48, 48)
+        d.set(b"R", Object::Integer(revision))
+        if revision <= 4 {
+            d.set(b"V", Object::Integer(2))
+            d.set(b"Length", Object::Integer(128))
+            d.set(b"O", Object::string_literal(vec![1u8; 32]))
+            d.set(b"U", Object::string_literal(vec![1u8; 32]))
+        }
+        let algorithm = PasswordAlgorithm::try_from(&with_encrypt(d)).unwrap()
+        assert(algorithm.sanitize_empty_password().unwrap().is_empty(), "empty")
+    }
+    let mut d = r6_dict(48, 48)
+    d.set(b"R", Object::Integer(7))
+    let algorithm = PasswordAlgorithm::try_from(&with_encrypt(d)).unwrap()
+    assert(algorithm.sanitize_empty_password() == Err(DecryptionError::UnsupportedRevision), "R7")
+}
+
+fn info_title(doc: &Document) -> Vec<u8> {
+    let id = doc.trailer.get(b"Info").unwrap().as_reference().unwrap()
+    doc.get_dictionary(id).unwrap().get(b"Title").unwrap().as_str().unwrap().to_vec()
+}
+
+/// The decrypting half of lopdf's `encrypt_*` tests: the empty user password
+/// opens the file on load; "secret" needs `decrypt_raw`.
+fn decrypt_case(stem: &str) {
+    let doc = Document::load_mem(fixture(&format("{stem}_empty")).as_slice()).unwrap()
+    assert(!doc.is_encrypted() && doc.was_encrypted(), "opened")
+    assert_eq(info_title(&doc), b"An encrypted title".to_vec())
+    let mut doc = Document::load_mem(fixture(&format("{stem}_secret")).as_slice()).unwrap()
+    assert(doc.decrypt().is_err(), "the empty password is wrong")
+    doc.decrypt_raw(b"secret").unwrap()
+    assert(!doc.is_encrypted(), "decrypted")
+    let doc = pkg::reader::load_mem_with_raw_password(
+        fixture(&format("{stem}_secret")).as_slice(),
+        b"secret",
+    ).unwrap()
+    assert_eq(info_title(&doc), b"An encrypted title".to_vec())
+}
+
+#[test]
+fn encrypt_v1() {
+    decrypt_case("v1")
+}
+
+#[test]
+fn encrypt_v2() {
+    decrypt_case("v2_40")
+}
+
+#[test]
+fn encrypt_v4() {
+    decrypt_case("v4_aes")
+}
+
+#[test]
+fn encrypt_r5() {
+    decrypt_case("r5")
+}
+
+#[test]
+fn encrypt_v5() {
+    decrypt_case("v5")
+}
+
+#[test]
+fn wrong_password_text_through_pdf_extract() {
+    let mut doc = Document::load_mem(fixture("v4_aes_secret").as_slice()).unwrap()
+    let why = doc.decrypt().unwrap_err()
+    assert_eq(
+        format("PDF error: {why}"),
+        "PDF error: decryption error: the supplied password is incorrect".to_string(),
+    )
+}
+
+#[test]
+fn state_debug_hides_the_key() {
+    let doc = Document::load_mem(fixture("v4_aes_empty").as_slice()).unwrap()
+    let state = doc.encryption_state.clone().unwrap()
+    let text = format("{state:?}")
+    assert(!text.contains(&to_hex(state.file_encryption_key.as_slice())), "key in Debug")
+    assert(text.contains("<16 bytes>"), "length shown")
+}
+
+// ---- Untrusted input: fuzz and speed ----
+struct Xorshift { state: u64 }
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        let mut x = self.state
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        self.state = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Load, decrypt what is still encrypted, read every page: never a panic.
+fn exercise(data: &[u8]) {
+    if let Ok(mut doc) = Document::load_mem(data) {
+        if doc.is_encrypted() {
+            let _ = doc.decrypt()
+        }
+        for (_, id) in doc.get_pages().iter() {
+            let _ = doc.get_page_content(*id)
+        }
+        for (_, object) in doc.objects.iter() {
+            let _ = canon(object)
+        }
+    }
+}
+
+#[test]
+fn fuzz_encrypted_never_panics() {
+    let names = vec![
+        "v1_empty",
+        "v2_128_empty",
+        "v4_rc4_empty",
+        "v4_aes_empty",
+        "v4_aes_nometa",
+        "v4_aes_modern",
+        "r5_empty",
+        "v5_empty",
+        "v5_secret",
+        "objstm_rc4",
+        "objstm_aes",
+        "objstm_aes256",
+    ]
+    let mut bases: Vec<Vec<u8>> = Vec::new()
+    for name in &names {
+        bases.push(fixture(name))
+    }
+    let rounds = match std::env::var("SHIBA_FUZZ_ROUNDS") {
+        Ok(v) => v.parse::<usize>().unwrap_or(4000)
+        Err(_) => 4000
+    }
+    let mut rng = Xorshift { state: 0x9E3779B97F4A7C15 }
+    let start = Instant::now()
+    let mut worst: u128 = 0
+    for round in 0..rounds {
+        let mut data = bases[rng.below(bases.len())].clone()
+        let edits = 1 + rng.below(3)
+        for _ in 0..edits {
+            if data.is_empty() {
+                break
+            }
+            let kind = rng.below(6)
+            if kind == 0 {
+                let at = rng.below(data.len())
+                data[at] = data[at] ^ (1u8 << rng.below(8) as u32)
+            } else if kind == 1 {
+                let keep = rng.below(data.len())
+                data.truncate(keep)
+            } else if kind == 2 {
+                // A length field: `/Length`, `/R`, `/V` digits.
+                let keys: [&[u8]; 3] = [b"/Length ", b"/R ", b"/V "]
+                let key = keys[rng.below(3)]
+                if let Some(i) = pkg::reader::search_substring(data.as_slice(), key, 0) {
+                    let j = i + key.len()
+                    if j < data.len() {
+                        data[j] = b'0' + rng.below(10) as u8
+                    }
+                }
+            } else if kind == 3 {
+                let at = rng.below(data.len())
+                data[at] = rng.next() as u8
+            } else if kind == 4 {
+                // The last bytes of a stream: AES padding.
+                if let Some(i) = pkg::reader::search_substring(data.as_slice(), b"endstream", 0) {
+                    if i > 2 {
+                        let at = i - 1 - rng.below(2)
+                        data[at] = rng.next() as u8
+                    }
+                }
+            } else {
+                let at = rng.below(data.len())
+                let n = rng.below(16).min(data.len() - at)
+                let mut out = data.slice(0, at).to_vec()
+                out.extend_from_slice(data.slice(at + n, data.len()))
+                data = out
+            }
+        }
+        let t = Instant::now()
+        exercise(data.as_slice())
+        let took = t.elapsed().as_millis()
+        if took > worst {
+            worst = took
+        }
+        if took > 5000 {
+            panic(&format("round {round}: {took} ms for {} bytes", data.len()))
+        }
+    }
+    println(
+        &format(
+            "fuzz encrypted: {rounds} inputs in {} ms, worst {worst} ms",
+            start.elapsed().as_millis(),
+        ),
+    )
+}
+
+fn bench_on() -> bool {
+    match std::env::var("SHIBA_BENCH") {
+        Ok(v) => v == "1"
+        Err(_) => false
+    }
+}
+
+fn mbs(bytes: usize, us: u128) -> f64 {
+    bytes as f64 / 1048576.0 / ((us + 1) as f64 / 1000000.0)
+}
+
+#[test]
+fn bench_crypto_throughput() {
+    let data: Vec<u8> = (0..4 << 20).map(fn(i: usize) -> u8 { (i * 31 + 7) as u8 }).collect()
+    let t = Instant::now()
+    let digest = md5(data.as_slice())
+    let md5_mbs = mbs(data.len(), t.elapsed().as_micros())
+    let t = Instant::now()
+    let out = Rc4::new(b"0123456789abcdef").decrypt(data.as_slice())
+    let rc4_mbs = mbs(data.len(), t.elapsed().as_micros())
+    let mut k16: [u8; 16] = [7; 16]
+    k16[0] = digest[0]
+    let cipher = Cipher::A128(Aes128::new(&k16))
+    let mut buf = data.clone()
+    let t = Instant::now()
+    cbc_decrypt(&cipher, &k16, buf.as_mut_slice())
+    let cbc_dec_mbs = mbs(buf.len(), t.elapsed().as_micros())
+    let mut small = data.slice(0, 1 << 20).to_vec()
+    let t = Instant::now()
+    cbc_encrypt(&cipher, &k16, small.as_mut_slice())
+    let cbc_enc_mbs = mbs(small.len(), t.elapsed().as_micros())
+    // R6: open a file whose user password is empty (Algorithm 2.B several times).
+    let r6 = fixture("v5_empty")
+    let t = Instant::now()
+    let doc = Document::load_mem(r6.as_slice()).unwrap()
+    let r6_ms = t.elapsed().as_millis()
+    let r4 = fixture("v4_aes_empty")
+    let t = Instant::now()
+    for _ in 0..20 {
+        let _ = Document::load_mem(r4.as_slice()).unwrap()
+    }
+    let r4_us = t.elapsed().as_micros() / 20
+    println(
+        &format(
+            "bench: md5 {md5_mbs:.1} MB/s, rc4 {rc4_mbs:.1} MB/s, aes-128-cbc decrypt {cbc_dec_mbs:.1} MB/s, encrypt {cbc_enc_mbs:.1} MB/s; open R6 {r6_ms} ms, open R4 AES {r4_us} us ({} {} {})",
+            out.len(),
+            buf[0],
+            doc.objects.len(),
+        ),
+    )
+    if bench_on() {
+        assert(cbc_dec_mbs > 5.0, "AES-CBC decrypt below 5 MB/s")
+        assert(md5_mbs > 20.0, "MD5 below 20 MB/s")
+        assert(r6_ms < 2000, "R6 open over 2 s")
+    }
+}
+
+/// A one-page RC4 (V2, 128-bit) file with a `body_len`-byte content stream,
+/// using the `/O`, `/U`, `/P` and `/ID` of the `v2_128_empty` fixture.
+fn big_encrypted_pdf(body_len: usize) -> Vec<u8> {
+    let model = Document::load_mem(fixture("v2_128_empty").as_slice()).unwrap()
+    let state = model.encryption_state.clone().unwrap()
+    let id = match model.trailer.get(b"ID").unwrap() {
+        Object::Array(items) => items[0].as_str().unwrap().to_vec()
+        _ => panic("no /ID")
+    }
+    let unit = b"BT /F1 12 Tf 72 700 Td (0123456789 abcdefghij) Tj ET\n"
+    let mut body: Vec<u8> = Vec::with_capacity(body_len)
+    while body.len() < body_len {
+        let n = (body_len - body.len()).min(unit.len())
+        body.extend_from_slice(unit.slice(0, n))
+    }
+    let key = CryptFilter::Rc4.compute_key(state.file_encryption_key.as_slice(), (4, 0))
+    let cipher = Rc4::new(key.as_slice()).decrypt(body.as_slice())
+    let mut out: Vec<u8> = b"%PDF-1.4\n".to_vec()
+    let mut offsets: Vec<usize> = Vec::new()
+    let objs = vec![
+        "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n".to_string(),
+        "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n".to_string(),
+        "3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R>>\nendobj\n".to_string(),
+    ]
+    for o in &objs {
+        offsets.push(out.len())
+        out.extend_from_slice(o.as_bytes())
+    }
+    offsets.push(out.len())
+    out.extend_from_slice(format("4 0 obj\n<</Length {body_len}>>\nstream\n").as_bytes())
+    out.extend_from_slice(cipher.as_slice())
+    out.extend_from_slice(b"\nendstream\nendobj\n")
+    offsets.push(out.len())
+    out.extend_from_slice(
+        format(
+            "5 0 obj\n<</Filter/Standard/V 2/R 3/Length 128/O<{}>/U<{}>/P {}>>\nendobj\n",
+            to_hex(state.owner_value.as_slice()),
+            to_hex(state.user_value.as_slice()),
+            state.permissions as i64,
+        ).as_bytes(),
+    )
+    let xref_at = out.len()
+    out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n")
+    for off in &offsets {
+        out.extend_from_slice(format("{off:010} 00000 n \n").as_bytes())
+    }
+    out.extend_from_slice(
+        format(
+            "trailer\n<</Size 6/Root 1 0 R/Encrypt 5 0 R/ID[<{}><{}>]>>\nstartxref\n{xref_at}\n%%EOF\n",
+            to_hex(id.as_slice()),
+            to_hex(id.as_slice()),
+        ).as_bytes(),
+    )
+    out
+}
+
+/// Opening and decrypting is linear in the file size.
+#[test]
+fn load_large_encrypted_pdf() {
+    let small = big_encrypted_pdf(4 << 20)
+    let big = big_encrypted_pdf(40 << 20)
+    let t = Instant::now()
+    let doc_small = Document::load_mem(small.as_slice()).unwrap()
+    let small_us = t.elapsed().as_micros() + 1
+    let t = Instant::now()
+    let doc = Document::load_mem(big.as_slice()).unwrap()
+    let big_us = t.elapsed().as_micros() + 1
+    let content = doc.get_page_content((3, 0)).unwrap()
+    assert_eq(content.len(), (40 << 20) + 1)
+    assert(content.slice(0, 5) == b"BT /F", "decrypted")
+    assert(doc_small.was_encrypted(), "small")
+    println(
+        &format(
+            "encrypted load 4 MiB {small_us} us, 40 MiB {big_us} us ({:.1} MB/s), ratio x10 = {}",
+            mbs(big.len(), big_us),
+            big_us * 10 / small_us,
+        ),
+    )
+    if bench_on() {
+        assert(big_us < small_us * 30, "40 MiB encrypted load is not linear")
+    }
+}

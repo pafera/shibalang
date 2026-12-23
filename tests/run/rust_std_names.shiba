@@ -1,0 +1,75 @@
+//! stdout:
+//! Some(2) true 0
+//! 1 x
+//! 5 true
+//! 2 2
+//! xy3
+//! [-3, -1] 2 1
+//! 7 7 Some(-255) true
+//! 3 [2, 2]
+//! wasm: skip threads (`mpsc` across a spawn)
+// The Rust std names a port writes: `HashMap`/`HashSet`, `mpsc`, an atomic's
+// `Ordering`, `io::Result`, `lock().unwrap()`, `String +=`, methods and
+// operators through a reference to an integer literal, `from`/`into`.
+use std::collections::HashMap
+use std::collections::HashSet
+use std::f64::consts::PI
+use std::io
+use std::io::BufRead
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::RwLock
+use std::sync::atomic::AtomicUsize
+use std::sync::atomic::Ordering
+use std::sync::mpsc
+use std::sync::mpsc::Receiver
+use std::sync::mpsc::Sender
+use std::thread
+
+static COUNT: AtomicUsize = AtomicUsize::new(0)
+
+fn missing() -> io::Result<String> {
+    std::fs::read_to_string("/no/such/file")
+}
+
+fn main() {
+    let mut counts: HashMap<String, usize> = HashMap::new()
+    *counts.entry(String::from("a")).or_insert(0) += 2
+    let mut seen = HashSet::new()
+    seen.insert(3)
+    let roomy: HashMap<i32, i32> = HashMap::with_capacity(4)
+    println("{:?} {} {}", counts.get("a"), seen.contains(&3), roomy.len())
+    let (tx, rx): (Sender<i32>, Receiver<i32>) = mpsc::channel()
+    let (tx2, rx2) = mpsc::channel()
+    let worker = thread::spawn(move fn() {
+        tx.send(1).unwrap()
+        tx2.send(String::from("x")).unwrap()
+    })
+    println("{} {}", rx.recv().unwrap(), rx2.recv().unwrap())
+    worker.join()
+    COUNT.fetch_add(1, Ordering::SeqCst)
+    COUNT.store(5, Ordering::Relaxed)
+    println("{} {}", COUNT.load(Ordering::SeqCst), missing().is_err())
+    let lock = Arc::new(Mutex::new(1))
+    *lock.lock().unwrap() += 1
+    let shared = RwLock::new(vec![1])
+    shared.write().unwrap().push(2)
+    println("{} {}", *lock.lock().expect("poisoned"), shared.read().unwrap().len())
+    let mut text = String::new()
+    text += "x"
+    text += &String::from("y")
+    text += &format("{}", 3)
+    println("{text}")
+    let nums = vec![3, 1]
+    let flipped: Vec<i32> = nums.iter().map(fn(x) { -x }).collect()
+    let powers: Vec<i32> = vec![1, 2]
+    let big = powers.iter().map(fn(x) { x.pow(1) }).max().unwrap()
+    let low = powers.iter().map(fn(x) { x.abs() }).min().unwrap()
+    println("{flipped:?} {big} {low}")
+    let small: u32 = 7
+    let wide: u64 = small.into()
+    println("{} {wide} {:?} {}", i64::from(small), i32::from_str_radix("-ff", 16).ok(), PI > 3.14)
+    let args = Vec::from(&[String::from("prog"), String::from("a"), String::from("bb")])
+    let lens: Vec<usize> = args.clone().skip(1).map(fn(arg: String) -> usize { arg.len() }).collect()
+    println("{} {:?}", args.len(), Vec::from(&[lens.len(), lens[1]]))
+}

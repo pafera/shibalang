@@ -1,0 +1,677 @@
+use std::char
+use std::error::Error
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::option::Option
+use std::result::Result
+use std::string::String
+use std::vec::Vec
+
+/// Why a glob pattern did not compile.
+pub struct GlobError { message: String }
+
+impl GlobError {
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl Display for GlobError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Debug for GlobError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Error for GlobError {
+    fn source(&self) -> Option<&dyn Error> {
+        None
+    }
+}
+
+// ---- the compiled form ------------------------------------------------------
+/// One step of a compiled pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tok {
+    /// One scalar, written exactly.
+    Literal(u32)
+    /// `?`: one scalar.
+    AnyChar
+    /// `*`: any run of scalars.
+    AnySeq
+    /// `**`: any run of scalars, separators included.
+    AnySeqRec
+    /// `/`.
+    Separator
+    /// `[...]`, an index into the glob's classes.
+    Class(usize)
+    /// `{a,b}`: carry on with the token after this one, and resume at this
+    /// index when that branch fails. Nothing is consumed, so a pattern with
+    /// twenty groups is one pattern, not two million.
+    Else(usize)
+    /// The end of one branch of an alternate group: carry on at this index.
+    End(usize)
+}
+
+/// A bracketed set of scalars.
+#[derive(Clone)]
+struct Class {
+    ranges: Vec<(u32, u32)>
+    negated: bool
+}
+
+/// A pattern compiled once and matched many times.
+#[derive(Clone)]
+pub struct Glob {
+    tokens: Vec<Tok>
+    classes: Vec<Class>
+    pattern: String
+    literal_separator: bool
+    case_insensitive: bool
+}
+
+impl Glob {
+    /// `pattern`, with `*` and `?` crossing `/` and case compared exactly.
+    pub fn new(pattern: &str) -> Result<Glob, GlobError> {
+        GlobBuilder::new(pattern).build()
+    }
+    /// The pattern as it was written.
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+    /// Whether `text` matches.
+    pub fn is_match(&self, text: &str) -> bool {
+        self.is_match_bytes(text.as_bytes())
+    }
+    /// Whether `bytes` match. A byte that is not part of a UTF-8 scalar is a
+    /// scalar of its own, so a name the system allows and the language cannot
+    /// spell still matches.
+    pub fn is_match_bytes(&self, bytes: &[u8]) -> bool {
+        let tokens = &self.tokens
+        // A `*` and a `{a,b}` can stop in more than one place, so a failed
+        // step resumes at the most recent one. An explicit stack rather than
+        // recursion keeps the work proportional to the path, not to 2^n.
+        let mut pending: Vec<(usize, usize)> = Vec::new()
+        let mut ti = 0
+        let mut si = 0
+        loop {
+            let mut failed = false
+            if ti >= tokens.len() {
+                if si >= bytes.len() {
+                    return true
+                }
+                failed = true
+            } else {
+                match tokens[ti] {
+                    Tok::Literal(code) => {
+                        if si >= bytes.len() {
+                            failed = true
+                        } else {
+                            let (found, width) = decode(bytes, si)
+                            if self.same(found, code) {
+                                ti += 1
+                                si += width
+                            } else {
+                                failed = true
+                            }
+                        }
+                    }
+                    Tok::AnyChar => {
+                        if si >= bytes.len() || (self.literal_separator && bytes[si] == 47) {
+                            failed = true
+                        } else {
+                            let (_, width) = decode(bytes, si)
+                            ti += 1
+                            si += width
+                        }
+                    }
+                    Tok::Separator => {
+                        if si < bytes.len() && bytes[si] == 47 {
+                            ti += 1
+                            si += 1
+                        } else {
+                            failed = true
+                        }
+                    }
+                    Tok::Class(index) => {
+                        if si >= bytes.len() {
+                            failed = true
+                        } else {
+                            let (code, width) = decode(bytes, si)
+                            if self.class_contains(index, code) {
+                                ti += 1
+                                si += width
+                            } else {
+                                failed = true
+                            }
+                        }
+                    }
+                    Tok::Else(other) => {
+                        pending.push((other, si))
+                        ti += 1
+                    }
+                    Tok::End(target) => {
+                        ti = target
+                    }
+                    Tok::AnySeq => {
+                        if si < bytes.len() && !(self.literal_separator && bytes[si] == 47) {
+                            // Greedy: eat one scalar and stay, remembering
+                            // that stopping before it was possible too.
+                            pending.push((ti + 1, si))
+                            let (_, width) = decode(bytes, si)
+                            si += width
+                        } else {
+                            ti += 1
+                        }
+                    }
+                    Tok::AnySeqRec => {
+                        if si < bytes.len() {
+                            pending.push((ti + 1, si))
+                            let (_, width) = decode(bytes, si)
+                            si += width
+                        } else {
+                            ti += 1
+                        }
+                    }
+                }
+            }
+            if failed {
+                match pending.pop() {
+                    Some(back) => {
+                        ti = back.0
+                        si = back.1
+                    }
+                    None => {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    fn class_contains(&self, index: usize, code: u32) -> bool {
+        let class = &self.classes[index]
+        let mut inside = false
+        for i in 0..class.ranges.len() {
+            let (low, high) = class.ranges[i]
+            if code >= low && code <= high {
+                inside = true
+            } else if self.case_insensitive {
+                let lower = self.lower(code)
+                let upper = self.upper(code)
+                if (lower >= low && lower <= high) || (upper >= low && upper <= high) {
+                    inside = true
+                }
+            }
+        }
+        if class.negated {
+            return !inside
+        }
+        inside
+    }
+    fn same(&self, a: u32, b: u32) -> bool {
+        if a == b {
+            return true
+        }
+        if !self.case_insensitive {
+            return false
+        }
+        self.lower(a) == self.lower(b)
+    }
+    fn lower(&self, code: u32) -> u32 {
+        match char::from_u32(code) {
+            Some(found) => {
+                let mut lowered = found.to_lowercase()
+                match lowered.next() {
+                    Some(first) => first as u32
+                    None => code
+                }
+            }
+            None => {
+                code
+            }
+        }
+    }
+    fn upper(&self, code: u32) -> u32 {
+        match char::from_u32(code) {
+            Some(found) => {
+                let mut uppered = found.to_uppercase()
+                match uppered.next() {
+                    Some(first) => first as u32
+                    None => code
+                }
+            }
+            None => {
+                code
+            }
+        }
+    }
+}
+
+/// Builds a `Glob` with options that differ from the defaults.
+pub struct GlobBuilder {
+    pattern: String
+    literal_separator: bool
+    case_insensitive: bool
+    backslash_escape: bool
+}
+
+impl GlobBuilder {
+    /// A builder for `pattern`; `*` and `?` cross `/` and case matters.
+    pub fn new(pattern: &str) -> GlobBuilder {
+        GlobBuilder {
+            pattern: String::from(pattern),
+            literal_separator: false,
+            case_insensitive: false,
+            backslash_escape: true,
+        }
+    }
+    /// Make `*` and `?` stop at a `/`.
+    pub fn literal_separator(&mut self, yes: bool) {
+        self.literal_separator = yes
+    }
+    /// Compare without regard to case.
+    pub fn case_insensitive(&mut self, yes: bool) {
+        self.case_insensitive = yes
+    }
+    /// Let `\` quote the character after it.
+    pub fn backslash_escape(&mut self, yes: bool) {
+        self.backslash_escape = yes
+    }
+    /// Compile the pattern.
+    pub fn build(&self) -> Result<Glob, GlobError> {
+        let mut compiler = Compiler {
+            classes: Vec::new(),
+            backslash_escape: self.backslash_escape,
+        }
+        match compiler.parse(&self.pattern) {
+            Ok(tokens) => {
+                Ok(
+                    Glob {
+                        tokens,
+                        classes: compiler.classes,
+                        pattern: self.pattern.clone(),
+                        literal_separator: self.literal_separator,
+                        case_insensitive: self.case_insensitive,
+                    },
+                )
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// A pattern being compiled; the classes it declares are collected here.
+struct Compiler {
+    classes: Vec<Class>
+    backslash_escape: bool
+}
+
+impl Compiler {
+    fn parse(&mut self, pattern: &str) -> Result<Vec<Tok>, GlobError> {
+        let bytes = pattern.as_bytes()
+        let mut tokens: Vec<Tok> = Vec::new()
+        let mut at = 0
+        while at < bytes.len() {
+            let byte = bytes[at]
+            if byte == 92 && self.backslash_escape {
+                if at + 1 >= bytes.len() {
+                    return Err(
+                        GlobError { message: String::from("a pattern ends with a backslash") },
+                    )
+                }
+                let (code, width) = decode(bytes, at + 1)
+                tokens.push(Tok::Literal(code))
+                at = at + 1 + width
+                continue
+            }
+            if byte == 42 {
+                let mut end = at + 1
+                while end < bytes.len() && bytes[end] == 42 {
+                    end += 1
+                }
+                if end - at >= 2 {
+                    // `**/` also stands for no directory at all, so `a/**/b`
+                    // matches `a/b`: either eat directories and a separator,
+                    // or skip both.
+                    if end < bytes.len() && bytes[end] == 47 {
+                        let start = tokens.len()
+                        tokens.push(Tok::Else(start + 3))
+                        tokens.push(Tok::AnySeqRec)
+                        tokens.push(Tok::Separator)
+                        at = end + 1
+                        continue
+                    }
+                    tokens.push(Tok::AnySeqRec)
+                } else {
+                    tokens.push(Tok::AnySeq)
+                }
+                at = end
+                continue
+            }
+            if byte == 63 {
+                tokens.push(Tok::AnyChar)
+                at += 1
+                continue
+            }
+            if byte == 91 {
+                match self.parse_class(pattern, at) {
+                    Ok((class, next)) => {
+                        tokens.push(Tok::Class(self.classes.len()))
+                        self.classes.push(class)
+                        at = next
+                    }
+                    Err(error) => {
+                        return Err(error)
+                    }
+                }
+                continue
+            }
+            if byte == 47 {
+                tokens.push(Tok::Separator)
+                at += 1
+                continue
+            }
+            if byte == 123 {
+                match brace_close(bytes, at, self.backslash_escape) {
+                    Some(close) => {
+                        let inside = pattern.slice_range(at + 1, close)
+                        let mut branches: Vec<Vec<Tok>> = Vec::new()
+                        for part in split_branches(inside, self.backslash_escape) {
+                            match self.parse(&part) {
+                                Ok(found) => {
+                                    branches.push(found)
+                                }
+                                Err(error) => {
+                                    return Err(error)
+                                }
+                            }
+                        }
+                        lay_out(&mut tokens, branches)
+                        at = close + 1
+                    }
+                    None => {
+                        // A `{` with no `}` is an ordinary character.
+                        tokens.push(Tok::Literal(123))
+                        at += 1
+                    }
+                }
+                continue
+            }
+            let (code, width) = decode(bytes, at)
+            tokens.push(Tok::Literal(code))
+            at += width
+        }
+        Ok(tokens)
+    }
+    fn parse_class(&mut self, pattern: &str, start: usize) -> Result<(Class, usize), GlobError> {
+        let bytes = pattern.as_bytes()
+        let mut at = start + 1
+        let mut negated = false
+        if at < bytes.len() && (bytes[at] == 33 || bytes[at] == 94) {
+            negated = true
+            at += 1
+        }
+        let mut ranges: Vec<(u32, u32)> = Vec::new()
+        let mut first = true
+        loop {
+            if at >= bytes.len() {
+                return Err(GlobError { message: String::from("a `[` has no `]`") })
+            }
+            // A `]` right after `[` or `[!` is the character itself.
+            if bytes[at] == 93 && !first {
+                return Ok(
+                    (
+                        Class {
+                            ranges,
+                            negated,
+                        },
+                        at + 1,
+                    ),
+                )
+            }
+            first = false
+            let (low, width) = self.scalar_at(pattern, at)
+            at = at + width
+            if at + 1 < bytes.len() && bytes[at] == 45 && bytes[at + 1] != 93 {
+                let (high, high_width) = self.scalar_at(pattern, at + 1)
+                at = at + 1 + high_width
+                ranges.push((low, high))
+                continue
+            }
+            ranges.push((low, low))
+        }
+    }
+    fn scalar_at(&self, pattern: &str, at: usize) -> (u32, usize) {
+        let bytes = pattern.as_bytes()
+        if bytes[at] == 92 && self.backslash_escape && at + 1 < bytes.len() {
+            return decode(bytes, at + 1)
+        }
+        decode(bytes, at)
+    }
+}
+
+/// A set of patterns; `is_match` is true when any one matches.
+pub struct GlobSet { globs: Vec<Glob> }
+
+impl GlobSet {
+    /// Compile every pattern; one bad pattern fails the whole set.
+    pub fn new(patterns: &[&str]) -> Result<GlobSet, GlobError> {
+        let mut globs: Vec<Glob> = Vec::new()
+        let mut index = 0
+        while index < patterns.len() {
+            match Glob::new(patterns[index]) {
+                Ok(glob) => {
+                    globs.push(glob)
+                }
+                Err(error) => {
+                    return Err(error)
+                }
+            }
+            index += 1
+        }
+        Ok(GlobSet { globs })
+    }
+    /// Whether any pattern matches.
+    pub fn is_match(&self, text: &str) -> bool {
+        let mut index = 0
+        while index < self.globs.len() {
+            if self.globs[index].is_match(text) {
+                return true
+            }
+            index += 1
+        }
+        false
+    }
+    /// The number of patterns.
+    pub fn len(&self) -> usize {
+        self.globs.len()
+    }
+    /// Whether there are no patterns.
+    pub fn is_empty(&self) -> bool {
+        self.globs.len() == 0
+    }
+}
+
+/// Whether `pattern` uses any glob syntax, so a caller can treat a pattern
+/// with none as a plain string.
+pub fn has_meta(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes()
+    let mut at = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte == 42 || byte == 63 || byte == 91 || byte == 123 {
+            return true
+        }
+        at += 1
+    }
+    false
+}
+
+/// `text` with every glob character quoted.
+pub fn escape(text: &str) -> String {
+    let bytes = text.as_bytes()
+    let mut out = String::new()
+    let mut at = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte == 42 || byte == 63 || byte == 91 || byte == 93 || byte == 123 || byte == 125 ||
+            byte == 92 {
+            out.push('\\')
+        }
+        let (code, width) = decode(bytes, at)
+        match char::from_u32(code) {
+            Some(found) => {
+                out.push(found)
+            }
+            None => {
+                out.push('\u{fffd}')
+            }
+        }
+        at += width
+    }
+    out
+}
+
+// ---- reading a pattern ------------------------------------------------------
+/// The index of the `}` that closes the group opened at `open`.
+fn brace_close(bytes: &[u8], open: usize, escapes: bool) -> Option<usize> {
+    let mut depth = 0
+    let mut at = open
+    while at < bytes.len() {
+        if escapes && bytes[at] == 92 {
+            at += 2
+            continue
+        }
+        if bytes[at] == 123 {
+            depth += 1
+        } else if bytes[at] == 125 {
+            depth -= 1
+            if depth == 0 {
+                return Some(at)
+            }
+        }
+        at += 1
+    }
+    None
+}
+
+/// The top-level comma-separated parts of an alternate group.
+fn split_branches(inside: &str, escapes: bool) -> Vec<String> {
+    let bytes = inside.as_bytes()
+    let mut out: Vec<String> = Vec::new()
+    let mut depth = 0
+    let mut begin = 0
+    let mut at = 0
+    while at < bytes.len() {
+        if escapes && bytes[at] == 92 {
+            at += 2
+            continue
+        }
+        if bytes[at] == 123 {
+            depth += 1
+        } else if bytes[at] == 125 {
+            depth -= 1
+        } else if bytes[at] == 44 && depth == 0 {
+            out.push(String::from(inside.slice_range(begin, at)))
+            begin = at + 1
+        }
+        at += 1
+    }
+    out.push(String::from(inside.slice_from(begin)))
+    out
+}
+
+/// Lay `branches` out at the end of `tokens`: the first is tried and each
+/// branch that ends jumps past the rest of the group. A group of `k` branches
+/// costs the tokens of its branches plus `2k - 1` of these, never the product
+/// of the groups around it.
+fn lay_out(tokens: &mut Vec<Tok>, branches: Vec<Vec<Tok>>) {
+    let count = branches.len()
+    let mut resume = tokens.len()
+    let mut index = 0
+    while index < count {
+        resume += branches[index].len()
+        if index + 1 < count {
+            resume += 2
+        }
+        index += 1
+    }
+    index = 0
+    while index < count {
+        let length = branches[index].len()
+        let split_at = tokens.len()
+        if index + 1 < count {
+            // Failing this branch resumes at the next one's `Else`.
+            tokens.push(Tok::Else(split_at + 2 + length))
+        }
+        let base = tokens.len()
+        let mut at = 0
+        while at < length {
+            tokens.push(shifted(branches[index][at], base))
+            at += 1
+        }
+        if index + 1 < count {
+            tokens.push(Tok::End(resume))
+        }
+        index += 1
+    }
+}
+
+/// `tok` with every index it holds moved by `base`, where the branch it came
+/// from now starts.
+fn shifted(tok: Tok, base: usize) -> Tok {
+    match tok {
+        Tok::Else(other) => Tok::Else(other + base)
+        Tok::End(target) => Tok::End(target + base)
+        other => other
+    }
+}
+
+/// The scalar starting at `at` and how many bytes it takes. A byte that does
+/// not start a UTF-8 scalar stands for itself.
+fn decode(bytes: &[u8], at: usize) -> (u32, usize) {
+    let first = bytes[at] as u32
+    if first < 194 {
+        return (first, 1)
+    }
+    if first < 224 {
+        if at + 1 >= bytes.len() {
+            return (first, 1)
+        }
+        let second = bytes[at + 1] as u32
+        let low = first & 31
+        let high = second & 63
+        return ((low << 6) | high, 2)
+    }
+    if first < 240 {
+        if at + 2 >= bytes.len() {
+            return (first, 1)
+        }
+        let second = bytes[at + 1] as u32
+        let third = bytes[at + 2] as u32
+        let a = (first & 15) << 12
+        let b = (second & 63) << 6
+        let c = third & 63
+        return (a | b | c, 3)
+    }
+    if at + 3 >= bytes.len() {
+        return (first, 1)
+    }
+    let second = bytes[at + 1] as u32
+    let third = bytes[at + 2] as u32
+    let fourth = bytes[at + 3] as u32
+    let a = (first & 7) << 18
+    let b = (second & 63) << 12
+    let c = (third & 63) << 6
+    let d = fourth & 63
+    (a | b | c | d, 4)
+}

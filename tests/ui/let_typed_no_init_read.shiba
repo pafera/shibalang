@@ -1,0 +1,11 @@
+// `let v: Vec<i32>` then a newline parses; reading it unassigned is E0807.
+fn bad() -> usize {
+    let v: Vec<i32>
+    v.len() //~ E0807 4:5
+}
+
+fn good() -> usize {
+    let v: Vec<i32>
+    v = vec![1]
+    v.len()
+}

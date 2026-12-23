@@ -1,0 +1,15 @@
+//! stdout:
+//! Some(1) 2 true
+// A guard derefs to the value it holds, so the value's own methods answer:
+// `get`, `insert` and `len` are `Map`'s, not the guard's.
+use std::collections::Map
+use std::sync::Mutex
+
+fn main() {
+    let lock = Mutex::new(Map::new())
+    let mut guard = lock.lock()
+    guard.insert(String::from("a"), 1)
+    guard.insert(String::from("b"), 2)
+    let key = String::from("a")
+    println("{:?} {} {}", guard.get(&key), guard.len(), guard.contains_key(&String::from("b")))
+}

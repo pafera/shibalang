@@ -1,0 +1,29 @@
+//! stdout:
+//! 1 2 [3] 4 5
+//! 6 true 7
+// A line may end in a turbofish.
+fn gen<T>(x: T) -> T {
+    x
+}
+
+fn pick() -> fn(i64) -> i64 {
+    gen::<i64>
+}
+
+fn len<const N: usize>(a: [i64; N]) -> usize {
+    a.len()
+}
+
+fn main() {
+    let f = gen::<i64>
+    let g = gen::<Vec<i64>>
+    let h = gen::<fn(i64) -> i64>
+    let k = gen::<Option<Vec<(i64, i64)>>>
+    let l = len::<7>
+    let m = gen::<i64>
+    let _ = k(None)
+    println("{} {} {:?} {} {}", f(1), pick()(2), g(vec![3]), h(f)(4), m(5))
+    let n = gen::<i64>(6)
+    let big = 8 > 7
+    println("{n} {big} {}", l([0; 7]))
+}

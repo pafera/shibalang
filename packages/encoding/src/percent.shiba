@@ -1,0 +1,201 @@
+// ! Percent-encoding, RFC 3986, plus the `application/x-www-form-urlencoded`
+// ! variant that writes a space as `+`.
+use std::intrinsics
+
+use pkg::DecodeError
+
+/// Encode `text` for a URL component: everything but the unreserved set and
+/// the sub-delimiters JavaScript's `encodeURIComponent` keeps is escaped.
+pub fn encode_component(text: &str) -> String {
+    encode_with(text, false)
+}
+
+/// Encode `text` for a path: like [`encode_component`], but `/` is kept.
+pub fn encode_path(text: &str) -> String {
+    encode_with(text, true)
+}
+
+fn encode_with(text: &str, keep_slash: bool) -> String {
+    let bytes = text.as_bytes()
+    let mut out = String::with_capacity(bytes.len())
+    for &byte in bytes {
+        if unreserved(byte) || (keep_slash && byte == b'/') {
+            out.push(char::from_u32(byte as u32).unwrap())
+        } else {
+            out.push('%')
+            out.push(upper_nibble((byte as u32) >> 4))
+            out.push(upper_nibble(byte as u32 & 15))
+        }
+    }
+    out
+}
+
+/// Whether `byte` may appear unescaped.
+fn unreserved(byte: u8) -> bool {
+    if byte >= b'A' && byte <= b'Z' {
+        return true
+    }
+    if byte >= b'a' && byte <= b'z' {
+        return true
+    }
+    if byte >= b'0' && byte <= b'9' {
+        return true
+    }
+    let punctuation = byte == b'-' || byte == b'.' || byte == b'_' || byte == b'~'
+    let sub_delimiter = byte == b'!' || byte == b'*' || byte == b'\'' || byte == b'(' ||
+        byte == b')'
+    punctuation || sub_delimiter
+}
+
+fn upper_nibble(value: u32) -> char {
+    let code = if value < 10 {
+        intrinsics::int_wrapping_add(48, value)
+    } else {
+        intrinsics::int_wrapping_add(55, value)
+    }
+    char::from_u32(code).unwrap()
+}
+
+/// Decode percent escapes; `+` stays a `+`.
+pub fn decode(text: &str) -> Result<String, DecodeError> {
+    let bytes = decode_bytes(text)?
+    match String::from_utf8(bytes) {
+        Ok(text) => {
+            Ok(text)
+        }
+        Err(_) => {
+            Err(DecodeError::new(0, "the result is not UTF-8"))
+        }
+    }
+}
+
+/// Decode percent escapes into bytes, leaving `+` alone.
+pub fn decode_bytes(text: &str) -> Result<Vec<u8>, DecodeError> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::with_capacity(bytes.len())
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            out.push(bytes[i])
+            i += 1
+            continue
+        }
+        if i + 2 >= bytes.len() {
+            return Err(DecodeError::new(i, "a `%` needs two hex digits"))
+        }
+        let high = digit(bytes[i + 1]).ok_or_else(
+            fn() { DecodeError::new(i + 1, "not a hex digit") },
+        )?
+        let low = digit(bytes[i + 2]).ok_or_else(
+            fn() { DecodeError::new(i + 2, "not a hex digit") },
+        )?
+        out.push(((high << 4) | low) as u8)
+        i += 3
+    }
+    Ok(out)
+}
+
+/// Decode a form body or query: `+` is a space, then percent escapes.
+pub fn form_decode(text: &str) -> Result<String, DecodeError> {
+    let bytes = text.as_bytes()
+    let mut plain = Vec::with_capacity(bytes.len())
+    for &byte in bytes {
+        if byte == b'+' {
+            plain.push(32)
+        } else {
+            plain.push(byte)
+        }
+    }
+    let Ok(decoded) = String::from_utf8(plain) else {
+        return Err(DecodeError::new(0, "the form body is not UTF-8"))
+    }
+    decode(&decoded)
+}
+
+/// Split a form body or query into its decoded pairs, in order.
+pub fn form_parse(text: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new()
+    for field in text.split("&") {
+        if field.is_empty() {
+            continue
+        }
+        let mut name = String::new()
+        let mut value = String::new()
+        match field.split_once("=") {
+            Some(pair) => {
+                name = pair.0.to_string()
+                value = pair.1.to_string()
+            }
+            None => {
+                name = field.to_string()
+            }
+        }
+        let plain_name = match form_decode(&name) {
+            Ok(text) => {
+                text
+            }
+            Err(_) => {
+                name
+            }
+        }
+        let plain_value = match form_decode(&value) {
+            Ok(text) => {
+                text
+            }
+            Err(_) => {
+                value
+            }
+        }
+        pairs.push((plain_name, plain_value))
+    }
+    pairs
+}
+
+/// The value of one hex digit, either case.
+fn digit(byte: u8) -> Option<u32> {
+    if byte >= b'0' && byte <= b'9' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 48))
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 87))
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some(intrinsics::int_wrapping_sub(byte as u32, 55))
+    }
+    None
+}
+
+#[test]
+fn component_and_path_differ_on_slash() {
+    assert(encode_component("a/b c") == "a%2Fb%20c", "component")
+    assert(encode_path("a/b c") == "a/b%20c", "path")
+    assert(encode_component("-_.!~*'()") == "-_.!~*'()", "the kept set")
+    assert(encode_component("\u{e9}") == "%C3%A9", "non-ASCII is its bytes")
+}
+
+#[test]
+fn decode_keeps_plus_and_form_does_not() {
+    assert(decode("a+b%20c").unwrap() == "a+b c", "plus is literal")
+    assert(form_decode("a+b%20c").unwrap() == "a b c", "plus is a space")
+    assert(decode("%C3%A9").unwrap() == "\u{e9}", "UTF-8")
+}
+
+#[test]
+fn form_parse_names_its_pairs() {
+    let pairs = form_parse("a=1&b=two+words&flag&empty=")
+    assert(pairs.len() == 4, "four pairs")
+    assert(pairs[0].0 == "a" && pairs[0].1 == "1", "a")
+    assert(pairs[1].0 == "b" && pairs[1].1 == "two words", "b")
+    assert(pairs[2].0 == "flag" && pairs[2].1 == "", "flag")
+    assert(pairs[3].0 == "empty" && pairs[3].1 == "", "empty")
+}
+
+#[test]
+fn bad_input_names_its_offset() {
+    let short = decode("abc%").unwrap_err()
+    assert(short.index() == 3, "short escape")
+    let bad = decode("a%zz").unwrap_err()
+    assert(bad.index() == 2, "z is not hex")
+    let utf8 = decode("%FF").unwrap_err()
+    assert(utf8.message() == "the result is not UTF-8", "utf8")
+}

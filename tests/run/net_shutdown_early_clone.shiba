@@ -1,0 +1,83 @@
+//! stdout:
+//! answer after write-only: 6
+//! all bytes: true
+//! woken: true
+//! other connection reads 5
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+use std::io::Read
+use std::io::Write
+use std::net::Shutdown
+use std::net::TcpListener
+use std::net::TcpStream
+use std::time::Duration
+use std::time::Instant
+
+// A shutdown acts on its own connection and direction only: through a clone
+// (also one made while the connect was going), beside a write in progress, and
+// never on a later connection that gets the same local port.
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let address = listener.local_addr().unwrap()
+    let mut dialed = TcpStream::begin_connect(address).unwrap()
+    let early = dialed.try_clone().unwrap()
+    dialed.finish_connect(Some(Duration::from_secs(10))).unwrap()
+    let (mut peer, _) = listener.accept().unwrap()
+    early.shutdown(Shutdown::Write).unwrap()
+    peer.write_all(b"answer").unwrap()
+    let mut buffer = [0u8; 16]
+    println("answer after write-only: {}", dialed.read(&mut buffer).unwrap())
+    let mut writer = TcpStream::connect_addr(address).unwrap()
+    let (mut sink, _) = listener.accept().unwrap()
+    let half = writer.try_clone().unwrap()
+    const CHUNK: usize = 65536
+    const ROUNDS: usize = 256
+    let sender = std::thread::spawn(
+        move fn() {
+            let mut chunk = vec![0u8; CHUNK]
+            for round in 0..ROUNDS {
+                chunk.fill(round as u8)
+                writer.write_all(&chunk).unwrap()
+            }
+            writer.shutdown(Shutdown::Write).unwrap()
+        },
+    )
+    std::thread::sleep(Duration::from_millis(100))
+    half.shutdown(Shutdown::Read).unwrap()
+    let mut got: Vec<u8> = Vec::new()
+    sink.read_to_end(&mut got).unwrap()
+    sender.join().unwrap()
+    let ordered = got.iter().enumerate().all(
+        fn(item) {
+            let (at, byte) = item
+            *byte == u8::saturating_from(at / CHUNK)
+        },
+    )
+    println("all bytes: {}", got.len() == CHUNK * ROUNDS && ordered)
+    let mut dialed = TcpStream::begin_connect(address).unwrap()
+    let early = dialed.try_clone().unwrap()
+    dialed.finish_connect(Some(Duration::from_secs(10))).unwrap()
+    let _held = listener.accept().unwrap()
+    let local = dialed.local_addr().unwrap()
+    let reader = std::thread::spawn(
+        move fn() {
+            let mut buffer = [0u8; 16]
+            dialed.read(&mut buffer).unwrap()
+        },
+    )
+    std::thread::sleep(Duration::from_millis(100))
+    let start = Instant::now()
+    early.shutdown(Shutdown::Both).unwrap()
+    let ended = reader.join().unwrap()
+    println("woken: {}", ended == 0 && start.elapsed() < Duration::from_secs(5))
+    drop(early)
+    drop(_held)
+    // The port may still be held by the closed connection: any will do then.
+    let again = TcpListener::bind(format("{local}").as_str()).or_else(
+        fn(_) { TcpListener::bind("127.0.0.1:0") },
+    ).unwrap()
+    let mut client = TcpStream::connect_addr(again.local_addr().unwrap()).unwrap()
+    let (mut server, _) = again.accept().unwrap()
+    client.write_all(b"hello").unwrap()
+    println("other connection reads {}", server.read(&mut buffer).unwrap())
+}

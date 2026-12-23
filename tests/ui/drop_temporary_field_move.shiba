@@ -1,0 +1,17 @@
+// A temporary's field may be read or borrowed; moving it out of a
+// type with `Drop` stays an error, as Rust's E0509.
+
+struct D(String, u32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn main() {
+    let ok = D("x".to_string(), 1).0.clone()
+    let n = D("y".to_string(), 2).1
+    let s = D("z".to_string(), 3).0 //~ E0811 15:13
+    println("{ok} {n} {s}")
+}

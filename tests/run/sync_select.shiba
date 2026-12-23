@@ -1,0 +1,89 @@
+//! stdout:
+//! number 1
+//! word one
+//! number 2
+//! word two
+//! numbers closed
+//! words closed
+//! news 7
+//! stop
+//! timed out
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `Select` waits on channels of different element types, a broadcast
+// receiver and a cancel token; disconnection is readiness.
+use std::sync::CancelToken
+use std::sync::Select
+use std::sync::TryRecvError
+use std::sync::broadcast
+use std::sync::channel
+use std::thread
+use std::time::Duration
+
+fn main() {
+    let (numbers, number_rx) = channel::<i32>()
+    let (words, word_rx) = channel::<String>()
+    let producer = thread::spawn(
+        move fn() {
+            numbers.send(1).unwrap()
+            words.send("one".to_string()).unwrap()
+            numbers.send(2).unwrap()
+            words.send("two".to_string()).unwrap()
+        },
+    )
+    producer.join().unwrap()
+    let mut sel = Select::new()
+    let n = sel.recv(&number_rx)
+    let w = sel.recv(&word_rx)
+    let mut open = 2
+    while open > 0 {
+        let index = sel.wait()
+        if index == n {
+            match number_rx.try_recv() {
+                Ok(value) => println("number {value}")
+                Err(TryRecvError::Disconnected) => {
+                    println("numbers closed")
+                    sel.remove(n)
+                    open -= 1
+                }
+                Err(TryRecvError::Empty) => println("spurious")
+            }
+        } else {
+            match word_rx.try_recv() {
+                Ok(value) => println("word {value}")
+                Err(TryRecvError::Disconnected) => {
+                    println("words closed")
+                    sel.remove(w)
+                    open -= 1
+                }
+                Err(TryRecvError::Empty) => println("spurious")
+            }
+        }
+    }
+    let (news, mut news_rx) = broadcast::channel::<i32>(4)
+    let token = CancelToken::new()
+    let mut sel = Select::new()
+    let b = sel.recv(&news_rx)
+    let t = sel.recv(&token)
+    let sender = thread::spawn(
+        move fn() {
+            thread::sleep(Duration::from_millis(10))
+            news.send(7).unwrap()
+        },
+    )
+    if sel.wait() == b {
+        println("news {}", news_rx.try_recv().unwrap())
+    }
+    sender.join().unwrap()
+    sel.remove(b)
+    token.cancel_after(Duration::from_millis(10))
+    if sel.wait() == t {
+        println("stop")
+    }
+    let (_keep, idle) = channel::<i32>()
+    let mut sel = Select::new()
+    sel.recv(&idle)
+    if sel.wait_timeout(Duration::from_millis(20)).is_none() {
+        println("timed out")
+    }
+}

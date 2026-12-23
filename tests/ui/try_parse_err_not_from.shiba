@@ -1,0 +1,21 @@
+// `parse` errs with the target's own `FromStr::Err`: `?` needs a `From`
+// impl from it, whether the target comes from the annotation or a turbofish.
+
+#[derive(Debug)]
+struct MyErr {}
+
+fn annotated(text: &str) -> Result<i32, MyErr> {
+    let n: i32 = text.parse()?
+//~ E0717 8:18
+    Ok(n)
+}
+
+fn turbofish(text: &str) -> Result<i32, MyErr> {
+    let n = text.parse::<u8>()?
+//~ E0717 14:13
+    Ok(n as i32)
+}
+
+fn main() {
+    println("{:?} {:?}", annotated("1"), turbofish("2"))
+}

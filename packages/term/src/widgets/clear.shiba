@@ -1,0 +1,26 @@
+//! The `Clear` widget: blank an area so a popup can draw over it.
+use pkg::buffer::Buffer
+use pkg::layout::Rect
+use pkg::widget::Widget
+
+/// Blanks every cell of an area, so whatever was drawn there is gone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Clear {}
+
+impl Widget for Clear {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let area = area.intersection(buf.area)
+        if area.is_empty() {
+            return
+        }
+        let mut y = area.top()
+        while y < area.bottom() {
+            let mut x = area.left()
+            while x < area.right() {
+                buf.get_mut(x, y).reset()
+                x += 1
+            }
+            y += 1
+        }
+    }
+}

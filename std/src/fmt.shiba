@@ -1,0 +1,1559 @@
+use std::intrinsics
+use std::io
+use std::mem
+use std::option::Option
+use std::panic::panic_with
+use std::string::String
+use std::vec::Vec
+
+extern "c" {
+    /// `value` with `places` decimals in `out` (at most `cap` bytes), the
+    /// length the whole text needs coming back.
+    fn shiba_rt_fmt_f64(value: f64, places: usize, out: *mut u8, cap: usize) -> usize
+    /// The same in scientific notation, as `{:e}` writes it (`1.5e3`).
+    fn shiba_rt_fmt_f64_exp(value: f64, places: usize, out: *mut u8, cap: usize) -> usize
+}
+
+/// A writer that formatting writes text into.
+pub struct Formatter {
+    text: String
+    width: usize
+    /// 0 for the type's own side, 1 left, 2 center, 3 right.
+    align: u8
+    fill: char
+    /// `{:+}`: a number that is not negative prints its `+`.
+    plus: bool
+    /// `{:#?}` prints one field a line; `{:#x}` prints `0x`.
+    alternate: bool
+    /// 0, or 1 for `{:e}` and 2 for `{:E}`.
+    exp: u8
+    /// How deep `{:#?}` is nested.
+    indent: usize
+    precision: usize
+    precise: bool
+    /// 0 for decimal, else 2, 8 or 16.
+    radix: u8
+    /// Whether `{:X}` prints `A`-`F`.
+    upper: bool
+    /// Whether the hole fills with zeros.
+    zero: bool
+}
+
+impl Formatter {
+    /// A formatter with nothing written yet.
+    pub fn new() -> Formatter {
+        Formatter {
+            text: String::new(),
+            width: 0,
+            align: 0,
+            fill: ' ',
+            plus: false,
+            alternate: false,
+            exp: 0,
+            indent: 0,
+            precision: 0,
+            precise: false,
+            radix: 0,
+            upper: false,
+            zero: false,
+        }
+    }
+    /// Pad what the next hole writes to `width` columns.
+    pub fn set_width(&mut self, width: usize, right: bool) {
+        self.width = width
+        if right {
+            self.align = 3
+        } else {
+            self.align = 1
+        }
+    }
+    /// Everything a hole's spec says at once. `flags`: bits 0-1 the
+    /// alignment, 2 `+`, 3 `#`, 4 `0`, 5 a width, 6 a precision, 7-8 the base
+    /// (1 binary, 2 octal, 3 hex), 9 upper case, 10 exponent form.
+    pub fn set_spec(&mut self, flags: u32, fill: char, width: usize, precision: usize) {
+        self.align = (flags & 3) as u8
+        self.fill = fill
+        self.plus = (flags & 4) != 0
+        self.alternate = (flags & 8) != 0
+        self.zero = (flags & 16) != 0
+        self.width = 0
+        if (flags & 32) != 0 {
+            self.width = width
+        }
+        self.precise = (flags & 64) != 0
+        self.precision = precision
+        let base = (flags >> 7) & 3
+        self.radix = 0
+        if base == 1 {
+            self.radix = 2
+        } else if base == 2 {
+            self.radix = 8
+        } else if base == 3 {
+            self.radix = 16
+        }
+        self.upper = (flags & 512) != 0
+        self.exp = 0
+        if (flags & 1024) != 0 {
+            self.exp = 1
+            if self.upper {
+                self.exp = 2
+            }
+        }
+    }
+    /// Forget the hole's spec, once the hole has printed.
+    pub fn clear_spec(&mut self) {
+        self.width = 0
+        self.align = 0
+        self.fill = ' '
+        self.plus = false
+        self.alternate = false
+        self.zero = false
+        self.precise = false
+        self.radix = 0
+        self.upper = false
+        self.exp = 0
+        self.indent = 0
+    }
+    /// Whether the hole is `{:#?}` or `{:#x}`.
+    pub fn alternate(&self) -> bool {
+        self.alternate
+    }
+    /// Truncate what the next hole writes to `precision` characters.
+    pub fn set_precision(&mut self, precision: usize) {
+        self.precision = precision
+        self.precise = true
+    }
+    /// Print the next hole in `base` (2, 8 or 16), in upper case when `upper`,
+    /// filling with zeros when `zero`.
+    pub fn set_radix(&mut self, base: u8, upper: bool, zero: bool) {
+        self.radix = base
+        self.upper = upper
+        self.zero = zero
+    }
+    /// Fill the next hole with zeros rather than spaces.
+    pub fn set_zero(&mut self, on: bool) {
+        self.zero = on
+    }
+    /// The precision of the hole being printed, when it has one.
+    pub fn take_precision(&mut self) -> Option<usize> {
+        if self.precise {
+            return Some(self.precision)
+        }
+        None
+    }
+    /// Make room for `additional` more bytes.
+    pub fn reserve(&mut self, additional: usize) {
+        self.text.reserve(additional)
+    }
+    /// Append `text` as is, as Rust's `write_str` does.
+    pub fn write_str(&mut self, text: &str) {
+        self.text.push_str(text)
+    }
+    /// Append `text`, padded and truncated as the hole asks: Rust's `pad`.
+    pub fn pad(&mut self, text: &str) {
+        // Nothing to pad or cut: append as is.
+        if self.width == 0 && !self.precise {
+            self.text.push_str(text)
+            return
+        }
+        let mut text = text
+        if self.precise {
+            text = text.slice_range(0, char_boundary(text, self.precision))
+        }
+        let columns = char_count(text)
+        let mut padding = 0
+        if self.width > columns {
+            padding = self.width - columns
+        }
+        self.pad_around(text, "", "", padding, 1)
+    }
+    /// Append a number's text, which may start with `-`: the sign and base
+    /// prefix the hole asks for, zero fill after them, right-aligned.
+    pub fn write_number(&mut self, text: &str) {
+        self.write_prefixed(text, "")
+    }
+    /// `write_number` with the `0x` of `{:#x}`.
+    fn write_prefixed(&mut self, text: &str, prefix: &str) {
+        let zero = self.zero
+        let width = self.width
+        if width == 0 && !self.plus && prefix.len() == 0 {
+            self.text.push_str(text)
+            return
+        }
+        let bytes = text.as_bytes()
+        let mut body = text
+        let mut sign = ""
+        if bytes.len() > 0 && bytes[0] == 45 {
+            sign = "-"
+            body = text.slice_from(1)
+        } else if self.plus && !(bytes.len() > 0 && bytes[0] == 78) {
+            sign = "+"
+        }
+        let used = sign.len() + prefix.len() + body.len()
+        let mut padding = 0
+        if width > used {
+            padding = width - used
+        }
+        if zero {
+            self.text.push_str(sign)
+            self.text.push_str(prefix)
+            let mut index = 0
+            while index < padding {
+                self.text.push('0')
+                index += 1
+            }
+            self.text.push_str(body)
+            return
+        }
+        self.pad_around(body, sign, prefix, padding, 3)
+    }
+    /// `sign`, `prefix` and `text` with `padding` fill characters around
+    /// them, on the side `side` names when the hole names none.
+    fn pad_around(&mut self, text: &str, sign: &str, prefix: &str, padding: usize, side: u8) {
+        let mut align = self.align
+        if align == 0 {
+            align = side
+        }
+        let mut before = 0
+        if align == 3 {
+            before = padding
+        } else if align == 2 {
+            before = padding / 2
+        }
+        self.fill_with(before)
+        self.text.push_str(sign)
+        self.text.push_str(prefix)
+        self.text.push_str(text)
+        self.fill_with(padding - before)
+    }
+    fn fill_with(&mut self, count: usize) {
+        let fill = self.fill
+        if count == 0 {
+            return
+        }
+        // Rust's limit, checked before allocating.
+        let each = fill.len_utf8()
+        if count > (usize::MAX >> 1) / each {
+            panic_with("P0001", "capacity overflow")
+        }
+        self.text.reserve(each * count)
+        for index in 0..count {
+            self.text.push(fill)
+        }
+    }
+    /// Start one entry of a `{:?}` composite: `open` before the first, a
+    /// comma before the others; `{:#?}` gives each entry a line of its own.
+    pub fn debug_entry(&mut self, first: bool, open: &str, spaced: bool) {
+        if self.alternate {
+            if first {
+                self.text.push_str(open)
+                self.indent += 1
+            } else {
+                self.text.push(',')
+            }
+            self.text.push('\n')
+            self.debug_indent()
+        } else if first {
+            self.text.push_str(open)
+            if spaced {
+                self.text.push(' ')
+            }
+        } else {
+            self.text.push_str(", ")
+        }
+    }
+    /// End a `{:?}` composite that had entries when `any`, else print it
+    /// empty: `open` then `close`.
+    pub fn debug_close(&mut self, any: bool, open: &str, close: &str, spaced: bool) {
+        if !any {
+            self.text.push_str(open)
+            self.text.push_str(close)
+            return
+        }
+        if self.alternate {
+            self.text.push_str(",\n")
+            if self.indent > 0 {
+                self.indent -= 1
+            }
+            self.debug_indent()
+        } else if spaced {
+            self.text.push(' ')
+        }
+        self.text.push_str(close)
+    }
+    /// End a `{:?}` struct that shows a `..` rather than every field: rustc
+    /// gives the `..` a line of its own under `{:#?}`, with no comma after it.
+    pub fn debug_dots(&mut self, close: &str, spaced: bool) {
+        if self.alternate {
+            self.text.push_str(",\n")
+            self.debug_indent()
+            self.text.push_str("..\n")
+            if self.indent > 0 {
+                self.indent -= 1
+            }
+            self.debug_indent()
+            self.text.push_str(close)
+            return
+        }
+        self.text.push_str(", ..")
+        if spaced {
+            self.text.push(' ')
+        }
+        self.text.push_str(close)
+    }
+    fn debug_indent(&mut self) {
+        let mut index = 0
+        while index < self.indent {
+            self.text.push_str("    ")
+            index += 1
+        }
+    }
+    /// Append template text as is, ignoring any width a hole left set.
+    #[inline]
+    pub fn write_literal(&mut self, text: &str) {
+        self.text.push_str(text)
+    }
+    /// Append one byte, which must be ASCII.
+    pub fn write_byte(&mut self, byte: u8) {
+        self.text.push(byte as char)
+    }
+    /// Everything written so far.
+    pub fn finish(&mut self) -> String {
+        mem::replace(&mut self.text, String::new())
+    }
+    /// Write `value` the way `{:?}` would, for the impls `#[derive(Debug)]`
+    /// writes: a field's own `Debug` decides the rest.
+    pub fn write_debug<T>(&mut self, value: &T) where T: ?Sized + Debug {
+        value.fmt(self)
+    }
+    /// Write `value` the way `{}` would.
+    pub fn write_display<T>(&mut self, value: &T) where T: ?Sized + Display {
+        value.fmt(self)
+    }
+    /// A `{:?}` struct called `name`.
+    pub fn debug_struct(&mut self, name: &str) -> DebugStruct<'_> {
+        self.text.push_str(name)
+        DebugStruct { out: self, any: false }
+    }
+    /// A `{:?}` tuple called `name`, which may be empty.
+    pub fn debug_tuple(&mut self, name: &str) -> DebugTuple<'_> {
+        let named = name.len() > 0
+        self.text.push_str(name)
+        DebugTuple { out: self, count: 0, named }
+    }
+    /// A `{:?}` list.
+    pub fn debug_list(&mut self) -> DebugList<'_> {
+        self.text.push('[')
+        DebugList { out: self, any: false }
+    }
+    /// A `{:?}` set.
+    pub fn debug_set(&mut self) -> DebugSet<'_> {
+        self.text.push('{')
+        DebugSet { out: self, any: false }
+    }
+    /// A `{:?}` map.
+    pub fn debug_map(&mut self) -> DebugMap<'_> {
+        self.text.push('{')
+        DebugMap { out: self, any: false }
+    }
+}
+
+/// [`Formatter::debug_struct`].
+pub struct DebugStruct<'a> {
+    out: &'a mut Formatter
+    any: bool
+}
+
+impl<'a> DebugStruct<'a> {
+    pub fn field(&mut self, name: &str, value: &dyn Debug) -> &mut DebugStruct<'a> {
+        self.out.debug_entry(!self.any, " {", true)
+        self.any = true
+        self.out.write_literal(name)
+        self.out.write_literal(": ")
+        value.fmt(&mut *self.out)
+        self
+    }
+    pub fn finish(&mut self) {
+        if self.any {
+            self.out.debug_close(true, "", "}", true)
+        }
+    }
+    pub fn finish_non_exhaustive(&mut self) {
+        if self.any {
+            self.out.debug_dots("}", true)
+        } else {
+            self.out.write_literal(" { .. }")
+        }
+    }
+}
+
+/// [`Formatter::debug_tuple`].
+pub struct DebugTuple<'a> {
+    out: &'a mut Formatter
+    count: usize
+    named: bool
+}
+
+impl<'a> DebugTuple<'a> {
+    pub fn field(&mut self, value: &dyn Debug) -> &mut DebugTuple<'a> {
+        self.out.debug_entry(self.count == 0, "(", false)
+        self.count += 1
+        value.fmt(&mut *self.out)
+        self
+    }
+    pub fn finish(&mut self) {
+        if self.count == 0 {
+            return
+        }
+        // `(1,)`, the one-field tuple.
+        if self.count == 1 && !self.named && !self.out.alternate() {
+            self.out.write_literal(",")
+        }
+        self.out.debug_close(true, "", ")", false)
+    }
+    pub fn finish_non_exhaustive(&mut self) {
+        if self.count > 0 {
+            self.out.debug_dots(")", false)
+        } else {
+            self.out.write_literal("(..)")
+        }
+    }
+}
+
+/// [`Formatter::debug_list`].
+pub struct DebugList<'a> {
+    out: &'a mut Formatter
+    any: bool
+}
+
+impl<'a> DebugList<'a> {
+    pub fn entry(&mut self, value: &dyn Debug) -> &mut DebugList<'a> {
+        self.out.debug_entry(!self.any, "", false)
+        self.any = true
+        value.fmt(&mut *self.out)
+        self
+    }
+    pub fn entries<V, I>(
+        &mut self,
+        entries: I,
+    ) -> &mut DebugList<'a> where V: Debug, I: IntoIterator<Item = V> {
+        for value in entries {
+            self.entry(&value)
+        }
+        self
+    }
+    pub fn finish(&mut self) {
+        if self.any {
+            self.out.debug_close(true, "", "]", false)
+        } else {
+            self.out.write_literal("]")
+        }
+    }
+    pub fn finish_non_exhaustive(&mut self) {
+        if self.any {
+            self.out.debug_dots("]", false)
+        } else {
+            self.out.write_literal("..]")
+        }
+    }
+}
+
+/// [`Formatter::debug_set`].
+pub struct DebugSet<'a> {
+    out: &'a mut Formatter
+    any: bool
+}
+
+impl<'a> DebugSet<'a> {
+    pub fn entry(&mut self, value: &dyn Debug) -> &mut DebugSet<'a> {
+        self.out.debug_entry(!self.any, "", false)
+        self.any = true
+        value.fmt(&mut *self.out)
+        self
+    }
+    pub fn entries<V, I>(
+        &mut self,
+        entries: I,
+    ) -> &mut DebugSet<'a> where V: Debug, I: IntoIterator<Item = V> {
+        for value in entries {
+            self.entry(&value)
+        }
+        self
+    }
+    pub fn finish(&mut self) {
+        if self.any {
+            self.out.debug_close(true, "", "}", false)
+        } else {
+            self.out.write_literal("}")
+        }
+    }
+    pub fn finish_non_exhaustive(&mut self) {
+        if self.any {
+            self.out.debug_dots("}", false)
+        } else {
+            self.out.write_literal("..}")
+        }
+    }
+}
+
+/// [`Formatter::debug_map`].
+pub struct DebugMap<'a> {
+    out: &'a mut Formatter
+    any: bool
+}
+
+impl<'a> DebugMap<'a> {
+    pub fn key(&mut self, key: &dyn Debug) -> &mut DebugMap<'a> {
+        self.out.debug_entry(!self.any, "", false)
+        self.any = true
+        key.fmt(&mut *self.out)
+        self
+    }
+    pub fn value(&mut self, value: &dyn Debug) -> &mut DebugMap<'a> {
+        self.out.write_literal(": ")
+        value.fmt(&mut *self.out)
+        self
+    }
+    pub fn entry(&mut self, key: &dyn Debug, value: &dyn Debug) -> &mut DebugMap<'a> {
+        self.key(key)
+        self.value(value)
+    }
+    pub fn entries<K, V, I>(
+        &mut self,
+        entries: I,
+    ) -> &mut DebugMap<'a> where K: Debug, V: Debug, I: IntoIterator<Item = (K, V)> {
+        for (key, value) in entries {
+            self.entry(&key, &value)
+        }
+        self
+    }
+    pub fn finish(&mut self) {
+        if self.any {
+            self.out.debug_close(true, "", "}", false)
+        } else {
+            self.out.write_literal("}")
+        }
+    }
+    pub fn finish_non_exhaustive(&mut self) {
+        if self.any {
+            self.out.debug_dots("}", false)
+        } else {
+            self.out.write_literal("..}")
+        }
+    }
+}
+
+/// `value` in decimal.
+pub fn int_text(value: i64) -> String {
+    if value < 0 {
+        let mut text = String::new()
+        text.push('-')
+        // `-(value + 1)` cannot overflow, even for `i64::MIN`.
+        let magnitude = -(value + 1) as u64 + 1
+        text.push_str(&uint_text(magnitude))
+        return text
+    }
+    uint_text(value as u64)
+}
+
+/// `value` in decimal.
+pub fn uint_text(value: u64) -> String {
+    let mut text = String::new()
+    let mut digits = [0u8; 20]
+    let mut count = 0
+    let mut rest = value
+    loop {
+        let digit = (rest % 10) as u8
+        digits[count] = 48 + digit
+        count += 1
+        rest = rest / 10
+        if rest == 0 {
+            break
+        }
+    }
+    while count > 0 {
+        count -= 1
+        text.push(digits[count] as char)
+    }
+    text
+}
+
+/// `value` in decimal.
+pub fn int128_text(value: i128) -> String {
+    if value < 0 {
+        let mut text = String::new()
+        text.push('-')
+        // `-(value + 1)` cannot overflow, even for `i128::MIN`.
+        let magnitude = -(value + 1) as u128 + 1
+        text.push_str(&uint128_text(magnitude))
+        return text
+    }
+    uint128_text(value as u128)
+}
+
+/// `value` in decimal.
+pub fn uint128_text(value: u128) -> String {
+    let mut text = String::new()
+    let mut digits = [0u8; 40]
+    let mut count = 0
+    let mut rest = value
+    loop {
+        let digit = (rest % 10) as u8
+        digits[count] = 48 + digit
+        count += 1
+        rest = rest / 10
+        if rest == 0 {
+            break
+        }
+    }
+    while count > 0 {
+        count -= 1
+        text.push(digits[count] as char)
+    }
+    text
+}
+
+/// Write `value` in decimal, with `negative` putting a `-` before it.
+fn write_decimal(formatter: &mut Formatter, value: u64, negative: bool) {
+    let mut buffer = [0u8; 21]
+    let view: &mut [u8] = &mut buffer
+    let base = view.as_mut_ptr()
+    // Two digits a step; `at` stays in 1..=21 and every store is below 21.
+    let mut at: usize = 21
+    let mut rest = value
+    while rest >= 100 {
+        let quotient = rest / 100
+        let pair = intrinsics::int_wrapping_sub(
+            rest,
+            intrinsics::int_wrapping_mul(quotient, 100),
+        ) as u8
+        let tens = pair / 10
+        at = intrinsics::int_wrapping_sub(at, 2)
+        unsafe {
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(base as *const u8, at as isize) as *mut u8,
+                intrinsics::int_wrapping_add(48u8, tens),
+            )
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(
+                    base as *const u8,
+                    intrinsics::int_wrapping_add(at, 1) as isize,
+                ) as *mut u8,
+                intrinsics::int_wrapping_add(
+                    48u8,
+                    intrinsics::int_wrapping_sub(pair, intrinsics::int_wrapping_mul(tens, 10u8)),
+                ),
+            )
+        }
+        rest = quotient
+    }
+    if rest >= 10 {
+        let tens = (rest / 10) as u8
+        at = intrinsics::int_wrapping_sub(at, 2)
+        unsafe {
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(base as *const u8, at as isize) as *mut u8,
+                intrinsics::int_wrapping_add(48u8, tens),
+            )
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(
+                    base as *const u8,
+                    intrinsics::int_wrapping_add(at, 1) as isize,
+                ) as *mut u8,
+                intrinsics::int_wrapping_add(
+                    48u8,
+                    intrinsics::int_wrapping_sub(
+                        rest as u8,
+                        intrinsics::int_wrapping_mul(tens, 10u8),
+                    ),
+                ),
+            )
+        }
+    } else {
+        at = intrinsics::int_wrapping_sub(at, 1)
+        unsafe {
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(base as *const u8, at as isize) as *mut u8,
+                intrinsics::int_wrapping_add(48u8, rest as u8),
+            )
+        }
+    }
+    if negative {
+        at = intrinsics::int_wrapping_sub(at, 1)
+        unsafe {
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(base as *const u8, at as isize) as *mut u8,
+                45u8,
+            )
+        }
+    }
+    let digits: &[u8] = &buffer
+    let text = unsafe {
+        intrinsics::str_from_utf8_unchecked(digits.slice(at, 21))
+    }
+    formatter.write_number(text)
+}
+
+/// Write `value` in decimal, with `negative` putting a `-` before it.
+fn write_decimal128(formatter: &mut Formatter, value: u128, negative: bool) {
+    let mut buffer = [0u8; 41]
+    let mut at = 41
+    let mut rest = value
+    loop {
+        at -= 1
+        buffer[at] = 48 + (rest % 10) as u8
+        rest = rest / 10
+        if rest == 0 {
+            break
+        }
+    }
+    if negative {
+        at -= 1
+        buffer[at] = 45
+    }
+    let digits: &[u8] = &buffer
+    let text = unsafe {
+        intrinsics::str_from_utf8_unchecked(digits.slice(at, 41))
+    }
+    formatter.write_number(text)
+}
+
+/// Write `value`, `bits` wide, in the formatter's radix.
+fn write_radix(formatter: &mut Formatter, value: u64, bits: u8) {
+    let base = formatter.radix as u64
+    let upper = formatter.upper
+    let mut buffer = [0u8; 64]
+    let mut at = 64
+    let mut rest = mask_bits(value, bits)
+    loop {
+        at -= 1
+        buffer[at] = digit_of((rest % base) as u8, upper)
+        rest = rest / base
+        if rest == 0 {
+            break
+        }
+    }
+    let digits: &[u8] = &buffer
+    let text = unsafe {
+        intrinsics::str_from_utf8_unchecked(digits.slice(at, 64))
+    }
+    write_based(formatter, text)
+}
+
+/// Write digits of the formatter's radix, with its prefix under `#`.
+fn write_based(formatter: &mut Formatter, text: &str) {
+    let mut prefix = ""
+    if formatter.alternate {
+        if formatter.radix == 16 {
+            prefix = "0x"
+        } else if formatter.radix == 8 {
+            prefix = "0o"
+        } else {
+            prefix = "0b"
+        }
+    }
+    formatter.write_prefixed(text, prefix)
+}
+
+/// Write the 128-bit `value` in the formatter's radix.
+fn write_radix128(formatter: &mut Formatter, value: u128) {
+    let base = formatter.radix as u128
+    let upper = formatter.upper
+    let mut buffer = [0u8; 128]
+    let mut at = 128
+    let mut rest = value
+    loop {
+        at -= 1
+        buffer[at] = digit_of((rest % base) as u8, upper)
+        rest = rest / base
+        if rest == 0 {
+            break
+        }
+    }
+    let digits: &[u8] = &buffer
+    let text = unsafe {
+        intrinsics::str_from_utf8_unchecked(digits.slice(at, 128))
+    }
+    write_based(formatter, text)
+}
+
+/// `value` cut down to its low `bits` bits.
+fn mask_bits(value: u64, bits: u8) -> u64 {
+    if bits >= 64 {
+        return value
+    }
+    value & (1u64 << bits as u32) - 1
+}
+
+/// The byte the digit `value` stands for, in upper case when `upper`.
+fn digit_of(value: u8, upper: bool) -> u8 {
+    if value < 10 {
+        return 48 + value
+    }
+    if upper {
+        return 55 + value
+    }
+    87 + value
+}
+
+/// Write `value`, `bits` wide, in decimal or the formatter's radix.
+fn write_signed(formatter: &mut Formatter, value: i64, bits: u8) {
+    if formatter.exp != 0 {
+        if value < 0 {
+            write_int_exp(formatter, uint_text(-(value + 1) as u64 + 1), true)
+        } else {
+            write_int_exp(formatter, uint_text(value as u64), false)
+        }
+        return
+    }
+    if formatter.radix != 0 {
+        // A negative value prints as its two's complement, as Rust's `{:x}`.
+        write_radix(formatter, value as u64, bits)
+        return
+    }
+    if value < 0 {
+        // `-(value + 1)` cannot overflow, even for `i64::MIN`.
+        write_decimal(formatter, -(value + 1) as u64 + 1, true)
+    } else {
+        write_decimal(formatter, value as u64, false)
+    }
+}
+
+/// Write the unsigned `value`, `bits` wide, in decimal or the radix.
+fn write_unsigned(formatter: &mut Formatter, value: u64, bits: u8) {
+    if formatter.exp != 0 {
+        write_int_exp(formatter, uint_text(value), false)
+        return
+    }
+    if formatter.radix != 0 {
+        write_radix(formatter, value, bits)
+        return
+    }
+    write_decimal(formatter, value, false)
+}
+
+/// Write `value` in decimal or the formatter's radix.
+fn write_signed128(formatter: &mut Formatter, value: i128) {
+    if formatter.exp != 0 {
+        if value < 0 {
+            write_int_exp(formatter, uint128_text(-(value + 1) as u128 + 1), true)
+        } else {
+            write_int_exp(formatter, uint128_text(value as u128), false)
+        }
+        return
+    }
+    if formatter.radix != 0 {
+        write_radix128(formatter, value as u128)
+        return
+    }
+    if value < 0 {
+        // `-(value + 1)` cannot overflow, even for `i128::MIN`.
+        write_decimal128(formatter, -(value + 1) as u128 + 1, true)
+    } else {
+        write_decimal128(formatter, value as u128, false)
+    }
+}
+
+/// Write the unsigned 128-bit `value` in decimal or the radix.
+fn write_unsigned128(formatter: &mut Formatter, value: u128) {
+    if formatter.exp != 0 {
+        write_int_exp(formatter, uint128_text(value), false)
+        return
+    }
+    if formatter.radix != 0 {
+        write_radix128(formatter, value)
+        return
+    }
+    write_decimal128(formatter, value, false)
+}
+
+/// Write the integer whose decimal digits are `digits` as `{:e}` does:
+/// `1.234e3`, rounded half to even at the precision when there is one.
+fn write_int_exp(formatter: &mut Formatter, digits: String, negative: bool) {
+    let upper = formatter.exp == 2
+    let asked = formatter.take_precision()
+    let bytes = digits.as_bytes()
+    let mut exponent = bytes.len() - 1
+    let mut kept: Vec<u8> = Vec::new()
+    match asked {
+        Some(places) => {
+            let want = places + 1
+            let mut index = 0
+            while index < want {
+                if index < bytes.len() {
+                    kept.push(bytes[index])
+                } else {
+                    kept.push(48)
+                }
+                index += 1
+            }
+            if want < bytes.len() {
+                let next = bytes[want]
+                let mut sticky = false
+                let mut at = want + 1
+                while at < bytes.len() {
+                    if bytes[at] != 48 {
+                        sticky = true
+                    }
+                    at += 1
+                }
+                let odd = (kept[want - 1] - 48) % 2 == 1
+                if next > 53 || (next == 53 && (sticky || odd)) {
+                    // Carry up from the last digit kept.
+                    let mut position = want
+                    let mut carry = true
+                    while carry && position > 0 {
+                        position -= 1
+                        if kept[position] == 57 {
+                            kept[position] = 48
+                        } else {
+                            kept[position] += 1
+                            carry = false
+                        }
+                    }
+                    if carry {
+                        kept[0] = 49
+                        exponent += 1
+                    }
+                }
+            }
+        }
+        None => {
+            let mut keep = bytes.len()
+            while keep > 1 && bytes[keep - 1] == 48 {
+                keep -= 1
+            }
+            let mut index = 0
+            while index < keep {
+                kept.push(bytes[index])
+                index += 1
+            }
+        }
+    }
+    let mut text = String::new()
+    if negative {
+        text.push('-')
+    }
+    text.push(kept[0] as char)
+    if kept.len() > 1 {
+        text.push('.')
+        let mut index = 1
+        while index < kept.len() {
+            text.push(kept[index] as char)
+            index += 1
+        }
+    }
+    if upper {
+        text.push('E')
+    } else {
+        text.push('e')
+    }
+    text.push_str(&uint_text(exponent as u64))
+    formatter.write_number(&text)
+}
+
+/// Write a float: `{:.N}` fixes its decimals, `{:e}` prints it in
+/// scientific notation, and `short` asks for the shortest text otherwise.
+/// Display (`debug` false) drops the `.0` of an integral shortest text;
+/// Debug without precision uses exponent form for |x| >= 1e16 or < 1e-4.
+fn write_float(formatter: &mut Formatter, value: f64, short: usize, debug: bool) {
+    let mut places = short
+    let mut exp = formatter.exp
+    let mut fixed = false
+    match formatter.take_precision() {
+        Some(count) => {
+            places = count
+            fixed = true
+        }
+        None => {}
+    }
+    if debug && !fixed && exp == 0 {
+        let size = value.abs()
+        if size < 1.0 / 0.0 && (size >= 1.0e16 || (size != 0.0 && size < 1.0e-4)) {
+            exp = 1
+        }
+    }
+    if exp == 0 {
+        let mut text = float_text(value, places)
+        if !debug && !fixed && text.ends_with(".0") {
+            text.truncate(text.len() - 2)
+        }
+        formatter.write_number(&text)
+        return
+    }
+    let mut small = [0u8; 400]
+    let view: &mut [u8] = &mut small
+    if places > 300 && places < short {
+        places = 300
+    }
+    let needed = unsafe {
+        shiba_rt_fmt_f64_exp(value, places, view.as_mut_ptr(), 400)
+    }
+    let bytes: &[u8] = &small
+    let mut text = String::new()
+    let mut index = 0
+    while index < needed && index < 400 {
+        let byte = bytes[index]
+        if byte == 101 && exp == 2 {
+            text.push('E')
+        } else {
+            text.push(byte as char)
+        }
+        index += 1
+    }
+    formatter.write_number(&text)
+}
+
+/// The number of characters in `text`.
+fn char_count(text: &str) -> usize {
+    let bytes = text.as_bytes()
+    let mut count = 0
+    let mut index = 0
+    while index < bytes.len() {
+        if bytes[index] < 128 || bytes[index] >= 192 {
+            count += 1
+        }
+        index += 1
+    }
+    count
+}
+
+/// The byte offset where the first `count` characters of `text` end.
+fn char_boundary(text: &str, count: usize) -> usize {
+    let bytes = text.as_bytes()
+    let mut seen = 0
+    let mut index = 0
+    while index < bytes.len() {
+        if bytes[index] < 128 || bytes[index] >= 192 {
+            if seen == count {
+                return index
+            }
+            seen += 1
+        }
+        index += 1
+    }
+    bytes.len()
+}
+
+/// `places` that ask `float_text` for the shortest text that reads back as
+/// the same `f64` / `f32`.
+#[cfg(target_pointer_width = "64")]
+const SHORT_F64: usize = 18446744073709551615
+
+#[cfg(target_pointer_width = "64")]
+const SHORT_F32: usize = 18446744073709551614
+
+#[cfg(target_pointer_width = "32")]
+const SHORT_F64: usize = 4294967295
+
+#[cfg(target_pointer_width = "32")]
+const SHORT_F32: usize = 4294967294
+
+/// `value` in decimal, with `places` digits after the point, rounded the way
+/// C's `printf` does. `-0.0` keeps its sign; NaN and infinities are spelled
+/// `NaN`, `inf` and `-inf`.
+pub fn float_text(value: f64, places: usize) -> String {
+    let mut small = [0u8; 128]
+    let view: &mut [u8] = &mut small
+    let needed = unsafe {
+        shiba_rt_fmt_f64(value, places, view.as_mut_ptr(), 128)
+    }
+    if needed <= 128 {
+        let bytes: &[u8] = &small
+        return String::from(
+            unsafe {
+                intrinsics::str_from_utf8_unchecked(bytes.slice(0, needed))
+            },
+        )
+    }
+    let mut big: Vec<u8> = Vec::new()
+    big.reserve(needed + 1)
+    unsafe {
+        shiba_rt_fmt_f64(value, places, big.as_mut_ptr(), needed + 1)
+    }
+    let bytes = unsafe {
+        intrinsics::slice_from_raw_parts(big.as_ptr(), needed)
+    }
+    String::from(
+        unsafe {
+            intrinsics::str_from_utf8_unchecked(bytes)
+        },
+    )
+}
+
+/// `usize`'s width in bits, which a radix hole prints in full.
+#[cfg(target_pointer_width = "64")]
+const POINTER_BITS: u8 = 64
+
+#[cfg(target_pointer_width = "32")]
+const POINTER_BITS: u8 = 32
+
+/// A type that can be printed for diagnostics.
+pub trait Debug {
+    /// Write `self` to `formatter`.
+    fn fmt(&self, formatter: &mut Formatter)
+}
+
+/// A type that can be printed for people.
+pub trait Display {
+    /// Write `self` to `formatter`.
+    fn fmt(&self, formatter: &mut Formatter)
+}
+
+/// What a `Write` reports when it cannot take text; `String` never does.
+pub struct Error
+
+impl Debug for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("Error")
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("an error occurred when formatting an argument")
+    }
+}
+
+/// What a `Write` method returns.
+pub type Result = std::result::Result<(), Error>
+
+/// A sink for text: `write!(s, …)` onto a `String` or a `Formatter`.
+pub trait Write {
+    /// Append `text`.
+    fn write_str(&mut self, text: &str) -> Result
+    /// Append `ch`.
+    fn write_char(&mut self, ch: char) -> Result {
+        self.write_str(&char_text(ch))
+    }
+    /// Append `text`, as `write!` does.
+    fn write_fmt(&mut self, text: &str) -> Result {
+        self.write_str(text)
+    }
+}
+
+impl Write for Formatter {
+    fn write_str(&mut self, text: &str) -> Result {
+        Formatter::write_str(self, text)
+        Ok(())
+    }
+}
+
+impl Display for i32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 32)
+    }
+}
+
+impl Display for i64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_signed(formatter, *self, 64)
+    }
+}
+
+impl Display for i16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 16)
+    }
+}
+
+impl Display for i8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 8)
+    }
+}
+
+impl Display for u8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 8)
+    }
+}
+
+impl Display for u16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 16)
+    }
+}
+
+impl Display for u32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 32)
+    }
+}
+
+impl Display for u64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 64)
+    }
+}
+
+impl Display for usize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, POINTER_BITS)
+    }
+}
+
+impl Display for isize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, POINTER_BITS)
+    }
+}
+
+impl Display for i128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_signed128(formatter, *self)
+    }
+}
+
+impl Display for u128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_unsigned128(formatter, *self)
+    }
+}
+
+impl Display for f64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_float(formatter, *self, SHORT_F64, false)
+    }
+}
+
+impl Display for f32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_float(formatter, *self as f64, SHORT_F32, false)
+    }
+}
+
+impl Display for bool {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if *self {
+            formatter.pad("true")
+        } else {
+            formatter.pad("false")
+        }
+    }
+}
+
+impl Display for char {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self
+        formatter.pad(&char_text(value))
+    }
+}
+
+impl Display for str {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self)
+    }
+}
+
+impl<T> Display for &T where T: ?Sized + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(*self)
+    }
+}
+
+impl<T> Display for &mut T where T: ?Sized + Display {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_display(&**self)
+    }
+}
+
+impl Display for String {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad(self)
+    }
+}
+
+impl Debug for i32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 32)
+    }
+}
+
+impl Debug for i64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_signed(formatter, *self, 64)
+    }
+}
+
+impl Debug for usize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, POINTER_BITS)
+    }
+}
+
+impl Debug for u8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 8)
+    }
+}
+
+impl Debug for u32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 32)
+    }
+}
+
+impl Debug for u64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 64)
+    }
+}
+
+impl Debug for i128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_signed128(formatter, *self)
+    }
+}
+
+impl Debug for u128 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_unsigned128(formatter, *self)
+    }
+}
+
+impl Debug for f64 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_float(formatter, *self, SHORT_F64, true)
+    }
+}
+
+impl Debug for bool {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if *self {
+            formatter.pad("true")
+        } else {
+            formatter.pad("false")
+        }
+    }
+}
+
+impl Debug for char {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self
+        let mut out = String::new()
+        out.push('\'')
+        // `escape_debug` escapes both quotes; a char literal keeps `\'` and
+        // leaves `"` bare, as rustc does.
+        let text = format("{}", value.escape_debug())
+        if value == '"' {
+            out.push(value)
+        } else {
+            out.push_str(&text)
+        }
+        out.push('\'')
+        formatter.write_str(&out)
+    }
+}
+
+impl Debug for str {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&debug_text(self))
+    }
+}
+
+impl<T> Debug for &T where T: ?Sized + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(*self)
+    }
+}
+
+impl<T> Debug for &mut T where T: ?Sized + Debug {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_debug(&**self)
+    }
+}
+
+impl Debug for String {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&debug_text(self))
+    }
+}
+
+impl Debug for i8 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 8)
+    }
+}
+
+impl Debug for i16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, 16)
+    }
+}
+
+impl Debug for u16 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as u64
+        write_unsigned(formatter, value, 16)
+    }
+}
+
+impl Debug for isize {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let value = *self as i64
+        write_signed(formatter, value, POINTER_BITS)
+    }
+}
+
+impl Debug for f32 {
+    fn fmt(&self, formatter: &mut Formatter) {
+        write_float(formatter, *self as f64, SHORT_F32, true)
+    }
+}
+
+impl Debug for () {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.pad("()")
+    }
+}
+
+/// Append `value` to `out` the way `{:?}` escapes it (quotes are the caller's).
+fn push_escaped(out: &mut String, value: char) {
+    // Rust's `{:?}`: `escape_debug`, except `"` stays bare in a char literal
+    // (handled there) and escapes here in a string.
+    if value == '"' {
+        out.push_str("\\\"")
+        return
+    }
+    out.push_str(&format("{}", value.escape_debug()))
+}
+
+/// `text` between double quotes, escaped the way `{:?}` prints a string.
+pub fn debug_text(text: &str) -> String {
+    let mut out = String::new()
+    out.push('"')
+    for c in text.chars() {
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\'' {
+            // A string literal leaves `'` bare, unlike a char literal.
+            out.push('\'')
+        } else {
+            push_escaped(&mut out, c)
+        }
+    }
+    out.push('"')
+    out
+}
+
+/// The UTF-8 encoding of `value`.
+pub fn char_text(value: char) -> String {
+    let mut text = String::new()
+    text.push(value)
+    text
+}
+
+/// A format template together with the values its holes print.
+pub struct Arguments {
+    template: &'static str
+    values: &'static [&'static dyn Display]
+}
+
+impl Arguments {
+    /// `template` together with the values its holes print.
+    pub fn new(template: &'static str, values: &'static [&'static dyn Display]) -> Arguments {
+        Arguments {
+            template,
+            values,
+        }
+    }
+    /// The template, with `{}` where a value goes.
+    pub fn template(&self) -> &'static str {
+        self.template
+    }
+    /// The values the holes print.
+    pub fn values(&self) -> &'static [&'static dyn Display] {
+        self.values
+    }
+}
+
+/// Expand `arguments` into a string.
+pub fn format(arguments: Arguments) -> String {
+    let mut formatter = Formatter::new()
+    let template = arguments.template()
+    let bytes = template.as_bytes()
+    let values = arguments.values()
+    formatter.reserve(bytes.len() + 16 * values.len())
+    let mut used = 0
+    let mut index = 0
+    let mut start = 0
+    while index < bytes.len() {
+        if bytes[index] == 123 && index + 1 < bytes.len() && bytes[index + 1] == 125 {
+            formatter.write_literal(template.slice_range(start, index))
+            if used < values.len() {
+                values[used].fmt(&mut formatter)
+                used += 1
+            } else {
+                formatter.write_literal("{}")
+            }
+            index += 2
+            start = index
+        } else {
+            index += 1
+        }
+    }
+    formatter.write_literal(template.slice_range(start, bytes.len()))
+    formatter.finish()
+}
+
+/// Write `arguments` to `output`, as Rust's `fmt::write` formats into a
+/// `fmt::Write` sink; `Err` when the sink refuses the text.
+pub fn write(output: &mut dyn Write, arguments: Arguments) -> Result {
+    let text = format(arguments)
+    output.write_str(&text)
+}
+
+/// Write `arguments` to standard output.
+pub fn print(arguments: Arguments) {
+    let text = format(arguments)
+    io::write(io::stdout_fd(), &text)
+}
+
+/// Write `arguments` and a newline to standard output.
+///
+/// One `write` per line, not two. The newline goes on the text before the
+/// call, so a large line is one syscall and a reader of the pipe never sees
+/// the text without its newline.
+pub fn println(arguments: Arguments) {
+    let mut text = format(arguments)
+    text.push('\n')
+    io::write(io::stdout_fd(), &text)
+}
+
+/// Write `arguments` to standard error.
+pub fn eprint(arguments: Arguments) {
+    let text = format(arguments)
+    io::write(io::stderr_fd(), &text)
+}
+
+/// Write `arguments` and a newline to standard error.
+///
+/// One `write` per line, as [`println`] does.
+pub fn eprintln(arguments: Arguments) {
+    let mut text = format(arguments)
+    text.push('\n')
+    io::write(io::stderr_fd(), &text)
+}
+
+/// Write `value` to standard error with `{:?}`, and give it back.
+pub fn dbg<T>(value: T) -> T where T: Debug {
+    eprintln("{value:?}")
+    value
+}

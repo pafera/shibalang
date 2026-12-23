@@ -1,0 +1,79 @@
+//! windows: skip sets HOME with POSIX `setenv` and expects the macOS or XDG layouts
+//! stdout:
+//! ok
+//! exit: 0
+// `env::app_dirs` is `directories::ProjectDirs::from`: one folder named
+// `<qualifier>.<org>.<app>` under `~/Library` on macOS, the XDG directories
+// with the lowercased application name elsewhere; `HOME` and the `XDG_*`
+// variables are read at the call.
+use std::env
+use std::ffi::CString
+
+extern "c" {
+    fn setenv(name: *const u8, value: *const u8, overwrite: i32) -> i32
+    fn unsetenv(name: *const u8) -> i32
+}
+
+fn set(name: &str, value: &str) {
+    let n = CString::new(name).unwrap()
+    let v = CString::new(value).unwrap()
+    unsafe {
+        setenv(n.as_ptr(), v.as_ptr(), 1)
+    }
+}
+
+fn unset(name: &str) {
+    let n = CString::new(name).unwrap()
+    unsafe {
+        unsetenv(n.as_ptr())
+    }
+}
+
+fn show(dirs: &Option<env::AppDirs>) -> String {
+    match dirs {
+        Some(d) => format("{}|{}|{}", d.config_dir.as_str(), d.data_dir.as_str(), d.cache_dir.as_str())
+        None => String::from("none")
+    }
+}
+
+fn check(got: String, mac: &str, linux: &str) {
+    let want = if env::consts::OS == "macos" { mac } else { linux }
+    if got != want {
+        println("got  {got}\nwant {want}")
+    }
+}
+
+fn main() {
+    unset("XDG_CONFIG_HOME")
+    unset("XDG_DATA_HOME")
+    unset("XDG_CACHE_HOME")
+    set("HOME", "/h")
+    check(
+        show(&env::app_dirs("dev", "shibacode", "shibacode")),
+        "/h/Library/Application Support/dev.shibacode.shibacode|/h/Library/Application Support/dev.shibacode.shibacode|/h/Library/Caches/dev.shibacode.shibacode",
+        "/h/.config/shibacode|/h/.local/share/shibacode|/h/.cache/shibacode",
+    )
+    check(
+        show(&env::app_dirs("com", "Foo Corp", "Bar  App")),
+        "/h/Library/Application Support/com.Foo-Corp.Bar--App|/h/Library/Application Support/com.Foo-Corp.Bar--App|/h/Library/Caches/com.Foo-Corp.Bar--App",
+        "/h/.config/barapp|/h/.local/share/barapp|/h/.cache/barapp",
+    )
+    check(
+        show(&env::app_dirs("", "", "Solo")),
+        "/h/Library/Application Support/Solo|/h/Library/Application Support/Solo|/h/Library/Caches/Solo",
+        "/h/.config/solo|/h/.local/share/solo|/h/.cache/solo",
+    )
+    set("XDG_CONFIG_HOME", "/x/c")
+    set("XDG_DATA_HOME", "rel/data")
+    set("XDG_CACHE_HOME", "")
+    check(
+        show(&env::app_dirs("dev", "o", "App")),
+        "/h/Library/Application Support/dev.o.App|/h/Library/Application Support/dev.o.App|/h/Library/Caches/dev.o.App",
+        "/x/c/app|/h/.local/share/app|/h/.cache/app",
+    )
+    set("HOME", "")
+    check(show(&env::app_dirs("dev", "o", "App")), "none", "none")
+    unset("HOME")
+    check(show(&env::app_dirs("dev", "o", "App")), "none", "none")
+    println("ok")
+}

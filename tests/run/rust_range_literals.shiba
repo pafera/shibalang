@@ -1,0 +1,34 @@
+//! stdout:
+//! [0, 3, 6, 9] [1, 2, 3, 9] [8, 6, 4, 2, 0] Some(3) [0, 1, 2, 5, 6] 24
+//! [0, 2, 4, 6, 8] [1, 2, 3] 3 [0, 1, 2] [3, 2, 1] [0, 2, 4, 6] [(0, 'a'), (1, 'b'), (2, 'c')]
+//! 69 55 4
+//! exit: 0
+// An integer literal in a range or a `vec!` takes its type from what the
+// chain is collected into, summed as, or chained with.
+fn main() {
+    let a = (0..10).step_by(3).collect::<Vec<i32>>();
+    let b: Vec<u8> = (1..4).chain(vec![9]).collect();
+    let c: Vec<u32> = (0..5).rev().map(|x| x * 2).collect();
+    let v = vec![1, 2, 3];
+    let d = v.iter().nth_back(0);
+    let e: Vec<usize> = (0..3).chain(5..7).collect();
+    let f: u64 = (1..=4).product();
+    let g = (0..10).filter(|x| x % 2 == 0).map(|x| x as u8).collect::<Vec<u8>>();
+    let h: Vec<i32> = [1, 2].iter().copied().chain(vec![3]).collect();
+    let s: u16 = vec![1, 2].iter().sum();
+    let n: u8 = 3;
+    let k: Vec<u8> = (0..n).collect();
+    let m: Vec<i16> = (1..=3).rev().collect();
+    let w: Vec<_> = (0..4).map(|i| i * 2).collect();
+    let z: Vec<(u8, char)> = (0..3).zip("abc".chars()).collect();
+    let mut total = 0;
+    for i in (0..10).rev() {
+        total += i;
+    }
+    for (i, x) in (5..).zip(v.iter()) {
+        total += i + x;
+    }
+    println!("{a:?} {b:?} {c:?} {d:?} {e:?} {f}");
+    println!("{g:?} {h:?} {s} {k:?} {m:?} {w:?} {z:?}");
+    println!("{total} {} {}", (1..=10).sum::<i64>(), (0..4).len());
+}

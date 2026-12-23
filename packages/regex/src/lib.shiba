@@ -1,0 +1,87 @@
+// ! Regular expressions in pure shiba: a Pike VM (Thompson NFA simulation with
+// ! capture slots), so matching is O(pattern × input) and no input can make it
+// ! backtrack.
+// !
+// ! The syntax is the `regex` crate's minus look-around and backreferences,
+// ! which a Pike VM cannot express: literals and escapes, `.`, classes with
+// ! ranges and negation, `\d \w \s \D \W \S`, `\b \B`, `^ $ \A \z`, groups,
+// ! `(?:…)`, `(?P<name>…)`/`(?<name>…)`, the flags `i m s x` inline and scoped
+// ! `(?i:…)`, alternation, `* + ? {m} {m,} {m,n}` greedy and lazy. `.` and
+// ! classes match whole UTF-8 chars; `\d \w \s` and `\b` are Unicode (Nd,
+// ! White_Space, and Alphabetic + M + Nd + Pc + Join_Control), and `(?i)`
+// ! folds the whole Unicode simple case table, while the `\p{…}` classes of
+// ! the `regex` crate are not implemented.
+// !
+// ! A pattern may be hostile: `RegexBuilder` caps the compiled size (10 MiB)
+// ! and the group nesting (250), and counts are capped at 1000.
+pub use pkg::engine::Cache
+pub use pkg::regex::Regex
+pub use pkg::regex::RegexBuilder
+
+/// Why a pattern was refused.
+#[derive(Debug)]
+pub struct Error {
+    /// What was wrong, with the byte offset in the pattern.
+    pub message: String
+}
+
+impl Error {
+    /// An error with `message`.
+    pub fn new(message: &str) -> Error {
+        Error { message: message.to_string() }
+    }
+    /// What was wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Where a match is, in bytes.
+pub struct Match {
+    /// The start of the whole match.
+    pub start: usize
+    /// The end of the whole match.
+    pub end: usize
+}
+
+/// One match with its capture groups; group 0 is the whole match.
+pub struct Captures {
+    /// The start of each group, or -1 when the group did not take part.
+    pub starts: Vec<i64>
+    /// The end of each group, or -1 when the group did not take part.
+    pub ends: Vec<i64>
+}
+
+impl Captures {
+    /// The start of group `index`, if it took part.
+    pub fn start(&self, index: usize) -> Option<usize> {
+        if index >= self.starts.len() || self.starts[index] < 0 {
+            return None
+        }
+        Some(self.starts[index] as usize)
+    }
+    /// The end of group `index`, if it took part.
+    pub fn end(&self, index: usize) -> Option<usize> {
+        if index >= self.ends.len() || self.ends[index] < 0 {
+            return None
+        }
+        Some(self.ends[index] as usize)
+    }
+    /// The bytes of group `index`, if it took part.
+    pub fn group<'a>(&self, index: usize, text: &'a str) -> Option<&'a str> {
+        let start = self.start(index)?
+        let end = self.end(index)?
+        if end > text.len() {
+            return None
+        }
+        Some(text.slice_range(start, end))
+    }
+}

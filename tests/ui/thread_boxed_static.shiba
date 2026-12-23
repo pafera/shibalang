@@ -1,0 +1,11 @@
+use std::marker::Static
+use std::thread
+
+// A closure that borrows is not `Static`, so it cannot become a
+// `dyn Fn() + Static` and cannot be sent to a thread.
+fn main() {
+    let text = String::from("borrowed")
+    let job: Box<dyn Fn() -> usize + Send + Static> = Box::new(fn() -> usize { text.len() }) //~ E0748 8:55
+    let handle = thread::spawn(move fn() -> usize { job() })
+    let _ = handle.join()
+}

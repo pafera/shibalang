@@ -1,0 +1,234 @@
+// `T` becomes a `dyn` only if `T: 'r`, and `Box<dyn Trait>` carries an
+// implicit `'static` bound, so a type parameter with no `'static` bound cannot
+// be boxed there — rustc's E0310. `vars_of` is empty for a parameter, so
+// the check must not rely on it.
+use std::fmt::Debug
+
+trait Show {
+    fn show(&self) -> usize
+}
+
+struct Owned {
+    n: usize
+}
+
+impl Show for Owned {
+    fn show(&self) -> usize {
+        self.n
+    }
+}
+
+fn boxed_generic<T: Debug>(x: T) -> Box<dyn Debug> {
+//~ W0006 21:19
+//~ fix: 
+    Box::new(x)
+//~ E0805 24:5
+}
+
+fn boxed_where<T>(x: T) -> Box<dyn Show> where T: Show {
+    Box::new(x)
+//~ E0805 29:5
+}
+
+fn boxed_vec<T: Debug>(x: T) -> Box<dyn Debug> {
+//~ W0006 33:15
+//~ fix: 
+    Box::new(vec![x])
+//~ E0805 36:5
+}
+
+struct Wrap<T>(T)
+
+impl<T: Debug> Wrap<T> {
+//~ W0006 42:7
+//~ fix: 
+    fn boxed(self) -> Box<dyn Debug> {
+        Box::new(self.0)
+//~ E0805 46:9
+    }
+}
+
+fn ok_static<T: Debug + 'static>(x: T) -> Box<dyn Debug> {
+//~ W0006 51:15
+//~ fix: 
+    Box::new(x)
+}
+
+fn ok_where_static<T>(x: T) -> Box<dyn Show> where T: Show + 'static {
+    Box::new(x)
+}
+
+// Finding 1: an impl's `T: 'x` is what lets its method hand `T` to a `dyn`,
+// inline or in a `where` clause on the impl or on its method.
+struct WithLt<'x, T>(&'x u8, T)
+
+impl<'x, T: Show + 'x> WithLt<'x, T> {
+//~ W0006 65:11
+//~ fix: 
+    fn inline_bound(self) -> Box<dyn Show + 'x> {
+        Box::new(self.1)
+    }
+}
+
+impl<'x, T> WithLt<'x, T> where T: Show + 'x {
+    fn where_bound(self) -> Box<dyn Show + 'x> {
+        Box::new(self.1)
+    }
+}
+
+impl<'x, T: Show> WithLt<'x, T> {
+//~ W0006 79:11
+//~ fix: 
+    fn method_where_bound<'y>(self, _y: &'y u8) -> Box<dyn Show + 'x> where T: 'x {
+        Box::new(self.1)
+    }
+}
+
+// Round 2 finding 1: `struct S<'x, T>(&'x T, T)` implies `T: 'x` (RFC 2093),
+// so neither of these needs the bound written.
+struct Implied<'x, T>(&'x T, T)
+
+impl<'x, T: Show> Implied<'x, T> {
+//~ W0006 91:11
+//~ fix: 
+    fn implied_by_impl(self) -> Box<dyn Show + 'x> {
+        Box::new(self.1)
+    }
+}
+
+fn implied_by_signature<'x, T: Show>(s: Implied<'x, T>) -> Box<dyn Show + 'x> {
+//~ W0006 99:30
+//~ fix: 
+    Box::new(s.1)
+}
+
+// Finding 2: a declared `<I as Iterator>::Item: 'static` is the bound the
+// `dyn` needs; the parameter `I` itself owes nothing.
+fn item_dyn<I: Iterator>(x: I::Item) -> Box<dyn Debug> where I::Item: Debug + 'static {
+//~ W0006 107:14
+//~ fix: 
+    Box::new(x)
+}
+
+// Finding 3: a callee mentioning `&'static U` does not assume `T: 'static`.
+fn needs_static<U: Debug>(_u: Option<&'static U>) {}
+//~ W0006 114:18
+//~ fix: 
+
+fn call_then_box<T: Debug>(x: T) -> Box<dyn Debug> {
+//~ W0006 118:19
+//~ fix: 
+    needs_static::<T>(None)
+    Box::new(x)
+//~ E0805 121:5
+}
+
+// Finding 4: a closure's `T` is the enclosing fn's `T`.
+fn closure_box<T: Debug>(x: T) -> Box<dyn Debug> {
+//~ W0006 127:17
+//~ fix: 
+    let c = move || -> Box<dyn Debug> { Box::new(x) }
+//~ W0006 130:18
+//~ fix: move fn() -> Box<dyn Debug> { Box::new(x) }
+    c()
+//~ E0805 133:5
+}
+
+// Round 3 finding 1: a recursive type's implied bounds must terminate. Both of
+// these are accepted by rustc, and walking the fields naively crashed on them.
+struct Node<'a> {
+    v: i64
+    next: Option<&'a Node<'a>>
+}
+
+fn first(n: &Node<'_>) -> i64 {
+    n.v
+}
+
+struct Rec<'a, T> {
+    rest: Option<Box<Rec<'a, T>>>
+    held: &'a T
+}
+
+fn held<'a, T>(r: Rec<'a, T>) -> &'a T {
+    r.held
+}
+
+// Round 3 finding 2: a `fn(&'x T)` argument's own WF needs `T: 'x`.
+fn takes_fnptr<'x, T: Show>(_f: fn(&'x T), t: T) -> Box<dyn Show + 'x> {
+//~ W0006 158:21
+//~ fix: 
+    Box::new(t)
+}
+
+// Round 2's implied bound reaches through a nested ADT and a `fn` pointer
+// field, as rustc's does.
+struct Inner<'x, T>(&'x T)
+
+struct Outer<'x, T>(Inner<'x, T>, T)
+
+fn nested_implied<'x, T: Show>(s: Outer<'x, T>) -> Box<dyn Show + 'x> {
+//~ W0006 170:24
+//~ fix: 
+    Box::new(s.1)
+}
+
+struct FnField<'x, T>(fn(&'x T), T)
+
+fn fnfield_implied<'x, T: Show>(s: FnField<'x, T>) -> Box<dyn Show + 'x> {
+//~ W0006 178:25
+//~ fix: 
+    Box::new(s.1)
+}
+
+// Round 4 finding 1: one definition used twice with different arguments must
+// seed both, which keying the expansion on the `DefId` alone lost.
+struct Pair<'x, A, B>(Inner<'x, A>, Inner<'x, B>)
+
+fn pair_seeds_both<'x, A, B>(_p: Pair<'x, A, B>, a: A) -> Box<dyn Show + 'x> where A: Show, B: Show {
+    Box::new(a)
+}
+
+struct OptPair<'x, A, B>(Option<&'x A>, Option<&'x B>)
+
+fn optpair_seeds_both<'x, A, B>(_p: OptPair<'x, A, B>, a: A) -> Box<dyn Show + 'x> where A: Show, B: Show {
+    Box::new(a)
+}
+
+struct VecPair<'x, A, B>(Vec<&'x A>, Vec<&'x B>)
+
+fn vecpair_seeds_both<'x, A, B>(_p: VecPair<'x, A, B>, a: A) -> Box<dyn Show + 'x> where A: Show, B: Show {
+    Box::new(a)
+}
+
+// Round 5 finding 1: nesting is not depth-limited. Each `Vec` costs two type
+// nodes, so a cap counted every ordinary wrapper out of the walk.
+struct DeepC<'x, T>(Vec<&'x T>)
+
+struct DeepB<'x, T>(Vec<DeepC<'x, T>>)
+
+struct DeepA<'x, T>(Vec<DeepB<'x, T>>)
+
+fn deep3_implied<'x, T>(_p: DeepA<'x, T>, t: T) -> Box<dyn Show + 'x> where T: Show {
+    Box::new(t)
+}
+
+// Round 6 finding 1: the fixpoint must be monotone over a *set*. Two ADTs that
+// swap their arguments derive the same bounds in the opposite order each round,
+// so comparing freshly recomputed lists never settles.
+struct SwapA<'a, T, U> {
+    b: Option<Box<SwapB<'a, U, T>>>
+    r: &'a (T, U)
+}
+
+struct SwapB<'a, T, U> {
+    a: Option<Box<SwapA<'a, T, U>>>
+}
+
+fn swapped_args_settle<'a, T, U>(_x: SwapA<'a, T, U>) -> usize {
+    1
+}
+
+fn main() {
+    println("{}", ok_where_static(Owned { n: 1 }).show())
+}

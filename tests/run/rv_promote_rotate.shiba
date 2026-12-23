@@ -1,0 +1,142 @@
+//! release
+//! stdout:
+//! pair 7 -3 true 2.5 200
+//! opt 6 none 1
+//! and 2 or 5
+//! rot 45 10 0
+//! rot2 9 4
+//! nested 30
+//! grow 4096 8386560
+//! drops 3
+//! exit: 0
+// Release-only passes: stack slots promoted to registers (narrow fields,
+// bools, floats, enums), jumps threaded through `&&`/`||`, rotated loops
+// whose header values are used after the loop, hoisted loop constants and
+// drop glue inlined bottom-up.
+use std::env
+use std::ops::Drop
+
+struct Mixed {
+    a: u8
+    b: i16
+    c: bool
+    d: f32
+    e: u32
+}
+
+struct Counted {
+    n: *mut i64
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        unsafe {
+            *self.n += 1
+        }
+    }
+}
+
+fn half(x: i64) -> Option<i64> {
+    if x % 2 == 0 {
+        return Some(x / 2)
+    }
+    None
+}
+
+fn main() {
+    let k = env::args().len() as i64
+    let mut m = Mixed { a: 6, b: -2, c: false, d: 1.5, e: 100 }
+    m.a += k as u8
+    m.b -= k as i16
+    m.c = !m.c
+    m.d += k as f32
+    m.e *= 2
+    println("pair {} {} {} {} {}", m.a, m.b, m.c, m.d, m.e)
+
+    let mut found = 0
+    let mut missing = "some"
+    match half(12 * k) {
+        Some(h) => {
+            found = h
+        }
+        None => {}
+    }
+    match half(3 * k) {
+        Some(_) => {}
+        None => {
+            missing = "none"
+        }
+    }
+    println("opt {found} {missing} {k}")
+
+    let mut and = 0
+    let mut or = 0
+    let mut i = 0
+    while i < 10 * k {
+        if i > 2 && i < 6 && i != 4 {
+            and += 1
+        }
+        if i < 2 || i > 7 || i == 5 {
+            or += 1
+        }
+        i += 1
+    }
+    println("and {and} or {or}")
+
+    // The header's values (`j`, `t`) live past the loop.
+    let mut j = 0
+    let mut t = 0
+    while j < 10 * k {
+        t += j
+        j += 1
+    }
+    let mut z = 0
+    while z < 0 * k {
+        z += 1
+    }
+    println("rot {t} {j} {z}")
+    // A loop whose test reads a value the body changes.
+    let mut a = 1
+    let mut b = 0
+    while a * a < 70 * k {
+        a += 1
+        b += 1
+    }
+    a = a + 0
+    println("rot2 {a} {}", b - 4)
+
+    let mut nested = 0
+    let mut x = 0
+    while x < 3 * k {
+        let mut y = 0
+        while y < 5 {
+            nested += 2
+            y += 1
+        }
+        x += 1
+    }
+    println("nested {nested}")
+
+    let mut v: Vec<u64> = Vec::new()
+    let mut w: u64 = 0
+    while w < 4096 * k as u64 {
+        v.push(w)
+        w += 1
+    }
+    let mut s: u64 = 0
+    for e in v.iter() {
+        s += *e
+    }
+    println("grow {} {s}", v.len())
+
+    let mut dropped: i64 = 0
+    {
+        let mut c: Vec<Counted> = Vec::new()
+        let mut q = 0
+        while q < 3 * k {
+            c.push(Counted { n: &mut dropped as *mut i64 })
+            q += 1
+        }
+    }
+    println("drops {dropped}")
+}

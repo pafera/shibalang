@@ -1,0 +1,370 @@
+// ! AES-256-GCM (NIST SP 800-38D) with 96-bit nonces and 128-bit tags.
+use pkg::aes::Aes256
+
+/// The nonce length in bytes.
+pub const NONCE_LEN: usize = 12
+
+/// The tag length in bytes.
+pub const TAG_LEN: usize = 16
+
+/// Longest message GCM allows: 2^36 - 32 bytes (the 32-bit block counter must not wrap).
+pub const MAX_LEN: usize = 68719476704
+
+fn fits(len: usize) -> bool {
+    len <= MAX_LEN
+}
+
+/// A message that failed to authenticate: a wrong key, nonce or associated
+/// data, or a tampered ciphertext or tag. Which one is not said.
+#[derive(Debug)]
+pub struct Error { message: String }
+
+impl Error {
+    /// What went wrong.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A 128-bit block as two big-endian halves.
+struct Block {
+    hi: u64
+    lo: u64
+}
+
+/// The big-endian `u64` at `bytes[at..at + 8]`.
+fn be64(bytes: &[u8], at: usize) -> u64 {
+    let mut word: u64 = 0
+    for i in 0..8 {
+        word = (word << 8) | bytes[at + i] as u64
+    }
+    word
+}
+
+/// `x * h` in GHASH's GF(2^128), in constant time (SP 800-38D algorithm 1).
+fn gf_mul(x: &Block, h: &Block) -> Block {
+    let mut zh: u64 = 0
+    let mut zl: u64 = 0
+    let mut vh = h.hi
+    let mut vl = h.lo
+    for i in 0..128 {
+        let word = if i < 64 {
+            x.hi
+        } else {
+            x.lo
+        }
+        let bit = (word >> 63 - (i % 64) as u32) & 1
+        let take = bit.wrapping_neg()
+        zh ^= vh & take
+        zl ^= vl & take
+        let reduce = (vl & 1).wrapping_neg()
+        vl = (vl >> 1) | (vh << 63)
+        vh = (vh >> 1) ^ (0xe100000000000000 & reduce)
+    }
+    Block {
+        hi: zh,
+        lo: zl,
+    }
+}
+
+/// GHASH over `aad` then `text`, each zero-padded, then their bit lengths.
+fn ghash(h: &Block, aad: &[u8], text: &[u8]) -> [u8; 16] {
+    let mut y = Block {
+        hi: 0,
+        lo: 0,
+    }
+    absorb(&mut y, h, aad)
+    absorb(&mut y, h, text)
+    y.hi ^= aad.len() as u64 * 8
+    y.lo ^= text.len() as u64 * 8
+    y = gf_mul(&y, h)
+    let mut out: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        out[i] = (y.hi >> 56 - 8 * i as u32) as u8
+        out[8 + i] = (y.lo >> 56 - 8 * i as u32) as u8
+    }
+    out
+}
+
+/// Fold `data` into `y`, block by block.
+fn absorb(y: &mut Block, h: &Block, data: &[u8]) {
+    let mut at = 0
+    while at < data.len() {
+        let mut block: [u8; 16] = [0; 16]
+        let mut i = 0
+        while i < 16 && at + i < data.len() {
+            block[i] = data[at + i]
+            i += 1
+        }
+        let x = Block {
+            hi: y.hi ^ be64(&block, 0),
+            lo: y.lo ^ be64(&block, 8),
+        }
+        let product = gf_mul(&x, h)
+        y.hi = product.hi
+        y.lo = product.lo
+        at += 16
+    }
+}
+
+/// Whether `a` and `b` are equal, in time that depends only on their lengths.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut difference: u8 = 0
+    for (i, &item) in a.iter().enumerate() {
+        difference |= item ^ b[i]
+    }
+    difference == 0
+}
+
+/// An AES-256-GCM key, expanded once for any number of messages.
+pub struct Aes256Gcm {
+    cipher: Aes256
+    h: Block
+}
+
+impl Aes256Gcm {
+    /// The cipher for a 32-byte key.
+    pub fn new(key: &[u8; 32]) -> Aes256Gcm {
+        let cipher = Aes256::new(key)
+        let zero: [u8; 16] = [0; 16]
+        let hb = cipher.encrypt_block(&zero)
+        let h = Block {
+            hi: be64(&hb, 0),
+            lo: be64(&hb, 8),
+        }
+        Aes256Gcm {
+            cipher,
+            h,
+        }
+    }
+    /// XOR `data` with the keystream from counter block `J0 + 1`.
+    fn ctr(&self, nonce: &[u8; 12], data: &mut [u8]) {
+        let mut counter: [u8; 16] = [0; 16]
+        for i in 0..12 {
+            counter[i] = nonce[i]
+        }
+        let mut n: u32 = 2
+        let mut at = 0
+        while at < data.len() {
+            counter[12] = (n >> 24) as u8
+            counter[13] = (n >> 16) as u8
+            counter[14] = (n >> 8) as u8
+            counter[15] = n as u8
+            let stream = self.cipher.encrypt_block(&counter)
+            let mut j = 0
+            while j < 16 && at + j < data.len() {
+                data[at + j] = data[at + j] ^ stream[j]
+                j += 1
+            }
+            n = n.wrapping_add(1)
+            at += 16
+        }
+    }
+    /// The tag of `ciphertext` and `aad` under `nonce`.
+    fn tag(&self, nonce: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+        let mut j0: [u8; 16] = [0; 16]
+        for i in 0..12 {
+            j0[i] = nonce[i]
+        }
+        j0[15] = 1
+        let mask = self.cipher.encrypt_block(&j0)
+        let mut tag = ghash(&self.h, aad, ciphertext)
+        for k in 0..16 {
+            tag[k] = tag[k] ^ mask[k]
+        }
+        tag
+    }
+    /// Encrypt `plaintext` and authenticate it with `aad`: the ciphertext
+    /// followed by the 16-byte tag.
+    ///
+    /// A nonce must never be used twice with one key; [`seal_random`] picks
+    /// a random one.
+    pub fn seal(&self, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+        assert(fits(plaintext.len()), "plaintext longer than GCM allows (2^36 - 32 bytes)")
+        let mut out = plaintext.to_vec()
+        self.ctr(nonce, &mut out)
+        let tag = self.tag(nonce, aad, &out)
+        out.extend_from_slice(&tag)
+        out
+    }
+    /// Check and decrypt what [`seal`] returned. Any change to the
+    /// ciphertext, the tag, `aad` or `nonce` is an `Error`, and nothing is
+    /// decrypted unless the tag matches.
+    pub fn open(&self, nonce: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
+        if sealed.len() < TAG_LEN {
+            return Err(Error { message: "sealed message shorter than its tag".to_string() })
+        }
+        let split = sealed.len() - TAG_LEN
+        if !fits(split) {
+            return Err(Error { message: "message longer than GCM allows".to_string() })
+        }
+        let ciphertext = &sealed[..split]
+        let tag = self.tag(nonce, aad, ciphertext)
+        if !ct_eq(&tag, &sealed[split..]) {
+            return Err(Error { message: "authentication failed".to_string() })
+        }
+        let mut out = ciphertext.to_vec()
+        self.ctr(nonce, &mut out)
+        Ok(out)
+    }
+    /// [`seal`] under a fresh random nonce: nonce ‖ ciphertext ‖ tag.
+    pub fn seal_random(&self, aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+        let mut nonce: [u8; 12] = [0; 12]
+        std::random::fill(&mut nonce)
+        let mut out = nonce.to_vec()
+        out.extend_from_slice(&self.seal(&nonce, aad, plaintext))
+        out
+    }
+    /// Open what [`seal_random`] returned.
+    pub fn open_random(&self, aad: &[u8], data: &[u8]) -> Result<Vec<u8>, Error> {
+        if data.len() < NONCE_LEN {
+            return Err(Error { message: "message shorter than its nonce".to_string() })
+        }
+        let mut nonce: [u8; 12] = [0; 12]
+        for i in 0..12 {
+            nonce[i] = data[i]
+        }
+        self.open(&nonce, aad, &data[NONCE_LEN..])
+    }
+}
+
+/// `text` as bytes; a test helper.
+fn unhex(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::new()
+    for i in 0..bytes.len() / 2 {
+        out.push(nibble(bytes[2 * i]) * 16 + nibble(bytes[2 * i + 1]))
+    }
+    out
+}
+
+/// One lowercase hex digit's value; a test helper.
+fn nibble(digit: u8) -> u8 {
+    if digit <= b'9' {
+        digit - 48
+    } else {
+        digit - 87
+    }
+}
+
+/// A key from hex; a test helper.
+fn key32(text: &str) -> [u8; 32] {
+    let bytes = unhex(text)
+    let mut key: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        key[i] = bytes[i]
+    }
+    key
+}
+
+/// A nonce from hex; a test helper.
+fn nonce12(text: &str) -> [u8; 12] {
+    let bytes = unhex(text)
+    let mut nonce: [u8; 12] = [0; 12]
+    for i in 0..12 {
+        nonce[i] = bytes[i]
+    }
+    nonce
+}
+
+/// Seal, compare with the expected ciphertext and tag, and open again.
+fn check(key: &str, nonce: &str, aad: &str, plain: &str, cipher: &str, tag: &str) {
+    let gcm = Aes256Gcm::new(&key32(key))
+    let n = nonce12(nonce)
+    let sealed = gcm.seal(&n, &unhex(aad), &unhex(plain))
+    assert(sealed == unhex(&format("{cipher}{tag}")), "seal")
+    assert(gcm.open(&n, &unhex(aad), &sealed).unwrap() == unhex(plain), "open")
+}
+
+const P: &str = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+
+const C: &str = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad"
+
+const K: &str = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"
+
+const Z: &str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+#[test]
+fn nist_gcm_test_case_13_empty() {
+    check(Z, "000000000000000000000000", "", "", "", "530f8afbc74536b9a963b4f1c4cb738b")
+}
+
+#[test]
+fn nist_gcm_test_case_14_one_block() {
+    check(
+        Z,
+        "000000000000000000000000",
+        "",
+        "00000000000000000000000000000000",
+        "cea7403d4d606b6e074ec5d3baf39d18",
+        "d0d1c8a799996bf0265b98b5d48ab919",
+    )
+}
+
+#[test]
+fn nist_gcm_test_case_15_four_blocks() {
+    check(K, "cafebabefacedbaddecaf888", "", P, C, "b094dac5d93471bdec1a502270e3cc6c")
+}
+
+#[test]
+fn nist_gcm_test_case_16_aad_and_partial_block() {
+    check(
+        K,
+        "cafebabefacedbaddecaf888",
+        "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+        &P[..120],
+        &C[..120],
+        "76fc6ece0f4e1768cddf8853bb2d551b",
+    )
+}
+
+#[test]
+fn any_tampering_fails() {
+    let gcm = Aes256Gcm::new(&key32(K))
+    let n = nonce12("cafebabefacedbaddecaf888")
+    let aad = unhex("feedfacedeadbeef")
+    let sealed = gcm.seal(&n, &aad, &unhex(P))
+    for i in 0..sealed.len() {
+        let mut bad = sealed.clone()
+        bad[i] ^= 1
+        assert(gcm.open(&n, &aad, &bad).is_err(), "a flipped bit")
+    }
+    assert(gcm.open(&n, &unhex("feedfacedeadbeee"), &sealed).is_err(), "other aad")
+    assert(gcm.open(&nonce12("cafebabefacedbaddecaf889"), &aad, &sealed).is_err(), "other nonce")
+    assert(gcm.open(&n, &aad, &sealed[..sealed.len() - 1]).is_err(), "truncated")
+    assert(gcm.open(&n, &aad, &sealed[..15]).is_err(), "shorter than a tag")
+    assert(Aes256Gcm::new(&key32(Z)).open(&n, &aad, &sealed).is_err(), "other key")
+}
+
+#[test]
+fn random_nonces_differ_and_round_trip() {
+    let gcm = Aes256Gcm::new(&key32(K))
+    let a = gcm.seal_random("name".as_bytes(), "value".as_bytes())
+    let b = gcm.seal_random("name".as_bytes(), "value".as_bytes())
+    assert(a.len() == NONCE_LEN + 5 + TAG_LEN, "length")
+    assert(&a[..NONCE_LEN] != &b[..NONCE_LEN], "fresh nonce")
+    assert(
+        gcm.open_random("name".as_bytes(), &a).unwrap() == "value".as_bytes().to_vec(),
+        "round trip",
+    )
+    assert(gcm.open_random("other".as_bytes(), &a).is_err(), "aad")
+    assert(gcm.open_random("name".as_bytes(), &a[..11]).is_err(), "short")
+}
+
+#[test]
+fn length_limit_is_2_pow_36_minus_32() {
+    assert(MAX_LEN == (1usize << 36) - 32, "limit")
+    assert(fits(MAX_LEN), "at the limit")
+    assert(!fits(MAX_LEN + 1), "past the limit")
+}

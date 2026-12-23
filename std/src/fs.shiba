@@ -1,0 +1,2512 @@
+use std::convert::AsBytes
+use std::ffi::OsStr
+use std::ffi::OsString
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::intrinsics
+use std::io
+use std::io::Read
+use std::io::Seek
+use std::io::SeekFrom
+use std::io::Write
+use std::ops::Drop
+use std::path::AsPath
+use std::path::Path
+use std::path::PathBuf
+use std::process
+use std::rc::Rc
+use std::result::Result
+use std::string::String
+use std::sync::atomic::AtomicU64
+use std::time::Duration
+use std::time::SystemTime
+use std::vec::Vec
+
+/// The file-system calls the platform provides.
+extern "c" {
+    /// Open `path`, returning a file descriptor or a negative error code.
+    fn shiba_rt_open(path: *const u8, path_len: usize, flags: i32, mode: i32, extra: i32) -> i32
+    /// Read up to `length` bytes from `fd`: the count, or `-errno`.
+    fn shiba_rt_read(fd: i32, buffer: *mut u8, length: usize) -> isize
+    /// Write `length` bytes to `fd`.
+    fn shiba_rt_write(fd: i32, text: *const u8, length: usize) -> isize
+    /// Close `fd`.
+    fn shiba_rt_close(fd: i32)
+    /// Read up to `length` bytes from `fd` at `offset`.
+    fn shiba_rt_pread(fd: i32, buffer: *mut u8, length: usize, offset: i64) -> isize
+    /// Write `length` bytes to `fd` at `offset`.
+    fn shiba_rt_pwrite(fd: i32, text: *const u8, length: usize, offset: i64) -> isize
+    /// Map `length` bytes of `fd` read-only. Returns the address, or `-errno`.
+    fn shiba_rt_mmap(fd: i32, length: usize) -> isize
+    /// Release what `shiba_rt_mmap` mapped.
+    fn shiba_rt_munmap(address: isize, length: usize)
+    /// Move `fd`'s position; `whence` 0 start, 1 current, 2 end.
+    fn shiba_rt_lseek(fd: i32, offset: i64, whence: i32) -> i64
+    /// Cut `fd` down to `length` bytes, or grow it.
+    fn shiba_rt_ftruncate(fd: i32, length: i64) -> i32
+    /// Lock `fd` (`flock`); `op` 0 exclusive, 1 try exclusive, 2 unlock, 3 shared.
+    fn shiba_rt_flock(fd: i32, op: i32) -> i32
+    /// Set the file-creation mask, returning the old one.
+    fn shiba_rt_umask(mask: i32) -> i32
+    /// Push `fd`'s contents to the device; `data_only` skips the metadata.
+    fn shiba_rt_fsync(fd: i32, data_only: i32) -> i32
+    /// Fill `out` with the sixteen fields of `fd`'s metadata.
+    fn shiba_rt_fstat(fd: i32, out: *mut i64) -> i32
+    /// Fill `out` with the sixteen fields of `path`'s metadata.
+    fn shiba_rt_stat(path: *const u8, path_len: usize, follow: i32, out: *mut i64) -> i32
+    /// Whether the current user may access `path` with `mode` (1 execute).
+    fn shiba_rt_access(path: *const u8, path_len: usize, mode: i32) -> i32
+    /// The absolute path of `path`, resolved, into `out`: its length.
+    fn shiba_rt_realpath(path: *const u8, path_len: usize, out: *mut u8, cap: usize) -> i32
+    /// The text of the link `path` into `out`: its length.
+    fn shiba_rt_readlink(path: *const u8, path_len: usize, out: *mut u8, cap: usize) -> i32
+    /// Make `to` a second name for `from`.
+    fn shiba_rt_link(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i32
+    /// Set the permission bits of `path`.
+    fn shiba_rt_chmod(path: *const u8, path_len: usize, mode: i32) -> i32
+    fn shiba_rt_fchmod(fd: i32, mode: i32) -> i32
+    /// Set `path`'s times; `atime_ns` -1 leaves the access time alone.
+    fn shiba_rt_utimens(
+        path: *const u8,
+        path_len: usize,
+        atime_s: i64,
+        atime_ns: i64,
+        mtime_s: i64,
+        mtime_ns: i64,
+        follow: i32,
+    ) -> i32
+    /// Set the times of the open file `fd`.
+    fn shiba_rt_futimens(fd: i32, atime_s: i64, atime_ns: i64, mtime_s: i64, mtime_ns: i64) -> i32
+    /// Rename `from` to `to`, refusing to replace an existing `to`.
+    fn shiba_rt_rename_noreplace(
+        from: *const u8,
+        from_len: usize,
+        to: *const u8,
+        to_len: usize,
+    ) -> i32
+    /// Copy `from` to `to`: the bytes copied.
+    fn shiba_rt_copy(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i64
+    /// Clone `from` to `to` sharing storage (copy-on-write), or `-ENOTSUP`.
+    fn shiba_rt_clonefile(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i32
+    /// Fill `out` with available, total and free space.
+    fn shiba_rt_statvfs(path: *const u8, path_len: usize, out: *mut u64) -> i32
+    /// Create a symbolic link at `to` that names `from`.
+    fn shiba_rt_symlink(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i32
+    /// Create a directory with `mode`.
+    fn shiba_rt_mkdir(path: *const u8, path_len: usize, mode: i32) -> i32
+    /// Remove a file.
+    fn shiba_rt_unlink(path: *const u8, path_len: usize) -> i32
+    /// Remove an empty directory.
+    fn shiba_rt_rmdir(path: *const u8, path_len: usize) -> i32
+    /// Rename `from` to `to`.
+    fn shiba_rt_rename(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i32
+    /// Open a directory, or null with `err` set.
+    fn shiba_rt_opendir(path: *const u8, path_len: usize, err: *mut i32) -> *mut u8
+    /// The next name, its length and its kind, valid until the next call; null
+    /// at the end, or on an error with `err` set.
+    fn shiba_rt_readdir(dir: *mut u8, len: *mut usize, kind: *mut i32, err: *mut i32) -> *const u8
+    /// Close a directory handle.
+    fn shiba_rt_closedir(dir: *mut u8)
+    /// The portable error kind of the negative errno `code`.
+    fn shiba_rt_error_kind(code: i32) -> i32
+    /// Open the directory `path`, following a link at its end; the descriptor
+    /// or a negative error code.
+    fn shiba_rt_open_dir(path: *const u8, path_len: usize) -> i32
+    /// Open the directory `name` under `dirfd`, refusing a symbolic link.
+    fn shiba_rt_openat_dir(dirfd: i32, name: *const u8, name_len: usize) -> i32
+    /// Open the file `name` under `dirfd` read-only, refusing a symbolic link.
+    fn shiba_rt_openat_file(dirfd: i32, name: *const u8, name_len: usize) -> i32
+    /// Create `name` in `dirfd` (`O_CREAT|O_NOFOLLOW|O_CLOEXEC`, `O_EXCL` when `create_new`).
+    fn shiba_rt_createat(
+        dirfd: i32,
+        name: *const u8,
+        name_len: usize,
+        mode: i32,
+        create_new: i32,
+    ) -> i32
+    /// Rename `from` in `from_dirfd` to `to` in `to_dirfd` (`renameat`).
+    fn shiba_rt_renameat(
+        from_dirfd: i32,
+        from: *const u8,
+        from_len: usize,
+        to_dirfd: i32,
+        to: *const u8,
+        to_len: usize,
+    ) -> i32
+    /// Open `name` in `dirfd` with `FLAG_` bits; `regular_only` clears `O_NONBLOCK` after `fstat`.
+    fn shiba_rt_openat_opts(
+        dirfd: i32,
+        name: *const u8,
+        name_len: usize,
+        flags: i32,
+        mode: i32,
+        regular_only: i32,
+    ) -> i32
+    /// Remove the entry `name` of `dirfd`, as a directory when `dir`.
+    fn shiba_rt_unlinkat(dirfd: i32, name: *const u8, name_len: usize, dir: i32) -> i32
+    /// Read the entries of the open directory `fd`, which it takes ownership
+    /// of: closing the handle closes `fd`.
+    fn shiba_rt_fdopendir(fd: i32, err: *mut i32) -> *mut u8
+    /// The descriptor a `shiba_rt_fdopendir` handle reads through.
+    fn shiba_rt_dirfd(handle: *mut u8) -> i32
+    /// The kind of the entry `name` of `dirfd`, not following a symbolic link.
+    fn shiba_rt_fstatat_kind(dirfd: i32, name: *const u8, name_len: usize) -> i32
+    /// `remove_dir_all` by handle (Windows): 0, `-errno`, or 1 elsewhere.
+    fn shiba_rt_remove_tree(path: *const u8, path_len: usize) -> i32
+    /// Start watching `path`; the handle in `out`.
+    fn shiba_rt_watch_new(
+        path: *const u8,
+        path_len: usize,
+        recursive: i32,
+        out: *mut *mut u8,
+    ) -> i32
+    /// The next event within `timeout_ms` (-1 forever): 1, 0 on timeout,
+    /// 2 with `len` set when `cap` is too small.
+    fn shiba_rt_watch_next(
+        watcher: *mut u8,
+        timeout_ms: i64,
+        buffer: *mut u8,
+        cap: usize,
+        len: *mut usize,
+        kind: *mut i32,
+    ) -> i32
+    /// Stop watching and free the handle.
+    fn shiba_rt_watch_close(watcher: *mut u8)
+}
+
+/// The bits `shiba_rt_open` takes.
+const FLAG_READ: i32 = 1
+
+const FLAG_WRITE: i32 = 2
+
+const FLAG_CREATE: i32 = 4
+
+const FLAG_TRUNCATE: i32 = 8
+
+const FLAG_APPEND: i32 = 16
+
+const FLAG_CREATE_NEW: i32 = 32
+
+const FLAG_NOFOLLOW: i32 = 64
+
+const FLAG_NONBLOCK: i32 = 128
+
+/// How a `File` is opened.
+pub struct OpenOptions {
+    read: bool
+    write: bool
+    append: bool
+    truncate: bool
+    create: bool
+    create_new: bool
+    mode: u32
+    nofollow: bool
+    nonblocking: bool
+    custom: i32
+    regular_only: bool
+}
+
+impl OpenOptions {
+    /// Options with every flag off.
+    pub fn new() -> OpenOptions {
+        OpenOptions {
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+            mode: 438,
+            nofollow: false,
+            nonblocking: false,
+            custom: 0,
+            regular_only: false,
+        }
+    }
+    /// Whether the file is opened for reading.
+    pub fn read(&mut self, on: bool) -> &mut OpenOptions {
+        self.read = on
+        self
+    }
+    /// Whether the file is opened for writing.
+    pub fn write(&mut self, on: bool) -> &mut OpenOptions {
+        self.write = on
+        self
+    }
+    /// Whether every write goes to the end of the file.
+    pub fn append(&mut self, on: bool) -> &mut OpenOptions {
+        self.append = on
+        self
+    }
+    /// Whether the file is emptied when it is opened.
+    pub fn truncate(&mut self, on: bool) -> &mut OpenOptions {
+        self.truncate = on
+        self
+    }
+    /// Whether the file is created when it is missing.
+    pub fn create(&mut self, on: bool) -> &mut OpenOptions {
+        self.create = on
+        self
+    }
+    /// Whether the file must be created, failing when it exists.
+    pub fn create_new(&mut self, on: bool) -> &mut OpenOptions {
+        self.create_new = on
+        self
+    }
+    /// The permission bits a created file gets (`0o666` by default).
+    pub fn mode(&mut self, mode: u32) -> &mut OpenOptions {
+        self.mode = mode
+        self
+    }
+    /// Whether a symbolic link at `path` is refused instead of followed.
+    pub fn nofollow(&mut self, on: bool) -> &mut OpenOptions {
+        self.nofollow = on
+        self
+    }
+    /// Whether the file is opened non-blocking (`O_NONBLOCK`): opening a FIFO
+    /// then does not wait for the other end.
+    pub fn nonblocking(&mut self, on: bool) -> &mut OpenOptions {
+        self.nonblocking = on
+        self
+    }
+    /// Raw platform `open` flags (`O_*`) added to the others, as Rust's
+    /// `OpenOptionsExt::custom_flags`. They are the platform's numbers.
+    pub fn custom_flags(&mut self, flags: i32) -> &mut OpenOptions {
+        self.custom = flags
+        self
+    }
+    /// Refuse anything but a regular file (`InvalidInput` otherwise): the
+    /// path is opened non-blocking, so a FIFO or device cannot hang the open,
+    /// and the open file's type is checked.
+    pub fn regular_file_only(&mut self, on: bool) -> &mut OpenOptions {
+        self.regular_only = on
+        self
+    }
+    /// Open `path` with these options.
+    pub fn open<P>(&self, path: P) -> Result<File, io::Error> where P: AsPath {
+        let flags = self.flags()
+        let file = open_bytes_extra(path.path_bytes(), flags, self.mode, self.custom)?
+        if self.regular_only {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"))
+            }
+        }
+        Ok(file)
+    }
+    /// The `FLAG_` bits these options ask for.
+    pub(package) fn flags(&self) -> i32 {
+        let mut flags = 0
+        if self.read {
+            flags = flags + FLAG_READ
+        }
+        if self.write {
+            flags = flags + FLAG_WRITE
+        }
+        if self.create {
+            flags = flags + FLAG_CREATE
+        }
+        if self.truncate {
+            flags = flags + FLAG_TRUNCATE
+        }
+        if self.append {
+            flags = flags + FLAG_APPEND
+        }
+        if self.create_new {
+            flags = flags + FLAG_CREATE_NEW
+        }
+        if self.nofollow {
+            flags = flags + FLAG_NOFOLLOW
+        }
+        if self.nonblocking || self.regular_only {
+            flags = flags + FLAG_NONBLOCK
+        }
+        flags
+    }
+}
+
+/// Open `path` with the `FLAG_` bits `flags`.
+fn open_bytes(path: &[u8], flags: i32, mode: u32) -> Result<File, io::Error> {
+    open_bytes_extra(path, flags, mode, 0)
+}
+
+/// `open_bytes` with raw platform flags too.
+fn open_bytes_extra(path: &[u8], flags: i32, mode: u32, extra: i32) -> Result<File, io::Error> {
+    let fd = unsafe {
+        shiba_rt_open(path.as_ptr(), path.len(), flags, mode as i32, extra)
+    }
+    if fd < 0 {
+        return Err(fs_error(fd, path))
+    }
+    Ok(File { fd })
+}
+
+/// A file that is open for reading or writing.
+#[derive(Debug)]
+pub struct File { fd: i32 }
+
+impl File {
+    /// Open `path` for reading.
+    pub fn open<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        File::options().read(true).open(path)
+    }
+    /// Create `path`, or empty and open it when it exists.
+    pub fn create<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        let mut options = File::options()
+        options.write(true).create(true).truncate(true)
+        options.open(path)
+    }
+    /// Create `path`, failing when it already exists.
+    pub fn create_new<P>(path: P) -> Result<File, io::Error> where P: AsPath {
+        File::options().write(true).create_new(true).open(path)
+    }
+    /// Give the open file the permission bits `permissions` carries.
+    pub fn set_permissions(&self, permissions: Permissions) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_fchmod(self.fd, permissions.mode() as i32)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+    /// A new set of options.
+    pub fn options() -> OpenOptions {
+        OpenOptions::new()
+    }
+    /// The file descriptor.
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+    /// Read up to `buffer.len()` bytes at `offset`, leaving the position alone.
+    pub fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_pread(self.fd, buffer.as_mut_ptr(), buffer.len(), offset as i64)
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+    /// Write up to `buffer.len()` bytes at `offset`, leaving the position alone.
+    pub fn write_at(&self, buffer: &[u8], offset: u64) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_pwrite(self.fd, buffer.as_ptr(), buffer.len(), offset as i64)
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+    /// Map the whole file read-only. The pages are faulted in as they are
+    /// read, so a scan of a large file copies and allocates nothing.
+    /// Panics (P0007) on `wasm32-wasip1`, which has no `mmap`.
+    pub fn mmap(&self) -> Result<Mmap, io::Error> {
+        let length = self.metadata()?.len() as usize
+        if length == 0 {
+            return Ok(
+                Mmap {
+                    address: 0,
+                    length: 0,
+                },
+            )
+        }
+        let at = unsafe {
+            shiba_rt_mmap(self.fd, length)
+        }
+        if at < 0 {
+            return Err(io::Error::from_code(at as i32))
+        }
+        Ok(
+            Mmap {
+                address: at as usize,
+                length,
+            },
+        )
+    }
+    /// Move the position and return where it landed.
+    pub fn seek(&mut self, position: SeekFrom) -> Result<u64, io::Error> {
+        self.seek_fd(position)
+    }
+    fn seek_fd(&self, position: SeekFrom) -> Result<u64, io::Error> {
+        let (offset, whence) = match position {
+            SeekFrom::Start(at) => {
+                (at as i64, 0)
+            }
+            SeekFrom::Current(by) => {
+                (by, 1)
+            }
+            SeekFrom::End(by) => {
+                (by, 2)
+            }
+        }
+        let at = unsafe {
+            shiba_rt_lseek(self.fd, offset, whence)
+        }
+        if at < 0 {
+            return Err(io::Error::from_code(at as i32))
+        }
+        Ok(at as u64)
+    }
+    /// Cut the file down to `size` bytes, or grow it with zeros.
+    pub fn set_len(&self, size: u64) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_ftruncate(self.fd, size as i64)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+    /// Take an exclusive `flock` on the file, waiting for other holders. The
+    /// lock belongs to this open file and ends with `unlock` or the close.
+    /// Panics (P0007) on `wasm32-wasip1`.
+    pub fn lock(&self) -> Result<(), io::Error> {
+        flock(self.fd, 0)
+    }
+    /// Take the exclusive lock without waiting: `WouldBlock` when it is held.
+    pub fn try_lock(&self) -> Result<(), io::Error> {
+        flock(self.fd, 1)
+    }
+    /// Take a shared lock, which other shared locks may hold with it.
+    pub fn lock_shared(&self) -> Result<(), io::Error> {
+        flock(self.fd, 3)
+    }
+    /// Release the lock this file holds.
+    pub fn unlock(&self) -> Result<(), io::Error> {
+        flock(self.fd, 2)
+    }
+    /// Push the file's contents and its metadata to the device.
+    pub fn sync_all(&self) -> Result<(), io::Error> {
+        sync(self.fd, false)
+    }
+    /// Push the file's contents to the device, skipping the metadata.
+    pub fn sync_data(&self) -> Result<(), io::Error> {
+        sync(self.fd, true)
+    }
+    /// Set when the file was last modified, leaving its access time alone.
+    pub fn set_modified(&self, time: SystemTime) -> Result<(), io::Error> {
+        let code = unsafe {
+            shiba_rt_futimens(self.fd, 0, -1, time.unix_seconds(), time.subsec_nanos() as i64)
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(())
+    }
+    /// What the file system reports about the open file.
+    pub fn metadata(&self) -> Result<Metadata, io::Error> {
+        let mut out = [0i64; 17]
+        let code = unsafe {
+            shiba_rt_fstat(self.fd, out.as_mut_ptr())
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(Metadata::from_fields(&out))
+    }
+}
+
+/// `flock` on `fd`; `op` 0 exclusive, 1 try exclusive, 2 unlock, 3 shared.
+fn flock(fd: i32, op: i32) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_flock(fd, op)
+    }
+    if code != 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(())
+}
+
+/// Set the process's file-creation mask to `mode`, returning the old one.
+/// Panics (P0007) on `wasm32-wasip1`.
+pub fn set_umask(mode: u32) -> u32 {
+    unsafe {
+        shiba_rt_umask(mode as i32)
+    } as u32
+}
+
+/// Push `fd`'s contents to the device.
+fn sync(fd: i32, data_only: bool) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_fsync(fd, data_only as i32)
+    }
+    if code != 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(())
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// `io::redirect_fd` takes anything that owns a descriptor.
+impl io::AsFd for File {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+/// An open directory: a child is opened by name relative to it (`openat`), so
+/// the path is not resolved a second time.
+pub struct Dir { fd: i32 }
+
+impl Dir {
+    /// Open the directory `path`, following a symbolic link at its end.
+    pub fn open<P>(path: P) -> Result<Dir, io::Error> where P: AsPath {
+        let bytes = path.path_bytes()
+        let fd = unsafe {
+            shiba_rt_open_dir(bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(fs_error(fd, bytes))
+        }
+        Ok(Dir { fd })
+    }
+    /// Open the directory `name` inside this one, refusing a symbolic link at
+    /// it (`ELOOP`).
+    pub fn open_dir_at(&self, name: &str) -> Result<Dir, io::Error> {
+        let bytes = name.as_bytes()
+        check_entry_name(bytes)?
+        let fd = unsafe {
+            shiba_rt_openat_dir(self.fd, bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(fs_error(fd, bytes))
+        }
+        Ok(Dir { fd })
+    }
+    /// Open the file `name` inside this one for reading, refusing a symbolic
+    /// link at it (`ELOOP`).
+    pub fn open_file_at(&self, name: &str) -> Result<File, io::Error> {
+        let bytes = name.as_bytes()
+        check_entry_name(bytes)?
+        let fd = unsafe {
+            shiba_rt_openat_file(self.fd, bytes.as_ptr(), bytes.len())
+        }
+        if fd < 0 {
+            return Err(fs_error(fd, bytes))
+        }
+        Ok(File { fd })
+    }
+    /// Open `name` inside this one with `options`: `nonblocking` and
+    /// `regular_only` open a FIFO without waiting for it (`regular_only` then
+    /// checks `S_IFREG` and clears `O_NONBLOCK`).
+    pub fn open_file_at_with(&self, name: &str, options: &OpenOptions) -> Result<File, io::Error> {
+        let bytes = name.as_bytes()
+        check_entry_name(bytes)?
+        let fd = unsafe {
+            shiba_rt_openat_opts(
+                self.fd,
+                bytes.as_ptr(),
+                bytes.len(),
+                options.flags(),
+                options.mode as i32,
+                if options.regular_only {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+        if fd < 0 {
+            return Err(fs_error(fd, bytes))
+        }
+        Ok(File { fd })
+    }
+    /// Create the file `name` inside this one (`O_CREAT|O_NOFOLLOW|O_CLOEXEC`,
+    /// plus `O_EXCL` when `create_new`), refusing a symbolic link at it.
+    pub fn create_file_at(&self, name: &str, mode: u32, create_new: bool) -> Result<
+        File,
+        io::Error,
+    > {
+        let bytes = name.as_bytes()
+        check_entry_name(bytes)?
+        let flag = if create_new {
+            1
+        } else {
+            0
+        }
+        let fd = unsafe {
+            shiba_rt_createat(self.fd, bytes.as_ptr(), bytes.len(), mode as i32, flag)
+        }
+        if fd < 0 {
+            return Err(fs_error(fd, bytes))
+        }
+        Ok(File { fd })
+    }
+    /// Rename `from` inside this one to `to` inside `to_dir` (`renameat`), so
+    /// neither name is resolved through the path again.
+    pub fn rename_at(&self, from: &str, to_dir: &Dir, to: &str) -> Result<(), io::Error> {
+        let from_bytes = from.as_bytes()
+        check_entry_name(from_bytes)?
+        let to_bytes = to.as_bytes()
+        check_entry_name(to_bytes)?
+        let code = unsafe {
+            shiba_rt_renameat(
+                self.fd,
+                from_bytes.as_ptr(),
+                from_bytes.len(),
+                to_dir.fd,
+                to_bytes.as_ptr(),
+                to_bytes.len(),
+            )
+        }
+        if code != 0 {
+            return Err(fs_error(code, from_bytes))
+        }
+        Ok(())
+    }
+    /// Push the directory's own contents and metadata to the device, so a
+    /// `create_file_at` or `rename_at` in it survives a crash.
+    pub fn sync_all(&self) -> Result<(), io::Error> {
+        sync(self.fd, false)
+    }
+    /// What the file system reports about the open directory (`fstat`).
+    pub fn metadata(&self) -> Result<Metadata, io::Error> {
+        let mut out = [0i64; 17]
+        let code = unsafe {
+            shiba_rt_fstat(self.fd, out.as_mut_ptr())
+        }
+        if code != 0 {
+            return Err(io::Error::from_code(code))
+        }
+        Ok(Metadata::from_fields(&out))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+/// Refuse a name that is not one entry of a directory (`InvalidInput`).
+fn check_entry_name(name: &[u8]) -> Result<(), io::Error> {
+    if name.contains(&47u8) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a name cannot contain a separator"))
+    }
+    Ok(())
+}
+
+/// A read-only view of a whole file, mapped by the operating system.
+pub struct Mmap {
+    address: usize
+    length: usize
+}
+
+impl Mmap {
+    /// The bytes of the file.
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe {
+            intrinsics::slice_from_raw_parts(self.address as *const u8, self.length)
+        }
+    }
+    /// The number of bytes mapped.
+    pub fn len(&self) -> usize {
+        self.length
+    }
+}
+
+impl Drop for Mmap {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_munmap(self.address as isize, self.length)
+        }
+    }
+}
+
+impl Seek for File {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, io::Error> {
+        File::seek(self, position)
+    }
+}
+
+/// Reading through a shared handle, as Rust allows.
+impl<'a> Seek for &'a File {
+    fn seek(&mut self, position: SeekFrom) -> Result<u64, io::Error> {
+        self.seek_fd(position)
+    }
+}
+
+impl<'a> Read for &'a File {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_read(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl<'a> Write for &'a File {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_write(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Read for File {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_read(self.fd, buffer.as_mut_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Write for File {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let count = unsafe {
+            shiba_rt_write(self.fd, buffer.as_ptr(), buffer.len())
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        Ok(count as usize)
+    }
+}
+
+/// Read all of `path` as bytes.
+pub fn read<P>(path: P) -> Result<Vec<u8>, io::Error> where P: AsPath {
+    read_bytes(path.path_bytes())
+}
+
+/// The bytes of the regular file `path`, `InvalidData` when it holds more than
+/// `max` (nothing past `max` is read) and `InvalidInput` for a FIFO, device
+/// or directory, which cannot hang the open.
+pub fn read_limited<P>(path: P, max: usize) -> Result<Vec<u8>, io::Error> where P: AsPath {
+    let mut options = OpenOptions::new()
+    options.read(true).regular_file_only(true)
+    let mut file = options.open(path)?
+    let mut bytes: Vec<u8> = Vec::new()
+    let mut chunk = [0u8; 8192]
+    loop {
+        let count = io::Read::read(&mut file, &mut chunk)?
+        if count == 0 {
+            return Ok(bytes)
+        }
+        if bytes.len() + count > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file is larger than the limit"))
+        }
+        bytes.extend_from_copy(&chunk[..count])
+    }
+}
+
+/// `read` on the bytes of a path.
+fn read_bytes(path: &[u8]) -> Result<Vec<u8>, io::Error> {
+    let file = open_bytes(path, FLAG_READ, 438)?
+    let mut bytes = Vec::new()
+    read_all(&file, &mut bytes)?
+    Ok(bytes)
+}
+
+/// Read `file` to its end into `out`, reserving its size + 1 first so a file
+/// that keeps its size is read without growing.
+fn read_all(file: &File, out: &mut Vec<u8>) -> Result<(), io::Error> {
+    let mut fields = [0i64; 17]
+    let code = unsafe {
+        shiba_rt_fstat(file.fd, fields.as_mut_ptr())
+    }
+    if code == 0 && fields[0] > 0 {
+        out.reserve(fields[0] as usize + 1)
+    }
+    loop {
+        if out.len() == out.capacity() {
+            out.reserve(8192)
+        }
+        let length = out.len()
+        let count = unsafe {
+            shiba_rt_read(
+                file.fd,
+                std::intrinsics::ptr_offset(out.as_ptr(), length as isize) as *mut u8,
+                out.capacity() - length,
+            )
+        }
+        if count < 0 {
+            return Err(io::Error::from_code(count as i32))
+        }
+        if count == 0 {
+            return Ok(())
+        }
+        out.set_len(length + count as usize)
+    }
+}
+
+/// Read all of `path` into a string.
+pub fn read_to_string<P>(path: P) -> Result<String, io::Error> where P: AsPath {
+    read_to_string_bytes(path.path_bytes())
+}
+
+/// `read_to_string` on the bytes of a path.
+fn read_to_string_bytes(path: &[u8]) -> Result<String, io::Error> {
+    match String::from_utf8(read_bytes(path)?) {
+        Ok(text) => {
+            Ok(text)
+        }
+        Err(_) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+        }
+    }
+}
+
+/// Write `contents` to `path`, replacing what was there.
+pub fn write<P, C>(path: P, contents: C) -> Result<(), io::Error> where P: AsPath, C: AsBytes {
+    write_bytes(path.path_bytes(), contents.byte_slice(), FLAG_WRITE + FLAG_CREATE + FLAG_TRUNCATE)
+}
+
+/// Open `path` with `flags` and write all of `contents`.
+fn write_bytes(path: &[u8], contents: &[u8], flags: i32) -> Result<(), io::Error> {
+    let mut file = open_bytes(path, flags, 438)?
+    file.write_all(contents)
+}
+
+/// Counter for `write_atomic` staging names.
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0)
+
+/// Write `contents` to `path` atomically: stage a sibling, sync, rename over
+/// `path`. A new file gets `write`'s mode.
+pub fn write_atomic<P, C>(path: P, contents: C) -> Result<(), io::Error> where P: AsPath,
+    C: AsBytes {
+    write_atomic_bytes(path.path_bytes(), contents.byte_slice(), 438, false, true)
+}
+
+/// `write_atomic`, the file getting exactly `mode` (the umask does not apply:
+/// the staged file is `chmod`ed before the rename).
+pub fn write_atomic_mode<P, C>(path: P, contents: C, mode: u32) -> Result<
+    (),
+    io::Error,
+> where P: AsPath, C: AsBytes {
+    write_atomic_bytes(path.path_bytes(), contents.byte_slice(), mode, true, true)
+}
+
+/// `write_atomic` with options: `AtomicOptions::new().fsync(false).write(path, contents)`.
+pub struct AtomicOptions {
+    mode: u32
+    exact: bool
+    sync: bool
+}
+
+impl AtomicOptions {
+    /// `write_atomic`'s options: `write`'s mode, synced.
+    pub fn new() -> AtomicOptions {
+        AtomicOptions { mode: 438, exact: false, sync: true }
+    }
+    /// The exact mode, as `write_atomic_mode`.
+    pub fn mode(&mut self, mode: u32) -> &mut AtomicOptions {
+        self.mode = mode
+        self.exact = true
+        self
+    }
+    /// Whether the file and its directory are synced (on by default). Off, the
+    /// rename is still atomic but may not survive a crash.
+    pub fn fsync(&mut self, on: bool) -> &mut AtomicOptions {
+        self.sync = on
+        self
+    }
+    /// Write `contents` to `path` atomically.
+    pub fn write<P, C>(&self, path: P, contents: C) -> Result<(), io::Error> where P: AsPath,
+        C: AsBytes {
+        write_atomic_bytes(
+            path.path_bytes(),
+            contents.byte_slice(),
+            self.mode,
+            self.exact,
+            self.sync,
+        )
+    }
+}
+
+fn write_atomic_bytes(path: &[u8], contents: &[u8], mode: u32, exact: bool, sync: bool) -> Result<
+    (),
+    io::Error,
+> {
+    let pid = process::id()
+    let mut tries = 0
+    loop {
+        let n = ATOMIC_SEQ.fetch_add(1)
+        let suffix = format(".tmp.{pid}.{n}")
+        let mut dir_len = path.len()
+        while dir_len > 0 && path[dir_len - 1] != 47 {
+            dir_len -= 1
+        }
+        let mut name = path.to_vec()
+        if path.len() - dir_len + suffix.len() > 255 {
+            // The long name would pass NAME_MAX: stage under a short one.
+            name.truncate(dir_len)
+        }
+        name.extend_from_copy(suffix.as_bytes())
+        match open_bytes(&name, FLAG_WRITE + FLAG_CREATE_NEW, mode) {
+            Ok(mut file) => {
+                let mut done = file.write_all(contents)
+                if done.is_ok() && exact {
+                    done = set_permissions_bytes(&name, mode & 4095)
+                }
+                if done.is_ok() && sync {
+                    done = file.sync_all()
+                }
+                drop(file)
+                if done.is_ok() {
+                    done = rename_bytes(&name, path, false)
+                    if done.is_ok() && sync {
+                        done = sync_dir(path.slice(0, dir_len))
+                    }
+                }
+                if done.is_err() {
+                    let _ = remove_file_bytes(&name)
+                }
+                return done
+            }
+            Err(error) => {
+                tries += 1
+                if tries >= 8 || error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error)
+                }
+            }
+        }
+    }
+}
+
+/// Fsync the directory `dir` (empty: the current one) so a rename in it
+/// survives a crash. A file system that cannot sync a directory is not an error.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_dir(dir: &[u8]) -> Result<(), io::Error> {
+    let name: &[u8] = if dir.len() == 0 {
+        ".".as_bytes()
+    } else {
+        dir
+    }
+    // A directory it may write but not read (`-wx`) took the rename: done.
+    let file = match open_bytes(name, FLAG_READ, 0) {
+        Ok(file) => {
+            file
+        }
+        Err(error) => {
+            return match error.raw_os_error() {
+                Some(1) | Some(13) => {
+                    Ok(())
+                }
+                _ => {
+                    Err(error)
+                }
+            }
+        }
+    }
+    match file.sync_all() {
+        Err(error) => {
+            // EINVAL, ENOTSUP (macOS, Linux).
+            match error.raw_os_error() {
+                Some(22) | Some(45) | Some(95) => {
+                    Ok(())
+                }
+                _ => {
+                    Err(error)
+                }
+            }
+        }
+        done => {
+            done
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_dir(_dir: &[u8]) -> Result<(), io::Error> {
+    Ok(())
+}
+
+/// Append `contents` to `path`, creating it when it is missing.
+pub fn append<P, C>(path: P, contents: C) -> Result<(), io::Error> where P: AsPath, C: AsBytes {
+    write_bytes(path.path_bytes(), contents.byte_slice(), FLAG_APPEND + FLAG_CREATE)
+}
+
+/// Whether `path` names something on disk, following a symbolic link. A
+/// `stat`, so an unreadable file exists too.
+pub fn exists<P>(path: P) -> bool where P: AsPath {
+    exists_bytes(path.path_bytes())
+}
+
+/// Whether the current user may execute `path`, as `access(2)` decides: the
+/// bits that apply to this user, not any execute bit. A file whose owner
+/// cannot run it is not executable even when its group bit is set.
+pub fn is_executable<P>(path: P) -> bool where P: AsPath {
+    unsafe {
+        shiba_rt_access(path.path_bytes().as_ptr(), path.path_bytes().len(), 1)
+    } == 0
+}
+
+/// `exists` on the bytes of a path.
+fn exists_bytes(path: &[u8]) -> bool {
+    let mut out = [0i64; 17]
+    let code = unsafe {
+        shiba_rt_stat(path.as_ptr(), path.len(), 1, out.as_mut_ptr())
+    }
+    code == 0
+}
+
+// ---- directories and metadata -----------------------------------------------
+/// What kind of thing a path names.
+pub struct FileType { kind: u8 }
+
+impl Debug for FileType {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_entry(true, "FileType {", true)
+        f.write_literal("is_file: ")
+        f.write_debug(&self.is_file())
+        f.debug_entry(false, "FileType {", true)
+        f.write_literal("is_dir: ")
+        f.write_debug(&self.is_dir())
+        f.debug_entry(false, "FileType {", true)
+        f.write_literal("is_symlink: ")
+        f.write_debug(&self.is_symlink())
+        f.debug_dots("}", true)
+    }
+}
+
+impl FileType {
+    /// Whether the path is a regular file.
+    pub fn is_file(&self) -> bool {
+        self.kind == 1
+    }
+    /// Whether the path is a directory.
+    pub fn is_dir(&self) -> bool {
+        self.kind == 2
+    }
+    /// Whether the path is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        self.kind == 4
+    }
+    /// Whether the path is a FIFO.
+    pub fn is_fifo(&self) -> bool {
+        self.kind == 5
+    }
+    /// Whether the path is a socket.
+    pub fn is_socket(&self) -> bool {
+        self.kind == 6
+    }
+    /// Whether the path is a block device.
+    pub fn is_block_device(&self) -> bool {
+        self.kind == 7
+    }
+    /// Whether the path is a character device.
+    pub fn is_char_device(&self) -> bool {
+        self.kind == 8
+    }
+}
+
+/// The permission bits of a path.
+pub struct Permissions { mode: u32 }
+
+impl Debug for Permissions {
+    fn fmt(&self, f: &mut Formatter) {
+        let mut text = format("0o{:06o}", self.mode)
+        // Rust's: the `ls -l` column, only when the type bits name a type it knows.
+        let kind = match self.mode & 0o170000 {
+            0o040000 => 'd'
+            0o100000 => '-'
+            0o120000 => 'l'
+            0o020000 => 'c'
+            0o060000 => 'b'
+            0o010000 => 'p'
+            _ => '\0'
+        }
+        if kind != '\0' {
+            text.push_str(" (")
+            text.push(kind)
+            for at in 0..3u32 {
+                let bits = self.mode >> 6 - 3 * at
+                // setuid, setgid, and a directory's sticky bit, over the `x`.
+                let special = (self.mode & (0o4000 >> at)) != 0 && (at < 2 || kind == 'd')
+                text.push(
+                    if (bits & 4) != 0 {
+                        'r'
+                    } else {
+                        '-'
+                    },
+                )
+                text.push(
+                    if (bits & 2) != 0 {
+                        'w'
+                    } else {
+                        '-'
+                    },
+                )
+                text.push(
+                    match (special, (bits & 1) != 0) {
+                        (false, true) => 'x'
+                        (false, false) => '-'
+                        (true, true) => if at < 2 {
+                            's'
+                        } else {
+                            't'
+                        }
+                        (true, false) => if at < 2 {
+                            'S'
+                        } else {
+                            'T'
+                        }
+                    },
+                )
+            }
+            text.push(')')
+        }
+        f.debug_entry(true, "Permissions(", false)
+        f.debug_entry(true, "FilePermissions {", true)
+        f.write_literal("mode: ")
+        f.write_str(&text)
+        f.debug_close(true, "", "}", true)
+        f.debug_close(true, "", ")", false)
+    }
+}
+
+impl Permissions {
+    /// The permission bits, including setuid, setgid and sticky.
+    pub fn mode(&self) -> u32 {
+        self.mode
+    }
+    /// Set the permission bits: `PermissionsExt::set_mode`.
+    pub fn set_mode(&mut self, mode: u32) {
+        self.mode = mode
+    }
+    /// Permissions with `mode` as their bits.
+    pub fn from_mode(mode: u32) -> Permissions {
+        Permissions { mode }
+    }
+    /// Whether nobody may write the path.
+    pub fn readonly(&self) -> bool {
+        (self.mode & 146) == 0
+    }
+    /// Clear every write bit, or set the owner's again.
+    pub fn set_readonly(&mut self, on: bool) {
+        if on {
+            self.mode = self.mode & 4294967041
+        } else {
+            self.mode = self.mode | 128
+        }
+    }
+}
+
+/// What the file system reports about one path.
+pub struct Metadata {
+    size: u64
+    kind: u8
+    modified_seconds: i64
+    modified_nanos: u32
+    accessed_seconds: i64
+    accessed_nanos: u32
+    created_seconds: i64
+    created_nanos: i64
+    changed_seconds: i64
+    changed_nanos: u32
+    mode: u32
+    dev: u64
+    ino: u64
+    nlink: u64
+    uid: u32
+    gid: u32
+    blocks: u64
+}
+
+impl Debug for Metadata {
+    fn fmt(&self, f: &mut Formatter) {
+        f.debug_entry(true, "Metadata {", true)
+        f.write_literal("file_type: ")
+        f.write_debug(&self.file_type())
+        f.debug_entry(false, "Metadata {", true)
+        f.write_literal("permissions: ")
+        f.write_debug(&self.permissions())
+        f.debug_entry(false, "Metadata {", true)
+        f.write_literal("len: ")
+        f.write_debug(&self.len())
+        f.debug_entry(false, "Metadata {", true)
+        f.write_literal("modified: ")
+        f.write_debug(&self.modified())
+        f.debug_entry(false, "Metadata {", true)
+        f.write_literal("accessed: ")
+        f.write_debug(&self.accessed())
+        // Rust leaves out a time the platform does not have.
+        if let Some(time) = self.created() {
+            f.debug_entry(false, "Metadata {", true)
+            f.write_literal("created: ")
+            f.write_debug(&time)
+        }
+        f.debug_dots("}", true)
+    }
+}
+
+impl Metadata {
+    /// The metadata the runtime stored in the seventeen fields.
+    fn from_fields(out: &[i64]) -> Metadata {
+        Metadata {
+            size: out[0] as u64,
+            kind: out[1] as u8,
+            modified_seconds: out[2],
+            modified_nanos: out[3] as u32,
+            accessed_seconds: out[4],
+            accessed_nanos: out[5] as u32,
+            created_seconds: out[15],
+            created_nanos: out[16],
+            changed_seconds: out[6],
+            changed_nanos: out[7] as u32,
+            mode: out[8] as u32,
+            dev: out[9] as u64,
+            ino: out[10] as u64,
+            nlink: out[11] as u64,
+            uid: out[12] as u32,
+            gid: out[13] as u32,
+            blocks: out[14] as u64,
+        }
+    }
+    /// The size in bytes.
+    pub fn len(&self) -> u64 {
+        self.size
+    }
+    /// Whether the path is a regular file.
+    pub fn is_file(&self) -> bool {
+        self.kind == 1
+    }
+    /// Whether the path is a directory.
+    pub fn is_dir(&self) -> bool {
+        self.kind == 2
+    }
+    /// Whether the path itself is a symbolic link (never true for `metadata`).
+    pub fn is_symlink(&self) -> bool {
+        self.kind == 4
+    }
+    /// Whether the path is a FIFO.
+    pub fn is_fifo(&self) -> bool {
+        self.kind == 5
+    }
+    /// Whether the path is a socket.
+    pub fn is_socket(&self) -> bool {
+        self.kind == 6
+    }
+    /// Whether the path is a block device.
+    pub fn is_block_device(&self) -> bool {
+        self.kind == 7
+    }
+    /// Whether the path is a character device.
+    pub fn is_char_device(&self) -> bool {
+        self.kind == 8
+    }
+    /// What kind of thing the path names.
+    pub fn file_type(&self) -> FileType {
+        FileType { kind: self.kind }
+    }
+    /// The permission bits.
+    pub fn permissions(&self) -> Permissions {
+        Permissions::from_mode(self.mode)
+    }
+    /// When the path was last modified.
+    pub fn modified(&self) -> SystemTime {
+        SystemTime::from_unix(self.modified_seconds, self.modified_nanos)
+    }
+    /// When the path was last read.
+    pub fn accessed(&self) -> SystemTime {
+        SystemTime::from_unix(self.accessed_seconds, self.accessed_nanos)
+    }
+    /// When the inode last changed: a write, a rename, a permission or owner
+    /// change, a new link (`st_ctime`). No program can set it.
+    pub fn changed(&self) -> SystemTime {
+        SystemTime::from_unix(self.changed_seconds, self.changed_nanos)
+    }
+    /// `changed` in whole seconds since the epoch, as `st_ctime` gives it.
+    pub fn ctime(&self) -> i64 {
+        self.changed_seconds
+    }
+    /// `modified` in whole seconds since the epoch, as `st_mtime` gives it.
+    pub fn mtime(&self) -> i64 {
+        self.modified_seconds
+    }
+    /// When the path was created, where the platform records that.
+    pub fn created(&self) -> Option<SystemTime> {
+        if self.created_nanos < 0 {
+            return None
+        }
+        Some(SystemTime::from_unix(self.created_seconds, self.created_nanos as u32))
+    }
+    /// The permission bits, including setuid, setgid and sticky.
+    pub fn mode(&self) -> u32 {
+        self.mode
+    }
+    /// The device the path lives on.
+    pub fn dev(&self) -> u64 {
+        self.dev
+    }
+    /// The inode number.
+    pub fn ino(&self) -> u64 {
+        self.ino
+    }
+    /// How many links the path has.
+    pub fn nlink(&self) -> u64 {
+        self.nlink
+    }
+    /// The owner's user id.
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+    /// The owner's group id.
+    pub fn gid(&self) -> u32 {
+        self.gid
+    }
+    /// The blocks the path occupies.
+    pub fn blocks(&self) -> u64 {
+        self.blocks
+    }
+    /// The length in bytes: `MetadataExt::size`.
+    pub fn size(&self) -> u64 {
+        self.len()
+    }
+}
+
+/// The error a failed file-system call reports: `code`'s kind and OS text,
+/// prefixed with the `path` it was about (lossy when it is not UTF-8).
+fn fs_error(code: i32, path: &[u8]) -> io::Error {
+    io::Error::from_code(code).with_context(&String::from_utf8_lossy(path))
+}
+
+/// The metadata of `path`, following a symbolic link at the end of it.
+pub fn metadata<P>(path: P) -> Result<Metadata, io::Error> where P: AsPath {
+    metadata_of(path.path_bytes(), true)
+}
+
+/// The metadata of `path` itself, not of what a symbolic link points at.
+pub fn symlink_metadata<P>(path: P) -> Result<Metadata, io::Error> where P: AsPath {
+    metadata_of(path.path_bytes(), false)
+}
+
+/// The metadata of `path`, following a link at its end when `follow`.
+fn metadata_of(path: &[u8], follow: bool) -> Result<Metadata, io::Error> {
+    let mut out = [0i64; 17]
+    let code = unsafe {
+        shiba_rt_stat(path.as_ptr(), path.len(), follow as i32, out.as_mut_ptr())
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(Metadata::from_fields(&out))
+}
+
+/// Whether `path` names a directory.
+fn dir_exists(path: &[u8]) -> bool {
+    match metadata_of(path, true) {
+        Ok(found) => {
+            found.is_dir()
+        }
+        Err(_) => {
+            false
+        }
+    }
+}
+
+/// One entry of a directory.
+pub struct DirEntry {
+    /// The directory's path as bytes, shared by every entry.
+    base: Rc<Vec<u8>>
+    /// The last component, exactly as the system reported it.
+    name: Vec<u8>
+    /// The kind the directory reported, or 0 when it did not say.
+    kind: u8
+}
+
+impl Debug for DirEntry {
+    fn fmt(&self, f: &mut Formatter) {
+        let path = self.path()
+        f.write_str(&format("DirEntry({path:?})"))
+    }
+}
+
+impl DirEntry {
+    /// The entry's full path: text with U+FFFD where it is not UTF-8, and the
+    /// exact bytes through `path_bytes`.
+    pub fn path(&self) -> PathBuf {
+        PathBuf::from_os(self.path_os())
+    }
+    /// The entry's full path, with its bytes intact.
+    pub fn path_os(&self) -> OsString {
+        let base: &Vec<u8> = &self.base
+        let mut full = Vec::with_capacity(base.len() + 1 + self.name.len())
+        full.extend_from_copy(base.as_slice())
+        if full.len() > 0 && full.as_slice()[full.len() - 1] != 47 {
+            full.push(47)
+        }
+        full.extend_from_copy(self.name.as_slice())
+        OsString::from_vec(full)
+    }
+    /// The last component of the entry's path, with its bytes intact.
+    pub fn file_name(&self) -> OsString {
+        OsString::from_bytes(self.name.as_slice())
+    }
+    /// The last component, with its bytes intact.
+    pub fn file_name_os(&self) -> OsStr {
+        OsStr::from_bytes(self.name.as_slice())
+    }
+    /// What the entry is, from the directory itself when it says and a
+    /// `lstat` when it does not.
+    pub fn file_type(&self) -> Result<FileType, io::Error> {
+        if self.kind != 0 {
+            return Ok(FileType { kind: self.kind })
+        }
+        let full = self.path_os()
+        match metadata_of(full.as_bytes(), false) {
+            Ok(found) => {
+                Ok(found.file_type())
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+    /// The entry's metadata, following a symbolic link.
+    pub fn metadata(&self) -> Result<Metadata, io::Error> {
+        let full = self.path_os()
+        metadata_of(full.as_bytes(), true)
+    }
+}
+
+/// The entries of a directory, read one at a time.
+pub struct ReadDir {
+    handle: *mut u8
+    /// The directory's path as the bytes the system sees.
+    base: Rc<Vec<u8>>
+}
+
+impl Debug for ReadDir {
+    fn fmt(&self, f: &mut Formatter) {
+        let base: &Vec<u8> = &self.base
+        let base = PathBuf::from_os(OsString::from_vec(base.clone()))
+        f.write_str(&format("ReadDir({base:?})"))
+    }
+}
+
+impl ReadDir {
+    fn close(&mut self) {
+        if self.handle as usize != 0 {
+            unsafe {
+                shiba_rt_closedir(self.handle)
+            }
+            self.handle = 0 as *mut u8
+        }
+    }
+}
+
+impl Iterator for ReadDir {
+    type Item = Result<DirEntry, io::Error>
+    fn next(&mut self) -> Option<Result<DirEntry, io::Error>> {
+        if self.handle as usize == 0 {
+            return None
+        }
+        let mut length: usize = 0
+        let mut kind: i32 = 0
+        let mut err: i32 = 0
+        let found = unsafe {
+            shiba_rt_readdir(self.handle, &mut length, &mut kind, &mut err)
+        }
+        if found as usize == 0 {
+            self.close()
+            if err != 0 {
+                return Some(Err(io::Error::from_code(-err)))
+            }
+            return None
+        }
+        // A name that is not UTF-8 is still a name: keep its bytes.
+        let view = unsafe {
+            std::intrinsics::slice_from_raw_parts(found, length)
+        }
+        let name = view.to_vec()
+        Some(
+            Ok(
+                DirEntry {
+                    base: self.base.clone(),
+                    name,
+                    kind: kind as u8,
+                },
+            ),
+        )
+    }
+}
+
+impl Drop for ReadDir {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+/// The entries of the directory `path`.
+pub fn read_dir<P>(path: P) -> Result<ReadDir, io::Error> where P: AsPath {
+    read_dir_bytes(path.path_bytes())
+}
+
+/// `read_dir` on the bytes of a path.
+fn read_dir_bytes(path: &[u8]) -> Result<ReadDir, io::Error> {
+    let mut err: i32 = 0
+    let handle = unsafe {
+        shiba_rt_opendir(path.as_ptr(), path.len(), &mut err)
+    }
+    if handle as usize == 0 {
+        return Err(fs_error(-err, path))
+    }
+    Ok(
+        ReadDir {
+            handle,
+            base: Rc::new(path.to_vec()),
+        },
+    )
+}
+
+/// A fresh name `prefix` + `.` + twelve random letters and digits.
+fn temp_name(prefix: &str) -> String {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789".as_bytes()
+    let mut bits = std::random::u64()
+    let mut name = String::from(prefix)
+    name.push('.')
+    let mut index = 0
+    while index < 12 {
+        name.push(alphabet[(bits % 36) as usize] as char)
+        bits = bits / 36
+        index += 1
+    }
+    name
+}
+
+/// A directory made under `env::temp_dir()`, removed with its contents on drop.
+pub struct TempDir {
+    path: PathBuf
+    keep: bool
+}
+
+impl TempDir {
+    /// A new empty directory, mode 0700.
+    pub fn new() -> Result<TempDir, io::Error> {
+        TempDir::with_prefix("tmp")
+    }
+    /// A new empty directory whose name starts with `prefix`.
+    pub fn with_prefix(prefix: &str) -> Result<TempDir, io::Error> {
+        TempDir::new_in(std::env::temp_dir(), prefix)
+    }
+    /// A new empty directory under `parent` whose name starts with `prefix`.
+    pub fn new_in<P>(parent: P, prefix: &str) -> Result<TempDir, io::Error> where P: AsPath {
+        let parent = PathBuf::from_os(OsString::from_bytes(parent.path_bytes()))
+        let mut tries = 0
+        loop {
+            let path = parent.join(&temp_name(prefix))
+            match create_dir_with_mode(&path, 448) {
+                Ok(()) => {
+                    return Ok(
+                        TempDir {
+                            path,
+                            keep: false,
+                        },
+                    )
+                }
+                Err(error) => {
+                    tries += 1
+                    if tries >= 100 || error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(error)
+                    }
+                }
+            }
+        }
+    }
+    /// The directory's path.
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+    /// Stop removing the directory on drop; its path.
+    pub fn keep(mut self) -> PathBuf {
+        self.keep = true
+        self.path.clone()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = remove_dir_all(&self.path)
+        }
+    }
+}
+
+/// A file made under `env::temp_dir()` (mode 0600), removed on drop.
+pub struct NamedTempFile {
+    path: PathBuf
+    file: File
+    keep: bool
+}
+
+impl NamedTempFile {
+    /// A new empty file under `env::temp_dir()`.
+    pub fn new() -> Result<NamedTempFile, io::Error> {
+        NamedTempFile::new_in(std::env::temp_dir())
+    }
+    /// A new empty file under `parent`.
+    pub fn new_in<P>(parent: P) -> Result<NamedTempFile, io::Error> where P: AsPath {
+        let parent = PathBuf::from_os(OsString::from_bytes(parent.path_bytes()))
+        let mut tries = 0
+        loop {
+            let path = parent.join(&temp_name("tmp"))
+            match File::options().read(true).write(true).create_new(true).mode(384).open(&path) {
+                Ok(file) => {
+                    return Ok(
+                        NamedTempFile {
+                            path,
+                            file,
+                            keep: false,
+                        },
+                    )
+                }
+                Err(error) => {
+                    tries += 1
+                    if tries >= 100 || error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(error)
+                    }
+                }
+            }
+        }
+    }
+    /// The file's path.
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+    /// The open file, for reading and writing.
+    pub fn file(&mut self) -> &mut File {
+        &mut self.file
+    }
+    /// Move the file to `to`, replacing what is there, and stop removing it.
+    pub fn persist<P>(mut self, to: P) -> Result<(), io::Error> where P: AsPath {
+        rename(&self.path, to)?
+        self.keep = true
+        Ok(())
+    }
+}
+
+impl Drop for NamedTempFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = remove_file(&self.path)
+        }
+    }
+}
+
+/// What happened to a watched path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// The path appeared: created, or moved in.
+    Create
+    /// Its contents or metadata changed.
+    Modify
+    /// It was deleted.
+    Remove
+    /// It moved away; the new name, if watched, reports `Create`.
+    Rename
+    /// Something else: events were lost (the path is the watched root).
+    Other
+}
+
+/// One change `Watcher` saw.
+#[derive(Debug, Clone)]
+pub struct Event {
+    /// The changed path: the watched path joined with the entry's name.
+    pub path: PathBuf
+    /// What happened.
+    pub kind: EventKind
+}
+
+/// Watches a file, or a directory's entries (with `recursive`, those of its
+/// subdirectories too): `inotify` on Linux, `kqueue` on macOS (one
+/// descriptor per entry). Events that are ready together merge per path.
+/// A directory that cannot be watched (past `fs.inotify.max_user_watches`:
+/// `StorageFull`) is an error from `new`, or once from `recv`, after which
+/// events keep arriving. `Unsupported` on `wasm32-wasip1`.
+pub struct Watcher {
+    handle: *mut u8
+    buffer: Vec<u8>
+}
+
+/// A watcher owns its descriptor; one thread uses it at a time.
+unsafe impl Send for Watcher {}
+
+impl Watcher {
+    /// Start watching `path`.
+    pub fn new<P>(path: P, recursive: bool) -> Result<Watcher, io::Error> where P: AsPath {
+        let bytes = path.path_bytes()
+        let mut handle = std::ptr::null_mut::<u8>()
+        let code = unsafe {
+            shiba_rt_watch_new(bytes.as_ptr(), bytes.len(), recursive as i32, &mut handle)
+        }
+        if code != 0 {
+            return Err(fs_error(code, bytes))
+        }
+        let mut buffer = Vec::new()
+        buffer.resize(4096, 0u8)
+        Ok(
+            Watcher {
+                handle,
+                buffer,
+            },
+        )
+    }
+    /// The next event, waiting for one.
+    pub fn recv(&mut self) -> Result<Event, io::Error> {
+        loop {
+            if let Some(event) = self.next(-1)? {
+                return Ok(event)
+            }
+        }
+    }
+    /// The next event, or `None` after `timeout`.
+    pub fn recv_timeout(&mut self, timeout: Duration) -> Result<Option<Event>, io::Error> {
+        let millis = timeout.saturating_millis_ceil()
+        self.next(
+            if millis > 9223372036854775807 {
+                9223372036854775807
+            } else {
+                millis as i64
+            },
+        )
+    }
+    /// The next event if one is ready.
+    pub fn try_recv(&mut self) -> Result<Option<Event>, io::Error> {
+        self.next(0)
+    }
+    fn next(&mut self, timeout_ms: i64) -> Result<Option<Event>, io::Error> {
+        loop {
+            let mut len = 0usize
+            let mut kind = 0i32
+            let code = unsafe {
+                shiba_rt_watch_next(
+                    self.handle,
+                    timeout_ms,
+                    self.buffer.as_mut_ptr(),
+                    self.buffer.len(),
+                    &mut len,
+                    &mut kind,
+                )
+            }
+            if code == 2 {
+                self.buffer.resize(len, 0u8)
+                continue
+            }
+            if code < 0 {
+                return Err(io::Error::from_code(code))
+            }
+            if code == 0 {
+                return Ok(None)
+            }
+            let kind = match kind {
+                0 => EventKind::Create
+                1 => EventKind::Modify
+                2 => EventKind::Remove
+                3 => EventKind::Rename
+                _ => EventKind::Other
+            }
+            let path = PathBuf::from_os(OsString::from_bytes(&self.buffer[..len]))
+            return Ok(
+                Some(
+                    Event {
+                        path,
+                        kind,
+                    },
+                ),
+            )
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_watch_close(self.handle)
+        }
+    }
+}
+
+/// Create a symbolic link at `link` that names `target`.
+pub fn symlink<P, Q>(target: P, link: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    symlink_bytes(target.path_bytes(), link.path_bytes())
+}
+
+/// `symlink` on the bytes of two paths.
+fn symlink_bytes(target: &[u8], link: &[u8]) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_symlink(target.as_ptr(), target.len(), link.as_ptr(), link.len())
+    }
+    if code != 0 {
+        return Err(fs_error(code, link))
+    }
+    Ok(())
+}
+
+/// Create the directory `path`.
+pub fn create_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    create_dir_bytes(path.path_bytes(), 511)
+}
+
+/// Create the directory `path` with `mode` as its permission bits.
+pub fn create_dir_with_mode<P>(path: P, mode: u32) -> Result<(), io::Error> where P: AsPath {
+    create_dir_bytes(path.path_bytes(), mode)
+}
+
+/// `create_dir_with_mode` on the bytes of a path.
+fn create_dir_bytes(path: &[u8], mode: u32) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_mkdir(path.as_ptr(), path.len(), mode as i32)
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(())
+}
+
+/// Create `path` and every parent it is missing.
+pub fn create_dir_all<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    create_dir_all_text(path.as_path().as_str(), 511)
+}
+
+/// How to create a directory.
+pub struct DirBuilder {
+    recursive: bool
+    mode: u32
+}
+
+impl DirBuilder {
+    /// One directory, mode `0o777` before the umask.
+    pub fn new() -> DirBuilder {
+        DirBuilder {
+            recursive: false,
+            mode: 511,
+        }
+    }
+    /// Also create missing parents, and accept a directory that exists.
+    pub fn recursive(&mut self, recursive: bool) -> &mut DirBuilder {
+        self.recursive = recursive
+        self
+    }
+    /// The mode: `DirBuilderExt::mode`.
+    pub fn mode(&mut self, mode: u32) -> &mut DirBuilder {
+        self.mode = mode
+        self
+    }
+    /// Create `path`.
+    pub fn create<P>(&self, path: P) -> Result<(), io::Error> where P: AsPath {
+        if self.recursive {
+            return create_dir_all_text(path.as_path().as_str(), self.mode)
+        }
+        create_dir_bytes(path.path_bytes(), self.mode)
+    }
+}
+
+/// `create_dir_all` on a path's text.
+fn create_dir_all_text(text: &str, mode: u32) -> Result<(), io::Error> {
+    if text.is_empty() || dir_exists(text.as_bytes()) {
+        return Ok(())
+    }
+    let made = match Path::new(text).parent() {
+        Some(parent) => {
+            create_dir_all_text(parent.as_str(), mode)?
+            create_dir_bytes(text.as_bytes(), mode)
+        }
+        None => {
+            create_dir_bytes(text.as_bytes(), mode)
+        }
+    }
+    // A concurrent `create_dir_all` made it first: fine, if it is a directory.
+    match made {
+        Err(error) => {
+            if error.kind() == io::ErrorKind::AlreadyExists && dir_exists(text.as_bytes()) {
+                return Ok(())
+            }
+            Err(error)
+        }
+        Ok(_) => Ok(())
+    }
+}
+
+/// Remove the file `path`.
+pub fn remove_file<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    remove_file_bytes(path.path_bytes())
+}
+
+/// `remove_file` on the bytes of a path.
+fn remove_file_bytes(path: &[u8]) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_unlink(path.as_ptr(), path.len())
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(())
+}
+
+/// Remove the empty directory `path`.
+pub fn remove_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    remove_dir_bytes(path.path_bytes())
+}
+
+/// `remove_dir` on the bytes of a path.
+fn remove_dir_bytes(path: &[u8]) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_rmdir(path.as_ptr(), path.len())
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(())
+}
+
+/// Remove `path`, whether it is a file or an empty directory.
+pub fn remove<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    let bytes = path.path_bytes()
+    if dir_exists(bytes) {
+        return remove_dir_bytes(bytes)
+    }
+    remove_file_bytes(bytes)
+}
+
+/// Remove `path` and everything under it.
+///
+/// Nothing under `path` is resolved through a path a second time: every entry
+/// is opened, listed and unlinked relative to the descriptor of its parent, so
+/// a symbolic link is never followed — not at any depth, and not when one is
+/// swapped in during the walk. A link at `path` itself is removed and
+/// what it names is left alone, even when `path` ends in a separator.
+///
+/// Anything that is not a directory or a link is left in place (`NotADirectory`),
+/// as Rust's `remove_dir_all` leaves it.
+pub fn remove_dir_all<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    remove_dir_all_bytes(path.path_bytes())
+}
+
+/// `remove_dir_all` on the bytes of a path.
+fn remove_dir_all_bytes(path: &[u8]) -> Result<(), io::Error> {
+    // Windows walks by handle and never falls back to paths.
+    let code = unsafe {
+        shiba_rt_remove_tree(path.as_ptr(), path.len())
+    }
+    if code < 0 {
+        return Err(fs_error(code, path))
+    }
+    if code == 0 {
+        return Ok(())
+    }
+    let found = metadata_of(path, false)?
+    if found.is_symlink() {
+        return remove_file_bytes(path)
+    }
+    match remove_dir_all_by_fd(path) {
+        Err(error) => {
+            // wasm32-wasip1 has no `Dir`: walk by path there.
+            if error.kind() == io::ErrorKind::Unsupported {
+                return remove_dir_all_by_path(path)
+            }
+            Err(error)
+        }
+        done => {
+            done
+        }
+    }
+}
+
+/// `remove_dir_all` by descriptor: the parent is opened once and everything
+/// below it by name relative to an open descriptor.
+fn remove_dir_all_by_fd(path: &[u8]) -> Result<(), io::Error> {
+    let (parent, name) = split_last(path)?
+    let parent_dir = Dir::open(OsStr::from_bytes(parent))?
+    let dir = match open_dir_at_bytes(parent_dir.fd, name, path) {
+        Ok(dir) => {
+            dir
+        }
+        Err(error) => {
+            // A link where `symlink_metadata` saw a directory (swapped in
+            // since): it is removed, never followed.
+            if error.kind() == io::ErrorKind::TooManyLinks {
+                return remove_entry_at(parent_dir.fd, name, false, path)
+            }
+            return Err(error)
+        }
+    }
+    empty_dir(dir, path)?
+    remove_entry_at(parent_dir.fd, name, true, path)
+}
+
+/// The path walk `remove_dir_all` falls back to where `Dir` is unsupported
+/// (wasm32-wasip1). `path` was already found not to be a link.
+fn remove_dir_all_by_path(path: &[u8]) -> Result<(), io::Error> {
+    let mut entries = read_dir_bytes(path)?
+    while let Some(entry) = entries.next() {
+        let entry = entry?
+        let full = entry.path_os()
+        if entry.file_type()?.is_dir() {
+            remove_dir_all_by_path(full.as_bytes())?
+        } else {
+            remove_file_bytes(full.as_bytes())?
+        }
+    }
+    remove_dir_bytes(path)
+}
+
+/// The parent path and the last name of `path`.
+fn split_last(path: &[u8]) -> Result<(&[u8], &[u8]), io::Error> {
+    let mut end = path.len()
+    while end > 0 && path[end - 1] == 47 {
+        end -= 1
+    }
+    if end == 0 {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "the root directory cannot be removed"),
+        )
+    }
+    let mut start = end
+    while start > 0 && path[start - 1] != 47 {
+        start -= 1
+    }
+    let name = path.slice(start, end)
+    let dot = name.len() == 1 && name[0] == 46
+    let dot_dot = name.len() == 2 && name[0] == 46 && name[1] == 46
+    if dot || dot_dot {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "the path names a directory, not an entry"),
+        )
+    }
+    let parent: &[u8] = if start == 0 {
+        ".".as_bytes()
+    } else {
+        path.slice(0, start)
+    }
+    Ok((parent, name))
+}
+
+/// Open the entry `name` of `dirfd` as a directory, refusing a link at it;
+/// errors name `shown`.
+fn open_dir_at_bytes(dirfd: i32, name: &[u8], shown: &[u8]) -> Result<Dir, io::Error> {
+    check_entry_name(name)?
+    let fd = unsafe {
+        shiba_rt_openat_dir(dirfd, name.as_ptr(), name.len())
+    }
+    if fd < 0 {
+        return Err(fs_error(fd, shown))
+    }
+    Ok(Dir { fd })
+}
+
+/// The entries of the open directory `fd`, which this takes ownership of:
+/// closing the handle closes `fd`. Errors name `shown`.
+fn read_dir_at(fd: i32, shown: &[u8]) -> Result<ReadDir, io::Error> {
+    let mut err: i32 = 0
+    let handle = unsafe {
+        shiba_rt_fdopendir(fd, &mut err)
+    }
+    if handle as usize == 0 {
+        return Err(fs_error(-err, shown))
+    }
+    Ok(
+        ReadDir {
+            handle,
+            base: Rc::new(Vec::new()),
+        },
+    )
+}
+
+/// Remove the entry `name` of `dirfd`, as a directory when `as_dir`. One that
+/// is already gone is not an error (Rust's `ignore_notfound`).
+fn remove_entry_at(dirfd: i32, name: &[u8], as_dir: bool, shown: &[u8]) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_unlinkat(
+            dirfd,
+            name.as_ptr(),
+            name.len(),
+            if as_dir {
+                1
+            } else {
+                0
+            },
+        )
+    }
+    if code != 0 {
+        let error = io::Error::from_code(code)
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(fs_error(code, shown))
+        }
+    }
+    Ok(())
+}
+
+/// One level of the walk: its entries, the descriptor they are read through,
+/// and the name the directory has in its parent. The `ReadDir` owns the
+/// descriptor, so a level holds one, not two.
+struct WalkFrame {
+    entries: ReadDir
+    fd: i32
+    name: Vec<u8>
+}
+
+impl WalkFrame {
+    /// A frame for the open `dir`, ready to list. The frame takes the
+    /// descriptor over, so `dir` is not closed here.
+    fn open(dir: Dir, name: Vec<u8>, shown: &[u8]) -> Result<WalkFrame, io::Error> {
+        let fd = dir.fd
+        std::mem::forget(dir)
+        let entries = read_dir_at(fd, shown)?
+        let fd = unsafe {
+            shiba_rt_dirfd(entries.handle)
+        }
+        Ok(
+            WalkFrame {
+                entries,
+                fd,
+                name,
+            },
+        )
+    }
+}
+
+/// The path `top` joined with every frame's name and then `leaf`, for an error
+/// message: nothing else builds a path.
+fn entry_path(top: &[u8], stack: &Vec<WalkFrame>, leaf: &[u8]) -> Vec<u8> {
+    let mut out = top.to_vec()
+    let mut index = 1
+    while index < stack.len() {
+        push_separator(&mut out)
+        out.extend_from_copy(stack[index].name.as_slice())
+        index += 1
+    }
+    if leaf.len() > 0 {
+        push_separator(&mut out)
+        out.extend_from_copy(leaf)
+    }
+    out
+}
+
+/// Append `/` to `path` unless it already ends with one.
+fn push_separator(path: &mut Vec<u8>) {
+    let len = path.len()
+    if len == 0 || path.as_slice()[len - 1] != 47 {
+        path.push(47)
+    }
+}
+
+/// The error `error` naming the entry `leaf` of the walk.
+fn with_entry(error: io::Error, top: &[u8], stack: &Vec<WalkFrame>, leaf: &[u8]) -> io::Error {
+    let full = entry_path(top, stack, leaf)
+    error.with_context(&String::from_utf8_lossy(full.as_slice()))
+}
+
+/// Empty `dir` by descriptor, one frame per level, so a link swapped in for a
+/// directory is never followed. The caller removes `dir` itself.
+fn empty_dir(dir: Dir, top: &[u8]) -> Result<(), io::Error> {
+    let mut stack: Vec<WalkFrame> = Vec::new()
+    stack.push(WalkFrame::open(dir, Vec::new(), top)?)
+    let mut leaf: Vec<u8> = Vec::new()
+    while stack.len() > 0 {
+        let index = stack.len() - 1
+        let mut name = Vec::new()
+        let mut kind = 0u8
+        let mut ended = false
+        match stack[index].entries.next() {
+            Some(found) => {
+                match found {
+                    Ok(entry) => {
+                        name = entry.name
+                        kind = entry.kind
+                    }
+                    Err(error) => {
+                        return Err(with_entry(error, top, &stack, leaf.as_slice()))
+                    }
+                }
+            }
+            None => {
+                ended = true
+            }
+        }
+        if ended {
+            let done = stack.pop().unwrap()
+            if stack.len() > 0 {
+                let parent_fd = stack[stack.len() - 1].fd
+                // Name the entry, which is `done`'s own path.
+                let full = entry_path(top, &stack, done.name.as_slice())
+                remove_entry_at(parent_fd, done.name.as_slice(), true, full.as_slice())?
+            }
+            continue
+        }
+        let fd = stack[index].fd
+        // A directory, or one the file system did not classify: descend.
+        if kind == 2 || kind == 0 {
+            match open_dir_at_bytes(fd, name.as_slice(), top) {
+                Ok(child) => {
+                    stack.push(WalkFrame::open(child, name, top)?)
+                    continue
+                }
+                Err(error) => {
+                    let kind = error.kind()
+                    if kind == io::ErrorKind::NotFound {
+                        continue
+                    }
+                    // Swapped for a file or a link since `readdir`: unlink it.
+                    if kind == io::ErrorKind::NotADirectory || kind == io::ErrorKind::TooManyLinks {
+                        let full = entry_path(top, &stack, name.as_slice())
+                        remove_entry_at(fd, name.as_slice(), false, full.as_slice())?
+                        continue
+                    }
+                    return Err(with_entry(error, top, &stack, name.as_slice()))
+                }
+            }
+        }
+        let full = entry_path(top, &stack, name.as_slice())
+        match remove_entry_at(fd, name.as_slice(), false, full.as_slice()) {
+            Ok(()) => {}
+            Err(error) => {
+                let kind = error.kind()
+                if kind == io::ErrorKind::NotFound {
+                    continue
+                }
+                // The directory called it a file, but it is a directory (or the
+                // platform refuses to unlink one): take the directory path.
+                if kind == io::ErrorKind::IsADirectory || kind == io::ErrorKind::PermissionDenied {
+                    match open_dir_at_bytes(fd, name.as_slice(), full.as_slice()) {
+                        Ok(child) => {
+                            stack.push(WalkFrame::open(child, name, top)?)
+                            continue
+                        }
+                        Err(_) => {
+                            return Err(error)
+                        }
+                    }
+                }
+                return Err(error)
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rename `from` to `to`.
+pub fn rename<P, Q>(from: P, to: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    rename_bytes(from.path_bytes(), to.path_bytes(), false)
+}
+
+/// Rename `from` to `to`, failing with `AlreadyExists` rather than replacing.
+pub fn rename_noreplace<P, Q>(from: P, to: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    rename_bytes(from.path_bytes(), to.path_bytes(), true)
+}
+
+/// `rename`, or `rename_noreplace` when `exclusive`, on the bytes of two
+/// paths. The error names `from`, or `to` when `exclusive`.
+fn rename_bytes(from: &[u8], to: &[u8], exclusive: bool) -> Result<(), io::Error> {
+    if exclusive {
+        let code = unsafe {
+            shiba_rt_rename_noreplace(from.as_ptr(), from.len(), to.as_ptr(), to.len())
+        }
+        if code != 0 {
+            return Err(fs_error(code, to))
+        }
+        return Ok(())
+    }
+    let code = unsafe {
+        shiba_rt_rename(from.as_ptr(), from.len(), to.as_ptr(), to.len())
+    }
+    if code != 0 {
+        return Err(fs_error(code, from))
+    }
+    Ok(())
+}
+
+/// The first buffer `canonicalize` and `read_link` try; each retry is 4x.
+const PATH_FIRST: usize = 256
+
+/// The largest buffer they try.
+const PATH_LIMIT: usize = 65536
+
+/// The absolute path `path` names, with every link and `.`/`..` resolved.
+pub fn canonicalize<P>(path: P) -> Result<PathBuf, io::Error> where P: AsPath {
+    path_call(path.path_bytes(), false)
+}
+
+/// The path a symbolic link at `path` names, with its bytes intact.
+pub fn read_link<P>(path: P) -> Result<PathBuf, io::Error> where P: AsPath {
+    path_call(path.path_bytes(), true)
+}
+
+/// `readlink` when `link`, else `realpath`, into a heap buffer that grows 4x
+/// on `ENAMETOOLONG` up to `PATH_LIMIT`.
+fn path_call(path: &[u8], link: bool) -> Result<PathBuf, io::Error> {
+    let mut cap = PATH_FIRST
+    loop {
+        let mut buffer = vec![0u8; cap]
+        let length = unsafe {
+            if link {
+                shiba_rt_readlink(path.as_ptr(), path.len(), buffer.as_mut_ptr(), cap)
+            } else {
+                shiba_rt_realpath(path.as_ptr(), path.len(), buffer.as_mut_ptr(), cap)
+            }
+        }
+        if length >= 0 {
+            buffer.truncate(length as usize)
+            return Ok(PathBuf::from_os(OsString::from_vec(buffer)))
+        }
+        if !is_name_too_long(length) || cap >= PATH_LIMIT {
+            return Err(fs_error(length, path))
+        }
+        cap = cap * 4
+    }
+}
+
+/// Whether the negative errno `code` is `ENAMETOOLONG`.
+fn is_name_too_long(code: i32) -> bool {
+    unsafe {
+        shiba_rt_error_kind(code)
+    } == 22
+}
+
+/// Make `to` a second name for `from`.
+pub fn hard_link<P, Q>(from: P, to: Q) -> Result<(), io::Error> where P: AsPath, Q: AsPath {
+    hard_link_bytes(from.path_bytes(), to.path_bytes())
+}
+
+/// `hard_link` on the bytes of two paths.
+fn hard_link_bytes(from: &[u8], to: &[u8]) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_link(from.as_ptr(), from.len(), to.as_ptr(), to.len())
+    }
+    if code != 0 {
+        return Err(fs_error(code, to))
+    }
+    Ok(())
+}
+
+/// Give `path` the permission bits `permissions` carries.
+pub fn set_permissions<P>(path: P, permissions: Permissions) -> Result<
+    (),
+    io::Error,
+> where P: AsPath {
+    set_permissions_bytes(path.path_bytes(), permissions.mode())
+}
+
+/// `set_permissions` on the bytes of a path.
+fn set_permissions_bytes(path: &[u8], mode: u32) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_chmod(path.as_ptr(), path.len(), mode as i32)
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(())
+}
+
+/// Set when `path` was last modified, leaving its access time alone.
+pub fn set_modified<P>(path: P, time: SystemTime) -> Result<(), io::Error> where P: AsPath {
+    set_modified_bytes(path.path_bytes(), time)
+}
+
+/// `set_modified` on the bytes of a path.
+fn set_modified_bytes(path: &[u8], time: SystemTime) -> Result<(), io::Error> {
+    let code = unsafe {
+        shiba_rt_utimens(
+            path.as_ptr(),
+            path.len(),
+            0,
+            -1,
+            time.unix_seconds(),
+            time.subsec_nanos() as i64,
+            1,
+        )
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(())
+}
+
+/// How much room a file system has.
+pub struct SpaceInfo {
+    /// Bytes this user may still write.
+    pub available: u64
+    /// Bytes the file system holds.
+    pub total: u64
+    /// Bytes free, including those reserved for the superuser.
+    pub free: u64
+}
+
+/// The space on the file system that holds `path`.
+pub fn available_space<P>(path: P) -> Result<SpaceInfo, io::Error> where P: AsPath {
+    available_space_bytes(path.path_bytes())
+}
+
+/// `available_space` on the bytes of a path.
+fn available_space_bytes(path: &[u8]) -> Result<SpaceInfo, io::Error> {
+    let mut out = [0u64; 3]
+    let code = unsafe {
+        shiba_rt_statvfs(path.as_ptr(), path.len(), out.as_mut_ptr())
+    }
+    if code != 0 {
+        return Err(fs_error(code, path))
+    }
+    Ok(
+        SpaceInfo {
+            available: out[0],
+            total: out[1],
+            free: out[2],
+        },
+    )
+}
+
+/// Copy `from` to `to`, keeping `from`'s permission bits; the bytes copied.
+pub fn copy<P, Q>(from: P, to: Q) -> Result<u64, io::Error> where P: AsPath, Q: AsPath {
+    copy_bytes(from.path_bytes(), to.path_bytes())
+}
+
+/// `copy` on the bytes of two paths.
+fn copy_bytes(from: &[u8], to: &[u8]) -> Result<u64, io::Error> {
+    let count = unsafe {
+        shiba_rt_copy(from.as_ptr(), from.len(), to.as_ptr(), to.len())
+    }
+    if count < 0 {
+        return Err(fs_error(count as i32, from))
+    }
+    Ok(count as u64)
+}
+
+/// Clone the tree `from` to the new path `to` sharing storage (copy-on-write).
+///
+/// `Ok(true)` when it was cloned, `Ok(false)` when this system or file system
+/// cannot clone — nothing was created then, and the caller falls back (no byte
+/// copy). `from` may be a file or a directory; a symbolic link at it is cloned
+/// as the link itself, never followed. Only macOS can clone (`clonefile`);
+/// elsewhere this answers `Ok(false)` without a system call.
+pub fn clone_tree<P, Q>(from: P, to: Q) -> Result<bool, io::Error> where P: AsPath, Q: AsPath {
+    clone_tree_bytes(from.path_bytes(), to.path_bytes())
+}
+
+/// `clone_tree` on the bytes of two paths.
+fn clone_tree_bytes(from: &[u8], to: &[u8]) -> Result<bool, io::Error> {
+    let code = unsafe {
+        shiba_rt_clonefile(from.as_ptr(), from.len(), to.as_ptr(), to.len())
+    }
+    if code == 0 {
+        return Ok(true)
+    }
+    let kind = io::Error::from_code(code).kind()
+    // No clone support, or another volume: nothing was created.
+    if kind == io::ErrorKind::Unsupported || kind == io::ErrorKind::CrossesDevices {
+        return Ok(false)
+    }
+    if kind == io::ErrorKind::AlreadyExists {
+        return Err(fs_error(code, to))
+    }
+    Err(fs_error(code, from))
+}

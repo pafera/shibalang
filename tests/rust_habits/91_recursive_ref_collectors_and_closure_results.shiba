@@ -1,0 +1,142 @@
+//! stdout:
+//! 4 4
+//! 4
+//! Some(3)
+//! 4
+//! 4 Some("cccc")
+//! root
+//! ["a", "c", "e"]
+//! none
+//! exit: 0
+
+use std::collections::HashMap;
+
+struct Key {
+    name: String,
+}
+
+struct Node {
+    key: Key,
+    kids: Vec<Node>,
+}
+
+struct State<'a> {
+    found: Vec<&'a Key>,
+    depth: usize,
+}
+
+fn walk_state<'a>(n: &'a Node, st: &mut State<'a>) {
+    st.found.push(&n.key);
+    st.depth += 1;
+    for c in n.kids.iter() {
+        walk_state(c, st);
+    }
+}
+
+struct Tree {
+    root: Node,
+}
+
+impl Tree {
+    fn keys(&self) -> Vec<&Key> {
+        let mut out = Vec::new();
+        go_keys(&self.root, &mut out);
+        out
+    }
+    fn find(&self, name: &str) -> Option<&Key> {
+        go_find(&self.root, name)
+    }
+    fn index(&self) -> HashMap<&str, &Key> {
+        let mut m = HashMap::new();
+        let mut stack = vec![&self.root];
+        while let Some(n) = stack.pop() {
+            m.insert(n.key.name.as_str(), &n.key);
+            for c in &n.kids {
+                stack.push(c);
+            }
+        }
+        m
+    }
+}
+
+fn go_keys<'a>(n: &'a Node, out: &mut Vec<&'a Key>) {
+    out.push(&n.key);
+    for c in &n.kids {
+        go_keys(c, out);
+    }
+}
+
+fn go_find<'a>(n: &'a Node, name: &str) -> Option<&'a Key> {
+    if n.key.name == name {
+        return Some(&n.key);
+    }
+    n.kids.iter().find_map(|c| go_find(c, name))
+}
+
+struct Walker<'a> {
+    seen: Vec<&'a str>,
+}
+
+impl<'a> Walker<'a> {
+    fn visit(&mut self, n: &'a Node) -> usize {
+        self.seen.push(&n.key.name);
+        let mut total = 1;
+        for c in &n.kids {
+            total += self.visit(c);
+        }
+        total
+    }
+    fn last(&self) -> Option<&'a str> {
+        self.seen.last().copied()
+    }
+}
+
+fn longest<'a>(n: &'a Node, best: &mut Option<&'a Key>) {
+    match best {
+        Some(b) if b.name.len() >= n.key.name.len() => {}
+        _ => *best = Some(&n.key),
+    }
+    for c in &n.kids {
+        longest(c, best);
+    }
+}
+
+fn first_words(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for piece in text.split(',') {
+        let word = piece.split(' ').next().unwrap_or_else(|| piece);
+        out.push(word);
+    }
+    out
+}
+
+fn or_default<'a>(found: Option<&'a str>, fallback: &'a String) -> &'a str {
+    found.unwrap_or_else(|| fallback.as_str())
+}
+
+fn leaf(name: &str) -> Node {
+    Node { key: Key { name: name.to_string() }, kids: Vec::new() }
+}
+
+fn main() {
+    let tree = Tree {
+        root: Node {
+            key: Key { name: "root".to_string() },
+            kids: vec![leaf("a"), Node { key: Key { name: "bee".to_string() }, kids: vec![leaf("cccc")] }],
+        },
+    };
+    let mut st = State { found: Vec::new(), depth: 0 };
+    walk_state(&tree.root, &mut st);
+    println!("{} {}", st.found.len(), st.depth);
+    println!("{}", tree.keys().len());
+    println!("{:?}", tree.find("bee").map(|k| k.name.len()));
+    println!("{}", tree.index().len());
+    let mut w = Walker { seen: Vec::new() };
+    println!("{} {:?}", w.visit(&tree.root), w.last());
+    let mut best = None;
+    longest(&tree.root, &mut best);
+    println!("{}", best.unwrap().name);
+    println!("{:?}", first_words("a b,c d,e"));
+    let fallback = String::from("none");
+    println!("{}", or_default(None, &fallback));
+}

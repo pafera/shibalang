@@ -1,0 +1,25 @@
+// A where-clause matches up to lifetimes, and its lifetimes hold.
+// `by_static` is the hole that matching alone would open.
+trait Conv<A> { fn conv(a: A) -> Self }
+fn local<'a, T: From<&'a str>>() -> T { let s = String::from("zz"); T::from(s.as_str()) } //~ E0805 4:69
+fn in_closure<'a, T: From<&'a str>>(k: &'a str) -> T { let s = String::from("zz"); let f = fn() { T::from(s.as_str()) }; f() } //~ E0805 5:99
+fn by_static<T: Conv<&'static str>>(x: &str) -> T { T::conv(x) } //~ E0805 6:53
+fn by_other<'a, 'b, T: Conv<&'a str>>(x: &'a str, y: &'b str) -> T { T::conv(y) } //~ E0805 7:70
+fn main() {}
+//~ W0006 4:15
+//~ fix: 
+//~ W0006 4:67
+//~ fix: 
+
+//~ W0006 5:20
+//~ fix: 
+//~ W0006 5:82
+//~ fix: 
+
+//~ W0006 5:120
+//~ fix: 
+
+//~ W0006 6:15
+//~ fix: 
+//~ W0006 7:22
+//~ fix: 

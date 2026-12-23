@@ -1,0 +1,59 @@
+// A body's last value is written without `return`; an early `return` stays.
+fn value() -> i32 {
+    1
+}
+
+fn pick(a: bool) -> i32 {
+    if a {
+        1
+    } else {
+        2
+    }
+}
+
+fn kind(a: i32) -> i32 {
+    if a < 0 {
+        return -1
+    }
+    match a {
+        0 => 10
+        1 => {
+            // one
+            11
+        }
+        _ => {
+            if a > 5 {
+                20
+            } else {
+                30
+            }
+        }
+    }
+}
+
+fn early(a: i32) -> i32 {
+    if a > 0 {
+        return a
+    }
+    (a + 1) * 2  // the last value
+}
+
+fn nothing(a: i32) {
+    if a > 0 {
+        return
+    }
+    println("{a}")
+    return
+}
+
+fn main() {
+    let double = fn(x: i32) -> i32 { x * 2 }
+    let pick = fn(x: i32) -> i32 {
+        if x > 0 {
+            return x
+        }
+        -x
+    }
+    println("{} {} {}", value(), pick(1), kind(0))
+    println("{} {}", double(early(1)), nothing(1))
+}

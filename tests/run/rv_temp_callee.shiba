@@ -1,0 +1,52 @@
+//! stdout:
+//! 6
+//! drop 6
+//! f
+//! 7
+//! drop 7
+//! g
+//! drop 8
+//! 8
+//! h
+//! 9
+//! drop 9
+//! i
+//! drop 10
+//! 10
+//! 3
+//! end
+//! exit: 0
+// A temporary callee is dropped when its statement ends.
+struct S { x: i32 }
+impl Drop for S { fn drop(&mut self) { println("drop {}", self.x) } }
+// `s.get()` uses all of `s`, so the closure holds `s` (`s.x` alone would be a copy).
+impl S { fn get(&self) -> i32 { self.x } }
+fn mkf(x: i32) -> Box<dyn Fn() -> i32> {
+    let s = S { x: x }
+    Box::new(move fn() -> i32 { s.get() })
+}
+fn mkm(x: i32) -> Box<dyn FnMut() -> i32> {
+    let s = S { x: x }
+    Box::new(move fn() -> i32 { s.get() })
+}
+fn mko(x: i32) -> Box<dyn FnOnce() -> i32> {
+    let s = S { x: x }
+    Box::new(move fn() -> i32 { s.get() })
+}
+fn mks(s: String) -> Box<dyn Fn() -> usize> { Box::new(move fn() -> usize { s.len() }) }
+fn id<F>(f: F) -> F where F: Fn() -> i32 { f }
+fn main() {
+    println("{}", mkf(6)())
+    println("f")
+    println("{}", mkm(7)())
+    println("g")
+    println("{}", mko(8)())
+    println("h")
+    let s = S { x: 9 }
+    println("{}", id(move fn() -> i32 { s.get() })())
+    println("i")
+    let r = mkf(10)()
+    println("{r}")
+    println("{}", mks(String::from("abc"))())
+    println("end")
+}

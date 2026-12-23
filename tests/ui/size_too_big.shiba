@@ -1,0 +1,156 @@
+//! A type whose size reaches 2^61 bytes is rejected wherever its layout
+//! is computed: locals, parameters, results, `size_of`, `align_of`, a place
+//! read through a pointer, a drop, a vtable and each generic instance.
+use std::mem::{align_of, size_of}
+
+struct Big {
+    small: u8
+    x: [u64; 1 << 61]
+}
+
+#[repr(c)]
+struct Padded {
+    a: [u8; (1 << 61) - 3]
+    b: u16
+}
+
+enum Tagged {
+    A([u8; (1 << 61) - 1])
+    B
+}
+
+trait Shape {
+    fn sides(&self) -> u8 {
+        4
+    }
+}
+
+impl Shape for Big {}
+
+trait Sized2 {
+    const N: usize = size_of::<[u8; 1 << 61]>()
+}
+
+impl Sized2 for u8 {}
+
+struct Table
+
+impl Table {
+    const LEN: usize = size_of::<[u16; 1 << 60]>()
+}
+
+fn product() -> usize {
+    size_of::<[u64; 1 << 61]>()
+//~ E1021 43:5
+}
+
+fn bound() -> usize {
+    size_of::<[u8; 1 << 61]>()
+//~ E1021 48:5
+}
+
+fn aligned() -> usize {
+    align_of::<[u8; 1 << 61]>()
+//~ E1021 53:5
+}
+
+fn padded() -> usize {
+    size_of::<Padded>()
+//~ E1021 58:5
+}
+
+fn tagged() -> usize {
+    size_of::<Tagged>()
+//~ E1021 63:5
+}
+
+fn empty() -> usize {
+    size_of::<[[u8; 1 << 61]; 0]>()
+//~ E1021 68:5
+}
+
+fn halves() -> usize {
+    size_of::<([u8; 1 << 60], [u8; 1 << 60])>()
+//~ E1021 73:5
+}
+
+fn local() {
+    let _x: [u8; 1 << 61] = todo()
+//~ E1021 78:9
+}
+
+fn param(_x: Big) {}
+//~ E1021 82:10
+
+fn result() -> Big {
+//~ E1021 85:1
+    todo()
+}
+
+fn field(b: &Big) -> u8 {
+//~ E1021 90:25
+    b.small
+}
+
+fn element(b: &[u64; 1 << 61]) -> u64 {
+//~ E1021 95:39
+    b[0]
+}
+
+fn any<T>() -> T {
+    todo()
+}
+
+fn drops(_b: Box<Big>) {}
+//~ E1021 104:1
+
+fn object(b: &Big) -> u8 {
+//~ E1021 107:1
+    let s: &dyn Shape = b
+    s.sides()
+}
+
+fn array<T>() -> usize {
+    size_of::<[T; 1 << 60]>()
+//~ E1021 114:5
+}
+
+fn length<const N: usize>() -> usize {
+    size_of::<[u32; N]>()
+//~ E1021 119:5
+}
+
+fn nested<T>() -> usize {
+    array::<[T; 1 << 30]>()
+}
+
+fn trait_const<T>() -> usize where T: Sized2 {
+    T::N
+//~ E1021 128:5
+}
+
+fn called<F>(f: F) where F: Fn() {
+    f()
+}
+
+fn closure() {
+    called(
+        fn() {
+            let _x: [u8; 1 << 61] = todo()
+//~ E1021 139:17
+        },
+    )
+}
+
+fn main() {
+//~ E1021 145:1
+    let _ = product() + bound() + aligned() + padded() + tagged() + empty() + halves()
+    local()
+    param(result())
+    let _ = field(any()) + object(any())
+    let _ = element(any())
+    drops(any())
+    let _ = array::<u16>() + length::<{ 1 << 59 }>() + nested::<u8>()
+    let _ = trait_const::<u8>()
+    closure()
+}

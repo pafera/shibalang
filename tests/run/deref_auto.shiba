@@ -1,0 +1,81 @@
+//! stdout:
+//! 8000
+//! 11 1
+//! temp 5
+//! 2 4
+//! rc 7 hey 3
+//! refcell 2 [5]
+//! box 3 4
+//! rw 4 4
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::cell::RefCell
+use std::rc::Rc
+use std::sync::Mutex
+use std::sync::RwLock
+use std::thread
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+impl Point {
+    fn sum(&self) -> i32 {
+        self.x + self.y
+    }
+    fn bump(&mut self) {
+        self.x += 1
+    }
+}
+
+fn main() {
+    // `*` on a guard calls `DerefMut::deref_mut`; `arc.lock()` reaches `Mutex::lock`.
+    let counter = Arc::new(Mutex::new(0))
+    let mut handles = Vec::new()
+    for i in 0..8 {
+        let counter = counter.clone()
+        handles.push(thread::spawn(move fn() {
+            for k in 0..1000 {
+                *counter.lock() += 1
+            }
+        }))
+    }
+    for handle in handles {
+        handle.join().unwrap()
+    }
+    println("{}", *counter.lock())
+    // A named guard: write, read, then a field and a method of the target.
+    let point = Arc::new(Mutex::new(Point { x: 1, y: 1 }))
+    {
+        let mut guard = point.lock()
+        guard.x = 10
+        guard.bump()
+        println("{} {}", guard.x, guard.y)
+    }
+    point.lock().y = 5
+    let y = point.lock().y
+    println("temp {y}")
+    let items = Mutex::new(Vec::new())
+    items.lock().push(3)
+    items.lock().push(4)
+    let len = items.lock().len()
+    println("{len} {}", *items.lock().last().unwrap())
+    // `Rc<T>` reaches `T`'s methods and fields, `Rc<String>` `String`'s.
+    let shared = Rc::new(Point { x: 3, y: 4 })
+    let text = Rc::new(String::from("hey"))
+    println("rc {} {} {}", shared.sum(), *text, text.len())
+    let cell = Rc::new(RefCell::new(Point { x: 1, y: 0 }))
+    cell.borrow_mut().bump()
+    let list = RefCell::new(Vec::new())
+    list.borrow_mut().push(5)
+    println("refcell {} {:?}", cell.borrow().x, *list.borrow())
+    // `Box` was already looked through; `*boxed` still writes in place.
+    let mut boxed = Box::new(Point { x: 1, y: 1 })
+    boxed.bump()
+    boxed.bump()
+    println("box {} {}", boxed.x, boxed.sum())
+    let lock = RwLock::new(Point { x: 3, y: 0 })
+    lock.write().bump()
+    println("rw {} {}", lock.read().x, lock.read().sum())
+}

@@ -1,0 +1,29 @@
+//! stdout:
+//! 1 2 3 0 0
+//! 2
+//! 1 2
+//! exit: 0
+fn kind(s: &str) -> i32 {
+    match s {
+        "add" => {
+            1
+        }
+        "sub" => {
+            2
+        }
+        "" => {
+            3
+        }
+        _ => {
+            0
+        }
+    }
+}
+
+fn main() {
+    println("{} {} {} {} {}", kind("add"), kind("sub"), kind(""), kind("mul"), kind("ad"))
+    let owned = String::from("sub")
+    println("{}", kind(owned.as_str()))
+    let t = &(1, 2)
+    println("{} {}", t.0, t.1)
+}

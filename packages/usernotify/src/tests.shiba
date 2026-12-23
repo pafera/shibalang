@@ -1,0 +1,432 @@
+//! The response payload's decoder, and the bundle guard.
+//!
+//! The decoder is pure -- it reads the bytes `csrc/shiba_usernotify.c` writes
+//! and returns a `Response` -- so it runs with no bundle, no centre and no
+//! run loop. The guard tests pin the other half: a bare test binary is
+//! unbundled, `UNUserNotificationCenter.currentNotificationCenter` throws in
+//! one, and every call must answer `Err(Unavailable)` instead of crashing.
+use std::option::Option
+use std::string::String
+use std::vec::Vec
+
+use pkg::ActionSpec
+use pkg::AuthStatus
+use pkg::CategorySpec
+use pkg::DEFAULT_ACTION
+use pkg::DISMISS_ACTION
+use pkg::NotifyError
+use pkg::RequestSpec
+use pkg::Response
+use pkg::actions_build
+use pkg::decode_response
+use pkg::encode_response
+
+/// One member's bytes: a u32 length and its UTF-8.
+fn member(out: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes()
+    push_u32(out, u32::saturating_from(bytes.len()))
+    let mut at = 0
+    while at < bytes.len() {
+        out.push(bytes[at])
+        at += 1
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.push((value & 0xFF) as u8)
+    out.push(((value >> 8) & 0xFF) as u8)
+    out.push(((value >> 16) & 0xFF) as u8)
+    out.push(((value >> 24) & 0xFF) as u8)
+}
+
+/// A plain payload: no text member.
+fn plain(identifier: &str, action: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    member(&mut out, identifier)
+    member(&mut out, action)
+    out.push(0)
+    out
+}
+
+/// A text-input payload: the flag is 1 and the typed text follows.
+fn with_text(identifier: &str, action: &str, text: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    member(&mut out, identifier)
+    member(&mut out, action)
+    out.push(1)
+    member(&mut out, text)
+    out
+}
+
+#[test]
+fn a_plain_action_carries_no_text() {
+    match decode_response(&plain("shiba.waiting.42", "shiba.action.approve")) {
+        Ok(response) => {
+            assert_eq(response.identifier, "shiba.waiting.42")
+            assert_eq(response.action_identifier, "shiba.action.approve")
+            assert_eq(response.user_text, None)
+        }
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn a_reply_carries_the_typed_text() {
+    match decode_response(&with_text("shiba.waiting.42", "shiba.action.reply", "ship it")) {
+        Ok(response) => {
+            assert_eq(response.identifier, "shiba.waiting.42")
+            assert_eq(response.action_identifier, "shiba.action.reply")
+            assert_eq(response.user_text, Some(String::from("ship it")))
+        }
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn an_empty_reply_text_is_still_some() {
+    // A text-input action the user submitted empty: the flag says a member
+    // follows, and the member is empty. `Some("")`, not `None` -- the two
+    // mean different things (an empty answer vs no text field at all).
+    match decode_response(&with_text("shiba.waiting.7", "shiba.action.reply", "")) {
+        Ok(response) => assert_eq(response.user_text, Some(String::from("")))
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn a_nil_text_input_user_text_is_some_empty() {
+    // Flag 2: a text-input action submitted, but the system's `userText` is
+    // nil. That is `Some("")` -- a submission happened -- not `None`, which
+    // is a plain action with no text field. The two must not collapse.
+    let mut bytes: Vec<u8> = Vec::new()
+    member(&mut bytes, "shiba.waiting.7")
+    member(&mut bytes, "shiba.action.reply")
+    bytes.push(2)
+    match decode_response(&bytes) {
+        Ok(response) => assert_eq(response.user_text, Some(String::from("")))
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn the_default_action_is_distinguishable() {
+    match decode_response(&plain("shiba.finished.9", DEFAULT_ACTION)) {
+        Ok(response) => {
+            assert_eq(response.action_identifier, "com.apple.UNNotificationDefaultActionIdentifier")
+            assert(
+                response.action_identifier != "shiba.action.approve",
+                "the default action is no button",
+            )
+            assert_eq(response.user_text, None)
+        }
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn the_dismiss_action_is_distinguishable() {
+    match decode_response(&plain("shiba.waiting.9", DISMISS_ACTION)) {
+        Ok(response) => {
+            assert_eq(response.action_identifier, "com.apple.UNNotificationDismissActionIdentifier")
+            assert(
+                response.action_identifier != DEFAULT_ACTION,
+                "dismiss is not the default action",
+            )
+            assert_eq(response.user_text, None)
+        }
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn an_identifier_outside_ascii_decodes_as_utf8() {
+    match decode_response(&plain("shiba.waiting.naïve—ü", "shiba.action.reply")) {
+        Ok(response) => assert_eq(response.identifier, "shiba.waiting.naïve—ü")
+        Err(why) => assert(false, format("expected a response, got {why:?}"))
+    }
+}
+
+#[test]
+fn a_truncated_payload_is_an_error_not_a_panic() {
+    let bytes = with_text("shiba.waiting.42", "shiba.action.reply", "ship it")
+    let mut at = 0
+    while at < bytes.len() {
+        assert(decode_response(&bytes[..at]).is_err(), format("{at} bytes should not decode"))
+        at += 1
+    }
+}
+
+#[test]
+fn an_empty_payload_is_an_error() {
+    assert(decode_response(&[]).is_err(), "no bytes, no response")
+}
+
+#[test]
+fn a_length_past_the_payload_is_an_error() {
+    // One member whose declared length is 9 but only 3 bytes follow.
+    let mut bytes: Vec<u8> = Vec::new()
+    push_u32(&mut bytes, 9)
+    bytes.push(97)
+    bytes.push(98)
+    bytes.push(99)
+    assert(decode_response(&bytes).is_err(), "the length runs past the end")
+}
+
+#[test]
+fn a_huge_length_is_an_error_not_a_wrap() {
+    // `at + len` wraps on a 32-bit `usize` and the bounds check passes, so the
+    // slice is out of range. `checked_add` is what stops it.
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.extend_from_slice(&[255u8, 255, 255, 255])
+    bytes.extend_from_slice(b"x")
+    match decode_response(&bytes) {
+        Err(pkg::DecodeError::Truncated(_)) => {}
+        other => panic(format("expected Truncated, got {other:?}").as_str())
+    }
+}
+
+#[test]
+fn a_member_that_is_not_utf8_is_an_error() {
+    let mut bytes: Vec<u8> = Vec::new()
+    push_u32(&mut bytes, 2)
+    bytes.push(0xFF)
+    bytes.push(0xFE)
+    assert(decode_response(&bytes).is_err(), "0xFF 0xFE is not UTF-8")
+}
+
+#[test]
+fn a_text_flag_neither_zero_nor_one_is_an_error() {
+    let mut bytes = plain("shiba.waiting.1", "shiba.action.approve")
+    let last = bytes.len() - 1
+    bytes[last] = 7
+    match decode_response(&bytes) {
+        Err(pkg::DecodeError::BadFlag(flag)) => assert_eq(flag, 7)
+        other => assert(false, format("expected BadFlag, got {other:?}"))
+    }
+}
+
+#[test]
+fn trailing_bytes_are_an_error() {
+    // A payload that says one thing and carries another is not a payload this
+    // decoder guesses about.
+    let mut bytes = plain("shiba.waiting.1", "shiba.action.approve")
+    bytes.push(0)
+    assert(decode_response(&bytes).is_err(), "bytes past the flag")
+    let mut reply = with_text("shiba.waiting.1", "shiba.action.reply", "hi")
+    reply.push(65)
+    assert(decode_response(&reply).is_err(), "bytes past the reply text")
+}
+
+#[test]
+fn the_encoder_and_the_decoder_agree() {
+    let cases: Vec<Response> = vec![
+        Response {
+            identifier: String::from("shiba.waiting.42"),
+            action_identifier: String::from("shiba.action.reply"),
+            user_text: Some(String::from("ship it")),
+        },
+        Response {
+            identifier: String::from("shiba.waiting.42"),
+            action_identifier: String::from("shiba.action.approve"),
+            user_text: None,
+        },
+        Response {
+            identifier: String::from("shiba.finished.3"),
+            action_identifier: String::from(DEFAULT_ACTION),
+            user_text: None,
+        },
+        Response {
+            identifier: String::from("shiba.waiting.3"),
+            action_identifier: String::from(DISMISS_ACTION),
+            user_text: Some(String::from("")),
+        },
+    ]
+    let mut at = 0
+    while at < cases.len() {
+        let case = cases[at].clone()
+        assert_eq(decode_response(&encode_response(&case)), Ok(case))
+        at += 1
+    }
+}
+
+/// Whether `result` is `Err(NotifyError::Unavailable(..))`.
+fn unavailable<T>(result: &pkg::Result<T>) -> bool {
+    match result {
+        Err(NotifyError::Unavailable(_)) => true
+        _ => false
+    }
+}
+
+#[test]
+fn the_category_table_walks_the_consumer_categories() {
+    // A category with two actions: Approve (plain) and Reply (text input).
+    // The C side walks identifier, action count, then per action identifier,
+    // title, flag, and -- for a text-input action only -- button title and
+    // placeholder. This pins that shape without a centre.
+    let categories: Vec<CategorySpec> = vec![
+        CategorySpec {
+            identifier: String::from("shiba.waiting.actions"),
+            actions: vec![
+                ActionSpec::new("shiba.action.approve", "Approve"),
+                ActionSpec::text_input(
+                    "shiba.action.reply",
+                    "Reply",
+                    "Send",
+                    "Reply to this session…",
+                ),
+            ],
+        },
+    ]
+    let table = pkg::category_table(&categories)
+    assert_eq(table.len(), 10)
+    assert_eq(table[0], "shiba.waiting.actions")
+    assert_eq(table[1], "2")
+    assert_eq(table[2], "shiba.action.approve")
+    assert_eq(table[3], "Approve")
+    assert_eq(table[4], "0")
+    assert_eq(table[5], "shiba.action.reply")
+    assert_eq(table[6], "Reply")
+    assert_eq(table[7], "1")
+    assert_eq(table[8], "Send")
+    assert_eq(table[9], "Reply to this session…")
+}
+
+/// Two categories: the consumer's waiting category (Approve plain, Reply
+/// text input) and a finished one with one plain action.
+fn two_categories() -> Vec<CategorySpec> {
+    vec![
+        CategorySpec {
+            identifier: String::from("shiba.waiting.actions"),
+            actions: vec![
+                ActionSpec::new("shiba.action.approve", "Approve"),
+                ActionSpec::text_input(
+                    "shiba.action.reply",
+                    "Reply",
+                    "Send",
+                    "Reply to this session…",
+                ),
+            ],
+        },
+        CategorySpec {
+            identifier: String::from("shiba.finished.actions"),
+            actions: vec![ActionSpec::new("shiba.action.open", "Open")],
+        },
+    ]
+}
+
+#[test]
+fn the_category_count_is_the_flat_row_count_for_two_categories() {
+    // The C side walks flat table rows, so the count it is handed must be
+    // the row count, not `categories.len()`. For these two categories the
+    // table is (2 + 3 + 5) + (2 + 3) = 15 rows; passing 2 would stop the
+    // walk partway through the first category.
+    let categories = two_categories()
+    let table = pkg::category_table(&categories)
+    assert_eq(table.len(), 15)
+    assert_eq(pkg::category_row_count(&categories), 15)
+    assert(
+        pkg::category_row_count(&categories) != categories.len(),
+        "the C count is rows, not categories",
+    )
+    assert_eq(table[10], "shiba.finished.actions")
+    assert_eq(table[11], "1")
+    // Walk the table the way C does and land exactly on the end, having
+    // read two categories.
+    let mut at = 0
+    let mut seen = 0
+    while at < table.len() {
+        at += 1
+        let actions = match table[at].parse::<usize>() {
+            Ok(found) => found
+            Err(_) => panic(format("action count {:?} is not a number", table[at]).as_str())
+        }
+        at += 1
+        let mut i = 0
+        while i < actions {
+            let text_input = table[at + 2] == "1"
+            at += 3
+            if text_input {
+                at += 2
+            }
+            i += 1
+        }
+        seen += 1
+    }
+    assert_eq(at, table.len())
+    assert_eq(seen, 2)
+}
+
+#[test]
+fn a_bare_binary_is_unavailable_not_a_crash() {
+    // `UNUserNotificationCenter.currentNotificationCenter` throws in an
+    // unbundled process. The C side asks for the bundle identifier first, so
+    // a test binary -- unbundled by construction -- gets `Err(Unavailable)`
+    // from every call and the process lives. Off macOS the same shape names
+    // the platform instead.
+    let request = RequestSpec {
+        identifier: String::from("shiba.waiting.1"),
+        title: String::from("Waiting"),
+        body: String::from("A session needs you"),
+        category: Some(String::from("shiba.waiting.actions")),
+        sound: true,
+    }
+    match pkg::request_authorization() {
+        Err(NotifyError::Unavailable(_)) => {}
+        other => assert(false, format("expected Unavailable, got {other:?}"))
+    }
+    match pkg::add(&request) {
+        Err(NotifyError::Unavailable(_)) => {}
+        other => assert(false, format("expected Unavailable, got {other:?}"))
+    }
+    assert(unavailable(&pkg::authorization_status()), "status names the missing bundle")
+    assert(unavailable(&pkg::set_categories(&[])), "categories name the missing bundle")
+    assert(
+        unavailable(&pkg::set_categories(&two_categories())),
+        "two categories name the missing bundle too",
+    )
+    assert(unavailable(&pkg::remove_pending("shiba.waiting.1")), "removing a pending request too")
+    assert(unavailable(&pkg::remove_delivered("shiba.waiting.1")), "and a delivered one")
+}
+
+#[test]
+fn no_response_handler_installs_in_a_bare_binary() {
+    // No bundle, no centre, no delegate: `on_response` answers false and the
+    // process lives (the closure is kept for a later, bundled call).
+    assert(
+        !pkg::on_response(
+            fn(response: Response) {
+                let _ = response.identifier.len()
+            },
+        ),
+        "nothing to install a delegate on",
+    )
+    assert(!pkg::has_response_handler(), "and none is installed")
+}
+
+#[test]
+fn the_auth_statuses_are_distinct() {
+    // Four spellings the consumer switches on; none may collapse into another.
+    let values: Vec<AuthStatus> = vec![
+        AuthStatus::NotDetermined,
+        AuthStatus::Denied,
+        AuthStatus::Authorized,
+        AuthStatus::Provisional,
+    ]
+    let mut at = 0
+    while at < values.len() {
+        let mut other = 0
+        while other < values.len() {
+            if at != other {
+                assert(values[at] != values[other], "two auth statuses compare equal")
+            }
+            other += 1
+        }
+        at += 1
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_text_input_action_builds_on_its_own_class() {
+    assert(actions_build())
+}

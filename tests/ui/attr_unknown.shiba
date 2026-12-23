@@ -1,0 +1,9 @@
+//! An attribute the compiler does not read.
+
+#[bogus] //~ E0501 3:1
+fn thing() {
+}
+
+fn main() {
+    thing()
+}

@@ -1,0 +1,66 @@
+// A `move` closure owns the `&mut` it captures; `*r = ..` after the move is a use.
+fn bad_move_closure(r: &mut i32) {
+    let mut c = move fn() { *r = 1 }
+    c()
+    *r = 2
+//~ E0801 5:5
+}
+
+fn bad_plain_move(r: &mut i32) {
+    let q = r
+    *r = 2
+//~ E0801 11:5
+    *q = 3
+}
+
+fn bad_field(h: H) {
+    let q = h.r
+    *h.r = 2
+//~ E0801 18:5
+    *q = 3
+}
+
+fn bad_nested(r: &mut i32) {
+    let mut c = move fn() {
+        let mut d = move fn() { *r = 1 }
+        d()
+    }
+    c()
+    *r = 2
+//~ E0801 29:5
+}
+
+fn bad_read(r: &mut i32) {
+    let mut c = move fn() { *r = 1 }
+    let _x = *r
+//~ E0801 35:14
+    c()
+}
+
+struct H<'a> {
+    r: &'a mut i32
+}
+
+fn ok_reborrow(r: &mut i32) {
+    let q = &mut *r
+    *q = 1
+    *r = 2
+}
+
+fn ok_after(r: &mut i32) {
+    *r = 2
+    let mut c = move fn() { *r = 1 }
+    c()
+}
+
+fn ok_reassign<'a>(r: &'a mut i32, o: &'a mut i32) {
+    let mut c = move fn() { *r = 1 }
+    c()
+    r = o
+    *r = 2
+}
+
+fn ok_box(b: Box<i32>) {
+    let c = move fn() { let _x = *b }
+    c()
+}

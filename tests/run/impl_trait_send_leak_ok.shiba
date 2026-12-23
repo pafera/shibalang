@@ -1,0 +1,25 @@
+//! stdout:
+//! 10
+//! 3
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A `-> impl Trait` whose hidden type is `Send` moves to another thread.
+use std::thread
+
+fn mk(n: i64) -> impl Fn() -> i64 {
+    move fn() -> i64 { n * 2 }
+}
+
+fn wrap<T>(t: T) -> impl Sized {
+    (t, 0)
+}
+
+fn main() {
+    let f = mk(5)
+    println("{}", thread::spawn(move fn() -> i64 { f() }).join().unwrap())
+    let g = wrap(String::from("x"))
+    println("{}", thread::spawn(move fn() -> i64 {
+        let _h = g
+        3
+    }).join().unwrap())
+}

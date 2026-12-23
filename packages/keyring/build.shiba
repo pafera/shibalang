@@ -1,0 +1,25 @@
+//! `-ldl`, and only off Windows.
+//!
+//! The C side loads its libraries with `dlopen`, which lives in libdl on older
+//! glibc. Windows has no libdl (the shim uses `LoadLibraryW` /
+//! `GetProcAddress` there), and an entry in `shiba.toml`'s `link` is passed to
+//! every target's link, so a Windows build failed on `dl.lib`. The flag comes
+//! from here instead, where `SHIBA_TARGET` says which target this build is for
+//! (the shape is `packages/webview`'s).
+//!
+//! The script names only itself (`shiba:rerun-if-changed=build.shiba`),
+//! so a build reuses its directives until the script changes.
+use std::env
+
+fn main() {
+    println("shiba:rerun-if-changed=build.shiba")
+    // A build that names no target is the host's.
+    let windows = match env::var("SHIBA_TARGET") {
+        Ok(target) => target.contains("windows"),
+        Err(_) => cfg!(target_os = "windows")
+    }
+    if windows {
+        return
+    }
+    println("shiba:link-lib=dl")
+}

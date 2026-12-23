@@ -1,0 +1,1178 @@
+//! Lowering `HirType` to `Ty`, with `E0701` to `E0703`.
+
+use shiba_ast::Symbol;
+use shiba_diag::{codes, Code, Diagnostic, ErrorSink, Fix};
+use shiba_hir::{
+    DefId, DefKind, ExprKind, FieldDef as HirField, FloatTy, FnSig as HirSig, HirExpr, HirTraitRef,
+    HirType, IntTy, ItemKind, PrimTy, Res, TypeKind, UintTy, VariantKind, WhereBound,
+};
+use shiba_span::Span;
+use shiba_types::{
+    FloatTy as TyFloat, Folder, GenericArg, IntTy as TyInt, Region, Substs, TraitRef, Ty, TyCtxt,
+    TyKind, UintTy as TyUint,
+};
+
+use crate::global::{AdtDef, AdtKind, FieldDef, FnSig, GlobalCtxt, OpaqueBounds, Repr, VariantDef};
+use crate::probe;
+
+/// The signed integer type a HIR type names.
+/// The const parameter `expr` names.
+fn const_param(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> Option<Ty> {
+    if let ExprKind::Res(Res::Def(id), None) = &expr.kind {
+        let data = ctxt.pkg().def(*id);
+        if data.kind == DefKind::ConstParam {
+            let (_, index) = ctxt.param_owner(*id)?;
+            return Some(ctxt.tcx().intern(TyKind::Param(index, data.name)));
+        }
+    }
+    None
+}
+
+/// The type of the const parameter `expr` names.
+fn const_expr_prim(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> Option<PrimTy> {
+    match &expr.kind {
+        ExprKind::Res(Res::Def(id), None) => Some(const_param_prim(ctxt, *id)),
+        _ => None,
+    }
+}
+
+/// An array length: a const parameter, or a constant, of type `usize`.
+pub(crate) fn array_len(ctxt: &GlobalCtxt<'_>, owner: DefId, expr: &HirExpr) -> Option<Ty> {
+    let usize = PrimTy::Uint(UintTy::Usize);
+    if let Some(param) = const_param(ctxt, expr) {
+        return (const_expr_prim(ctxt, expr) == Some(usize)).then_some(param);
+    }
+    let bits = crate::len::const_bits(ctxt, owner, expr, usize)?;
+    Some(ctxt.tcx().const_usize(bits))
+}
+
+/// The type of the const parameter `def`, as declared (`usize` if unknown).
+pub(crate) fn const_param_prim(ctxt: &GlobalCtxt<'_>, def: DefId) -> PrimTy {
+    ctxt.param_owner(def)
+        .and_then(|(owner, _)| crate::global::hir_generics(ctxt.pkg(), owner))
+        .and_then(|generics| generics.params.iter().find(|param| param.def_id == def))
+        .and_then(|param| param.const_ty)
+        .unwrap_or(PrimTy::Uint(UintTy::Usize))
+}
+
+/// [`const_param_prim`] as a type.
+pub(crate) fn const_param_ty(ctxt: &GlobalCtxt<'_>, def: DefId) -> Ty {
+    let tcx = ctxt.tcx();
+    match const_param_prim(ctxt, def) {
+        PrimTy::Int(int) => tcx.int(int_ty(int)),
+        PrimTy::Uint(uint) => tcx.uint(uint_ty(uint)),
+        PrimTy::Bool => tcx.bool(),
+        PrimTy::Char => tcx.intern(TyKind::Char),
+        _ => tcx.uint(TyUint::Usize),
+    }
+}
+
+/// The way out, as Rust has it.
+const COMPUTED_PARAM: &str = "a const parameter cannot be computed with in a type; \
+     declare a second const parameter for the result (`fn f<const N: usize, const M: usize>`)";
+
+/// The way out of what a length or const argument may not hold.
+const NOT_PLAIN: &str =
+    "an array length or const argument holds no statement, branch, loop, `&&`, `||` or \
+     struct, tuple or array value; move it to a `const` item (`const N: usize = ..`) and name that";
+
+/// Whether `expr` names a const parameter.
+fn names_const_param(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> bool {
+    struct Finder<'a, 'pkg>(&'a GlobalCtxt<'pkg>, bool);
+    impl<'h> shiba_hir::visit::Visitor<'h> for Finder<'_, '_> {
+        fn walk_expr(&mut self, expr: &'h HirExpr) {
+            self.1 |= const_param(self.0, expr).is_some();
+            shiba_hir::visit::walk::expr(self, expr);
+        }
+    }
+    let mut finder = Finder(ctxt, false);
+    shiba_hir::visit::Visitor::walk_expr(&mut finder, expr);
+    finder.1
+}
+
+/// `E1021`'s message where a length or const argument asks for the size
+/// of a type that has none.
+const TOO_BIG: &str =
+    "this asks for the size of a type whose values are too big for the target architecture";
+
+/// The error for the array length `expr`, written in `owner`, which has no value.
+pub(crate) fn length_error(
+    ctxt: &GlobalCtxt<'_>,
+    owner: DefId,
+    expr: &HirExpr,
+) -> (Code, &'static str) {
+    if crate::len::too_big(ctxt, owner, expr, PrimTy::Uint(UintTy::Usize)) {
+        (codes::E1021, TOO_BIG)
+    } else {
+        (codes::E0703, length_message(ctxt, expr))
+    }
+}
+
+/// `E0703`'s message for the array length `expr`.
+fn length_message(ctxt: &GlobalCtxt<'_>, expr: &HirExpr) -> &'static str {
+    if const_param(ctxt, expr).is_none() && names_const_param(ctxt, expr) {
+        COMPUTED_PARAM
+    } else if !crate::len::plain(expr) {
+        NOT_PLAIN
+    } else {
+        crate::consts::ARRAY_LENGTH
+    }
+}
+
+pub(crate) const CONST_ARGUMENT: &str =
+    "a const argument is a literal, a const parameter or a constant expression, of the parameter's type";
+
+pub(crate) fn int_ty(int: IntTy) -> TyInt {
+    match int {
+        IntTy::I8 => TyInt::I8,
+        IntTy::I16 => TyInt::I16,
+        IntTy::I32 => TyInt::I32,
+        IntTy::I64 => TyInt::I64,
+        IntTy::I128 => TyInt::I128,
+        IntTy::Isize => TyInt::Isize,
+    }
+}
+
+/// The unsigned integer type a HIR type names.
+pub(crate) fn uint_ty(uint: UintTy) -> TyUint {
+    match uint {
+        UintTy::U8 => TyUint::U8,
+        UintTy::U16 => TyUint::U16,
+        UintTy::U32 => TyUint::U32,
+        UintTy::U64 => TyUint::U64,
+        UintTy::U128 => TyUint::U128,
+        UintTy::Usize => TyUint::Usize,
+    }
+}
+
+/// The floating-point type a HIR type names.
+pub(crate) fn float_ty(float: FloatTy) -> TyFloat {
+    match float {
+        FloatTy::F32 => TyFloat::F32,
+        FloatTy::F64 => TyFloat::F64,
+    }
+}
+
+/// The `Self` a trait's own items see, as its last type parameter.
+pub fn trait_self(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Ty {
+    let index = ctxt.generics_of(trait_).params.len() as u32;
+    ctxt.tcx()
+        .intern(TyKind::Param(index, Symbol::intern("Self")))
+}
+
+/// Puts `self_ty` in place of the parameter `index` — a trait's `Self`
+/// inside a default type argument (`trait Tr3<B = Self>`).
+struct SelfParam {
+    index: u32,
+    self_ty: Ty,
+}
+
+impl Folder for SelfParam {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if let TyKind::Param(index, _) = *tcx.kind_ref(ty) {
+            if index == self.index {
+                return self.self_ty;
+            }
+        }
+        shiba_types::fold_ty(self, tcx, ty)
+    }
+}
+
+/// What a trait reference's `Self` is, for a default that names it.
+#[derive(Clone, Copy)]
+enum SelfFor {
+    /// Not a trait reference.
+    None,
+    /// The type it is written for.
+    Ty(Ty),
+    /// A `dyn`: no type.
+    Dyn,
+}
+
+/// Lowers the types of one definition at a time.
+pub(crate) struct Lowerer<'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    sink: &'a mut ErrorSink,
+    /// The definitions being lowered, so a cycle is reported rather than
+    /// recursing forever.
+    stack: Vec<DefId>,
+    /// What a `_` becomes: a body's inference variable. `None` in a
+    /// signature, where a placeholder is an error.
+    pub(crate) hole: Option<&'a dyn Fn(Span) -> Ty>,
+    /// Whether an elided lifetime is `'static` here. Rust's rule: it is in a
+    /// `static`/`const` item's type (there is no caller to elide from), and is
+    /// erased in a function signature.
+    pub(crate) elide_static: bool,
+}
+
+/// The first index of an associated type's parameter. Substitutions never reach
+/// it, so a method's own generics cannot collide with `Self::Item`.
+const ASSOC_PARAM_BASE: u32 = 1 << 10;
+
+/// The opaque parameter of each associated type of `trait_`, in declaration order.
+pub fn assoc_params(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Vec<Ty> {
+    let pkg = ctxt.pkg();
+    pkg.children(trait_)
+        .iter()
+        .filter(|&&child| pkg.def(child).kind == DefKind::AssocType)
+        .enumerate()
+        .map(|(position, &child)| {
+            ctxt.tcx().intern(TyKind::Param(
+                ASSOC_PARAM_BASE + position as u32,
+                pkg.def(child).name,
+            ))
+        })
+        .collect()
+}
+
+impl<'a, 'pkg> Lowerer<'a, 'pkg> {
+    pub(crate) fn new(ctxt: &'a GlobalCtxt<'pkg>, sink: &'a mut ErrorSink) -> Lowerer<'a, 'pkg> {
+        Lowerer {
+            ctxt,
+            sink,
+            stack: Vec::new(),
+            hole: None,
+            elide_static: false,
+        }
+    }
+
+    // ---- types ------------------------------------------------------------
+
+    /// Lower one type written inside `owner`.
+    pub(crate) fn ty(&mut self, owner: DefId, ty: &HirType) -> Ty {
+        match &ty.kind {
+            TypeKind::Res(res, args) => self.res(owner, ty.span, *res, args),
+            TypeKind::Ref(lifetime, mutability, inner) => {
+                let region = self.region(owner, ty.span, *lifetime);
+                let inner = match &inner.kind {
+                    TypeKind::Dyn(refs, bound) => {
+                        self.dyn_ty(owner, inner.span, refs, *bound, Some(region))
+                    }
+                    _ => self.ty(owner, inner),
+                };
+                self.ctxt
+                    .tcx()
+                    .intern(TyKind::Ref(region, *mutability, inner))
+            }
+            TypeKind::Ptr(mutability, inner) => {
+                let inner = self.ty(owner, inner);
+                self.ctxt.tcx().intern(TyKind::Ptr(*mutability, inner))
+            }
+            TypeKind::Array(inner, len) => {
+                let inner = self.ty(owner, inner);
+                if let Some(len) = array_len(self.ctxt, owner, len) {
+                    self.ctxt.tcx().intern(TyKind::Array(inner, len))
+                } else {
+                    let (code, message) = length_error(self.ctxt, owner, len);
+                    self.sink.emit(Diagnostic::error(code, len.span, message));
+                    self.ctxt.tcx().error()
+                }
+            }
+            TypeKind::ArrayInfer(inner) => {
+                let inner = self.ty(owner, inner);
+                let len = match self.hole {
+                    Some(hole) => hole(ty.span),
+                    None => self.error(
+                        ty.span,
+                        "an inferred array length `_` is only valid inside a function body",
+                    ),
+                };
+                self.ctxt.tcx().intern(TyKind::Array(inner, len))
+            }
+            TypeKind::Slice(inner) => {
+                let inner = self.ty(owner, inner);
+                self.ctxt.tcx().intern(TyKind::Slice(inner))
+            }
+            TypeKind::Tuple(items) => {
+                let mut lowered = Vec::with_capacity(items.len());
+                for item in items {
+                    lowered.push(self.ty(owner, item));
+                }
+                if lowered.is_empty() {
+                    self.ctxt.tcx().unit()
+                } else {
+                    self.ctxt.tcx().intern(TyKind::Tuple(lowered))
+                }
+            }
+            TypeKind::FnPtr(inputs, output) => {
+                // A function pointer is higher-ranked whatever encloses
+                // it, so its elided lifetimes are binders, not `'static` —
+                // `static F: fn(&str) -> &'static str` is `for<'a> fn(&'a str)`.
+                let enclosing = self.elide_static;
+                self.elide_static = false;
+                let mut lowered = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    lowered.push(self.ty(owner, input));
+                }
+                let output = match output {
+                    Some(output) => self.ty(owner, output),
+                    None => self.ctxt.tcx().unit(),
+                };
+                self.elide_static = enclosing;
+                self.ctxt.tcx().intern(TyKind::FnPtr(lowered, output))
+            }
+            TypeKind::Dyn(refs, bound) => self.dyn_ty(owner, ty.span, refs, *bound, None),
+            TypeKind::Impl(_) => self.error(
+                ty.span,
+                "`impl Trait` is a function parameter's type or a function's whole return \
+                 type; elsewhere add a type parameter bounded in a `where` clause (`fn f<F>(..) \
+                 where F: Trait`) or use `Box<dyn Trait>`",
+            ),
+            TypeKind::Never => self.ctxt.tcx().never(),
+            // Only valid after a path, where `instantiate` reads it.
+            TypeKind::Lifetime(_) => self.error(ty.span, "a lifetime is not a type"),
+            TypeKind::Infer => match self.hole {
+                Some(hole) => hole(ty.span),
+                None => self.error(
+                    ty.span,
+                    "a type placeholder `_` is only valid inside a function body",
+                ),
+            },
+            TypeKind::Const(_) => self.const_error(ty.span, "expected a type, found a const"),
+            TypeKind::Qualifier(inner) | TypeKind::QSelf(inner, _) => self.ty(owner, inner),
+            // Read by `ambiguous_const` only.
+            TypeKind::Candidates(..) => self.error(ty.span, "a trait list is not a type"),
+            TypeKind::QPath(inner, reference, assoc) => {
+                let self_ty = self.ty(owner, inner);
+                let reference = self.trait_ref(owner, reference, self_ty);
+                let mut args = vec![GenericArg::Ty(self_ty)];
+                args.extend(reference.substs.0.iter().copied());
+                self.ctxt.tcx().intern(TyKind::Projection {
+                    trait_: reference.trait_,
+                    substs: Substs::new(args),
+                    name: self.ctxt.pkg().def(*assoc).name,
+                })
+            }
+        }
+    }
+
+    /// One generic argument: a const where the parameter is `const`.
+    pub(crate) fn generic_arg(&mut self, owner: DefId, arg: &HirType, param: Option<DefId>) -> Ty {
+        match (&arg.kind, param) {
+            (TypeKind::Infer, _) | (_, None) => self.ty(owner, arg),
+            (TypeKind::Const(value), Some(id)) => {
+                if let Some(param) = const_param(self.ctxt, value) {
+                    if const_expr_prim(self.ctxt, value) != Some(const_param_prim(self.ctxt, id)) {
+                        return self.const_error(value.span, CONST_ARGUMENT);
+                    }
+                    return param;
+                }
+                let want = const_param_prim(self.ctxt, id);
+                match crate::len::const_bits(self.ctxt, owner, value, want) {
+                    Some(bits) => self.ctxt.tcx().const_usize(bits),
+                    None if names_const_param(self.ctxt, value) => {
+                        self.const_error(value.span, COMPUTED_PARAM)
+                    }
+                    None if !crate::len::plain(value) => self.const_error(value.span, NOT_PLAIN),
+                    None if crate::len::too_big(self.ctxt, owner, value, want) => {
+                        let diag = Diagnostic::error(codes::E1021, value.span, TOO_BIG);
+                        self.sink.emit(diag);
+                        self.ctxt.tcx().error()
+                    }
+                    None => self.const_error(value.span, CONST_ARGUMENT),
+                }
+            }
+            (_, Some(_)) => self.const_error(arg.span, "expected a const argument, found a type"),
+        }
+    }
+
+    fn const_error(&mut self, span: Span, message: &str) -> Ty {
+        self.sink
+            .emit(Diagnostic::error(codes::E0202, span, message));
+        self.ctxt.tcx().error()
+    }
+
+    /// A `dyn` of `refs` with its own region, Rust's default object lifetime
+    /// when none is written: the reference's behind `&'r`, else `'static`
+    /// (inferred in a body).
+    /// `+ Static` is `+ 'static`.
+    fn dyn_ty(
+        &mut self,
+        owner: DefId,
+        span: Span,
+        refs: &[HirTraitRef],
+        bound: Option<Symbol>,
+        behind: Option<Region>,
+    ) -> Ty {
+        let mut lowered = Vec::with_capacity(refs.len());
+        let mut bindings = Vec::new();
+        for reference in refs {
+            let self_ty = self.trait_self(reference.trait_);
+            // `dyn Fn(&str)` sugar introduces its own binder, so an
+            // elided lifetime in the argument list is higher-ranked even in a
+            // `static`'s type — `static F: Arc<dyn Fn(&str)>` is
+            // `Arc<dyn for<'a> Fn(&'a str)>`, as in rustc.
+            let enclosing = self.elide_static;
+            if matches!(
+                self.ctxt.lang_name(reference.trait_),
+                Some("Fn" | "FnMut" | "FnOnce")
+            ) {
+                self.elide_static = false;
+            }
+            lowered.push(self.trait_ref_for(owner, reference, self_ty, true));
+            self.elide_static = enclosing;
+            for binding in &reference.bindings {
+                bindings.push((binding.assoc, self.ty(owner, &binding.ty)));
+            }
+        }
+        bindings.sort_by_key(|&(assoc, _)| assoc);
+        let static_ = probe::named(self.ctxt, "Static", DefKind::Trait);
+        let written = lowered.iter().any(|r| Some(r.trait_) == static_);
+        lowered.retain(|r| Some(r.trait_) != static_);
+        let region = match bound {
+            _ if written => Region::Static,
+            Some(name) => self.region(owner, span, Some(name)),
+            // In a body an unwritten one is inferred, as in Rust.
+            None if self.hole.is_some() => behind.unwrap_or(Region::Erased),
+            None => behind.unwrap_or(Region::Static),
+        };
+        // `dyn Send + T` is `dyn T + Send`: the principal trait comes first.
+        let auto = |trait_| {
+            ["Send", "Sync"]
+                .iter()
+                .any(|name| self.ctxt.is_lang(trait_, name))
+        };
+        lowered.sort_by_key(|reference| auto(reference.trait_));
+        self.ctxt
+            .tcx()
+            .intern(TyKind::Dyn(lowered, bindings, region))
+    }
+
+    fn res(&mut self, owner: DefId, span: Span, res: Res, args: &[HirType]) -> Ty {
+        match res {
+            Res::Prim(prim) => {
+                self.no_args(owner, span, args);
+                self.prim(prim)
+            }
+            Res::SelfTy => match self.self_ty(owner) {
+                Some(ty) => ty,
+                None => self.error(span, "`Self` is only valid inside an impl or a trait"),
+            },
+            Res::Def(id) => {
+                let data = self.ctxt.pkg().def(id);
+                let name = data.name;
+                match data.kind {
+                    DefKind::Struct | DefKind::Enum => {
+                        let substs = self.instantiate(owner, span, id, args);
+                        self.ctxt.tcx().intern(TyKind::Adt(id, substs))
+                    }
+                    DefKind::AssocType => {
+                        // `J::It`'s `J`, from resolve.
+                        let base = match args.first().map(|arg| &arg.kind) {
+                            Some(TypeKind::Qualifier(inner)) => Some(self.ty(owner, inner)),
+                            _ => None,
+                        };
+                        self.projection(owner, id, name, span, base)
+                    }
+                    DefKind::TypeAlias => {
+                        let substs = self.instantiate(owner, span, id, args);
+                        self.alias(id, substs, span)
+                    }
+                    DefKind::TypeParam => {
+                        self.no_args(owner, span, args);
+                        match self.ctxt.param_owner(id) {
+                            Some((_, index)) => self.ctxt.tcx().intern(TyKind::Param(index, name)),
+                            None => self.error(span, format!("`{name}` has no parameter index")),
+                        }
+                    }
+                    DefKind::Trait => {
+                        let message = format!("`{name}` is a trait; write `dyn {name}`");
+                        let diag = Diagnostic::error(codes::E0701, span, message);
+                        // The keyed hasher is a struct of its own;
+                        // a type written `Hasher` means `KeyedHasher`.
+                        let diag = if self.ctxt.pkg().is_std_item(id, "hash", "Hasher") {
+                            diag.with_extra(
+                                "note",
+                                "`Hasher` is a trait; the keyed hasher is `KeyedHasher`",
+                            )
+                            .with_fix(Fix::replace(span, "std::hash::KeyedHasher"))
+                        } else {
+                            let fix = Fix::insert(Span::new(span.file, span.lo, span.lo), "dyn ");
+                            diag.with_fix(fix.likely())
+                        };
+                        self.sink.emit(diag);
+                        self.ctxt.tcx().error()
+                    }
+                    _ => self.error(
+                        span,
+                        format!("`{name}` is a {}, not a type", data.kind.describe()),
+                    ),
+                }
+            }
+            Res::Local(_) => self.error(span, "a local variable is not a type"),
+            Res::SelfValue => self.error(span, "`self` is not a type"),
+            Res::Err => self.ctxt.tcx().error(),
+        }
+    }
+
+    /// The type an associated type names in the impl that defines it.
+    ///
+    /// `Self::Output` inside `impl Add for X` is the `type Output = …` of that
+    /// same impl; a trait's own body has no value to give, which is `E0701`.
+    fn projection(
+        &mut self,
+        owner: DefId,
+        id: DefId,
+        name: Symbol,
+        span: Span,
+        base: Option<Ty>,
+    ) -> Ty {
+        let data = self.ctxt.pkg().def(id);
+        let impl_owned = data
+            .parent
+            .is_some_and(|parent| self.ctxt.pkg().def(parent).kind == DefKind::Impl);
+        if impl_owned {
+            if let Some(ItemKind::TypeAlias(alias)) = self.ctxt.pkg().item(id) {
+                if let Some(ty) = alias.ty.clone() {
+                    if self.stack.contains(&id) {
+                        return self.error(span, format!("`{name}` is defined in terms of itself"));
+                    }
+                    self.stack.push(id);
+                    let ty = self.ty(id, &ty);
+                    self.stack.pop();
+                    return ty;
+                }
+            }
+        }
+        // An associated type reached through a type parameter or a trait: v0.1
+        // has no projection type, so it is an opaque parameter, one per
+        // definition, in an index range apart from the generics.
+        let trait_ = data
+            .parent
+            .filter(|&parent| self.ctxt.pkg().def(parent).kind == DefKind::Trait);
+        // A trait-owned associated type reached through a type parameter
+        // (`I::Item` with `I: Iterator`) is a projection, which normalization
+        // decides once `I` is known.
+        if let Some(trait_) = trait_ {
+            // `J::It` of a trait with no parameters needs no bound
+            // lowered yet (a where-clause's `K: I<It = J::It>`).
+            let generics = self.ctxt.generics_of(trait_);
+            if let Some(base) =
+                base.filter(|_| generics.params.is_empty() && generics.lifetimes.is_empty())
+            {
+                return self.ctxt.tcx().intern(TyKind::Projection {
+                    trait_,
+                    substs: Substs::new(vec![GenericArg::Ty(base)]),
+                    name,
+                });
+            }
+            if let Some(bound) = self.param_bound(owner, trait_, base) {
+                let mut args = vec![GenericArg::Ty(bound.self_ty)];
+                args.extend(bound.substs.0.iter().copied());
+                return self.ctxt.tcx().intern(TyKind::Projection {
+                    trait_,
+                    substs: Substs::new(args),
+                    name,
+                });
+            }
+            // `type IntoIter: Iterator<Item = Self::Item>`, lowered with the
+            // trait as owner.
+            if owner == trait_ {
+                let tcx = self.ctxt.tcx();
+                let mut args = vec![GenericArg::Ty(self.trait_self(trait_))];
+                args.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
+                return tcx.intern(TyKind::Projection {
+                    trait_,
+                    substs: Substs::new(args),
+                    name,
+                });
+            }
+        }
+        let position = trait_.map_or(0, |trait_| {
+            let mut position = 0;
+            for child in self.ctxt.pkg().children(trait_) {
+                if *child == id {
+                    break;
+                }
+                if self.ctxt.pkg().def(*child).kind == DefKind::AssocType {
+                    position += 1;
+                }
+            }
+            position
+        });
+        self.ctxt
+            .tcx()
+            .intern(TyKind::Param(ASSOC_PARAM_BASE + position, name))
+    }
+
+    /// The one bound on `owner`'s parameters that names `trait_`, if exactly
+    /// one does: `fn first<I: Iterator>` gives `<I as Iterator>::Item` for
+    /// `I::Item`, and a trait's own `Self: Trait` gives `<Self as Trait>::Item`
+    /// inside its body — the same projection a caller forms. Two parameters
+    /// bounded by one trait are ambiguous and keep the opaque parameter.
+    /// `base` (the `J` of `J::It`) narrows it to `J`'s bounds.
+    fn param_bound(&self, owner: DefId, trait_: DefId, base: Option<Ty>) -> Option<TraitRef> {
+        let mut found = None;
+        for bound in crate::check::param_env(self.ctxt, owner) {
+            if bound.trait_ != trait_ || base.is_some_and(|base| base != bound.self_ty) {
+                continue;
+            }
+            if !matches!(self.ctxt.tcx().kind(bound.self_ty), TyKind::Param(..)) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(bound);
+        }
+        found
+    }
+
+    fn prim(&self, prim: PrimTy) -> Ty {
+        let tcx = self.ctxt.tcx();
+        match prim {
+            PrimTy::Int(int) => tcx.int(int_ty(int)),
+            PrimTy::Uint(uint) => tcx.uint(uint_ty(uint)),
+            PrimTy::Float(float) => tcx.float(float_ty(float)),
+            PrimTy::Bool => tcx.bool(),
+            PrimTy::Char => tcx.intern(TyKind::Char),
+            PrimTy::Str => tcx.str(),
+            PrimTy::Unit => tcx.unit(),
+            PrimTy::Never => tcx.never(),
+        }
+    }
+
+    /// The lifetime named in a type, `Erased` when none was written.
+    pub(crate) fn region(&mut self, owner: DefId, span: Span, lifetime: Option<Symbol>) -> Region {
+        let Some(name) = lifetime else {
+            // A `static`/`const` item's type has no caller to elide
+            // from, so an unwritten lifetime there is `'static` (rustc's rule:
+            // `static X: &str` is `&'static str`). A function signature keeps
+            // `Erased`, which is what makes `fn f(x: &str)` higher-ranked.
+            return if self.elide_static {
+                Region::Static
+            } else {
+                Region::Erased
+            };
+        };
+        if name.as_str() == "static" {
+            return Region::Static;
+        }
+        // `'_` asks for elision, in a signature as in an impl's self type; in
+        // a `static`/`const` type it is the same `'static` an omitted one is.
+        if name.as_str() == "_" {
+            return if self.elide_static {
+                Region::Static
+            } else {
+                Region::Erased
+            };
+        }
+        if let Some(index) = self.lifetime_index(owner, name) {
+            Region::Param(index)
+        } else {
+            let diag = Diagnostic::error(
+                codes::E0701,
+                span,
+                format!("the lifetime `'{name}` is not declared here"),
+            );
+            self.sink.emit(diag);
+            Region::Erased
+        }
+    }
+
+    fn lifetime_index(&self, owner: DefId, name: Symbol) -> Option<u32> {
+        let mut current = Some(owner);
+        while let Some(id) = current {
+            let parent = self.ctxt.pkg().def(id).parent;
+            if let Some(index) = self.ctxt.generics_of(id).lifetime_index(name) {
+                // After the enclosing items' lifetimes, so a method's
+                // `'b` is not its impl's `'a`.
+                return Some(index + self.ctxt.lifetimes_above(parent));
+            }
+            current = parent;
+        }
+        None
+    }
+
+    /// The `Self` of the nearest impl or trait above `owner`.
+    fn self_ty(&mut self, owner: DefId) -> Option<Ty> {
+        let mut current = Some(owner);
+        while let Some(id) = current {
+            match self.ctxt.pkg().item(id) {
+                Some(ItemKind::Impl(def)) => {
+                    if self.stack.contains(&id) {
+                        return None;
+                    }
+                    self.stack.push(id);
+                    let ty = self.ty(id, &def.self_ty);
+                    self.stack.pop();
+                    return Some(ty);
+                }
+                Some(ItemKind::Trait(_)) => return Some(self.trait_self(id)),
+                _ => current = self.ctxt.pkg().def(id).parent,
+            }
+        }
+        None
+    }
+
+    /// The `Self` a trait's own items see, as its last type parameter.
+    fn trait_self(&self, trait_: DefId) -> Ty {
+        trait_self(self.ctxt, trait_)
+    }
+
+    /// Whether `trait_`, written with `args`, leaves out a lone `Rhs`.
+    fn rhs_defaults(&self, trait_: DefId, args: &[HirType]) -> bool {
+        let generics = self.ctxt.generics_of(trait_);
+        generics.params.len() == 1
+            && generics.params[0].name.as_str() == "Rhs"
+            && !args
+                .iter()
+                .any(|arg| !matches!(arg.kind, TypeKind::Lifetime(_)))
+    }
+
+    /// The arguments of one application of `def`, with `E0702` on a mismatch.
+    fn instantiate(&mut self, owner: DefId, span: Span, def: DefId, args: &[HirType]) -> Substs {
+        self.instantiate_with(owner, span, def, args, false, SelfFor::None)
+    }
+
+    /// `instantiate`, where a trait reference may leave out a defaulted `Rhs`
+    /// and a default may name the trait's own `Self` (`self_ty`).
+    fn instantiate_with(
+        &mut self,
+        owner: DefId,
+        span: Span,
+        def: DefId,
+        args: &[HirType],
+        trait_ref: bool,
+        self_for: SelfFor,
+    ) -> Substs {
+        let generics = self.ctxt.generics_of(def);
+        let expected = generics.params.len();
+        let lifetimes = generics.lifetimes.len();
+        // A written lifetime argument (`It<'a>`) fills a region slot; the
+        // others fill the type slots.
+        let mut regions = Vec::with_capacity(lifetimes);
+        let mut types = Vec::with_capacity(args.len());
+        for arg in args {
+            match &arg.kind {
+                TypeKind::Lifetime(name) => {
+                    let region = self.region(owner, arg.span, Some(*name));
+                    regions.push(region);
+                }
+                _ => types.push(arg),
+            }
+        }
+        // A trailing parameter with a default may be left out (`ControlFlow<B>`).
+        let defaults: Vec<Option<HirType>> = match crate::global::hir_generics(self.ctxt.pkg(), def)
+        {
+            Some(hir) => hir
+                .params
+                .iter()
+                .map(|param| param.default.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        let defaulted = types.len() < expected
+            && (types.len()..expected).all(|at| defaults.get(at).is_some_and(Option::is_some));
+        if types.len() != expected && !defaulted && !(trait_ref && self.rhs_defaults(def, args)) {
+            let plural = if expected == 1 { "" } else { "s" };
+            let diag = Diagnostic::error(
+                codes::E0702,
+                span,
+                format!(
+                    "expected {expected} generic argument{plural}, found {}",
+                    types.len()
+                ),
+            );
+            self.sink.emit(diag);
+        }
+        if trait_ref && !regions.is_empty() && regions.len() != lifetimes {
+            let plural = if lifetimes == 1 { "" } else { "s" };
+            let message = format!(
+                "expected {lifetimes} lifetime argument{plural}, found {}",
+                regions.len()
+            );
+            self.sink
+                .emit(Diagnostic::error(codes::E0702, span, message));
+        }
+        let mut substs = Vec::with_capacity(lifetimes + expected);
+        for index in 0..lifetimes {
+            let region = regions.get(index).copied().unwrap_or(Region::Erased);
+            substs.push(GenericArg::Region(region));
+        }
+        for index in 0..expected {
+            let ty = match types.get(index) {
+                Some(arg) => self.generic_arg(owner, arg, generics.params[index].const_id()),
+                None if defaulted => match defaults.get(index).and_then(Option::as_ref) {
+                    Some(default) => {
+                        // The default is written in `def`'s own
+                        // declaration, so its lifetime parameters are `def`'s,
+                        // not the use site's. It may name the parameters before
+                        // it (`struct Q<T, F = fn() -> T>`), so it is
+                        // substituted with the arguments already chosen.
+                        let raw = self.ty(def, default);
+                        // `trait Tr3<B = Self>` — the default's `Self`
+                        // is the type the reference is written for. It is
+                        // parked on a parameter no declaration has while the
+                        // earlier arguments go in, so neither side's
+                        // parameters are read as the other's.
+                        let tcx = self.ctxt.tcx();
+                        let hole = tcx.intern(TyKind::Param(u32::MAX, Symbol::intern("Self")));
+                        let mut park = SelfParam {
+                            index: expected as u32,
+                            self_ty: hole,
+                        };
+                        let parked = park.fold_ty(tcx, raw);
+                        let names_self = parked != raw;
+                        let lowered = Substs::new(substs.clone()).subst(tcx, parked);
+                        match self_for {
+                            SelfFor::Ty(self_ty) if names_self => {
+                                let mut fill = SelfParam {
+                                    index: u32::MAX,
+                                    self_ty,
+                                };
+                                fill.fold_ty(tcx, lowered)
+                            }
+                            SelfFor::Dyn if names_self => {
+                                let name = generics.params[index].name;
+                                let message = format!(
+                                    "the type parameter `{name}` must be explicitly \
+                                     specified: its default names `Self`, which a `dyn` \
+                                     does not have"
+                                );
+                                self.sink
+                                    .emit(Diagnostic::error(codes::E0702, span, message));
+                                tcx.error()
+                            }
+                            _ => lowered,
+                        }
+                    }
+                    None => self.ctxt.tcx().error(),
+                },
+                None => self.ctxt.tcx().error(),
+            };
+            substs.push(GenericArg::Ty(ty));
+        }
+        for arg in types.iter().skip(expected) {
+            self.ty(owner, arg);
+        }
+        Substs::new(substs)
+    }
+
+    fn no_args(&mut self, owner: DefId, span: Span, args: &[HirType]) {
+        let args: Vec<&HirType> = args
+            .iter()
+            .filter(|arg| !matches!(arg.kind, TypeKind::Lifetime(_)))
+            .collect();
+        if args.is_empty() {
+            return;
+        }
+        let diag = Diagnostic::error(codes::E0702, span, "this type takes no generic arguments");
+        self.sink.emit(diag);
+        for arg in args {
+            self.ty(owner, arg);
+        }
+    }
+
+    /// Expand a type alias: its body with the arguments substituted in.
+    fn alias(&mut self, id: DefId, substs: Substs, span: Span) -> Ty {
+        if self.stack.contains(&id) {
+            let name = self.ctxt.pkg().def(id).name;
+            return self.error(span, format!("the type alias `{name}` refers to itself"));
+        }
+        let Some(ItemKind::TypeAlias(alias)) = self.ctxt.pkg().item(id) else {
+            return self.error(span, "this definition is not a type alias");
+        };
+        let Some(body) = &alias.ty else {
+            return self.error(span, "this type alias has no definition");
+        };
+        self.stack.push(id);
+        let body_ty = self.ty(id, body);
+        self.stack.pop();
+        substs.subst(self.ctxt.tcx(), body_ty)
+    }
+
+    // ---- items ------------------------------------------------------------
+
+    /// A struct or enum, with every field type lowered.
+    pub(crate) fn adt(&mut self, id: DefId) -> AdtDef {
+        let pkg = self.ctxt.pkg();
+        let repr = Repr::of(self.ctxt.tcx(), &pkg.def(id).attrs);
+        let name = pkg.def(id).name;
+        match pkg.item(id) {
+            Some(ItemKind::Struct(def)) => {
+                let mut fields = Vec::with_capacity(def.fields.len());
+                for field in &def.fields {
+                    fields.push(self.field(id, field));
+                }
+                let kind = match def.kind {
+                    shiba_hir::StructKind::Named => VariantKind::Struct,
+                    shiba_hir::StructKind::Tuple => VariantKind::Tuple,
+                    shiba_hir::StructKind::Unit => VariantKind::Unit,
+                };
+                AdtDef {
+                    kind: AdtKind::Struct(def.kind),
+                    variants: vec![VariantDef {
+                        def_id: id,
+                        name,
+                        kind,
+                        fields,
+                        discr: None,
+                    }],
+                    repr,
+                }
+            }
+            Some(ItemKind::Enum(def)) => {
+                let mut variants = Vec::with_capacity(def.variants.len());
+                for variant in &def.variants {
+                    let mut fields = Vec::with_capacity(variant.fields.len());
+                    for field in &variant.fields {
+                        fields.push(self.field(id, field));
+                    }
+                    variants.push(VariantDef {
+                        def_id: variant.def_id,
+                        name: variant.name,
+                        kind: variant.kind,
+                        fields,
+                        discr: variant.discr,
+                    });
+                }
+                AdtDef {
+                    kind: AdtKind::Enum,
+                    variants,
+                    repr,
+                }
+            }
+            _ => AdtDef {
+                kind: AdtKind::Enum,
+                variants: Vec::new(),
+                repr,
+            },
+        }
+    }
+
+    fn field(&mut self, owner: DefId, field: &HirField) -> FieldDef {
+        FieldDef {
+            def_id: field.def_id,
+            name: field.name,
+            ty: self.ty(owner, &field.ty),
+            vis: field.vis,
+        }
+    }
+
+    /// A function's signature.
+    pub(crate) fn sig(&mut self, id: DefId, sig: &HirSig) -> FnSig {
+        let mut inputs = Vec::with_capacity(sig.inputs.len());
+        for input in &sig.inputs {
+            inputs.push(self.ty(id, input));
+        }
+        let output = match &sig.output.kind {
+            TypeKind::Impl(_) if self.returns_opaque(id) => {
+                // Every parameter in scope: an impl's too.
+                let own = self.ctxt.generics_of(id).identity(self.ctxt.tcx());
+                let regions = own
+                    .0
+                    .into_iter()
+                    .filter(|arg| matches!(arg, GenericArg::Region(_)));
+                let tys = crate::check::chain_identity(self.ctxt, id).into_iter();
+                let identity = Substs::new(regions.chain(tys.map(GenericArg::Ty)).collect());
+                self.ctxt.tcx().intern(TyKind::Opaque(id, identity))
+            }
+            _ => self.ty(id, &sig.output),
+        };
+        FnSig {
+            inputs,
+            output,
+            is_unsafe: sig.is_unsafe,
+            abi: sig.abi,
+            has_self: sig.has_self,
+        }
+    }
+
+    /// Whether `id` may return `impl Trait`: a function outside
+    /// a trait, whose hidden type that body decides.
+    fn returns_opaque(&self, id: DefId) -> bool {
+        matches!(self.ctxt.pkg().item(id), Some(ItemKind::Fn(_)))
+    }
+
+    /// The bounds `-> impl A + B<Name = T>` puts on `opaque`.
+    pub(crate) fn opaque_bounds(&mut self, id: DefId, sig: &HirSig, opaque: Ty) -> OpaqueBounds {
+        let mut out = OpaqueBounds::default();
+        let TypeKind::Impl(refs) = &sig.output.kind else {
+            return out;
+        };
+        for reference in refs {
+            out.traits.push(self.trait_ref(id, reference, opaque));
+            for binding in &reference.bindings {
+                let value = self.ty(id, &binding.ty);
+                out.bindings.push((opaque, binding.assoc, value));
+            }
+        }
+        out
+    }
+
+    /// A trait applied to a type.
+    pub(crate) fn trait_ref(
+        &mut self,
+        owner: DefId,
+        reference: &HirTraitRef,
+        self_ty: Ty,
+    ) -> TraitRef {
+        self.trait_ref_for(owner, reference, self_ty, false)
+    }
+
+    /// `trait_ref`; `in_dyn` when `self_ty` is a `dyn`'s placeholder `Self`.
+    fn trait_ref_for(
+        &mut self,
+        owner: DefId,
+        reference: &HirTraitRef,
+        self_ty: Ty,
+        in_dyn: bool,
+    ) -> TraitRef {
+        let self_for = if in_dyn {
+            SelfFor::Dyn
+        } else {
+            SelfFor::Ty(self_ty)
+        };
+        let mut substs = self.instantiate_with(
+            owner,
+            reference.span,
+            reference.trait_,
+            &reference.args,
+            true,
+            self_for,
+        );
+        // `impl Add for P` is `impl Add<P> for P`: an operator trait's `Rhs`
+        // is `Self` when it is not written.
+        if self.rhs_defaults(reference.trait_, &reference.args) {
+            substs = Substs::new(
+                substs
+                    .0
+                    .iter()
+                    .map(|arg| match arg {
+                        GenericArg::Ty(_) => GenericArg::Ty(self_ty),
+                        other @ GenericArg::Region(_) => *other,
+                    })
+                    .collect(),
+            );
+        }
+        TraitRef {
+            trait_: reference.trait_,
+            self_ty,
+            substs,
+        }
+    }
+
+    /// The where-clauses of a definition, as trait obligations: those on
+    /// parameters, or (`proj`) those on projections (`I::Item: Debug`).
+    pub(crate) fn where_clauses(
+        &mut self,
+        owner: DefId,
+        bounds: &[WhereBound],
+        proj: bool,
+    ) -> Vec<TraitRef> {
+        let mut out = Vec::new();
+        for bound in bounds.iter().filter(|b| b.proj.is_some() == proj) {
+            let self_ty = match self.bound_self_ty(owner, bound) {
+                Some(ty) => ty,
+                None => continue,
+            };
+            for reference in &bound.traits {
+                let reference = self.trait_ref(owner, reference, self_ty);
+                out.push(reference);
+            }
+        }
+        out
+    }
+
+    /// What a where-clause bounds: the parameter, or for `where Self: Trait`
+    /// the enclosing impl's or trait's own type.
+    pub(crate) fn bound_self_ty(&mut self, owner: DefId, bound: &WhereBound) -> Option<Ty> {
+        if let Some(proj) = &bound.proj {
+            return Some(self.ty(owner, proj));
+        }
+        if bound.self_ty {
+            return self.self_ty(owner);
+        }
+        let (_, index) = self.ctxt.param_owner(bound.param)?;
+        let name = self.ctxt.pkg().def(bound.param).name;
+        Some(self.ctxt.tcx().intern(TyKind::Param(index, name)))
+    }
+
+    /// The `Name = Type` bindings of a definition's where-clauses, each with
+    /// the parameter it bounds: `D: Deref<Target = String>` gives
+    /// `(D, Target, String)`.
+    pub(crate) fn where_bindings(
+        &mut self,
+        owner: DefId,
+        bounds: &[WhereBound],
+        proj: bool,
+    ) -> Vec<(Ty, DefId, Ty)> {
+        let mut out = Vec::new();
+        for bound in bounds.iter().filter(|b| b.proj.is_some() == proj) {
+            let self_ty = match self.bound_self_ty(owner, bound) {
+                Some(ty) => ty,
+                None => continue,
+            };
+            for reference in &bound.traits {
+                for binding in &reference.bindings {
+                    let value = self.ty(owner, &binding.ty);
+                    out.push((self_ty, binding.assoc, value));
+                }
+            }
+        }
+        out
+    }
+
+    /// The bounds `type Name: A + B` in a trait puts on `<Self as Trait>::Name`,
+    /// and the associated types they bind (`Iterator<Item = u32>`).
+    pub(crate) fn assoc_bounds(
+        &mut self,
+        id: DefId,
+        refs: &[HirTraitRef],
+    ) -> (Vec<TraitRef>, Vec<(Ty, DefId, Ty)>) {
+        let pkg = self.ctxt.pkg();
+        let Some(trait_) = pkg
+            .def(id)
+            .parent
+            .filter(|&parent| pkg.def(parent).kind == DefKind::Trait)
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let tcx = self.ctxt.tcx();
+        let mut args = vec![GenericArg::Ty(self.trait_self(trait_))];
+        args.extend(self.ctxt.generics_of(trait_).identity(tcx).0);
+        let self_ty = tcx.intern(TyKind::Projection {
+            trait_,
+            substs: Substs::new(args),
+            name: pkg.def(id).name,
+        });
+        let bounds = refs
+            .iter()
+            .map(|reference| self.trait_ref(trait_, reference, self_ty))
+            .collect();
+        let mut bindings = Vec::new();
+        for reference in refs {
+            for binding in &reference.bindings {
+                let value = self.ty(trait_, &binding.ty);
+                bindings.push((self_ty, binding.assoc, value));
+            }
+        }
+        (bounds, bindings)
+    }
+
+    /// A trait's supertraits, each applied to the trait's own `Self`,
+    /// and the associated types they bind (`trait Num: Add<Output = Self>`).
+    pub(crate) fn supertraits(
+        &mut self,
+        owner: DefId,
+        refs: &[HirTraitRef],
+    ) -> (Vec<TraitRef>, Vec<(Ty, DefId, Ty)>) {
+        let self_ty = self.trait_self(owner);
+        let mut out = Vec::with_capacity(refs.len());
+        let mut bindings = Vec::new();
+        for reference in refs {
+            out.push(self.trait_ref(owner, reference, self_ty));
+            for binding in &reference.bindings {
+                bindings.push((self_ty, binding.assoc, self.ty(owner, &binding.ty)));
+            }
+        }
+        (out, bindings)
+    }
+
+    fn error(&mut self, span: Span, message: impl Into<String>) -> Ty {
+        let diag = Diagnostic::error(codes::E0701, span, message);
+        self.sink.emit(diag);
+        self.ctxt.tcx().error()
+    }
+}

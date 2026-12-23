@@ -1,0 +1,9 @@
+// An unknown method names the nearest one, substrings included.
+
+fn main() {
+    let v: Vec<i32> = Vec::new()
+    let n = v.lenght() //~ E0715 5:15
+    //~ note: `fn len
+    let m = v.pusj(1) //~ E0715 7:15
+    //~ note: `fn push
+}

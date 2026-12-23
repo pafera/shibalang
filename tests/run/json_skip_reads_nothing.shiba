@@ -1,0 +1,52 @@
+//! stdout:
+//! n 0 0 0
+//! n 0 0 0
+//! n 0 0 3
+//! {"name":"n"}
+//! missing field `name`
+//! exit: 0
+// `#[json(skip)]` never reads the member: present or mistyped, the field
+// takes its default, and its type need not be `Deserialize`.
+use std::json
+
+fn three() -> u64 {
+    3
+}
+
+#[derive(Default)]
+pub struct Opaque {
+    n: u64
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct S {
+    name: String
+    #[json(skip)]
+    key: String
+    #[json(skip)]
+    count: u64
+    #[json(skip, default = "three")]
+    tries: u64
+}
+
+#[derive(Deserialize)]
+#[json(lenient)]
+pub struct Loose {
+    name: String
+    #[json(skip)]
+    opaque: Opaque
+}
+
+fn main() {
+    let s: S = json::from_str(
+        "{\"name\": \"n\", \"key\": \"k\", \"count\": 9, \"tries\": 9}",
+    ).unwrap()
+    println("{} {} {} {}", s.name, s.key.len(), s.count, s.tries - 3)
+    let s: S = json::from_str("{\"name\": \"n\", \"key\": 5, \"count\": \"x\", \"tries\": null}").unwrap()
+    println("{} {} {} {}", s.name, s.key.len(), s.count, s.tries - 3)
+    let loose: Loose = json::from_str("{\"name\": \"n\", \"opaque\": {\"n\": 4}}").unwrap()
+    println("{} {} {} {}", loose.name, loose.opaque.n, s.count, s.tries)
+    println("{}", json::to_string(&s))
+    let missing: Result<S, json::JsonError> = json::from_str("{\"key\": \"k\"}")
+    println("{}", missing.unwrap_err().message())
+}

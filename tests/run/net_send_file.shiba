@@ -1,0 +1,59 @@
+//! stdout:
+//! sent 150000 got 150000 same true
+//! tail 1000 got 1000 same true
+//! empty 0
+//! exit: 0
+//! wasm: skip networking (std::net is a P0007 stub on wasm32-wasip1)
+// `TcpStream::send_file`: a range of a file, a range that runs past its end,
+// and a range that starts there.
+use std::env
+use std::fs
+use std::fs::File
+use std::io::Read
+use std::net::TcpListener
+use std::net::TcpStream
+use std::process
+use std::thread
+
+fn byte_at(index: usize) -> u8 {
+    ((index * 7 + index / 251) % 256) as u8
+}
+
+// Send `len` bytes from `offset` to a reader thread; whether they arrived.
+fn round(file: &File, offset: usize, len: u64, label: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let addr = listener.local_addr().unwrap()
+    let reader = thread::spawn(move fn() -> Vec<u8> {
+        let mut stream = TcpStream::connect_addr(addr).unwrap()
+        let mut all: Vec<u8> = Vec::new()
+        stream.read_to_end(&mut all).unwrap()
+        all
+    })
+    let (stream, _) = listener.accept().unwrap()
+    let sent = stream.send_file(file, offset as u64, len).unwrap()
+    drop(stream)
+    let got = reader.join().unwrap()
+    let mut same = got.len() as u64 == sent
+    for index in 0..got.len() {
+        if got[index] != byte_at(offset + index) {
+            same = false
+        }
+    }
+    println("{label} {sent} got {} same {same}", got.len())
+}
+
+fn main() {
+    let mut bytes: Vec<u8> = Vec::with_capacity(200000)
+    for index in 0..200000 {
+        bytes.push(byte_at(index))
+    }
+    let path = env::temp_dir().join(&format("shiba-send-file-{}.bin", process::id()))
+    fs::write(path.as_str(), &bytes).unwrap()
+    let file = File::open(path.as_str()).unwrap()
+    round(&file, 1000, 150000, "sent")
+    round(&file, 199000, 5000, "tail")
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let client = TcpStream::connect_addr(listener.local_addr().unwrap()).unwrap()
+    println("empty {}", client.send_file(&file, 200000, 10).unwrap())
+    fs::remove_file(path.as_str()).unwrap()
+}

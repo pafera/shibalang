@@ -1,0 +1,43 @@
+//! Error text of `ErrorKind`, send errors and `FromUtf8Error`; output is rustc's.
+//! stdout:
+//! [timed out] [entity not found]
+//! sending on a full channel | TrySendError::Full(..)
+//! sending on a closed channel | SendError { .. }
+//! sending on a closed channel | TrySendError::Disconnected(..)
+//! FromUtf8Error { bytes: [97, 255, 98], error: Utf8Error { valid_up_to: 1, error_len: Some(1) } }
+//! FromUtf8Error {
+//!     bytes: [
+//!         97,
+//!         255,
+//!         98,
+//!     ],
+//!     error: Utf8Error {
+//!         valid_up_to: 1,
+//!         error_len: Some(
+//!             1,
+//!         ),
+//!     },
+//! }
+//! a\n
+
+use std::io::ErrorKind
+use std::sync::mpsc
+
+fn main() {
+    println("[{:>12}] [{:<5.3}]", ErrorKind::TimedOut, ErrorKind::NotFound)
+    let (tx, rx) = mpsc::sync_channel::<i32>(1)
+    tx.send(1).unwrap()
+    let full = tx.try_send(2).unwrap_err()
+    println("{full} | {full:?}")
+    drop(rx)
+    let gone = tx.send(3).unwrap_err()
+    println("{gone} | {gone:?}")
+    let gone = tx.try_send(4).unwrap_err()
+    println("{gone} | {gone:?}")
+    let bad = String::from_utf8(vec![97, 255, 98]).unwrap_err()
+    println("{bad:?}")
+    println("{bad:#?}")
+    let text = String::from("a\n")
+    let escaped = text.escape_default()
+    println("{escaped}")
+}

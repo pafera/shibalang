@@ -1,0 +1,49 @@
+//! stdout:
+//! Id { raw: 1, kind: PhantomData<u64> } true
+//! Break(-2) true Some(-2)
+//! Continue(()) true
+//! [0, 6]
+//! Ok(3) 7
+//! [1, 3]
+//! PhantomData<u8>
+//! exit: 0
+
+use std::convert::{identity, AsMut, Infallible};
+use std::marker::PhantomData;
+use std::ops::ControlFlow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Id<T> {
+    raw: u32,
+    kind: PhantomData<T>,
+}
+
+fn first_neg(v: &[i32]) -> ControlFlow<i32, ()> {
+    for &x in v {
+        if x < 0 {
+            return ControlFlow::Break(x);
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+fn zero<T: AsMut<[i32]>>(mut t: T) -> T {
+    t.as_mut()[0] = 0;
+    t
+}
+
+fn main() {
+    let a: Id<u64> = Id { raw: 1, kind: PhantomData };
+    let b = a;
+    println!("{:?} {}", a, a == b);
+    let c = first_neg(&[1, -2, 3]);
+    println!("{:?} {} {:?}", c, c.is_break(), c.break_value());
+    let d: ControlFlow<i32, ()> = first_neg(&[1]);
+    println!("{:?} {}", d, d.is_continue());
+    println!("{:?}", zero(vec![5, 6]));
+    let r: Result<u8, Infallible> = Ok(3);
+    println!("{:?} {}", r, identity(7));
+    let v: Vec<i32> = vec![Some(1), None, Some(3)].into_iter().filter_map(identity).collect();
+    println!("{:?}", v);
+    println!("{:?}", PhantomData::<u8>);
+}

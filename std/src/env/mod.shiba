@@ -1,0 +1,779 @@
+use std::cmp::Eq
+use std::cmp::PartialEq
+use std::convert::AsRef
+use std::env::consts
+use std::ffi::CString
+use std::ffi::OsString
+use std::fmt::Debug
+use std::fmt::Display
+use std::fmt::Formatter
+use std::intrinsics
+use std::io
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::option::Option
+use std::panic::panic_with
+use std::path::AsPath
+use std::path::PathBuf
+use std::result::Result
+use std::string::String
+use std::sync::Mutex
+use std::vec::Vec
+
+/// The environment calls the platform provides.
+extern "c" {
+    /// The number of command-line arguments.
+    fn shiba_rt_argc() -> usize
+    /// The calling thread's id.
+    fn shiba_rt_thread_id() -> u64
+    /// The address of argument `index` (NULL past the end), with its length in
+    /// `length`.
+    fn shiba_rt_args(index: usize, length: *mut usize) -> *const u8
+    /// Copy the value of `name` into `out`; its length (maybe over `cap`), or
+    /// -1 when unset. Under the environment lock.
+    fn shiba_rt_env_get(name: *const u8, out: *mut u8, cap: usize) -> i64
+    /// Set `name` to `value`, under the environment lock.
+    fn shiba_rt_env_set(name: *const u8, value: *const u8) -> i32
+    /// Remove `name`, under the environment lock.
+    fn shiba_rt_env_unset(name: *const u8) -> i32
+    /// Every `NAME=VALUE\0` entry into `out` when they fit; the total size.
+    fn shiba_rt_env_snapshot(out: *mut u8, cap: usize) -> usize
+    /// The working directory into `out`, whose length is returned.
+    fn shiba_rt_getcwd(out: *mut u8, cap: usize) -> i32
+    /// Make `path` the working directory.
+    fn shiba_rt_chdir(path: *const u8, path_len: usize) -> i32
+    /// The host name into `out`, whose length is returned.
+    fn shiba_rt_hostname(out: *mut u8, cap: usize) -> i32
+    /// The id of the user `name` names into `out`: 0 found, 1 no such user.
+    fn shiba_rt_user_id(name: *const u8, name_len: usize, out: *mut u32) -> i32
+    /// The id of the group `name` names into `out`: 0 found, 1 no such group.
+    fn shiba_rt_group_id(name: *const u8, name_len: usize, out: *mut u32) -> i32
+    /// The running executable's absolute path into `out`: its length.
+    fn shiba_rt_current_exe(out: *mut u8, cap: usize) -> i32
+}
+
+/// `buffer`'s first `length` bytes as text, or the error for a negative `length`.
+fn text_of(buffer: &[u8], length: i32) -> Result<String, io::Error> {
+    if length < 0 {
+        return Err(io::Error::from_code(length))
+    }
+    match String::from_utf8(buffer.slice(0, length as usize).to_vec()) {
+        Ok(text) => {
+            Ok(text)
+        }
+        Err(_) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "the text was not valid UTF-8"))
+        }
+    }
+}
+
+/// The name of the machine. Panics (P0007) on `wasm32-wasip1`.
+pub fn hostname() -> Result<String, io::Error> {
+    let mut buffer = [0u8; 256]
+    let length = unsafe {
+        shiba_rt_hostname(buffer.as_mut_ptr(), 256)
+    }
+    let bytes: &[u8] = &buffer
+    text_of(bytes, length)
+}
+
+/// The id of the user `name` names, or `None` when there is no such user.
+/// Panics (P0007) on `wasm32-wasip1`.
+pub fn user_id_of_name(name: &str) -> Option<u32> {
+    let mut id = [0u32; 1]
+    let code = unsafe {
+        shiba_rt_user_id(name.as_bytes().as_ptr(), name.len(), id.as_mut_ptr())
+    }
+    if code != 0 {
+        return None
+    }
+    Some(id[0])
+}
+
+/// The id of the group `name` names, or `None` when there is no such group.
+/// Panics (P0007) on `wasm32-wasip1`.
+pub fn group_id_of_name(name: &str) -> Option<u32> {
+    let mut id = [0u32; 1]
+    let code = unsafe {
+        shiba_rt_group_id(name.as_bytes().as_ptr(), name.len(), id.as_mut_ptr())
+    }
+    if code != 0 {
+        return None
+    }
+    Some(id[0])
+}
+
+/// The absolute path of the running executable, symbolic links resolved on
+/// macOS. Panics (P0007) on `wasm32-wasip1`.
+pub fn current_exe() -> Result<PathBuf, io::Error> {
+    let mut buffer = [0u8; 4096]
+    let length = unsafe {
+        shiba_rt_current_exe(buffer.as_mut_ptr(), 4096)
+    }
+    let bytes: &[u8] = &buffer
+    match text_of(bytes, length) {
+        Ok(text) => {
+            Ok(PathBuf::from(&text))
+        }
+        Err(error) => {
+            Err(error)
+        }
+    }
+}
+
+/// The command-line arguments, including the program name.
+pub fn args() -> Vec<String> {
+    let mut arguments = Vec::new()
+    let count = unsafe {
+        shiba_rt_argc()
+    }
+    for index in 0..count {
+        let mut length = 0
+        let pointer = unsafe {
+            shiba_rt_args(index, &mut length as *mut usize)
+        }
+        if pointer as usize != 0 {
+            arguments.push(String::from(counted(pointer, length)))
+        }
+    }
+    arguments
+}
+
+/// Why `var` gave no text.
+pub enum VarError {
+    /// The variable is not set.
+    NotPresent
+    /// The variable's value is not UTF-8; its bytes.
+    NotUnicode(OsString)
+}
+
+impl PartialEq for VarError {
+    fn eq(&self, other: &VarError) -> bool {
+        match (self, other) {
+            (VarError::NotPresent, VarError::NotPresent) => {
+                true
+            }
+            (VarError::NotUnicode(a), VarError::NotUnicode(b)) => {
+                a.as_bytes() == b.as_bytes()
+            }
+            _ => {
+                false
+            }
+        }
+    }
+}
+
+impl Eq for VarError {}
+
+impl Debug for VarError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            VarError::NotPresent => {
+                formatter.write_str("NotPresent")
+            }
+            VarError::NotUnicode(bytes) => {
+                formatter.write_str("NotUnicode(")
+                formatter.write_debug(&String::from_utf8_lossy(bytes.as_bytes()))
+                formatter.write_str(")")
+            }
+        }
+    }
+}
+
+impl Display for VarError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            VarError::NotPresent => {
+                formatter.write_str("environment variable not found")
+            }
+            VarError::NotUnicode(_) => {
+                formatter.write_str("environment variable was not valid unicode")
+            }
+        }
+    }
+}
+
+impl std::error::Error for VarError {}
+
+/// The bytes of `name`, copied under the environment lock; `None` when unset.
+fn env_bytes(name: &str) -> Option<Vec<u8>> {
+    if let Some(set) = overlay_get(name) {
+        return set
+    }
+    let Ok(owned) = CString::new(name) else {
+        return None
+    }
+    let mut buffer = vec![0u8; 256]
+    loop {
+        let length = unsafe {
+            shiba_rt_env_get(owned.as_ptr(), buffer.as_mut_ptr(), buffer.len())
+        }
+        if length < 0 {
+            return None
+        }
+        let length = length as usize
+        if length <= buffer.len() {
+            buffer.truncate(length)
+            return Some(buffer)
+        }
+        buffer = vec![0u8; length]
+    }
+}
+
+/// per-thread overlay entries `(thread, name, value)`, newest last;
+/// `None` hides the variable.
+static ENV_OVERLAY: Mutex<Vec<(u64, String, Option<Vec<u8>>)>> = Mutex::new(Vec::new())
+
+fn this_thread() -> u64 {
+    unsafe {
+        shiba_rt_thread_id()
+    }
+}
+
+/// This thread's overlay entry for `name`: `Some(value)` when one exists.
+fn overlay_get(name: &str) -> Option<Option<Vec<u8>>> {
+    let me = this_thread()
+    let guard = ENV_OVERLAY.lock()
+    let entries = guard.deref()
+    let mut index = entries.len()
+    while index > 0 {
+        index -= 1
+        if entries[index].0 == me && entries[index].1 == name.to_string() {
+            return Some(entries[index].2.clone())
+        }
+    }
+    None
+}
+
+/// Undoes a `scoped_var`/`scoped_unset` when dropped.
+pub struct ScopedVar {
+    thread: u64
+    name: String
+}
+
+impl Drop for ScopedVar {
+    fn drop(&mut self) {
+        let mut guard = ENV_OVERLAY.lock()
+        let entries = guard.deref_mut()
+        let mut index = entries.len()
+        while index > 0 {
+            index -= 1
+            if entries[index].0 == self.thread && entries[index].1 == self.name {
+                entries.remove(index)
+                return
+            }
+        }
+    }
+}
+
+fn push_overlay(name: &str, value: Option<Vec<u8>>) -> ScopedVar {
+    let me = this_thread()
+    let mut guard = ENV_OVERLAY.lock()
+    guard.deref_mut().push((me, name.to_string(), value))
+    ScopedVar { thread: me, name: name.to_string() }
+}
+
+/// `name` reads as `value` on the calling thread only, until the guard
+/// drops. `var`, `var_os`, `vars` and std's own lookups (`home_dir`, ...) see it;
+/// the real environment, other threads and spawned children do not. No
+/// `set_var` race in a parallel test.
+#[track_caller]
+pub fn scoped_var<K, V>(name: K, value: V) -> ScopedVar where K: AsRef<str>, V: AsRef<str> {
+    let (name, value) = (name.as_ref(), value.as_ref())
+    check_name(name, "scoped_var")
+    if value.contains('\0') {
+        panic_with("P0001", "scoped_var: the value holds a NUL")
+    }
+    push_overlay(name, Some(value.as_bytes().to_vec()))
+}
+
+/// `name` reads as unset on the calling thread until the guard drops.
+#[track_caller]
+pub fn scoped_unset<K>(name: K) -> ScopedVar where K: AsRef<str> {
+    let name = name.as_ref()
+    check_name(name, "scoped_unset")
+    push_overlay(name, None)
+}
+
+/// The value of environment variable `name`, as Rust's `env::var`.
+pub fn var(name: &str) -> Result<String, VarError> {
+    let bytes = match env_bytes(name) {
+        Some(bytes) => bytes
+        None => return Err(VarError::NotPresent)
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => {
+            Ok(text)
+        }
+        Err(error) => {
+            Err(VarError::NotUnicode(OsString::from_vec(error.into_bytes())))
+        }
+    }
+}
+
+/// Set environment variable `name` to `value` for this process and the
+/// children it starts, as Rust's `env::set_var`. Panics when `name` is empty
+/// or holds `=` or a NUL, or `value` holds a NUL. Every environment access in
+/// std (`var`, `vars`, `set_var`, spawning a child) holds one process-wide
+/// lock, so threads may race freely; C code calling `getenv` itself is not
+/// covered.
+#[track_caller]
+pub fn set_var<K, V>(name: K, value: V) where K: AsRef<str>, V: AsRef<str> {
+    let (name, value) = (name.as_ref(), value.as_ref())
+    check_name(name, "set_var")
+    if value.contains('\0') {
+        panic_with("P0001", "set_var: the value holds a NUL")
+    }
+    let (owned, text) = (CString::new(name).unwrap(), CString::new(value).unwrap())
+    unsafe {
+        shiba_rt_env_set(owned.as_ptr(), text.as_ptr())
+    }
+}
+
+/// Remove environment variable `name`, as Rust's `env::remove_var`. Panics
+/// when `name` is empty or holds `=` or a NUL.
+#[track_caller]
+pub fn remove_var<K>(name: K) where K: AsRef<str> {
+    let name = name.as_ref()
+    check_name(name, "remove_var")
+    let owned = CString::new(name).unwrap()
+    unsafe {
+        shiba_rt_env_unset(owned.as_ptr())
+    }
+}
+
+/// Panic when `name` cannot name a variable.
+#[track_caller]
+fn check_name(name: &str, what: &str) {
+    if name.is_empty() || name.contains('=') || name.contains('\0') {
+        panic_with("P0001", &format("{what}: the name is empty or holds `=` or a NUL"))
+    }
+}
+
+/// The command-line arguments as bytes, exact even when one is not UTF-8.
+pub fn args_os() -> Vec<OsString> {
+    let mut arguments = Vec::new()
+    let count = unsafe {
+        shiba_rt_argc()
+    }
+    let mut index = 0
+    while index < count {
+        let mut length = 0
+        let pointer = unsafe {
+            shiba_rt_args(index, &mut length as *mut usize)
+        }
+        if pointer as usize != 0 {
+            let bytes = unsafe {
+                intrinsics::slice_from_raw_parts(pointer, length)
+            }
+            arguments.push(OsString::from_vec(bytes.to_vec()))
+        }
+        index += 1
+    }
+    arguments
+}
+
+/// The bytes of environment variable `name`, exact even when they are not
+/// UTF-8.
+pub fn var_os(name: &str) -> Option<OsString> {
+    Some(OsString::from_vec(env_bytes(name)?))
+}
+
+/// Every environment variable as `(name, value)`, as Rust's; one
+/// that is not UTF-8 panics.
+pub struct Vars { inner: VarsOs }
+
+impl Iterator for Vars {
+    type Item = (String, String)
+    fn next(&mut self) -> Option<(String, String)> {
+        let (name, value) = self.inner.next()?
+        let shown = name.to_string_lossy()
+        match (name.into_string(), value.into_string()) {
+            (Ok(name), Ok(value)) => Some((name, value))
+            _ => panic(&format("environment variable {shown:?} is not UTF-8"))
+        }
+    }
+}
+
+/// Every environment variable as `(name, value)`, as `OsString`s: a snapshot
+/// taken when `vars_os` is called, unaffected by later changes.
+pub struct VarsOs { entries: std::vec::IntoIter<(OsString, OsString)> }
+
+impl Iterator for VarsOs {
+    type Item = (OsString, OsString)
+    fn next(&mut self) -> Option<(OsString, OsString)> {
+        self.entries.next()
+    }
+}
+
+/// Every environment variable as `(name, value)`; panics on one that is
+/// not UTF-8, as Rust's does.
+pub fn vars() -> Vars {
+    Vars { inner: vars_os() }
+}
+
+/// Every environment variable as `(name, value)` `OsString`s.
+pub fn vars_os() -> VarsOs {
+    let mut buffer = vec![0u8; 8192]
+    loop {
+        let total = unsafe {
+            shiba_rt_env_snapshot(buffer.as_mut_ptr(), buffer.len())
+        }
+        if total <= buffer.len() {
+            buffer.truncate(total)
+            break
+        }
+        buffer = vec![0u8; total]
+    }
+    let mut entries = Vec::new()
+    for bytes in buffer.split(fn(b) { *b == 0u8 }) {
+        // As Rust's: a leading `=` is part of the name; no `=` skips it.
+        if bytes.is_empty() {
+            continue
+        }
+        if let Some(at) = bytes[1..].iter().position(fn(b) { *b == b'=' }) {
+            let at = at + 1
+            entries.push(
+                (
+                    OsString::from_vec(bytes[..at].to_vec()),
+                    OsString::from_vec(bytes[at + 1..].to_vec()),
+                ),
+            )
+        }
+    }
+    let me = this_thread()
+    let layers = ENV_OVERLAY.lock().deref().clone()
+    for layer in layers {
+        if layer.0 != me {
+            continue
+        }
+        let key = OsString::from_vec(layer.1.as_bytes().to_vec())
+        entries.retain(fn(entry) { entry.0 != key })
+        if let Some(value) = layer.2 {
+            entries.push((key, OsString::from_vec(value)))
+        }
+    }
+    VarsOs { entries: entries.into_iter() }
+}
+
+/// The current working directory.
+pub fn current_dir() -> Result<PathBuf, io::Error> {
+    let mut buffer = [0u8; 4096]
+    let length = unsafe {
+        shiba_rt_getcwd(buffer.as_mut_ptr(), 4096)
+    }
+    if length < 0 {
+        return Err(io::Error::from_code(length))
+    }
+    let bytes: &[u8] = &buffer
+    match String::from_utf8(bytes.slice(0, length as usize).to_vec()) {
+        Ok(text) => {
+            Ok(PathBuf::from(&text))
+        }
+        Err(_) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "the path was not valid UTF-8"))
+        }
+    }
+}
+
+/// Make `path` the current working directory.
+pub fn set_current_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
+    let bytes = path.path_bytes()
+    let code = unsafe {
+        shiba_rt_chdir(bytes.as_ptr(), bytes.len())
+    }
+    if code != 0 {
+        return Err(io::Error::from_code(code))
+    }
+    Ok(())
+}
+
+/// The directory temporary files belong in: `$TMPDIR`, or `/tmp`.
+pub fn temp_dir() -> PathBuf {
+    match var("TMPDIR") {
+        Ok(text) => {
+            PathBuf::from(&text)
+        }
+        Err(_) => {
+            PathBuf::from("/tmp")
+        }
+    }
+}
+
+/// The user's home directory: `$HOME`, or `%USERPROFILE%` on Windows.
+pub fn home_dir() -> Option<PathBuf> {
+    if consts::OS == "windows" {
+        // As Rust's since 1.85: the profile directory, whatever `HOME` says.
+        return match home_var() {
+            Some(text) => {
+                Some(PathBuf::from(&text))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    match var("HOME") {
+        Ok(text) => {
+            Some(PathBuf::from(&text))
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// The directory configuration belongs in: `$XDG_CONFIG_HOME`, or
+/// `$HOME/.config`.
+pub fn config_dir() -> Option<PathBuf> {
+    match var("XDG_CONFIG_HOME") {
+        Ok(text) => {
+            if text.len() == 0 {
+                return under_home(".config")
+            }
+            Some(PathBuf::from(&text))
+        }
+        Err(_) => {
+            under_home(".config")
+        }
+    }
+}
+
+/// The directory cached files belong in: `$XDG_CACHE_HOME`, or
+/// `$HOME/.cache`.
+pub fn cache_dir() -> Option<PathBuf> {
+    match var("XDG_CACHE_HOME") {
+        Ok(text) => {
+            if text.len() == 0 {
+                return under_home(".cache")
+            }
+            Some(PathBuf::from(&text))
+        }
+        Err(_) => {
+            under_home(".cache")
+        }
+    }
+}
+
+/// `name` under the home directory, when there is one.
+fn under_home(name: &str) -> Option<PathBuf> {
+    match home_dir() {
+        Some(home) => {
+            Some(home.join(name))
+        }
+        None => {
+            None
+        }
+    }
+}
+
+/// Where an application keeps its files, as `directories::ProjectDirs` names them.
+#[derive(Clone, Debug)]
+pub struct AppDirs {
+    pub config_dir: PathBuf
+    pub data_dir: PathBuf
+    pub cache_dir: PathBuf
+}
+
+/// The environment `app_dirs` reads: `HOME` and the XDG base directories.
+struct DirRoots {
+    home: Option<String>
+    config_home: Option<String>
+    data_home: Option<String>
+    cache_home: Option<String>
+}
+
+/// `name` when it is set to an absolute path, as `directories` takes an XDG variable.
+fn xdg_var(name: &str) -> Option<String> {
+    match var(name) {
+        Ok(text) => {
+            if text.starts_with("/") {
+                Some(text)
+            } else {
+                None
+            }
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// `$HOME` unless it is unset or empty.
+fn home_var() -> Option<String> {
+    // Windows' home is `USERPROFILE`; `HOME` there is whatever a Unix-style
+    // shell exported, if anything.
+    let name = if consts::OS == "windows" {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    }
+    match var(name) {
+        Ok(text) => {
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// The directories for `directories::ProjectDirs::from(qualifier, organization,
+/// application)`: macOS (`mac`) names one folder `<q>.<o>.<a>` (spaces in the
+/// organization and application become `-`, empty parts are dropped) under
+/// `~/Library/Application Support` and `~/Library/Caches`; elsewhere the XDG
+/// directories (an unset or relative variable falls back to `~/.config`,
+/// `~/.local/share`, `~/.cache`) hold the application name lowercased, its
+/// whitespace removed.
+fn resolve_dirs(
+    mac: bool,
+    qualifier: &str,
+    organization: &str,
+    application: &str,
+    roots: &DirRoots,
+) -> Option<AppDirs> {
+    let Some(home_text) = &roots.home else {
+        return None
+    }
+    let home = PathBuf::from(home_text)
+    if mac {
+        let organization = organization.replace(" ", "-")
+        let application = application.replace(" ", "-")
+        let mut bundle = String::new()
+        for part in [qualifier, &organization, &application].iter() {
+            if !part.is_empty() {
+                if !bundle.is_empty() {
+                    bundle.push('.')
+                }
+                bundle.push_str(part)
+            }
+        }
+        let support = home.join("Library/Application Support").join(bundle.as_str())
+        return Some(
+            AppDirs {
+                config_dir: support.clone(),
+                data_dir: support,
+                cache_dir: home.join("Library/Caches").join(bundle.as_str()),
+            },
+        )
+    }
+    let mut name = String::new()
+    for word in application.split_whitespace() {
+        name.push_str(&word.to_lowercase())
+    }
+    let under = fn(root: &Option<String>, fallback: &str) -> PathBuf {
+        match root {
+            Some(text) => {
+                PathBuf::from(text)
+            }
+            None => {
+                home.join(fallback)
+            }
+        }
+    }
+    Some(
+        AppDirs {
+            config_dir: under(&roots.config_home, ".config").join(name.as_str()),
+            data_dir: under(&roots.data_home, ".local/share").join(name.as_str()),
+            cache_dir: under(&roots.cache_home, ".cache").join(name.as_str()),
+        },
+    )
+}
+
+/// The config, data and cache directories of the application `application`
+/// of `organization` (`qualifier` is the reverse-domain prefix, e.g. `"dev"`),
+/// equal to `directories::ProjectDirs::from(..)`: `None` when `$HOME` is
+/// unset or empty (there is no passwd fallback). On macOS the config and data
+/// directories are the same folder.
+pub fn app_dirs(qualifier: &str, organization: &str, application: &str) -> Option<AppDirs> {
+    if consts::OS == "windows" {
+        return windows_app_dirs(
+            organization,
+            application,
+            nonempty_var("APPDATA"),
+            nonempty_var("LOCALAPPDATA"),
+        )
+    }
+    let roots = DirRoots {
+        home: home_var(),
+        config_home: xdg_var("XDG_CONFIG_HOME"),
+        data_home: xdg_var("XDG_DATA_HOME"),
+        cache_home: xdg_var("XDG_CACHE_HOME"),
+    }
+    resolve_dirs(consts::OS == "macos", qualifier, organization, application, &roots)
+}
+
+/// `name`'s value when it is set and not empty.
+fn nonempty_var(name: &str) -> Option<String> {
+    match var(name) {
+        Ok(text) => {
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// `directories::ProjectDirs` on Windows: `<roaming>\<organization>\<application>`
+/// holds `config` and `data`, `<local>\<organization>\<application>\cache` the cache
+/// (`roaming` is `%APPDATA%`, `local` `%LOCALAPPDATA%`). `None` when either is unset.
+fn windows_app_dirs(
+    organization: &str,
+    application: &str,
+    roaming: Option<String>,
+    local: Option<String>,
+) -> Option<AppDirs> {
+    let Some(roaming) = roaming else {
+        return None
+    }
+    let Some(local) = local else {
+        return None
+    }
+    let mut project = String::new()
+    if !organization.is_empty() {
+        project.push_str(organization)
+        project.push('\\')
+    }
+    project.push_str(application)
+    let roaming = PathBuf::from(&roaming).join(project.as_str())
+    Some(
+        AppDirs {
+            config_dir: roaming.join("config"),
+            data_dir: roaming.join("data"),
+            cache_dir: PathBuf::from(&local).join(project.as_str()).join("cache"),
+        },
+    )
+}
+
+/// The bytes at `pointer` up to the first NUL byte.
+fn bounded_bytes(pointer: *const u8) -> &'static [u8] {
+    let mut length = 0
+    while unsafe {
+        *intrinsics::ptr_offset(pointer, length as isize)
+    } != 0 {
+        length += 1
+    }
+    unsafe {
+        intrinsics::slice_from_raw_parts(pointer, length)
+    }
+}
+
+/// The `length` bytes at `pointer`, as text.
+fn counted(pointer: *const u8, length: usize) -> &'static str {
+    let bytes = unsafe {
+        intrinsics::slice_from_raw_parts(pointer, length)
+    }
+    unsafe {
+        intrinsics::str_from_utf8_unchecked(bytes)
+    }
+}

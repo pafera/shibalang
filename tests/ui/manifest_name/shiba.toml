@@ -1,0 +1,4 @@
+# //~ E1004
+[package]
+name = "App"
+version = "0.1.0"

@@ -1,0 +1,5 @@
+struct W<'a> { x: &'a str }
+trait Get<T> { fn get(&self) -> T }
+impl<'a> Get<&'a str> for W<'a> { fn get(&self) -> &'a str { self.x } }
+fn long<G: Get<&'static str>>(g: G) -> &'static str { g.get() }
+fn main() { let s = String::from("zz"); let r = long(W { x: s.as_str() }); drop(s); println("{r}") }

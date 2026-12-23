@@ -1,0 +1,940 @@
+// ! zip and tar: round trips, archives made by `zip` and `tar`, and names.
+use std::fs
+use std::intrinsics
+use std::io
+use std::process::Command
+
+use pkg::gzip
+use pkg::source::ReadAt
+use pkg::tar
+use pkg::zip
+
+/// Whether two byte strings are equal.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for (i, &item) in a.iter().enumerate() {
+        if item != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn zip_round_trips_stored_and_deflated() {
+    let mut writer = zip::Writer::new()
+    writer.start_file("a.txt", zip::Method::Stored, 1700000000).unwrap()
+    writer.write("stored bytes\n".as_bytes()).unwrap()
+    writer.start_file("b.txt", zip::Method::Deflated, 1700000000).unwrap()
+    let mut body = Vec::new()
+    for i in 0..100 {
+        body.extend_from_slice("the same line again\n".as_bytes())
+    }
+    writer.write(body.as_slice()).unwrap()
+    let bytes = writer.finish().unwrap().into_vec()
+    let archive = zip::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 2, "two entries")
+    assert(archive.entry(0).name == "a.txt", "name")
+    assert(archive.entry(0).size == 13, "size")
+    let first = archive.read(0, 65536).unwrap()
+    assert(same(first.as_slice(), "stored bytes\n".as_bytes()), "stored")
+    let second = archive.read(1, 65536).unwrap()
+    assert(same(second.as_slice(), body.as_slice()), "deflated")
+    assert(archive.entry(1).compressed < archive.entry(1).size, "deflate won")
+}
+
+/// Bytes of a lowercase hex string.
+fn unhex(text: &str) -> Vec<u8> {
+    let mut out = Vec::new()
+    let raw = text.as_bytes()
+    let mut i = 0
+    while i < raw.len() {
+        out.push(u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        i += 2
+    }
+    out
+}
+
+/// The `zip` crate's bytes for the same entries: version 10, flag 8, the UTF-8 flag only for a non-ASCII name.
+#[test]
+fn zip_bytes_match_the_zip_crate() {
+    let ascii = unhex(
+        "504b03040a00080000000000210000000000000000000000000005000000612e74787468656c6c6f0a504b070820303a360600000006000000504b01020a030a00080000000000210020303a360600000006000000050000000000000000000000a48100000000612e747874504b0506000000000100010033000000390000000000",
+    )
+    let utf8 = unhex(
+        "504b03040a00080800000000210000000000000000000000000012000000c39c6ec3af636f6465206e616d652e747874756e69636f64650a504b07087fd6b67f0800000008000000504b01020a030a0008080000000021007fd6b67f0800000008000000120000000000000000000000a48100000000c39c6ec3af636f6465206e616d652e747874504b0506000000000100010040000000480000000000",
+    )
+    let mut writer = zip::Writer::new()
+    writer.start_file("a.txt", zip::Method::Stored, 0).unwrap()
+    writer.write("hello\n".as_bytes()).unwrap()
+    let first = writer.finish().unwrap().into_vec()
+    assert(same(first.as_slice(), ascii.as_slice()), "ascii name")
+    let mut writer = zip::Writer::new()
+    writer.start_file("\u{dc}n\u{ef}code name.txt", zip::Method::Stored, 0).unwrap()
+    writer.write("unicode\n".as_bytes()).unwrap()
+    let second = writer.finish().unwrap().into_vec()
+    assert(same(second.as_slice(), utf8.as_slice()), "non-ascii name")
+}
+
+#[test]
+fn zip_entries_carry_their_unix_mode() {
+    let mut writer = zip::Writer::new()
+    writer.start_file("dir/", zip::Method::Stored, 1700000000).unwrap()
+    writer.end_file().unwrap()
+    writer.start_file("dir/a.txt", zip::Method::Stored, 1700000000).unwrap()
+    writer.write("a".as_bytes()).unwrap()
+    writer.end_file().unwrap()
+    let mut bytes = writer.finish().unwrap().into_vec()
+    let archive = zip::Archive::new(bytes.as_slice()).unwrap()
+    // 0o170000 masks the type: 0o040000 a directory, 0o100000 a regular file.
+    assert_eq(archive.entry(0).mode & 61440, 16384)
+    assert_eq(archive.entry(1).mode & 61440, 32768)
+    assert_eq(archive.entry(1).mode & 511, 420)
+    // A FIFO: the type bits of the second entry's central record, rewritten.
+    let at = find_last(bytes.as_slice(), &[80, 75, 1, 2]).unwrap()
+    bytes[at + 41] = 16
+    let fifo = zip::Archive::new(bytes.as_slice()).unwrap()
+    assert_eq(fifo.entry(1).mode & 61440, 4096)
+    assert(!fifo.entry(1).is_dir && !fifo.entry(1).is_symlink, "neither flag says FIFO")
+}
+
+/// Where `needle` last starts in `hay`.
+fn find_last(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let mut at = hay.len() - needle.len()
+    loop {
+        if same(&hay[at..at + needle.len()], needle) {
+            return Some(at)
+        }
+        if at == 0 {
+            return None
+        }
+        at -= 1
+    }
+}
+
+#[test]
+fn zip_reads_a_zip_r_fixture() {
+    let bytes = fs::read("tests/fixtures/archive.zip").unwrap()
+    let archive = zip::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 3, "three entries")
+    let mut found = false
+    let mut i = 0
+    while i < archive.len() {
+        if archive.entry(i).name == "src/hello.txt" {
+            found = true
+            let body = archive.read(i, 65536).unwrap()
+            assert(same(body.as_slice(), "hello from the zip fixture\n".as_bytes()), "content")
+        }
+        i += 1
+    }
+    assert(found, "src/hello.txt")
+}
+
+#[test]
+fn unzip_accepts_what_the_writer_writes() {
+    let mut writer = zip::Writer::new()
+    writer.start_file("a.txt", zip::Method::Stored, 1700000000).unwrap()
+    writer.write("stored\n".as_bytes()).unwrap()
+    writer.start_file("b.txt", zip::Method::Deflated, 1700000000).unwrap()
+    let mut body = Vec::new()
+    for i in 0..50 {
+        body.extend_from_slice("repeat me\n".as_bytes())
+    }
+    writer.write(body.as_slice()).unwrap()
+    let bytes = writer.finish().unwrap().into_vec()
+    // The system temp directory, as a real path: a Unix-style `/tmp` is not
+    // where Windows' tools (an MSYS `unzip`) look.
+    let Ok(dir) = fs::TempDir::new() else {
+        return
+    }
+    let path = dir.path().join("check.zip")
+    if let Err(_) = fs::write(path.as_str(), bytes.as_slice()) {
+        return
+    }
+    let mut command = Command::new("unzip")
+    command.arg("-t")
+    command.arg(path.as_str())
+    let output = command.output()
+    let Ok(output) = output else {
+        return
+    }
+    assert(output.status.success(), "unzip refused the archive")
+}
+
+#[test]
+fn zip64_records_round_trip() {
+    let mut writer = zip::Writer::new()
+    writer.force_zip64(true)
+    writer.start_file("a.txt", zip::Method::Stored, 1700000000).unwrap()
+    writer.write("x".as_bytes()).unwrap()
+    let bytes = writer.finish().unwrap().into_vec()
+    let archive = zip::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 1, "one entry")
+    let body = archive.read(0, 1024).unwrap()
+    assert(same(body.as_slice(), "x".as_bytes()), "content")
+}
+
+#[test]
+fn tar_round_trips() {
+    let mut builder = tar::Builder::new()
+    builder.append_dir("dir", 493, 1700000000)
+    builder.append_file("dir/a.txt", "first\n".as_bytes(), 420, 1700000000)
+    builder.append_symlink("dir/link", "a.txt", 1700000000)
+    let bytes = builder.finish()
+    let archive = tar::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 3, "three entries")
+    assert(archive.entry(0).name == "dir/", "the directory")
+    assert(archive.entry(1).name == "dir/a.txt", "the file")
+    assert(archive.entry(1).size == 6, "size")
+    assert(archive.entry(1).mode == 420, "mode")
+    assert(archive.entry(2).link == "a.txt", "the link target")
+    let body = archive.read(1)
+    assert(same(body.as_slice(), "first\n".as_bytes()), "content")
+}
+
+#[test]
+fn tar_reads_a_tar_cf_fixture() {
+    let bytes = fs::read("tests/fixtures/archive.tar").unwrap()
+    let archive = tar::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 3, "three entries")
+    let mut found = false
+    let mut i = 0
+    while i < archive.len() {
+        if archive.entry(i).name == "src/second.txt" {
+            found = true
+            let body = archive.read(i)
+            assert(same(body.as_slice(), "second file\n".as_bytes()), "content")
+        }
+        i += 1
+    }
+    assert(found, "src/second.txt")
+}
+
+#[test]
+fn a_long_name_gets_a_pax_header() {
+    let mut name = String::new()
+    for i in 0..20 {
+        name.push_str("directory/")
+    }
+    name.push_str("file.txt")
+    let mut builder = tar::Builder::new()
+    builder.append_file(&name, "long\n".as_bytes(), 420, 0)
+    let bytes = builder.finish()
+    let archive = tar::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 1, "one entry")
+    let found = archive.entry(0).name.clone()
+    assert(found == name, &found)
+    let body = archive.read(0)
+    assert(same(body.as_slice(), "long\n".as_bytes()), "content")
+}
+
+#[test]
+fn tar_keeps_a_long_non_ascii_name_and_a_long_link_target() {
+    let mut name = "a".to_string()
+    let mut target = String::new()
+    for i in 0..60 {
+        name.push('é')
+    }
+    for i in 0..150 {
+        target.push('t')
+    }
+    target.push('é')
+    let mut builder = tar::Builder::new()
+    builder.append_file(&name, "x".as_bytes(), 420, 0)
+    builder.append_symlink(&name, &target, 0)
+    let bytes = builder.finish()
+    let archive = tar::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 2, "two entries")
+    assert(archive.entry(0).name == name, "the file name")
+    assert(archive.entry(1).name == name, "the link name")
+    assert(archive.entry(1).link == target, "the whole target")
+}
+
+#[test]
+fn safe_link_targets_stay_inside_the_root() {
+    assert(zip::safe_link_target("d/l", "a.txt").unwrap() == "d/a.txt", "sibling")
+    assert(zip::safe_link_target("d/l", "../a").unwrap() == "a", "up one")
+    assert(tar::safe_link_target("l", "x/./y").unwrap() == "x/y", "normalized")
+    assert(zip::safe_link_target("l", "/etc").is_none(), "absolute")
+    assert(zip::safe_link_target("l", "../etc").is_none(), "climbs out")
+    assert(zip::safe_link_target("d/l", "../../etc").is_none(), "climbs out deeper")
+    assert(zip::safe_link_target("l", "C:/x").is_none(), "drive")
+    assert(zip::safe_link_target("l", "a\\b").is_none(), "backslash")
+    assert(zip::safe_link_target("l", "").is_none(), "empty")
+}
+
+#[test]
+fn safe_names_refuse_escapes() {
+    assert(zip::safe_relative_name("a/b.txt").unwrap() == "a/b.txt", "plain")
+    assert(zip::safe_relative_name("./a//b.txt").unwrap() == "a/b.txt", "normalized")
+    if let Some(_) = zip::safe_relative_name("../etc/passwd") {
+        assert(false, "`..` must be refused")
+    }
+    if let Some(_) = zip::safe_relative_name("/etc/passwd") {
+        assert(false, "an absolute path must be refused")
+    }
+    if let Some(_) = zip::safe_relative_name("a\\b") {
+        assert(false, "a backslash must be refused")
+    }
+    assert(tar::safe_relative_name("a/b.txt").unwrap() == "a/b.txt", "tar agrees")
+}
+
+/// A xorshift64 step.
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    *state = x
+    x
+}
+
+/// A small zip: one stored and one deflated entry.
+fn small_zip(zip64: bool) -> Vec<u8> {
+    let mut writer = zip::Writer::new()
+    writer.force_zip64(zip64)
+    writer.start_file("a.txt", zip::Method::Stored, 1700000000).unwrap()
+    writer.write("stored\n".as_bytes()).unwrap()
+    writer.start_file("b.txt", zip::Method::Deflated, 1700000000).unwrap()
+    for i in 0..20 {
+        writer.write("deflated again\n".as_bytes()).unwrap()
+    }
+    writer.finish().unwrap().into_vec()
+}
+
+fn put16(bytes: &mut Vec<u8>, at: usize, value: u32) {
+    bytes[at] = value as u8
+    bytes[at + 1] = (value >> 8) as u8
+}
+
+fn put64(bytes: &mut Vec<u8>, at: usize, value: u64) {
+    for i in 0..8 {
+        bytes[at + i] = (value >> (i * 8) as u32) as u8
+    }
+}
+
+/// Where the first central directory record of a non-ZIP64 archive starts.
+fn central(bytes: &[u8]) -> usize {
+    let end = bytes.len() - 22
+    let mut at: usize = 0
+    for i in 0..4 {
+        at |= (bytes[end + 16 + i] as usize) << (i * 8) as u32
+    }
+    at
+}
+
+fn zip_refused(bytes: &[u8]) -> bool {
+    match zip::Archive::new(bytes) {
+        Ok(archive) => {
+            let mut refused = false
+            let mut i = 0
+            while i < archive.len() {
+                if archive.read(i, 65536).is_err() {
+                    refused = true
+                }
+                i += 1
+            }
+            refused
+        }
+        Err(_) => {
+            true
+        }
+    }
+}
+
+#[test]
+fn zip_bounds_checks_the_extra_field() {
+    let mut bytes = small_zip(false)
+    let at = central(bytes.as_slice())
+    put16(&mut bytes, at + 30, 65535)
+    assert(zip_refused(bytes.as_slice()), "an extra field past the end")
+}
+
+#[test]
+fn zip64_offsets_do_not_overflow() {
+    let valid = small_zip(true)
+    let end = valid.len() - 22
+    let mut locator = valid.clone()
+    put64(&mut locator, end - 20 + 8, 18446744073709551615)
+    assert(zip_refused(locator.as_slice()), "a record offset at u64::MAX")
+    let record = valid.len() - 22 - 20 - 56
+    let mut offset = valid.clone()
+    put64(&mut offset, record + 48, 18446744073709551615)
+    assert(zip_refused(offset.as_slice()), "a directory offset at u64::MAX")
+    let mut size = valid.clone()
+    put64(&mut size, record + 40, 18446744073709551615)
+    assert(zip_refused(size.as_slice()), "a directory size at u64::MAX")
+    let mut count = valid.clone()
+    put64(&mut count, record + 32, 18446744073709551615)
+    let _ = zip::Archive::new(count.as_slice())
+}
+
+#[test]
+fn zip_refuses_encryption_and_unknown_methods() {
+    let valid = small_zip(false)
+    let at = central(valid.as_slice())
+    let mut encrypted = valid.clone()
+    encrypted[at + 8] = encrypted[at + 8] | 1
+    assert(zip_refused(encrypted.as_slice()), "the encrypted flag")
+    let mut bzip2 = valid.clone()
+    put16(&mut bzip2, at + 10, 12)
+    assert(zip_refused(bzip2.as_slice()), "method 12")
+    assert(!zip_refused(valid.as_slice()), "the original")
+}
+
+#[test]
+fn safe_names_refuse_drive_prefixes() {
+    assert(zip::safe_relative_name("C:/Windows/x").is_none(), "C:/")
+    assert(zip::safe_relative_name("c:x").is_none(), "c:")
+    assert(zip::safe_relative_name("./C:/x").is_none(), "after ./")
+    assert(zip::safe_relative_name("a/c:x").unwrap() == "a/c:x", "not a prefix")
+}
+
+#[test]
+fn hostile_zips_never_panic() {
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 200) as usize
+        let mut bytes = Vec::new()
+        for i in 0..length {
+            bytes.push(next(&mut state) as u8)
+        }
+        // Half the time, end with an end-of-central-directory signature.
+        if (next(&mut state) & 1) == 0 && length >= 22 {
+            bytes[length - 22] = 80
+            bytes[length - 21] = 75
+            bytes[length - 20] = 5
+            bytes[length - 19] = 6
+        }
+        let _ = zip_refused(bytes.as_slice())
+        round += 1
+    }
+    let plain = small_zip(false)
+    let wide = small_zip(true)
+    round = 0
+    while round < 3000 {
+        let mut bytes = if (round as u64 & 1) == 0 {
+            plain.clone()
+        } else {
+            wide.clone()
+        }
+        for k in 0..3 {
+            let at = (next(&mut state) % bytes.len() as u64) as usize
+            bytes[at] = next(&mut state) as u8
+        }
+        let _ = zip_refused(bytes.as_slice())
+        round += 1
+    }
+}
+
+/// Rewrite the checksum of the tar header at `at` after editing it.
+fn reseal(bytes: &mut Vec<u8>, at: usize) {
+    let mut i = 0
+    while i < 8 {
+        bytes[at + 148 + i] = 32
+        i += 1
+    }
+    let mut sum: u64 = 0
+    i = 0
+    while i < 512 {
+        sum += bytes[at + i] as u64
+        i += 1
+    }
+    i = 0
+    while i < 6 {
+        bytes[at + 153 - i] = intrinsics::int_wrapping_add(48, (sum % 8) as u8)
+        sum /= 8
+        i += 1
+    }
+    bytes[at + 154] = 0
+}
+
+fn tar_refused(bytes: &[u8]) -> bool {
+    match tar::Archive::new(bytes) {
+        Ok(_) => {
+            false
+        }
+        Err(_) => {
+            true
+        }
+    }
+}
+
+#[test]
+fn tar_checks_the_checksum_and_the_magic() {
+    let mut builder = tar::Builder::new()
+    builder.append_file("a.txt", "a\n".as_bytes(), 420, 0)
+    let bytes = builder.finish()
+    let mut flipped = bytes.clone()
+    flipped[0] = 98
+    assert(tar_refused(flipped.as_slice()), "a wrong checksum")
+    reseal(&mut flipped, 0)
+    assert(!tar_refused(flipped.as_slice()), "a resealed header")
+    let mut magic = bytes.clone()
+    magic[257] = 120
+    reseal(&mut magic, 0)
+    assert(tar_refused(magic.as_slice()), "a wrong magic")
+    // GNU tar writes `ustar  \0`, and some writers sum the bytes as signed.
+    let mut gnu = bytes.clone()
+    gnu[262] = 32
+    gnu[263] = 32
+    gnu[264] = 0
+    reseal(&mut gnu, 0)
+    assert(!tar_refused(gnu.as_slice()), "the GNU magic")
+    let mut signed = bytes.clone()
+    signed[100] = 200
+    reseal(&mut signed, 0)
+    let mut sum: i64 = 0
+    let mut i = 0
+    while i < 512 {
+        let byte = if i >= 148 && i < 156 {
+            32
+        } else {
+            signed[i]
+        }
+        sum += byte as i8 as i64
+        i += 1
+    }
+    i = 0
+    while i < 6 {
+        signed[153 - i] = intrinsics::int_wrapping_add(48, (sum % 8) as u8)
+        sum /= 8
+        i += 1
+    }
+    assert(!tar_refused(signed.as_slice()), "a signed sum")
+}
+
+#[test]
+fn tar_reads_a_base_256_size() {
+    // The data is itself a valid header: read as size 0, it would inject an entry.
+    let mut inner = tar::Builder::new()
+    inner.append_file("injected", "".as_bytes(), 420, 0)
+    let payload = inner.finish()
+    let mut builder = tar::Builder::new()
+    builder.append_file("a.bin", payload.slice(0, 512), 420, 0)
+    let mut bytes = builder.finish()
+    for i in 0..12 {
+        bytes[124 + i] = 0
+    }
+    bytes[124] = 128
+    bytes[134] = 2
+    reseal(&mut bytes, 0)
+    let archive = tar::Archive::new(bytes.as_slice()).unwrap()
+    assert(archive.len() == 1, "one entry")
+    assert(archive.entry(0).size == 512, "the base-256 size")
+    // A negative or huge base-256 size is refused.
+    bytes[124] = 255
+    reseal(&mut bytes, 0)
+    assert(tar_refused(bytes.as_slice()), "a negative size")
+    bytes[124] = 128
+    bytes[125] = 255
+    reseal(&mut bytes, 0)
+    assert(tar_refused(bytes.as_slice()), "a huge size")
+}
+
+/// A tar with one pax header holding `record`, then one file.
+fn pax_archive(record: &str) -> Vec<u8> {
+    let mut builder = tar::Builder::new()
+    let mut name = String::new()
+    let mut i = 0
+    while i < 11 {
+        name.push_str("0123456789")
+        i += 1
+    }
+    builder.append_file(&name, "x".as_bytes(), 420, 0)
+    let mut bytes = builder.finish()
+    // Replace the pax body (one block after the first header) with `record`.
+    let body = record.as_bytes()
+    i = 0
+    while i < 512 {
+        bytes[512 + i] = if i < body.len() {
+            body[i]
+        } else {
+            0
+        }
+        i += 1
+    }
+    let mut size = body.len()
+    i = 0
+    while i < 11 {
+        bytes[134 - i] = intrinsics::int_wrapping_add(48, (size % 8) as u8)
+        size /= 8
+        i += 1
+    }
+    reseal(&mut bytes, 0)
+    bytes
+}
+
+#[test]
+fn tar_pax_numbers_do_not_overflow() {
+    assert(
+        tar_refused(pax_archive("99999999999999999999999 path=x\n").as_slice()),
+        "a huge record length",
+    )
+    assert(
+        tar_refused(pax_archive("35 size=99999999999999999999999999\n").as_slice()),
+        "a huge size",
+    )
+    assert(
+        tar_refused(pax_archive("28 size=9223372036854775807\n").as_slice()),
+        "a size that overflows the offset",
+    )
+    let good = pax_archive("12 path=abc\n")
+    let archive = tar::Archive::new(good.as_slice()).unwrap()
+    assert(archive.entry(0).name == "abc", "the pax path")
+}
+
+#[test]
+fn hostile_tars_never_panic() {
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 1600) as usize
+        let mut bytes = Vec::new()
+        for i in 0..length {
+            bytes.push(next(&mut state) as u8)
+        }
+        let _ = tar::Archive::new(bytes.as_slice())
+        round += 1
+    }
+    let mut builder = tar::Builder::new()
+    let mut name = String::new()
+    for i in 0..12 {
+        name.push_str("directory/")
+    }
+    builder.append_file(&name, "first\n".as_bytes(), 420, 0)
+    builder.append_symlink("link", "a.txt", 0)
+    let valid = builder.finish()
+    round = 0
+    while round < 3000 {
+        let mut bytes = valid.clone()
+        let at = (next(&mut state) % valid.len() as u64) as usize
+        bytes[at] = next(&mut state) as u8
+        // Reseal so the mutation reaches the fields, not just the checksum.
+        reseal(&mut bytes, at / 512 * 512)
+        if let Ok(archive) = tar::Archive::new(bytes.as_slice()) {
+            let mut k = 0
+            while k < archive.len() {
+                let _ = archive.read(k)
+                k += 1
+            }
+        }
+        round += 1
+    }
+}
+
+/// A file read at offsets, as a server reads an archive it will not load.
+struct OnDisk {
+    file: fs::File
+    size: u64
+}
+
+impl ReadAt for OnDisk {
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Option<usize> {
+        match self.file.read_at(buffer, offset) {
+            Ok(count) => Some(count)
+            Err(_) => None
+        }
+    }
+}
+
+/// `bytes` written to `path` and opened for reads at offsets.
+fn on_disk(path: &str, bytes: &[u8]) -> OnDisk {
+    fs::write(path, bytes).unwrap()
+    OnDisk {
+        file: fs::File::open(path).unwrap(),
+        size: bytes.len() as u64,
+    }
+}
+
+/// `count` bytes that do not compress: longer than a chunk and a window, so
+/// a streamed read has to flush its window and drop its input on the way.
+fn noise(count: usize, seed: u32) -> Vec<u8> {
+    let mut out = Vec::new()
+    let mut state = seed
+    for i in 0..count {
+        state = intrinsics::int_wrapping_add(
+            intrinsics::int_wrapping_mul(state, 1664525),
+            1013904223,
+        )
+        out.push((state >> 24) as u8)
+    }
+    out
+}
+
+/// A `Write` that appends to a vector.
+struct Sink { out: Vec<u8> }
+
+impl io::Write for Sink {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.out.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+#[test]
+fn a_zip_on_disk_reads_as_the_one_in_memory() {
+    let big = noise(700000, 7)
+    let mut text = Vec::new()
+    for i in 0..40000 {
+        text.extend_from_slice("the same line again\n".as_bytes())
+    }
+    let mut writer = zip::Writer::new()
+    writer.start_file("stored.bin", zip::Method::Stored, 1700000000).unwrap()
+    writer.write(big.as_slice()).unwrap()
+    writer.start_file("noise.bin", zip::Method::Deflated, 1700000000).unwrap()
+    writer.write(big.as_slice()).unwrap()
+    writer.start_file("text.txt", zip::Method::Deflated, 1700000000).unwrap()
+    writer.write(text.as_slice()).unwrap()
+    let bytes = writer.finish().unwrap().into_vec()
+    let path = "/tmp/shiba-flate-ondisk.zip"
+    let archive = zip::Archive::from_reader(Box::new(on_disk(path, bytes.as_slice()))).unwrap()
+    assert(archive.len() == 3, "three entries")
+    assert(same(archive.read(0, 1000000).unwrap().as_slice(), big.as_slice()), "stored")
+    assert(same(archive.read(1, 1000000).unwrap().as_slice(), big.as_slice()), "deflated noise")
+    assert(same(archive.read(2, 1000000).unwrap().as_slice(), text.as_slice()), "deflated text")
+    let mut sink = Sink { out: Vec::new() }
+    assert(archive.extract(2, 1000000, &mut sink).unwrap() == text.len() as u64, "extracted length")
+    assert(same(sink.out.as_slice(), text.as_slice()), "extracted bytes")
+    assert(archive.read(2, 1000).is_err(), "a limit below the entry refuses it")
+    assert(archive.read(0, 1000).is_err(), "and a stored one")
+    let _ = fs::remove_file(path)
+}
+
+#[test]
+fn a_tar_on_disk_is_walked_within_its_budget() {
+    let big = noise(300000, 11)
+    let mut builder = tar::Builder::new()
+    builder.append_file("a/first.bin", big.as_slice(), 420, 1700000000)
+    builder.append_dir("a/dir", 493, 1700000000)
+    builder.append_file("a/second.txt", "second\n".as_bytes(), 420, 1700000000)
+    let bytes = builder.finish()
+    let path = "/tmp/shiba-flate-ondisk.tar"
+    let archive = tar::Archive::from_reader(
+        Box::new(on_disk(path, bytes.as_slice())),
+        1000000,
+    ).unwrap()
+    assert(archive.len() == 3, "three entries")
+    assert(same(archive.read(0).as_slice(), big.as_slice()), "the first entry")
+    assert(same(archive.read(2).as_slice(), "second\n".as_bytes()), "the last entry")
+    let mut sink = Sink { out: Vec::new() }
+    assert(archive.extract(0, &mut sink).unwrap() == 300000, "extracted length")
+    assert(same(sink.out.as_slice(), big.as_slice()), "extracted bytes")
+    match tar::Archive::from_reader(Box::new(on_disk(path, bytes.as_slice())), 100000) {
+        Ok(_) => assert(false, "a budget below the archive refuses it")
+        Err(why) => assert(why.message() == tar::BUDGET_REACHED, "and says so")
+    }
+    let _ = fs::remove_file(path)
+}
+
+#[test]
+fn gzip_on_disk_decompresses_as_it_does_in_memory() {
+    let mut plain = noise(500000, 3)
+    for i in 0..30000 {
+        plain.extend_from_slice("a line that repeats\n".as_bytes())
+    }
+    // Two members, as `cat a.gz b.gz` makes.
+    let mut bytes = gzip::compress(plain.as_slice(), 6)
+    bytes.extend_from_slice(gzip::compress("the second member\n".as_bytes(), 6).as_slice())
+    let whole = gzip::decompress(bytes.as_slice(), 4000000).unwrap()
+    let path = "/tmp/shiba-flate-ondisk.gz"
+    let disk = on_disk(path, bytes.as_slice())
+    let mut sink = Sink { out: Vec::new() }
+    assert(
+        gzip::decompress_from(&disk, 4000000, &mut sink).unwrap() == whole.len() as u64,
+        "length",
+    )
+    assert(same(sink.out.as_slice(), whole.as_slice()), "bytes")
+    let mut small = Sink { out: Vec::new() }
+    assert(gzip::decompress_from(&disk, 100000, &mut small).is_err(), "the limit refuses it")
+    let _ = fs::remove_file(path)
+}
+
+#[test]
+fn an_inflater_fed_in_pieces_forgets_what_it_has_decoded() {
+    let plain = noise(400000, 5)
+    let packed = pkg::deflate::deflate(plain.as_slice(), 6)
+    let mut inflater = pkg::Inflater::new(1000000)
+    let mut out = Vec::new()
+    let mut at = 0
+    while at < packed.len() {
+        let mut end = at + 1000
+        if end > packed.len() {
+            end = packed.len()
+        }
+        let _ = inflater.push(packed.slice(at, end), &mut out).unwrap()
+        at = end
+    }
+    assert(same(out.as_slice(), plain.as_slice()), "the bytes")
+    assert(inflater.consumed() == packed.len(), "and where the stream ended")
+}
+
+/// The entries of `archive` as (name, deflated?).
+fn methods(archive: &zip::Archive) -> Vec<bool> {
+    let mut found = Vec::new()
+    for i in 0..archive.len() {
+        found.push(
+            match archive.entry(i).method {
+                zip::Method::Deflated => true
+                zip::Method::Stored => false
+            },
+        )
+    }
+    found
+}
+
+/// An archive of three entries, written to `writer` with `step` bytes a call.
+fn three<W>(writer: &mut zip::Writer<W>, step: usize) where W: io::Write {
+    let mut text = Vec::new()
+    for i in 0..9000 {
+        text.extend_from_slice("the same line again\n".as_bytes())
+    }
+    let big = noise(150000, 3)
+    let parts: [(&str, &Vec<u8>); 3] = [("a.txt", &text), ("b.bin", &big), ("c.jpg", &text)]
+    for (name, body) in parts.iter() {
+        writer.start_file(name, zip::Method::Deflated, 1700000000).unwrap()
+        let mut at = 0
+        while at < body.len() {
+            let end = if at + step < body.len() {
+                at + step
+            } else {
+                body.len()
+            }
+            writer.write(body.slice(at, end)).unwrap()
+            at = end
+        }
+    }
+}
+
+#[test]
+fn a_streamed_archive_equals_the_buffered_one() {
+    let mut whole = zip::Writer::new()
+    three(&mut whole, 1000000)
+    let a = whole.finish().unwrap().into_vec()
+    let mut pieces = zip::Writer::new()
+    three(&mut pieces, 777)
+    let b = pieces.finish().unwrap().into_vec()
+    let mut streamed = zip::Writer::to(Sink { out: Vec::new() })
+    three(&mut streamed, 4096)
+    let c = streamed.finish().unwrap().out
+    assert(same(a.as_slice(), b.as_slice()), "one write against many")
+    assert(same(a.as_slice(), c.as_slice()), "in memory against a sink")
+    let archive = zip::Archive::new(a.as_slice()).unwrap()
+    assert_eq(archive.len(), 3)
+    assert(
+        methods(&archive) == vec![true, false, false],
+        "text deflates, noise and .jpg are stored",
+    )
+    assert_eq(archive.read(0, 1000000).unwrap().len(), 180000)
+    assert(same(archive.read(1, 1000000).unwrap().as_slice(), noise(150000, 3).as_slice()), "noise")
+}
+
+#[test]
+fn a_zip_streams_to_a_file() {
+    let path = "/tmp/shiba-flate-stream.zip"
+    let Ok(file) = fs::File::create(path) else {
+        return
+    }
+    let mut writer = zip::Writer::to(file)
+    three(&mut writer, 5000)
+    writer.force_zip64(false)
+    let _ = writer.finish().unwrap()
+    let bytes = fs::read(path).unwrap()
+    let mut memory = zip::Writer::new()
+    three(&mut memory, 5000)
+    assert(
+        same(bytes.as_slice(), memory.finish().unwrap().into_vec().as_slice()),
+        "file equals memory",
+    )
+    let _ = fs::remove_file(path)
+}
+
+#[test]
+fn zip64_entries_carry_data_descriptors_that_unzip_accepts() {
+    let mut writer = zip::Writer::new()
+    writer.force_zip64(true)
+    three(&mut writer, 30000)
+    writer.start_file_sized("dir/", zip::Method::Stored, 1700000000, 0).unwrap()
+    let bytes = writer.finish().unwrap().into_vec()
+    let archive = zip::Archive::new(bytes.as_slice()).unwrap()
+    assert_eq(archive.len(), 4)
+    assert_eq(archive.entry(0).size, 180000)
+    assert(archive.entry(3).is_dir, "a directory")
+    assert_eq(archive.entry(1).compressed, 150000)
+    let Ok(dir) = fs::TempDir::new() else {
+        return
+    }
+    let path = dir.path().join("zip64.zip")
+    if let Err(_) = fs::write(path.as_str(), bytes.as_slice()) {
+        return
+    }
+    let mut command = Command::new("unzip")
+    command.arg("-t")
+    command.arg(path.as_str())
+    if let Ok(output) = command.output() {
+        assert(output.status.success(), "unzip refused the ZIP64 archive")
+    }
+}
+
+#[test]
+fn a_finished_writer_refuses_more() {
+    let mut writer = zip::Writer::new()
+    writer.start_file("a", zip::Method::Stored, 0).unwrap()
+    writer.write("x".as_bytes()).unwrap()
+    writer.end_file().unwrap()
+    let _ = writer.finish().unwrap()
+    assert(writer.write("y".as_bytes()).is_err(), "no entry is open")
+    assert(writer.start_file("b", zip::Method::Stored, 0).is_err(), "the archive is finished")
+    assert(writer.finish().is_err(), "finished twice")
+}
+
+#[test]
+fn already_compressed_entries_are_stored_not_deflated() {
+    assert(zip::is_already_compressed("holiday.jpg"), "a jpeg")
+    assert(zip::is_already_compressed("backup.tar.gz"), "a gzip")
+    assert(zip::is_already_compressed("SHOUTING.ZIP"), "case does not matter")
+    assert(zip::is_already_compressed("a.b/c.mp4"), "the last component")
+    assert(!zip::is_already_compressed("notes.txt"), "text deflates")
+    assert(!zip::is_already_compressed("README"), "no extension is not evidence")
+    assert(!zip::is_already_compressed("a.jpg/README"), "a dot in a folder")
+    assert(!zip::is_already_compressed("scan.bmp"), "a bmp is raw")
+    assert(!zip::is_already_compressed("recording.wav"), "a wav is raw")
+}
+
+#[test]
+fn archive_names_cannot_break_out_of_the_header() {
+    assert_eq(zip::safe_archive_name("photos"), "photos.zip")
+    assert_eq(zip::safe_archive_name("photos.zip"), "photos.zip")
+    assert_eq(zip::safe_archive_name(""), "files.zip")
+    assert_eq(zip::safe_archive_name("   "), "files.zip")
+    assert_eq(zip::safe_archive_name("a\"b"), "ab.zip")
+    assert_eq(zip::safe_archive_name("a/b\\c"), "abc.zip")
+    assert_eq(zip::safe_archive_name("..."), "files.zip")
+    assert(zip::safe_archive_name(&"x".repeat(300)).len() <= 124, "a long name is cut")
+}
+
+#[test]
+fn a_name_too_long_for_its_field_is_refused() {
+    let mut writer = zip::Writer::new()
+    assert(writer.start_file(&"n".repeat(65536), zip::Method::Stored, 0).is_err(), "65536 bytes")
+    assert(writer.start_file(&"n".repeat(65535), zip::Method::Stored, 0).is_ok(), "65535 bytes")
+}
+
+#[test]
+fn exactly_65535_entries_get_zip64_end_records() {
+    let mut writer = zip::Writer::new()
+    for _ in 0..65535 {
+        writer.start_file("e", zip::Method::Stored, 0).unwrap()
+    }
+    let bytes = writer.finish().unwrap().into_vec()
+    let n = bytes.len()
+    // The ZIP64 locator (`PK\x06\x07`) sits right before the 22-byte end record.
+    assert(bytes.slice(n - 42, n - 38) == b"PK\x06\x07", "a ZIP64 locator")
+    assert_eq(zip::Archive::new(bytes.as_slice()).unwrap().len(), 65535)
+}

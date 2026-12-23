@@ -1,0 +1,14 @@
+//! windows: skip asserts a leading "/"; std::path has no Windows paths yet (is_absolute is Unix-only), current_exe itself returns C:...
+//! stdout:
+//! absolute true
+//! exists true
+//! exit: 0
+//! wasm: skip current_exe (env::current_exe is a P0007 stub on wasm32-wasip1)
+use std::env
+use std::fs
+
+fn main() {
+    let exe = env::current_exe().unwrap()
+    println("absolute {}", exe.as_str().starts_with("/"))
+    println("exists {}", fs::exists(&exe))
+}

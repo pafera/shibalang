@@ -1,0 +1,26 @@
+//! stdout:
+//! true
+//! true
+//! 18446744073709551615
+//! -9223372036854775808
+//! exit: 0
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+fn main() {
+    let mut h = KeyedHasher::new()
+    h.write_u8(1)
+    h.write_u8(2)
+    let mut same = KeyedHasher::new()
+    same.write_u8(1)
+    same.write_u8(2)
+    println("{}", h.finish() == same.finish())
+    let mut other = KeyedHasher::new()
+    other.write_u8(2)
+    other.write_u8(1)
+    println("{}", h.finish() != other.finish())
+    let widest: u64 = 18446744073709551615
+    println("{widest}")
+    let lowest: i64 = -9223372036854775807 - 1
+    println("{lowest}")
+}

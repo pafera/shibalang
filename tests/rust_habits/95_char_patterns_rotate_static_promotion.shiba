@@ -1,0 +1,65 @@
+//! stdout:
+//! [] [9] 7 [1, 2]
+//! Some(1) Some(10) Some(7)
+//! ["a", "bé", "cé", "", "d"]
+//! [",,d", ",c", "a,b"]
+//! ["a", "bé,cé,,d"] Some(("a,b", ",cé,,d"))
+//! Some(("a,bé,cé,", "d")) 2
+//! true true false
+//! "a,bé,cé,," "xé"
+//! Some(0)
+//! None
+//! [3, 4, 5, 6, 7, 8, 9, 0, 1, 2]
+//! [6, 7, 8, 9, 0, 1, 2, 3, 4, 5]
+//! [6, 7, 8, 9, 0, 1, 2, 3, 4, 5]
+//! []
+//! exit: 0
+
+struct S {
+    v: Vec<u8>,
+}
+
+const K: u32 = 7;
+const XS: [u8; 2] = [1, 2];
+
+impl S {
+    fn bytes(&self, empty: bool) -> &[u8] {
+        if empty {
+            return &[];
+        }
+        &self.v
+    }
+    fn konst(&self) -> &u32 {
+        &K
+    }
+}
+
+fn table() -> &'static [u8] {
+    &XS
+}
+
+fn main() {
+    let s = S { v: vec![9] };
+    println!("{:?} {:?} {} {:?}", s.bytes(true), s.bytes(false), s.konst(), table());
+    let t = "a,bé,cé,,d";
+    println!("{:?} {:?} {:?}", t.find(','), t.rfind(','), t.rfind('é'));
+    println!("{:?}", t.split(',').collect::<Vec<_>>());
+    println!("{:?}", t.rsplit('é').collect::<Vec<_>>());
+    println!("{:?} {:?}", t.splitn(2, ',').collect::<Vec<_>>(), t.split_once('é'));
+    println!("{:?} {:?}", t.rsplit_once(','), t.matches('é').count());
+    println!("{} {} {}", t.starts_with('a'), t.ends_with('d'), t.ends_with('é'));
+    println!("{:?} {:?}", t.trim_end_matches('d'), "ééxé".trim_start_matches('é'));
+    println!("{:?}", "x".rfind('x'));
+    println!("{:?}", "".rfind('x'));
+    let mut v: Vec<u32> = (0..10).collect();
+    v.rotate_left(3);
+    println!("{:?}", v);
+    v.rotate_right(7);
+    println!("{:?}", v);
+    v.rotate_left(0);
+    v.rotate_left(10);
+    println!("{:?}", v);
+    let mut e: Vec<u8> = Vec::new();
+    e.rotate_left(0);
+    println!("{:?}", e);
+}

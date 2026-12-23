@@ -1,0 +1,17 @@
+// `impl` cannot add items to a type this package does not define.
+impl Vec<i64> {
+//~ E0725 2:6
+    fn nope() {}
+}
+
+impl (i64, i64) {
+//~ E0725 7:6
+    fn nope() {}
+}
+
+impl i64 {
+//~ E0725 12:6
+    fn nope() {}
+}
+
+fn main() {}

@@ -1,0 +1,69 @@
+//! stdout:
+//! be [18, 52, 86, 120]
+//! le [120, 86, 52, 18]
+//! swap 2018915346
+//! to_be 2018915346
+//! roundtrips ok
+//! exit: 0
+// Byte-order conversions: known bytes, then a round trip of every type at its
+// minimum, maximum and a mixed value.
+
+fn main() {
+    let x: u32 = 0x12345678
+    println("be {:?}", x.to_be_bytes())
+    println("le {:?}", x.to_le_bytes())
+    println("swap {}", x.swap_bytes())
+    println("to_be {}", x.to_be())
+    let mut ok = true
+    for v in [i8::MIN, i8::MAX, -0x21i8] {
+        ok = ok && i8::from_be_bytes(v.to_be_bytes()) == v && i8::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && i8::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && i8::from_be(v.to_be()) == v
+    }
+    for v in [u8::MIN, u8::MAX, 0xa5u8] {
+        ok = ok && u8::from_be_bytes(v.to_be_bytes()) == v && u8::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && u8::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && u8::from_be(v.to_be()) == v
+    }
+    for v in [i16::MIN, i16::MAX, -0x1234i16] {
+        ok = ok && i16::from_be_bytes(v.to_be_bytes()) == v && i16::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && i16::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && i16::from_be(v.to_be()) == v
+    }
+    for v in [u16::MIN, u16::MAX, 0xa1b2u16] {
+        ok = ok && u16::from_be_bytes(v.to_be_bytes()) == v && u16::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && u16::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && u16::from_be(v.to_be()) == v
+    }
+    for v in [i32::MIN, i32::MAX, -0x12345678i32] {
+        ok = ok && i32::from_be_bytes(v.to_be_bytes()) == v && i32::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && i32::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && i32::from_be(v.to_be()) == v
+    }
+    for v in [u32::MIN, u32::MAX, 0xa1b2c3d4u32] {
+        ok = ok && u32::from_be_bytes(v.to_be_bytes()) == v && u32::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && u32::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && u32::from_be(v.to_be()) == v
+    }
+    for v in [i64::MIN, i64::MAX, -0x123456789abcdefi64] {
+        ok = ok && i64::from_be_bytes(v.to_be_bytes()) == v && i64::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && i64::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && i64::from_be(v.to_be()) == v
+    }
+    for v in [u64::MIN, u64::MAX, 0xa1b2c3d4e5f60718u64] {
+        ok = ok && u64::from_be_bytes(v.to_be_bytes()) == v && u64::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && u64::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && u64::from_be(v.to_be()) == v
+    }
+    for v in [isize::MIN, isize::MAX, -0x12345678isize] {
+        ok = ok && isize::from_be_bytes(v.to_be_bytes()) == v && isize::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && isize::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && isize::from_be(v.to_be()) == v
+    }
+    for v in [usize::MIN, usize::MAX, 0xa1b2c3d4usize] {
+        ok = ok && usize::from_be_bytes(v.to_be_bytes()) == v && usize::from_le_bytes(v.to_le_bytes()) == v
+        ok = ok && usize::from_ne_bytes(v.to_ne_bytes()) == v && v.swap_bytes().swap_bytes() == v
+        ok = ok && usize::from_be(v.to_be()) == v
+    }
+    println("roundtrips {}", if ok { "ok" } else { "FAIL" })
+}

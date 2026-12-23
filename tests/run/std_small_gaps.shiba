@@ -1,0 +1,54 @@
+//! windows: skip asserts target_os/family unix and process::kill with signals
+//! stdout:
+//! os ok arch ok family ok
+//! cfg true true true
+//! ctime true true
+//! try_send true full true gone true
+//! kill true true true
+//! kinds true
+//! exit: 0
+//! wasm: skip signals (process::kill is a P0007 stub on wasm32-wasip1)
+use std::env::consts
+use std::fs
+use std::io
+use std::process
+use std::sync
+
+fn main() {
+    let os = consts::OS == "macos" || consts::OS == "linux"
+    let arch = consts::ARCH == "aarch64" || consts::ARCH == "x86_64"
+    println(
+        "os {} arch {} family {}",
+        if os { "ok" } else { consts::OS },
+        if arch { "ok" } else { consts::ARCH },
+        if consts::FAMILY == "unix" { "ok" } else { consts::FAMILY },
+    )
+    let here = cfg!(any(target_os = "macos", target_os = "linux"))
+    let not_wasm = cfg!(not(target_arch = "wasm32"))
+    println("cfg {here} {not_wasm} {}", cfg!(all(unix, not(windows))))
+
+    let meta = fs::metadata("/").unwrap()
+    let changed = meta.changed().duration_since_epoch().as_secs() as i64 == meta.ctime()
+    println("ctime {} {changed}", meta.ctime() > 0)
+
+    let (tx, rx) = sync::sync_channel::<i32>(1)
+    let first = tx.try_send(1).is_ok()
+    let full = match tx.try_send(2) {
+        Err(why) => why.is_full() && why.into_inner() == 2
+        Ok(_) => false
+    }
+    drop(rx)
+    let gone = match tx.try_send(3) {
+        Err(why) => !why.is_full()
+        Ok(_) => false
+    }
+    println("try_send {first} full {full} gone {gone}")
+
+    let own = process::kill(process::id() as u32, 0).is_ok()
+    let zero = process::kill(0, 0).is_err()
+    let none = process::kill_group(2147483000, 0).is_err()
+    println("kill {own} {zero} {none}")
+
+    let seek = io::Error::from_raw_os_error(29)
+    println("kinds {}", seek.kind() == io::ErrorKind::NotSeekable)
+}

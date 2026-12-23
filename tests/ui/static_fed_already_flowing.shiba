@@ -1,0 +1,16 @@
+// An argument the callee's signature already lends its result (here
+// through a bound linking `T` and `R`) and that a closure returning its
+// parameter is fed is still checked against a `'static` destination.
+trait Tag<X> {}
+
+impl<X> Tag<X> for &str {}
+
+fn apply<T, R, F>(x: T, f: F) -> R where F: FnOnce(T) -> R, T: Tag<R> {
+    f(x)
+}
+
+fn main() {
+    let s = format("secret-{}", 42)
+    let r: Option<&'static str> = apply(s.as_str(), fn(x) { Some(x) }) //~ E0805 14:35
+    println("{r:?}")
+}

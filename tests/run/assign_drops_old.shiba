@@ -1,0 +1,98 @@
+//! stdout:
+//! drop 1
+//! through a reference
+//! drop 3
+//! a field through a reference
+//! drop 5
+//! a nested field
+//! drop 7
+//! an element of a vector
+//! drop 9
+//! a field of a box
+//! drop 11
+//! a generic place
+//! drop 13
+//! an element of an array
+//! drop 15
+//! a method on self
+//! end
+//! drop 16
+//! drop 14
+//! drop 20
+//! drop 12
+//! drop 10
+//! drop 8
+//! drop 6
+//! drop 4
+//! drop 2
+//! exit: 0
+// An assignment drops the value its place held, also when the place is
+// behind a reference, a `Box` or an index.
+struct Noisy {
+    id: i32
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct Holder {
+    one: Noisy
+}
+
+impl Holder {
+    fn renew(&mut self, id: i32) {
+        self.one = Noisy { id: id }
+    }
+}
+
+struct Outer {
+    inner: Holder
+}
+
+fn through_ref(slot: &mut Noisy) {
+    *slot = Noisy { id: 2 }
+}
+
+fn field(holder: &mut Holder) {
+    holder.one = Noisy { id: 4 }
+}
+
+fn nested(outer: &mut Outer) {
+    outer.inner.one = Noisy { id: 6 }
+}
+
+fn put<T>(slot: &mut T, value: T) {
+    *slot = value
+}
+
+fn main() {
+    let mut a = Noisy { id: 1 }
+    through_ref(&mut a)
+    println("through a reference")
+    let mut holder = Holder { one: Noisy { id: 3 } }
+    field(&mut holder)
+    println("a field through a reference")
+    let mut outer = Outer { inner: Holder { one: Noisy { id: 5 } } }
+    nested(&mut outer)
+    println("a nested field")
+    let mut items = Vec::new()
+    items.push(Noisy { id: 7 })
+    items[0] = Noisy { id: 8 }
+    println("an element of a vector")
+    let mut boxed = Box::new(Holder { one: Noisy { id: 9 } })
+    boxed.one = Noisy { id: 10 }
+    println("a field of a box")
+    let mut generic = Noisy { id: 11 }
+    put(&mut generic, Noisy { id: 12 })
+    println("a generic place")
+    let mut pair = [Noisy { id: 13 }, Noisy { id: 20 }]
+    pair[0] = Noisy { id: 14 }
+    println("an element of an array")
+    let mut method = Holder { one: Noisy { id: 15 } }
+    method.renew(16)
+    println("a method on self")
+    println("end")
+}

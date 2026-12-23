@@ -1,0 +1,14 @@
+// `assert_eq(a, b, m, x)` with a non-literal template says what it
+// takes; `s == arc` says which side to deref. `assert(c)` alone is canonical.
+use std::sync::Arc
+
+fn main() {
+    let x = 3
+    assert(x > 2)
+    let why: String = "because"
+    assert_eq(x, 3, why, 1) //~ E0713 9:21
+    let s: String = "a"
+    let a = Arc::new(String::from("a"))
+    println("{}", s == a) //~ E0715 12:19
+    //~ note: deref the right operand (`a == *b`)
+}

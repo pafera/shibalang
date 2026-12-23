@@ -1,0 +1,26 @@
+// A length or const argument that overflows its type, or whose
+// literals have a type that is not inferred here, has no value.
+struct Small<const N: u8> {
+    x: i32
+}
+
+fn a(_a: [u8; 2 - 3 + 4]) {}
+//~ E0703 7:15
+
+fn b(_s: Small<{ 200 + 100 - 200 }>) {}
+//~ E0202 10:18
+
+fn c(
+    _a: [u8; {
+        let x = 255
+        let _y: u8 = x
+        (x + 1) as usize
+    }]
+) {}
+//~ E0703 14:14
+
+fn d(_a: [u8; if true { 2 } else { "x" }], _b: [u8; [1, "a"].len()]) {}
+//~ E0703 22:15
+//~ E0703 22:53
+
+fn main() {}

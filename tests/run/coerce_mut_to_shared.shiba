@@ -1,0 +1,32 @@
+//! stdout:
+//! 5
+//! 6
+//! 5
+//! 6
+//! 9
+//! 6
+
+fn get(x: &i64) -> i64 {
+    *x
+}
+
+fn len_of(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    let mut n = 5
+    let r = &mut n
+    println(format("{}", get(r)))
+    *r = 6
+    println(format("{}", get(r)))
+    let mut s = String::from("hello")
+    let ms = &mut s
+    println(format("{}", len_of(ms)))
+    ms.push_str("!")
+    println(format("{}", len_of(ms)))
+    let mut bx = Box::new(9)
+    let rb = &mut bx
+    println(format("{}", get(rb)))
+    println(format("{}", get(&mut n)))
+}

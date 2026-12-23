@@ -1,0 +1,125 @@
+# What each crate becomes (docs/design/importer.md §6). Keys are Cargo package names.
+#
+# to       the module its `items` are in; without it nothing is rewritten
+# items    a path of the crate = the path under `to`; a macro ends in `!`
+# plain    items whose generic arguments go, since the new type has none
+# changed  items also rewritten whose signature differs: every old use is a
+#          type error. The text is for the port.
+# differs  what compiles and behaves differently
+# without  the same, when the crate lacks this feature
+# package  the bundled package to use
+# drop     attributes and derives with no meaning here
+# advice   what to do about it
+# api      what of `std` to show the signatures of
+
+[serde_json]
+to = "std::json"
+plain = ["Map", "map::Map"]
+drop = []
+differs = "JSON: `remove` keeps the rest of an object in order; `1 == 1.0`; `0.1f32` prints `0.1`; NaN is not null; `{:#}` is compact; typed reads accept a field twice; error texts differ"
+
+[serde_json.without]
+preserve_order = "JSON objects keep insertion order; serde_json sorted their keys"
+
+[serde_json.items]
+"Value" = "Value"
+"value::Value" = "Value"
+"Map" = "Object"
+"map::Map" = "Object"
+"Number" = "Number"
+"Error" = "JsonError"
+"error::Error" = "JsonError"
+"from_str" = "from_str"
+"json" = "json!"
+
+[serde_json.changed]
+"to_string" = { to = "to_string", text = "returns a `String`, not a `Result`" }
+"to_string_pretty" = { to = "to_string_pretty", text = "returns a `String`, not a `Result`" }
+"to_value" = { to = "to_value", text = "takes `&T` and returns a `Value`, not a `Result`" }
+"from_value" = { to = "from_value", text = "takes `&Value`" }
+
+[serde]
+to = "std::json"
+advice = "`#[derive(Serialize, Deserialize)]` needs no import; `#[serde(..)]` is `#[json(..)]`"
+
+[serde.items]
+"Serialize" = "Serialize"
+"Deserialize" = "Deserialize"
+"de::DeserializeOwned" = "Deserialize"
+
+[tempfile]
+advice = "`std::fs::TempDir` and `std::fs::NamedTempFile`"
+api = ["std::fs::TempDir", "std::fs::NamedTempFile"]
+
+[tungstenite]
+package = "http"
+advice = "its `ws` module"
+
+[rand]
+advice = "`std::random`: free functions, integer ranges"
+api = ["std::random"]
+
+[regex]
+package = "regex"
+
+[toml]
+package = "toml"
+
+[sha2]
+package = "digest"
+
+[base64]
+package = "encoding"
+advice = "its `base64` module"
+
+[zip]
+package = "flate"
+
+[uuid]
+package = "uuid"
+
+[url]
+package = "url"
+
+[csv]
+package = "csv"
+
+[rusqlite]
+package = "sqlite"
+
+[keyring-core]
+package = "keyring"
+
+[tracing]
+package = "log"
+
+[log]
+package = "log"
+
+[tokio]
+advice = "no async: `spawn` is `std::thread::spawn`, `sync` is `std::sync` (with `mpsc`), `net` is `std::net`, `time::sleep` is `std::thread::sleep`; `select!` and `join!` need threads and a channel"
+
+[futures]
+advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
+
+[dirs]
+advice = "`std::env` has them"
+api = ["std::env::home_dir", "std::env::config_dir", "std::env::cache_dir"]
+
+[anyhow]
+advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Err(..)`"
+
+[thiserror]
+advice = "write `impl Display` and `impl Error` for the enum, and `From` for each `#[from]`"
+
+[tauri]
+package = "webview"
+drop = ["command"]
+advice = "decide first: the front end calls these functions through Tauri's IPC, and `webview` has its own"
+
+[specta]
+drop = ["specta", "Type"]
+advice = "it wrote the TypeScript bindings; keep the ones there are, or write them by hand"
+
+[libc]
+advice = "`std::libc`, or an `extern \"C\"` block"

@@ -1,0 +1,12 @@
+//! stdout:
+//! borrowed
+//! exit: 134
+use std::cell::RefCell
+
+fn main() {
+    let shared = RefCell::new(1)
+    let reader = shared.borrow()
+    println("borrowed")
+    let writer = shared.borrow_mut() //~ P0003
+    println("unreachable")
+}

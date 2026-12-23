@@ -1,0 +1,107 @@
+// `W0011` `lock_guard_across_wait`: a lock guard bound with `let` lives
+// to the end of its block, as in Rust, so a wait after it holds the lock for
+// as long as the far side needs it. No fix: the rewrite moves statements into
+// a block, and guessing where the block ends would drop a value the caller
+// reads.
+use std::process::Command
+use std::sync::Mutex
+use std::sync::Notify
+use std::sync::mpsc
+use std::thread
+use std::time::Duration
+
+fn second_lock() {
+    let m = Mutex::new(0)
+    let g = m.lock()
+    println("{}", *g)
+    let again = m.lock()
+//~ W0011 17:17
+    println("{}", *again)
+}
+
+fn channel_recv() {
+    let m = Mutex::new(0)
+    let (_tx, rx) = mpsc::channel::<i32>()
+    let g = m.lock()
+    println("{}", *g)
+    let _ = rx.recv()
+//~ W0011 27:13
+}
+
+fn notify_wait() {
+    let m = Mutex::new(0)
+    let n = Notify::new()
+    let g = m.lock()
+    println("{}", *g)
+    n.notified_timeout(Duration::from_millis(1))
+//~ W0011 36:5
+}
+
+fn sleeps() {
+    let m = Mutex::new(0)
+    let g = m.lock()
+    println("{}", *g)
+    thread::sleep(Duration::from_millis(1))
+//~ W0011 44:5
+}
+
+fn spawns() {
+    let m = Mutex::new(0)
+    let g = m.lock()
+    println("{}", *g)
+    let _ = Command::new("/bin/true").spawn()
+//~ W0011 52:13
+}
+
+// Not flagged: the guard is scoped by hand.
+fn scoped() {
+    let m = Mutex::new(0)
+    {
+        let g = m.lock()
+        println("{}", *g)
+    }
+    let again = m.lock()
+    println("{}", *again)
+}
+
+// Not flagged: `drop` ends the guard before the wait.
+fn dropped() {
+    let m = Mutex::new(0)
+    let g = m.lock()
+    println("{}", *g)
+    std::mem::drop(g)
+    let again = m.lock()
+    println("{}", *again)
+}
+
+// Not flagged: two different mutexes in sequence hold no shared lock.
+fn two_mutexes() {
+    let a = Mutex::new(0)
+    let b = Mutex::new(1)
+    let ga = a.lock()
+    println("{}", *ga)
+    let gb = b.lock()
+    println("{}", *gb)
+    std::mem::drop(ga)
+    std::mem::drop(gb)
+}
+
+// Not flagged: the guard is bound after the wait.
+fn after() {
+    let m = Mutex::new(0)
+    thread::sleep(Duration::from_millis(1))
+    let g = m.lock()
+    println("{}", *g)
+}
+
+fn main() {
+    second_lock()
+    channel_recv()
+    notify_wait()
+    sleeps()
+    spawns()
+    scoped()
+    dropped()
+    two_mutexes()
+    after()
+}

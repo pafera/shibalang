@@ -1,0 +1,4 @@
+import c "no_such_header.h" as c //~ E1016 1:1
+
+fn main() {
+}

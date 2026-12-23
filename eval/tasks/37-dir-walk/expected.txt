@@ -1,0 +1,7 @@
+a.txt 3
+sub/a.txt 7
+sub/b.txt 10
+sub/deep/c.txt 0
+sub/deep/er/d.bin 1200
+z.txt 5
+total: 6 files, 1225 bytes

@@ -1,0 +1,41 @@
+// `W0008` `match_as_str`: `match s.as_str()` of a `String` place whose arms
+// are string literals or `_` is `match s`.
+struct Req {
+    method: String
+}
+
+fn verb(s: String, r: &Req) -> i32 {
+    let a = match s.as_str() {
+//~ W0008 8:19
+//~ fix:
+        "get" => 1
+        "put" | "post" => 2
+        _ => 0
+    }
+    let b = match r.method.as_str() {
+//~ W0008 15:19
+//~ fix:
+        "get" => 1
+        _ => 0
+    }
+    a + b
+}
+
+// Not rewritten: a binding arm, and a receiver that is not a place.
+fn kept(s: &String) -> usize {
+    let a = match s.as_str() {
+        "get" => 1
+        other => other.len()
+    }
+    let b = match s.clone().as_str() {
+        "x" => 1
+        _ => 0
+    }
+    a + b
+}
+
+fn main() {
+    let r = Req { method: "get".to_string() }
+    println("{} {}", verb("put".to_string(), &r), kept(&"x".to_string()))
+}
+//~ fix-ok

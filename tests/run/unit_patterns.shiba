@@ -1,0 +1,56 @@
+//! stdout:
+//! ok
+//! no
+//! some
+//! 5
+//! 6
+//! nested
+//! unit
+//! ref
+
+// A `()` pattern matches `()` at any depth (BUGS: E0333).
+
+fn ok(b: bool) -> Result<(), String> {
+    if b {
+        return Ok(())
+    }
+    Err("no".to_string())
+}
+
+fn nested() -> Option<Result<(), i64>> {
+    Some(Ok(()))
+}
+
+fn main() {
+    match ok(true) {
+        Ok(()) => { println("ok") }
+        Err(_) => { println("err") }
+    }
+    match ok(false) {
+        Ok(()) => { println("ok") }
+        Err(e) => { println(e) }
+    }
+    match Some(()) {
+        Some(()) => { println("some") }
+        None => { println("none") }
+    }
+    match ((), 5) {
+        ((), x) => { println(format("{x}")) }
+    }
+    let ((), y) = ((), 6)
+    println(format("{y}"))
+    match nested() {
+        Some(Ok(())) => { println("nested") }
+        Some(Err(n)) => { println(format("{n}")) }
+        None => { println("none") }
+    }
+    match () {
+        () => { println("unit") }
+    }
+    let () = ()
+    let r: &Result<(), String> = &Ok(())
+    match r {
+        Ok(()) => { println("ref") }
+        Err(_) => { println("referr") }
+    }
+}

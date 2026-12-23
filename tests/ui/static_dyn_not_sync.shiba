@@ -1,0 +1,19 @@
+// A `static` of `&dyn Trait` needs the trait to be `Sync`, as rustc
+// (E0747).
+trait Plain {
+    fn id(&self) -> u32
+}
+
+struct Circle
+
+impl Plain for Circle {
+    fn id(&self) -> u32 {
+        1
+    }
+}
+
+static PLAIN: [&dyn Plain; 1] = [&Circle] //~ E0747 15:1
+
+fn main() {
+    println("{}", PLAIN[0].id())
+}

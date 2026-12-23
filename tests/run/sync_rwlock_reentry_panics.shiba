@@ -1,0 +1,13 @@
+//! stdout:
+//! 0
+//! exit: 134
+
+// A write waits for this thread's own read, so it panics instead.
+use std::sync::RwLock
+
+fn main() {
+    let lock = RwLock::new(0)
+    let read = lock.read()
+    println("{}", *read.value())
+    let write = lock.write() //~ P0009 here
+}

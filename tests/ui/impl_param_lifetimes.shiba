@@ -1,0 +1,225 @@
+// An impl method takes what its trait's parameter does: not a `'static`, the impl's own lifetime, or two lifetimes as one through a `&mut`.
+trait Tr {
+    fn f(&self, x: &str) -> usize
+}
+
+struct K {}
+
+struct W<'a> { x: &'a str }
+
+fn keep(x: &'static str) -> usize {
+    x.len()
+}
+
+impl Tr for K {
+    fn f(&self, x: &'static str) -> usize {
+//~ E0805 15:5
+        keep(x)
+    }
+}
+
+struct C<'a> { c: std::cell::Cell<&'a str> }
+
+impl<'a> Tr for C<'a> {
+    fn f(&self, x: &'a str) -> usize {
+//~ E0805 24:5
+        self.c.set(x)
+        1
+    }
+}
+
+trait Sw {
+    fn s(&self, v: &mut Vec<&str>, x: &str)
+}
+
+impl Sw for K {
+    fn s<'a>(&self, v: &mut Vec<&'a str>, x: &'a str) {
+//~ E0805 36:5
+        v.push(x)
+    }
+}
+
+trait Me {
+    fn m(&mut self, x: &str)
+}
+
+struct Acc<'a> { v: Vec<&'a str> }
+
+impl<'a> Me for Acc<'a> {
+    fn m(&mut self, x: &'a str) {
+//~ E0805 49:5
+        self.v.push(x)
+    }
+}
+
+trait G {
+    fn g<T>(&self, x: &str, t: T) -> T
+}
+
+impl G for K {
+    fn g<T>(&self, x: &'static str, t: T) -> T {
+//~ E0805 60:5
+        t
+    }
+}
+
+trait H {
+    fn h(x: Option<&str>) -> usize
+}
+
+impl H for K {
+    fn h(x: Option<&'static str>) -> usize {
+//~ E0805 71:5
+        x.unwrap().len()
+    }
+}
+
+trait J {
+    fn j(&'static self) -> usize
+}
+
+impl J for K {
+    fn j(&self) -> usize {
+        1
+    }
+}
+
+trait L {
+    fn l(&self) -> usize
+}
+
+impl L for K {
+    fn l(&'static self) -> usize {
+//~ E0805 92:5
+        1
+    }
+}
+
+impl<'a> L for W<'a> {
+    fn l(&'a self) -> usize {
+//~ E0805 99:5
+        1
+    }
+}
+
+trait M<T> {
+    fn m(&self, t: T) -> usize
+}
+
+impl<'a> M<&'a str> for W<'a> {
+    fn m(&self, t: &'static str) -> usize {
+//~ E0805 110:5
+        1
+    }
+}
+
+impl<'a> M<&str> for C<'a> {
+    fn m(&self, t: &'a str) -> usize {
+//~ E0805 117:5
+        self.c.set(t)
+        1
+    }
+}
+
+trait N {
+    fn n<'a>(&self, x: &'a str, y: &'a str) -> &'a str
+}
+
+impl N for K {
+    fn n<'a>(&self, x: &'a str, y: &'static str) -> &'a str {
+//~ E0805 129:5
+        x
+    }
+}
+
+trait QA {
+    fn f(&self, f: fn(&'static str) -> usize)
+}
+
+impl QA for K {
+    fn f(&self, f: fn(&str) -> usize) {}
+//~ E0805 140:5
+}
+
+trait QB {
+    fn f(&self, f: &dyn Fn(&'static str) -> usize)
+}
+
+impl QB for K {
+    fn f(&self, f: &dyn Fn(&str) -> usize) {}
+//~ E0805 149:5
+}
+
+trait QC {
+    fn f(&self, x: &mut &str)
+}
+
+impl QC for K {
+    fn f<'a>(&self, x: &'a mut &'a str) {}
+//~ E0805 158:5
+}
+
+trait QD {
+    fn f(&self, c: &std::cell::Cell<&str>, y: &str)
+}
+
+impl QD for K {
+    fn f<'a>(&self, c: &std::cell::Cell<&'a str>, y: &'a str) {
+//~ E0805 167:5
+        c.set(y)
+    }
+}
+
+trait QE {
+    fn f(&self, f: &mut dyn FnMut(&'static str))
+}
+
+impl QE for K {
+    fn f(&self, f: &mut dyn FnMut(&str)) {
+//~ E0805 178:5
+        f("a")
+    }
+}
+
+struct Mr<'a> { v: &'a mut Vec<&'a str> }
+
+trait QF {
+    fn f(&self, v: Mr<'_>, y: &str)
+}
+
+impl QF for K {
+    fn f<'a>(&self, v: Mr<'a>, y: &'a str) {
+//~ E0805 191:5
+        v.v.push(y)
+    }
+}
+
+trait QG {
+    fn f<'a>(&self, v: &mut Vec<&'a str>, y: &'a str, z: &str)
+}
+
+impl QG for K {
+    fn f<'b>(&self, v: &mut Vec<&'b str>, y: &str, z: &'b str) {
+//~ E0805 202:5
+        v.push(z)
+    }
+}
+
+trait QH<T> {
+    fn f(&self, t: T, x: &str)
+}
+
+impl<'a> QH<W<'a>> for K {
+    fn f(&self, t: W<'a>, x: &'a str) {}
+//~ E0805 213:5
+}
+
+trait QI {
+    fn f(&self, f: Box<dyn Fn() -> &str>)
+}
+
+impl QI for K {
+    fn f(&self, f: Box<dyn Fn() -> &'static str>) {}
+}
+
+fn main() {}

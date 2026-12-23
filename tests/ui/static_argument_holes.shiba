@@ -1,0 +1,61 @@
+// A call that takes a `&'static` parameter must not be handed a shorter
+// borrow, whichever way the callee is spelled — a fn item, a `fn` pointer, or a
+// closure — and a `'static` field of a destructuring `let` must not take one
+// either. Every site below is a use after free that compiled before.
+use std::sync::Mutex
+
+static STASH: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
+
+fn keep(s: &'static str) -> usize {
+    s.len()
+}
+
+fn stash(s: &'static str) {
+    STASH.lock().push(s)
+}
+
+// Through a `fn` pointer: its signature is in the pointer's own type.
+fn through_pointer() {
+    let f: fn(&'static str) -> usize = keep
+    let local = "abc".to_string()
+    println("{}", f(&local)) //~ E0805 21:19
+}
+
+// Through a closure that takes a `&'static` parameter.
+fn through_closure() {
+    let c = fn(s: &'static str) -> usize { s.len() }
+    let local = "abc".to_string()
+    println("{}", c(&local)) //~ E0805 28:19
+}
+
+// Through a destructuring `let` whose type says `'static`: the shorter borrow
+// is an argument that outlives nothing here.
+fn through_pattern(p: &str) {
+    let (x, n): (&'static str, i32) = (p, 1) //~ E0805 34:10
+    stash(x)
+    println("{n}")
+}
+
+// Accepted: a `'static` argument, a const, a static, and a literal all keep
+// checking cleanly through every one of those spellings.
+const C: &str = "c"
+static NAME: &'static str = "s"
+
+fn accepted(p: &'static str) {
+    let a: &'static str = p
+    let b: &'static str = C
+    let c: &'static str = NAME
+    let d: &'static str = "lit"
+    let f: fn(&'static str) -> usize = keep
+    let n = f(p) + f(C) + f("x")
+    let (e, m): (&'static str, i32) = (p, 1)
+    stash(e)
+    println("{a} {b} {c} {d} {n} {m}")
+}
+
+fn main() {
+    through_pointer()
+    through_closure()
+    through_pattern("p")
+    accepted("ok")
+}

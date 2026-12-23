@@ -1,0 +1,3 @@
+fn main() { //~ E0403
+    println("tool")
+}

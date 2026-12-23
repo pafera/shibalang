@@ -1,0 +1,43 @@
+// A value or a written type of a struct or enum with a `where`
+// clause needs the clause to hold (rustc E0277, shibac E0744).
+use std::fmt::Display
+
+struct Wrap<T> where T: Display {
+    v: T
+}
+
+struct Pair<T>(T, T) where T: Display
+
+enum Shape<T> where T: Display {
+    Dot(T)
+    Empty
+}
+
+struct NoDisp {}
+
+fn generic<T>(t: T) -> usize {
+    let w = Wrap { v: t }
+//~ E0744 19:13
+    0
+}
+
+fn ok() -> i64 {
+    let w = Wrap::<i64> { v: 1 }
+    let s = Shape::Dot(String::new())
+    let n: Option<Wrap<String>> = None
+    w.v
+}
+
+fn main() {
+    let a = Wrap { v: NoDisp {} }
+//~ E0744 32:13
+    let b = Pair(NoDisp {}, NoDisp {})
+//~ E0744 34:13
+    let c = Shape::Dot(NoDisp {})
+//~ E0744 36:13
+    let d: Option<Wrap<NoDisp>> = None
+//~ E0744 38:12
+    let e = Shape::<NoDisp>::Empty
+//~ E0744 40:13
+//~ E0744 40:13
+}

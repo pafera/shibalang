@@ -1,0 +1,3 @@
+fn main() {
+    let badName: i32 = 1 //~ E0001 2:9
+}

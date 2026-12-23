@@ -1,0 +1,33 @@
+// `r as *const _` leaves `_` to the context; a method call needs it known.
+fn g(r: &i32) -> *const i32 {
+    r as *const _
+}
+
+fn ok_later(r: &i32) -> bool {
+    let p = r as *const _
+    let q: *const i32 = p
+    q.is_null()
+}
+
+fn f(r: &i32) -> bool {
+    let p = r as *const _
+    p.is_null()
+//~ E0722 14:5
+}
+
+// `*mut T as *const _` keeps the source's pointee.
+fn from_mut(p: *mut i32) -> bool {
+    let q = p as *const _
+    let _ = q
+    true
+}
+
+fn from_const(p: *const i32) -> *mut i32 {
+    p as *mut _
+}
+
+fn still_open(p: *mut i32) -> bool {
+    let q = p as *const _
+    q.is_null()
+//~ E0722 31:5
+}

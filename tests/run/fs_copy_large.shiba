@@ -1,0 +1,26 @@
+//! stdout:
+//! copy 1048576 true
+//! exit: 0
+// A 1 MiB `fs::copy` returns the byte count and copies every byte.
+
+use std::env
+use std::fs
+use std::time::SystemTime
+use std::vec::Vec
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_fs_copy_large_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    let mut bytes = Vec::with_capacity(1048576)
+    for i in 0..1048576 {
+        bytes.push((i * 7 + i / 4096) as u8)
+    }
+    let source = root.join("src")
+    let target = root.join("dst")
+    fs::write(source.as_path(), bytes.as_slice()).unwrap()
+    let count = fs::copy(source.as_path(), target.as_path()).unwrap()
+    let back = fs::read(target.as_path()).unwrap()
+    println("copy {count} {}", back == bytes)
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

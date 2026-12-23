@@ -1,0 +1,32 @@
+// An impl's self type meets the trait's supertraits.
+use std::rc::Rc
+
+trait P: Send {}
+
+trait A: Clone {}
+
+struct N {}
+
+#[derive(Clone)]
+struct M {}
+
+struct W<T> { t: T }
+
+struct V<T> { t: T }
+
+impl P for Rc<i64> {}
+//~ E0744 17:12
+
+impl A for N {}
+//~ E0744 20:12
+
+impl A for M {}
+
+impl P for i64 {}
+
+impl<T> P for W<T> {}
+//~ E0744 27:15
+
+impl<T> P for V<T> where T: Send {}
+
+fn main() {}

@@ -1,0 +1,13 @@
+//! stdout:
+//! 2 1 0
+//! exit: 0
+
+use std::mem;
+fn main() {
+    let mut a = vec![1];
+    let mut b = vec![2, 3];
+    mem::swap(&mut a, &mut b);
+    let t = mem::take(&mut a);
+    let o = mem::replace(&mut b, vec![]);
+    println!("{} {} {}", t.len(), o.len(), a.len());
+}

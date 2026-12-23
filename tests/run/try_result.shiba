@@ -1,0 +1,25 @@
+//! stdout:
+//! 5
+//! exit: 0
+fn inner(value: i32) -> Result<i32, i32> {
+    if value < 0 {
+        return Err(1)
+    }
+    Ok(value * 2)
+}
+
+fn outer(value: i32) -> Result<i32, i32> {
+    let doubled = inner(value)?
+    Ok(doubled + 1)
+}
+
+fn main() {
+    match outer(2) {
+        Ok(value) => {
+            println("{value}")
+        }
+        Err(_) => {
+            println("{}", 0)
+        }
+    }
+}

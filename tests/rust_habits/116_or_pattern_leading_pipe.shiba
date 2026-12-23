@@ -1,0 +1,41 @@
+//! stdout:
+//! Plus operator
+//! Caret operator
+//! Number(0) zero
+//! Number(-2) negative
+//! Number(4) number
+//! exit: 0
+
+// rustfmt's layout of a long or-pattern, one alternative per line with a
+// leading `|`, and a leading `|` before an arm's first alternative.
+#[derive(Debug, Clone, Copy)]
+enum Token {
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Caret,
+    Number(i64),
+}
+
+fn kind(token: Token) -> &'static str {
+    match token {
+        Token::Plus
+        | Token::Minus
+        | Token::Star
+        | Token::Slash
+        | Token::Percent
+        | Token::Caret => "operator",
+        | Token::Number(0) => "zero",
+        Token::Number(n) if n < 0 => "negative",
+        Token::Number(_) => "number",
+    }
+}
+
+fn main() {
+    let tokens = [Token::Plus, Token::Caret, Token::Number(0), Token::Number(-2), Token::Number(4)];
+    for token in tokens {
+        println!("{:?} {}", token, kind(token));
+    }
+}

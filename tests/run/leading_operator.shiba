@@ -1,0 +1,17 @@
+//! stdout:
+//! 1 true
+//! exit: 0
+// A line that starts with `.` or `||` continues the previous one:
+// the Rust habit of breaking a chain or a condition before the operator.
+fn pick() -> i32 {
+    1
+}
+
+fn main() {
+    let value = pick()
+        .to_string()
+    let s = 404
+    let e = s == 400
+        || s == 404
+    println("{value} {e}")
+}

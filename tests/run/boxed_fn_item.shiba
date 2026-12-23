@@ -1,0 +1,26 @@
+//! stdout:
+//! 42
+//! 6
+//! 8
+// A `fn` item behind `dyn Fn` is called through the vtable's first slot,
+// which takes a data pointer the item does not have. The shim drops it; the
+// slot must be filled, or the call jumps to address 0.
+pub type Handler = Box<dyn Fn(&i64) -> i64 + Send + Sync>
+
+fn double(x: &i64) -> i64 {
+    *x * 2
+}
+
+fn main() {
+    let h: Handler = Box::new(double)
+    let n: i64 = 21
+    println("{}", h(&n))
+    let table: Vec<Handler> = Vec::new()
+    let mut table = table
+    table.push(Box::new(double))
+    table.push(Box::new(fn(x: &i64) -> i64 { *x + 5 }))
+    let one: i64 = 3
+    for handler in table {
+        println("{}", handler(&one))
+    }
+}

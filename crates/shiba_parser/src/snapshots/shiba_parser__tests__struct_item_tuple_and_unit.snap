@@ -1,0 +1,80 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"struct Meters(f64)\\nstruct Nothing\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 1,
+      "span": "0:0..18",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Struct": {
+          "name": {
+            "name": "Meters",
+            "span": "0:7..13"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:13..13"
+          },
+          "kind": {
+            "Tuple": [
+              {
+                "vis": "Private",
+                "name": {
+                  "name": "0",
+                  "span": "0:14..17"
+                },
+                "ty": {
+                  "id": 0,
+                  "span": "0:14..17",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "f64",
+                            "span": "0:14..17"
+                          }
+                        ],
+                        "span": "0:14..17"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "span": "0:0..17"
+              }
+            ]
+          },
+          "span": "0:0..18"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "span": "0:19..33",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Struct": {
+          "name": {
+            "name": "Nothing",
+            "span": "0:26..33"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:33..33"
+          },
+          "kind": "Unit",
+          "span": "0:19..33"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

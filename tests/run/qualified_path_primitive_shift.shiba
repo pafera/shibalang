@@ -1,0 +1,31 @@
+//! stdout:
+//! Some(10) [6]
+//! 4294967296 16 8
+//! exit: 0
+// `<<u8 as Tr>::X>` opens a qualified path.
+// `x as u64 << n` is not a shift — rustc reads `<<` as the start of
+// `u64`'s generic arguments — so a cast that is shifted is parenthesised.
+trait Tr {
+    type X
+    fn make(self) -> Self::X
+}
+
+impl Tr for u8 {
+    type X = i32
+    fn make(self) -> i32 {
+        self as i32 * 2
+    }
+}
+
+fn g(n: u8) -> Option<<u8 as Tr>::X> {
+    Some(n.make())
+}
+
+fn main() {
+    let v: Vec<<u8 as Tr>::X> = vec![g(3).unwrap()]
+    println("{:?} {v:?}", g(5))
+    let x: u32 = 1
+    let s = 4
+    let u8 = 3
+    println("{} {} {}", (x as u64) << 32, (x as u64) << s, (x as u64) << u8)
+}

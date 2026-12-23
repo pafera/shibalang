@@ -1,0 +1,52 @@
+// `W0008` `json_value`: a hand-built scalar `Value` is `x.to_json()` when it is the same number.
+use std::json::{Number, Value}
+
+struct S {
+    n: u32
+    m: i16
+    name: String
+}
+
+fn build(s: &S, big: u64, w: i64, flag: bool, name: &str, len: usize) -> Vec<Value> {
+    let mut out = Vec::new()
+    out.push(Value::uint(s.n as u64))
+    //~ W0008 12:14
+    //~ fix: s.n.to_json()
+    out.push(Value::int(s.m as i64))
+    //~ W0008 15:14
+    //~ fix: s.m.to_json()
+    out.push(Value::uint(big as u64))
+    //~ W0008 18:14
+    //~ fix: big.to_json()
+    out.push(Value::Number(Number::from_u64(len as u64)))
+    //~ W0008 21:14
+    //~ fix: len.to_json()
+    out.push(Value::Number(Number::from_i64(w)))
+    //~ W0008 24:14
+    //~ fix: w.to_json()
+    out.push(Value::Bool(flag && big > 1))
+    //~ W0008 27:14
+    //~ fix: (flag && big > 1).to_json()
+    out.push(Value::String(name.to_string()))
+    //~ W0008 30:14
+    //~ fix: name.to_json()
+    out.push(Value::String(s.name.to_string()))
+    //~ W0008 33:14
+    //~ fix: s.name.to_json()
+    out.push(Value::String(String::from(name)))
+    //~ W0008 36:14
+    //~ fix: name.to_json()
+    // Kept: `to_json` would be another number kind, or `x as u64` wraps.
+    out.push(Value::int(s.n as i64))
+    out.push(Value::uint(w as u64))
+    //~ W0008 41:26
+    out.push(Value::uint(7))
+    out.push(Value::String(format("{}", s.n)))
+    out.push(Value::String(s.name.clone()))
+    out
+}
+
+fn main() {
+    let s = S { n: 1, m: -2, name: "a" }
+    println("{}", build(&s, 3, 4, true, "x", 5).len())
+}

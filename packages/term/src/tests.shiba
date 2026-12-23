@@ -1,0 +1,253 @@
+//! The grid, the frame diff and the colour downgrade.
+use std::string::String
+use std::vec::Vec
+
+use pkg::BOLD
+use pkg::Cell
+use pkg::Color
+use pkg::Depth
+use pkg::Grid
+use pkg::GridFrame
+use pkg::ITALIC
+use pkg::UNDERLINE
+use pkg::detect_depth
+use pkg::diff_with
+use pkg::downgrade
+use pkg::fg_params
+use pkg::no_color_from
+use pkg::palette256
+use pkg::sync_wrap
+use pkg::to_ansi16
+use pkg::to_ansi256
+
+/// The escape count in `bytes`.
+fn escapes(bytes: &[u8]) -> usize {
+    let mut count = 0
+    let mut index = 0
+    while index + 1 < bytes.len() {
+        if bytes[index] == 27 && bytes[index + 1] == b'[' {
+            count += 1
+        }
+        index += 1
+    }
+    count
+}
+
+fn show(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+}
+
+#[test]
+fn two_identical_grids_emit_nothing() {
+    let mut first = Grid::new(4, 2)
+    first.set_string(0, 0, "hi")
+    let second = first.clone()
+    assert_eq(GridFrame::diff(&first, &second).len(), 0)
+}
+
+#[test]
+fn one_changed_cell_emits_one_move_one_sgr_and_the_character() {
+    let before = Grid::new(4, 1)
+    let mut after = before.clone()
+    after.set(1, 0, Cell::new("x").fg(Color::Red))
+    let bytes = GridFrame::diff(&before, &after)
+    // Move, SGR, the character, and the reset: four escapes at most.
+    assert_eq(escapes(&bytes), 3, "{}", show(&bytes))
+    assert_eq(show(&bytes), "\u{1b}[1;2H\u{1b}[0;31mx\u{1b}[0m")
+}
+
+#[test]
+fn an_unchanged_cell_between_two_changes_is_not_repainted() {
+    let before = Grid::new(5, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("a"))
+    after.set(4, 0, Cell::new("b"))
+    let bytes = GridFrame::diff(&before, &after)
+    let text = show(&bytes)
+    assert(text.contains('a'), &text)
+    assert(text.contains('b'), &text)
+    // Two moves and one style: the cells between the two changes are not
+    // repainted, and the style does not change between them.
+    assert_eq(escapes(&bytes), 4, "{text}")
+}
+
+#[test]
+fn a_wide_character_occupies_two_cells() {
+    let mut grid = Grid::new(4, 1)
+    let wrote = grid.set_string(0, 0, "\u{4e16}\u{754c}")
+    assert_eq(wrote, 4)
+    assert_eq(grid.get(0, 0).unwrap().symbol.as_str(), "\u{4e16}")
+    assert(grid.get(1, 0).unwrap().is_continuation())
+    assert_eq(grid.get(2, 0).unwrap().symbol.as_str(), "\u{754c}")
+    // The frame paints the wide character once and skips the covered cell.
+    let bytes = GridFrame::diff(&Grid::new(4, 1), &grid)
+    assert_eq(escapes(&bytes), 3, "{}", show(&bytes))
+}
+
+#[test]
+fn a_wide_character_past_the_edge_is_dropped_whole() {
+    let mut grid = Grid::new(3, 1)
+    let wrote = grid.set_string(0, 0, "ab\u{4e16}")
+    assert_eq(wrote, 2)
+    assert_eq(grid.get(2, 0).unwrap().symbol.as_str(), " ")
+}
+
+#[test]
+fn a_combining_mark_joins_the_cell_before_it() {
+    let mut grid = Grid::new(4, 1)
+    // `e` then U+0301 COMBINING ACUTE ACCENT.
+    let wrote = grid.set_string(0, 0, "e\u{301}")
+    assert_eq(wrote, 1)
+    assert_eq(grid.get(0, 0).unwrap().symbol.as_str(), "e\u{301}")
+    assert_eq(grid.get(1, 0).unwrap().symbol.as_str(), " ")
+}
+
+#[test]
+fn replacing_a_wide_character_clears_its_second_cell() {
+    let mut grid = Grid::new(4, 1)
+    grid.set_string(0, 0, "\u{4e16}")
+    assert(grid.get(1, 0).unwrap().is_continuation())
+    grid.set(0, 0, Cell::new("a"))
+    assert_eq(grid.get(1, 0).unwrap().symbol.as_str(), " ")
+}
+
+#[test]
+fn a_resize_keeps_the_cells_that_survive() {
+    let mut grid = Grid::new(4, 2)
+    grid.set_string(0, 0, "abcd")
+    grid.resize(2, 3)
+    assert_eq(grid.width, 2)
+    assert_eq(grid.height, 3)
+    assert_eq(grid.get(0, 0).unwrap().symbol.as_str(), "a")
+    assert_eq(grid.get(1, 0).unwrap().symbol.as_str(), "b")
+    assert_eq(grid.get(0, 1).unwrap().symbol.as_str(), " ")
+    assert_eq(grid.get(2, 0), None)
+}
+
+#[test]
+fn a_truecolor_frame_keeps_its_rgb() {
+    let before = Grid::new(2, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("x").fg(Color::Rgb(1, 2, 3)))
+    let bytes = diff_with(&before, &after, Depth::TrueColor)
+    assert_eq(show(&bytes), "\u{1b}[1;1H\u{1b}[0;38;2;1;2;3mx\u{1b}[0m")
+}
+
+#[test]
+fn a_256_colour_terminal_gets_the_nearest_index() {
+    let before = Grid::new(2, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("x").fg(Color::Rgb(255, 0, 0)))
+    let bytes = diff_with(&before, &after, Depth::Ansi256)
+    let text = show(&bytes)
+    assert(text.contains("38;5;9"), &text)
+    assert(!text.contains("38;2;"), &text)
+}
+
+#[test]
+fn a_sixteen_colour_terminal_gets_the_nearest_slot() {
+    let before = Grid::new(2, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("x").fg(Color::Rgb(250, 250, 250)))
+    let bytes = diff_with(&before, &after, Depth::Ansi16)
+    let text = show(&bytes)
+    assert(text.contains("\u{1b}[0;97m"), &text)
+}
+
+#[test]
+fn monochrome_drops_every_colour() {
+    let before = Grid::new(2, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("x").fg(Color::Red).bg(Color::Blue).modifier(BOLD))
+    let bytes = diff_with(&before, &after, Depth::Mono)
+    // The bold survives: it is not colour, and it carries the emphasis.
+    assert_eq(show(&bytes), "\u{1b}[1;1H\u{1b}[0;1mx\u{1b}[0m")
+}
+
+#[test]
+fn the_palette_is_the_xterm_one() {
+    assert_eq(palette256(0), (0, 0, 0))
+    assert_eq(palette256(9), (255, 0, 0))
+    assert_eq(palette256(16), (0, 0, 0))
+    assert_eq(palette256(196), (255, 0, 0))
+    assert_eq(palette256(231), (255, 255, 255))
+    assert_eq(palette256(232), (8, 8, 8))
+    assert_eq(palette256(255), (238, 238, 238))
+}
+
+#[test]
+fn a_named_colour_downgrades_to_itself() {
+    assert_eq(downgrade(Color::Red, Depth::Ansi16), Color::Red)
+    assert_eq(downgrade(Color::Red, Depth::Ansi256), Color::Red)
+    assert_eq(downgrade(Color::Red, Depth::TrueColor), Color::Red)
+    assert_eq(downgrade(Color::Red, Depth::Mono), Color::Reset)
+}
+
+#[test]
+fn an_rgb_colour_round_trips_through_the_palette_it_fits() {
+    assert_eq(to_ansi256(Color::Rgb(255, 0, 0)), 9)
+    assert_eq(to_ansi256(Color::Rgb(0, 0, 0)), 0)
+    assert_eq(to_ansi16(Color::Rgb(255, 255, 255)), 15)
+    assert_eq(to_ansi16(Color::Rgb(1, 1, 1)), 0)
+    // An indexed colour the terminal can show is left alone.
+    assert_eq(downgrade(Color::Indexed(200), Depth::Ansi256), Color::Indexed(200))
+    // At sixteen colours it becomes a name, never an index: `38;5;N` is not a
+    // code a sixteen-colour terminal reads. Palette 200 is (255, 0, 215), and
+    // slot 13 is (255, 0, 255) — the nearest of the sixteen.
+    assert_eq(downgrade(Color::Indexed(200), Depth::Ansi16), Color::LightMagenta)
+}
+
+#[test]
+fn the_depth_follows_the_environment() {
+    assert_eq(detect_depth(None, None, None, false), Depth::Ansi16)
+    assert_eq(detect_depth(None, Some("truecolor"), None, false), Depth::TrueColor)
+    assert_eq(detect_depth(None, Some("24bit"), None, false), Depth::TrueColor)
+    assert_eq(detect_depth(None, None, Some("xterm-256color"), false), Depth::Ansi256)
+    assert_eq(detect_depth(Some("16"), Some("truecolor"), None, false), Depth::Ansi16)
+    assert_eq(detect_depth(Some("256"), None, None, false), Depth::Ansi256)
+    // NO_COLOR wins over everything the terminal claims.
+    assert_eq(detect_depth(Some("truecolor"), Some("truecolor"), None, true), Depth::Mono)
+}
+
+#[test]
+fn no_color_is_presence_with_content() {
+    assert(no_color_from(Some("1")), "assertion failed: no_color_from(Some(\\\"1\\\"))")
+    assert(no_color_from(Some("0")), "assertion failed: no_color_from(Some(\\\"0\\\"))")
+    assert(!no_color_from(Some("")), "assertion failed: !no_color_from(Some(\\\"\\\"))")
+    assert(!no_color_from(None), "assertion failed: !no_color_from(None)")
+}
+
+#[test]
+fn modifiers_compose_into_one_sgr() {
+    assert_eq(fg_params(Color::Red, Depth::TrueColor).as_str(), "31")
+    assert_eq(fg_params(Color::Reset, Depth::TrueColor).as_str(), "39")
+    assert_eq(fg_params(Color::Indexed(9), Depth::TrueColor).as_str(), "38;5;9")
+}
+
+#[test]
+fn a_frame_can_be_wrapped_in_a_synchronized_update() {
+    let plain = sync_wrap(b"body", false)
+    assert_eq(plain.len(), 4)
+    let wrapped = sync_wrap(b"body", true)
+    assert_eq(show(&wrapped), "\u{1b}[?2026hbody\u{1b}[?2026l")
+}
+
+#[test]
+fn a_styled_cell_paints_its_modifiers() {
+    let before = Grid::new(2, 1)
+    let mut after = before.clone()
+    after.set(0, 0, Cell::new("x").modifier(BOLD).modifier(ITALIC).modifier(UNDERLINE))
+    let bytes = GridFrame::diff(&before, &after)
+    assert_eq(show(&bytes), "\u{1b}[1;1H\u{1b}[0;1;3;4mx\u{1b}[0m")
+}
+
+#[test]
+fn painting_an_empty_cell_writes_nothing() {
+    let before = Grid::new(3, 1)
+    let mut after = before.clone()
+    // A continuation cell is covered by the character before it.
+    after.set(0, 0, Cell::new("\u{4e16}"))
+    let bytes = GridFrame::diff(&Grid::new(3, 1), &after)
+    let text = show(&bytes)
+    assert_eq(text.matches("\u{4e16}").count(), 1, "{text}")
+}

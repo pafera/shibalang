@@ -1,0 +1,16 @@
+//! stdout:
+//! 1.5 6 4
+//! exit: 0
+
+struct Meters(f64);
+struct Pair(i32, (i32, String));
+fn f(p: &Pair) -> i32 {
+    let Pair(a, (b, s)) = p;
+    a + b + s.len() as i32
+}
+fn main() {
+    let m = Meters(1.5);
+    let Meters(x) = m;
+    let ((a, b), c) = ((1, 2), 3);
+    println!("{} {} {}", x, a + b + c, f(&Pair(1, (2, "x".to_string()))));
+}

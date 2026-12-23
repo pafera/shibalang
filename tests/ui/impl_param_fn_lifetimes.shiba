@@ -1,0 +1,59 @@
+// `fn` and `dyn Fn` parameters.
+trait A {
+    fn f(&self, f: fn(&str) -> &str) -> usize
+}
+
+struct K {}
+
+impl A for K {
+    fn f(&self, f: fn(&str) -> &'static str) -> usize {
+//~ E0805 9:5
+        1
+    }
+}
+
+trait B {
+    fn f(&self, f: &dyn Fn(&str) -> &str) -> usize
+}
+
+impl B for K {
+    fn f(&self, f: &dyn Fn(&str) -> &'static str) -> usize {
+//~ E0805 20:5
+        1
+    }
+}
+
+trait C {
+    fn f(&self, f: fn(fn(&str)) -> usize)
+}
+
+impl C for K {
+    fn f(&self, f: fn(fn(&'static str)) -> usize) {}
+//~ E0805 31:5
+}
+
+trait D {
+    fn f(&self, f: fn(fn(&'static str)) -> usize)
+}
+
+impl D for K {
+    fn f(&self, f: fn(fn(&str)) -> usize) {}
+}
+
+trait E {
+    fn f(&self, f: fn(&str) -> &str)
+}
+
+impl E for K {
+    fn f(&self, f: fn(&str) -> &str) {}
+}
+
+trait F {
+    fn f(&self, f: fn(&str) -> &'static str)
+}
+
+impl F for K {
+    fn f(&self, f: fn(&str) -> &str) {}
+}
+
+fn main() {}

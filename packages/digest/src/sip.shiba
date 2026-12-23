@@ -1,0 +1,399 @@
+// ! SipHash-1-3 and SipHash-2-4, with Rust's `Hasher` byte feeding.
+// !
+// ! `SipHasher13::new()` equals Rust's `DefaultHasher::new()`: its `write_*`
+// ! methods feed the same bytes (little-endian integers, `0xff` after a
+// ! string), so a `u64` computed here equals the Rust one.
+use std::intrinsics
+
+use pkg::to_hex
+
+/// The streaming state shared by both widths.
+struct Sip {
+    v0: u64
+    v1: u64
+    v2: u64
+    v3: u64
+    tail: u64
+    ntail: usize
+    length: usize
+    c: u32
+    d: u32
+}
+
+fn add(a: u64, b: u64) -> u64 {
+    intrinsics::int_wrapping_add(a, b)
+}
+
+/// The little-endian `u64` of `count` (at most 8) bytes of `data` from `at`.
+fn load(data: &[u8], at: usize, count: usize) -> u64 {
+    let mut out: u64 = 0
+    let mut i = 0
+    while i < count {
+        out |= (data[at + i] as u64) << 8 * i as u32
+        i += 1
+    }
+    out
+}
+
+impl Sip {
+    fn new(k0: u64, k1: u64, c: u32, d: u32) -> Sip {
+        Sip {
+            v0: k0 ^ 0x736f6d6570736575,
+            v1: k1 ^ 0x646f72616e646f6d,
+            v2: k0 ^ 0x6c7967656e657261,
+            v3: k1 ^ 0x7465646279746573,
+            tail: 0,
+            ntail: 0,
+            length: 0,
+            c,
+            d,
+        }
+    }
+    fn round(&mut self) {
+        self.v0 = add(self.v0, self.v1)
+        self.v1 = self.v1.rotate_left(13)
+        self.v1 ^= self.v0
+        self.v0 = self.v0.rotate_left(32)
+        self.v2 = add(self.v2, self.v3)
+        self.v3 = self.v3.rotate_left(16)
+        self.v3 ^= self.v2
+        self.v0 = add(self.v0, self.v3)
+        self.v3 = self.v3.rotate_left(21)
+        self.v3 ^= self.v0
+        self.v2 = add(self.v2, self.v1)
+        self.v1 = self.v1.rotate_left(17)
+        self.v1 ^= self.v2
+        self.v2 = self.v2.rotate_left(32)
+    }
+    fn block(&mut self, word: u64) {
+        self.v3 ^= word
+        let mut i = 0
+        while i < self.c {
+            self.round()
+            i += 1
+        }
+        self.v0 ^= word
+    }
+    fn write(&mut self, data: &[u8]) {
+        let length = data.len()
+        self.length = intrinsics::int_wrapping_add(self.length, length)
+        let mut needed = 0
+        if self.ntail != 0 {
+            needed = 8 - self.ntail
+            let take = if length < needed {
+                length
+            } else {
+                needed
+            }
+            self.tail |= load(data, 0, take) << 8 * self.ntail as u32
+            if length < needed {
+                self.ntail += length
+                return
+            }
+            let word = self.tail
+            self.block(word)
+            self.ntail = 0
+        }
+        let rest = length - needed
+        let left = rest & 7
+        let mut i = needed
+        while i < length - left {
+            let word = load(data, i, 8)
+            self.block(word)
+            i += 8
+        }
+        self.tail = load(data, i, left)
+        self.ntail = left
+    }
+    fn finish(&self) -> u64 {
+        let mut state = Sip {
+            v0: self.v0,
+            v1: self.v1,
+            v2: self.v2,
+            v3: self.v3,
+            tail: self.tail,
+            ntail: self.ntail,
+            length: self.length,
+            c: self.c,
+            d: self.d,
+        }
+        let b = ((self.length as u64 & 255) << 56) | self.tail
+        state.block(b)
+        state.v2 ^= 255
+        let mut i = 0
+        while i < state.d {
+            state.round()
+            i += 1
+        }
+        state.v0 ^ state.v1 ^ state.v2 ^ state.v3
+    }
+}
+
+/// SipHash-1-3, the hash behind Rust's `DefaultHasher` (keys 0, 0).
+pub struct SipHasher13 { core: Sip }
+
+/// SipHash-2-4, the original SipHash.
+pub struct SipHasher24 { core: Sip }
+
+impl SipHasher13 {
+    /// Keys 0 and 0, as `DefaultHasher::new()`.
+    pub fn new() -> SipHasher13 {
+        SipHasher13::new_with_keys(0, 0)
+    }
+    /// The hasher keyed by `k0` and `k1`.
+    pub fn new_with_keys(k0: u64, k1: u64) -> SipHasher13 {
+        SipHasher13 { core: Sip::new(k0, k1, 1, 3) }
+    }
+    /// Feed `data`.
+    pub fn write(&mut self, data: &[u8]) {
+        self.core.write(data)
+    }
+    /// Feed one byte.
+    pub fn write_u8(&mut self, value: u8) {
+        self.core.write(&[value])
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u16(&mut self, value: u16) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u32(&mut self, value: u32) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u64(&mut self, value: u64) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes.
+    pub fn write_usize(&mut self, value: usize) {
+        self.core.write(&(value as u64).to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes (two's complement).
+    pub fn write_i64(&mut self, value: i64) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes (two's complement).
+    pub fn write_isize(&mut self, value: isize) {
+        self.core.write(&(value as i64).to_le_bytes())
+    }
+    /// Feed `text` and then `0xff`, as Rust's `Hasher::write_str`.
+    pub fn write_str(&mut self, text: &str) {
+        self.core.write(text.as_bytes())
+        self.write_u8(255)
+    }
+    /// The hash of what was fed; the hasher stays usable.
+    pub fn finish(&self) -> u64 {
+        self.core.finish()
+    }
+}
+
+impl SipHasher24 {
+    /// Keys 0 and 0.
+    pub fn new() -> SipHasher24 {
+        SipHasher24::new_with_keys(0, 0)
+    }
+    /// The hasher keyed by `k0` and `k1`.
+    pub fn new_with_keys(k0: u64, k1: u64) -> SipHasher24 {
+        SipHasher24 { core: Sip::new(k0, k1, 2, 4) }
+    }
+    /// Feed `data`.
+    pub fn write(&mut self, data: &[u8]) {
+        self.core.write(data)
+    }
+    /// Feed one byte.
+    pub fn write_u8(&mut self, value: u8) {
+        self.core.write(&[value])
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u16(&mut self, value: u16) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u32(&mut self, value: u32) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value`, little-endian.
+    pub fn write_u64(&mut self, value: u64) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes.
+    pub fn write_usize(&mut self, value: usize) {
+        self.core.write(&(value as u64).to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes (two's complement).
+    pub fn write_i64(&mut self, value: i64) {
+        self.core.write(&value.to_le_bytes())
+    }
+    /// Feed `value` as 8 little-endian bytes (two's complement).
+    pub fn write_isize(&mut self, value: isize) {
+        self.core.write(&(value as i64).to_le_bytes())
+    }
+    /// Feed `text` and then `0xff`, as Rust's `Hasher::write_str`.
+    pub fn write_str(&mut self, text: &str) {
+        self.core.write(text.as_bytes())
+        self.write_u8(255)
+    }
+    /// The hash of what was fed; the hasher stays usable.
+    pub fn finish(&self) -> u64 {
+        self.core.finish()
+    }
+}
+
+/// What Rust's `DefaultHasher` makes of a `Path` with these (Unix) bytes:
+/// components hashed without their separators (a repeated `/` and a `.`
+/// component after a separator vanish), then a rolled count of their lengths.
+pub fn hash_path_like_rust(path: &str) -> u64 {
+    let bytes = path.as_bytes()
+    let mut hasher = SipHasher13::new()
+    let mut start = 0
+    let mut chunk_bits: usize = 0
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] == 47 {
+            if i > start {
+                chunk_bits = intrinsics::int_wrapping_add(chunk_bits, i - start).rotate_right(2)
+                hasher.write(bytes.slice(start, i))
+            }
+            start = i + 1
+            let tail = bytes.slice(start, bytes.len())
+            if tail.len() == 1 && tail[0] == 46 {
+                start += 1
+            } else if tail.len() >= 2 && tail[0] == 46 && tail[1] == 47 {
+                start += 1
+            }
+        }
+        i += 1
+    }
+    if start < bytes.len() {
+        chunk_bits = intrinsics::int_wrapping_add(chunk_bits, bytes.len() - start).rotate_right(2)
+        hasher.write(bytes.slice(start, bytes.len()))
+    }
+    hasher.write_usize(chunk_bits)
+    hasher.finish()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    if text == "-" {
+        return out
+    }
+    let mut at = 0
+    while at + 1 < text.len() {
+        out.push(u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        at += 2
+    }
+    out
+}
+
+fn hex64(text: &str) -> u64 {
+    u64::from_str_radix(text, 16).unwrap()
+}
+
+/// Feed `hasher` what Rust's `Hash` impls feed for the operation `label`.
+fn run_ops(label: &str, hasher: &mut SipHasher13) {
+    if label == "write_u8(1)" || label == "bool true" {
+        hasher.write_u8(1)
+    } else if label == "write_u32(0x01020304)" {
+        hasher.write_u32(0x01020304)
+    } else if label == "write_u64(1)" || label == "u64 1 via Hash" {
+        hasher.write_u64(1)
+    } else if label == "write_u64(u64::MAX)" {
+        hasher.write_u64(u64::MAX)
+    } else if label == "write_usize(42)" {
+        hasher.write_usize(42)
+    } else if label == "write_i64(-1)" {
+        hasher.write_i64(-1)
+    } else if label == "write(b\"abc\")" {
+        hasher.write("abc".as_bytes())
+    } else if label == "str \"abc\" (bytes + 0xff)" {
+        hasher.write_str("abc")
+    } else if label == "str \"\"" {
+        hasher.write_str("")
+    } else if label == "String \"h\u{e9}llo\"" {
+        hasher.write_str("h\u{e9}llo")
+    } else if label == "(u8,u8) (1,2) via Hash" {
+        hasher.write_u8(1)
+        hasher.write_u8(2)
+    } else if label == "(String,u64)" {
+        hasher.write_str("k")
+        hasher.write_u64(7)
+    } else if label == "Vec<u8> [1,2,3] via Hash (len prefix)" {
+        hasher.write_usize(3)
+        hasher.write(&[1, 2, 3])
+    } else if label == "Option<u8> Some(5)" {
+        hasher.write_isize(1)
+        hasher.write_u8(5)
+    } else if label == "Option<u8> None" {
+        hasher.write_isize(0)
+    } else if label == "char '\u{e9}'" {
+        hasher.write_u32(0xe9)
+    }
+}
+
+#[test]
+fn rust_oracle_vectors() {
+    let data = include_str("../tests/sip_vectors.txt")
+    let mut sips = 0
+    let mut paths = 0
+    let mut ops = 0
+    for line in data.lines() {
+        let words: Vec<&str> = line.splitn(5, " ").collect()
+        if words[0] == "sip" {
+            let rest: Vec<&str> = line.split(" ").collect()
+            let message = unhex(rest[3])
+            let mut a = SipHasher13::new_with_keys(hex64(rest[1]), hex64(rest[2]))
+            let mut b = SipHasher24::new_with_keys(hex64(rest[1]), hex64(rest[2]))
+            a.write(message.as_slice())
+            b.write(message.as_slice())
+            assert_eq(to_hex(&a.finish().to_be_bytes()), String::from(rest[4]))
+            assert_eq(to_hex(&b.finish().to_be_bytes()), String::from(rest[5]))
+            // Fed in 5-byte pieces, the digest is the same.
+            let mut c = SipHasher13::new_with_keys(hex64(rest[1]), hex64(rest[2]))
+            for piece in message.as_slice().chunks(5) {
+                c.write(piece)
+            }
+            assert_eq(c.finish(), a.finish())
+            sips += 1
+        } else if words[0] == "path" {
+            let path = String::from_utf8(unhex(words[1])).unwrap()
+            assert_eq(
+                to_hex(&hash_path_like_rust(path.as_str()).to_be_bytes()),
+                String::from(words[2]),
+            )
+            paths += 1
+        } else if words[0] == "ops" {
+            let parts: Vec<&str> = line.splitn(3, " ").collect()
+            let label = parts[2]
+            let mut hasher = SipHasher13::new()
+            run_ops(label, &mut hasher)
+            let mut got = hasher.finish()
+            if label.starts_with("Path ") {
+                let named = label.slice_from(5)
+                got = hash_path_like_rust(
+                    if named == "\"\"" {
+                        ""
+                    } else {
+                        named
+                    },
+                )
+            }
+            assert_eq(to_hex(&got.to_be_bytes()), String::from(words[1]))
+            ops += 1
+        }
+    }
+    assert_eq(sips, 92)
+    assert_eq(paths, 151)
+    assert_eq(ops, 23)
+}
+
+#[test]
+fn siphash_2_4_reference_vector() {
+    // Aumasson and Bernstein's paper: key 00..0f, message 00..0e.
+    let mut message: Vec<u8> = Vec::new()
+    for i in 0..15 {
+        message.push(i as u8)
+    }
+    let mut hasher = SipHasher24::new_with_keys(0x0706050403020100, 0x0f0e0d0c0b0a0908)
+    hasher.write(message.as_slice())
+    assert_eq(hasher.finish(), 0xa129ca6149be45e5)
+}

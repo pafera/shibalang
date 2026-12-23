@@ -1,0 +1,10 @@
+//! A user `fn cfg` takes the call: `cfg(unix)` is an ordinary call, so its
+//! argument resolves as any other name does — here there is no `unix`.
+fn cfg(b: bool) -> bool {
+    b
+}
+
+fn main() {
+    let here = cfg(unix) //~ E0409 8:20
+    println("{here}")
+}

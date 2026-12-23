@@ -1,0 +1,12 @@
+// An enum's tag is a byte, so a billion of them is too many.
+#[derive(Clone, Copy)]
+enum Tag {
+    A
+}
+
+const TAGS: [Tag; 1000000000] = [Tag::A; 1000000000]
+//~ E0729 7:33
+
+fn main() {
+    println("{}", TAGS.len())
+}

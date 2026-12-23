@@ -1,0 +1,144 @@
+// `H::f()` with a fn `f` in two implemented traits is ambiguous
+// (rustc E0034), as `H::S` is for consts. Naming the trait picks one.
+trait A {
+    fn f() -> i32
+    fn m(&self) -> i32
+}
+
+trait B {
+    fn f() -> i32
+    fn m(&self) -> i32
+}
+
+struct H {}
+
+impl A for H {
+    fn f() -> i32 {
+        1
+    }
+
+    fn m(&self) -> i32 {
+        1
+    }
+}
+
+impl B for H {
+    fn f() -> i32 {
+        2
+    }
+
+    fn m(&self) -> i32 {
+        2
+    }
+}
+
+fn called() -> i32 {
+    H::f()
+//~ E0724 36:5
+}
+
+fn as_value() -> i32 {
+    let g = H::f
+//~ E0724 41:13
+    g()
+}
+
+fn with_receiver(h: H) -> i32 {
+    H::m(&h)
+//~ E0724 47:5
+}
+
+fn bounded<T>() -> i32 where T: A + B {
+    T::f()
+//~ E0724 52:5
+}
+
+impl H {
+    fn through_self() -> i32 {
+        Self::f()
+//~ E0724 58:9
+    }
+}
+
+fn named(h: H) -> i32 {
+    <H as A>::f() + <H as B>::f() + A::m(&h) + <H as B>::m(&h)
+}
+
+fn bounded_named<T>() -> i32 where T: A + B {
+    <T as B>::f()
+}
+
+// An inherent fn wins over both.
+struct I {}
+
+impl I {
+    fn f() -> i32 {
+        9
+    }
+}
+
+impl A for I {
+    fn f() -> i32 {
+        1
+    }
+
+    fn m(&self) -> i32 {
+        1
+    }
+}
+
+impl B for I {
+    fn f() -> i32 {
+        2
+    }
+
+    fn m(&self) -> i32 {
+        2
+    }
+}
+
+fn inherent() -> i32 {
+    I::f()
+}
+
+// A bounded blanket impl the type does not meet.
+trait Y {
+    fn f() -> i32
+}
+
+impl<T> Y for T where T: Copy {
+    fn f() -> i32 {
+        3
+    }
+}
+
+struct N {}
+
+impl A for N {
+    fn f() -> i32 {
+        1
+    }
+
+    fn m(&self) -> i32 {
+        1
+    }
+}
+
+fn unmet() -> i32 {
+    N::f()
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {} {} {} {}",
+        called(),
+        as_value(),
+        with_receiver(H {}),
+        bounded::<H>(),
+        H::through_self(),
+        named(H {}),
+        bounded_named::<H>(),
+        inherent(),
+        unmet(),
+    )
+}

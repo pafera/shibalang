@@ -1,0 +1,1028 @@
+// ! lopdf's `parser/mod.rs`, with nom's combinators written out by hand.
+// !
+// ! Every parser is `(input, position) -> Result<(value, new position), PErr>`
+// ! and makes nom's choices: `Error` backtracks, `Failure` (nesting too deep, a
+// ! negative `/Length`, a `cut`) ends the whole parse. Nesting is bounded by
+// ! `MAX_NESTING_DEPTH` and `MAX_BRACKET`, as in lopdf.
+use std::collections::Set
+
+use pkg::Error
+use pkg::ObjectId
+use pkg::ParseError
+use pkg::content::Content
+use pkg::content::Operation
+use pkg::object::Dictionary
+use pkg::object::Object
+use pkg::object::Stream
+use pkg::object::StringFormat
+use pkg::xref::Xref
+use pkg::xref::XrefEntry
+use pkg::xref::XrefType
+use pkg::xrefstream::decode_xref_stream
+
+/// `reader::MAX_BRACKET`: the nesting of literal strings.
+pub const MAX_BRACKET: usize = 100
+
+/// `reader::MAX_NESTING_DEPTH`: the nesting of arrays and dictionaries.
+pub const MAX_NESTING_DEPTH: usize = 100
+
+/// nom's `Err::Error` (try the next alternative) and `Err::Failure` (stop).
+/// `Panic` stands for a place where lopdf panics.
+pub enum PErr {
+    Error
+    Failure
+    Panic(String)
+}
+
+type Pr<T> = Result<(T, usize), PErr>
+
+/// The objects already being read, and how deep the `/Length` lookups nest.
+pub struct Seen {
+    pub ids: Set<ObjectId>
+    pub depth: usize
+}
+
+impl Seen {
+    pub fn new() -> Seen {
+        Seen { ids: Set::new(), depth: 0 }
+    }
+}
+
+/// Where a stream's `/Length` is read when it is an indirect reference.
+pub trait LengthSource {
+    fn length_of(&self, id: ObjectId, seen: &mut Seen) -> Option<i64>
+}
+
+fn is_whitespace(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 0 || c == 12
+}
+
+fn is_delimiter(c: u8) -> bool {
+    c == b'(' || c == b')' || c == b'<' || c == b'>' || c == b'[' || c == b']' || c == b'{' ||
+        c == b'}' ||
+        c == b'/' ||
+        c == b'%'
+}
+
+fn is_regular(c: u8) -> bool {
+    !is_whitespace(c) && !is_delimiter(c)
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= b'0' && c <= b'9'
+}
+
+fn hex_value(c: u8) -> Option<u8> {
+    if c >= b'0' && c <= b'9' {
+        Some(c - b'0')
+    } else if c >= b'a' && c <= b'f' {
+        Some(c - b'a' + 10)
+    } else if c >= b'A' && c <= b'F' {
+        Some(c - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+fn tag(input: &[u8], i: usize, text: &[u8]) -> Option<usize> {
+    if i <= input.len() && input.len() - i >= text.len() && input.slice(i, i + text.len()) == text {
+        Some(i + text.len())
+    } else {
+        None
+    }
+}
+
+fn eol(input: &[u8], i: usize) -> Option<usize> {
+    if i >= input.len() {
+        return None
+    }
+    if input[i] == b'\r' {
+        if i + 1 < input.len() && input[i + 1] == b'\n' {
+            return Some(i + 2)
+        }
+        return Some(i + 1)
+    }
+    if input[i] == b'\n' {
+        return Some(i + 1)
+    }
+    None
+}
+
+fn comment(input: &[u8], i: usize) -> Option<usize> {
+    if i >= input.len() || input[i] != b'%' {
+        return None
+    }
+    let mut j = i + 1
+    while j < input.len() && input[j] != b'\r' && input[j] != b'\n' {
+        j += 1
+    }
+    eol(input, j)
+}
+
+fn skip_ws(input: &[u8], mut i: usize) -> usize {
+    while i < input.len() && is_whitespace(input[i]) {
+        i += 1
+    }
+    i
+}
+
+/// Whitespace and comments.
+fn space(input: &[u8], mut i: usize) -> usize {
+    loop {
+        let j = skip_ws(input, i)
+        if j > i {
+            i = j
+            continue
+        }
+        let Some(k) = comment(input, i) else {
+            return i
+        }
+        i = k
+    }
+}
+
+fn space0(input: &[u8], mut i: usize) -> usize {
+    while i < input.len() && (input[i] == b' ' || input[i] == b'\t') {
+        i += 1
+    }
+    i
+}
+
+fn digits(input: &[u8], i: usize) -> usize {
+    let mut j = i
+    while j < input.len() && is_digit(input[j]) {
+        j += 1
+    }
+    j
+}
+
+/// `[+-]?digits` as an `i64`; `None` when it does not fit.
+fn integer(input: &[u8], i: usize) -> Option<(i64, usize)> {
+    let mut j = i
+    let mut negative = false
+    if j < input.len() && (input[j] == b'+' || input[j] == b'-') {
+        negative = input[j] == b'-'
+        j += 1
+    }
+    let end = digits(input, j)
+    if end == j {
+        return None
+    }
+    let mut value: i64 = 0
+    while j < end {
+        let d = (input[j] - b'0') as i64
+        value = value.checked_mul(10)?
+        value = if negative {
+            value.checked_sub(d)?
+        } else {
+            value.checked_add(d)?
+        }
+        j += 1
+    }
+    Some((value, end))
+}
+
+fn real(input: &[u8], i: usize) -> Option<(f32, usize)> {
+    let mut j = i
+    if j < input.len() && (input[j] == b'+' || input[j] == b'-') {
+        j += 1
+    }
+    let int_end = digits(input, j)
+    let end = if int_end > j {
+        if int_end < input.len() && input[int_end] == b'.' {
+            digits(input, int_end + 1)
+        } else {
+            return None
+        }
+    } else if j < input.len() && input[j] == b'.' {
+        let frac = digits(input, j + 1)
+        if frac == j + 1 {
+            return None
+        }
+        frac
+    } else {
+        return None
+    }
+    let Ok(text) = std::str::from_utf8(input.slice(i, end)) else {
+        return None
+    }
+    match text.parse::<f32>() {
+        Ok(v) => Some((v, end))
+        Err(_) => None
+    }
+}
+
+/// `digits` as an unsigned number no larger than `max`.
+fn unsigned_int(input: &[u8], i: usize, max: u64) -> Option<(u64, usize)> {
+    let end = digits(input, i)
+    if end == i {
+        return None
+    }
+    let mut value: u64 = 0
+    for j in i..end {
+        let d = (input[j] - b'0') as u64
+        value = value.checked_mul(10)?
+        value = value.checked_add(d)?
+        if value > max {
+            return None
+        }
+    }
+    Some((value, end))
+}
+
+fn name(input: &[u8], i: usize) -> Option<(Vec<u8>, usize)> {
+    if i >= input.len() || input[i] != b'/' {
+        return None
+    }
+    let mut j = i + 1
+    let mut out: Vec<u8> = Vec::new()
+    while j < input.len() {
+        let c = input[j]
+        if c == b'#' {
+            if j + 3 <= input.len() {
+                if let (Some(h), Some(l)) = (hex_value(input[j + 1]), hex_value(input[j + 2])) {
+                    out.push((h << 4) | l)
+                    j += 3
+                    continue
+                }
+            }
+            break
+        }
+        if is_regular(c) {
+            out.push(c)
+            j += 1
+        } else {
+            break
+        }
+    }
+    Some((out, j))
+}
+
+/// `\` and what follows; `Some(None)` is a line continuation.
+fn escape_sequence(input: &[u8], i: usize) -> Option<(Option<u8>, usize)> {
+    if i >= input.len() || input[i] != b'\\' {
+        return None
+    }
+    let j = i + 1
+    if j >= input.len() {
+        return None
+    }
+    let c = input[j]
+    if c >= b'0' && c <= b'7' {
+        let mut k = j
+        let mut value: u16 = 0
+        while k < input.len() && k < j + 3 && input[k] >= b'0' && input[k] <= b'7' {
+            value = value * 8 + (input[k] - b'0') as u16
+            k += 1
+        }
+        return Some((Some(value as u8), k))
+    }
+    if let Some(k) = eol(input, j) {
+        return Some((None, k))
+    }
+    let byte = if c == b'n' {
+        b'\n'
+    } else if c == b'r' {
+        b'\r'
+    } else if c == b't' {
+        b'\t'
+    } else if c == b'b' {
+        8
+    } else if c == b'f' {
+        12
+    } else {
+        c
+    }
+    Some((Some(byte), j + 1))
+}
+
+/// The inside of a literal string, to just before the closing `)`; `None`
+/// when a nested `(` is too deep or never closes.
+fn inner_literal_string(input: &[u8], mut i: usize, depth: usize, out: &mut Vec<u8>) -> usize {
+    loop {
+        if i >= input.len() {
+            return i
+        }
+        let c = input[i]
+        if c != b'(' && c != b')' && c != b'\\' && c != b'\r' && c != b'\n' {
+            let start = i
+            while i < input.len() &&
+                !(input[i] == b'(' || input[i] == b')' || input[i] == b'\\' || input[i] == b'\r' ||
+                    input[i] == b'\n') {
+                i += 1
+            }
+            out.extend_from_slice(input.slice(start, i))
+            continue
+        }
+        if c == b'\\' {
+            let Some((byte, k)) = escape_sequence(input, i) else {
+                return i
+            }
+            if let Some(b) = byte {
+                out.push(b)
+            }
+            i = k
+            continue
+        }
+        if c == b'\r' || c == b'\n' {
+            let k = eol(input, i).unwrap()
+            out.extend_from_slice(input.slice(i, k))
+            i = k
+            continue
+        }
+        if c == b'(' {
+            if depth == 0 {
+                return i
+            }
+            let mut inner: Vec<u8> = Vec::new()
+            let k = inner_literal_string(input, i + 1, depth - 1, &mut inner)
+            if k < input.len() && input[k] == b')' {
+                out.push(b'(')
+                out.extend_from_slice(inner.as_slice())
+                out.push(b')')
+                i = k + 1
+                continue
+            }
+            return i
+        }
+        return i
+    }
+}
+
+fn literal_string(input: &[u8], i: usize) -> Option<(Vec<u8>, usize)> {
+    if i >= input.len() || input[i] != b'(' {
+        return None
+    }
+    let mut out: Vec<u8> = Vec::new()
+    let k = inner_literal_string(input, i + 1, MAX_BRACKET, &mut out)
+    if k < input.len() && input[k] == b')' {
+        Some((out, k + 1))
+    } else {
+        None
+    }
+}
+
+fn hexadecimal_string(input: &[u8], i: usize) -> Option<(Object, usize)> {
+    if i >= input.len() || input[i] != b'<' {
+        return None
+    }
+    let mut j = i + 1
+    let mut out: Vec<u8> = Vec::new()
+    let mut high = true
+    loop {
+        let k = skip_ws(input, j)
+        if k < input.len() {
+            if let Some(v) = hex_value(input[k]) {
+                if high {
+                    out.push(v << 4)
+                } else {
+                    let last = out.len() - 1
+                    out[last] |= v
+                }
+                high = !high
+                j = k + 1
+                continue
+            }
+        }
+        break
+    }
+    j = skip_ws(input, j)
+    if j < input.len() && input[j] == b'>' {
+        Some((Object::String(out, StringFormat::Hexadecimal), j + 1))
+    } else {
+        None
+    }
+}
+
+fn object_id(input: &[u8], i: usize) -> Option<(ObjectId, usize)> {
+    let (num, j) = unsigned_int(input, i, u32::MAX as u64)?
+    let j = space(input, j)
+    let (generation, k) = unsigned_int(input, j, u16::MAX as u64)?
+    Some(((num as u32, generation as u16), space(input, k)))
+}
+
+fn array(input: &[u8], i: usize, depth: usize) -> Pr<Object> {
+    let Some(j) = tag(input, i, b"[") else {
+        return Err(PErr::Error)
+    }
+    let mut j = space(input, j)
+    let mut items: Vec<Object> = Vec::new()
+    loop {
+        match direct_object(input, j, depth) {
+            Ok((item, k)) => {
+                items.push(item)
+                j = k
+            }
+            Err(PErr::Error) => {
+                break
+            }
+            Err(other) => {
+                return Err(other)
+            }
+        }
+    }
+    match tag(input, j, b"]") {
+        Some(k) => Ok((Object::Array(items), k))
+        None => Err(PErr::Error)
+    }
+}
+
+/// `fold_many0(pair(terminated(name, space), direct_object))`.
+fn inner_dictionary(input: &[u8], i: usize, depth: usize) -> Pr<Dictionary> {
+    let mut dict = Dictionary::new()
+    let mut j = i
+    loop {
+        let Some((key, k)) = name(input, j) else {
+            break
+        }
+        let k = space(input, k)
+        match direct_object(input, k, depth) {
+            Ok((value, m)) => {
+                dict.set(key.as_slice(), value)
+                j = m
+            }
+            Err(PErr::Error) => {
+                break
+            }
+            Err(other) => {
+                return Err(other)
+            }
+        }
+    }
+    Ok((dict, j))
+}
+
+fn dictionary(input: &[u8], i: usize, depth: usize) -> Pr<Dictionary> {
+    let Some(j) = tag(input, i, b"<<") else {
+        return Err(PErr::Error)
+    }
+    let j = space(input, j)
+    let (dict, k) = inner_dictionary(input, j, depth)?
+    match tag(input, k, b">>") {
+        Some(m) => Ok((dict, m))
+        None => Err(PErr::Error)
+    }
+}
+
+/// `_direct_object(depth)`: an object and the space after it.
+fn direct_object(input: &[u8], i: usize, depth: usize) -> Pr<Object> {
+    if depth == 0 {
+        return Err(PErr::Failure)
+    }
+    let (object, j) = direct_objects(input, i, depth - 1)?
+    Ok((object, space(input, j)))
+}
+
+/// `_direct_objects(depth)`: the alternatives, in lopdf's order.
+fn direct_objects(input: &[u8], i: usize, depth: usize) -> Pr<Object> {
+    if let Some(j) = tag(input, i, b"null") {
+        return Ok((Object::Null, j))
+    }
+    if let Some(j) = tag(input, i, b"true") {
+        return Ok((Object::Boolean(true), j))
+    }
+    if let Some(j) = tag(input, i, b"false") {
+        return Ok((Object::Boolean(false), j))
+    }
+    if let Some((id, j)) = object_id(input, i) {
+        if let Some(k) = tag(input, j, b"R") {
+            return Ok((Object::Reference(id), k))
+        }
+    }
+    if let Some((value, j)) = real(input, i) {
+        return Ok((Object::Real(value), j))
+    }
+    if let Some((value, j)) = integer(input, i) {
+        return Ok((Object::Integer(value), j))
+    }
+    if let Some((text, j)) = name(input, i) {
+        return Ok((Object::Name(text), j))
+    }
+    if let Some((text, j)) = literal_string(input, i) {
+        return Ok((Object::string_literal(text), j))
+    }
+    if let Some((object, j)) = hexadecimal_string(input, i) {
+        return Ok((object, j))
+    }
+    match array(input, i, depth) {
+        Ok(found) => {
+            return Ok(found)
+        }
+        Err(PErr::Error) => {}
+        Err(other) => {
+            return Err(other)
+        }
+    }
+    match dictionary(input, i, depth) {
+        Ok((dict, j)) => Ok((Object::Dictionary(dict), j))
+        Err(other) => Err(other)
+    }
+}
+
+/// An object read from an object stream.
+pub fn direct_object_at(input: &[u8]) -> Option<(Object, usize)> {
+    match direct_object(input, 0, MAX_NESTING_DEPTH) {
+        Ok(found) => Some(found)
+        Err(_) => None
+    }
+}
+
+fn stream(input: &[u8], i: usize, src: &dyn LengthSource, seen: &mut Seen) -> Pr<Object> {
+    let (dict, j) = dictionary(input, i, MAX_NESTING_DEPTH)?
+    let j = space(input, j)
+    let Some(j) = tag(input, j, b"stream") else {
+        return Err(PErr::Error)
+    }
+    let j = space0(input, j)
+    let j = eol(input, j).ok_or(PErr::Error)?
+    let length = match dict.get(b"Length") {
+        Ok(Object::Reference(id)) => src.length_of(*id, seen)
+        Ok(Object::Integer(v)) => Some(*v)
+        _ => None
+    }
+    match length {
+        Some(length) => {
+            if length < 0 {
+                return Err(PErr::Failure)
+            }
+            let length = length as u64
+            if length > (input.len() - j) as u64 {
+                return Err(PErr::Error)
+            }
+            let end = j + length as usize
+            let k = eol(input, end).unwrap_or_else(fn() { end })
+            match tag(input, k, b"endstream") {
+                Some(m) => Ok((Object::Stream(Stream::new(dict, input.slice(j, end).to_vec())), m))
+                None => Err(PErr::Error)
+            }
+        }
+        None => Ok((Object::Stream(Stream::with_position(dict, j)), j))
+    }
+}
+
+fn object(input: &[u8], i: usize, src: &dyn LengthSource, seen: &mut Seen) -> Pr<Object> {
+    let (object, j) = match stream(input, i, src, seen) {
+        Ok(found) => found
+        Err(PErr::Error) => direct_objects(input, i, MAX_NESTING_DEPTH)?
+        Err(other) => {
+            return Err(other)
+        }
+    }
+    Ok((object, space(input, j)))
+}
+
+/// The indirect object at `offset` in `input`.
+pub fn indirect_object(
+    input: &[u8],
+    offset: usize,
+    expected_id: Option<ObjectId>,
+    src: &dyn LengthSource,
+    seen: &mut Seen,
+) -> Result<(ObjectId, Object, usize), Error> {
+    let start = space(input, offset)
+    let (id, j) = object_id(input, start).ok_or_else(fn() { Error::IndirectObject { offset } })?
+    let Some(j) = tag(input, j, b"obj") else {
+        return Err(Error::IndirectObject { offset })
+    }
+    let j = space(input, j)
+    if let Some(expected) = expected_id {
+        if id != expected {
+            return Err(Error::ObjectIdMismatch)
+        }
+    }
+    match object(input, j, src, seen) {
+        Ok((object, end)) => Ok((id, object, end))
+        Err(_) => Err(Error::IndirectObject { offset })
+    }
+}
+
+/// The version of a `%PDF-x.y` header line.
+pub fn header(input: &[u8], strict: bool) -> Option<String> {
+    let mut j = tag(input, 0, b"%PDF-")?
+    let version_start = j
+    while j < input.len() && (is_digit(input[j]) || input[j] == b'.') {
+        j += 1
+    }
+    let version_end = j
+    while j < input.len() && input[j] != b'\r' && input[j] != b'\n' {
+        j += 1
+    }
+    let trailing = j > version_end
+    eol(input, j)?
+    if strict && trailing {
+        return None
+    }
+    match std::str::from_utf8(input.slice(version_start, version_end)) {
+        Ok(text) => Some(text.to_string())
+        Err(_) => None
+    }
+}
+
+/// The comment line after the header.
+pub fn binary_mark(input: &[u8]) -> Option<Vec<u8>> {
+    let mut j = tag(input, 0, b"%")?
+    let start = j
+    while j < input.len() && input[j] != b'\r' && input[j] != b'\n' {
+        j += 1
+    }
+    eol(input, j)?
+    Some(input.slice(start, j).to_vec())
+}
+
+fn xref_eol(input: &[u8], i: usize) -> Option<usize> {
+    if let Some(j) = tag(input, i, b" \r") {
+        return Some(j)
+    }
+    if let Some(j) = tag(input, i, b" \n") {
+        return Some(j)
+    }
+    tag(input, i, b"\r\n")
+}
+
+/// One `offset generation n|f` entry: `(offset, generation, in use)`.
+fn xref_entry(input: &[u8], i: usize) -> Option<(u32, u32, bool, usize)> {
+    let (offset, j) = unsigned_int(input, i, u32::MAX as u64)?
+    let j = tag(input, j, b" ")?
+    let (generation, j) = unsigned_int(input, j, u32::MAX as u64)?
+    let j = tag(input, j, b" ")?
+    if j >= input.len() || (input[j] != b'n' && input[j] != b'f') {
+        return None
+    }
+    let normal = input[j] == b'n'
+    let j = xref_eol(input, j + 1)?
+    Some((offset as u32, generation as u32, normal, j))
+}
+
+/// A classic `xref` table: `Some` once at least one section parsed.
+fn xref_table(input: &[u8], i: usize) -> Option<(Xref, usize)> {
+    let j = tag(input, i, b"xref")?
+    let j = tag(input, j, b" ").unwrap_or_else(fn() { j })
+    let mut j = eol(input, j)?
+    let mut xref = Xref::new(0, XrefType::CrossReferenceTable)
+    let mut sections = 0
+    loop {
+        let Some((start, k)) = unsigned_int(input, j, u64::MAX) else {
+            break
+        }
+        let Some(k) = tag(input, k, b" ") else {
+            break
+        }
+        let Some((_count, k)) = unsigned_int(input, k, u32::MAX as u64) else {
+            break
+        }
+        let k = tag(input, k, b" ").unwrap_or_else(fn() { k })
+        let Some(mut k) = eol(input, k) else {
+            break
+        }
+        let mut index: u64 = 0
+        while let Some((offset, generation, normal, next)) = xref_entry(input, k) {
+            if normal && generation <= u16::MAX as u32 {
+                let id = start.wrapping_add(index) as u32
+                xref.insert(id, XrefEntry::Normal { offset, generation: generation as u16 })
+            }
+            index += 1
+            k = next
+        }
+        sections += 1
+        j = k
+    }
+    if sections == 0 {
+        return None
+    }
+    Some((xref, space(input, j)))
+}
+
+/// `xref_and_trailer`: a table and its trailer, or a cross-reference stream,
+/// and how many bytes of `input` it took.
+pub fn xref_and_trailer(input: &[u8], src: &dyn LengthSource) -> Result<
+    (Xref, Dictionary, usize),
+    Error,
+> {
+    if let Some((mut xref, j)) = xref_table(input, 0) {
+        // A failure inside the trailer's dictionary ends the whole `alt`.
+        match trailer_result(input, j) {
+            TrailerResult::Found(dict, end) => {
+                return match dict.get(b"Size") {
+                    Ok(Object::Integer(size)) => {
+                        xref.size = *size as u32
+                        Ok((xref, dict, end))
+                    }
+                    _ => Err(Error::Parse(ParseError::InvalidTrailer))
+                }
+            }
+            TrailerResult::Backtrack => {}
+            TrailerResult::Fatal => {
+                return Err(Error::Parse(ParseError::InvalidTrailer))
+            }
+        }
+    }
+    let mut seen = Seen::new()
+    match indirect_object(input, 0, None, src, &mut seen) {
+        Ok((_, Object::Stream(stream), end)) => {
+            let (xref, dict) = decode_xref_stream(stream)?
+            Ok((xref, dict, end))
+        }
+        Ok(_) => Err(Error::Parse(ParseError::InvalidXref))
+        Err(_) => Err(Error::Parse(ParseError::InvalidTrailer))
+    }
+}
+
+enum TrailerResult {
+    Found(Dictionary, usize)
+    Backtrack
+    Fatal
+}
+
+fn trailer_result(input: &[u8], i: usize) -> TrailerResult {
+    let Some(j) = tag(input, i, b"trailer") else {
+        return TrailerResult::Backtrack
+    }
+    let j = space(input, j)
+    match dictionary(input, j, MAX_NESTING_DEPTH) {
+        Ok((dict, k)) => TrailerResult::Found(dict, space(input, k))
+        Err(PErr::Error) => TrailerResult::Backtrack
+        Err(_) => TrailerResult::Fatal
+    }
+}
+
+/// The number after `startxref`.
+pub fn xref_start(input: &[u8]) -> Option<i64> {
+    let j = tag(input, 0, b"startxref")?
+    let j = tag(input, j, b" ").unwrap_or_else(fn() { j })
+    let mut j = eol(input, j)?
+    while j < input.len() && input[j] == b' ' {
+        j += 1
+    }
+    let (value, mut j) = integer(input, j)?
+    while j < input.len() && input[j] == b' ' {
+        j += 1
+    }
+    let j = eol(input, j)?
+    tag(input, j, b"%%EOF")?
+    Some(value)
+}
+
+fn content_space(input: &[u8], mut i: usize) -> usize {
+    while i < input.len() &&
+        (input[i] == b' ' || input[i] == b'\t' || input[i] == b'\r' || input[i] == b'\n') {
+        i += 1
+    }
+    i
+}
+
+fn is_operator_char(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'*' || c == b'\'' || c == b'"'
+}
+
+fn operator(input: &[u8], i: usize) -> Option<(String, usize)> {
+    let mut j = i
+    while j < input.len() && is_operator_char(input[j]) {
+        j += 1
+    }
+    if j == i {
+        return None
+    }
+    Some((String::from_utf8_lossy(input.slice(i, j)), j))
+}
+
+fn operand(input: &[u8], i: usize) -> Pr<Object> {
+    let (object, j) = if let Some(j) = tag(input, i, b"null") {
+        (Object::Null, j)
+    } else if let Some(j) = tag(input, i, b"true") {
+        (Object::Boolean(true), j)
+    } else if let Some(j) = tag(input, i, b"false") {
+        (Object::Boolean(false), j)
+    } else if let Some((v, j)) = real(input, i) {
+        (Object::Real(v), j)
+    } else if let Some((v, j)) = integer(input, i) {
+        (Object::Integer(v), j)
+    } else if let Some((v, j)) = name(input, i) {
+        (Object::Name(v), j)
+    } else if let Some((v, j)) = literal_string(input, i) {
+        (Object::string_literal(v), j)
+    } else if let Some(found) = hexadecimal_string(input, i) {
+        found
+    } else {
+        match array(input, i, MAX_NESTING_DEPTH) {
+            Ok(found) => found
+            Err(PErr::Error) => {
+                let (dict, j) = dictionary(input, i, MAX_NESTING_DEPTH)?
+                (Object::Dictionary(dict), j)
+            }
+            Err(other) => {
+                return Err(other)
+            }
+        }
+    }
+    Ok((object, content_space(input, j)))
+}
+
+enum ImageFail {
+    Failed(Error)
+    Panic(String)
+}
+
+fn get_abbr<'a>(dict: &'a Dictionary, abbr: &[u8], full: &[u8]) -> Result<&'a Object, Error> {
+    match dict.get(abbr) {
+        Ok(found) => Ok(found)
+        Err(_) => dict.get(full)
+    }
+}
+
+fn int_as_usize(object: &Object) -> Result<usize, Error> {
+    Ok(object.as_i64()? as usize)
+}
+
+/// `image_data_stream`: the raw data of an inline image, `length` bytes at `i`.
+fn image_data_stream(input: &[u8], i: usize, dict: Dictionary) -> Result<
+    (Stream, usize),
+    ImageFail,
+> {
+    let width = int_as_usize(
+        get_abbr(&dict, b"W", b"Width").map_err(fn(e) { ImageFail::Failed(e) })?,
+    ).map_err(fn(e) { ImageFail::Failed(e) })?
+    let height = int_as_usize(
+        get_abbr(&dict, b"H", b"Height").map_err(fn(e) { ImageFail::Failed(e) })?,
+    ).map_err(fn(e) { ImageFail::Failed(e) })?
+    let bpc = int_as_usize(
+        get_abbr(&dict, b"BPC", b"BitsPerComponent").map_err(fn(e) { ImageFail::Failed(e) })?,
+    ).map_err(fn(e) { ImageFail::Failed(e) })?
+    let mask = match get_abbr(&dict, b"IM", b"ImageMask") {
+        Ok(object) => object.as_bool()
+        Err(why) => Err(why)
+    }
+    let num_colors: usize = match mask {
+        Ok(true) => 1
+        _ => {
+            let space = get_abbr(&dict, b"CS", b"ColorSpace").map_err(
+                fn(_) {
+                    ImageFail::Panic("called `Result::unwrap()` on an `Err` value".to_string())
+                },
+            )?
+            let space = space.as_name().map_err(fn(e) { ImageFail::Failed(e) })?
+            if space == b"DeviceGray" || space == b"Gray" {
+                1
+            } else if space == b"DeviceRGB" || space == b"RGB" {
+                3
+            } else if space == b"DeviceRGBA" || space == b"RGBA" || space == b"DeviceCMYK" ||
+                space == b"CMYK" {
+                4
+            } else if space == b"Pattern" {
+                return Err(
+                    ImageFail::Failed(
+                        Error::InvalidInlineImage(
+                            "Pattern colorspace is not allowed in inline images".to_string(),
+                        ),
+                    ),
+                )
+            } else {
+                return Err(
+                    ImageFail::Failed(Error::Unimplemented("inline image colorspaces".to_string())),
+                )
+            }
+        }
+    }
+    let bits = num_colors.wrapping_mul(bpc)
+    let row = width.wrapping_mul(bits)
+    let stride = row / 8 +
+        if row % 8 != 0 {
+            1
+        } else {
+            0
+        }
+    let length = height.wrapping_mul(stride)
+    match get_abbr(&dict, b"F", b"Filter") {
+        Err(_) => {
+            if length > input.len() - i {
+                return Err(ImageFail::Failed(Error::Parse(ParseError::EndOfInput)))
+            }
+            let content = input.slice(i, i + length).to_vec()
+            Ok((Stream::new(dict, content), i + length))
+        }
+        Ok(Object::Name(_)) => Err(
+            ImageFail::Failed(Error::Unimplemented("filters for inline images".to_string())),
+        )
+        Ok(Object::Array(_)) => Err(
+            ImageFail::Failed(Error::Unimplemented("filters for inline images".to_string())),
+        )
+        Ok(other) => Err(
+            ImageFail::Failed(
+                Error::ObjectType {
+                    expected: "Name or Array".to_string(),
+                    found: other.enum_variant().to_string(),
+                },
+            ),
+        )
+    }
+}
+
+fn is_ei_space(c: u8) -> bool {
+    c == b' ' || c == b'\n' || c == b'\r'
+}
+
+/// After `BI`: the image's dictionary, `ID`, its data and `EI`. An `Error` in
+/// here is a `Failure` (`cut`).
+fn inline_image_impl(input: &[u8], i: usize) -> Pr<(Vec<Object>, String)> {
+    let (dict, j) = inner_dictionary(input, i, MAX_NESTING_DEPTH)?
+    let Some(j) = tag(input, j, b"ID") else {
+        return Err(PErr::Failure)
+    }
+    let j = content_space(input, j)
+    match image_data_stream(input, j, dict) {
+        Ok((stream, k)) => {
+            let k = content_space(input, k)
+            let Some(k) = tag(input, k, b"EI") else {
+                return Err(PErr::Failure)
+            }
+            let k = content_space(input, k)
+            Ok(((vec![Object::Stream(stream)], "BI".to_string()), k))
+        }
+        Err(ImageFail::Panic(why)) => Err(PErr::Panic(why))
+        Err(ImageFail::Failed(_)) => {
+            // Skip to the `EI` marker so the rest of the stream still parses.
+            let mut p = j
+            loop {
+                if p + 4 > input.len() {
+                    return Err(PErr::Failure)
+                }
+                if is_ei_space(input[p]) && input[p + 1] == b'E' && input[p + 2] == b'I' &&
+                    is_ei_space(input[p + 3]) {
+                    break
+                }
+                p += 1
+            }
+            let k = content_space(input, p + 3)
+            Ok(((Vec::new(), "BI".to_string()), k))
+        }
+    }
+}
+
+fn operation(input: &[u8], i: usize) -> Pr<Operation> {
+    let mut j = i
+    while let Some(k) = comment(input, j) {
+        j = k
+    }
+    if let Some(k) = tag(input, j, b"BI") {
+        let k = content_space(input, k)
+        let ((operands, operator), m) = inline_image_impl(input, k)?
+        return Ok((Operation { operator, operands }, m))
+    }
+    let mut operands: Vec<Object> = Vec::new()
+    loop {
+        match operand(input, j) {
+            Ok((object, k)) => {
+                operands.push(object)
+                j = k
+            }
+            Err(PErr::Error) => {
+                break
+            }
+            Err(other) => {
+                return Err(other)
+            }
+        }
+    }
+    let (op_name, k) = match operator(input, j) {
+        Some(found) => found
+        None => {
+            return Err(PErr::Error)
+        }
+    }
+    Ok((Operation { operator: op_name, operands }, content_space(input, k)))
+}
+
+/// `parser::content`: the operations of a content stream; text it cannot read
+/// ends the list without an error.
+pub fn content(input: &[u8]) -> Result<Content, Error> {
+    match content_max(input, usize::MAX)? {
+        Some(content) => Ok(content)
+        None => Ok(Content { operations: Vec::new() })
+    }
+}
+
+/// `content`, or `Ok(None)` once it holds more than `max` operations.
+pub fn content_max(input: &[u8], max: usize) -> Result<Option<Content>, Error> {
+    let mut j = content_space(input, 0)
+    let mut operations: Vec<Operation> = Vec::new()
+    loop {
+        match operation(input, j) {
+            Ok((op, k)) => {
+                if operations.len() >= max {
+                    return Ok(None)
+                }
+                operations.push(op)
+                j = k
+            }
+            Err(PErr::Error) => {
+                break
+            }
+            Err(PErr::Failure) => {
+                return Err(Error::Parse(ParseError::InvalidContentStream))
+            }
+            Err(PErr::Panic(why)) => {
+                return Err(Error::Syntax(format("panic: {why}")))
+            }
+        }
+    }
+    Ok(Some(Content { operations }))
+}

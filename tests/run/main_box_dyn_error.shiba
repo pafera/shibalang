@@ -1,0 +1,66 @@
+//! stdout:
+//! my error 1
+//! my error 2
+//! "str err"
+//! string err
+//! sync
+//! into
+//! MyErr { code: 7 }
+//! exit: 1
+use std::error::Error
+use std::fmt
+use std::fs
+
+#[derive(Debug)]
+struct MyErr {
+    code: i32
+}
+
+impl fmt::Display for MyErr {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("my error {}", self.code))
+    }
+}
+
+impl Error for MyErr {}
+
+fn boxed() -> Result<(), Box<dyn Error>> {
+    Err(Box::new(MyErr { code: 1 }))
+}
+
+fn question() -> Result<(), Box<dyn Error>> {
+    Err(MyErr { code: 2 })?
+    Ok(())
+}
+
+fn from_str() -> Result<(), Box<dyn Error>> {
+    Err("str err")?
+    Ok(())
+}
+
+fn from_string() -> Result<(), Box<dyn Error>> {
+    Err(String::from("string err"))?
+    Ok(())
+}
+
+fn sync() -> Result<(), Box<dyn Error + Send + Sync>> {
+    Err("sync")?
+    Ok(())
+}
+
+fn into() -> Result<(), Box<dyn Error>> {
+    Err("into".into())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println("{}", boxed().unwrap_err())
+    println("{}", question().unwrap_err())
+    println("{:?}", from_str().unwrap_err())
+    println("{}", from_string().unwrap_err())
+    println("{}", sync().unwrap_err())
+    println("{}", into().unwrap_err())
+    println("{:?}", Box::new(MyErr { code: 7 }))
+    let text = fs::read_to_string("/nonexistent/shiba/x")?
+    println("{}", text.len())
+    Ok(())
+}

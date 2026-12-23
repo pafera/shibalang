@@ -1,0 +1,16 @@
+//! stdout:
+//! drop 1
+//! after
+struct Noisy { id: i32 }
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.id)
+    }
+}
+
+fn main() {
+    let a = Noisy { id: 1 }
+    drop(a)
+    println!("after")
+}

@@ -1,0 +1,265 @@
+//! Normalizing a projection to the type an impl says, and relating a call's
+//! arguments to its signature.
+
+use shiba_hir::DefId;
+use shiba_types::{GenericArg, Region, Substs, Ty, TyFlags, TyKind};
+
+use super::ty::{erase, is_fn_trait, map, Site};
+use super::{infer, split, Build, STATIC};
+
+impl Build<'_, '_> {
+    pub(super) fn normalize(&mut self, ty: Ty) -> Ty {
+        let tcx = self.tcx();
+        if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        if self.depth > 24 {
+            self.gap();
+            return ty;
+        }
+        self.depth += 1;
+        let kind = match tcx.kind(ty) {
+            TyKind::Ref(r, m, inner) => TyKind::Ref(r, m, self.normalize(inner)),
+            TyKind::Ptr(m, inner) => TyKind::Ptr(m, self.normalize(inner)),
+            TyKind::Slice(inner) => TyKind::Slice(self.normalize(inner)),
+            TyKind::Array(inner, len) => TyKind::Array(self.normalize(inner), len),
+            TyKind::Tuple(items) => {
+                TyKind::Tuple(items.into_iter().map(|ty| self.normalize(ty)).collect())
+            }
+            TyKind::Adt(id, substs) => TyKind::Adt(id, self.normalize_args(&substs)),
+            TyKind::Closure(id, substs) => TyKind::Closure(id, self.normalize_args(&substs)),
+            TyKind::FnDef(id, substs) => TyKind::FnDef(id, self.normalize_args(&substs)),
+            TyKind::Opaque(id, substs) => TyKind::Opaque(id, self.normalize_args(&substs)),
+            TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
+                inputs.into_iter().map(|ty| self.normalize(ty)).collect(),
+                self.normalize(output),
+            ),
+            TyKind::Projection {
+                trait_,
+                substs,
+                name,
+            } => {
+                let substs = self.normalize_args(&substs);
+                let out = self.project(trait_, &substs, name);
+                self.depth -= 1;
+                return match out {
+                    Some(out) if out != ty => self.normalize(out),
+                    _ => tcx.intern(TyKind::Projection {
+                        trait_,
+                        substs,
+                        name,
+                    }),
+                };
+            }
+            _ => {
+                self.depth -= 1;
+                return ty;
+            }
+        };
+        self.depth -= 1;
+        tcx.intern(kind)
+    }
+
+    pub(super) fn normalize_args(&mut self, substs: &Substs) -> Substs {
+        Substs(
+            substs
+                .0
+                .iter()
+                .map(|arg| match arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(self.normalize(*ty)),
+                    other @ GenericArg::Region(_) => *other,
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn project(
+        &mut self,
+        trait_: DefId,
+        substs: &Substs,
+        name: shiba_ast::Symbol,
+    ) -> Option<Ty> {
+        let tcx = self.tcx();
+        let pkg = self.ctxt.pkg();
+        let self_ty = substs.ty(0)?;
+        let args: Vec<Ty> = substs.tys().skip(1).collect();
+        let is = |assoc: DefId| {
+            let data = pkg.def(assoc);
+            data.name == name && data.parent == Some(trait_)
+        };
+        match tcx.kind(self_ty) {
+            TyKind::Opaque(def, own) => {
+                let bounds = self.ctxt.opaque_bounds(def, &own);
+                let Some(found) = bounds.bindings.iter().find(|b| is(b.1)).map(|b| b.2) else {
+                    self.gap();
+                    return None;
+                };
+                // Its regions are those of the opaque type's one.
+                let region = own.region(0).unwrap_or(infer(STATIC));
+                return Some(map(
+                    self.ctxt,
+                    found,
+                    Site::Plain,
+                    false,
+                    &mut |r| match r {
+                        Region::Static => infer(STATIC),
+                        Region::Infer(_) => r,
+                        _ => region,
+                    },
+                ));
+            }
+            TyKind::Dyn(_, bindings, ..) => {
+                if let Some(found) = bindings.iter().find(|b| is(b.0)) {
+                    return Some(found.1);
+                }
+            }
+            TyKind::Param(..) | TyKind::Projection { .. } => {
+                let erased = erase(tcx, self_ty);
+                let found = self
+                    .bindings
+                    .iter()
+                    .find(|b| is(b.1) && erase(tcx, b.0) == erased)
+                    .map(|b| b.2);
+                if let Some(found) = found {
+                    return Some(self.own(found));
+                }
+            }
+            _ => {}
+        }
+        // The projection's trait lifetimes, when the caller has made them regions.
+        let mut named: Vec<Region> = Vec::new();
+        for arg in &substs.0 {
+            match *arg {
+                GenericArg::Region(Region::Static) => named.push(infer(STATIC)),
+                GenericArg::Region(region @ Region::Infer(_)) => named.push(region),
+                GenericArg::Region(_) => {
+                    named.clear();
+                    break;
+                }
+                GenericArg::Ty(_) => {}
+            }
+        }
+        let found = (|| {
+            let (id, own) = self.holds(trait_, self_ty, &args, &named, 0)?;
+            let ty = self.ctxt.impl_assoc_ty(id, name)?;
+            Some(self.put(ty, &own))
+        })();
+        // A projection of a type with a concrete head that no impl
+        // answers is a gap. A rigid head — a parameter, or a projection over
+        // one — has no impl to select until monomorphization, so `None` there
+        // is the answer, not a gap.
+        // A `dyn` is the spec's `Object` carve-out (`holds` answers it), and a
+        // rigid head has no impl to select yet: neither is a gap.
+        if found.is_none() && !rigid(tcx, self_ty) && !matches!(tcx.kind(self_ty), TyKind::Dyn(..))
+        {
+            self.gap();
+        }
+        found
+    }
+
+    /// Call `callee` on values of `args`; the result is used as `out`.
+    pub(super) fn call(&mut self, callee: Ty, args: &[Ty], out: Ty, exact: bool) {
+        let tcx = self.tcx();
+        let (inputs, output) = match tcx.kind(callee) {
+            TyKind::FnDef(def, substs) => {
+                let Some(found) = self.item(def, &substs, true) else {
+                    self.gap();
+
+                    return;
+                };
+                found
+            }
+            TyKind::FnPtr(inputs, output) => self.instantiate(&inputs, output, false, false, &[]),
+            TyKind::Closure(def, substs) => {
+                // `closure` reports the gap itself.
+                let Some(found) = self.closure(def, &substs) else {
+                    return;
+                };
+                found
+            }
+            TyKind::Dyn(refs, ..) => {
+                let Some(found) = refs
+                    .iter()
+                    .filter(|r| is_fn_trait(self.ctxt, r.trait_))
+                    .find_map(|r| split(tcx, r))
+                else {
+                    if self.regions(callee) {
+                        self.gap();
+                    }
+                    return;
+                };
+                self.instantiate(&found.0, found.1, false, false, &[])
+            }
+            TyKind::Ref(_, _, inner) => return self.call(inner, args, out, exact),
+            TyKind::Adt(id, substs)
+                if matches!(tcx.def_name(id).as_str(), "Box" | "Arc" | "Rc") =>
+            {
+                match substs.ty(0) {
+                    Some(inner) => self.call(inner, args, out, exact),
+                    None => self.gap(),
+                }
+                return;
+            }
+            TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. } => {
+                let erased = erase(tcx, callee);
+                let bound = match tcx.kind(callee) {
+                    TyKind::Opaque(def, substs) => self
+                        .ctxt
+                        .opaque_bounds(def, &substs)
+                        .traits
+                        .into_iter()
+                        .find(|b| is_fn_trait(self.ctxt, b.trait_)),
+                    _ => self
+                        .env
+                        .iter()
+                        .zip(&self.env_erased)
+                        .find(|(b, e)| is_fn_trait(self.ctxt, b.trait_) && e.self_ty == erased)
+                        .map(|(b, _)| b.clone()),
+                };
+                let Some((inputs, output)) = bound.and_then(|b| split(tcx, &b)) else {
+                    // A rigid callee has no `Fn` bound to read until
+                    // monomorphization, as with `project`.
+                    if !rigid(tcx, callee) {
+                        self.gap();
+                    }
+                    return;
+                };
+                let names: Vec<u32> = (1..=self.named).collect();
+                self.instantiate(&inputs, output, false, false, &names)
+            }
+            _ => {
+                // An error callee already has a report of its own: a gap on
+                // top of it is the same fault reported twice.
+                if !callee.has_error(tcx) {
+                    self.gap();
+                }
+                return;
+            }
+        };
+        if inputs.len() != args.len() {
+            self.gap();
+
+            return;
+        }
+        for (&have, want) in args.iter().zip(inputs) {
+            let want = self.normalize(want);
+            self.sub(have, want);
+        }
+        let output = self.normalize(output);
+        if exact {
+            self.eq(output, out);
+        } else {
+            self.sub(output, out);
+        }
+    }
+}
+
+/// Whether no impl can be selected for `ty` yet: a parameter, or a projection
+/// whose own self type is rigid.
+pub(super) fn rigid(tcx: &shiba_types::TyCtxt<'_>, ty: Ty) -> bool {
+    match tcx.kind(ty) {
+        TyKind::Param(..) => true,
+        TyKind::Projection { substs, .. } => substs.ty(0).is_some_and(|ty| rigid(tcx, ty)),
+        _ => false,
+    }
+}

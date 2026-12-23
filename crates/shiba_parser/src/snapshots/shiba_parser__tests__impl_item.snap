@@ -1,0 +1,127 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"impl Area for Point {\\n    fn area(&self) -> f64 {\\n        0.0\\n    }\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 6,
+      "span": "0:0..69",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Impl": {
+          "generics": {
+            "params": [],
+            "span": "0:5..5"
+          },
+          "trait_": {
+            "path": {
+              "segments": [
+                {
+                  "name": "Area",
+                  "span": "0:5..9"
+                }
+              ],
+              "span": "0:5..9"
+            },
+            "args": [],
+            "span": "0:5..9"
+          },
+          "self_ty": {
+            "id": 1,
+            "span": "0:14..19",
+            "kind": {
+              "Path": [
+                {
+                  "segments": [
+                    {
+                      "name": "Point",
+                      "span": "0:14..19"
+                    }
+                  ],
+                  "span": "0:14..19"
+                },
+                []
+              ]
+            }
+          },
+          "where_": [],
+          "members": [
+            {
+              "id": 5,
+              "span": "0:26..67",
+              "doc": null,
+              "attrs": [],
+              "vis": "Private",
+              "kind": {
+                "Fn": {
+                  "name": {
+                    "name": "area",
+                    "span": "0:29..33"
+                  },
+                  "generics": {
+                    "params": [],
+                    "span": "0:33..33"
+                  },
+                  "params": [
+                    {
+                      "Receiver": {
+                        "is_ref": true,
+                        "mutability": "Not",
+                        "span": "0:34..39"
+                      }
+                    }
+                  ],
+                  "ret": {
+                    "id": 2,
+                    "span": "0:44..47",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "f64",
+                              "span": "0:44..47"
+                            }
+                          ],
+                          "span": "0:44..47"
+                        },
+                        []
+                      ]
+                    }
+                  },
+                  "where_": [],
+                  "body": {
+                    "id": 4,
+                    "span": "0:48..67",
+                    "stmts": [],
+                    "tail": {
+                      "id": 3,
+                      "span": "0:58..61",
+                      "kind": {
+                        "Lit": {
+                          "Float": {
+                            "value": 0.0,
+                            "suffix": null
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "is_unsafe": false,
+                  "abi": null,
+                  "span": "0:26..67"
+                }
+              }
+            }
+          ],
+          "is_unsafe": false,
+          "span": "0:0..69"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

@@ -1,0 +1,13 @@
+//! stdout:
+//! hello
+//! 5
+//! exit: 0
+use std::ffi::CStr
+use std::ffi::CString
+
+fn main() {
+    let owned = CString::new("hello").unwrap()
+    let borrowed = unsafe { CStr::from_ptr(owned.as_ptr()) }
+    println("{}", borrowed.to_str())
+    println("{}", borrowed.as_bytes().len())
+}

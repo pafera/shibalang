@@ -1,0 +1,101 @@
+//! stdout:
+//! ok 3 x
+//! refused: small
+//! refused: small
+//! refused: even
+//! refused: even
+//! refused: no zero
+//! missing field `b`
+//! exit: 0
+// `#[json(check = "path")]` refuses a field right after it is read, before
+// later fields, also after `lenient`/`default`/`with`.
+use std::json
+
+fn big(n: &i64) -> Result<(), String> {
+    if *n < 3 {
+        return Err("small".to_string())
+    }
+    Ok(())
+}
+
+fn odd(n: &i64) -> Result<(), String> {
+    if *n % 2 == 0 {
+        return Err("even".to_string())
+    }
+    Ok(())
+}
+
+fn nonzero(n: &u64) -> Result<(), String> {
+    if *n == 0 {
+        return Err("no zero".to_string())
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Req {
+    #[json(check = "big")]
+    a: i64
+    b: String
+    #[json(default)]
+    c: bool
+}
+
+#[derive(Deserialize)]
+pub struct Loose {
+    #[json(lenient, check = "odd")]
+    n: i64
+}
+
+#[derive(Deserialize)]
+pub struct Dflt {
+    #[json(default = "four", check = "odd")]
+    n: i64
+}
+
+fn four() -> i64 {
+    4
+}
+
+mod decimal {
+    use std::json
+
+    pub fn to_json(value: &u64) -> json::Value {
+        json::Value::String(format("{value}"))
+    }
+
+    pub fn from_json(value: &json::Value) -> Result<u64, json::JsonError> {
+        let Some(text) = value.as_str() else {
+            return Err(json::JsonError::of("expected decimal text"))
+        }
+        u64::from_str_radix(text, 10).map_err(
+            fn(_) { json::JsonError::of("expected decimal text") },
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Wrapped {
+    #[json(with = "decimal", check = "nonzero")]
+    n: u64
+}
+
+fn msg<T>(r: Result<T, json::JsonError>) -> String {
+    match r {
+        Ok(_) => "ok".to_string(),
+        Err(e) => e.message().to_string()
+    }
+}
+
+fn main() {
+    let r = json::from_str::<Req>("{\"a\":3,\"b\":\"x\"}").unwrap()
+    println("ok {} {}", r.a, r.b)
+    // field 1 refused before field 2's type error
+    let e = json::from_str::<Req>("{\"a\":1,\"b\":5}")
+    println("refused: {}", msg(e))
+    println("refused: {}", msg(json::from_str::<Req>("{\"a\":1}")))
+    println("refused: {}", msg(json::from_str::<Loose>("{\"n\":2}")))
+    println("refused: {}", msg(json::from_str::<Dflt>("{}")))
+    println("refused: {}", msg(json::from_str::<Wrapped>("{\"n\":\"0\"}")))
+    println("{}", msg(json::from_str::<Req>("{\"a\":3}")))
+}

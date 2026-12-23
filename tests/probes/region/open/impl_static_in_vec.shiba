@@ -1,0 +1,6 @@
+struct W<'a> { x: &'a str }
+trait Len { fn sl(&self) -> &'static str }
+impl Len for W<'static> { fn sl(&self) -> &'static str { self.x } }
+impl<T> Len for Vec<T> where T: Len { fn sl(&self) -> &'static str { self[0].sl() } }
+fn usel<L: Len>(l: L) -> &'static str { l.sl() }
+fn main() { let s = String::from("zz"); let r = usel(vec![W { x: s.as_str() }]); drop(s); println("{r}") }

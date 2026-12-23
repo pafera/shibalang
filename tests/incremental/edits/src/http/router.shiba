@@ -1,0 +1,93 @@
+use pkg::features::kv
+use pkg::features::shell
+use pkg::features::zip
+use pkg::http::context::Context
+use pkg::http::request::Request
+use pkg::http::response::Response
+
+pub type Handler = Box<dyn Fn(&Context, &mut Request) -> Response + Send + Sync>
+
+struct Route {
+    prefix: String
+    names: Vec<String>
+    handler: Handler
+}
+
+pub struct Router { routes: Vec<Route> }
+
+fn handler_for(pattern: &'static str) -> Handler {
+    match pattern {
+        "/health" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response {
+                kv::health(context, request)
+            },
+        )
+        "/put" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response { kv::put(context, request) },
+        )
+        "/get" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response { kv::get(context, request) },
+        )
+        "/list" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response { kv::list(context, request) },
+        )
+        "/shell" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response {
+                shell::run_command(context, request)
+            },
+        )
+        "/zip" => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response {
+                zip::stream_zip(context, request)
+            },
+        )
+        _ => Box::new(
+            fn(context: &Context, request: &mut Request) -> Response { kv::sum(context, request) },
+        )
+    }
+}
+
+impl Router {
+    pub fn with_routes() -> Router {
+        let mut routes = Vec::new()
+        let table = [
+            ("/health", ""),
+            ("/put", "key value"),
+            ("/get", "key"),
+            ("/list", ""),
+            ("/shell", ""),
+            ("/zip", ""),
+            ("/sum", ""),
+        ]
+        for (prefix, names) in table {
+            let names: Vec<String> = names.split(' ').filter(
+                fn(name: &&str) -> bool { !name.is_empty() },
+            ).map(fn(name: &str) -> String { name.to_string() }).collect()
+            routes.push(
+                Route {
+                    prefix: prefix.to_string(),
+                    names: names,
+                    handler: handler_for(prefix),
+                },
+            )
+        }
+        Router { routes: routes }
+    }
+    pub fn dispatch(&self, context: &Context, request: &mut Request) -> Response {
+        let segments = request.segments()
+        for route in &self.routes {
+            let prefix = route.prefix.trim_start_matches('/')
+            if segments.is_empty() || segments[0] != prefix {
+                continue
+            }
+            if segments.len() != route.names.len() + 1 {
+                continue
+            }
+            for (i, name) in route.names.iter().enumerate() {
+                request.params.insert(name.clone(), segments[i + 1].clone())
+            }
+            return (route.handler)(context, request)
+        }
+        Response::text_response(404, "not found")
+    }
+}

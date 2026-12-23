@@ -1,0 +1,56 @@
+//! The `Backend` trait: what a terminal has to provide.
+//!
+//! `Terminal` owns the buffers and computes the diff; a backend only has to
+//! paint cells, move the cursor and report a size. Keeping the trait this thin
+//! is what lets a test drive a `Terminal` with no terminal at all.
+use std::string::String
+use std::vec::Vec
+
+use pkg::buffer::Cell
+use pkg::escapes::ClearType
+use pkg::layout::Position
+use pkg::layout::Size
+
+/// The screen size in cells and in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WindowSize {
+    pub columns_rows: Size
+    pub pixels: Size
+}
+
+impl WindowSize {
+    /// A window size from cells and pixels.
+    pub fn new(columns: u16, rows: u16, width_px: u16, height_px: u16) -> WindowSize {
+        WindowSize {
+            columns_rows: Size::new(columns, rows),
+            pixels: Size::new(width_px, height_px),
+        }
+    }
+}
+
+/// Something a `Terminal` can paint onto.
+pub trait Backend {
+    /// Paint the cells that changed, in order. The caller has already skipped
+    /// unchanged cells, so every one here has to be written.
+    fn draw(&mut self, cells: Vec<(u16, u16, Cell)>) -> Result<(), String>
+    /// Write `count` newlines, scrolling the screen.
+    fn append_lines(&mut self, count: u16) -> Result<(), String>
+    /// Hide the cursor.
+    fn hide_cursor(&mut self) -> Result<(), String>
+    /// Show the cursor.
+    fn show_cursor(&mut self) -> Result<(), String>
+    /// Where the cursor is.
+    fn get_cursor_position(&self) -> Result<Position, String>
+    /// Put the cursor at `position`.
+    fn set_cursor_position(&mut self, position: Position) -> Result<(), String>
+    /// Blank the whole screen.
+    fn clear(&mut self) -> Result<(), String>
+    /// Blank `kind`'s region.
+    fn clear_region(&mut self, kind: ClearType) -> Result<(), String>
+    /// The screen size in cells.
+    fn size(&self) -> Result<Size, String>
+    /// The screen size in cells and pixels.
+    fn window_size(&mut self) -> Result<WindowSize, String>
+    /// Push buffered output out.
+    fn flush(&mut self) -> Result<(), String>
+}

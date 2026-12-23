@@ -1,0 +1,35 @@
+// A where-bound on `J::It` says nothing of `K::It`, though both are
+// `<_ as I>::It`; boxing a `K::It` owes its own bound.
+use std::fmt::Debug
+
+pub trait I {
+    type It
+}
+pub trait O<'x>: Debug + Sized + 'x {}
+
+pub fn direct<'x, J, K>(v: K::It, _w: J::It) -> Box<dyn Debug + 'x> where J: I, K: I, J::It: 'x, K::It: Debug {
+    Box::new(v)
+//~ E0805 11:5
+}
+
+pub fn stat<J, K>(v: K::It, _w: J::It) -> Box<dyn Debug> where J: I, K: I, J::It: 'static, K::It: Debug {
+    Box::new(v)
+//~ E0805 16:5
+}
+
+pub fn sup<'x, J, K>(v: K::It, _w: J::It) -> Box<dyn Debug + 'x> where J: I, K: I, J::It: O<'x>, K::It: Debug {
+    Box::new(v)
+//~ E0805 21:5
+}
+
+pub fn direct_ok<'x, J, K>(v: J::It, _w: K::It) -> Box<dyn Debug + 'x> where J: I, K: I, J::It: 'x + Debug {
+    Box::new(v)
+}
+
+pub fn stat_ok<J, K>(v: J::It, _w: K::It) -> Box<dyn Debug> where J: I, K: I, J::It: 'static + Debug {
+    Box::new(v)
+}
+
+pub fn sup_ok<'x, J, K>(v: J::It, _w: K::It) -> Box<dyn Debug + 'x> where J: I, K: I, J::It: O<'x> {
+    Box::new(v)
+}

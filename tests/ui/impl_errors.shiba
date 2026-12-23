@@ -1,0 +1,16 @@
+struct S {
+    x: i32
+}
+
+trait Show {}
+
+impl Show for S {}
+
+impl Show for S {} //~ E0119 9:1
+
+// `Copy` is the language's and `i32` is not local.
+
+impl Copy for i32 {} //~ E0725 13:1
+
+fn main() {
+}

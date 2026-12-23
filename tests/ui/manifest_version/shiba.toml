@@ -1,0 +1,4 @@
+# //~ E1005
+[package]
+name = "app"
+version = "one"

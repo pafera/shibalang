@@ -1,0 +1,41 @@
+use std::collections::HashMap
+use std::cell::RefCell
+use std::cell::Cell
+fn lookup(id: &str) -> Option<&'static str> { if id == "a" { Some("A") } else { None } }
+fn keep(x: &'static str) -> usize { x.len() }
+struct H { x: &'static str }
+fn pick<T>(a: T, b: T, c: bool) -> T { if c { a } else { b } }
+struct G<T> { a: T, b: T }
+fn b1() -> usize { let s = String::from("zz"); let x = if s.len() > 9 { "lit" } else { s.as_str() }; let f = fn() { keep(x) }; f() }
+fn b2() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let f = fn() { keep(x) }; f() }
+fn b3() -> usize { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); keep(x) }
+fn b4() -> H { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); H { x } }
+fn b5() -> H { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); let f = fn() { H { x } }; f() }
+fn b6() -> std::thread::JoinHandle<usize> { let s = String::from("zz"); let x = lookup("q").unwrap_or(s.as_str()); std::thread::spawn(move fn() { x.len() }) }
+fn b7() -> usize { let s = String::from("zz"); let c = RefCell::new("lit"); c.replace(s.as_str()); let y = c.take(); drop(s); y.len() }
+fn b8() -> usize { let s = String::from("zz"); let c = Cell::new("lit"); c.set(s.as_str()); let y = c.get(); drop(s); y.len() }
+fn b9() -> usize { let s = String::from("zz"); let g = G { a: "lit", b: s.as_str() }; let y = g.b; drop(s); y.len() }
+fn b10() -> usize { let s = String::from("zz"); let g = G { a: s.as_str(), b: "lit" }; let y = g.a; drop(s); y.len() }
+fn b11() -> usize { let s = String::from("zz"); let (tx, rx) = std::sync::mpsc::channel(); tx.send("lit").unwrap(); tx.send(s.as_str()).unwrap(); let y = rx.recv().unwrap(); let z = rx.recv().unwrap(); drop(s); y.len() + z.len() }
+fn b12() -> usize { let s = String::from("zz"); let mut m = HashMap::new(); m.insert("k", "v"); m.insert("l", s.as_str()); let y = m["l"]; drop(s); y.len() }
+fn b13() -> usize { let s = String::from("zz"); let mut m = HashMap::new(); m.insert("k", "v"); m.entry("l").or_insert(s.as_str()); let y = m["l"]; drop(s); y.len() }
+fn b14() -> usize { let s = String::from("zz"); let mut m: HashMap<i64, &str> = HashMap::new(); m.entry(1).or_insert(s.as_str()); drop(s); m[&1].len() }
+fn b15() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; { let r = v.last_mut().unwrap(); std::mem::swap(r, &mut s.as_str()); }; drop(s); v[0].len() }
+fn b16() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; { let r = v.last_mut().unwrap(); std::mem::replace(r, s.as_str()); }; drop(s); v[0].len() }
+fn b17() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; v[0] = s.as_str(); let y = v[0]; drop(s); y.len() }
+fn b18() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; if let Some(r) = v.first_mut() { *r = s.as_str() }; let y = v[0]; drop(s); y.len() }
+fn b19() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; v.extend(vec![s.as_str()]); let y = v[1]; drop(s); y.len() }
+fn b20() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; v.extend_from_slice(&[s.as_str()]); let y = v[1]; drop(s); y.len() }
+fn b21() -> usize { let s = String::from("zz"); let mut v = vec!["lit"]; v.iter_mut().for_each(fn(r) { *r = s.as_str() }); let y = v[0]; drop(s); y.len() }
+fn b22() -> usize { let s = String::from("zz"); let v = vec!["lit"]; let w: Vec<&'static str> = v.iter().map(fn(a) { if a.len() > 9 { *a } else { s.as_str() } }).collect(); drop(s); w[0].len() }
+fn b23() -> usize { let s = String::from("zz"); let y = ["a", "b"].iter().copied().fold("lit", fn(a, b) { if a.len() > 9 { b } else { s.as_str() } }); drop(s); y.len() }
+fn b24() -> usize { let s = vec![String::from("zz")]; let y = s.iter().fold("lit", fn(a, b) { b.as_str() }); drop(s); y.len() }
+fn b25() -> usize { let s = vec![String::from("zz")]; let mut y = "lit"; for q in &s { y = q.as_str() }; drop(s); y.len() }
+fn b26() -> usize { let s = vec![String::from("zz")]; let mut y = lookup("q"); for q in &s { y = Some(q) }; drop(s); y.unwrap().len() }
+fn b27() -> usize { let s = vec![String::from("zz")]; let mut y = None; y = lookup("q"); if let Some(q) = s.first() { y = Some(q.as_str()) }; drop(s); y.unwrap().len() }
+fn b28() -> usize { let s = String::from("zz"); let y = loop { if s.len() > 9 { break "lit" }; break s.as_str() }; drop(s); y.len() }
+fn b29(s: &str) -> &'static str { let mut x = "a"; if s.len() > 2 { x = s }; x }
+fn b30(s: &str) -> &'static str { let x = if s.len() > 2 { "a" } else { s }; let f = fn() { x }; f() }
+fn b31<'a>(s: &'a str, v: &mut Vec<&'static str>) { let x = if s.len() > 2 { "a" } else { s }; v.push(x) }
+fn b32<'a>(s: &'a str, v: &mut Vec<&'static str>) { let x = if s.len() > 2 { "a" } else { s }; let mut f = fn() { v.push(x) }; f() }
+fn main() {}

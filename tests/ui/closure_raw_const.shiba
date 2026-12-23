@@ -1,0 +1,20 @@
+// A `&mut` cast to `*const` in a closure is a shared reborrow: the closure is `Fn`.
+fn ok_twice(r: &mut i32) {
+    let c = fn() { let _p = r as *const i32 }
+    c()
+    c()
+}
+
+fn ok_after(r: &mut i32) {
+    let c = fn() { let _p = r as *const i32 }
+    c()
+    c()
+    *r = 3
+}
+
+fn bad_write(r: &mut i32) {
+    let c = fn() { let _p = r as *const i32 }
+    *r = 3
+//~ E0804 17:5
+    c()
+}

@@ -1,0 +1,42 @@
+//! stdout:
+//! next 1
+//! 1 1
+//! next 2
+//! next 3
+//! 3 2
+//! next 4
+//! next 5
+//! 4 5
+//! [5, 3, 1] Some(7)
+//! moved moved
+//! next 6
+//! next 7
+//! [     6] [     6]
+//! abc abc
+//! 8 8
+//! next 8
+//! x 8 8
+
+fn next(n: &mut i64) -> i64 {
+    *n += 1
+    println("next {n}")
+    *n
+}
+
+fn main() {
+    let mut n = 0
+    println("{0} {0}", next(&mut n))
+    println("{1} {0}", next(&mut n), next(&mut n))
+    println("{} {}", next(&mut n), next(&mut n))
+    let mut v = vec![5, 3, 1, 7]
+    println("{v:?} {:?}", v.pop())
+    let s = "moved".to_string()
+    println("{0} {0}", s + "")
+    println("[{0:1$}] [{0:1$}]", next(&mut n), next(&mut n) as usize - 1)
+    let r = &&"abc".to_string()
+    println("{0} {0}", r)
+    let x = 8
+    println("{x} {0}", x)
+    let line = format("x {0} {0}", next(&mut n))
+    println("{line}")
+}

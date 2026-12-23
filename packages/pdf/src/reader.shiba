@@ -1,0 +1,601 @@
+// ! lopdf's `reader.rs`: `Document::load_mem`, the cross-reference chain and the object load.
+use std::cell::Cell
+use std::collections::BTreeMap
+use std::collections::Set
+
+use pkg::Error
+use pkg::MAX_LENGTH_DEPTH
+use pkg::MAX_XREF_SECTIONS
+use pkg::ObjectId
+use pkg::ParseError
+use pkg::XrefError
+use pkg::crypt::EncryptionState
+use pkg::crypt::decrypt_object
+use pkg::document::Document
+use pkg::object::Object
+use pkg::objstm::ObjectStream
+use pkg::parser::LengthSource
+use pkg::parser::Seen
+use pkg::parser::binary_mark
+use pkg::parser::header
+use pkg::parser::indirect_object
+use pkg::parser::xref_and_trailer
+use pkg::parser::xref_start
+use pkg::xref::Xref
+use pkg::xref::XrefEntry
+use pkg::xref::XrefType
+
+struct Reader {
+    buffer: Vec<u8>
+    /// The cross-reference table lookups use; empty until the chain is read.
+    table: Xref
+    /// Bytes parsed so far, against `budget`.
+    work: Cell<usize>
+    budget: usize
+    /// Set once an encrypted file's password is known: `get_object` decrypts.
+    state: Option<EncryptionState>
+    /// The trailer's `/Encrypt` reference, never decrypted.
+    encrypt_ref: Option<ObjectId>
+}
+
+impl LengthSource for Reader {
+    fn length_of(&self, id: ObjectId, seen: &mut Seen) -> Option<i64> {
+        match self.get_object(id, seen) {
+            Ok(object) => object.as_i64().ok()
+            Err(_) => None
+        }
+    }
+}
+
+fn find(buffer: &[u8], pattern: &[u8]) -> Option<usize> {
+    if buffer.len() < pattern.len() {
+        return None
+    }
+    let mut i = 0
+    while i + pattern.len() <= buffer.len() {
+        if buffer[i] == pattern[0] && buffer.slice(i, i + pattern.len()) == pattern {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+/// The last `pattern` in `buffer[start..]`.
+pub fn search_substring(buffer: &[u8], pattern: &[u8], start: usize) -> Option<usize> {
+    if start > buffer.len() || buffer.len() - start < pattern.len() {
+        return None
+    }
+    let mut i = buffer.len() - pattern.len()
+    loop {
+        if buffer.slice(i, i + pattern.len()) == pattern {
+            return Some(i)
+        }
+        if i == start {
+            return None
+        }
+        i -= 1
+    }
+}
+
+pub fn get_xref_start(buffer: &[u8]) -> Result<usize, Error> {
+    let seek = buffer.len() - buffer.len().min(512)
+    let start_error = Error::Xref(XrefError::Start)
+    let Some(pos) = search_substring(buffer, b"%%EOF", seek) else {
+        return Err(start_error)
+    }
+    let eof = if pos > 25 {
+        pos
+    } else {
+        return Err(start_error)
+    }
+    let Some(pos) = search_substring(buffer.slice(0, eof), b"startxref", eof - 25) else {
+        return Err(start_error)
+    }
+    match xref_start(buffer.slice(pos, buffer.len())) {
+        Some(value) => Ok(value as usize)
+        None => Err(start_error)
+    }
+}
+
+impl Reader {
+    fn charge(&self, bytes: usize) -> Result<(), Error> {
+        let total = self.work.get().saturating_add(bytes)
+        self.work.set(total)
+        if total > self.budget {
+            return Err(
+                Error::InvalidStream(
+                    "the file asks for more parsing than its size allows".to_string(),
+                ),
+            )
+        }
+        Ok(())
+    }
+    fn read_object(&self, offset: usize, expected: Option<ObjectId>, seen: &mut Seen) -> Result<
+        (ObjectId, Object),
+        Error,
+    > {
+        if offset > self.buffer.len() {
+            return Err(Error::InvalidOffset(offset))
+        }
+        let (id, object, end) = indirect_object(
+            self.buffer.as_slice(),
+            offset,
+            expected,
+            self,
+            seen,
+        )?
+        self.charge(end.saturating_sub(offset) + 16)?
+        Ok((id, object))
+    }
+    fn get_offset(&self, id: ObjectId) -> Result<u32, Error> {
+        match self.table.get(id.0) {
+            Some(XrefEntry::Normal { offset, generation }) => {
+                if *generation == id.1 {
+                    Ok(*offset)
+                } else {
+                    Err(Error::MissingXrefEntry)
+                }
+            }
+            _ => Err(Error::MissingXrefEntry)
+        }
+    }
+    fn get_compressed_object(&self, id: ObjectId, seen: &Seen) -> Result<Object, Error> {
+        let container = match self.table.get(id.0) {
+            Some(XrefEntry::Compressed { container, .. }) => *container
+            _ => {
+                return Err(Error::MissingXrefEntry)
+            }
+        }
+        let mut inner = Seen::new()
+        inner.depth = seen.depth + 1
+        let object = self.get_object((container, 0), &mut inner)?
+        let mut stream = object.as_stream()?.clone()
+        let packed = ObjectStream::new(&mut stream)?
+        self.charge(packed.work)?
+        match packed.objects.get(&id) {
+            Some(found) => Ok(found.clone())
+            None => Err(Error::MissingXrefEntry)
+        }
+    }
+    /// `Reader::get_object`: an object by id, bounded in depth.
+    fn get_object(&self, id: ObjectId, seen: &mut Seen) -> Result<Object, Error> {
+        if seen.ids.contains(&id) {
+            return Err(Error::ReferenceCycle(id))
+        }
+        seen.ids.insert(id)
+        if seen.depth >= MAX_LENGTH_DEPTH {
+            return Err(Error::ReferenceLimit)
+        }
+        if let Some(XrefEntry::Compressed { .. }) = self.table.get(id.0) {
+            return self.get_compressed_object(id, seen)
+        }
+        let offset = self.get_offset(id)?
+        seen.depth += 1
+        let found = self.read_object(offset as usize, Some(id), seen)
+        seen.depth -= 1
+        let (_, mut object) = found?
+        if let Some(state) = &self.state {
+            if let Some(encrypt_ref) = self.encrypt_ref {
+                if id != encrypt_ref {
+                    decrypt_object(state, id, &mut object)?
+                }
+            }
+        }
+        Ok(object)
+    }
+}
+
+pub fn load_mem(bytes: &[u8]) -> Result<Document, Error> {
+    load_mem_inner(bytes, None)
+}
+
+/// `load_mem_with_password` for the tests, with the password as raw bytes
+/// (lopdf would prepare it; the ASCII passwords the tests use are unchanged).
+pub(package) fn load_mem_with_raw_password(bytes: &[u8], password: &[u8]) -> Result<
+    Document,
+    Error,
+> {
+    load_mem_inner(bytes, Some(password))
+}
+
+fn load_mem_inner(bytes: &[u8], password: Option<&[u8]>) -> Result<Document, Error> {
+    let offset = find(bytes, b"%PDF-").unwrap_or(0)
+    let buffer = bytes.slice(offset, bytes.len()).to_vec()
+    let budget = buffer.len().saturating_mul(16).saturating_add(16 << 20)
+    let mut reader = Reader {
+        buffer,
+        table: Xref::new(0, XrefType::CrossReferenceStream),
+        work: Cell::new(0),
+        budget,
+        state: None,
+        encrypt_ref: None,
+    }
+    let mut document = Document::new()
+    read(&mut reader, &mut document, password)?
+    Ok(document)
+}
+
+fn read(reader: &mut Reader, document: &mut Document, password: Option<&[u8]>) -> Result<
+    (),
+    Error,
+> {
+    let version = header(reader.buffer.as_slice(), false).ok_or_else(
+        fn() { Error::Parse(ParseError::InvalidFileHeader) },
+    )?
+    // The binary mark is on the second line.
+    if let Some(pos) = reader.buffer.iter().position(fn(b) { *b == b'\n' }) {
+        if let Some(mark) = binary_mark(reader.buffer.slice(pos + 1, reader.buffer.len())) {
+            if mark.iter().all(fn(b) { *b >= 128 }) {
+                document.binary_mark = mark
+            }
+        }
+    }
+    let start = get_xref_start(reader.buffer.as_slice())?
+    if start > reader.buffer.len() {
+        return Err(Error::Xref(XrefError::Start))
+    }
+    document.xref_start = start
+    let (mut xref, mut trailer, used) = xref_and_trailer(
+        reader.buffer.slice(start, reader.buffer.len()),
+        &*reader,
+    )?
+    reader.charge(used + 64)?
+    // The `Prev` chain of an incrementally updated or linearized file.
+    let mut seen_prev: Set<i64> = Set::new()
+    let mut next_prev = trailer.remove(b"Prev")
+    loop {
+        let Some(Object::Integer(prev)) = next_prev else {
+            break
+        }
+        if seen_prev.contains(&prev) {
+            break
+        }
+        seen_prev.insert(prev)
+        if prev < 0 || prev as usize > reader.buffer.len() {
+            return Err(Error::Xref(XrefError::PrevStart))
+        }
+        if seen_prev.len() > MAX_XREF_SECTIONS {
+            return Err(Error::Xref(XrefError::PrevStart))
+        }
+        let (prev_xref, prev_trailer, used) = xref_and_trailer(
+            reader.buffer.slice(prev as usize, reader.buffer.len()),
+            &*reader,
+        )?
+        reader.charge(used + 64)?
+        xref.merge(prev_xref)
+        // The stream part of a hybrid-reference file.
+        if let Some(Object::Integer(stm)) = trailer.remove(b"XRefStm") {
+            if stm < 0 || stm as usize > reader.buffer.len() {
+                return Err(Error::Xref(XrefError::StreamStart))
+            }
+            let (stm_xref, _, used) = xref_and_trailer(
+                reader.buffer.slice(stm as usize, reader.buffer.len()),
+                &*reader,
+            )?
+            reader.charge(used + 64)?
+            xref.merge(stm_xref)
+        }
+        next_prev = match prev_trailer.get(b"Prev") {
+            Ok(object) => Some(object.clone())
+            Err(_) => None
+        }
+    }
+    let count = xref.max_id().checked_add(1).ok_or_else(
+        fn() { Error::Parse(ParseError::InvalidXref) },
+    )?
+    if xref.size != count {
+        xref.size = count
+    }
+    document.version = version
+    document.max_id = xref.size - 1
+    document.trailer = trailer
+    document.reference_table = xref
+    reader.table = document.reference_table.clone()
+    if document.trailer.get(b"Encrypt").is_ok() {
+        return load_encrypted_document(reader, document, password)
+    }
+    load_objects_raw(reader, document)
+}
+
+/// Read every in-use object and the objects packed in object streams.
+fn load_objects_raw(reader: &Reader, document: &mut Document) -> Result<(), Error> {
+    let mut containers: BTreeMap<u32, u32> = BTreeMap::new()
+    for (id, entry) in reader.table.entries.iter() {
+        if let XrefEntry::Compressed { container, .. } = entry {
+            let _ = containers.insert(*id, *container)
+        }
+    }
+    let mut packed: Vec<(ObjectId, Object)> = Vec::new()
+    let mut zero_length: Vec<ObjectId> = Vec::new()
+    for (_, entry) in reader.table.entries.iter() {
+        if let XrefEntry::Normal { offset, .. } = entry {
+            let mut seen = Seen::new()
+            let (id, mut object) = match reader.read_object(*offset as usize, None, &mut seen) {
+                Ok(found) => found
+                Err(why) => {
+                    if reader.work.get() > reader.budget {
+                        return Err(why)
+                    }
+                    continue
+                }
+            }
+            if let Ok(stream) = object.as_stream_mut() {
+                if stream.dict.has_type(b"ObjStm") {
+                    let Ok(objects) = ObjectStream::new(stream) else {
+                        continue
+                    }
+                    reader.charge(objects.work)?
+                    for (inner_id, inner) in objects.objects {
+                        let keep = match containers.get(&inner_id.0) {
+                            Some(c) => *c == id.0
+                            None => true
+                        }
+                        if keep {
+                            packed.push((inner_id, inner))
+                        }
+                    }
+                } else if stream.content.is_empty() {
+                    zero_length.push(id)
+                }
+            }
+            let _ = document.objects.insert(id, object)
+        }
+    }
+    for (id, object) in packed {
+        if !document.objects.contains_key(&id) {
+            let _ = document.objects.insert(id, object)
+        }
+    }
+    for id in zero_length {
+        let _ = read_stream_content(reader, document, id)
+    }
+    Ok(())
+}
+
+/// Fill in a stream whose `/Length` could not be read while parsing.
+fn read_stream_content(reader: &Reader, document: &mut Document, id: ObjectId) -> Result<
+    (),
+    Error,
+> {
+    let length = {
+        let object = document.get_object(id)?
+        let stream = object.as_stream()?
+        let (_, found) = document.dereference(stream.dict.get(b"Length")?)?
+        found.as_i64()?
+    }
+    let target = document.resolve_id(id)?
+    let Some(Object::Stream(stream)) = document.objects.get_mut(&target) else {
+        return Err(Error::ObjectNotFound(id))
+    }
+    let Some(start) = stream.start_position else {
+        return Err(Error::InvalidStream("missing start position".to_string()))
+    }
+    if length < 0 {
+        return Err(Error::InvalidStream("negative stream length.".to_string()))
+    }
+    let end = start.saturating_add(length as usize)
+    if end > reader.buffer.len() {
+        return Err(Error::InvalidStream("stream extends after document end.".to_string()))
+    }
+    reader.charge(end - start)?
+    stream.set_content(reader.buffer.slice(start, end).to_vec())
+    Ok(())
+}
+
+/// Rust's `u8::is_ascii_whitespace` (no NUL, unlike PDF whitespace).
+fn ascii_ws(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == 12 || c == b'\r'
+}
+
+/// Every `endobj` in the buffer, in order: `extract_raw_object` looks up the
+/// first one after an object header here instead of scanning each time.
+fn endobj_positions(buffer: &[u8]) -> Vec<usize> {
+    let mut found: Vec<usize> = Vec::new()
+    let pattern = b"endobj"
+    let mut i = 0
+    while i + 6 <= buffer.len() {
+        if buffer[i] == b'e' && buffer.slice(i, i + 6) == pattern {
+            found.push(i)
+        }
+        i += 1
+    }
+    found
+}
+
+/// Decimal digits as a number no larger than `max`, as `str::parse` gives it.
+fn parse_digits(digits: &[u8], max: u64) -> Option<u64> {
+    if digits.is_empty() {
+        return None
+    }
+    let mut value: u64 = 0
+    for d in digits {
+        value = value.checked_mul(10)?.checked_add((*d - b'0') as u64)?
+        if value > max {
+            return None
+        }
+    }
+    Some(value)
+}
+
+/// `extract_raw_object`: the id in the header at `offset` and the byte range
+/// of the object up to and including the first `endobj` after the header (or
+/// to five bytes before the end when there is none).
+fn extract_raw_object(reader: &Reader, ends: &Vec<usize>, offset: usize) -> Result<
+    (ObjectId, usize, usize),
+    Error,
+> {
+    let buffer = reader.buffer.as_slice()
+    if offset > buffer.len() {
+        return Err(Error::InvalidOffset(offset))
+    }
+    let len = buffer.len() - offset
+    let at = fn(i: usize) -> u8 { buffer[offset + i] }
+    let bad = Error::Parse(ParseError::InvalidXref)
+    let mut pos = 0
+    while pos < len && ascii_ws(at(pos)) {
+        pos += 1
+    }
+    let num_start = pos
+    while pos < len && at(pos) >= b'0' && at(pos) <= b'9' {
+        pos += 1
+    }
+    let Some(n) = parse_digits(buffer.slice(offset + num_start, offset + pos), 0xffffffff) else {
+        return Err(bad)
+    }
+    let number = n as u32
+    while pos < len && ascii_ws(at(pos)) {
+        pos += 1
+    }
+    let gen_start = pos
+    while pos < len && at(pos) >= b'0' && at(pos) <= b'9' {
+        pos += 1
+    }
+    let Some(n) = parse_digits(buffer.slice(offset + gen_start, offset + pos), 0xffff) else {
+        return Err(bad)
+    }
+    let generation = n as u16
+    while pos < len && ascii_ws(at(pos)) {
+        pos += 1
+    }
+    if pos + 3 > len || buffer.slice(offset + pos, offset + pos + 3) != b"obj" {
+        return Err(bad)
+    }
+    pos += 3
+    reader.charge(pos + 16)?
+    // The first `endobj` starting at or after `offset + pos`.
+    let from = offset + pos
+    let mut lo = 0
+    let mut hi = ends.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ends[mid] < from {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let end = if lo < ends.len() {
+        ends[lo] + 6
+    } else if pos + 6 <= len {
+        buffer.len() - 5
+    } else {
+        offset + pos
+    }
+    Ok(((number, generation), offset, end))
+}
+
+/// `parse_raw_object`: the bytes of one object, parsed on their own.
+fn parse_raw_object(reader: &Reader, start: usize, end: usize) -> Result<
+    (ObjectId, Object),
+    Error,
+> {
+    let mut seen = Seen::new()
+    let (id, object, used) = indirect_object(
+        reader.buffer.slice(start, end),
+        0,
+        None,
+        reader,
+        &mut seen,
+    )?
+    reader.charge(used + 16)?
+    Ok((id, object))
+}
+
+/// `load_encrypted_document`: cut every object's bytes out first, read the
+/// `/Encrypt` dictionary, try the empty password (then `password`, for the
+/// tests), and only then parse and decrypt the objects and unpack the object
+/// streams. A wrong password leaves a document with only `/Encrypt` in it.
+fn load_encrypted_document(
+    reader: &mut Reader,
+    document: &mut Document,
+    password: Option<&[u8]>,
+) -> Result<(), Error> {
+    let ends = endobj_positions(reader.buffer.as_slice())
+    let mut raw: BTreeMap<ObjectId, (usize, usize)> = BTreeMap::new()
+    let mut compressed: BTreeMap<u32, Vec<u32>> = BTreeMap::new()
+    for (number, entry) in reader.table.entries.iter() {
+        match entry {
+            XrefEntry::Normal { offset, .. } => {
+                match extract_raw_object(reader, &ends, *offset as usize) {
+                    Ok((id, start, end)) => {
+                        let _ = raw.insert(id, (start, end))
+                    }
+                    Err(why) => {
+                        if reader.work.get() > reader.budget {
+                            return Err(why)
+                        }
+                    }
+                }
+            }
+            XrefEntry::Compressed { container, .. } => {
+                if !compressed.contains_key(container) {
+                    compressed.insert(*container, Vec::new())
+                }
+                if let Some(list) = compressed.get_mut(container) {
+                    list.push(*number)
+                }
+            }
+            _ => {}
+        }
+    }
+    // `parse_encryption_dictionary`.
+    let encrypt_ref = match document.trailer.get(b"Encrypt") {
+        Ok(Object::Reference(id)) => Some(*id)
+        _ => None
+    }
+    if let Some(id) = encrypt_ref {
+        if raw.is_empty() {
+            let offset = reader.get_offset(id)?
+            let mut seen = Seen::new()
+            let (_, object) = reader.read_object(offset as usize, Some(id), &mut seen)?
+            let _ = document.objects.insert(id, object)
+        } else if let Some((start, end)) = raw.get(&id) {
+            if let Ok((_, object)) = parse_raw_object(reader, *start, *end) {
+                let _ = document.objects.insert(id, object)
+            }
+        }
+    }
+    // `authenticate_and_setup_encryption`.
+    let chosen: Vec<u8> = if document.authenticate_empty_password().is_ok() {
+        Vec::new()
+    } else if let Some(given) = password {
+        if document.authenticate_raw_password(given).is_ok() {
+            given.to_vec()
+        } else {
+            return Err(Error::InvalidPassword)
+        }
+    } else {
+        return Ok(())
+    }
+    let state = EncryptionState::decode(document, chosen.as_slice())?
+    reader.state = Some(state.clone())
+    reader.encrypt_ref = encrypt_ref
+    for (raw_id, range) in raw.iter() {
+        if Some(*raw_id) == encrypt_ref {
+            continue
+        }
+        if let Ok((id, mut object)) = parse_raw_object(reader, range.0, range.1) {
+            let _ = decrypt_object(&state, *raw_id, &mut object)
+            let _ = document.objects.insert(id, object)
+        }
+    }
+    for (container, numbers) in compressed.iter() {
+        if let Some(Object::Stream(stream)) = document.objects.get_mut(&(*container, 0)) {
+            if let Ok(found) = ObjectStream::new(stream) {
+                reader.charge(found.work)?
+                for number in numbers {
+                    if let Some(object) = found.objects.get(&(*number, 0)) {
+                        let _ = document.objects.insert((*number, 0), object.clone())
+                    }
+                }
+            }
+        }
+    }
+    document.encryption_state = Some(state)
+    if let Some(id) = encrypt_ref {
+        let _ = document.objects.remove(&id)
+    }
+    let _ = document.trailer.remove(b"Encrypt")
+    Ok(())
+}

@@ -1,0 +1,15 @@
+// A reservation is not a borrow until its call, but a held `&mut` is, in a
+// loop too.
+
+fn main() {
+    let mut i = 0
+    while i < 2 {
+//~ W0008 6:11
+//~ fix: for i in 0..
+        let mut v: Vec<i32> = Vec::new()
+        let r = &mut v
+        let n = v.len() //~ E0803 11:17
+        r.push(n as i32) //~ W0008 12:16
+        i += 1
+    }
+}

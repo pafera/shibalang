@@ -1,0 +1,15 @@
+// A range under `&` needs parentheses, as in Rust.
+
+fn main() {
+    match &1 {
+        &0..=2 => println("low")
+//~ E0010 5:10
+//~ fix: (
+        _ => println("high")
+    }
+    if let Some(&mut 0..2) = Some(&mut 1) {
+//~ E0010 10:22
+//~ fix: (
+        println("low")
+    }
+}

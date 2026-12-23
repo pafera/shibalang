@@ -1,0 +1,25 @@
+//! stdout:
+//! 3
+//! 3
+//! exit: 0
+// a `use std::borrow::Borrow` inside a fn body brings `Borrow::borrow`
+// into scope there, closures included, as in rustc.
+struct Point {
+    x: i32
+}
+
+fn a() {
+    use std::borrow::Borrow
+    let p = Point { x: 3 }
+    let r: &Point = p.borrow()
+    println!("{}", r.x)
+    let f = fn(q: &Point) -> i32 {
+        let s: &Point = q.borrow()
+        s.x
+    }
+    println!("{}", f(&p))
+}
+
+fn main() {
+    a()
+}

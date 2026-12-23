@@ -1,0 +1,24 @@
+//! stdout:
+//! 4 0
+//! 1 0
+//! exit: 0
+fn get(x: &Option<i32>) -> i32 {
+    match x {
+        Some(n) => { *n }
+        _ => { 0 }
+    }
+}
+
+fn exact(x: f64) -> i32 {
+    match x {
+        1.5 => { 1 }
+        _ => { 0 }
+    }
+}
+
+fn main() {
+    let some = Some(4)
+    let none: Option<i32> = None
+    println("{} {}", get(&some), get(&none))
+    println("{} {}", exact(1.5), exact(2.0))
+}

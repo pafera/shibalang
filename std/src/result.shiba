@@ -1,0 +1,277 @@
+use std::default::Default
+use std::fmt::Debug
+use std::ops::Coded
+use std::ops::Deref
+use std::ops::FnOnce
+use std::option::Option
+use std::panic
+
+/// The result of an operation that can fail.
+#[must_use]
+pub enum Result<T, E> {
+    Ok(T)
+    Err(E)
+}
+
+impl<T, E> Result<T, E> {
+    /// Whether the operation succeeded.
+    pub fn is_ok(&self) -> bool {
+        match *self {
+            Ok(_) => {
+                true
+            }
+            Err(_) => {
+                false
+            }
+        }
+    }
+    /// Whether the operation failed.
+    pub fn is_err(&self) -> bool {
+        !self.is_ok()
+    }
+    /// The value, which must be there; panics with the error otherwise.
+    #[track_caller]
+    pub fn unwrap(self) -> T where E: Debug {
+        match self {
+            Ok(value) => {
+                value
+            }
+            Err(error) => {
+                panic::panic(&format("called `Result::unwrap()` on an `Err` value: {error:?}"))
+            }
+        }
+    }
+    /// The error, which must be there; panics with the value otherwise.
+    #[track_caller]
+    pub fn unwrap_err(self) -> E where T: Debug {
+        match self {
+            Ok(value) => {
+                panic::panic(&format("called `Result::unwrap_err()` on an `Ok` value: {value:?}"))
+            }
+            Err(error) => {
+                error
+            }
+        }
+    }
+    /// The value, or `fallback` when the operation failed.
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Ok(value) => {
+                value
+            }
+            Err(_) => {
+                fallback
+            }
+        }
+    }
+    /// The value as an `Option`, discarding the error.
+    pub fn ok(self) -> Option<T> {
+        match self {
+            Ok(value) => {
+                Some(value)
+            }
+            Err(_) => {
+                None
+            }
+        }
+    }
+    /// The error as an `Option`, discarding the value.
+    pub fn err(self) -> Option<E> {
+        match self {
+            Ok(_) => {
+                None
+            }
+            Err(error) => {
+                Some(error)
+            }
+        }
+    }
+    /// `f` applied to the value, when the operation succeeded.
+    pub fn map<U, F>(self, f: F) -> Result<U, E> where F: FnOnce(T) -> U {
+        match self {
+            Ok(value) => {
+                Ok(f(value))
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+    /// `f` applied to the error, when the operation failed.
+    pub fn map_err<F, O>(self, f: O) -> Result<T, F> where O: FnOnce(E) -> F {
+        match self {
+            Ok(value) => {
+                Ok(value)
+            }
+            Err(error) => {
+                Err(f(error))
+            }
+        }
+    }
+    /// The error tagged with `code`, for `?` in a function whose type is
+    /// `FromResidual<Coded<E>>`: `parse(x).or_code("invalid-request")?`.
+    pub fn or_code(self, code: &'static str) -> Result<T, Coded<E>> {
+        match self {
+            Ok(value) => {
+                Ok(value)
+            }
+            Err(error) => {
+                Err(
+                    Coded {
+                        code,
+                        error,
+                    },
+                )
+            }
+        }
+    }
+    /// `f` applied to the value, when the operation succeeded, flattening its
+    /// result.
+    pub fn and_then<U, F>(self, f: F) -> Result<U, E> where F: FnOnce(T) -> Result<U, E> {
+        match self {
+            Ok(value) => {
+                f(value)
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+    /// `f` of the value, or `fallback` of the error.
+    pub fn map_or_else<U, D, F>(
+        self,
+        fallback: D,
+        f: F,
+    ) -> U where D: FnOnce(E) -> U, F: FnOnce(T) -> U {
+        match self {
+            Ok(value) => {
+                f(value)
+            }
+            Err(error) => {
+                fallback(error)
+            }
+        }
+    }
+    /// The value, which must be there; panics with `message` and the error
+    /// otherwise.
+    #[track_caller]
+    pub fn expect(self, message: &str) -> T where E: Debug {
+        match self {
+            Ok(value) => {
+                value
+            }
+            Err(error) => {
+                panic::panic(&format("{message}: {error:?}"))
+            }
+        }
+    }
+    /// The error, which must be there; panics with `message` and the value
+    /// otherwise.
+    #[track_caller]
+    pub fn expect_err(self, message: &str) -> E where T: Debug {
+        match self {
+            Ok(value) => {
+                panic::panic(&format("{message}: {value:?}"))
+            }
+            Err(error) => {
+                error
+            }
+        }
+    }
+    /// The value, or what `fallback` makes of the error.
+    pub fn unwrap_or_else<F>(self, fallback: F) -> T where F: FnOnce(E) -> T {
+        match self {
+            Ok(value) => {
+                value
+            }
+            Err(error) => {
+                fallback(error)
+            }
+        }
+    }
+    /// The value, or `T`'s default when the operation failed.
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Ok(value) => {
+                value
+            }
+            Err(_) => {
+                T::default()
+            }
+        }
+    }
+    /// The value, or what `f` makes of the error.
+    pub fn or_else<F, O>(self, f: O) -> Result<T, F> where O: FnOnce(E) -> Result<T, F> {
+        match self {
+            Ok(value) => {
+                Ok(value)
+            }
+            Err(error) => {
+                f(error)
+            }
+        }
+    }
+    /// `f` applied to the value, or `fallback` when the operation failed.
+    pub fn map_or<U, F>(self, fallback: U, f: F) -> U where F: FnOnce(T) -> U {
+        match self {
+            Ok(value) => {
+                f(value)
+            }
+            Err(_) => {
+                fallback
+            }
+        }
+    }
+    /// Whether the operation succeeded and `f` holds for its value.
+    pub fn is_ok_and<F>(self, f: F) -> bool where F: FnOnce(T) -> bool {
+        match self {
+            Ok(value) => {
+                f(value)
+            }
+            Err(_) => {
+                false
+            }
+        }
+    }
+    /// Whether the operation failed and `f` holds for its error.
+    pub fn is_err_and<F>(self, f: F) -> bool where F: FnOnce(E) -> bool {
+        match self {
+            Ok(_) => {
+                false
+            }
+            Err(error) => {
+                f(error)
+            }
+        }
+    }
+    /// The value dereferenced and the error by reference: `Result<String, E>`
+    /// gives `Result<&str, &E>`.
+    pub fn as_deref(&self) -> Result<&T::Target, &E> where T: Deref {
+        match self {
+            Ok(value) => Ok(value.deref())
+            Err(error) => Err(error)
+        }
+    }
+    /// The value and the error as references, so the `Result` is left where it is.
+    pub fn as_ref(&self) -> Result<&T, &E> {
+        match self {
+            Ok(value) => {
+                Ok(value)
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+    /// The value and the error as mutable references.
+    pub fn as_mut(&mut self) -> Result<&mut T, &mut E> {
+        match self {
+            Ok(value) => {
+                Ok(value)
+            }
+            Err(error) => {
+                Err(error)
+            }
+        }
+    }
+}

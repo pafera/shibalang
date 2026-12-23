@@ -1,0 +1,44 @@
+//! stdout:
+//! true
+//! true
+//! true
+//! true
+//! true
+//! 20000
+//! exit: 0
+use std::collections::Map
+use std::hash::Hash
+use std::hash::Hasher
+use std::hash::KeyedHasher
+
+fn hash_of<T>(value: &T) -> u64 where T: ?Sized + Hash {
+    let mut hasher = KeyedHasher::new()
+    value.hash(&mut hasher)
+    hasher.finish()
+}
+
+fn main() {
+    // Every byte of an integer takes part.
+    let low: usize = 1
+    let high: usize = 257
+    println("{}", hash_of(&low) != hash_of(&high))
+    let wide: u64 = 4294967296
+    let zero: u64 = 0
+    println("{}", hash_of(&wide) != hash_of(&zero))
+    let negative: isize = -1
+    let positive: isize = 1
+    println("{}", hash_of(&negative) != hash_of(&positive))
+    // Equal values hash equal, in one process.
+    let first: i64 = 123456789
+    let second: i64 = 123456789
+    println("{}", hash_of(&first) == hash_of(&second))
+    println("{}", hash_of("shibalang") == hash_of("shibalang"))
+    // Keys that differ only above the low byte do not pile up.
+    let mut map: Map<usize, usize> = Map::new()
+    let mut key: usize = 0
+    while key < 20000 {
+        map.insert(key * 256, key)
+        key += 1
+    }
+    println("{}", map.len())
+}

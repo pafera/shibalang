@@ -1,0 +1,37 @@
+//! stdout:
+//! Some(9)
+//! [1, 2, 4, 7]
+//! 5 true
+//! [1, 2, 5, 6, 7]
+//! 5 true
+//! Some(Reverse((10, 2)))
+//! []
+//! exit: 0
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+fn main() {
+    let mut heap = BinaryHeap::from(vec![4, 9, 2, 7]);
+    println!("{:?}", heap.peek());
+    if let Some(mut top) = heap.peek_mut() {
+        *top = 1;
+    }
+    println!("{:?}", heap.clone().into_sorted_vec());
+    heap.retain(|&x| x != 4);
+    let mut more: BinaryHeap<i32> = BinaryHeap::from([5, 6]);
+    heap.append(&mut more);
+    println!("{} {}", heap.len(), more.is_empty());
+    let mut sorted = heap.clone().into_vec();
+    sorted.sort();
+    println!("{:?}", sorted);
+    let drained: Vec<i32> = heap.drain().collect();
+    println!("{} {}", drained.len(), heap.is_empty());
+
+    let mut timers: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(4);
+    timers.push(Reverse((30, 1)));
+    timers.push(Reverse((10, 2)));
+    println!("{:?}", timers.peek());
+    timers.clear();
+    println!("{:?}", timers);
+}

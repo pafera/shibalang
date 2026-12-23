@@ -1,0 +1,137 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"/// Adds two numbers.\\nfn add(a: i32, b: i32) -> i32 {\\n    a\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 5,
+      "span": "0:22..61",
+      "doc": "Adds two numbers.",
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Fn": {
+          "name": {
+            "name": "add",
+            "span": "0:25..28"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:28..28"
+          },
+          "params": [
+            {
+              "Named": {
+                "name": {
+                  "name": "a",
+                  "span": "0:29..30"
+                },
+                "ty": {
+                  "id": 0,
+                  "span": "0:32..35",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "i32",
+                            "span": "0:32..35"
+                          }
+                        ],
+                        "span": "0:32..35"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:29..35"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "b",
+                  "span": "0:37..38"
+                },
+                "ty": {
+                  "id": 1,
+                  "span": "0:40..43",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "i32",
+                            "span": "0:40..43"
+                          }
+                        ],
+                        "span": "0:40..43"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:37..43"
+              }
+            }
+          ],
+          "ret": {
+            "id": 2,
+            "span": "0:48..51",
+            "kind": {
+              "Path": [
+                {
+                  "segments": [
+                    {
+                      "name": "i32",
+                      "span": "0:48..51"
+                    }
+                  ],
+                  "span": "0:48..51"
+                },
+                []
+              ]
+            }
+          },
+          "where_": [],
+          "body": {
+            "id": 4,
+            "span": "0:52..61",
+            "stmts": [],
+            "tail": {
+              "id": 3,
+              "span": "0:58..59",
+              "kind": {
+                "Path": [
+                  {
+                    "segments": [
+                      {
+                        "name": "a",
+                        "span": "0:58..59"
+                      }
+                    ],
+                    "span": "0:58..59"
+                  },
+                  null
+                ]
+              }
+            }
+          },
+          "is_unsafe": false,
+          "abi": null,
+          "span": "0:22..61"
+        }
+      }
+    }
+  ],
+  "comments": [
+    {
+      "span": "0:0..21",
+      "text": "Adds two numbers.",
+      "doc": true
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+fn handle(mut s: TcpStream) -> std::io::Result<()> {
+    let mut buf = [0u8; 1024];
+    let n = s.read(&mut buf)?;
+    s.write_all(&buf[..n])?;
+    Ok(())
+}
+fn main() -> std::io::Result<()> {
+    let l = TcpListener::bind("127.0.0.1:0")?;
+    for s in l.incoming() {
+        let s = s?;
+        thread::spawn(move || {
+            let _ = handle(s);
+        });
+        break;
+    }
+    Ok(())
+}

@@ -1,0 +1,96 @@
+// `W0008` `for_iter`: `for i in 0..v.len()` whose `i` only indexes `v` is
+// `for x in &v`; with other uses of `i`, `v.iter().enumerate()`.
+#[derive(Clone)]
+struct Entry {
+    name: String
+    size: i64
+}
+
+struct Shelf {
+    entries: Vec<Entry>
+}
+
+impl Shelf {
+    fn total(&self) -> i64 {
+        let mut sum = 0
+        for index in 0..self.entries.len() {
+//~ W0008 16:22
+//~ fix: entry in &self.entries
+            sum += self.entries[index].size
+        }
+        sum
+    }
+
+    // Not rewritten: the body changes what it indexes.
+    fn grow(&mut self) {
+        for index in 0..self.entries.len() {
+            self.entries[index].size += 1
+        }
+    }
+}
+
+fn find(args: &[String], needle: &str) -> bool {
+    for index in 0..args.len() {
+//~ W0008 33:18
+//~ fix: arg in args
+        if args[index] == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn position(entries: &Vec<Entry>, name: &str) -> Option<usize> {
+    let mut found: Option<usize> = None
+    for index in 0..entries.len() {
+//~ W0008 45:18
+//~ fix: (index, entry) in entries.iter().enumerate()
+        let entry = &entries[index]
+        if entry.name == name {
+            found = Some(index)
+        }
+    }
+    found
+}
+
+fn doubled(values: Vec<i64>) -> i64 {
+    let mut total = 0
+    for index in 0..values.len() {
+//~ W0008 58:18
+//~ fix: &value in &values
+        total += values[index] * 2
+    }
+    total
+}
+
+fn pairs(table: &[(i64, i64)]) -> i64 {
+    let mut total = 0
+    for index in 0..table.len() {
+//~ W0008 68:18
+//~ fix: &(a, b) in table
+        let (a, b) = table[index]
+        total += a * b
+    }
+    total
+}
+
+// Not rewritten: `items` grows while the loop reads it.
+fn extend(items: &mut Vec<i64>) {
+    for index in 0..items.len() {
+        let value = items[index]
+        items.push(value)
+    }
+}
+
+fn main() {
+    let mut shelf = Shelf {
+        entries: Vec::from(&[Entry { name: "a", size: 1 }, Entry { name: "b", size: 2 }])
+    }
+    shelf.grow()
+    let args: Vec<String> = vec!["x", "y"]
+    let mut items: Vec<i64> = vec![1, 2]
+    extend(&mut items)
+    println("{} {} {:?}", shelf.total(), find(&args, "y"), position(&shelf.entries, "b"))
+    println("{} {} {}", doubled(items), pairs(&[(1, 2), (3, 4)]), args.len())
+}
+//~ fix-ok

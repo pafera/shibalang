@@ -1,0 +1,80 @@
+//! stdout:
+//! 136 238 102
+//! 254 51967 51713
+//! 47806 3405709311 3405661505
+//! 3735928559 14627333969247469567 14627333965511541008
+//! 14627333968688430831 269826686201073727489121028233349824511 269826686201073727474493694264661393680
+//! 6 -27 44
+//! 1 -8 9223372036854775806
+//! true false true false false true
+//! 8 128
+//! 1 2 1
+//! 9223372036854775808 1
+//! true 8 true
+//! 12
+//! 255 16 51
+//! exit: 0
+// `& | ^ << >>` on every integer width, on `bool`, and a shift count at
+// and past the width (which is what the intrinsic underneath does).
+fn main() {
+    // Every width: the operator must be the intrinsic's, bit for bit.
+    let a8: u8 = 0b1100_1010
+    let b8: u8 = 0b1010_1100
+    println("{} {} {}", a8 & b8, a8 | b8, a8 ^ b8)
+    let a16: u16 = 0xCAFE
+    let b16: u16 = 0x00FF
+    println("{} {} {}", a16 & b16, a16 | b16, a16 ^ b16)
+    let a32: u32 = 0xCAFEBABE
+    let b32: u32 = 0x0000FFFF
+    println("{} {} {}", a32 & b32, a32 | b32, a32 ^ b32)
+    let a64: u64 = 0xCAFEBABEDEADBEEF
+    let b64: u64 = 0x00000000FFFFFFFF
+    println("{} {} {}", a64 & b64, a64 | b64, a64 ^ b64)
+    let a128: u128 = 0xCAFEBABEDEADBEEFCAFEBABEDEADBEEF
+    let b128: u128 = 0x0000000000000000FFFFFFFFFFFFFFFF
+    println("{} {} {}", a128 & b128, a128 | b128, a128 ^ b128)
+    // Signed: `>>` is arithmetic, `& | ^` are bit patterns.
+    let s8: i8 = -106
+    println("{} {} {}", s8 & 7, s8 >> 2, s8 << 1)
+    let s64: i64 = -9223372036854775807
+    println("{} {} {}", s64 & 255, s64 >> 60, s64 ^ -1)
+    // `bool`: `& | ^` are the truth tables, and both operands are evaluated.
+    let t: bool = true
+    let f: bool = false
+    println("{} {} {} {} {} {}", t & t, t & f, t | f, f | f, t ^ t, t ^ f)
+    // A shift count may be any integer type, and is converted to the operand's.
+    let one: u8 = 1
+    let big: u32 = 3
+    println("{} {}", one << big, one << 7u8)
+    // At and past the width: masked by the width, as the intrinsic is (a
+    // literal or `const` count past it is E0759).
+    let past: u32 = 8
+    println("{} {} {}", one << past, one << past + 1, one << past * 32)
+    let wide: u64 = 1
+    println("{} {}", wide << 63, wide << past * 8)
+    // Precedence: bitwise binds tighter than a comparison, arithmetic tighter
+    // than bitwise. Each of these is parenthesised where the levels meet.
+    println("{} {} {}", (a32 & b32) == 47806, 1 << 2 + 1, (a32 | b32) == 3405709311)
+    // Compound assignment, all five.
+    let mut m: u32 = 0b1010
+    m &= 0b1100
+    m |= 0b0001
+    m ^= 0b1111
+    m <<= 2
+    m >>= 1
+    println("{m}")
+    // A `const` initializer takes the operators, and so does a `const fn`.
+    println("{MASK} {SHIFTED} {}", mix(0xF0, 0x3C))
+}
+
+const MASK: u32 = 0xF0 | 0x0F
+const SHIFTED: u32 = 1 << 4
+
+const fn mix(a: u32, b: u32) -> u32 {
+    let mut v: u32 = a & b
+    v |= 1
+    v ^= 2
+    v <<= 1
+    v >>= 1
+    v
+}

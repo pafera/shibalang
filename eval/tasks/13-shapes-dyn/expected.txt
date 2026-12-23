@@ -1,0 +1,11 @@
+circle area=7.07 perimeter=9.42
+rect area=7.00 perimeter=11.00
+triangle area=6.00 perimeter=12.00
+skipped: hexagon 2
+circle area=0.20 perimeter=1.57
+rect area=1.00 perimeter=20.20
+triangle area=2.71 perimeter=7.50
+rect area=6.00 perimeter=12.40
+total area=29.97
+largest: circle
+by area: circle rect triangle rect triangle rect circle

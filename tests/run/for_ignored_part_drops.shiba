@@ -1,0 +1,89 @@
+//! stdout:
+//! first
+//! a 10
+//! drop 10
+//! drop 11
+//! a 20
+//! drop 20
+//! drop 21
+//! a 30
+//! drop 30
+//! drop 31
+//! second
+//! drop 11
+//! drop 10
+//! b 21
+//! drop 21
+//! drop 20
+//! neither
+//! round
+//! drop 10
+//! drop 11
+//! round
+//! drop 20
+//! drop 21
+//! round
+//! drop 30
+//! drop 31
+//! whole
+//! round
+//! drop 10
+//! drop 11
+//! round
+//! drop 20
+//! drop 21
+//! round
+//! drop 30
+//! drop 31
+//! end
+//! exit: 0
+// The part of an item that a `for` pattern ignores drops at the end of each
+// round, after the bindings, as in Rust.
+struct D(i64)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+struct Pairs { n: i64 }
+
+impl Iterator for Pairs {
+    type Item = (D, D)
+    fn next(&mut self) -> Option<(D, D)> {
+        self.n += 1
+        if self.n > 3 {
+            return None
+        }
+        Some((D(self.n * 10), D(self.n * 10 + 1)))
+    }
+}
+
+fn pairs() -> Pairs {
+    Pairs { n: 0 }
+}
+
+fn main() {
+    println("first")
+    for (a, _) in pairs() {
+        println("a {}", a.0)
+    }
+    println("second")
+    for (_, b) in pairs() {
+        if b.0 == 11 {
+            continue
+        }
+        println("b {}", b.0)
+        break
+    }
+    println("neither")
+    for (_, _) in pairs() {
+        println("round")
+    }
+    println("whole")
+    for _ in pairs() {
+        println("round")
+    }
+    println("end")
+}

@@ -1,0 +1,27 @@
+// A closure that captures nothing is a promoted `'static` constant, as
+// in Rust — `&fn(x: &str) { x.len() }` is `&'static dyn Fn(&str) -> usize`.
+// One that captures a local is not: the local dies at the end of the call
+// (rustc's E0515).
+fn free() -> &'static dyn Fn(&str) -> usize {
+    &fn(x: &str) { x.len() }
+}
+
+fn unit() -> &'static dyn Fn() -> usize {
+    &fn() { 1 }
+}
+
+fn captures(n: usize) -> &'static dyn Fn() -> usize {
+    &move fn() { n }
+//~ E0805 14:5
+}
+
+fn local() -> &'static usize {
+    let n = 1
+    &n
+//~ E0805 20:5
+}
+
+fn main() {
+    println("{}", free()("abc"))
+    println("{}", unit()())
+}

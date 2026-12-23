@@ -1,0 +1,21 @@
+use std::env
+use std::fs
+
+fn main() {
+    let out = env::var("OUT_DIR").unwrap()
+    fs::write(format("{out}/generated.txt"), "generated\n").unwrap()
+    // A write outside `$OUT_DIR` is what the sandbox refuses.
+    match fs::write("escape.txt", "no") {
+        Ok(_) => {
+            println("shiba:escape=wrote")
+        }
+        Err(_) => {
+            println("shiba:escape=denied")
+        }
+    }
+    // The math library is `libm` where there is one; Windows has none, and
+    // links `kernel32` as a system library to name.
+    let lib = if env::consts::OS == "windows" { "kernel32" } else { "m" }
+    println("shiba:link-lib={}", lib)
+    println("shiba:rerun-if-changed=src/main.shiba")
+}

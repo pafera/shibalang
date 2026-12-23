@@ -1,0 +1,42 @@
+// `Drop::drop` is the compiler's to call, by any spelling (rustc
+// E0040); `drop(x)` and `std::mem::drop(x)` are the prelude function.
+struct S {}
+impl Drop for S {
+    fn drop(&mut self) {
+        println("drop")
+    }
+}
+
+fn by_method() {
+    let mut s = S {}
+    s.drop() //~ E0813 12:7
+}
+
+fn by_path() {
+    let mut s = S {}
+    Drop::drop(&mut s) //~ E0813 17:5
+}
+
+fn by_qpath() {
+    let mut s = S {}
+    <S as Drop>::drop(&mut s) //~ E0813 22:5
+}
+
+fn by_type_path() {
+    let mut s = S {}
+    S::drop(&mut s) //~ E0813 27:5
+}
+
+fn through_vec(b: &mut Vec<i32>) {
+    b.drop() //~ E0813 31:7
+}
+
+fn ok_drop() {
+    let s = S {}
+    drop(s)
+    std::mem::drop(S {})
+}
+
+fn main() {
+    ok_drop()
+}

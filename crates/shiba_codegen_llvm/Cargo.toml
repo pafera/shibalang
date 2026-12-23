@@ -1,0 +1,46 @@
+[package]
+name = "shiba_codegen_llvm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Off here, on through `shibac`'s default: `inkwell` cannot build
+# without `llvm-config` on `PATH` (or `LLVM_SYS_231_PREFIX`). `shibac
+# --no-default-features` builds without it.
+default = []
+llvm = ["dep:inkwell", "dep:sha2"]
+
+[dependencies]
+# Only the targets `init_target` registers, not inkwell's default
+# `target-all`: the Windows LLVM release archive builds a few targets only,
+# and the others' initializers would not link (docs/windows.md).
+inkwell = { version = "0.11", default-features = false, features = [
+    "llvm23-1-prefer-dynamic",
+    "target-x86",
+    "target-aarch64",
+    "target-arm",
+    "target-riscv",
+    "target-webassembly",
+], optional = true }
+shiba_ast.workspace = true
+shiba_borrowck.workspace = true
+shiba_diag.workspace = true
+shiba_hir.workspace = true
+rustc-hash.workspace = true
+sha2 = { workspace = true, optional = true }
+shiba_mono.workspace = true
+shiba_sir.workspace = true
+shiba_span.workspace = true
+shiba_typeck.workspace = true
+shiba_types.workspace = true
+target-lexicon.workspace = true
+
+[dev-dependencies]
+object = "0.40"
+shiba_lexer.workspace = true
+shiba_parser.workspace = true
+shiba_resolve.workspace = true

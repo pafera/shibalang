@@ -1,0 +1,23 @@
+//! stdout:
+//! 6
+//! { literal } 3
+//! exit: 0
+
+fn check(n: i32) -> i32 {
+    let a = vec![1, 2];
+    let b = vec![1, 2];
+    assert_eq!(a, b, "vectors {} differ at {n}", a.len());
+    assert_ne!(n, 7, "n was {}", n);
+    assert!(n > 0, "n {} must be positive", n);
+    assert!(n > 0, "n {n} must be positive");
+    if n > 100 {
+        panic!("too big: {n} > {}", 100);
+    }
+    n * 2
+}
+
+fn main() {
+    let x = 3;
+    println!("{}", check(x));
+    println!("{{ literal }} {x}");
+}

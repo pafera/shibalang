@@ -1,0 +1,36 @@
+//! Accepted, as by rustc: a value whose drop needs a type too big for
+//! the target, but which is only moved, so no drop of it is compiled.
+struct Big { x: [u64; 1 << 61] }
+
+struct Holder { b: Box<Big> }
+
+struct Heavy<T> { x: T }
+
+impl<T> Drop for Heavy<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+    }
+}
+
+fn boxed() -> Box<Big> {
+    todo()
+}
+
+fn moved(b: Box<Big>) -> Box<Big> {
+    b
+}
+
+fn unboxed(h: Holder) -> Box<Big> {
+    h.b
+}
+
+fn kept<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    let _ = std::mem::size_of::<Option<Box<Big>>>()
+    let h = Holder { b: moved(boxed()) }
+    std::mem::forget(unboxed(h))
+    std::mem::forget(kept(Heavy { x: 1u8 }))
+}

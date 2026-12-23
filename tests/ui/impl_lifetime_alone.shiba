@@ -1,0 +1,10 @@
+//! `impl 'a` alone names no trait (the lifetime is dropped, not the error).
+fn one() -> impl 'static { //~ W0006 2:18
+    //~ fix:
+    //~ E0010 2:26
+    1
+}
+
+fn main() {
+    let _ = one()
+}

@@ -1,0 +1,25 @@
+//! stdout:
+//! true
+//! false
+//! false
+//! true
+//! false
+//! false
+//! exit: 0
+use std::cmp::PartialOrd
+
+#[derive(PartialEq, PartialOrd)]
+struct P {
+    x: i32
+}
+
+fn main() {
+    let a = P { x: 1 }
+    let b = P { x: 2 }
+    println("{}", a.lt(&P { x: 2 }))
+    println("{}", a.gt(&P { x: 2 }))
+    println("{}", a.lt(&P { x: 1 }))
+    println("{}", b.gt(&P { x: 1 }))
+    println("{}", b.lt(&P { x: 1 }))
+    println("{}", b.gt(&P { x: 2 }))
+}

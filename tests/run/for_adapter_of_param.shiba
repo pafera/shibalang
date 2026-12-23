@@ -1,0 +1,211 @@
+//! stdout:
+//! 2
+//! map 2
+//! map 3
+//! map 4
+//! filter 2
+//! filter 3
+//! filter_map 4
+//! filter_map 6
+//! enumerate 0 1
+//! enumerate 1 2
+//! enumerate 2 3
+//! zip 1 a
+//! zip 2 b
+//! chain_map 10
+//! chain_map 20
+//! chain_map 30
+//! chain_map 10
+//! chain_map 20
+//! chain_map 30
+//! flat_map 1
+//! flat_map -1
+//! flat_map 2
+//! flat_map -2
+//! flat_map 3
+//! flat_map -3
+//! map_while 1
+//! map_while 2
+//! scan 1
+//! scan 3
+//! scan 6
+//! peekable 1
+//! peekable 2
+//! peekable 3
+//! fuse 1
+//! fuse 2
+//! fuse 3
+//! take 1
+//! take 2
+//! skip 3
+//! step_by 1
+//! step_by 3
+//! take_while 1
+//! skip_while 3
+//! see 1
+//! inspect 1
+//! see 2
+//! inspect 2
+//! see 3
+//! inspect 3
+//! cycle 1
+//! cycle 2
+//! cycle 3
+//! cycle 1
+//! rev 2
+//! rev 1
+//! cloned x
+//! cloned y
+//! copied 5
+//! copied 6
+//! flatten x
+//! flatten y
+//! flatten x
+//! flatten y
+//! ["x", "y", "x", "y"]
+//! bag x!
+//! bag y!
+// A `for` over an adapter of a type parameter calls the adapter's own
+// `next`, at the item the parameter's bound names.
+fn chain<I>(i: I, v: Vec<i64>) -> i64 where I: Iterator<Item = i64> {
+    let mut t = 0
+    for x in i.chain(v.into_iter()) {
+        t += x
+    }
+    t
+}
+
+fn each<I>(i: I) where I: Iterator<Item = i64> + Clone {
+    for x in i.clone().map(fn(x) { x + 1 }) {
+        println("map {x}")
+    }
+    for x in i.clone().filter(fn(x) { *x > 1 }) {
+        println("filter {x}")
+    }
+    for x in i.clone().filter_map(
+        fn(x) {
+            if x > 1 {
+                Some(x * 2)
+            } else {
+                None
+            }
+        },
+    ) {
+        println("filter_map {x}")
+    }
+    for (n, x) in i.clone().enumerate() {
+        println("enumerate {n} {x}")
+    }
+    for (a, b) in i.clone().zip(vec!["a", "b"]) {
+        println("zip {a} {b}")
+    }
+    for x in i.clone().chain(i.clone()).map(fn(x) { x * 10 }) {
+        println("chain_map {x}")
+    }
+    for x in i.clone().flat_map(fn(x) { vec![x, -x] }) {
+        println("flat_map {x}")
+    }
+    for x in i.clone().map_while(
+        fn(x) {
+            if x < 3 {
+                Some(x)
+            } else {
+                None
+            }
+        },
+    ) {
+        println("map_while {x}")
+    }
+    for x in i.clone().scan(
+        0,
+        fn(s: &mut i64, x) {
+            *s += x
+            Some(*s)
+        },
+    ) {
+        println("scan {x}")
+    }
+    for x in i.clone().peekable() {
+        println("peekable {x}")
+    }
+    for x in i.clone().fuse() {
+        println("fuse {x}")
+    }
+    for x in i.clone().take(2) {
+        println("take {x}")
+    }
+    for x in i.clone().skip(2) {
+        println("skip {x}")
+    }
+    for x in i.clone().step_by(2) {
+        println("step_by {x}")
+    }
+    for x in i.clone().take_while(fn(x) { *x < 2 }) {
+        println("take_while {x}")
+    }
+    for x in i.clone().skip_while(fn(x) { *x < 3 }) {
+        println("skip_while {x}")
+    }
+    for x in i.clone().inspect(fn(x) { println("see {x}") }) {
+        println("inspect {x}")
+    }
+    for x in i.cycle().take(4) {
+        println("cycle {x}")
+    }
+}
+
+fn back<I>(i: I) where I: DoubleEndedIterator<Item = i64> {
+    for x in i.rev() {
+        println("rev {x}")
+    }
+}
+
+fn refs<'a, I>(i: I) where I: Iterator<Item = &'a String> {
+    for x in i.cloned() {
+        println("cloned {x}")
+    }
+}
+
+fn copies<'a, I>(i: I) where I: Iterator<Item = &'a i64> {
+    for x in i.copied() {
+        println("copied {x}")
+    }
+}
+
+fn nested<I>(i: I) where I: Iterator<Item = Vec<String>> {
+    for x in i.flatten() {
+        println("flatten {x}")
+    }
+}
+
+// No `Item = ..`: the item is `I::Item`.
+fn open<I>(a: I, b: I) -> Vec<I::Item> where I: Iterator {
+    let mut out = Vec::new()
+    for x in a.chain(b) {
+        out.push(x)
+    }
+    out
+}
+
+struct Bag<I> { items: I }
+
+impl<I> Bag<I> where I: Iterator<Item = String> {
+    fn show(self) {
+        for x in self.items.map(fn(s) { s + "!" }) {
+            println("bag {x}")
+        }
+    }
+}
+
+fn main() {
+    let v: Vec<i64> = vec![1]
+    println("{}", chain(v.clone().into_iter(), v))
+    each(1..4)
+    back(vec![1, 2].into_iter())
+    let names = vec!["x".to_string(), "y".to_string()]
+    refs(names.iter())
+    copies([5, 6].iter())
+    nested(vec![names.clone(), names.clone()].into_iter())
+    println("{:?}", open(names.clone().into_iter(), names.clone().into_iter()))
+    Bag { items: names.into_iter() }.show()
+}

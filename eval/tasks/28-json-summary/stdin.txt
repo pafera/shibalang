@@ -1,0 +1,5 @@
+{"name":"alpha","items":[3,1,4],"active":true}
+{"name":"beta","items":[],"active":false}
+{"name":"gamma","items":[10,-2],"active":true}
+not json
+{"name":"delta","items":[5],"active":false}

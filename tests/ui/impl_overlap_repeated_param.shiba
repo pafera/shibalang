@@ -1,0 +1,78 @@
+// Two impls that can both apply to one type are an overlap even when
+// the shared shape is a repeated parameter — `(T, T)` meets `(T, u8)` at
+// `(u8, u8)` — and two inherent impls of one generic struct overlap the same
+// way.
+trait Tr {
+    fn t(&self) -> i32
+}
+
+impl<T> Tr for (T, T) {
+    fn t(&self) -> i32 {
+        1
+    }
+}
+
+impl<T> Tr for (T, u8) {
+//~ E0119 15:1
+    fn t(&self) -> i32 {
+        2
+    }
+}
+
+struct P<A, B> {
+    a: A
+    b: B
+}
+
+impl<A, B> P<A, B> {
+    fn m(&self) -> i32 {
+        1
+    }
+}
+
+impl<A> P<A, u8> {
+//~ E0724 35:5
+    fn m(&self) -> i32 {
+        2
+    }
+}
+
+// Accepted: `G<i64>` and `G<u8>` cannot meet, so both may define `n`.
+struct G<T> {
+    v: T
+}
+
+impl G<i64> {
+    fn n(&self) -> i32 {
+        1
+    }
+}
+
+impl G<u8> {
+    fn n(&self) -> i32 {
+        2
+    }
+}
+
+// Accepted: `A: Clone` does not separate the blanket impl from `u8`, which is
+// `Clone` — rustc rejects this pair too, so it stays an overlap.
+trait Bounded {
+    fn b(&self) -> i32
+}
+
+impl<A> Bounded for A where A: Clone {
+    fn b(&self) -> i32 {
+        1
+    }
+}
+
+impl Bounded for u8 {
+//~ E0119 69:1
+    fn b(&self) -> i32 {
+        2
+    }
+}
+
+fn main() {
+    println("{} {} {}", (1u8, 2u8).t(), P { a: 1u8, b: 2u8 }.m(), G { v: 1i64 }.n())
+}

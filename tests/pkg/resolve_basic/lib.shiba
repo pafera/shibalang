@@ -1,0 +1,17 @@
+use pkg::geometry::Shape
+
+pub fn build() -> Shape {
+    Shape {
+        name: "box",
+    }
+}
+
+struct Point {
+    x: f64
+    y: f64
+}
+
+enum Color {
+    Red
+    Blue(u8)
+}

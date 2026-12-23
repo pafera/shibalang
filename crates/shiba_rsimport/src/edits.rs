@@ -1,0 +1,95 @@
+//! Edits by byte offset in one text.
+
+use std::ops::Range;
+
+/// The edits of one pass over a file.
+#[derive(Debug, Default)]
+pub struct Edits(Vec<Edit>);
+
+#[derive(Debug)]
+struct Edit {
+    start: usize,
+    /// At one offset: what closes, what opens, what replaces.
+    order: u8,
+    end: usize,
+    text: String,
+}
+
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn push(&mut self, range: Range<usize>, order: u8, text: String) {
+        self.0.push(Edit {
+            start: range.start,
+            order,
+            end: range.end,
+            text,
+        });
+    }
+
+    /// Text that belongs to what ends at `at`. The first call comes first.
+    pub fn after(&mut self, at: usize, text: impl Into<String>) {
+        self.push(at..at, 0, text.into());
+    }
+
+    /// Text that belongs to what starts at `at`.
+    pub fn before(&mut self, at: usize, text: impl Into<String>) {
+        self.push(at..at, 1, text.into());
+    }
+
+    pub fn replace(&mut self, range: Range<usize>, text: impl Into<String>) {
+        self.push(range, 2, text.into());
+    }
+
+    /// Whether something else goes where `at` is.
+    pub fn replaces(&self, at: usize) -> bool {
+        self.0.iter().any(|edit| edit.start <= at && at < edit.end)
+    }
+
+    /// `text` with every edit made. `None` if two overlap.
+    pub fn apply(mut self, text: &str) -> Option<String> {
+        self.0.sort_by_key(|edit| (edit.start, edit.order));
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for edit in self.0 {
+            out.push_str(text.get(at..edit.start)?);
+            out.push_str(&edit.text);
+            at = edit.end;
+        }
+        out.push_str(text.get(at..)?);
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Edits;
+
+    #[test]
+    fn edits_apply_in_order_whatever_order_they_came_in() {
+        let mut edits = Edits::default();
+        edits.replace(4..5, "X");
+        edits.replace(0..1, "éé");
+        assert_eq!(edits.apply("a b c").as_deref(), Some("éé b X"));
+    }
+
+    #[test]
+    fn at_one_offset_closing_text_comes_before_opening_text() {
+        let mut edits = Edits::default();
+        edits.before(1, "(");
+        edits.after(1, ")");
+        edits.after(1, " -");
+        edits.replace(1..2, " ");
+        assert_eq!(edits.apply("a\nb").as_deref(), Some("a) -( b"));
+    }
+
+    #[test]
+    fn overlapping_edits_are_refused() {
+        let mut edits = Edits::default();
+        edits.replace(0..3, "");
+        edits.after(2, ")");
+        assert_eq!(edits.apply("abcd"), None);
+    }
+}

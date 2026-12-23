@@ -1,0 +1,52 @@
+//! stdout:
+//! true
+//! false
+//! 6
+//! Some('c') Some('b')
+//! true
+//! 1
+//! 2
+//! 3
+//! 4
+//! [1, 2, 3] [7, 7, 7] 3
+//! Less
+//! Some(2)
+//! 12
+//! 4
+//! exit: 0
+use std::cmp::Ordering
+use std::iter::Iterator
+
+struct Count {
+    at: i32
+    end: i32
+}
+
+impl Iterator for Count {
+    type Item = i32
+    fn next(&mut self) -> Option<i32> {
+        if self.at >= self.end {
+            return None
+        }
+        self.at += 1
+        Some(self.at)
+    }
+}
+
+fn main() {
+    println("{}", "hello".chars().any(fn(c: char) -> bool { c == 'l' }))
+    println("{}", "hello".chars().all(fn(c: char) -> bool { c == 'l' }))
+    let v: Vec<i32> = vec![1, 2, 3]
+    println("{}", v.iter().fold(0, fn(a: i32, x: &i32) -> i32 { a + *x }))
+    println("{:?} {:?}", "abc".chars().last(), "abc".chars().nth(1))
+    println("{}", "abc".chars().any(fn(c: char) -> bool { c == 'a' }))
+    Count { at: 0, end: 4 }.for_each(fn(x: i32) { println("{x}") })
+    let (a, b): (Vec<i32>, Vec<usize>) = v.clone().into_iter().map(fn(x: i32) -> (i32, usize) { (x, 7) }).unzip()
+    println("{a:?} {b:?} {}", b.len())
+    let y = "c"
+    let o = "b".cmp(&y)
+    println("{o:?}")
+    println("{:?}", Count { at: 0, end: 3 }.nth(1))
+    println("{}", Count { at: 0, end: 4 }.fold(2, fn(a: i32, x: i32) -> i32 { a + x }))
+    println("{}", Count { at: 0, end: 4 }.count())
+}

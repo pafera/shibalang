@@ -1,0 +1,3 @@
+fn keep(v: Vec<&'static String>) -> &'static String { v[0] }
+fn f(v: &Vec<String>) -> &'static String { let w: Vec<&'static String> = v.iter().collect(); w[0] }
+fn main() { let v = vec![String::from("zz")]; let r = f(&v); drop(v); println("{r}") }

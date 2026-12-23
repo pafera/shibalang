@@ -1,0 +1,9 @@
+# Port build-time budget for scripts/portspeed.sh (seconds, best of 3 rounds).
+# host: Apple M-series, macOS (Darwin aarch64), release shibac, LLVM 23.1
+# Full build `shibac build --release --no-daemon` of the port: 7.7 / 1.86 / 1.25 s, x1.35.
+# Another host: SHIBA_PORTSPEED_SCALE=<factor>.
+clean_wall=10.4
+first_edit=2.51
+second_edit=1.69
+# `cgus built` ceiling per edit for the main bin; `pfs` must build 0.
+built_max=2

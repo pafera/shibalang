@@ -1,0 +1,64 @@
+//! stdout:
+//! drop b
+//! drop a
+//! 3
+//! 6
+//! pass c d
+//! drop d
+//! drop r
+//! drop c
+//! 1
+//! pass e f
+//! drop f
+//! pass r g
+//! drop g
+//! drop r
+//! drop r
+//! drop e
+//! 1
+//! pass h i
+//! drop i
+//! r
+//! drop r
+//! drop h
+//! end
+//! exit: 0
+
+// A statement's temporaries drop in the reverse of the order they were
+// made: a call's result after its receiver and arguments.
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+impl D {
+    fn pass(&self, other: D) -> D {
+        println!("pass {} {}", self.0, other.0);
+        D("r")
+    }
+    fn get(&self) -> &str {
+        self.0
+    }
+}
+fn mk(s: &'static str) -> D {
+    D(s)
+}
+fn take(a: &D, b: &D) -> usize {
+    a.0.len() + b.0.len()
+}
+fn main() {
+    let n = take(&mk("a"), &mk("b")) + 1;
+    println!("{}", n);
+    let m = std::sync::Mutex::new(5);
+    *std::sync::Mutex::new(&m).lock().unwrap().lock().unwrap() += 1;
+    println!("{}", m.lock().unwrap());
+    let s = mk("c").pass(mk("d")).get().len();
+    println!("{}", s);
+    let t = mk("e").pass(mk("f")).pass(mk("g")).0.len();
+    println!("{}", t);
+    match mk("h").pass(mk("i")).get() {
+        x => println!("{}", x),
+    }
+    println!("end");
+}

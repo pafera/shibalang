@@ -1,0 +1,48 @@
+//! stdout:
+//! 2 A true
+//! false
+//! HH("x", 1) true
+//! One(3) Two { h: true } false
+//! Bytes([1, 2]) true
+//! exit: 0
+// A derive's own parameter never takes the type's name, or that of one
+// of its parameters.
+use std::collections::HashSet
+use std::hash::{DefaultHasher, Hash, Hasher}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum H {
+    #[default]
+    A
+    B
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct HH<H>(H, u8)
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum HHH<H, HH> {
+    One(H)
+    Two { h: HH }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Bytes<const H: usize>([u8; H])
+
+fn hashed<T>(value: &T) -> u64 where T: Hash {
+    let mut state = DefaultHasher::new()
+    value.hash(&mut state)
+    state.finish()
+}
+
+fn main() {
+    let set: HashSet<H> = [H::A, H::B, H::A].into_iter().collect()
+    println("{} {:?} {}", set.len(), H::default(), H::A < H::B)
+    println("{}", hashed(&H::A) == hashed(&H::B))
+    let pair = HH("x".to_string(), 1)
+    println("{:?} {}", pair, hashed(&pair) == hashed(&pair.clone()))
+    let one: HHH<i64, bool> = HHH::One(3)
+    let two: HHH<i64, bool> = HHH::Two { h: true }
+    println("{:?} {:?} {}", one, two, hashed(&one) == hashed(&two))
+    println("{:?} {}", Bytes([1, 2]), hashed(&Bytes([1, 2])) == hashed(&Bytes([1, 2])))
+}

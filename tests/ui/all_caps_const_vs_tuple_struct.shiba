@@ -1,0 +1,15 @@
+// A tuple or unit struct is also a value, so it clashes with a constant
+// of its name; a braced struct is only a type, as in Rust.
+
+const V2: i32 = 1
+struct V2(i32) //~ E0404 5:1
+
+const UNIT: i32 = 2
+struct UNIT //~ E0404 8:1
+
+const RGB: i32 = 3
+struct RGB { r: u8 }
+
+fn main() {
+    println("{RGB} {}", RGB { r: 4 }.r)
+}

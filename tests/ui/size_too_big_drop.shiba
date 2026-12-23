@@ -1,0 +1,125 @@
+//! A destructor with a type too big for the target is compiled when a
+//! panic may run it, or a vtable's drop slot holds it, though no other drop of
+//! the value is left, and however late that is found.
+use std::mem::forget
+
+trait Shape {
+    fn sides(&self) -> u8 {
+        4
+    }
+}
+
+struct Unwound<T> { x: T }
+
+impl<T> Drop for Unwound<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 16:13
+    }
+}
+
+impl<T> Shape for Dyn<T> {}
+
+struct Dyn<T> { x: T }
+
+impl<T> Drop for Dyn<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 27:13
+    }
+}
+
+struct Late<T> { x: T }
+
+impl<T> Drop for Late<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 36:13
+    }
+}
+
+struct LateDyn<T> { x: T }
+
+impl<T> Drop for LateDyn<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 45:13
+    }
+}
+
+impl<T> Shape for LateDyn<T> {}
+
+struct InPlace<T> { x: T }
+
+impl<T> Drop for InPlace<T> {
+    fn drop(&mut self) {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 56:13
+    }
+}
+
+struct Method<T> { x: T }
+
+impl<T> Shape for Method<T> {
+    fn sides(&self) -> u8 {
+        let _x: [u8; 1 << 61] = todo()
+//~ E1021 65:13
+        3
+    }
+}
+
+// Its destructor is first seen where nothing runs it, then in `last`.
+struct Outer<T> { x: T }
+
+impl<T> Drop for Outer<T> {
+    fn drop(&mut self) {
+        let late = Late { x: 1u8 }
+        may_panic()
+        forget(late)
+        let shape: Box<dyn Shape> = Box::new(LateDyn { x: 1u8 })
+        forget(shape)
+        let method: &dyn Shape = &Method { x: 1u8 }
+        let _ = method.sides()
+    }
+}
+
+fn may_panic() {
+    panic("late")
+}
+
+fn unwound() {
+    let x = Unwound { x: 1u8 }
+    may_panic()
+    forget(x)
+}
+
+fn object() {
+    let shape: Box<dyn Shape> = Box::new(Dyn { x: 1u8 })
+    forget(shape)
+}
+
+fn in_place(p: *mut InPlace<u8>) {
+    unsafe {
+        std::ptr::drop_in_place(p)
+    }
+}
+
+fn kept<T>(x: T) -> T {
+    x
+}
+
+fn first() {
+    last()
+}
+
+fn last() {
+    let _x = Outer { x: 2u8 }
+}
+
+fn main() {
+    forget(kept(Outer { x: 1u8 }))
+    unwound()
+    object()
+    in_place(std::ptr::null_mut())
+    first()
+}

@@ -1,0 +1,4 @@
+fn main() {
+    let name = "include_data/hello.txt"
+    let text = include_str(name) //~ E0749 3:28
+}

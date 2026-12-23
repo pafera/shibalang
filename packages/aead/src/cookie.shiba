@@ -1,0 +1,118 @@
+// ! Encrypted cookie values in the Rust `cookie` crate's private-jar format,
+// ! which actix-session's cookie store writes: standard padded base64 of
+// ! nonce ‖ ciphertext ‖ tag, sealed with AES-256-GCM under the key's
+// ! encryption half, with the cookie's name as the associated data.
+use pkg::base64
+use pkg::gcm::Aes256Gcm
+use pkg::gcm::NONCE_LEN
+
+/// A 64-byte cookie master key: a signing half and an encryption half, the
+/// layout of the Rust `cookie::Key`.
+pub struct Key { bytes: [u8; 64] }
+
+impl Key {
+    /// The key whose bytes are the first 64 of `bytes`, as `Key::from` in
+    /// Rust; `None` if there are fewer than 64.
+    pub fn from(bytes: &[u8]) -> Option<Key> {
+        if bytes.len() < 64 {
+            return None
+        }
+        let mut key: [u8; 64] = [0; 64]
+        for i in 0..64 {
+            key[i] = bytes[i]
+        }
+        Some(Key { bytes: key })
+    }
+    /// A key from the OS random source.
+    pub fn generate() -> Key {
+        let mut key: [u8; 64] = [0; 64]
+        std::random::fill(&mut key)
+        Key { bytes: key }
+    }
+    /// The first 32 bytes, for signed cookies.
+    pub fn signing(&self) -> &[u8] {
+        &self.bytes[..32]
+    }
+    /// The last 32 bytes, for encrypted cookies.
+    pub fn encryption(&self) -> &[u8] {
+        &self.bytes[32..]
+    }
+    /// The AES-256-GCM cipher of the encryption half.
+    fn cipher(&self) -> Aes256Gcm {
+        let mut half: [u8; 32] = [0; 32]
+        for i in 0..32 {
+            half[i] = self.bytes[32 + i]
+        }
+        Aes256Gcm::new(&half)
+    }
+}
+
+/// The encrypted value of cookie `name` holding `value`, under a fresh nonce.
+pub fn encrypt(key: &Key, name: &str, value: &str) -> String {
+    let sealed = key.cipher().seal_random(name.as_bytes(), value.as_bytes())
+    base64::encode(&sealed)
+}
+
+/// The value of cookie `name` that `encrypt` (or Rust's private jar) wrote,
+/// or `None` if it is not base64, was not sealed under this key and name, was
+/// changed, or is not UTF-8.
+pub fn decrypt(key: &Key, name: &str, value: &str) -> Option<String> {
+    let data = base64::decode(value)?
+    if data.len() <= NONCE_LEN {
+        return None
+    }
+    let plain = key.cipher().open_random(name.as_bytes(), &data).ok()?
+    String::from_utf8(plain).ok()
+}
+
+/// The fixture key: bytes 0 to 63, signing half 0-31, encryption half 32-63.
+fn fixture_key() -> Key {
+    let mut bytes: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        bytes[i] = i as u8
+    }
+    Key::from(&bytes).unwrap()
+}
+
+// Captured once from actix-session 0.11 (`CookieSessionStore`, the default
+// private content security, cookie 0.16) with `Key::from(&(0..64))`,
+// cookie name "sfs", `session.insert("user", "jim")` and
+// `session.insert("access_level", 3)`.
+const RUST_COOKIE: &str = "sGea/aGpuEi1erFkInuugRhBPYeIvxAom7qhympn58gdK8TQgk2K1LDUaYw3nnrqKebEo7GS8zZKyxNYNFNCgcI="
+
+#[test]
+fn a_cookie_actix_session_wrote_decrypts() {
+    let value = decrypt(&fixture_key(), "sfs", RUST_COOKIE).unwrap()
+    assert(
+        value == "{\"user\":\"\\\"jim\\\"\",\"access_level\":\"3\"}" ||
+            value == "{\"access_level\":\"3\",\"user\":\"\\\"jim\\\"\"}",
+        &value,
+    )
+}
+
+#[test]
+fn a_cookie_under_another_name_or_key_does_not() {
+    assert(decrypt(&fixture_key(), "sfs2", RUST_COOKIE).is_none(), "name")
+    assert(decrypt(&Key::generate(), "sfs", RUST_COOKIE).is_none(), "key")
+    assert(decrypt(&fixture_key(), "sfs", "not base64!").is_none(), "base64")
+    assert(decrypt(&fixture_key(), "sfs", "AAAAAAAAAAAAAAAA").is_none(), "nonce only")
+}
+
+#[test]
+fn a_tampered_tag_fails() {
+    let mut data = base64::decode(RUST_COOKIE).unwrap()
+    let last = data.len() - 1
+    data[last] ^= 128
+    assert(decrypt(&fixture_key(), "sfs", &base64::encode(&data)).is_none(), "tag")
+}
+
+#[test]
+fn encrypt_round_trips_with_fresh_nonces() {
+    let key = fixture_key()
+    let a = encrypt(&key, "id", "hello")
+    let b = encrypt(&key, "id", "hello")
+    assert(a != b, "nonce reused")
+    assert(decrypt(&key, "id", &a).unwrap() == "hello", "round trip")
+    assert(Key::from(&[0; 63]).is_none(), "short key")
+    assert(key.signing()[31] == 31 && key.encryption()[0] == b' ', "halves")
+}

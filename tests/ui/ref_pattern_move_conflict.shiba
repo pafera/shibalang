@@ -1,0 +1,9 @@
+// A `ref` binding borrows the place: moving it while the borrow lives is an error.
+
+fn main() {
+    let opt: Option<String> = Some(String::new())
+    if let Some(ref s) = opt {
+        let taken = opt //~ E0804 6:21
+        println("{s} {taken:?}")
+    }
+}

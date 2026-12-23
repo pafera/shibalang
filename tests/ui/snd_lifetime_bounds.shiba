@@ -1,0 +1,44 @@
+// Declared lifetime bounds (`'b: 'a`, `where 'b: 'a`) let a function
+// return or store the longer borrow as the shorter, and tie its callers.
+
+fn pick<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {
+    if x.len() > y.len() { x } else { y }
+}
+
+fn store<'a, 'b: 'a>(v: &mut Vec<&'a str>, s: &'b str) {
+    v.push(s)
+}
+
+struct H<'a> { v: Vec<&'a str> }
+
+impl<'a> H<'a> {
+    fn add<'b>(&mut self, s: &'b str) where 'b: 'a {
+        self.v.push(s)
+    }
+}
+
+fn unbounded<'a, 'b>(x: &'a str, y: &'b str) -> &'a str {
+    if x.len() > y.len() { x } else { y } //~ E0805 21:5
+}
+
+fn main() {
+    let x: String = "a"
+    let mut r: &str = ""
+    {
+        let y: String = "bb"
+        r = pick(&x, &y) //~ E0805 29:22
+    }
+    println("{r}")
+    let mut v = Vec::new()
+    {
+        let s: String = "z"
+        store(&mut v, &s) //~ E0805 35:23
+    }
+    println("{v:?}")
+    let mut h = H { v: Vec::new() }
+    {
+        let s: String = "z"
+        h.add(&s) //~ E0805 41:15
+    }
+    println("{:?}", h.v)
+}

@@ -1,0 +1,25 @@
+// A `fn` type's parameters do not prove a bound between the body's own
+// lifetimes: `fn(&'static &'a T)` does not make `'a` last for `'static`.
+fn shorten<'a, 'b>(x: &'a &'b i64, v: &'b String) -> &'a String {
+    v
+}
+
+fn annotated<'a>(x: &'a String) -> &'static String {
+    let f: fn(&'static &'a i64, &'a String) -> &'static String = shorten
+//~ E0805 8:9
+    f(&&5, x)
+}
+
+fn unused<'a>(x: &'a String) {
+    let f: Option<fn(&'static &'a i64)> = None
+//~ E0805 14:9
+}
+
+fn main() {
+    let r = {
+        let s = "a".repeat(60)
+        unused(&s)
+        annotated(&s)
+    }
+    println("{r}")
+}

@@ -1,0 +1,14 @@
+// A `const` block's statements still hold only constants.
+fn f() -> i64 {
+    1
+}
+
+const K: i64 = {
+    let a = f()
+//~ E0729 7:13
+    a
+}
+
+fn main() {
+    println("{K}")
+}

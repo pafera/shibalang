@@ -1,0 +1,37 @@
+//! stdout:
+//! 7
+//! Some(1)
+
+trait Source {
+    type Out
+    fn out(&self) -> Self::Out
+}
+
+struct Seven {
+    n: i32
+}
+
+impl Source for Seven {
+    type Out = i32
+
+    fn out(&self) -> i32 {
+        self.n
+    }
+}
+
+fn take<S>(source: &S) -> S::Out where S: Source<Out = i32> {
+    source.out()
+}
+
+fn first<I>(iter: I) -> Option<I::Item> where I: Iterator<Item = i32> {
+    let mut iter = iter
+    iter.next()
+}
+
+fn main() {
+    println("{}", take(&Seven { n: 7 }))
+    let mut numbers = Vec::new()
+    numbers.push(1)
+    numbers.push(2)
+    println("{:?}", first(numbers.into_iter()))
+}

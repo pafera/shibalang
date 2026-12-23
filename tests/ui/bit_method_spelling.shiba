@@ -1,0 +1,27 @@
+// The deprecated method spelling of a bit operator: each warns W0006
+// and carries the certain fix that rewrites it to the operator. The
+// rewrite is fully parenthesised (`a.bit_and(b)` is `(a & (b))`), so the first of
+// its three edits is the opening `(`.
+fn main() {
+    let a: u32 = 0xF0
+    let b: u32 = 0x3C
+    println("{}", a.bit_and(b)) //~ W0006 8:21
+    //~ fix: (
+    //~ fix-ok
+    println("{}", a.bit_or(b)) //~ W0006 11:21
+    //~ fix: (
+    //~ fix-ok
+    println("{}", a.bit_xor(b)) //~ W0006 14:21
+    //~ fix: (
+    //~ fix-ok
+    println("{}", a.shl(2)) //~ W0006 17:21
+    //~ fix: (
+    //~ fix-ok
+    println("{}", a.shr(2)) //~ W0006 20:21
+    //~ fix: (
+    //~ fix-ok
+    let c: u8 = 255
+    println("{}", c.bit_not()) //~ W0006 24:21
+    //~ fix: (!
+    //~ fix-ok
+}

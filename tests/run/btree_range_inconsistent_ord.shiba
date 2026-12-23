@@ -1,0 +1,61 @@
+//! stdout:
+//! 128 value value value value value 128
+//! count 128
+//! exit: 0
+// An `Ord` that changes its answer: `range_mut` still visits each value once.
+use std::cell::Cell
+use std::cmp::Ordering
+use std::collections::BTreeMap
+use std::rc::Rc
+
+struct K {
+    n: i64
+    less: Rc<Cell<i64>>
+}
+
+impl PartialEq for K {
+    fn eq(&self, o: &K) -> bool {
+        self.n == o.n
+    }
+}
+
+impl Eq for K {}
+
+impl PartialOrd for K {
+    fn partial_cmp(&self, o: &K) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for K {
+    fn cmp(&self, o: &K) -> Ordering {
+        if self.less.get() > 0 {
+            self.less.set(self.less.get() - 1)
+            return if self.less.get() > 13 {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
+        }
+        self.n.cmp(&o.n)
+    }
+}
+
+fn main() {
+    let f = Rc::new(Cell::new(0))
+    let mut m: BTreeMap<K, String> = BTreeMap::new()
+    for n in 0..256 {
+        m.insert(K { n, less: f.clone() }, format("value value value value value {n}"))
+    }
+    let k = K { n: 5, less: f.clone() }
+    f.set(16)
+    let mut c = 0
+    for (k, v) in m.range_mut(k..) {
+        c += 1
+        if c == 1 {
+            println("{} {v}", k.n)
+        }
+        v.push('x')
+    }
+    println("count {c}")
+}

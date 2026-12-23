@@ -1,0 +1,18 @@
+// Only the thread that holds the interpreter's lock may use its `Gil`.
+use std::python::Gil
+use std::thread
+
+fn share(gil: &Gil) {
+    thread::scope(
+        fn(s) {
+            s.spawn(
+//~ E0747 8:15
+                fn() {
+                    let g = gil
+                },
+            )
+        },
+    )
+}
+
+fn main() {}

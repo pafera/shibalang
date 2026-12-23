@@ -1,0 +1,400 @@
+// ! lopdf's `document.rs` (the read subset): object lookup, the page tree and page content.
+use std::collections::BTreeMap
+
+use pkg::Error
+use pkg::ObjectId
+use pkg::algorithms::PasswordAlgorithm
+use pkg::crypt::EncryptionState
+use pkg::crypt::decrypt_object
+use pkg::object::Dictionary
+use pkg::object::Object
+use pkg::xref::Xref
+use pkg::xref::XrefType
+
+/// How many references `dereference` follows before it gives up.
+const DEREF_LIMIT: usize = 128
+
+/// The depth of the page tree the page walk descends.
+const PAGE_TREE_DEPTH_LIMIT: usize = 256
+
+/// A loaded PDF.
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub version: String
+    pub binary_mark: Vec<u8>
+    pub trailer: Dictionary
+    pub reference_table: Xref
+    pub objects: BTreeMap<ObjectId, Object>
+    pub max_id: u32
+    /// Where the last cross-reference section starts.
+    pub xref_start: usize
+    /// Set once the document has been decrypted (`was_encrypted`).
+    pub encryption_state: Option<EncryptionState>
+}
+
+impl Document {
+    pub fn new() -> Document {
+        Document {
+            version: "1.4".to_string(),
+            binary_mark: vec![0xBB, 0xAD, 0xC0, 0xDE],
+            trailer: Dictionary::new(),
+            reference_table: Xref::new(0, XrefType::CrossReferenceStream),
+            objects: BTreeMap::new(),
+            max_id: 0,
+            xref_start: 0,
+            encryption_state: None,
+        }
+    }
+    /// `Document::load_mem`.
+    pub fn load_mem(buffer: &[u8]) -> Result<Document, Error> {
+        pkg::reader::load_mem(buffer)
+    }
+    /// Follow references from `object` to the object they end at.
+    pub fn dereference<'a>(&'a self, object: &'a Object) -> Result<
+        (Option<ObjectId>, &'a Object),
+        Error,
+    > {
+        let mut object = object
+        let mut id = None
+        let mut count = 0
+        while let Ok(ref_id) = object.as_reference() {
+            id = Some(ref_id)
+            let Some(found) = self.objects.get(&ref_id) else {
+                return Err(Error::ObjectNotFound(ref_id))
+            }
+            object = found
+            count += 1
+            if count > DEREF_LIMIT {
+                return Err(Error::ReferenceLimit)
+            }
+        }
+        Ok((id, object))
+    }
+    /// The id of the object a chain of references from `id` ends at.
+    pub fn resolve_id(&self, id: ObjectId) -> Result<ObjectId, Error> {
+        let Some(object) = self.objects.get(&id) else {
+            return Err(Error::ObjectNotFound(id))
+        }
+        let (ref_id, _) = self.dereference(object)?
+        match ref_id {
+            Some(last) => Ok(last)
+            None => Ok(id)
+        }
+    }
+    /// An object by id, dereferenced.
+    pub fn get_object(&self, id: ObjectId) -> Result<&Object, Error> {
+        let Some(object) = self.objects.get(&id) else {
+            return Err(Error::ObjectNotFound(id))
+        }
+        let (_, found) = self.dereference(object)?
+        Ok(found)
+    }
+    pub fn has_object(&self, id: ObjectId) -> bool {
+        self.objects.contains_key(&id)
+    }
+    pub fn get_dictionary(&self, id: ObjectId) -> Result<&Dictionary, Error> {
+        self.get_object(id)?.as_dict()
+    }
+    /// The `/Encrypt` dictionary, when the trailer still names one.
+    pub fn get_encrypted(&self) -> Result<&Dictionary, Error> {
+        let id = self.trailer.get(b"Encrypt")?.as_reference()?
+        self.get_dictionary(id)
+    }
+    pub fn is_encrypted(&self) -> bool {
+        self.get_encrypted().is_ok()
+    }
+    /// True when the document was encrypted when loaded.
+    pub fn was_encrypted(&self) -> bool {
+        self.encryption_state.is_some()
+    }
+    /// `authenticate_raw_password`: the owner password, else the user password.
+    pub fn authenticate_raw_password(&self, password: &[u8]) -> Result<(), Error> {
+        if !self.is_encrypted() {
+            return Err(Error::NotEncrypted)
+        }
+        let algorithm = PasswordAlgorithm::try_from(self)?
+        algorithm.authenticate(self, password)?
+        Ok(())
+    }
+    /// `authenticate_password("")`.
+    pub fn authenticate_empty_password(&self) -> Result<(), Error> {
+        if !self.is_encrypted() {
+            return Err(Error::NotEncrypted)
+        }
+        let algorithm = PasswordAlgorithm::try_from(self)?
+        let password = algorithm.sanitize_empty_password()?
+        algorithm.authenticate(self, password.as_slice())?
+        Ok(())
+    }
+    /// lopdf's `decrypt("")`, the call pdf-extract makes on every document
+    /// still encrypted after loading. There is no password API: the empty
+    /// password is the only one ever tried.
+    pub fn decrypt(&mut self) -> Result<(), Error> {
+        if !self.is_encrypted() {
+            return Err(Error::NotEncrypted)
+        }
+        let algorithm = PasswordAlgorithm::try_from(self)?
+        let password = algorithm.sanitize_empty_password()?
+        self.decrypt_raw(password.as_slice())
+    }
+    /// `decrypt_raw`: decrypt every object but the `/Encrypt` dictionary with
+    /// a password given as bytes, then unpack the object streams.
+    pub fn decrypt_raw(&mut self, password: &[u8]) -> Result<(), Error> {
+        if !self.is_encrypted() {
+            return Err(Error::NotEncrypted)
+        }
+        self.authenticate_raw_password(password)?
+        let encrypt_id = self.trailer.get(b"Encrypt")?.as_reference()?
+        let state = EncryptionState::decode(self, password)?
+        for (id, object) in self.objects.iter_mut() {
+            if *id == encrypt_id {
+                continue
+            }
+            decrypt_object(&state, *id, object)?
+        }
+        let mut packed: Vec<(ObjectId, Object)> = Vec::new()
+        for (_, object) in self.objects.iter_mut() {
+            if let Object::Stream(stream) = object {
+                if !stream.dict.has_type(b"ObjStm") {
+                    continue
+                }
+                if let Ok(found) = pkg::objstm::ObjectStream::new(stream) {
+                    for (inner_id, inner) in found.objects {
+                        packed.push((inner_id, inner))
+                    }
+                }
+            }
+        }
+        for (id, object) in packed {
+            if !self.objects.contains_key(&id) {
+                let _ = self.objects.insert(id, object)
+            }
+        }
+        if let Some(object) = self.trailer.remove(b"Encrypt") {
+            let id = object.as_reference()?
+            let _ = self.objects.remove(&id)
+        }
+        self.encryption_state = Some(state)
+        Ok(())
+    }
+    /// `dict[key]`, dereferenced.
+    pub fn get_deref<'a>(&'a self, dict: &'a Dictionary, key: &[u8]) -> Result<&'a Object, Error> {
+        let (_, found) = self.dereference(dict.get(key)?)?
+        Ok(found)
+    }
+    /// The document catalog.
+    pub fn catalog(&self) -> Result<&Dictionary, Error> {
+        let id = self.trailer.get(b"Root")?.as_reference()?
+        self.get_dictionary(id)
+    }
+    fn kids_of(&self, page_tree_id: ObjectId) -> Option<&Vec<Object>> {
+        let tree = self.get_dictionary(page_tree_id).ok()?
+        let kids = self.get_deref(tree, b"Kids").ok()?
+        kids.as_array().ok()
+    }
+    /// The page objects in page-tree order (lopdf's `page_iter`).
+    pub fn page_iter(&self) -> Vec<ObjectId> {
+        let mut pages: Vec<ObjectId> = Vec::new()
+        let root = match self.catalog() {
+            Ok(catalog) => match catalog.get(b"Pages") {
+                Ok(object) => object.as_reference().ok()
+                Err(_) => None
+            }
+            Err(_) => None
+        }
+        let mut kids: Option<(&Vec<Object>, usize)> = match root {
+            Some(id) => match self.kids_of(id) {
+                Some(list) => Some((list, 0))
+                None => None
+            }
+            None => None
+        }
+        let mut stack: Vec<(&Vec<Object>, usize)> = Vec::new()
+        let mut iter_limit = self.objects.len()
+        loop {
+            while let Some((list, at)) = kids {
+                if at >= list.len() {
+                    break
+                }
+                if iter_limit == 0 {
+                    return pages
+                }
+                iter_limit -= 1
+                kids = Some((list, at + 1))
+                if let Ok(kid_id) = list[at].as_reference() {
+                    let kind = match self.get_dictionary(kid_id) {
+                        Ok(dict) => dict.get_type().ok().map(fn(t) { t.to_vec() })
+                        Err(_) => None
+                    }
+                    if let Some(kind) = kind {
+                        if kind.as_slice() == b"Page" {
+                            pages.push(kid_id)
+                        } else if kind.as_slice() == b"Pages" &&
+                            stack.len() < PAGE_TREE_DEPTH_LIMIT {
+                            if at + 1 < list.len() {
+                                stack.push((list, at + 1))
+                            }
+                            kids = match self.kids_of(kid_id) {
+                                Some(inner) => Some((inner, 0))
+                                None => None
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(top) = stack.pop() else {
+                return pages
+            }
+            kids = Some(top)
+        }
+    }
+    /// Page numbers (from 1) and their page objects.
+    pub fn get_pages(&self) -> BTreeMap<u32, ObjectId> {
+        let mut out = BTreeMap::new()
+        let mut n: u32 = 1
+        for id in self.page_iter() {
+            out.insert(n, id)
+            n += 1
+        }
+        out
+    }
+    /// The content stream ids of a page.
+    pub fn get_page_contents(&self, page_id: ObjectId) -> Vec<ObjectId> {
+        let mut streams: Vec<ObjectId> = Vec::new()
+        if let Ok(page) = self.get_dictionary(page_id) {
+            let mut count = 0
+            if let Ok(first) = page.get(b"Contents") {
+                let mut contents = first
+                loop {
+                    match contents {
+                        Object::Reference(id) => match self.objects.get(id) {
+                            None => {
+                                streams.push(*id)
+                            }
+                            Some(Object::Stream(_)) => {
+                                streams.push(*id)
+                            }
+                            Some(other) => {
+                                count += 1
+                                if count < DEREF_LIMIT {
+                                    contents = other
+                                    continue
+                                }
+                            }
+                        }
+                        Object::Array(items) => {
+                            for item in items {
+                                if let Ok(id) = item.as_reference() {
+                                    streams.push(id)
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    break
+                }
+            }
+        }
+        streams
+    }
+    /// A page's content: each stream decoded (raw when it cannot be) and a newline after each.
+    pub fn get_page_content(&self, page_id: ObjectId) -> Result<Vec<u8>, Error> {
+        let mut content: Vec<u8> = Vec::new()
+        for id in self.get_page_contents(page_id) {
+            let Ok(object) = self.get_object(id) else {
+                continue
+            }
+            if let Ok(stream) = object.as_stream() {
+                match stream.decompressed_content() {
+                    Ok(data) => {
+                        content.extend_from_slice(data.as_slice())
+                    }
+                    Err(_) => {
+                        content.extend_from_slice(stream.content.as_slice())
+                    }
+                }
+                content.push(b'\n')
+            }
+        }
+        Ok(content)
+    }
+    /// `get_page_resources`: the page's own `/Resources` dictionary and the ids
+    /// found up the `/Parent` chain.
+    pub fn get_page_resources(&self, page_id: ObjectId) -> Result<
+        (Option<&Dictionary>, Vec<ObjectId>),
+        Error,
+    > {
+        let mut resource_dict: Option<&Dictionary> = None
+        let mut resource_ids: Vec<ObjectId> = Vec::new()
+        if let Ok(page) = self.get_dictionary(page_id) {
+            resource_dict = match page.get(b"Resources") {
+                Ok(object) => object.as_dict().ok()
+                Err(_) => None
+            }
+            let mut node = page
+            let mut seen: Vec<ObjectId> = Vec::new()
+            loop {
+                if let Ok(Object::Reference(id)) = node.get(b"Resources") {
+                    resource_ids.push(*id)
+                }
+                if let Ok(Object::Reference(parent_id)) = node.get(b"Parent") {
+                    if seen.contains(parent_id) {
+                        return Err(Error::ReferenceCycle(*parent_id))
+                    }
+                    seen.push(*parent_id)
+                    node = self.get_dictionary(*parent_id)?
+                } else {
+                    break
+                }
+            }
+        }
+        Ok((resource_dict, resource_ids))
+    }
+    /// `get_page_fonts`: font name to font dictionary.
+    pub fn get_page_fonts(&self, page_id: ObjectId) -> Result<
+        BTreeMap<Vec<u8>, &Dictionary>,
+        Error,
+    > {
+        let mut fonts: BTreeMap<Vec<u8>, &Dictionary> = BTreeMap::new()
+        let (resources, ids) = self.get_page_resources(page_id)?
+        if let Some(dict) = resources {
+            self.collect_fonts(dict, &mut fonts)
+        }
+        for id in ids {
+            if let Ok(dict) = self.get_dictionary(id) {
+                self.collect_fonts(dict, &mut fonts)
+            }
+        }
+        Ok(fonts)
+    }
+    fn collect_fonts<'a>(
+        &'a self,
+        resources: &'a Dictionary,
+        fonts: &mut BTreeMap<Vec<u8>, &'a Dictionary>,
+    ) {
+        if let Ok(font) = resources.get(b"Font") {
+            let font_dict: Option<&Dictionary> = match font {
+                Object::Reference(id) => match self.get_object(*id) {
+                    Ok(object) => object.as_dict().ok()
+                    Err(_) => None
+                }
+                Object::Dictionary(dict) => Some(dict)
+                _ => None
+            }
+            if let Some(font_dict) = font_dict {
+                for (key, value) in font_dict.iter() {
+                    let found: Option<&Dictionary> = match value {
+                        Object::Reference(id) => self.get_dictionary(*id).ok()
+                        Object::Dictionary(dict) => Some(dict)
+                        _ => None
+                    }
+                    if !fonts.contains_key(key) {
+                        if let Some(dict) = found {
+                            let _ = fonts.insert(key.clone(), dict)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

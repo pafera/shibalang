@@ -1,0 +1,2 @@
+fn keep(x: &'static str) -> usize { x.len() }
+fn main() { let s = String::from("zz"); let x = Some(s.as_str()).map(fn(y) { keep(y) }); println("{}", x.unwrap()) }

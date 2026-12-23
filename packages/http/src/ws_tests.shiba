@@ -1,0 +1,793 @@
+//! wasm: skip networking and threads (loopback servers run on threads)
+//! `http::ws` — the RFC 6455 handshake, the frames, the close codes,
+//! and the server's upgrade hook. Raw sockets craft the frames the package's
+//! own client will not send (an unmasked one, a bad close), so the tests hold
+//! the wire, not the code, to the RFC.
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::string::String
+use std::sync::Arc
+use std::sync::CancelToken
+use std::thread
+use std::time::Duration
+use std::vec::Vec
+
+use pkg::server::Handler
+use pkg::server::Request
+use pkg::server::Response
+use pkg::server::Server
+use pkg::ws::Limits
+use pkg::ws::Message
+use pkg::ws::WebSocket
+use pkg::ws::accept
+use pkg::ws::accept_key
+use pkg::ws::connect
+use pkg::ws::is_upgrade
+
+/// How long any single read in these tests may wait.
+const CEILING: Duration = Duration::from_secs(30)
+
+/// A server whose handler upgrades every request that asks to, and answers
+/// `plain` to every other one.
+fn start(on: Arc<dyn Fn(WebSocket) + Send + Sync>) -> (
+    String,
+    CancelToken,
+    thread::JoinHandle<()>,
+) {
+    let handler: Handler = Arc::new(
+        move fn(request: &Request) -> Response {
+            let mine = on.clone()
+            accept(request, Box::new(move fn(ws: WebSocket) { mine(ws) }))
+        },
+    )
+    let server = Server::bind("127.0.0.1:0").unwrap()
+    let port = server.local_addr().unwrap().port()
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(handler, &mine)
+        },
+    )
+    (format("127.0.0.1:{port}"), token, handle)
+}
+
+/// A server that echoes every text and binary message back.
+fn echo() -> (String, CancelToken, thread::JoinHandle<()>) {
+    start(
+        Arc::new(
+            move fn(mut ws: WebSocket) {
+                loop {
+                    match ws.recv() {
+                        Ok(Message::Text(text)) => {
+                            let _ = ws.send_text(&text)
+                        }
+                        Ok(Message::Binary(bytes)) => {
+                            let _ = ws.send_binary(&bytes)
+                        }
+                        Ok(Message::Close(_)) => return
+                        Err(_) => return
+                    }
+                }
+            },
+        ),
+    )
+}
+
+/// A server that reads exactly one message and hands it back on a channel.
+fn one_shot() -> (
+    String,
+    CancelToken,
+    thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<Result<Message, String>>,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel()
+    let boxed = Arc::new(std::sync::Mutex::new(Some(sender)))
+    let (addr, token, handle) = start(
+        Arc::new(
+            move fn(mut ws: WebSocket) {
+                let result = match ws.recv() {
+                    Ok(message) => Ok(message)
+                    Err(error) => Err(error.message)
+                }
+                if let Some(sender) = boxed.lock().take() {
+                    let _ = sender.send(result)
+                }
+            },
+        ),
+    )
+    (addr, token, handle, receiver)
+}
+
+/// One frame as the wire carries it.
+fn raw_frame(fin: bool, opcode: u8, mask: Option<[u8; 4]>, payload: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    out.push(
+        if fin {
+            0x80 | opcode
+        } else {
+            opcode
+        },
+    )
+    let len = payload.len()
+    let flag: u8 = if mask.is_some() {
+        0x80
+    } else {
+        0
+    }
+    if len < 126 {
+        out.push(flag | len as u8)
+    } else if len < 65536 {
+        out.push(flag | 126)
+        out.push(((len >> 8) & 255) as u8)
+        out.push((len & 255) as u8)
+    } else {
+        out.push(flag | 127)
+        out.push(((len >> 56) & 255) as u8)
+        out.push(((len >> 48) & 255) as u8)
+        out.push(((len >> 40) & 255) as u8)
+        out.push(((len >> 32) & 255) as u8)
+        out.push(((len >> 24) & 255) as u8)
+        out.push(((len >> 16) & 255) as u8)
+        out.push(((len >> 8) & 255) as u8)
+        out.push((len & 255) as u8)
+    }
+    match mask {
+        Some(key) => {
+            for byte in key {
+                out.push(byte)
+            }
+            for (i, &item) in payload.iter().enumerate() {
+                out.push(item ^ key[i % 4])
+            }
+        }
+        None => out.extend_from_slice(payload)
+    }
+    out
+}
+
+/// Write `bytes` and wait for them to be sent.
+fn send(stream: &mut TcpStream, bytes: &[u8]) {
+    stream.write_all(bytes).unwrap()
+    stream.flush().unwrap()
+}
+
+/// Read one frame off a raw socket; the server never masks.
+fn read_frame(stream: &mut TcpStream) -> (bool, u8, Vec<u8>) {
+    let mut head = [0u8; 2]
+    stream.read_exact(&mut head).unwrap()
+    let fin = (head[0] & 0x80) != 0
+    let opcode = head[0] & 0x0f
+    assert((head[1] & 0x80) == 0, "the server masked a frame")
+    let mut len = (head[1] & 0x7f) as usize
+    if len == 126 {
+        let mut wide = [0u8; 2]
+        stream.read_exact(&mut wide).unwrap()
+        len = ((wide[0] as usize) << 8) | wide[1] as usize
+    } else if len == 127 {
+        let mut wide = [0u8; 8]
+        stream.read_exact(&mut wide).unwrap()
+        len = 0
+        for byte in wide {
+            len = (len << 8) | byte as usize
+        }
+    }
+    let mut payload = vec![0u8; len]
+    if len > 0 {
+        stream.read_exact(&mut payload[..]).unwrap()
+    }
+    (fin, opcode, payload)
+}
+
+/// Read a frame's close code and reason.
+fn read_close(stream: &mut TcpStream) -> (u16, String) {
+    let (fin, opcode, payload) = read_frame(stream)
+    assert(fin, "a control frame was fragmented")
+    assert_eq(opcode, 8)
+    assert(payload.len() >= 2, "a close frame with no code")
+    let code = ((payload[0] as u16) << 8) | payload[1] as u16
+    (code, String::from_utf8_lossy(payload.slice(2, payload.len())))
+}
+
+/// A raw socket that has completed the handshake, and the response head.
+fn handshake(addr: &str) -> (TcpStream, String) {
+    let mut stream = TcpStream::connect(addr).unwrap()
+    let _ = stream.set_read_timeout(Some(CEILING))
+    let request = format(
+        "GET /chat HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    send(&mut stream, request.as_bytes())
+    let head = read_head(&mut stream)
+    (stream, head)
+}
+
+/// Read one response head, and any body it declares.
+///
+/// Byte by byte, so the head read never swallows a body or the next head: a
+/// 1024-byte read returns whatever has arrived, and a keep-alive test needs the
+/// socket to sit exactly at the next request's boundary afterwards.
+fn read_head(stream: &mut TcpStream) -> String {
+    let mut data: Vec<u8> = Vec::new()
+    let mut byte = [0u8; 1]
+    loop {
+        let got = stream.read(&mut byte).unwrap()
+        if got == 0 {
+            return String::from_utf8_lossy(&data)
+        }
+        data.push(byte[0])
+        if data.ends_with(b"\r\n\r\n") {
+            break
+        }
+    }
+    let head = String::from_utf8_lossy(&data)
+    // A body stays on the socket unless it is drained here, and the next head
+    // read would start inside it.
+    let mut length = 0usize
+    for line in head.lines() {
+        let lower = line.to_lowercase()
+        if lower.starts_with("content-length:") {
+            let value = line[15..].trim()
+            length = value.parse::<usize>().unwrap_or(0)
+        }
+    }
+    let mut body = vec![0u8; length]
+    if length > 0 {
+        stream.read_exact(&mut body).unwrap()
+    }
+    head
+}
+
+/// `text` repeated until it is `len` bytes long.
+fn payload_of(len: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(len)
+    while out.len() < len {
+        out.push((out.len() % 251) as u8)
+    }
+    out
+}
+
+#[test]
+fn accept_key_matches_the_rfc_example() {
+    assert_eq(accept_key("dGhlIHNhbXBsZSBub25jZQ==").as_str(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+#[test]
+fn is_upgrade_wants_get_and_version_13_and_a_16_byte_key() {
+    let mut headers = pkg::Headers::new()
+    headers.add("Upgrade", "WebSocket")
+    headers.add("Connection", "keep-alive, Upgrade")
+    headers.add("Sec-WebSocket-Version", "13")
+    headers.add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    let good = Request {
+        method: "GET".to_string(),
+        path: "/chat".to_string(),
+        version: (1, 1),
+        headers,
+        body: Vec::new(),
+    }
+    assert(is_upgrade(&good), "a plain RFC 6455 upgrade request")
+    let mut post = Request {
+        method: "POST".to_string(),
+        path: "/chat".to_string(),
+        version: (1, 1),
+        headers: pkg::Headers::new(),
+        body: Vec::new(),
+    }
+    post.headers.add("Upgrade", "websocket")
+    post.headers.add("Connection", "Upgrade")
+    post.headers.add("Sec-WebSocket-Version", "13")
+    post.headers.add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    assert(!is_upgrade(&post), "a POST is not an upgrade")
+    post.method = "GET".to_string()
+    post.headers.remove("Sec-WebSocket-Version")
+    post.headers.add("Sec-WebSocket-Version", "8")
+    assert(!is_upgrade(&post), "version 8")
+    post.headers.remove("Sec-WebSocket-Version")
+    post.headers.add("Sec-WebSocket-Version", "13")
+    post.headers.remove("Sec-WebSocket-Key")
+    post.headers.add("Sec-WebSocket-Key", "dG9vIHNob3J0")
+    assert(!is_upgrade(&post), "a key that is not 16 bytes")
+    post.headers.remove("Sec-WebSocket-Key")
+    post.headers.add("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    post.headers.remove("Connection")
+    assert(!is_upgrade(&post), "no Connection: upgrade")
+}
+
+#[test]
+fn a_text_message_round_trips() {
+    let (addr, token, handle) = echo()
+    let mut ws = connect(&format("ws://{addr}/chat"), &[]).unwrap()
+    ws.send_text("hello, shiba").unwrap()
+    match ws.recv().unwrap() {
+        Message::Text(text) => assert_eq(text.as_str(), "hello, shiba")
+        other => panic(&format("not text: {other:?}"))
+    }
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn binary_payloads_round_trip_at_every_length_encoding() {
+    let (addr, token, handle) = echo()
+    let mut ws = connect(&format("ws://{addr}/chat"), &[]).unwrap()
+    for len in [0usize, 125, 126, 65535, 65536, 1048576] {
+        let payload = payload_of(len)
+        ws.send_binary(&payload).unwrap()
+        match ws.recv().unwrap() {
+            Message::Binary(bytes) => {
+                assert_eq(bytes.len(), len)
+                assert(bytes.as_slice() == payload.as_slice(), &format("len {len}"))
+            }
+            other => panic(&format("len {len} is not binary: {other:?}"))
+        }
+    }
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_raw_64_bit_length_frame_round_trips_on_the_wire() {
+    // The round-trip tests run the package's own client against its own server,
+    // so a 64-bit length mistake made identically on both sides would pass. This
+    // one puts the bytes on the wire by hand and reads the answer by hand.
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    let payload = payload_of(65536)
+    send(&mut stream, &raw_frame(true, 2, Some([7, 7, 7, 7]), &payload))
+    let (fin, opcode, echoed) = read_frame(&mut stream)
+    assert(fin, "the echo is one frame")
+    assert_eq(opcode, 2)
+    assert_eq(echoed.len(), 65536)
+    assert(echoed == payload, "the 64-bit payload came back unchanged")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_fragmented_message_is_reassembled() {
+    let (addr, token, handle, received) = one_shot()
+    let (mut stream, head) = handshake(&addr)
+    assert(head.starts_with("HTTP/1.1 101 "), &head)
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.extend_from_slice(&raw_frame(false, 1, Some([1, 2, 3, 4]), "hel".as_bytes()))
+    bytes.extend_from_slice(&raw_frame(false, 0, Some([5, 6, 7, 8]), "lo, ".as_bytes()))
+    bytes.extend_from_slice(&raw_frame(true, 0, Some([9, 10, 11, 12]), "shiba".as_bytes()))
+    send(&mut stream, &bytes)
+    match received.recv_timeout(CEILING).unwrap() {
+        Ok(Message::Text(text)) => assert_eq(text.as_str(), "hello, shiba")
+        other => panic(&format("not a whole text message: {other:?}"))
+    }
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_ping_is_answered_with_a_pong() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 9, Some([1, 2, 3, 4]), "are you there".as_bytes()))
+    let (fin, opcode, payload) = read_frame(&mut stream)
+    assert(fin, "a pong was fragmented")
+    assert_eq(opcode, 10)
+    assert_eq(String::from_utf8_lossy(&payload).as_str(), "are you there")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_close_with_a_code_is_echoed() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    let mut payload: Vec<u8> = Vec::new()
+    payload.push(3)
+    payload.push(232)
+    payload.extend_from_slice("bye".as_bytes())
+    send(&mut stream, &raw_frame(true, 8, Some([1, 2, 3, 4]), &payload))
+    let (code, why) = read_close(&mut stream)
+    assert_eq(code, 1000)
+    assert_eq(why.as_str(), "bye")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn the_client_masks_and_the_server_does_not() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    // A masked frame is what the RFC wants from a client; the server answers
+    // unmasked, which `read_frame` asserts.
+    send(&mut stream, &raw_frame(true, 1, Some([0x11, 0x22, 0x33, 0x44]), "m".as_bytes()))
+    let (fin, opcode, payload) = read_frame(&mut stream)
+    assert(fin, "the echo was fragmented")
+    assert_eq(opcode, 1)
+    assert_eq(String::from_utf8_lossy(&payload).as_str(), "m")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn an_unmasked_client_frame_closes_with_1002() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 1, None, "unmasked".as_bytes()))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1002)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// A server that accepts one message under `limits`.
+fn one_message_within(limits: Limits) -> (String, CancelToken, thread::JoinHandle<()>) {
+    start(
+        Arc::new(
+            move fn(mut ws: WebSocket) {
+                let mut ws = ws.limits(limits)
+                let _ = ws.recv()
+            },
+        ),
+    )
+}
+
+#[test]
+fn an_oversize_frame_closes_with_1009() {
+    let mut limits = Limits::default()
+    limits.max_message_bytes = 1024 * 1024
+    limits.max_frame_bytes = 64
+    let (addr, token, handle) = one_message_within(limits)
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 2, Some([1, 2, 3, 4]), &payload_of(1024)))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1009)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn an_oversize_single_frame_message_closes_with_1009() {
+    // The frame is inside `max_frame_bytes` and the message is not: only the
+    // message limit can refuse this one, and it must be checked on the first
+    // frame, which is a whole message.
+    let mut limits = Limits::default()
+    limits.max_message_bytes = 64
+    limits.max_frame_bytes = 1024 * 1024
+    let (addr, token, handle) = one_message_within(limits)
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 2, Some([1, 2, 3, 4]), &payload_of(1024)))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1009)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn an_oversize_fragmented_message_closes_with_1009() {
+    // Each fragment fits both limits; together they do not. The first fragment
+    // is under the message limit, so this exercises the continuation check.
+    let mut limits = Limits::default()
+    limits.max_message_bytes = 100
+    limits.max_frame_bytes = 1024
+    let (addr, token, handle) = one_message_within(limits)
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(false, 2, Some([1, 2, 3, 4]), &payload_of(60)))
+    send(&mut stream, &raw_frame(false, 0, Some([5, 6, 7, 8]), &payload_of(60)))
+    // The server closes on the second fragment. On Windows a write to the closed
+    // socket resets it, and the reset drops a close frame not read yet.
+    if !cfg(target_os = "windows") {
+        send(&mut stream, &raw_frame(true, 0, Some([9, 1, 2, 3]), &payload_of(60)))
+    }
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1009)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn invalid_utf8_text_closes_with_1007() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 1, Some([1, 2, 3, 4]), &[0xff, 0xfe, 0xfd]))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1007)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_fragmented_control_frame_closes_with_1002() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(false, 9, Some([1, 2, 3, 4]), "frag".as_bytes()))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1002)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_control_frame_over_125_bytes_closes_with_1002() {
+    let (addr, token, handle) = echo()
+    let (mut stream, _head) = handshake(&addr)
+    send(&mut stream, &raw_frame(true, 9, Some([1, 2, 3, 4]), &payload_of(126)))
+    let (code, _why) = read_close(&mut stream)
+    assert_eq(code, 1002)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn a_non_upgrade_request_gets_400() {
+    let (addr, token, handle) = echo()
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(CEILING))
+    send(
+        &mut stream,
+        format("GET /chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    let head = read_head(&mut stream)
+    assert(head.starts_with("HTTP/1.1 400 "), &head)
+    token.cancel()
+    let _ = handle.join()
+}
+
+/// Start a server whose handler is `make`, and return its address.
+fn serve(make: Arc<dyn Fn(&Request) -> Response + Send + Sync>) -> (
+    String,
+    CancelToken,
+    thread::JoinHandle<()>,
+) {
+    let handler: Handler = make
+    let server = Server::bind("127.0.0.1:0").unwrap()
+    let port = server.local_addr().unwrap().port()
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(handler, &mine)
+        },
+    )
+    (format("127.0.0.1:{port}"), token, handle)
+}
+
+#[test]
+fn an_upgrade_with_an_invalid_header_gets_500_and_is_not_handed_off() {
+    // `write_response` refuses a header with a CR in it and answers 500 itself.
+    // The client never saw a 101, so `then` must not run.
+    let ran = Arc::new(std::sync::Mutex::new(false))
+    let flag = ran.clone()
+    let addr = {
+        let (addr, token, handle) = serve(
+            Arc::new(
+                move fn(request: &Request) -> Response {
+                    if !is_upgrade(request) {
+                        return Response::text("not an upgrade")
+                    }
+                    let base = Response::new(101).header("X-Bad", "a\r\nb")
+                    let mine = flag.clone()
+                    Response::upgrade(
+                        base,
+                        Box::new(
+                            move fn(_stream: TcpStream, _leftover: Vec<u8>) { *mine.lock() = true },
+                        ),
+                    )
+                },
+            ),
+        )
+        let mut stream = TcpStream::connect(&addr).unwrap()
+        let _ = stream.set_read_timeout(Some(CEILING))
+        send(
+            &mut stream,
+            format(
+                "GET /chat HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            ).as_bytes(),
+        )
+        let head = read_head(&mut stream)
+        assert(head.starts_with("HTTP/1.1 500 "), &head)
+        token.cancel()
+        let _ = handle.join()
+        addr
+    }
+    let _ = addr
+    assert(!*ran.lock(), "the hand-off ran after a refused head")
+}
+
+#[test]
+fn an_upgrade_on_a_non_101_status_is_written_as_an_ordinary_response() {
+    // `Response::upgrade` on a 200 is a 200: the head and the body go out, and
+    // `then` does not run.
+    let ran = Arc::new(std::sync::Mutex::new(false))
+    let flag = ran.clone()
+    let (addr, token, handle) = serve(
+        Arc::new(
+            move fn(_request: &Request) -> Response {
+                let mine = flag.clone()
+                Response::upgrade(
+                    Response::text("hello"),
+                    Box::new(
+                        move fn(_stream: TcpStream, _leftover: Vec<u8>) { *mine.lock() = true },
+                    ),
+                )
+            },
+        ),
+    )
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(CEILING))
+    send(
+        &mut stream,
+        format("GET /chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    let head = read_head(&mut stream)
+    assert(head.starts_with("HTTP/1.1 200 "), &head)
+    // `read_head` drains the declared body, so the head proves it was a real
+    // answer with the body `Response::text` set.
+    assert(head.contains("Content-Length: 5"), &head)
+    token.cancel()
+    let _ = handle.join()
+    assert(!*ran.lock(), "the hand-off ran for a 200")
+}
+
+#[test]
+fn a_plain_handler_on_the_same_server_still_works() {
+    // One server, two paths: `/chat` upgrades, everything else is an ordinary
+    // 200. The spec asks for exactly this, and the old test only ever saw the
+    // ws handler's own 400.
+    let handler: Handler = Arc::new(
+        move fn(request: &Request) -> Response {
+            if request.path == "/chat" {
+                return accept(
+                    request,
+                    Box::new(
+                        move fn(mut ws: WebSocket) {
+                            let _ = ws.recv()
+                        },
+                    ),
+                )
+            }
+            Response::text("plain")
+        },
+    )
+    let server = Server::bind("127.0.0.1:0").unwrap()
+    let port = server.local_addr().unwrap().port()
+    let addr = format("127.0.0.1:{port}")
+    let token = CancelToken::new()
+    let mine = token.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let _ = server.serve(handler, &mine)
+        },
+    )
+    // A plain request is answered 200 and the connection keeps alive for a
+    // second one.
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(CEILING))
+    send(&mut stream, format("GET /plain HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+    let first = read_head(&mut stream)
+    assert(first.starts_with("HTTP/1.1 200 "), &first)
+    send(
+        &mut stream,
+        format("GET /again HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    let second = read_head(&mut stream)
+    assert(second.starts_with("HTTP/1.1 200 "), &second)
+    // And the upgrade path on the same server still upgrades.
+    let (_upgraded, head) = handshake(&addr)
+    assert(head.starts_with("HTTP/1.1 101 "), &head)
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn bytes_read_past_the_head_reach_the_websocket() {
+    let (addr, token, handle, received) = one_shot()
+    // The handshake and the first frame in one write: the server's head read
+    // takes both, and the frame must come out of the leftover buffer.
+    let mut stream = TcpStream::connect(&addr).unwrap()
+    let _ = stream.set_read_timeout(Some(CEILING))
+    let mut bytes: Vec<u8> = Vec::new()
+    bytes.extend_from_slice(
+        format(
+            "GET /chat HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        ).as_bytes(),
+    )
+    bytes.extend_from_slice(&raw_frame(true, 1, Some([1, 2, 3, 4]), "early".as_bytes()))
+    send(&mut stream, &bytes)
+    match received.recv_timeout(CEILING).unwrap() {
+        Ok(Message::Text(text)) => assert_eq(text.as_str(), "early")
+        other => panic(&format("not the early frame: {other:?}"))
+    }
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn the_handshake_carries_the_accept_key_and_extra_headers() {
+    let (addr, token, handle) = echo()
+    let (mut stream, head) = handshake(&addr)
+    assert(head.starts_with("HTTP/1.1 101 "), &head)
+    assert(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), &head)
+    let lower = head.to_lowercase()
+    assert(lower.contains("upgrade: websocket"), &head)
+    assert(lower.contains("connection: upgrade"), &head)
+    assert(!lower.contains("content-length"), &head)
+    // The socket is a websocket now: a masked text frame comes back.
+    send(&mut stream, &raw_frame(true, 1, Some([1, 2, 3, 4]), "ok".as_bytes()))
+    let (_fin, opcode, payload) = read_frame(&mut stream)
+    assert_eq(opcode, 1)
+    assert_eq(String::from_utf8_lossy(&payload).as_str(), "ok")
+    token.cancel()
+    let _ = handle.join()
+}
+
+#[test]
+fn connect_refuses_a_wrong_accept_key() {
+    // A hand-rolled server that answers 101 with the wrong accept key.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let handle = thread::spawn(
+        move fn() {
+            let pair = listener.accept().unwrap()
+            let (mut stream, _peer) = pair
+            let _ = stream.set_read_timeout(Some(CEILING))
+            let _head = read_head(&mut stream)
+            let answer = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n"
+            send(&mut stream, answer.as_bytes())
+        },
+    )
+    let result = connect(&format("ws://127.0.0.1:{port}/chat"), &[])
+    assert(result.is_err(), "a wrong accept key was accepted")
+    let _ = handle.join()
+}
+
+#[test]
+fn connect_sends_the_headers_it_was_given() {
+    // The handler never sees the request head, so the client talks to a bare
+    // listener that answers the handshake itself and then reports the request
+    // it read.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let seen: Arc<std::sync::Mutex<String>> = Arc::new(std::sync::Mutex::new(String::new()))
+    let tap = seen.clone()
+    let handle = thread::spawn(
+        move fn() {
+            let (mut peer, _peer_addr) = listener.accept().unwrap()
+            let head = read_head(&mut peer)
+            *tap.lock() = head.clone()
+            // Answer the handshake: the accept key is the client's own key.
+            let mut key = String::new()
+            for line in head.lines() {
+                if line.to_lowercase().starts_with("sec-websocket-key:") {
+                    key = line[18..].trim().to_string()
+                }
+            }
+            let answer = format(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                accept_key(&key),
+            )
+            send(&mut peer, answer.as_bytes())
+            // Hold the socket open long enough for the client's handshake check.
+            let _ = peer.set_read_timeout(Some(Duration::from_secs(5)))
+            let mut scratch = [0u8; 64]
+            let _ = peer.read(&mut scratch)
+        },
+    )
+    let ws = connect(
+        &format("ws://127.0.0.1:{port}/chat"),
+        &[("X-Test", "one"), ("Authorization", "Bearer t")],
+    )
+    let _ = ws
+    let _ = handle.join()
+    let head = seen.lock().clone()
+    assert(head.contains("X-Test: one\r\n"), &head)
+    assert(head.contains("Authorization: Bearer t\r\n"), &head)
+    assert(head.starts_with("GET /chat HTTP/1.1\r\n"), &head)
+}
+
+#[test]
+fn the_error_converts_with_a_question_mark() {
+    fn fail() -> Result<(), Error> {
+        Err(pkg::ws::WsError::new("the connection is closed"))?
+        Ok(())
+    }
+    assert_eq(fail().unwrap_err().to_string(), "the connection is closed")
+}

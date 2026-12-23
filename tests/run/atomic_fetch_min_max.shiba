@@ -1,0 +1,46 @@
+//! stdout:
+//! 50 451 true true
+//! 50 50
+//! 50 -9
+//! 451 451
+//! 451 18446744073709551615
+//! 5 9
+//! 2
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// `fetch_min`/`fetch_max` keep the smaller/larger value and return the old one.
+use std::sync::atomic::AtomicI32
+use std::sync::atomic::AtomicU64
+use std::sync::atomic::AtomicUsize
+use std::thread
+
+static HI: AtomicI32 = AtomicI32::new(-100)
+static LO: AtomicU64 = AtomicU64::new(1000)
+static SEEN: AtomicUsize = AtomicUsize::new(0)
+
+fn main() {
+    let mut handles = Vec::new()
+    for i in 0..8 {
+        handles.push(thread::spawn(move fn() -> i32 {
+            let n = i as i32
+            let prev = HI.fetch_max(n * 10 - 20)
+            let _ = LO.fetch_min(500 - (n as u64) * 7)
+            if prev < n * 10 - 20 {
+                let _ = SEEN.fetch_add(1)
+            }
+            prev
+        }))
+    }
+    let mut ok = true
+    for handle in handles {
+        ok = ok && handle.join().unwrap() <= 50
+    }
+    println("{} {} {ok} {}", HI.load(), LO.load(), SEEN.load() >= 1)
+    println("{} {}", HI.fetch_max(3), HI.load())
+    println("{} {}", HI.fetch_min(-9), HI.load())
+    println("{} {}", LO.fetch_min(451), LO.load())
+    println("{} {}", LO.fetch_max(u64::MAX), LO.load())
+    let u = AtomicUsize::new(5)
+    println("{} {}", u.fetch_max(9), u.fetch_min(2))
+    println("{}", u.load())
+}

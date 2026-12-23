@@ -1,0 +1,433 @@
+// ! Goldens from the real cff-parser 0.2.0, type1-encoding-parser 0.1.1 and pdf-extract 0.12.0
+// ! (fixtures/fonts.json, made by tools/gen_pdf_fonts.rs), the limits this port adds, and a
+// ! fuzz run that must never panic or hang.
+use std::collections::Map
+use std::fs
+use std::json
+use std::time::Instant
+
+use digest::sha256::sha256
+use digest::to_hex
+
+use pkg::ExtractError
+use pkg::cff
+use pkg::cmap
+use pkg::embedded
+use pkg::extract_text_by_pages
+
+fn unhex(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes()
+    let mut out = Vec::new()
+    let mut i = 0
+    while i + 1 < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16).unwrap()
+        let lo = (bytes[i + 1] as char).to_digit(16).unwrap()
+        out.push((hi * 16 + lo) as u8)
+        i += 2
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef"
+    let mut out = String::new()
+    for b in bytes {
+        out.push(digits[(*b >> 4) as usize] as char)
+        out.push(digits[(*b & 15) as usize] as char)
+    }
+    out
+}
+
+/// The edit recipes of the golden files.
+fn apply(mut data: Vec<u8>, edits: &Vec<json::Value>) -> Vec<u8> {
+    for edit in edits {
+        let kind = edit.at(0).unwrap().as_str().unwrap()
+        let n = fn(i: usize) -> usize { edit.at(i).unwrap().as_u64().unwrap() as usize }
+        if kind == "trunc" {
+            data.truncate(n(1))
+        } else if kind == "set" {
+            if n(1) < data.len() {
+                data[n(1)] = n(2) as u8
+            }
+        } else if kind == "xor" {
+            if n(1) < data.len() {
+                data[n(1)] = data[n(1)] ^ n(2) as u8
+            }
+        } else if kind == "ins" {
+            let at = n(1).min(data.len())
+            let bytes = unhex(edit.at(2).unwrap().as_str().unwrap())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(bytes.as_slice())
+            out.extend_from_slice(data.slice(at, data.len()))
+            data = out
+        } else if kind == "del" {
+            let at = n(1).min(data.len())
+            let end = (at + n(2)).min(data.len())
+            let mut out = data.slice(0, at).to_vec()
+            out.extend_from_slice(data.slice(end, data.len()))
+            data = out
+        }
+    }
+    data
+}
+
+fn golden() -> json::Value {
+    json::parse(&fs::read_to_string("fixtures/fonts.json").unwrap()).unwrap()
+}
+
+/// The inputs of one list by name: a case is its hex or an earlier case plus edits.
+fn inputs(cases: &Vec<json::Value>) -> Vec<(String, Vec<u8>)> {
+    let mut bases: Map<String, Vec<u8>> = Map::new()
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new()
+    for case in cases {
+        let name = case.get_str("name").unwrap().to_string()
+        let input = if let Some(h) = case.get_str("hex") {
+            unhex(h)
+        } else {
+            let base = bases.get(&case.get_str("base").unwrap().to_string()).unwrap().clone()
+            apply(base, case.get_array("mut").unwrap())
+        }
+        bases.insert(name.clone(), input.clone())
+        out.push((name, input))
+    }
+    out
+}
+
+/// `(code, name)` lines as the generator hashes them.
+fn summary(pairs: &Vec<(u32, String)>) -> (usize, String) {
+    let mut text = String::new()
+    for (c, n) in pairs {
+        text.push_str(&format("{c} {n}\n"))
+    }
+    (pairs.len(), to_hex(&sha256(text.as_bytes())))
+}
+
+fn check_summary(got: &Result<Vec<(u32, String)>, String>, want: &json::Value) -> Result<
+    (),
+    String,
+> {
+    let Some(ok) = want.get("ok") else {
+        return match got {
+            Ok(pairs) => Err(format("want panic, got {} entries", pairs.len()))
+            Err(_) => Ok(())
+        }
+    }
+    let pairs = match got {
+        Ok(p) => p
+        Err(why) => {
+            return Err(format("want {} entries, got panic ({why})", ok.get_u64("n").unwrap()))
+        }
+    }
+    let (n, sha) = summary(pairs)
+    if n as u64 != ok.get_u64("n").unwrap() || sha != ok.get_str("sha").unwrap() {
+        return Err(
+            format(
+                "got {n} entries {pairs:?}, want {} ({:?})",
+                ok.get_u64("n").unwrap(),
+                ok.get("list"),
+            ),
+        )
+    }
+    Ok(())
+}
+
+fn run_cases(list: &str, f: fn(&[u8]) -> Result<Vec<(u32, String)>, String>) {
+    let doc = golden()
+    let cases = doc.get_array(list).unwrap()
+    let made = inputs(cases)
+    let mut failures: Vec<String> = Vec::new()
+    let mut panics = 0
+    for (i, case) in cases.iter().enumerate() {
+        let got = f(made[i].1.as_slice())
+        if got.is_err() {
+            panics += 1
+        }
+        if let Err(why) = check_summary(&got, case.get("expect").unwrap()) {
+            failures.push(format("{}: {why}", made[i].0))
+        }
+    }
+    println("{list}: cases {}, panics {panics}, failures {}", cases.len(), failures.len())
+    for f in failures.iter().take(30) {
+        println("FAIL {f}")
+    }
+    assert_eq(failures.len(), 0)
+}
+
+fn cff_names(data: &[u8]) -> Result<Vec<(u32, String)>, String> {
+    let mut out: Vec<(u32, String)> = Vec::new()
+    for (c, n) in cff::code_names(data)? {
+        out.push((c as u32, hex(n.as_bytes())))
+    }
+    Ok(out)
+}
+
+fn t1_names(data: &[u8]) -> Result<Vec<(u32, String)>, String> {
+    let mut out: Vec<(u32, String)> = Vec::new()
+    for (c, n) in embedded::type1_encoding_map(data)?.unwrap() {
+        out.push((c, hex(n.as_slice())))
+    }
+    out.sort()
+    Ok(out)
+}
+
+#[test]
+fn cff_goldens_match_cff_parser() {
+    run_cases("cff", cff_names)
+}
+
+#[test]
+fn type1_goldens_match_type1_encoding_parser() {
+    run_cases("t1", t1_names)
+}
+
+#[test]
+fn pdf_goldens_match_pdf_extract() {
+    let doc = golden()
+    let cases = doc.get_array("pdf").unwrap()
+    let made = inputs(cases)
+    let mut failures: Vec<String> = Vec::new()
+    for (i, case) in cases.iter().enumerate() {
+        let want = case.get("expect").unwrap()
+        let got = extract_text_by_pages(made[i].1.as_slice())
+        let bad = if let Some(pages) = want.get_array("ok") {
+            match got {
+                Ok(have) => {
+                    let mut wanted: Vec<String> = Vec::new()
+                    for p in pages {
+                        wanted.push(p.as_str().unwrap().to_string())
+                    }
+                    if have == wanted {
+                        None
+                    } else {
+                        Some(format("text {have:?}, want {wanted:?}"))
+                    }
+                }
+                Err(_) => Some("want text, got error".to_string())
+            }
+        } else if want.get("panic").is_some() {
+            match got {
+                Err(ExtractError::Unsupported(_)) => None
+                _ => Some("want panic".to_string())
+            }
+        } else {
+            match got {
+                Err(ExtractError::Output(why)) => {
+                    if format("{why}") == want.get_str("err").unwrap() {
+                        None
+                    } else {
+                        Some(format("err {why}"))
+                    }
+                }
+                _ => Some("want error".to_string())
+            }
+        }
+        if let Some(why) = bad {
+            failures.push(format("{}: {why}", made[i].0))
+        }
+    }
+    println("pdf: cases {}, failures {}", cases.len(), failures.len())
+    for f in failures.iter().take(30) {
+        println("FAIL {f}")
+    }
+    assert_eq(failures.len(), 0)
+}
+
+// ---- Limits and shapes the goldens do not reach ----
+#[test]
+fn type1_nesting_is_bounded() {
+    let mut deep = b"/Encoding 256 array dup 65 /A put def ".to_vec()
+    for _ in 0..200000 {
+        deep.push(b'[')
+    }
+    // a miss at the cap ends the token list, as an unterminated bracket does
+    let got = embedded::type1_encoding_map(deep.as_slice()).unwrap().unwrap()
+    assert_eq(got.len(), 1)
+    let mut braces = b"/Encoding 256 array dup 65 /A put def ".to_vec()
+    for _ in 0..200000 {
+        braces.push(b'{')
+    }
+    assert_eq(embedded::type1_encoding_map(braces.as_slice()).unwrap().unwrap().len(), 1)
+    let mut dicts = b"/Encoding 256 array dup 65 /A put def ".to_vec()
+    for _ in 0..100000 {
+        dicts.extend_from_slice(b"<</A ")
+    }
+    assert_eq(embedded::type1_encoding_map(dicts.as_slice()).unwrap().unwrap().len(), 1)
+}
+
+#[test]
+fn type1_many_puts_is_linear() {
+    let mut text = b"/Encoding 256 array\n".to_vec()
+    for i in 0..200000 {
+        text.extend_from_slice(format("dup {} /g{i} put\n", i % 256).as_bytes())
+    }
+    text.extend_from_slice(b"def")
+    let got = embedded::type1_encoding_map(text.as_slice()).unwrap().unwrap()
+    assert_eq(got.len(), 256)
+}
+
+#[test]
+fn cff_counts_and_offsets_are_bounded() {
+    // INDEX count 65535 at offSize 4: its offsets array is 256 KiB, absent here
+    let data = vec![1u8, 0, 4, 1, 0, 1, 1, 1, 2, b'F', 0xff, 0xff, 4]
+    assert_eq(cff::code_names(data.as_slice()).is_err(), true)
+    let mut big = vec![1u8, 0, 4, 1, 255, 255, 4]
+    big.extend_from_slice(&[0xff; 64])
+    assert_eq(cff::code_names(big.as_slice()).is_err(), true)
+    assert_eq(cff::code_names(&[]).is_err(), true)
+}
+
+// ---- Fuzz ----
+struct Rng(u64)
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0
+        x ^= x.wrapping_shl(13)
+        x ^= x >> 7
+        x ^= x.wrapping_shl(17)
+        self.0 = x
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn mutate(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
+    let mut data = base.to_vec()
+    for _ in 0..1 + rng.below(3) {
+        if data.is_empty() {
+            break
+        }
+        // most fonts keep their structure in the first bytes
+        let at = if rng.below(10) < 7 {
+            rng.below(data.len().min(120))
+        } else {
+            rng.below(data.len())
+        }
+        match rng.below(6) {
+            0 => {
+                let bit = rng.below(8) as u32
+                data[at] = data[at] ^ (1u8 << bit)
+            }
+            1 => {
+                data.truncate(1 + at)
+            }
+            2 => {
+                // a length or offset field: a big or tiny value
+                data[at] = [0u8, 1, 0x7f, 0x80, 0xff][rng.below(5)]
+            }
+            3 => {
+                data[at] = rng.below(256) as u8
+            }
+            4 => {
+                data.remove(at)
+            }
+            _ => {
+                let junk = b"()<>[]{}/ 0\\#%"[rng.below(14)]
+                data.insert(at, junk)
+            }
+        }
+    }
+    data
+}
+
+#[test]
+fn fuzz_never_panics_or_hangs() {
+    let doc = golden()
+    let mut cffs: Vec<Vec<u8>> = Vec::new()
+    let mut t1s: Vec<Vec<u8>> = Vec::new()
+    let mut pdfs: Vec<Vec<u8>> = Vec::new()
+    for (_, data) in inputs(doc.get_array("cff").unwrap()) {
+        cffs.push(data)
+    }
+    for (_, data) in inputs(doc.get_array("t1").unwrap()) {
+        t1s.push(data)
+    }
+    for (_, data) in inputs(doc.get_array("pdf").unwrap()) {
+        pdfs.push(data)
+    }
+    let mut rng = Rng(0x9E3779B97F4A7C15)
+    let mut worst_us = 0
+    let mut results = [0usize; 4]
+    for i in 0..20000 {
+        let t = Instant::now()
+        let kind = i % 10
+        if kind < 5 {
+            let pick = rng.below(cffs.len())
+            let input = mutate(&mut rng, cffs[pick].as_slice())
+            if cff::code_names(input.as_slice()).is_ok() {
+                results[0] += 1
+            } else {
+                results[1] += 1
+            }
+        } else if kind < 8 {
+            let pick = rng.below(t1s.len())
+            let input = mutate(&mut rng, t1s[pick].as_slice())
+            if embedded::type1_encoding_map(input.as_slice()).is_ok() {
+                results[2] += 1
+            } else {
+                results[3] += 1
+            }
+        } else {
+            let pick = rng.below(pdfs.len())
+            let input = mutate(&mut rng, pdfs[pick].as_slice())
+            let _ = extract_text_by_pages(input.as_slice())
+        }
+        let us = t.elapsed().as_micros()
+        if us > worst_us {
+            worst_us = us
+        }
+        assert(us < 2_000_000, "one input took over 2 s")
+    }
+    println(
+        "fuzz: cff ok/err {}/{}, t1 ok/err {}/{}, worst {worst_us} us",
+        results[0],
+        results[1],
+        results[2],
+        results[3],
+    )
+}
+
+#[test]
+fn bench_font_throughput() {
+    let doc = golden()
+    let cases = doc.get_array("cff").unwrap()
+    let made = inputs(cases)
+    let mut best: Vec<u8> = Vec::new()
+    for (_, data) in made.iter() {
+        if data.len() > best.len() && cff::code_names(data.as_slice()).is_ok() {
+            best = data.clone()
+        }
+    }
+    let t = Instant::now()
+    let mut runs = 0
+    while t.elapsed().as_millis() < 500 {
+        let names = cff::code_names(best.as_slice()).unwrap()
+        assert(!names.is_empty(), "names")
+        runs += 1
+    }
+    let secs = t.elapsed().as_micros() as f64 / 1000000.0
+    println(
+        "bench: CFF {:.2} MB/s ({} bytes, {runs} runs)",
+        (runs * best.len()) as f64 / 1048576.0 / secs,
+        best.len(),
+    )
+    let mut text = b"/Encoding 256 array\n".to_vec()
+    for i in 0..20000 {
+        text.extend_from_slice(format("dup {} /g{i} put\n", i % 256).as_bytes())
+    }
+    text.extend_from_slice(b"def")
+    let t = Instant::now()
+    let mut runs = 0
+    while t.elapsed().as_millis() < 500 {
+        assert_eq(embedded::type1_encoding_map(text.as_slice()).unwrap().unwrap().len(), 256)
+        runs += 1
+    }
+    let secs = t.elapsed().as_micros() as f64 / 1000000.0
+    let mbs = (runs * text.len()) as f64 / 1048576.0 / secs
+    println("bench: Type 1 {mbs:.2} MB/s ({} bytes, {runs} runs)", text.len())
+    if std::env::var("SHIBA_BENCH").is_ok() {
+        assert(mbs > 0.2, "Type 1 below 0.2 MB/s")
+    }
+}

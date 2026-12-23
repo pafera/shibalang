@@ -1,0 +1,14 @@
+//! stdout:
+//! 3
+//! abc
+//! true
+//! exit: 0
+fn main() {
+    let mut text = String::new()
+    text.push_str("ab")
+    text.push('c')
+    println("{}", text.len())
+    println("{}", text.as_str())
+    text.clear()
+    println("{}", text.is_empty())
+}

@@ -1,0 +1,7 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let mut value: i8 = 127
+    value = value + 1 //~ P0002
+    println("{value}")
+}

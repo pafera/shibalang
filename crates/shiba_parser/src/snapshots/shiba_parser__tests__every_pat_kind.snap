@@ -1,0 +1,521 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"fn every_pattern(s: Shape) {\\n    match s {\\n        _ => { }\\n        0 => { }\\n        0..=9 => { }\\n        mut binding @ 1 => { }\\n        Shape::Empty => { }\\n        Shape::Circle(r) => { }\\n        Shape::Rect { w: w, .. } => { }\\n        (a, b) => { }\\n        [first, .., last] => { }\\n        &reference => { }\\n        1 | 2 => { }\\n    }\\n}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 39,
+      "span": "0:0..338",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Fn": {
+          "name": {
+            "name": "every_pattern",
+            "span": "0:3..16"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:16..16"
+          },
+          "params": [
+            {
+              "Named": {
+                "name": {
+                  "name": "s",
+                  "span": "0:17..18"
+                },
+                "ty": {
+                  "id": 0,
+                  "span": "0:20..25",
+                  "kind": {
+                    "Path": [
+                      {
+                        "segments": [
+                          {
+                            "name": "Shape",
+                            "span": "0:20..25"
+                          }
+                        ],
+                        "span": "0:20..25"
+                      },
+                      []
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:17..25"
+              }
+            }
+          ],
+          "ret": null,
+          "where_": [],
+          "body": {
+            "id": 38,
+            "span": "0:27..338",
+            "stmts": [],
+            "tail": {
+              "id": 37,
+              "span": "0:33..336",
+              "kind": {
+                "Match": [
+                  {
+                    "id": 1,
+                    "span": "0:39..40",
+                    "kind": {
+                      "Path": [
+                        {
+                          "segments": [
+                            {
+                              "name": "s",
+                              "span": "0:39..40"
+                            }
+                          ],
+                          "span": "0:39..40"
+                        },
+                        null
+                      ]
+                    }
+                  },
+                  [
+                    {
+                      "pat": {
+                        "id": 2,
+                        "span": "0:51..52",
+                        "kind": "Wild"
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 3,
+                        "span": "0:56..59",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:51..59"
+                    },
+                    {
+                      "pat": {
+                        "id": 4,
+                        "span": "0:68..69",
+                        "kind": {
+                          "Lit": {
+                            "Int": {
+                              "value": 0,
+                              "suffix": null
+                            }
+                          }
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 5,
+                        "span": "0:73..76",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:68..76"
+                    },
+                    {
+                      "pat": {
+                        "id": 8,
+                        "span": "0:85..90",
+                        "kind": {
+                          "Range": [
+                            {
+                              "id": 6,
+                              "span": "0:85..86",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 0,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "id": 7,
+                              "span": "0:89..90",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 9,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            },
+                            true
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 9,
+                        "span": "0:94..97",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:85..97"
+                    },
+                    {
+                      "pat": {
+                        "id": 11,
+                        "span": "0:106..121",
+                        "kind": {
+                          "Bind": [
+                            "No",
+                            "Mut",
+                            {
+                              "name": "binding",
+                              "span": "0:110..117"
+                            },
+                            {
+                              "id": 10,
+                              "span": "0:120..121",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 1,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 12,
+                        "span": "0:125..128",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:106..128"
+                    },
+                    {
+                      "pat": {
+                        "id": 13,
+                        "span": "0:137..149",
+                        "kind": {
+                          "Path": {
+                            "segments": [
+                              {
+                                "name": "Shape",
+                                "span": "0:137..142"
+                              },
+                              {
+                                "name": "Empty",
+                                "span": "0:144..149"
+                              }
+                            ],
+                            "span": "0:137..149"
+                          }
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 14,
+                        "span": "0:153..156",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:137..156"
+                    },
+                    {
+                      "pat": {
+                        "id": 16,
+                        "span": "0:165..181",
+                        "kind": {
+                          "TupleStruct": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "Shape",
+                                  "span": "0:165..170"
+                                },
+                                {
+                                  "name": "Circle",
+                                  "span": "0:172..178"
+                                }
+                              ],
+                              "span": "0:165..178"
+                            },
+                            [
+                              {
+                                "id": 15,
+                                "span": "0:179..180",
+                                "kind": {
+                                  "Bind": [
+                                    "No",
+                                    "Not",
+                                    {
+                                      "name": "r",
+                                      "span": "0:179..180"
+                                    },
+                                    null
+                                  ]
+                                }
+                              }
+                            ]
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 17,
+                        "span": "0:185..188",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:165..188"
+                    },
+                    {
+                      "pat": {
+                        "id": 19,
+                        "span": "0:197..221",
+                        "kind": {
+                          "Struct": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "Shape",
+                                  "span": "0:197..202"
+                                },
+                                {
+                                  "name": "Rect",
+                                  "span": "0:204..208"
+                                }
+                              ],
+                              "span": "0:197..208"
+                            },
+                            [
+                              [
+                                {
+                                  "name": "w",
+                                  "span": "0:211..212"
+                                },
+                                {
+                                  "id": 18,
+                                  "span": "0:214..215",
+                                  "kind": {
+                                    "Bind": [
+                                      "No",
+                                      "Not",
+                                      {
+                                        "name": "w",
+                                        "span": "0:214..215"
+                                      },
+                                      null
+                                    ]
+                                  }
+                                }
+                              ]
+                            ],
+                            true
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 20,
+                        "span": "0:225..228",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:197..228"
+                    },
+                    {
+                      "pat": {
+                        "id": 23,
+                        "span": "0:237..243",
+                        "kind": {
+                          "Tuple": [
+                            {
+                              "id": 21,
+                              "span": "0:238..239",
+                              "kind": {
+                                "Bind": [
+                                  "No",
+                                  "Not",
+                                  {
+                                    "name": "a",
+                                    "span": "0:238..239"
+                                  },
+                                  null
+                                ]
+                              }
+                            },
+                            {
+                              "id": 22,
+                              "span": "0:241..242",
+                              "kind": {
+                                "Bind": [
+                                  "No",
+                                  "Not",
+                                  {
+                                    "name": "b",
+                                    "span": "0:241..242"
+                                  },
+                                  null
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 24,
+                        "span": "0:247..250",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:237..250"
+                    },
+                    {
+                      "pat": {
+                        "id": 28,
+                        "span": "0:259..276",
+                        "kind": {
+                          "Slice": [
+                            {
+                              "id": 25,
+                              "span": "0:260..265",
+                              "kind": {
+                                "Bind": [
+                                  "No",
+                                  "Not",
+                                  {
+                                    "name": "first",
+                                    "span": "0:260..265"
+                                  },
+                                  null
+                                ]
+                              }
+                            },
+                            {
+                              "id": 26,
+                              "span": "0:267..269",
+                              "kind": "Rest"
+                            },
+                            {
+                              "id": 27,
+                              "span": "0:271..275",
+                              "kind": {
+                                "Bind": [
+                                  "No",
+                                  "Not",
+                                  {
+                                    "name": "last",
+                                    "span": "0:271..275"
+                                  },
+                                  null
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 29,
+                        "span": "0:280..283",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:259..283"
+                    },
+                    {
+                      "pat": {
+                        "id": 31,
+                        "span": "0:292..302",
+                        "kind": {
+                          "Ref": [
+                            "Not",
+                            {
+                              "id": 30,
+                              "span": "0:293..302",
+                              "kind": {
+                                "Bind": [
+                                  "No",
+                                  "Not",
+                                  {
+                                    "name": "reference",
+                                    "span": "0:293..302"
+                                  },
+                                  null
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 32,
+                        "span": "0:306..309",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:292..309"
+                    },
+                    {
+                      "pat": {
+                        "id": 35,
+                        "span": "0:318..323",
+                        "kind": {
+                          "Or": [
+                            {
+                              "id": 33,
+                              "span": "0:318..319",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 1,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "id": 34,
+                              "span": "0:322..323",
+                              "kind": {
+                                "Lit": {
+                                  "Int": {
+                                    "value": 2,
+                                    "suffix": null
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "guard": null,
+                      "body": {
+                        "id": 36,
+                        "span": "0:327..330",
+                        "stmts": [],
+                        "tail": null
+                      },
+                      "span": "0:318..330"
+                    }
+                  ]
+                ]
+              }
+            }
+          },
+          "is_unsafe": false,
+          "abi": null,
+          "span": "0:0..338"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

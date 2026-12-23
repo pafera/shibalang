@@ -1,0 +1,1036 @@
+use std::alloc
+use std::convert::From
+use std::convert::Into
+use std::intrinsics
+use std::libc
+use std::mem
+use std::mem::align_of
+use std::mem::size_of
+use std::ops::Deref
+use std::ops::DerefMut
+use std::ops::Drop
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::Range
+use std::ops::RangeFrom
+use std::ops::RangeFull
+use std::ops::RangeInclusive
+use std::ops::RangeTo
+use std::ops::RangeToInclusive
+use std::option::Option
+use std::panic::index_oob
+use std::panic::insert_oob
+use std::panic::range_oob
+use std::panic::remove_oob
+use std::panic::split_oob
+use std::ptr
+use std::slice
+use std::slice::Concat
+use std::slice::SliceRange
+
+/// A growable array on the heap.
+pub struct Vec<T> {
+    pointer: *mut T
+    len: usize
+    capacity: usize
+}
+
+impl<T> Vec<T> {
+    /// An empty vector that has not allocated yet.
+    pub const fn new() -> Vec<T> {
+        Vec {
+            pointer: ptr::null_mut::<T>(),
+            len: 0,
+            capacity: 0,
+        }
+    }
+    /// The number of elements.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// Set the length, without dropping or constructing anything.
+    ///
+    /// Only for a caller that has already written every slot up to `len` and
+    /// dropped none of the ones it is hiding: it decides what gets dropped.
+    pub(package) fn set_len(&mut self, len: usize) {
+        self.len = len
+    }
+    /// Whether there are no elements.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// How many elements fit before the vector grows.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    /// The first element's address.
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        self.pointer as *const T
+    }
+    /// The first element's address, mutably.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.pointer
+    }
+    /// Append `value`.
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        let len = self.len
+        if len == self.capacity {
+            // Not through `&mut self`, so a local vector stays in registers.
+            let grown = grow_one(self.pointer, len)
+            self.pointer = grown.0
+            self.capacity = grown.1
+        }
+        unsafe {
+            intrinsics::ptr_write(
+                intrinsics::ptr_offset(self.pointer as *const T, len as isize) as *mut T,
+                value,
+            )
+        }
+        // `len < capacity` here, so this cannot wrap.
+        self.len = intrinsics::int_wrapping_add(len, 1)
+    }
+    /// Remove and return the last element.
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
+        self.len -= 1
+        let value = unsafe {
+            ptr::read(intrinsics::ptr_offset(self.pointer, self.len as isize))
+        }
+        Some(value)
+    }
+    /// The element at `index`.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len {
+            return None
+        }
+        Some(
+            unsafe {
+                &*intrinsics::ptr_offset(self.pointer, index as isize)
+            },
+        )
+    }
+    /// The element at `index`, mutably.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.len {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            },
+        )
+    }
+    /// The elements as a slice.
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
+        unsafe {
+            intrinsics::slice_from_raw_parts(self.pointer as *const T, self.len)
+        }
+    }
+    /// The elements as a mutable slice.
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        unsafe {
+            intrinsics::slice_from_raw_parts_mut(self.pointer, self.len)
+        }
+    }
+    /// The elements, by reference.
+    pub fn iter(&self) -> slice::Iter<T> {
+        self.as_slice().iter()
+    }
+    /// The elements, by mutable reference.
+    pub fn iter_mut(&mut self) -> slice::IterMut<T> {
+        self.as_mut_slice().iter_mut()
+    }
+    /// Make room for `additional` more elements.
+    #[track_caller]
+    pub fn reserve(&mut self, additional: usize) {
+        self.grow_to(self.len + additional)
+    }
+    /// Append a clone of every element of `other`.
+    pub fn extend_from_slice(&mut self, other: &[T]) where T: Clone {
+        let count = other.len()
+        // Both are lengths of live allocations, so the sum cannot wrap.
+        let needed = intrinsics::int_wrapping_add(self.len, count)
+        if needed > self.capacity {
+            self.grow_to(needed)
+        }
+        if intrinsics::is_copy::<T>() {
+            // A `Copy` type's clone is its bits: one memcpy.
+            let end = unsafe {
+                intrinsics::ptr_offset(self.pointer, self.len as isize) as *mut T
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(other.as_ptr(), end, count)
+            }
+            self.len = needed
+            return
+        }
+        let mut index = 0
+        while index < count {
+            let item = other[index].clone()
+            // `grow_to` made room for all of them.
+            let end = unsafe {
+                intrinsics::ptr_offset(self.pointer, self.len as isize) as *mut T
+            }
+            unsafe {
+                ptr::write(end, item)
+            }
+            self.len += 1
+            index += 1
+        }
+    }
+    /// A bitwise copy of `other` at exactly its length: one allocation.
+    pub(package) fn from_copy(other: &[T]) -> Vec<T> where T: Copy {
+        let count = other.len()
+        if count == 0 {
+            return Vec::new()
+        }
+        let pointer = alloc::alloc(count * size_of::<T>(), align_of::<T>()) as *mut T
+        unsafe {
+            ptr::copy_nonoverlapping(other.as_ptr(), pointer, count)
+        }
+        Vec { pointer, len: count, capacity: count }
+    }
+    /// Append a bitwise copy of every element of `other`: std's own byte
+    /// paths, where a clone loop would cost compile time in every caller.
+    #[inline]
+    pub(package) fn extend_from_copy(&mut self, other: &[T]) where T: Copy {
+        let count = other.len()
+        // Both are lengths of live allocations, so the sum cannot wrap.
+        let needed = intrinsics::int_wrapping_add(self.len, count)
+        if needed > self.capacity {
+            self.grow_to(needed)
+        }
+        let end = unsafe {
+            intrinsics::ptr_offset(self.pointer, self.len as isize) as *mut T
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(other.as_ptr(), end, count)
+        }
+        self.len = needed
+    }
+    /// Make room for at least `needed` elements in total.
+    #[inline]
+    #[track_caller]
+    fn grow_to(&mut self, needed: usize) {
+        if needed <= self.capacity {
+            return
+        }
+        let (fresh, capacity) = grow_buffer_to(
+            self.pointer as *mut u8,
+            self.capacity,
+            needed,
+            size_of::<T>(),
+            align_of::<T>(),
+        )
+        self.pointer = fresh as *mut T
+        self.capacity = capacity
+    }
+}
+
+// The growth paths are on bytes, so one copy serves every `T`.
+/// Write `count` copies of `value`'s bits at `start`, for a `Copy` `T`: one
+/// `memset` when every byte of the value is the same (`vec![0; n]`), and
+/// otherwise one write and a doubling `memcpy` — each copy non-overlapping,
+/// which a single `memcpy` from the first element would not be.
+fn fill_copy<T>(start: *mut T, value: T, count: usize) {
+    if count == 0 {
+        return
+    }
+    let size = size_of::<T>()
+    if size == 0 {
+        return
+    }
+    let bytes = &value as *const T as *const u8
+    let first = unsafe {
+        *bytes
+    }
+    let mut uniform = true
+    let mut at = 1
+    while at < size {
+        let byte = unsafe {
+            *bytes.add(at)
+        }
+        if byte != first {
+            uniform = false
+        }
+        at += 1
+    }
+    if uniform {
+        let _filled = unsafe {
+            libc::memset(start as *mut u8, first as i32, count * size)
+        }
+        return
+    }
+    unsafe {
+        ptr::write(start, value)
+    }
+    let mut done = 1
+    while done < count {
+        let mut step = done
+        let left = count - done
+        if step > left {
+            step = left
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(start as *const T, start.add(done), step)
+        }
+        done += step
+    }
+}
+
+/// The buffer and capacity after growing `pointer`, `capacity` elements of
+/// `size` bytes, to hold at least `needed`.
+#[cold]
+#[track_caller]
+fn grow_buffer_to(pointer: *mut u8, capacity: usize, needed: usize, size: usize, align: usize) -> (
+    *mut u8,
+    usize,
+) {
+    let mut grown = 8
+    if capacity > 0 {
+        grown = capacity * 2
+    }
+    while grown < needed {
+        grown = grown * 2
+    }
+    (
+        unsafe {
+            alloc::realloc(pointer, capacity * size, grown * size, align)
+        },
+        grown,
+    )
+}
+
+/// The buffer and capacity after growing a full buffer of `capacity`
+/// elements by at least one, off the hot path of `push`.
+#[inline]
+fn grow_one<T>(pointer: *mut T, capacity: usize) -> (*mut T, usize) {
+    let (grown, fresh) = grow_buffer(pointer as *mut u8, capacity, size_of::<T>(), align_of::<T>())
+    (grown as *mut T, fresh)
+}
+
+/// [`grow_one`] on bytes.
+#[cold]
+fn grow_buffer(pointer: *mut u8, capacity: usize, size: usize, align: usize) -> (*mut u8, usize) {
+    if capacity == 0 {
+        // Rust's `RawVec::MIN_NON_ZERO_CAP`. A first allocation of 8
+        // elements wastes 8 KiB for a `[u8; 1024]` and reallocates at once for
+        // a `u8`; sizing it by the element makes the first `push` cheap.
+        let first = if size == 1 {
+            8
+        } else if size <= 1024 {
+            4
+        } else {
+            1
+        }
+        return (alloc::alloc(first * size, align), first)
+    }
+    let fresh = capacity * 2
+    (
+        unsafe {
+            alloc::realloc(pointer, capacity * size, fresh * size, align)
+        },
+        fresh,
+    )
+}
+
+#[may_dangle]
+impl<T> Drop for Vec<T> {
+    fn drop(&mut self) {
+        // If an element's drop panics, `rest` drops the later ones
+        // and frees the buffer; otherwise it frees the buffer alone.
+        let mut rest = Rest::<T> {
+            pointer: self.pointer,
+            index: 0,
+            len: self.len,
+            capacity: self.capacity,
+        }
+        rest.drop_elements()
+    }
+}
+
+/// What is left of a vector being dropped.
+struct Rest<T> {
+    pointer: *mut T
+    index: usize
+    len: usize
+    capacity: usize
+}
+
+impl<T> Rest<T> {
+    fn drop_elements(&mut self) {
+        while intrinsics::needs_drop::<T>() && self.index < self.len {
+            let at = self.index
+            // Wrapping, as in every drop below: it cannot overflow, and
+            // a drop that cannot panic needs no unwind cleanup in its callers.
+            self.index = at.wrapping_add(1)
+            unsafe {
+                ptr::drop_in_place(intrinsics::ptr_offset(self.pointer, at as isize) as *mut T)
+            }
+        }
+    }
+}
+
+#[may_dangle]
+impl<T> Drop for Rest<T> {
+    fn drop(&mut self) {
+        self.drop_elements()
+        // An empty vector owns no allocation.
+        if self.capacity != 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.pointer as *mut u8,
+                    self.capacity.wrapping_mul(size_of::<T>()),
+                    align_of::<T>(),
+                )
+            }
+        }
+    }
+}
+
+impl<T> Index<usize> for Vec<T> {
+    type Output = T
+    #[inline]
+    #[track_caller]
+    fn index(&self, index: usize) -> &T {
+        if index >= self.len {
+            index_oob(index, self.len)
+        }
+        unsafe {
+            &*intrinsics::ptr_offset(self.pointer, index as isize)
+        }
+    }
+}
+
+impl<T> IndexMut<usize> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        if index >= self.len {
+            index_oob(index, self.len)
+        }
+        unsafe {
+            &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+        }
+    }
+}
+
+// ---- std API expansion: methods added after the core above ----------------
+use std::clone::Clone
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::PartialEq
+use std::iter::Drain
+pub use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::iter_ext::IntoVec
+use std::ops::FnMut
+use std::result::Result
+use std::str::AsStr
+use std::string::String
+
+impl<T> Vec<T> {
+    /// A vector with room for `capacity` elements.
+    #[track_caller]
+    pub fn with_capacity(capacity: usize) -> Vec<T> {
+        let mut vec: Vec<T> = Vec::new()
+        vec.reserve(capacity)
+        vec
+    }
+    /// Drop every element, keeping the allocation.
+    pub fn clear(&mut self) {
+        self.truncate(0)
+    }
+    /// Keep the first `len` elements and drop the rest.
+    pub fn truncate(&mut self, len: usize) {
+        if !intrinsics::needs_drop::<T>() && self.len > len {
+            self.len = len
+        }
+        if self.len <= len {
+            return
+        }
+        // Rust order: front to back; `len` is set first, as a panic safeguard.
+        let end = self.len
+        self.len = len
+        let mut index = len
+        while index < end {
+            unsafe {
+                ptr::drop_in_place(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            }
+            index += 1
+        }
+    }
+    /// Insert `value` at `index`, shifting the later elements right.
+    #[track_caller]
+    pub fn insert(&mut self, index: usize, value: T) {
+        if index > self.len {
+            insert_oob(index, self.len)
+        }
+        self.grow_to(self.len + 1)
+        let at = unsafe {
+            intrinsics::ptr_offset(self.pointer as *const T, index as isize) as *mut T
+        }
+        let after = unsafe {
+            intrinsics::ptr_offset(self.pointer as *const T, (index + 1) as isize) as *mut T
+        }
+        unsafe {
+            ptr::copy(at as *const T, after, self.len - index)
+        }
+        unsafe {
+            ptr::write(at, value)
+        }
+        self.len += 1
+    }
+    /// Remove and return the element at `index`, shifting the later ones left.
+    #[track_caller]
+    pub fn remove(&mut self, index: usize) -> T {
+        if index >= self.len {
+            remove_oob("removal", index, self.len)
+        }
+        let at = unsafe {
+            intrinsics::ptr_offset(self.pointer as *const T, index as isize)
+        }
+        let value = unsafe {
+            ptr::read(at)
+        }
+        let after = unsafe {
+            intrinsics::ptr_offset(self.pointer as *const T, (index + 1) as isize)
+        }
+        unsafe {
+            ptr::copy(after, at as *mut T, self.len - index - 1)
+        }
+        self.len -= 1
+        value
+    }
+    /// Remove and return the element at `index`, moving the last one into its place.
+    #[track_caller]
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        if index >= self.len {
+            remove_oob("swap_remove", index, self.len)
+        }
+        let last = self.len - 1
+        self.as_mut_slice().swap(index, last)
+        self.pop().unwrap()
+    }
+    /// Keep the elements for which `keep` returns true.
+    pub fn retain<F>(&mut self, mut keep: F) where F: FnMut(&T) -> bool {
+        let mut index = 0
+        while index < self.len {
+            let element: &T = unsafe {
+                &*intrinsics::ptr_offset(self.pointer, index as isize)
+            }
+            if keep(element) {
+                index += 1
+            } else {
+                let removed = self.remove(index)
+            }
+        }
+    }
+    /// Drop every element equal to the one before it.
+    pub fn dedup(&mut self) where T: PartialEq<T> {
+        if self.len < 2 {
+            return
+        }
+        // A duplicate is moved into `dead` rather than dropped in place: while
+        // the loop runs the array is a mix of kept and stale elements, and a
+        // `Drop` that panicked there would be run again by `Vec`'s own drop.
+        // `dead` drops at the end, once `len` covers only the kept ones.
+        let mut dead: Vec<T> = Vec::new()
+        // `eq` may panic too: with `len` 0 the elements leak, not drop twice.
+        let count = self.len
+        self.len = 0
+        let mut write = 1
+        let mut read = 1
+        while read < count {
+            let same = {
+                let a: &T = unsafe {
+                    &*intrinsics::ptr_offset(self.pointer, (write - 1) as isize)
+                }
+                let b: &T = unsafe {
+                    &*intrinsics::ptr_offset(self.pointer, read as isize)
+                }
+                a.eq(b)
+            }
+            let at = unsafe {
+                intrinsics::ptr_offset(self.pointer as *const T, read as isize) as *mut T
+            }
+            if same {
+                dead.push(
+                    unsafe {
+                        ptr::read(at as *const T)
+                    },
+                )
+            } else {
+                if write != read {
+                    let to = unsafe {
+                        intrinsics::ptr_offset(self.pointer as *const T, write as isize) as *mut T
+                    }
+                    unsafe {
+                        ptr::copy_nonoverlapping(at as *const T, to, 1)
+                    }
+                }
+                write += 1
+            }
+            read += 1
+        }
+        self.len = write
+    }
+    /// Move every element of `other` to the end, leaving it empty.
+    pub fn append(&mut self, other: &mut Vec<T>) {
+        while other.len > 0 {
+            let value = other.remove(0)
+            self.push(value)
+        }
+    }
+    /// Split off the elements from `at` on into a new vector.
+    #[track_caller]
+    pub fn split_off(&mut self, at: usize) -> Vec<T> {
+        if at > self.len {
+            split_oob(at, self.len)
+        }
+        let mut tail: Vec<T> = Vec::new()
+        while self.len > at {
+            tail.push(self.pop().unwrap())
+        }
+        tail.as_mut_slice().reverse()
+        tail
+    }
+}
+
+impl<T> Vec<T> {
+    /// The first element.
+    pub fn first(&self) -> Option<&T> {
+        self.as_slice().first()
+    }
+    /// The last element.
+    pub fn last(&self) -> Option<&T> {
+        self.as_slice().last()
+    }
+    /// The first element, mutably.
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.as_mut_slice().first_mut()
+    }
+    /// The last element, mutably.
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.as_mut_slice().last_mut()
+    }
+    /// Whether `value` appears in the vector.
+    pub fn contains(&self, value: &T) -> bool where T: PartialEq<T> {
+        self.as_slice().contains(value)
+    }
+    /// The position of `value`, when it appears.
+    pub fn position(&self, value: &T) -> Option<usize> where T: PartialEq<T> {
+        self.as_slice().position(value)
+    }
+    /// Reverse the order of the elements.
+    pub fn reverse(&mut self) {
+        self.as_mut_slice().reverse()
+    }
+    /// Exchange the elements at `a` and `b`.
+    #[track_caller]
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.as_mut_slice().swap(a, b)
+    }
+    /// The elements between `start` and `end`.
+    #[track_caller]
+    pub fn slice(&self, start: usize, end: usize) -> &[T] {
+        self.as_slice().slice(start, end)
+    }
+    /// Sort stably by the natural order.
+    pub fn sort(&mut self) where T: Ord {
+        self.as_mut_slice().sort()
+    }
+    /// Sort stably by the order `compare` gives.
+    pub fn sort_by<F>(&mut self, compare: F) where F: FnMut(&T, &T) -> Ordering {
+        self.as_mut_slice().sort_by(compare)
+    }
+    /// Sort stably by the key `key` gives each element.
+    pub fn sort_by_key<K, F>(&mut self, key: F) where K: Ord, F: FnMut(&T) -> K {
+        self.as_mut_slice().sort_by_key::<K, F>(key)
+    }
+    /// Sort by the natural order.
+    pub fn sort_unstable(&mut self) where T: Ord {
+        self.as_mut_slice().sort_unstable()
+    }
+    /// Sort by the order `compare` gives.
+    pub fn sort_unstable_by<F>(&mut self, compare: F) where F: FnMut(&T, &T) -> Ordering {
+        self.as_mut_slice().sort_unstable_by(compare)
+    }
+    /// The index `value` would be inserted at to keep the vector sorted.
+    pub fn binary_search(&self, value: &T) -> Result<usize, usize> where T: Ord {
+        self.as_slice().binary_search(value)
+    }
+    /// Binary search with `compare` telling how an element orders against the target.
+    pub fn binary_search_by<F>(&self, compare: F) -> Result<
+        usize,
+        usize,
+    > where F: FnMut(&T) -> Ordering {
+        self.as_slice().binary_search_by(compare)
+    }
+    /// Every run of `size` consecutive elements.
+    #[track_caller]
+    pub fn windows(&self, size: usize) -> IntoIter<&[T]> {
+        self.as_slice().windows(size)
+    }
+    /// Consecutive runs of `size` elements; the last may be shorter.
+    #[track_caller]
+    pub fn chunks(&self, size: usize) -> IntoIter<&[T]> {
+        self.as_slice().chunks(size)
+    }
+    /// A copy holding a clone of every element.
+    pub fn to_vec(&self) -> Vec<T> where T: Clone {
+        self.as_slice().to_vec()
+    }
+}
+
+impl<T> Vec<T> {
+    /// The strings with `separator` between them.
+    pub fn join(&self, separator: &str) -> String where T: AsStr {
+        self.as_slice().join(separator)
+    }
+    /// The items one after the other.
+    pub fn concat<Out>(&self) -> Out where T: Concat<Out> {
+        self.as_slice().concat()
+    }
+}
+
+impl<T> Vec<T> {
+    /// A vector of `items`' elements: an array moves them (`vec![1, 2, 3]`
+    /// builds this call), a slice (`Vec::from(slice)`) clones them.
+    pub fn from<S>(items: S) -> Vec<T> where S: Into<Vec<T>> {
+        items.into()
+    }
+    /// A vector holding `count` clones of `value`: `vec![0; 3]` builds it.
+    pub fn from_elem(value: T, count: usize) -> Vec<T> where T: Clone {
+        // Room once, not a `push` that grows one element at a time.
+        let mut items = Vec::with_capacity(count)
+        if intrinsics::is_copy::<T>() {
+            // A `Copy` value clones as its bits.
+            fill_copy(items.pointer, value, count)
+            items.len = count
+            return items
+        }
+        let mut index = 0
+        while index < count {
+            items.push(value.clone())
+            index += 1
+        }
+        items
+    }
+}
+
+impl<T> Deref for Vec<T> {
+    type Target = [T]
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> DerefMut for Vec<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+impl<T> Index<Range<usize>> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: Range<usize>) -> &[T] {
+        &self.as_slice()[range]
+    }
+}
+
+impl<T> IndexMut<Range<usize>> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: Range<usize>) -> &mut [T] {
+        &mut self.as_mut_slice()[range]
+    }
+}
+
+impl<T> Index<RangeFrom<usize>> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeFrom<usize>) -> &[T] {
+        &self.as_slice()[range]
+    }
+}
+
+impl<T> IndexMut<RangeFrom<usize>> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut [T] {
+        &mut self.as_mut_slice()[range]
+    }
+}
+
+impl<T> Index<RangeTo<usize>> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeTo<usize>) -> &[T] {
+        &self.as_slice()[range]
+    }
+}
+
+impl<T> IndexMut<RangeTo<usize>> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeTo<usize>) -> &mut [T] {
+        &mut self.as_mut_slice()[range]
+    }
+}
+
+impl<T> Index<RangeInclusive<usize>> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeInclusive<usize>) -> &[T] {
+        &self.as_slice()[range]
+    }
+}
+
+impl<T> IndexMut<RangeInclusive<usize>> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut [T] {
+        &mut self.as_mut_slice()[range]
+    }
+}
+
+impl<T> Index<RangeToInclusive<usize>> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeToInclusive<usize>) -> &[T] {
+        &self.as_slice()[range]
+    }
+}
+
+impl<T> IndexMut<RangeToInclusive<usize>> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut [T] {
+        &mut self.as_mut_slice()[range]
+    }
+}
+
+impl<T> Index<RangeFull> for Vec<T> {
+    type Output = [T]
+    #[inline]
+    #[track_caller]
+    fn index(&self, _range: RangeFull) -> &[T] {
+        &self.as_slice()[..]
+    }
+}
+
+impl<T> IndexMut<RangeFull> for Vec<T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, _range: RangeFull) -> &mut [T] {
+        &mut self.as_mut_slice()[..]
+    }
+}
+
+impl<T> Vec<T> {
+    /// Remove the elements in `range` and give them back, in order:
+    /// `v.drain(..2)`, `v.drain(1..)`, `v.drain(..)`.
+    #[track_caller]
+    pub fn drain<'a, R>(&'a mut self, range: R) -> Drain<'a, T> where R: SliceRange {
+        let (start, end) = range.bounds(self.len)
+        if start > end || end > self.len {
+            range_oob(start, end, self.len)
+        }
+        let count = end - start
+        let mut out: Vec<T> = Vec::with_capacity(count)
+        if count > 0 {
+            let from = unsafe {
+                intrinsics::ptr_offset(self.pointer as *const T, start as isize)
+            }
+            let after = unsafe {
+                intrinsics::ptr_offset(self.pointer as *const T, end as isize)
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(from, out.pointer, count)
+            }
+            out.len = count
+            unsafe {
+                ptr::copy(after, from as *mut T, self.len - end)
+            }
+            self.len -= count
+        }
+        Drain::new(out.into_iter())
+    }
+    /// Replace the elements in `range` with `items`; the removed ones come
+    /// back as an iterator (taken eagerly, unlike Rust's lazy `Splice`).
+    pub fn splice<R, I>(
+        &mut self,
+        range: R,
+        items: I,
+    ) -> IntoIter<T> where R: SliceRange, I: IntoIterator<Item = T> {
+        let (start, _) = range.bounds(self.len)
+        // A `Drain` holds the container's borrow, so each is taken to a
+        // `Vec` before the next borrow of `self`.
+        let removed = self.drain(range).into_vec()
+        let kept = self.drain(start..).into_vec()
+        for item in items {
+            self.push(item)
+        }
+        for item in kept {
+            self.push(item)
+        }
+        removed.into_iter()
+    }
+    /// Grow to `len` with clones of `value`, or drop the elements past it.
+    pub fn resize(&mut self, len: usize, value: T) where T: Clone {
+        self.truncate(len)
+        if len <= self.len {
+            return
+        }
+        // Room once, not a `push` that grows one element at a time.
+        self.reserve(len - self.len)
+        if intrinsics::is_copy::<T>() {
+            // A `Copy` value clones as its bits.
+            let fill = len - self.len
+            let start = unsafe {
+                intrinsics::ptr_offset(self.pointer as *const T, self.len as isize) as *mut T
+            }
+            fill_copy(start, value, fill)
+            self.len = len
+            return
+        }
+        while self.len < len {
+            self.push(value.clone())
+        }
+    }
+    /// Shrink the buffer toward `min_capacity` elements; it keeps at least
+    /// `len` and never grows.
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        let target = if min_capacity > self.len {
+            min_capacity
+        } else {
+            self.len
+        }
+        if target >= self.capacity {
+            return
+        }
+        if target == 0 {
+            unsafe {
+                alloc::dealloc(
+                    self.pointer as *mut u8,
+                    self.capacity.wrapping_mul(size_of::<T>()),
+                    align_of::<T>(),
+                )
+            }
+            self.pointer = ptr::null_mut::<T>()
+            self.capacity = 0
+            return
+        }
+        self.pointer = unsafe {
+            alloc::realloc(
+                self.pointer as *mut u8,
+                self.capacity.wrapping_mul(size_of::<T>()),
+                target.wrapping_mul(size_of::<T>()),
+                align_of::<T>(),
+            )
+        } as *mut T
+        self.capacity = target
+    }
+    /// Give back capacity the vector does not use. It may keep some.
+    pub fn shrink_to_fit(&mut self) {
+        self.shrink_to(self.len)
+    }
+    /// Keep the elements for which `keep` returns true; it may change them.
+    pub fn retain_mut<F>(&mut self, mut keep: F) where F: FnMut(&mut T) -> bool {
+        let mut index = 0
+        while index < self.len {
+            let element: &mut T = unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            }
+            if keep(element) {
+                index += 1
+            } else {
+                let removed = self.remove(index)
+            }
+        }
+    }
+    /// Drop every element for which `same(element, kept)` holds against the
+    /// last one kept.
+    pub fn dedup_by<F>(&mut self, mut same: F) where F: FnMut(&mut T, &mut T) -> bool {
+        let mut index = 1
+        while index < self.len {
+            let kept: &mut T = unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, (index - 1) as isize) as *mut T)
+            }
+            let element: &mut T = unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            }
+            if same(element, kept) {
+                let removed = self.remove(index)
+            } else {
+                index += 1
+            }
+        }
+    }
+    /// Drop every element whose key equals the key of the one before it.
+    pub fn dedup_by_key<K, F>(&mut self, mut key: F) where K: PartialEq<K>, F: FnMut(&mut T) -> K {
+        let mut index = 1
+        while index < self.len {
+            let kept: &mut T = unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, (index - 1) as isize) as *mut T)
+            }
+            let element: &mut T = unsafe {
+                &mut *(intrinsics::ptr_offset(self.pointer, index as isize) as *mut T)
+            }
+            if key(element) == key(kept) {
+                let removed = self.remove(index)
+            } else {
+                index += 1
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> From<[T; N]> for Vec<T> {
+    fn from(value: [T; N]) -> Vec<T> {
+        let mut out: Vec<T> = Vec::with_capacity(N)
+        unsafe {
+            ptr::copy_nonoverlapping(&value as *const [T; N] as *const T, out.pointer, N)
+        }
+        out.len = N
+        // The elements moved into the vector.
+        mem::forget(value)
+        out
+    }
+}
+
+impl<T> From<&[T]> for Vec<T> where T: Clone {
+    fn from(value: &[T]) -> Vec<T> {
+        value.to_vec()
+    }
+}
+
+impl<T, const N: usize> From<&[T; N]> for Vec<T> where T: Clone {
+    fn from(value: &[T; N]) -> Vec<T> {
+        let view: &[T] = value
+        view.to_vec()
+    }
+}
+
+impl<T> From<&Vec<T>> for Vec<T> where T: Clone {
+    fn from(value: &Vec<T>) -> Vec<T> {
+        value.as_slice().to_vec()
+    }
+}

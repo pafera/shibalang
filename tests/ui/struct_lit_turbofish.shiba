@@ -1,0 +1,20 @@
+// A struct literal's turbofish applies, as in Rust: `S::<u8> { x: 300 }` is
+// out of range, and `B::<7> { .. }` is a `B<7>`.
+
+struct S<T> {
+    x: T
+}
+
+struct B<const N: usize> {
+    v: u32
+}
+
+fn seven(b: B<7>) -> u32 {
+    b.v
+}
+
+fn main() {
+    let s = S::<u8> { x: 300 } //~ E0101 17:26
+    let b = B::<8> { v: 1 }
+    println("{} {}", s.x, seven(b)) //~ E0710 19:33
+}

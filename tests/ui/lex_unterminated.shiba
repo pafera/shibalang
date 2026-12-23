@@ -1,0 +1,3 @@
+fn main() {
+    let s: String = "abc //~ E0006 2:21
+}

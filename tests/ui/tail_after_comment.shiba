@@ -1,0 +1,11 @@
+// A comment or blank line between the last expression and `}` leaves it
+// the block's tail: it was a statement, and the function returned nothing.
+fn seven() -> i32 {
+    7
+    // the value
+
+}
+
+fn main() {
+    println("{}", seven())
+}

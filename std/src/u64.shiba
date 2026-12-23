@@ -1,0 +1,6 @@
+// `std::u64`: Rust's deprecated constant module; `u64::MAX` is the spelling to prefer.
+/// The smallest `u64`.
+pub const MIN: u64 = u64::MIN
+
+/// The largest `u64`.
+pub const MAX: u64 = u64::MAX

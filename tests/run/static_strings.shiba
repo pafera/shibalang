@@ -1,0 +1,37 @@
+//! stdout:
+//! hi 2
+//! def
+//! a
+//! bc
+//! def
+//! cc z
+//! start
+//! changed
+//! z
+//! 8
+
+// A `static` of `&str`, or an array of them, holds the text (BUGS: zero-filled).
+
+const C: &str = "cc"
+static S: &str = "hi"
+static T: [&str; 3] = ["a", "bc", "def"]
+static V: [&str; 2] = [C, "z"]
+static mut M: &str = "start"
+static G: [[&str; 2]; 2] = [["x", "y"], ["z", "w"]]
+static N: [i64; 2] = [7, 8]
+
+fn main() {
+    println(format("{S} {}", S.len()))
+    println(T[2])
+    for t in T {
+        println(t)
+    }
+    println(format("{} {}", V[0], V[1]))
+    unsafe {
+        println(M)
+        M = "changed"
+        println(M)
+    }
+    println(G[1][0])
+    println(format("{}", N[1]))
+}

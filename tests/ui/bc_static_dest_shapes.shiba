@@ -1,0 +1,85 @@
+// More shapes of a `'static` destination: the local's loan still
+// flows through the generic call.
+struct H<T> { x: T }
+
+fn vec1<T>(x: T) -> Vec<T> {
+    vec![x]
+}
+
+fn b<T>(x: T) -> Option<T> {
+    Some(x)
+}
+
+fn a<T>(x: T) -> Option<T> {
+    b(x)
+}
+
+fn mk<T>(x: T) -> H<T> {
+    H { x }
+}
+
+fn t02() {
+    let mut v: Vec<&'static str> = Vec::new()
+    if true {
+        let s = format("secret-{}", 42)
+        v = vec1(s.as_str())
+//~ E0805 25:9
+    }
+    println("{}", v[0])
+}
+
+fn t06() {
+    let mut o: Option<&'static str> = None
+    if true {
+        let s = format("secret-{}", 42)
+        o = a(s.as_str())
+//~ E0805 35:9
+    }
+    println("{}", o.unwrap())
+}
+
+fn t08() {
+    let mut v: Vec<&'static str> = Vec::new()
+    if true {
+        let names = vec![format("secret-{}", 1), format("secret-{}", 2)]
+        v = names.iter().filter_map(fn(x) { Some(x.as_str()) }).collect()
+//~ E0805 45:9
+    }
+    println("{}", v[0])
+}
+
+fn t13() -> Vec<&'static str> {
+    let s = format("secret-{}", 42)
+    let v: Vec<&'static str> = vec1(s.as_str())
+//~ E0805 53:32
+    v
+}
+
+fn t16() {
+    let mut h: H<&'static str> = H { x: "" }
+    if true {
+        let s = format("secret-{}", 42)
+        h = mk(s.as_str())
+//~ E0805 62:9
+    }
+    println("{}", h.x)
+}
+
+fn t26() {
+    let mut p: Box<&'static str> = Box::new("")
+    if true {
+        let s = format("secret-{}", 42)
+        p = Box::new(s.as_str())
+//~ E0805 72:9
+    }
+    println("{p}")
+}
+
+fn main() {
+    t02()
+    t06()
+    t08()
+    println("{}", t13()[0])
+    t16()
+    t26()
+}

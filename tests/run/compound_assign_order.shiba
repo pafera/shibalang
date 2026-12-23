@@ -1,0 +1,106 @@
+//! stdout:
+//! 1 9
+//! [1, 2, 8] [70, 71, 72, 73]
+//! 1 9
+//! 6
+//! 1 9
+//! [1, 2, 15]
+//! 1 7
+//! [[1, 2], [3, 128]]
+//! 2
+//! -4
+//! 1 [8, 5, 3]
+//! 18
+// `place op= &x` borrows the place before `x` runs, so rebinding its
+// base leaves the old place the one that is changed; what rustc prints.
+struct Outer<'a> {
+    v: &'a mut [i64],
+}
+
+fn rebound() {
+    let five = 5i64
+    let mut big = [1i64, 2, 3]
+    let mut small = [9i64]
+    let canary = [70i64, 71, 72, 73]
+    let mut s: &mut [i64] = &mut big
+    s[2] += {
+        s = &mut small
+        &five
+    }
+    println!("{} {}", s.len(), s[0])
+    println!("{:?} {:?}", big, canary)
+}
+
+fn rebound_far() {
+    let five = 5i64
+    let mut big = vec![1i64; 100000]
+    let mut small = [9i64]
+    let mut s: &mut [i64] = &mut big
+    s[99999] += {
+        s = &mut small
+        &five
+    }
+    println!("{} {}", s.len(), s[0])
+    println!("{}", big[99999])
+}
+
+fn rebound_inside() {
+    let five = 5i64
+    let mut a = [1i64, 2, 3]
+    let mut b = [9i64]
+    let mut o = Outer { v: &mut a }
+    o.v[2] *= {
+        o = Outer { v: &mut b }
+        &five
+    }
+    println!("{} {}", o.v.len(), o.v[0])
+    println!("{:?}", a)
+    let mut g = [[1i64, 2], [3, 4]]
+    let mut h = [[7i64, 8]]
+    let mut s: &mut [[i64; 2]] = &mut g
+    s[1][1] <<= {
+        s = &mut h
+        &five
+    }
+    println!("{} {}", s.len(), s[0][0])
+    println!("{:?}", g)
+    let (mut x, mut y) = (1i64, 2i64)
+    let mut p = &mut x
+    *p -= {
+        p = &mut y
+        &five
+    }
+    println!("{}", p)
+    println!("{}", x)
+}
+
+fn index_moved() {
+    let five = 5i64
+    let mut a = [1i64, 2, 3]
+    let mut i = 2usize
+    let s: &mut [i64] = &mut a
+    s[0] += &(s[1] + five)
+    s[i - 1] += &s[2].clone()
+    i -= 1
+    println!("{} {:?}", i, a)
+}
+
+fn read_while_reserved() {
+    let mut a = 1
+    a += &(a + 1)
+    let twice = || a * 2
+    a += &twice()
+    a += &{
+        let r = &a
+        *r
+    }
+    println!("{}", a)
+}
+
+fn main() {
+    rebound()
+    rebound_far()
+    rebound_inside()
+    index_moved()
+    read_while_reserved()
+}

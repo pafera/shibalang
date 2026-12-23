@@ -1,0 +1,7 @@
+{"server-name":"alpha","port":9000,"owner":"ann"}
+{"server-name":"beta"}
+{"server-name":"gamma","debug":true,"extra":[1,2]}
+{"port":1}
+{ "server-name" : "delta" , "port" : 7 , "debug" : false }
+{"server-name":"eps","port":"80"}
+not json

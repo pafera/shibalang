@@ -1,0 +1,2 @@
+fn keep(x: &'static str) -> usize { x.len() }
+fn main() { let s = vec![String::from("zz")]; let n: usize = s.iter().map(fn(y) { keep(y.as_str()) }).sum(); println("{n}") }

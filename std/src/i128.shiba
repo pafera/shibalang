@@ -1,0 +1,6 @@
+// `std::i128`: Rust's deprecated constant module; `i128::MAX` is the spelling to prefer.
+/// The smallest `i128`.
+pub const MIN: i128 = i128::MIN
+
+/// The largest `i128`.
+pub const MAX: i128 = i128::MAX

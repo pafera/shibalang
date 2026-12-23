@@ -1,0 +1,38 @@
+//! stdout:
+//! drop 4
+//! in if
+//! drop 5
+//! in else
+//! drop 0
+//! body 0
+//! drop 1
+//! body 1
+//! drop 2
+//! done
+struct D(i32)
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0)
+    }
+}
+impl D {
+    fn val(&self) -> i32 {
+        self.0
+    }
+}
+fn main() {
+    if D(4).val() == 4 {
+        println!("in if")
+    }
+    if D(5).val() == 4 {
+        println!("in then")
+    } else {
+        println!("in else")
+    }
+    let mut i = 0
+    while D(i).val() < 2 {
+        println!("body {i}")
+        i += 1
+    }
+    println!("done")
+}

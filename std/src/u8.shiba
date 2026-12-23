@@ -1,0 +1,6 @@
+// `std::u8`: Rust's deprecated constant module; `u8::MAX` is the spelling to prefer.
+/// The smallest `u8`.
+pub const MIN: u8 = u8::MIN
+
+/// The largest `u8`.
+pub const MAX: u8 = u8::MAX

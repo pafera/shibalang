@@ -1,0 +1,190 @@
+//! The `Paragraph` widget.
+//!
+//! `Paragraph` does not wrap. It works like
+//! ratatui's `LineTruncator`, which cuts a line that is too wide instead of
+//! flowing it onto the next row. To wrap text,
+//! call `pkg::wrap` first.
+use std::string::String
+use std::vec::Vec
+
+use unicode_width::char_width
+
+use pkg::buffer::Buffer
+use pkg::layout::Rect
+use pkg::style::Alignment
+use pkg::style::Style
+use pkg::text_span::Line
+use pkg::text_span::Text
+use pkg::widget::Widget
+use pkg::widgets::block::Block
+
+/// A block of text, optionally framed, scrolled and aligned.
+#[derive(Clone, Debug)]
+pub struct Paragraph {
+    text: Text
+    block: Option<Block>
+    style: Style
+    alignment: Alignment
+    /// `(columns, rows)` to skip before drawing.
+    scroll: (u16, u16)
+}
+
+impl Paragraph {
+    /// A paragraph holding `text`.
+    pub fn new<T>(text: T) -> Paragraph where T: Into<Text> {
+        Paragraph {
+            text: text.into(),
+            block: None,
+            style: Style::new(),
+            alignment: Alignment::Left,
+            scroll: (0, 0),
+        }
+    }
+    /// The same paragraph framed by `block`.
+    pub fn block(mut self, block: Block) -> Paragraph {
+        self.block = Some(block)
+        self
+    }
+    /// The same paragraph filling its area in `style`.
+    pub fn style(mut self, style: Style) -> Paragraph {
+        self.style = style
+        self
+    }
+    /// The same paragraph aligning its lines as `alignment` asks.
+    pub fn alignment(mut self, alignment: Alignment) -> Paragraph {
+        self.alignment = alignment
+        self
+    }
+    /// The same paragraph left aligned.
+    pub fn left_aligned(self) -> Paragraph {
+        self.alignment(Alignment::Left)
+    }
+    /// The same paragraph centred.
+    pub fn centered(self) -> Paragraph {
+        self.alignment(Alignment::Center)
+    }
+    /// The same paragraph right aligned.
+    pub fn right_aligned(self) -> Paragraph {
+        self.alignment(Alignment::Right)
+    }
+    /// The same paragraph skipping `(columns, rows)`.
+    pub fn scroll(mut self, scroll: (u16, u16)) -> Paragraph {
+        self.scroll = scroll
+        self
+    }
+    /// The text this paragraph holds.
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+}
+
+impl Widget for Paragraph {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let area = area.intersection(buf.area)
+        buf.set_style(area, self.style)
+        let inner = match &self.block {
+            Some(block) => {
+                block.render(area, buf)
+                block.inner(area)
+            }
+            None => area
+        }
+        if inner.is_empty() {
+            return
+        }
+        buf.set_style(inner, self.style)
+        // A row of the text, counting the ones the scroll skips over.
+        let mut row: u16 = 0
+        let mut line_index = 0
+        while line_index < self.text.lines.len() && row < inner.height + self.scroll.1 {
+            let line = &self.text.lines[line_index]
+            if row >= self.scroll.1 {
+                let alignment = match line.alignment {
+                    Some(own) => own
+                    None => self.alignment
+                }
+                render_truncated(
+                    line,
+                    self.text.style,
+                    alignment,
+                    inner,
+                    row - self.scroll.1,
+                    self.scroll.0,
+                    buf,
+                )
+            }
+            row += 1
+            line_index += 1
+        }
+    }
+}
+
+/// Where a line of `width` starts inside `area` at `alignment`.
+fn line_offset(width: u16, area_width: u16, alignment: Alignment) -> u16 {
+    if width >= area_width {
+        return 0
+    }
+    match alignment {
+        Alignment::Left => 0
+        Alignment::Center => (area_width - width) / 2
+        Alignment::Right => area_width - width
+    }
+}
+
+/// Draw `line` cut to `area`'s width, skipping `horizontal_offset` columns of
+/// the first span — ratatui's `LineTruncator` + `render_line`.
+fn render_truncated(
+    line: &Line,
+    text_style: Style,
+    alignment: Alignment,
+    area: Rect,
+    row: u16,
+    horizontal_offset: u16,
+    buf: &mut Buffer,
+) {
+    if area.width == 0 {
+        return
+    }
+    // Collect the glyphs that fit, so the alignment can use their true width.
+    let mut symbols: Vec<(String, Style, u16)> = Vec::new()
+    let mut used: u16 = 0
+    let mut offset = horizontal_offset
+    for span in &line.spans {
+        let style = text_style.patch(line.style).patch(span.style)
+        for character in span.content.chars() {
+            let width = match char_width(character) {
+                Some(width) => u16::saturating_from(width)
+                None => 0
+            }
+            // A glyph wider than the whole area can never be drawn.
+            if width > area.width {
+                continue
+            }
+            if used.saturating_add(width) > area.width {
+                break
+            }
+            let mut symbol = String::new()
+            symbol.push(character)
+            if offset == 0 || alignment != Alignment::Left {
+                symbols.push((symbol, style, width))
+                used = used.saturating_add(width)
+            } else if width > offset {
+                // The offset lands inside this glyph; keep the glyph whole, as
+                // ratatui's `trim_offset` does for a wide character.
+                offset = 0
+                symbols.push((symbol, style, width))
+                used = used.saturating_add(width)
+            } else {
+                offset -= width
+            }
+        }
+    }
+    let mut x = area.left().saturating_add(line_offset(used, area.width, alignment))
+    let y = area.top().saturating_add(row)
+    for (symbol, style, width) in &symbols {
+        if *width > 0 && x < area.right() {
+            buf.get_mut(x, y).set_symbol(symbol).set_style(*style)
+            x = x.saturating_add(*width)
+        }
+    }
+}

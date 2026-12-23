@@ -1,0 +1,52 @@
+//! stdout:
+//! {"id":1,"name":"a","size":5}
+//! {"id":2,"name":"b"}
+//! {"Row":{"rows":[]}}
+//! {"size":5}
+//! {"name":"a"}
+//! {"id":1,"name":"a","size":5} true
+//! exit: 0
+// `skip_if = "path"` leaves a member out when `path(&field)` is true; views honour it.
+use std::json
+
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn blank(s: &String) -> bool {
+    s.is_empty()
+}
+
+#[derive(Serialize, Deserialize)]
+#[json(view(sizes(size)), view(names(name, size)))]
+pub struct File {
+    id: i64
+    #[json(skip_if = "blank")]
+    name: String
+    #[json(skip_if = "zero", default)]
+    size: u64
+}
+
+#[derive(Serialize)]
+pub enum Shape {
+    Row {
+        #[json(skip_if = "zero")]
+        n: u64
+        rows: Vec<String>
+    }
+}
+
+fn main() {
+    let a = File { id: 1, name: "a".to_string(), size: 5 }
+    println("{}", json::to_string(&a))
+    let b = File { id: 2, name: "b".to_string(), size: 0 }
+    println("{}", json::to_string(&b))
+    let row = Shape::Row { n: 0, rows: Vec::new() }
+    println("{}", json::to_string(&row))
+    println("{}", json::to_string(&a.to_json_sizes()))
+    let c = File { id: 3, name: "a".to_string(), size: 0 }
+    println("{}", json::to_string(&c.to_json_names()))
+    let text = json::to_string(&a)
+    let back = json::from_str::<File>(&text).unwrap()
+    println("{} {}", json::to_string(&back), back.size == 5)
+}

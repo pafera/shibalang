@@ -1,0 +1,74 @@
+//! stdout:
+//! 3 3 3
+//! 4
+//! 5
+//! 6
+//! 2
+//! 2
+//! 42
+//! 7 7
+//! exit: 0
+// A smart pointer holding a `dyn` is used like the `Box` form. A
+// `Arc<dyn Fn>`, an `Rc<dyn Fn>` and a `&Arc<dyn Fn>` are callable, and a
+// method may take its receiver as `self: Arc<Self>`, `self: &Arc<Self>`,
+// `self: Box<Self>` or `self: Rc<Self>` — none may report E0710 "not
+// callable" or E0010 at the receiver.
+use std::rc::Rc
+use std::sync::{Arc, Weak}
+
+struct S {
+    n: i32
+}
+
+impl S {
+    fn by_arc(self: Arc<Self>) -> i32 {
+        self.n
+    }
+    fn by_arc_ref(self: &Arc<Self>) -> i32 {
+        self.n
+    }
+    fn by_box(self: Box<Self>) -> i32 {
+        self.n
+    }
+    fn by_rc(self: Rc<Self>) -> i32 {
+        self.n
+    }
+    fn plain(&self) -> i32 {
+        self.n
+    }
+}
+
+trait Named {
+    fn name(&self) -> i32
+}
+
+impl Named for S {
+    fn name(&self) -> i32 {
+        self.n
+    }
+}
+
+fn main() {
+    let s = Arc::new(S { n: 3 })
+    println("{} {} {}", s.by_arc_ref(), s.plain(), s.name())
+    println("{}", Arc::new(S { n: 4 }).by_arc())
+    println("{}", Box::new(S { n: 5 }).by_box())
+    println("{}", Rc::new(S { n: 6 }).by_rc())
+
+    // A `dyn Fn` behind a smart pointer is called through the pointer. The
+    // call does not consume the `Arc`, so `f` is usable again after it.
+    let f: Arc<dyn Fn(i32) -> i32> = Arc::new(fn(x: i32) -> i32 { x + 1 })
+    println("{}", f(1))
+    let g = &f
+    println("{}", g(1))
+    let r: Rc<dyn Fn(i32) -> i32> = Rc::new(fn(x: i32) -> i32 { x * 2 })
+    println("{}", r(21))
+
+    // `Weak<dyn Trait>` needs the strong pointer to be a `dyn` already, as in
+    // Rust (`Arc::downgrade(&s)` with `s: Arc<S>` is an error there too).
+    let d: Arc<dyn Named> = Arc::new(S { n: 7 })
+    let w: Weak<dyn Named> = Arc::downgrade(&d)
+    println(
+        "{} {}", w.upgrade().map(|v| v.name()).unwrap_or(-1), d.name()
+    )
+}

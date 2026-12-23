@@ -1,0 +1,9 @@
+//! stdout:
+//! 1.5s
+//! exit: 134
+use std::time::Duration
+
+fn main() {
+    println("{:?}", Duration::from_secs_f64(1.5))
+    println("{:?}", Duration::from_secs_f64(-1.0))
+}

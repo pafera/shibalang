@@ -1,0 +1,124 @@
+//! stdout:
+//! [[6], [15]]
+//! W((1, "s")) W((300, 2))
+//! 2 P(2.0) 3x
+//! P(6.0) 3.0
+//! 2 two
+//! 2
+//! a5b
+// The impl decides the right operand: another instance of the same type,
+// one of several right sides, or a primitive on the left.
+use std::ops::{Add, Mul, Sub, Shl, BitOr, AddAssign}
+
+struct M<const R: usize, const C: usize> { d: [[i64; C]; R] }
+
+impl<const R: usize, const C: usize, const K: usize> Mul<M<C, K>> for M<R, C> {
+    type Output = M<R, K>
+    fn mul(self, o: M<C, K>) -> M<R, K> {
+        let mut d = [[0; K]; R]
+        for i in 0..R {
+            for j in 0..K {
+                for k in 0..C {
+                    d[i][j] += self.d[i][k] * o.d[k][j]
+                }
+            }
+        }
+        M { d }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct W<T>(T)
+
+impl<T, U> Add<W<U>> for W<T> {
+    type Output = W<(T, U)>
+    fn add(self, o: W<U>) -> W<(T, U)> {
+        W((self.0, o.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct P(f64)
+
+impl Sub<P> for P {
+    type Output = f64
+    fn sub(self, o: P) -> f64 {
+        self.0 - o.0
+    }
+}
+
+impl Sub<f64> for P {
+    type Output = P
+    fn sub(self, o: f64) -> P {
+        P(self.0 - o)
+    }
+}
+
+impl<'a> Sub<&'a str> for P {
+    type Output = String
+    fn sub(self, o: &'a str) -> String {
+        format("{}{o}", self.0)
+    }
+}
+
+impl Mul<P> for f64 {
+    type Output = P
+    fn mul(self, o: P) -> P {
+        P(self * o.0)
+    }
+}
+
+impl Shl<W<&str>> for W<u8> {
+    type Output = u8
+    fn shl(self, o: W<&str>) -> u8 {
+        self.0 + 1
+    }
+}
+
+impl Shl<W<u8>> for W<u8> {
+    type Output = &'static str
+    fn shl(self, o: W<u8>) -> &'static str {
+        "two"
+    }
+}
+
+impl BitOr<P> for i32 {
+    type Output = i32
+    fn bitor(self, o: P) -> i32 {
+        self + 1
+    }
+}
+
+impl AddAssign<W<i32>> for W<String> {
+    fn add_assign(&mut self, o: W<i32>) {
+        self.0.push_str(&o.0.to_string())
+    }
+}
+
+impl AddAssign<W<&str>> for W<String> {
+    fn add_assign(&mut self, o: W<&str>) {
+        self.0.push_str(o.0)
+    }
+}
+
+fn twice<T>(t: T) -> T where T: Mul<f64, Output = T> {
+    t * 2.0
+}
+
+fn scale<T>(t: T, w: W<T>) -> W<T> where T: Mul<W<T>, Output = W<T>> {
+    t * w
+}
+
+fn main() {
+    let c = M::<2, 3> { d: [[1, 2, 3], [4, 5, 6]] } * M::<3, 1> { d: [[1], [1], [1]] }
+    println("{:?}", c.d)
+    println("{:?} {:?}", W(1) + W("s"), W(300) + W(2u8))
+    println("{} {:?} {}", P(3.0) - P(1.0), P(3.0) - 1.0, P(3.0) - "x")
+    println("{:?} {:?}", 2.0 * P(3.0), twice(1.5))
+    println("{} {}", W(1) << W("a"), W(1) << W(2))
+    println("{}", 1 | P(1.0))
+    let mut s = W("a".to_string())
+    s += W(5)
+    s += W("b")
+    println("{}", s.0)
+}

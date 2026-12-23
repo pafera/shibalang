@@ -1,0 +1,21 @@
+//! stdout:
+//! 64
+//! 18446744073709551615
+//! exit: 0
+//! wasm: skip prints values that depend on pointer width
+// `target_pointer_width` follows the target, and std's `usize::MAX` with it.
+
+#[cfg(target_pointer_width = "64")]
+fn width() -> i32 {
+    64
+}
+
+#[cfg(target_pointer_width = "32")]
+fn width() -> i32 {
+    32
+}
+
+fn main() {
+    println("{}", width())
+    println("{}", usize::MAX)
+}

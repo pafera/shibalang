@@ -1,0 +1,31 @@
+// Ambiguity at a call is not coherence. Two traits each give `W`
+// a `go`, so `w.go()` is ambiguous (shibac E0714; rustc E0034).
+// Rust twin checked with `rustc --edition 2024`.
+struct W {}
+
+trait A {
+    fn go(&self) -> i32
+}
+
+trait B2 {
+    fn go(&self) -> i32
+}
+
+impl A for W {
+    fn go(&self) -> i32 {
+        1
+    }
+}
+
+impl B2 for W {
+    fn go(&self) -> i32 {
+        2
+    }
+}
+
+fn main() {
+    let w = W {}
+    println("{} {}", w.go(), w.go())
+//~ E0714 28:24
+//~ E0714 28:32
+}

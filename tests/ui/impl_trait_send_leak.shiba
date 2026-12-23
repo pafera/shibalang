@@ -1,0 +1,19 @@
+use std::rc::Rc
+use std::thread
+
+// `Send` leaks through `-> impl Trait` as in Rust: a hidden type that
+// holds an `Rc` cannot move to another thread.
+fn mk(r: Rc<i64>) -> impl Fn() {
+    move fn() { println("{}", *r) }
+}
+
+fn wrap<T>(t: T) -> impl Sized {
+    (t, 0)
+}
+
+fn main() {
+    let f = mk(Rc::new(5))
+    let _ = thread::spawn(move fn() { f() }) //~ E0747 16:13
+    let g = wrap(Rc::new(1))
+    let _ = thread::spawn(move fn() { let _h = g }) //~ E0747 18:13
+}

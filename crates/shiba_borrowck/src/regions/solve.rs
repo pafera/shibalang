@@ -1,0 +1,322 @@
+//! Solving one body's constraints: what must outlive what, which loans
+//! escape, and where each loan is live.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_hir::DefId;
+use shiba_sir::{Body, Local};
+use shiba_span::Span;
+use shiba_typeck::GlobalCtxt;
+use shiba_types::{Ty, TyKind};
+
+use super::closure::{closure_build, local_ty};
+use super::ty::{map, vars_of, Site, Summaries};
+use super::{infer, opaque_regions};
+use super::{Build, Solved, STATIC};
+use crate::bitset::BitSet;
+use crate::dataflow::Location;
+use crate::liveness::Liveness;
+
+/// Build and solve the regions of `body`.
+pub(crate) fn solve(
+    ctxt: &GlobalCtxt<'_>,
+    body: &Body,
+    (owner, closure): (Option<DefId>, Option<DefId>),
+    summaries: &Summaries,
+    loans: &crate::loans::Loans,
+    live: &Liveness,
+) -> Solved {
+    let tcx = ctxt.tcx();
+    let mut build = if let Some(def) = closure {
+        closure_build(ctxt, def, body, summaries).0
+    } else {
+        let mut build = Build::new(ctxt, body, summaries, owner);
+        if let Some(owner) = owner {
+            fn_locals(&mut build, owner);
+        } else {
+            for index in 0..body.locals.len() {
+                let ty = build.own(body.locals[index].ty);
+                build.locals.push(ty);
+            }
+        }
+        build
+    };
+    build.walk();
+    build.close();
+    build.dump();
+    let mut graph = build.solve();
+    let mut errors: Vec<(Span, String)> = Vec::new();
+    let universal = |v: u32| v < build.universals;
+    // Regions of the signature (a closure's go to its summary).
+    if closure.is_none() {
+        for from in 1..build.universals {
+            for (to, span) in graph.reach(from, &|_| false) {
+                if universal(to) && to != from && !build.known.contains(&(from, to)) {
+                    errors.push((
+                        span,
+                        format!(
+                            "lifetime may not live long enough: {} must outlive {}",
+                            build.describe(from),
+                            build.describe(to)
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    // A closure's env reference: its call may be short.
+    if closure.is_some() && matches!(tcx.kind(build.locals[1]), TyKind::Ref(..)) {
+        let env = build.universals - 1;
+        for (to, span) in graph.reach(env, &|_| false) {
+            if universal(to) && to != env && !build.known.contains(&(env, to)) {
+                errors.push((
+                    span,
+                    format!(
+                        "captured variable cannot escape: the closure's environment `'?{env}` must outlive `{}`",
+                        build.describe(to)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    // Where each variable is live.
+    let mut holders: FxHashMap<u32, Vec<Local>> = FxHashMap::default();
+    for (index, &ty) in build.locals.iter().enumerate() {
+        for v in vars_of(tcx, ty) {
+            let list = holders.entry(v).or_default();
+            if list.last() != Some(&Local(index as u32)) {
+                list.push(Local(index as u32));
+            }
+        }
+    }
+    let mut placeholders: Vec<u32> = build.placeholders.iter().copied().collect();
+    placeholders.sort_unstable();
+    for p in placeholders {
+        for (to, span) in graph.reach(p, &|_| false) {
+            let bad = to != p
+                && !build.known.contains(&(p, to))
+                && (universal(to)
+                    || build.placeholders.contains(&to)
+                    || build.early.contains(&to)
+                    || holders.contains_key(&to));
+            if bad {
+                errors.push((
+                    span,
+                    format!(
+                        "an elided `&` in a bound is higher-ranked (`for<'x>`): {} cannot be \
+                         required to outlive {}",
+                        build.describe(p),
+                        build.describe(to)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    let mut out = Solved {
+        live: body
+            .blocks
+            .iter()
+            .map(|block| vec![BitSet::new(loans.len()); block.stmts.len() + 1])
+            .collect(),
+        escaping: BitSet::new(loans.len()),
+        errors: Vec::new(),
+        gaps: std::mem::take(&mut build.gaps),
+    };
+    let mut origins: Vec<(Location, u32)> = build.loans.iter().map(|(&l, &r)| (l, r)).collect();
+    origins.sort_unstable();
+    for (origin, region) in origins {
+        let Some(index) = loans.at(origin) else {
+            continue;
+        };
+        let reached = graph.reach(region, &|_| false);
+        let mut escapes = false;
+        for &(to, _) in &reached {
+            if universal(to) {
+                escapes = true;
+            } else if build.placeholders.contains(&to) {
+                let known = &build.known;
+                escapes |= graph
+                    .reach(region, &|v| known.contains(&(v, to)))
+                    .iter()
+                    .any(|r| r.0 == to);
+            }
+        }
+        if escapes {
+            out.escaping.insert(index);
+        }
+        let mut holding = FxHashSet::default();
+        for (to, _) in &reached {
+            holding.extend(holders.get(to).into_iter().flatten().copied());
+        }
+        let mut stack = vec![Location {
+            block: origin.block,
+            stmt: origin.stmt + 1,
+        }];
+        while let Some(loc) = stack.pop() {
+            if out.live[loc.block.index()][loc.stmt].contains(index) {
+                continue;
+            }
+            if !escapes && !holding.iter().any(|&local| live.is_live(local, loc)) {
+                continue;
+            }
+            out.live[loc.block.index()][loc.stmt].insert(index);
+            if loans.killed(loc, index) {
+                continue;
+            }
+            if loc.stmt < body.block(loc.block).stmts.len() {
+                stack.push(Location {
+                    block: loc.block,
+                    stmt: loc.stmt + 1,
+                });
+            } else {
+                for block in body.successors(loc.block) {
+                    stack.push(Location { block, stmt: 0 });
+                }
+            }
+        }
+    }
+    errors.sort_by_key(|e| e.0.lo);
+    errors.dedup_by_key(|e| e.0.lo);
+    out.errors = errors;
+    out
+}
+
+fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
+    let body = build.body;
+    let ctxt = build.ctxt;
+    let tcx = ctxt.tcx();
+    let names: Vec<u32> = (1..=build.named).collect();
+    let inputs: Vec<Ty> = (1..=body.arg_count)
+        .map(|index| body.local(Local(index as u32)).ty)
+        .collect();
+    let output = body.local(Local::RETURN).ty;
+    let receiver = ctxt.fn_sig(owner).is_some_and(|sig| sig.has_self);
+    let (ins, out) = build.instantiate(&inputs, output, receiver, true, &names);
+    // The elided regions are the caller's, not placeholders.
+    build.placeholders.clear();
+    build.universals = build.next;
+    // A body may assume its own signature is well-formed.
+    for &ty in &ins {
+        build.implied(ty);
+    }
+    build.implied(out);
+    let self_outlives = ctxt.declared_self_outlives(owner);
+    for (long, short) in ctxt
+        .declared_outlives(owner)
+        .into_iter()
+        .chain(self_outlives)
+    {
+        build.known.insert((1 + long, 1 + short));
+    }
+    for long in ctxt.declared_static(owner) {
+        build.known.insert((1 + long, STATIC));
+    }
+    if let Some(parent) = ctxt.pkg().def(owner).parent {
+        if let Some(header) = ctxt.impl_trait_ref(parent) {
+            let ty = build.own(header.self_ty);
+            build.implied(ty);
+            for ty in header.substs.tys() {
+                let ty = build.own(ty);
+                build.implied(ty);
+            }
+        }
+    }
+    let mut opaques = Vec::new();
+    opaque_regions(tcx, out, &mut opaques);
+    if let Some(&region) = opaques.first() {
+        build.opaque = Some((owner, region));
+        for &ty in &ins {
+            for long in vars_of(tcx, ty) {
+                build.known.insert((long, region));
+            }
+        }
+    }
+    let universals = build.universals;
+    for v in 1..universals {
+        build.known.insert((STATIC, v));
+    }
+    build.locals.push(out);
+    build.locals.extend(ins);
+    for index in body.arg_count + 1..body.locals.len() {
+        let ty = local_ty(build, Local(index as u32));
+        build.locals.push(ty);
+    }
+}
+
+/// The regions of a `const` or `static` body, whose value is `'static`.
+pub fn check_valued(
+    body: &Body,
+    ctxt: &GlobalCtxt<'_>,
+    owner: DefId,
+    facts: &crate::loans::Closures,
+    sink: &mut shiba_diag::ErrorSink,
+) {
+    let mut build = Build::new(ctxt, body, &facts.summaries, Some(owner));
+    for (index, decl) in body.locals.iter().enumerate() {
+        let ty = if index == 0 {
+            map(
+                ctxt,
+                ctxt.type_of(owner).unwrap_or(decl.ty),
+                Site::Plain,
+                false,
+                &mut |_| infer(STATIC),
+            )
+        } else {
+            local_ty(&mut build, Local(index as u32))
+        };
+        build.locals.push(ty);
+    }
+    build.walk();
+    build.dump();
+    // A constant's borrows are promoted.
+    let loans: FxHashSet<u32> = build.loans.values().copied().collect();
+    let mut graph = build.solve();
+    // A universal named lifetime that must outlive another.
+    for from in 1..build.universals {
+        for (to, span) in graph.reach(from, &|_| false) {
+            if to != from && to < build.universals && !build.known.contains(&(from, to)) {
+                sink.emit(shiba_diag::Diagnostic::error(
+                    shiba_diag::codes::E0805,
+                    span,
+                    format!(
+                        "lifetime may not live long enough: {} must outlive {}",
+                        build.describe(from),
+                        build.describe(to)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    let mut placeholders: Vec<u32> = build.placeholders.iter().copied().collect();
+    placeholders.sort_unstable();
+    for p in placeholders {
+        for (to, span) in graph.reach(p, &|_| false) {
+            if to != p
+                && !build.known.contains(&(p, to))
+                && !loans.contains(&to)
+                && (to == STATIC || build.placeholders.contains(&to) || build.early.contains(&to))
+            {
+                sink.emit(shiba_diag::Diagnostic::error(
+                    shiba_diag::codes::E0805,
+                    span,
+                    format!(
+                        "an elided `&` in a bound is higher-ranked (`for<'x>`): {} cannot be \
+                         required to outlive {}",
+                        build.describe(p),
+                        build.describe(to)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    // A span the checker could not relate is an error, not a pass. This
+    // build and `loans::check`'s are not the same one, so each reports what it
+    // found; the driver drops a report both of them make.
+    for diag in crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps)) {
+        sink.emit(diag);
+    }
+}

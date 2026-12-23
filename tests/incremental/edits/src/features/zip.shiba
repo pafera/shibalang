@@ -1,0 +1,53 @@
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::atomic::Ordering
+use std::sync::sync_channel
+use std::thread
+
+use pkg::http::context::Context
+use pkg::http::request::Request
+use pkg::http::response::Body
+use pkg::http::response::Response
+
+struct Chunks {
+    rx: std::sync::Receiver<String>
+    closed: Arc<AtomicBool>
+}
+
+impl Body for Chunks {
+    fn next_chunk(&mut self) -> Option<String> {
+        match self.rx.recv() {
+            Ok(chunk) => Some(chunk)
+            Err(_) => {
+                self.closed.store(true)
+                None
+            }
+        }
+    }
+}
+
+/// The port's `stream_zip`: a closure `thread::spawn` boxes.
+pub fn stream_zip(context: &Context, request: &mut Request) -> Response {
+    let _ = request
+    let keys = context.store.keys()
+    let (tx, rx) = sync_channel::<String>(2)
+    let closed = Arc::new(AtomicBool::new(false))
+    let _ = thread::spawn(
+        move fn() -> () {
+            for key in keys {
+                let _ = tx.send(format("[{key}]"))
+            }
+        },
+    )
+    let mut response = Response::stream(
+        200,
+        Box::new(
+            Chunks {
+                rx: rx,
+                closed: closed,
+            },
+        ),
+    )
+    response.set_header("Content-Type", "application/zip")
+    response
+}

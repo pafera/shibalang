@@ -1,0 +1,143 @@
+// An impl on a `fn` pointer matches only the region pattern it names.
+// A `for<'x>` pointer (an elided `&` in a `fn` type) is not the instance
+// `fn(&'a str) -> &'a str`, and not `fn(&'static str) -> &'static str`, so an
+// impl for either does not apply — rustc E0599 / a lifetime error.
+fn id<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+trait Tr {
+    fn n(&self) -> usize
+}
+
+// An impl for a lifetime-parameter instance does not match a `for<'x>` value.
+impl<'a> Tr for fn(&'a str) -> &'a str {
+    fn n(&self) -> usize {
+        1
+    }
+}
+
+fn instance_impl_vs_hr() -> usize {
+    let g: fn(&str) -> &str = id
+    Tr::n(&g) //~ E0744 22:5
+}
+
+// Neither does an impl for the `'static` instance.
+trait St {
+    fn m(&self) -> usize
+}
+
+impl St for fn(&'static str) -> &'static str {
+    fn m(&self) -> usize {
+        1
+    }
+}
+
+fn static_impl_method() -> usize {
+    let g: fn(&str) -> &str = id
+    g.m() //~ E0715 38:7
+}
+
+// The same through a `dyn` unsizing obligation.
+fn static_impl_dyn() -> usize {
+    let g: fn(&str) -> &str = id
+    let r: &dyn St = &g //~ E0710 44:22
+    r.m()
+}
+
+// Accepted: an impl written for the `for<'x>` pointer itself.
+trait Hr {
+    fn h(&self) -> usize
+}
+
+impl Hr for fn(&str) -> &str {
+    fn h(&self) -> usize {
+        1
+    }
+}
+
+fn hr_impl_matches_hr() -> usize {
+    let g: fn(&str) -> &str = id
+    g.h()
+}
+
+// Accepted: a `'static` value meets the `'static` impl.
+fn static_value_static_impl() -> usize {
+    let g: fn(&'static str) -> &'static str = id
+    St::m(&g)
+}
+
+// Accepted: an impl on a concrete signature is unaffected.
+trait Inc {
+    fn i(&self) -> usize
+}
+
+impl Inc for fn(i64) -> i64 {
+    fn i(&self) -> usize {
+        1
+    }
+}
+
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn concrete_impl() -> usize {
+    let g: fn(i64) -> i64 = inc
+    g.i()
+}
+
+// `T` would have to be a type naming the pointer's own bound
+// region, which no type can be — rustc "implementation of `Tr` is not general
+// enough". The same impl does apply to an early-bound or concrete instance.
+trait Generic {
+    fn g(&self) -> usize
+}
+
+impl<T> Generic for fn(T) -> T {
+    fn g(&self) -> usize {
+        1
+    }
+}
+
+fn generic_impl_vs_hr() -> usize {
+    let f: fn(&str) -> &str = id
+    Generic::g(&f) //~ E0744 105:5
+}
+
+fn generic_impl_early<'a>(h: fn(&'a str) -> &'a str) -> usize {
+    Generic::g(&h)
+}
+
+fn generic_impl_concrete(h: fn(i64) -> i64) -> usize {
+    Generic::g(&h)
+}
+
+// The impl's `'a` is instantiated to the receiver's, so a receiver whose
+// type names a lifetime the impl's parameter stands for does match — by method
+// call as by path.
+fn instance_impl_method<'a>(h: fn(&'a str) -> &'a str) -> usize {
+    h.n() + Tr::n(&h)
+}
+
+fn instance_impl_through_ref<'a>(h: fn(&'a str) -> &'a str) -> usize {
+    let r = &h
+    r.n() + (&h).n()
+}
+
+fn instance_impl_static_value() -> usize {
+    let h: fn(&'static str) -> &'static str = id
+    h.n()
+}
+
+fn main() {
+    println(
+        "{} {} {} {} {} {}",
+        hr_impl_matches_hr(),
+        static_value_static_impl(),
+        concrete_impl(),
+        instance_impl_method(id),
+        instance_impl_through_ref(id) + instance_impl_static_value(),
+        generic_impl_early(id) + generic_impl_concrete(inc) + generic_impl_vs_hr(),
+    )
+}

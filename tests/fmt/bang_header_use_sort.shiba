@@ -1,0 +1,13 @@
+//! The module header, two lines of it
+//! that end here.
+//!
+//! A second paragraph.
+use pkg::util::x
+use std::collections::HashMap
+// about the set
+use std::collections::HashSet
+
+fn main() {
+    let _ = x()
+    let _: HashMap<i32, HashSet<i32>> = HashMap::new()
+}

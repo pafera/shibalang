@@ -1,0 +1,37 @@
+//! stdout:
+//! 42
+//! 211
+//! <5>
+//! each 7
+//! exit: 0
+fn apply(f: impl Fn(i32) -> i32, x: i32) -> i32 {
+    f(x)
+}
+
+fn both(f: impl Fn(i32) -> i32, g: impl Fn(i32) -> i32) -> i32 {
+    f(1) + g(2)
+}
+
+fn show(value: impl Display) -> String {
+    format("<{value}>")
+}
+
+struct Counter {
+    n: i32
+}
+
+impl Counter {
+    fn each(&self, f: impl Fn(i32)) {
+        f(self.n)
+    }
+}
+
+fn main() {
+    let k = 10
+    println("{}", apply(fn(x: i32) -> i32 { x * 2 }, 21))
+    let add = fn(x: i32) -> i32 { x + k }
+    println("{}", both(add, fn(x: i32) -> i32 { x * 100 }))
+    println(show(5))
+    let c = Counter { n: 7 }
+    c.each(fn(n: i32) { println("each {n}") })
+}

@@ -1,0 +1,16 @@
+#[bench]
+fn adding(b: &mut Bencher) {
+    b.iter(fn() -> i64 {
+        black_box(1) + 1
+    })
+}
+
+#[bench]
+fn boxing(b: &mut Bencher) {
+    b.iter(fn() -> i64 {
+        black_box(2) * 2
+    })
+}
+
+fn main() {
+}

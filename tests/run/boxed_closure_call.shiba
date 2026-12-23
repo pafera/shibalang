@@ -1,0 +1,151 @@
+//! stdout:
+//! drop 1
+//! 10
+//! 2
+//! drop 3
+//! 3
+//! 5
+//! 4
+//! 5
+//! 12
+//! 7 x 5
+//! drop 8
+//! 8
+//! 9 8
+//! drop 10
+//! 1
+//! 2
+//! 3
+//! 2
+//! 4
+//! 2
+//! 2
+//! drop 5
+//! drop 4
+//! drop 2
+// A closure, or a callable of a parameter's type, held by `Box`/`Rc`/`Arc` is callable.
+use std::rc::Rc
+use std::sync::Arc
+
+struct D { n: i64 }
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn once<F>(f: Box<F>) -> i64 where F: FnOnce() -> i64 {
+    f()
+}
+
+fn once2<F>(f: Box<Box<F>>) -> i64 where F: FnOnce() -> i64 {
+    f()
+}
+
+fn nested_fn<F>(f: Arc<F>) -> Box<dyn Fn() -> i64> where F: Fn() -> i64 + 'static {
+    Box::new(move fn() { f() })
+}
+
+fn nested_once<F>(f: Box<F>) -> i64 where F: FnOnce() -> i64 {
+    let g = move fn() { f() }
+    g()
+}
+
+fn refb<F>(f: &&Rc<Box<F>>) -> i64 where F: Fn() -> i64 {
+    f()
+}
+
+fn pass(f: impl Fn() -> i64) -> i64 {
+    let b = Rc::new(f)
+    b() + (&b)()
+}
+
+fn mk(n: i64) -> impl Fn() -> i64 {
+    move fn() { n }
+}
+
+fn lend<'a>(s: &'a str) -> &'a str {
+    let f = Box::new(fn() -> &'a str { s })
+    f()
+}
+
+fn tmp() -> i64 {
+    Box::new(fn(x: i64) { x + 1 })(4)
+}
+
+fn tmp1(d: D) -> i64 {
+    Rc::new(move fn() { d.n })()
+}
+
+struct H<F, G> {
+    f: Box<F>
+    v: Vec<Rc<G>>
+}
+
+fn main() {
+    let a = D { n: 1 }
+    println(
+        "{}",
+        once(
+            Box::new(
+                move fn() {
+                    drop(a)
+                    10
+                },
+            ),
+        ),
+    )
+    let b = D { n: 2 }
+    println("{}", once(Box::new(move fn() { b.n })))
+    let c = D { n: 3 }
+    println(
+        "{}",
+        once2(
+            Box::new(
+                Box::new(
+                    move fn() {
+                        let k = c
+                        k.n
+                    },
+                ),
+            ),
+        ),
+    )
+    println("{}", nested_fn(Arc::new(fn() { 5 }))())
+    let e = D { n: 4 }
+    println("{}", nested_once(Box::new(move fn() { e.n })))
+    let f = D { n: 5 }
+    println("{}", refb(&&Rc::new(Box::new(move fn() { f.n }))))
+    println("{}", pass(mk(6)))
+    let o = Rc::new(mk(7))
+    println("{} {} {}", o(), lend("x"), tmp())
+    println("{}", tmp1(D { n: 8 }))
+    let h = H { f: Box::new(fn() { 9 }), v: vec![Rc::new(fn() { 8 })] }
+    println("{} {}", (h.f)(), h.v[0]())
+    let un: Box<_> = Box::new(move fn() { D { n: 10 } })
+    drop(un())
+    let fs = [Box::new(mk(1)), Box::new(mk(2))]
+    for f in &fs {
+        println("{}", f())
+    }
+    let opt = Some(Box::new(mk(3)))
+    if let Some(f) = &opt {
+        println("{}", f())
+    }
+    let z = Box::new(inc)
+    println("{}", z(1))
+    println("{}", generic(Box::new(inc)) + generic(Box::new(&inc)))
+    let q: fn(i64) -> i64 = inc
+    println("{}", generic(Box::new(q)))
+    let dd: Box<dyn Fn(i64) -> i64> = Box::new(inc)
+    println("{}", generic(Box::new(dd)))
+}
+
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn generic<F>(f: Box<F>) -> i64 where F: Fn(i64) -> i64 {
+    f(1)
+}

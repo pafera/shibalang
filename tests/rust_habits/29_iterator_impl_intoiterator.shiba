@@ -1,0 +1,27 @@
+//! stdout:
+//! 2
+//! 3
+//! 12
+//! exit: 0
+
+struct Count {
+    n: u32,
+}
+impl Iterator for Count {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.n < 3 {
+            self.n += 1;
+            Some(self.n)
+        } else {
+            None
+        }
+    }
+}
+fn main() {
+    let s: u32 = Count { n: 0 }.map(|x| x * 2).sum();
+    for x in (Count { n: 1 }) {
+        println!("{}", x);
+    }
+    println!("{}", s);
+}

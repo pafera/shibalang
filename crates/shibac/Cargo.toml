@@ -1,0 +1,53 @@
+[package]
+name = "shibac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "shibac"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+# Emit code through LLVM (`[profile.<name>] backend = "llvm"`). On by
+# default: a release build needs it. Without LLVM 23.1 installed, build
+# with `--no-default-features` (`--release` is then `E1018` unless the profile
+# says `backend = "cranelift"`).
+default = ["llvm"]
+llvm = ["shiba_driver/llvm"]
+
+[dependencies]
+clap.workspace = true
+object.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+shiba_ast.workspace = true
+shiba_diag.workspace = true
+shiba_driver.workspace = true
+shiba_fmt.workspace = true
+shiba_lexer.workspace = true
+shiba_link.workspace = true
+shiba_parser.workspace = true
+shiba_pkg.workspace = true
+shiba_resolve.workspace = true
+shiba_rsimport.workspace = true
+shiba_span.workspace = true
+target-lexicon.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+shiba_eval.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "main"
+path = "tests/main.rs"

@@ -1,0 +1,158 @@
+//! Live enumeration on the host running the tests, plus headless tests of the
+//! decode, sort/dedup and capacity-retry loop over synthetic buffers. Off
+//! macOS (or without AppKit) the live calls are `Unavailable` and there is
+//! nothing to assert; on a Mac both lists must come back real.
+use std::cell::Cell
+
+use pkg::FontsError
+
+fn assert_sorted_unique(names: &[String]) {
+    for i in 1..names.len() {
+        assert(names[i - 1] < names[i], "names are not strictly sorted and deduplicated")
+    }
+}
+
+// The module is named `tests` by its file; the helpers below are what the
+// headless tests in it call (the tls package's pattern).
+#[test]
+fn families_enumerate_sorted_and_unique() {
+    match pkg::families() {
+        Err(FontsError::Unavailable(msg)) => println("skipped: {msg}")
+        Err(e) => {
+            println("families() failed: {e}")
+            panic("families() failed")
+        }
+        Ok(names) => {
+            assert(!names.is_empty(), "no font families enumerated")
+            assert_sorted_unique(&names)
+        }
+    }
+}
+
+#[test]
+fn monospace_families_are_a_sorted_subset_of_families() {
+    let mono = match pkg::monospace_families() {
+        Err(FontsError::Unavailable(msg)) => {
+            println("skipped: {msg}")
+            return
+        }
+        Err(e) => {
+            println("monospace_families() failed: {e}")
+            panic("monospace_families() failed")
+        }
+        Ok(names) => names
+    }
+    assert(!mono.is_empty(), "no monospace families enumerated")
+    assert_sorted_unique(&mono)
+    let all = pkg::families().unwrap()
+    let mut missing = false
+    for family in mono.iter() {
+        let mut present = false
+        for f in all.iter() {
+            if f == family {
+                present = true
+            }
+        }
+        if !present {
+            missing = true
+        }
+    }
+    assert(!missing, "a monospace family is missing from families()")
+    // Menlo and Monaco come with macOS; Courier and SF Mono are not always
+    // family names.
+    let known = ["Menlo", "Courier", "Monaco", "SF Mono"]
+    let mut any_known = false
+    for family in mono.iter() {
+        for k in known.iter() {
+            if family.as_str() == *k {
+                any_known = true
+            }
+        }
+    }
+    assert(any_known, "no known monospace family (Menlo, Courier, Monaco, SF Mono) enumerated")
+}
+
+#[test]
+fn decode_packed_names() {
+    let d = pkg::decode_names_for_tests
+    assert_eq(
+        d("Menlo\0Courier New\0".as_bytes()),
+        vec!["Menlo".to_string(), "Courier New".to_string()],
+    )
+    assert_eq(d("".as_bytes()), Vec::<String>::new())
+    assert_eq(d("\0\0".as_bytes()), Vec::<String>::new())
+    assert_eq(d("A\0\0B\0".as_bytes()), vec!["A".to_string(), "B".to_string()])
+    assert_eq(d("Menlo".as_bytes()), vec!["Menlo".to_string()])
+}
+
+#[test]
+fn decode_keeps_utf8_and_replaces_bad_bytes() {
+    let d = pkg::decode_names_for_tests
+    assert_eq(d("caf\u{e9}\0".as_bytes()), vec!["caf\u{e9}".to_string()])
+    assert_eq(d(&[0xff, 0]), vec!["\u{fffd}".to_string()])
+}
+
+#[test]
+fn sorted_deduped_sorts_and_dedupes() {
+    // Monaco has no fixed-pitch face on some machines, so the live lists may
+    // not give sorted_deduped duplicates in this shape; test it with made-up data.
+    let sorted = pkg::sorted_deduped_for_tests(
+        vec![
+            "Menlo".to_string(),
+            "Courier New".to_string(),
+            "Menlo".to_string(),
+            "Andale Mono".to_string(),
+            "Courier New".to_string(),
+        ],
+    )
+    assert_eq(
+        sorted,
+        vec!["Andale Mono".to_string(), "Courier New".to_string(), "Menlo".to_string()],
+    )
+    assert_eq(pkg::sorted_deduped_for_tests(Vec::new()), Vec::<String>::new())
+}
+
+#[test]
+fn capacity_retry_grows_until_the_buffer_fits() {
+    // The shim protocol: report the full packed length, copy nothing while
+    // `cap` is too small. The live lists are smaller than START_CAP on a
+    // typical machine, so drive the grow-and-retry branch over a fake fetch
+    // starting from a 1-byte capacity.
+    let packed: Vec<u8> = "Menlo\0Courier New\0Menlo\0".as_bytes().to_vec()
+    let full = i32::saturating_from(packed.len())
+    let calls = Cell::new(0)
+    let fetch = fn(cap: usize) -> (i32, Vec<u8>, i32, Vec<u8>) {
+        calls.set(calls.get() + 1)
+        let mut out = vec![0u8; cap]
+        if cap < packed.len() {
+            return (0, out, full, vec![0u8; 512])
+        }
+        for (i, b) in packed.iter().enumerate() {
+            out[i] = *b
+        }
+        (0, out, full, vec![0u8; 512])
+    }
+    let names = pkg::list_with_for_tests(fetch, 1).unwrap()
+    assert_eq(names, vec!["Courier New".to_string(), "Menlo".to_string()])
+    assert_eq(calls.get(), 2)
+}
+
+#[test]
+fn capacity_retry_propagates_shim_errors() {
+    let fetch = fn(_cap: usize) -> (i32, Vec<u8>, i32, Vec<u8>) {
+        (3, Vec::new(), 0, "no AppKit here\0".as_bytes().to_vec())
+    }
+    match pkg::list_with_for_tests(fetch, 1) {
+        Err(FontsError::Unavailable(msg)) => assert_eq(msg, "no AppKit here".to_string())
+        _ => panic("expected Unavailable")
+    }
+}
+
+#[test]
+fn error_display_is_readable() {
+    assert_eq(
+        FontsError::Unavailable("no AppKit".to_string()).to_string(),
+        "fonts unavailable: no AppKit".to_string(),
+    )
+    assert_eq(FontsError::Other("boom".to_string()).to_string(), "fonts error: boom".to_string())
+}

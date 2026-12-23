@@ -1,0 +1,7 @@
+//! `#[derive(Nope)]` names no trait.
+
+//~ E0501 4:17
+#[derive(Debug, Nope)]
+struct Point {
+    x: i32
+}

@@ -1,0 +1,23 @@
+//! stdout:
+//! 1
+//! 1
+// A `static LazyLock<T>` derefs to `T`, forcing it on first use, so `T`'s
+// methods are called directly and no `force()` is needed.
+use std::collections::Map
+use std::sync::LazyLock
+use std::sync::Mutex
+
+fn make() -> Mutex<Map<String, i64>> {
+    Mutex::new(Map::new())
+}
+
+static USED: LazyLock<Mutex<Map<String, i64>>> = LazyLock::new(make)
+
+fn main() {
+    {
+        let mut guard = USED.lock()
+        guard.insert(String::from("a"), 1)
+        println("{}", guard.len())
+    }
+    println("{}", USED.lock().len())
+}

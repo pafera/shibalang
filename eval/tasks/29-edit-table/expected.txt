@@ -1,0 +1,6 @@
+bob 100
+alice 91
+dave 91
+carol 78
+total 360
+rows 4

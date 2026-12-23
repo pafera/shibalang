@@ -1,0 +1,6 @@
+//! stdout:
+//! exit: 134
+fn main() {
+    let text = String::from("é")
+    println("{}", &text[1..]) //~ P0006
+}

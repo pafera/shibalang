@@ -1,0 +1,10 @@
+//! stdout:
+//! 1
+//! exit: 0
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+static N: AtomicUsize = AtomicUsize::new(0);
+fn main() {
+    N.fetch_add(1, Ordering::SeqCst);
+    println!("{}", N.load(Ordering::Relaxed));
+}

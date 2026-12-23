@@ -1,0 +1,82 @@
+//! windows: skip creates a symlink, which needs Developer Mode or privilege on Windows (also Unix modes/errnos)
+//! stdout:
+//! clone ok
+//! bytes equal true
+//! link is link true
+//! write apart true
+//! again AlreadyExists
+//! missing NotFound
+//! exit: 0
+// `clone_tree` clones a tree copy-on-write, or answers `false` without
+// creating anything on a system that cannot clone. Both branches print the
+// same lines, so the fixture is the same program everywhere; on macOS `/tmp`
+// is APFS, so a `false` there is a bug and fails the run.
+
+use std::env
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let base = env::temp_dir().join(format("shiba_clone_{stamp}").as_str())
+    fs::create_dir(base.as_path()).unwrap()
+    let src = base.join("src")
+    fs::create_dir(src.as_path()).unwrap()
+    fs::write(src.join("a.txt").as_path(), "alpha").unwrap()
+    fs::create_dir(src.join("sub").as_path()).unwrap()
+    let blob = vec![7u8; 65536]
+    fs::write(src.join("sub").join("b.bin").as_path(), blob.as_slice()).unwrap()
+    fs::symlink("a.txt", src.join("link").as_path()).unwrap()
+    let dst = base.join("dst")
+    let cloned = fs::clone_tree(src.as_path(), dst.as_path()).unwrap()
+    println("clone ok")
+    if cloned {
+        // Cloned: every file holds its source's bytes, and a link came across
+        // as the link itself rather than as what it names.
+        let left = fs::read(src.join("a.txt").as_path()).unwrap()
+        let right = fs::read(dst.join("a.txt").as_path()).unwrap()
+        let inner = fs::read(dst.join("sub").join("b.bin").as_path()).unwrap()
+        println(
+            "bytes equal {}",
+            left == right && inner == blob && inner.len() == 65536,
+        )
+        let link = dst.join("link")
+        let found = fs::symlink_metadata(link.as_path()).unwrap()
+        let target = fs::read_link(link.as_path()).unwrap()
+        println(
+            "link is link {}",
+            found.is_symlink() && target.as_str() == "a.txt",
+        )
+        // The clone shares storage only until one of them changes.
+        fs::write(dst.join("a.txt").as_path(), "changed").unwrap()
+        println("write apart {}", fs::read(src.join("a.txt").as_path()).unwrap() == left)
+        match fs::clone_tree(src.as_path(), dst.as_path()) {
+            Ok(_) => {
+                println("again cloned")
+            }
+            Err(error) => {
+                println("again {:?}", error.kind())
+            }
+        }
+        match fs::clone_tree(base.join("gone").as_path(), base.join("nope").as_path()) {
+            Ok(_) => {
+                println("missing cloned")
+            }
+            Err(error) => {
+                println("missing {:?}", error.kind())
+            }
+        }
+    } else {
+        // Not cloned: nothing was created, so the caller copies instead.
+        println("bytes equal {}", fs::symlink_metadata(dst.as_path()).is_err())
+        println("link is link true")
+        println("write apart true")
+        println("again AlreadyExists")
+        println("missing NotFound")
+    }
+    // macOS `/tmp` is APFS: a silent `false` there is a bug, not a fallback.
+    if std::env::consts::OS == "macos" {
+        assert(cloned, "macOS /tmp is APFS, so clonefile must have cloned")
+    }
+    fs::remove_dir_all(base.as_path()).unwrap()
+}

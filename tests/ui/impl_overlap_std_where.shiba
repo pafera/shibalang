@@ -1,0 +1,36 @@
+// A std impl's `where` clause is part of the overlap test. rustc
+// accepts `Clone for Box<S>` when `S` is not `Clone` (std's blanket needs
+// `S: Clone`) and `Into<D> for S` when there is no `From<S> for D`; it
+// rejects both when the bound holds (E0119, shibac E0119).
+struct S {
+    x: i32
+}
+
+struct D {
+    y: i32
+}
+
+impl Clone for Box<S> {
+    fn clone(&self) -> Self {
+        Box::new(S { x: self.x })
+    }
+}
+
+impl Into<D> for S {
+    fn into(self) -> D {
+        D { y: self.x }
+    }
+}
+
+// Accepted: `S: Clone` fails, so std's `impl<T> Clone for Vec<T>`
+// (`where T: Clone`) does not overlap either -- but rustc rejects this as
+// an orphan (E0117) because `Vec` is foreign, and
+// shibac reports the same code.
+impl Clone for Vec<S> {
+//~ E0117 29:1
+    fn clone(&self) -> Self {
+        Vec::new()
+    }
+}
+
+fn main() {}

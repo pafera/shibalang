@@ -1,0 +1,60 @@
+// What a block declares is in scope only in it, and sees no outer local or parameter.
+fn a<T>(t: T) {
+    struct S { t: T }
+//~ E0409 3:19
+}
+fn b() {
+    struct D { n: i64 }
+    struct D { m: i64 }
+//~ E0404 8:5
+}
+fn c() {
+    {
+        struct In { n: i64 }
+    }
+    let x = In { n: 1 }
+//~ E0409 15:13
+}
+fn d() -> i64 {
+    let n = 4
+    struct U {}
+    impl U { fn f(&self) -> i64 { n } }
+//~ E0409 21:35
+    U {}.f()
+}
+fn e() {
+    struct V { n: i64 }
+    let v = V { m: 1 }
+//~ E0720 27:13
+//~ fix: , n: todo()
+//~ E0721 27:17
+    let w: Vv = 3
+//~ E0409 31:12
+    let h = HashMap::new()
+//~ E0409 33:13
+    missing()
+//~ E0409 35:5
+}
+mod m {
+    pub fn f() {
+        mod z {
+            struct Priv { pub n: i64 }
+
+            pub struct Q { n: i64 }
+        }
+        let p = z::Priv { n: 1 }
+//~ E0407 45:20
+        let q = z::Q { n: 1 }
+//~ E0407 47:24
+    }
+}
+
+fn g() {
+    use std::nope::X
+//~ E0405 53:5
+    struct S2 {}
+    let s = m::S2 {}
+//~ E0409 56:16
+}
+
+fn main() {}

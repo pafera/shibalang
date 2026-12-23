@@ -1,0 +1,36 @@
+fn main() {
+    let mut text = String::new()
+    let mut seed: i64 = 7
+    for i in 0..20000000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let length = seed / 65536 % 8
+        for j in 0..length {
+            let letter = seed / (j + 1) % 26
+            if letter == 0 {
+                text.push_str("a")
+            } else if letter == 1 {
+                text.push_str("b")
+            } else if letter == 2 {
+                text.push_str("c")
+            } else if letter == 3 {
+                text.push_str("d")
+            } else if letter == 4 {
+                text.push_str("e")
+            } else {
+                text.push_str("f")
+            }
+        }
+        text.push_str(" ")
+    }
+    let mut words = 0
+    let mut letters = 0
+    let mut longest = 0
+    for word in text.split_whitespace() {
+        words += 1
+        letters += word.len()
+        if word.len() > longest {
+            longest = word.len()
+        }
+    }
+    println("words {words} letters {letters} longest {longest}")
+}

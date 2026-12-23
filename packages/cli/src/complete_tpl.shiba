@@ -1,0 +1,103 @@
+//! Completion script templates, as `clap_complete` 4 writes them; `@NAME@` etc. are filled in by `complete`.
+pub const BASH: &'static str = "_@FN@() {
+    local i cur prev opts cmd
+    COMPREPLY=()
+    if [[ \"${BASH_VERSINFO[0]}\" -ge 4 ]]; then
+        cur=\"$2\"
+    else
+        cur=\"${COMP_WORDS[COMP_CWORD]}\"
+    fi
+    prev=\"$3\"
+    cmd=\"\"
+    opts=\"\"
+
+    for i in \"${COMP_WORDS[@]:0:COMP_CWORD}\"
+    do
+        case \"${cmd},${i}\" in
+            \",$1\")
+                cmd=\"@FN@\"
+                ;;
+            *)
+                ;;
+        esac
+    done
+
+    case \"${cmd}\" in
+        @FN@)
+            opts=\"@OPTS@\"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
+                COMPREPLY=( $(compgen -W \"${opts}\" -- \"${cur}\") )
+                return 0
+            fi
+            case \"${prev}\" in@DETAILS@
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W \"${opts}\" -- \"${cur}\") )
+            return 0
+            ;;
+    esac
+}
+
+if [[ \"${BASH_VERSINFO[0]}\" -eq 4 && \"${BASH_VERSINFO[1]}\" -ge 4 || \"${BASH_VERSINFO[0]}\" -gt 4 ]]; then
+    complete -F _@FN@ -o nosort -o bashdefault -o default @NAME@
+else
+    complete -F _@FN@ -o bashdefault -o default @NAME@
+fi
+"
+
+pub const ZSH: &'static str = "#compdef @NAME@\n\nautoload -U is-at-least\n\n_@NAME@() {\n    typeset -A opt_args\n    typeset -a _arguments_options\n    local ret=1\n\n    if is-at-least 5.2; then\n        _arguments_options=(-s -S -C)\n    else\n        _arguments_options=(-s -C)\n    fi\n\n    local context curcontext=\"$curcontext\" state line\n    _arguments \"${_arguments_options[@]}\" : \\\n@ARGS@&& ret=0\n}\n\n(( $+functions[_@NAME@_commands] )) ||\n_@NAME@_commands() {\n    local commands; commands=()\n    _describe -t commands '@NAME@ commands' commands \"$@\"\n}\n\nif [ \"$funcstack[1]\" = \"_@NAME@\" ]; then\n    _@NAME@ \"$@\"\nelse\n    compdef _@NAME@ @NAME@\nfi\n"
+
+pub const ELVISH: &'static str = "
+use builtin;
+use str;
+
+set edit:completion:arg-completer[@NAME@] = {|@words|
+    fn spaces {|n|
+        builtin:repeat $n ' ' | str:join ''
+    }
+    fn cand {|text desc|
+        edit:complex-candidate $text &display=$text' '(spaces (- 14 (wcswidth $text)))$desc
+    }
+    var command = '@NAME@'
+    for word $words[1..-1] {
+        if (str:has-prefix $word '-') {
+            break
+        }
+        set command = $command';'$word
+    }
+    var completions = [@CASES@
+    ]
+    $completions[$command]
+}
+"
+
+pub const POWERSHELL: &'static str = "
+using namespace System.Management.Automation
+using namespace System.Management.Automation.Language
+
+Register-ArgumentCompleter -Native -CommandName '@NAME@' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+
+    $commandElements = $commandAst.CommandElements
+    $command = @(
+        '@NAME@'
+        for ($i = 1; $i -lt $commandElements.Count; $i++) {
+            $element = $commandElements[$i]
+            if ($element -isnot [StringConstantExpressionAst] -or
+                $element.StringConstantType -ne [StringConstantType]::BareWord -or
+                $element.Value.StartsWith('-') -or
+                $element.Value -eq $wordToComplete) {
+                break
+        }
+        $element.Value
+    }) -join ';'
+
+    $completions = @(switch ($command) {@CASES@
+    })
+
+    $completions.Where{ $_.CompletionText -like \"$wordToComplete*\" } |
+        Sort-Object -Property ListItemText
+}
+"

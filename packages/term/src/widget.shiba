@@ -1,0 +1,22 @@
+//! The `Widget` trait.
+//!
+//! ratatui's trait takes `self`, because it also implements the trait for `&W`
+//! so a caller can draw a widget without giving it up. shiba has no
+//! impl-for-reference, so this one trait takes `&self` and serves both uses —
+//! a widget is cheap to clone when a caller really does need it back.
+use pkg::buffer::Buffer
+use pkg::layout::Rect
+
+/// Something that draws itself into an area of a buffer.
+pub trait Widget {
+    /// Draw into `area`. The area may run past the buffer's edge; an
+    /// implementation clips, because a layout can hand a widget a rect that
+    /// the buffer does not cover.
+    fn render(&self, area: Rect, buf: &mut Buffer)
+}
+
+/// Something that draws itself using a selection the caller keeps.
+pub trait StatefulWidget<S> {
+    /// Draw into `area`, reading and updating `state`.
+    fn render_stateful(&self, area: Rect, buf: &mut Buffer, state: &mut S)
+}

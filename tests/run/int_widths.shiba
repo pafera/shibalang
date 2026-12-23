@@ -1,0 +1,18 @@
+//! stdout:
+//! 255
+//! -300 5
+//! 4000000000
+//! 9000000000
+//! exit: 0
+fn main() {
+    let x: u8 = 200
+    let y: u8 = 55
+    println("{}", x + y)
+    let t: i16 = -300
+    let s: usize = 5
+    println("{t} {s}")
+    let n: u32 = 4000000000
+    println("{n}")
+    let big: i64 = 9000000000
+    println("{big}")
+}

@@ -1,0 +1,31 @@
+use std::vec::Vec
+
+struct S {
+    text: String
+}
+
+impl S {
+    // Elided lifetimes are distinct: `out` cannot hold a borrow of `self`.
+    fn keep(&self, out: &mut Vec<&str>) {
+        out.push(&self.text) //~ E0805 10:9
+    }
+}
+
+fn keep_ref(s: &str, out: &mut Vec<&str>) {
+    out.push(s) //~ E0805 15:5
+}
+
+// Named: the call ties `refs` to `s`.
+fn keep_named<'a>(s: &'a S, out: &mut Vec<&'a str>) {
+    out.push(&s.text)
+}
+
+fn named_then_drop() {
+    let mut refs: Vec<&str> = Vec::new()
+    let s = S { text: "abc".to_string() }
+    keep_named(&s, &mut refs)
+    drop(s) //~ E0804 27:5
+    println("{}", refs[0])
+}
+
+fn main() {}

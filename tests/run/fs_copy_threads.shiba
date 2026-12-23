@@ -1,0 +1,42 @@
+//! stdout:
+//! copies 8 true
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// Two threads copying at once must not share a buffer: each 1 MiB copy holds
+// exactly its own source's bytes.
+
+use std::env
+use std::fs
+use std::thread
+use std::time::SystemTime
+use std::vec::Vec
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_fs_copy_threads_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    let mut handles = Vec::new()
+    for i in 0..8 {
+        let source = root.join(format("src{i}").as_str())
+        let target = root.join(format("dst{i}").as_str())
+        let bytes = vec![(i + 65) as u8; 1048576]
+        fs::write(source.as_path(), bytes.as_slice()).unwrap()
+        handles.push(thread::spawn(move fn() -> bool {
+            let mut same = true
+            for round in 0..4 {
+                let count = fs::copy(source.as_path(), target.as_path()).unwrap()
+                let back = fs::read(target.as_path()).unwrap()
+                same = same && count == 1048576 && back == bytes
+            }
+            same
+        }))
+    }
+    let mut all = true
+    let mut joined = 0
+    for handle in handles {
+        all = handle.join().unwrap() && all
+        joined = joined + 1
+    }
+    println("copies {joined} {all}")
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

@@ -1,0 +1,144 @@
+use std::cmp::PartialEq
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::intrinsics
+use std::libc
+use std::mem::size_of
+
+/// The null pointer.
+pub const fn null<T>() -> *const T {
+    0 as *const T
+}
+
+/// The null mutable pointer.
+pub const fn null_mut<T>() -> *mut T {
+    0 as *mut T
+}
+
+/// The value `source` points at.
+pub unsafe fn read<T>(source: *const T) -> T {
+    unsafe {
+        intrinsics::ptr_read(source)
+    }
+}
+
+/// Write `value` where `destination` points.
+pub unsafe fn write<T>(destination: *mut T, value: T) {
+    unsafe {
+        intrinsics::ptr_write(destination, value)
+    }
+}
+
+/// Copy `count` values from `source` to `destination`, which may overlap.
+pub unsafe fn copy<T>(source: *const T, destination: *mut T, count: usize) {
+    let _copied = unsafe {
+        libc::memmove(destination as *mut u8, source as *const u8, count * size_of::<T>())
+    }
+}
+
+/// Copy `count` values from `source` to `destination`, which may not overlap.
+pub unsafe fn copy_nonoverlapping<T>(source: *const T, destination: *mut T, count: usize) {
+    let _copied = unsafe {
+        libc::memcpy(destination as *mut u8, source as *const u8, count * size_of::<T>())
+    }
+}
+
+/// Run the `Drop` impl of the value `pointer` points at.
+pub unsafe fn drop_in_place<T>(pointer: *mut T) where T: ?Sized {
+    unsafe {
+        intrinsics::drop_in_place(pointer)
+    }
+}
+
+impl<T> *const T {
+    /// Whether the pointer is null.
+    pub fn is_null(self) -> bool {
+        self as usize == 0
+    }
+    /// The pointer `count` values on.
+    pub fn add(self, count: usize) -> *const T {
+        unsafe {
+            intrinsics::ptr_offset(self, count as isize)
+        }
+    }
+    /// The pointer `count` values back.
+    pub fn sub(self, count: usize) -> *const T {
+        unsafe {
+            intrinsics::ptr_offset(self, 0 - count as isize)
+        }
+    }
+    /// The pointer `count` values on (back when negative).
+    pub fn offset(self, count: isize) -> *const T {
+        unsafe {
+            intrinsics::ptr_offset(self, count)
+        }
+    }
+    /// The value pointed at; [`read`] says what the pointer must be.
+    pub unsafe fn read(self) -> T {
+        unsafe {
+            intrinsics::ptr_read(self)
+        }
+    }
+}
+
+impl<T> *mut T {
+    /// Whether the pointer is null.
+    pub fn is_null(self) -> bool {
+        self as usize == 0
+    }
+    /// The pointer `count` values on.
+    pub fn add(self, count: usize) -> *mut T {
+        unsafe {
+            intrinsics::ptr_offset(self as *const T, count as isize) as *mut T
+        }
+    }
+    /// The pointer `count` values back.
+    pub fn sub(self, count: usize) -> *mut T {
+        unsafe {
+            intrinsics::ptr_offset(self as *const T, 0 - count as isize) as *mut T
+        }
+    }
+    /// The pointer `count` values on (back when negative).
+    pub fn offset(self, count: isize) -> *mut T {
+        unsafe {
+            intrinsics::ptr_offset(self as *const T, count) as *mut T
+        }
+    }
+    /// The value pointed at; [`read`] says what the pointer must be.
+    pub unsafe fn read(self) -> T {
+        unsafe {
+            intrinsics::ptr_read(self as *const T)
+        }
+    }
+    /// Write `value` where the pointer points; [`write`] says what the
+    /// pointer must be.
+    pub unsafe fn write(self, value: T) {
+        unsafe {
+            intrinsics::ptr_write(self, value)
+        }
+    }
+}
+
+impl<T> PartialEq<*const T> for *const T {
+    fn eq(&self, other: &*const T) -> bool {
+        *self as usize == *other as usize
+    }
+}
+
+impl<T> PartialEq<*mut T> for *mut T {
+    fn eq(&self, other: &*mut T) -> bool {
+        *self as usize == *other as usize
+    }
+}
+
+impl<T> Debug for *const T {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:#x}", *self as usize))
+    }
+}
+
+impl<T> Debug for *mut T {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("{:#x}", *self as usize))
+    }
+}

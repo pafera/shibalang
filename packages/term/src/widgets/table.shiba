@@ -1,0 +1,266 @@
+//! The `Table` widget and its rows.
+//!
+//! A table has a header row, body rows and a highlighted selection. Columns
+//! have fixed widths. The spacing rule is ratatui's — a table puts
+//! one blank column between each pair, and that blank is taken out of the area
+//! before the widths are solved.
+use std::option::Option
+use std::vec::Vec
+
+use pkg::buffer::Buffer
+use pkg::layout::Constraint
+use pkg::layout::Layout
+use pkg::layout::Rect
+use pkg::style::Style
+use pkg::text_span::Text
+use pkg::widget::Widget
+use pkg::widgets::block::Block
+use pkg::widgets::list::render_text
+
+/// One row of a table: one cell per column, with a style and a height.
+#[derive(Clone, Debug)]
+pub struct Row {
+    cells: Vec<Text>
+    style: Style
+    height: u16
+}
+
+impl Row {
+    /// A row holding `cells`, one per column.
+    pub fn new<T>(cells: Vec<T>) -> Row where T: Into<Text> {
+        let mut converted: Vec<Text> = Vec::with_capacity(cells.len())
+        for cell in cells {
+            converted.push(cell.into())
+        }
+        Row {
+            cells: converted,
+            style: Style::new(),
+            height: 1,
+        }
+    }
+    /// The same row in `style`.
+    pub fn style(mut self, style: Style) -> Row {
+        self.style = style
+        self
+    }
+    /// The same row taking `height` rows.
+    pub fn height(mut self, height: u16) -> Row {
+        self.height = height
+        self
+    }
+    /// How many rows this row takes.
+    pub fn row_height(&self) -> u16 {
+        self.height
+    }
+    /// The cells.
+    pub fn cells(&self) -> &Vec<Text> {
+        &self.cells
+    }
+}
+
+/// Which row is selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TableState {
+    /// The selected row index, `None` when nothing is selected.
+    pub selected: Option<usize>
+}
+
+impl TableState {
+    /// A state with nothing selected.
+    pub fn new() -> TableState {
+        TableState { selected: None }
+    }
+    /// The same state selecting `selected`.
+    pub fn with_selected(mut self, selected: Option<usize>) -> TableState {
+        self.selected = selected
+        self
+    }
+    /// The selected index.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+    /// Select `index`.
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index
+    }
+}
+
+/// A grid of rows under an optional header.
+#[derive(Clone, Debug)]
+pub struct Table {
+    rows: Vec<Row>
+    header: Option<Row>
+    widths: Vec<Constraint>
+    block: Option<Block>
+    style: Style
+    row_highlight_style: Style
+    /// Blank columns between columns; ratatui's default is 1.
+    column_spacing: u16
+}
+
+impl Table {
+    /// A table of `rows` with `widths` per column.
+    pub fn new(rows: Vec<Row>, widths: Vec<Constraint>) -> Table {
+        Table {
+            rows,
+            header: None,
+            widths,
+            block: None,
+            style: Style::new(),
+            row_highlight_style: Style::new(),
+            column_spacing: 1,
+        }
+    }
+    /// The same table with `header` above the rows.
+    pub fn header(mut self, header: Row) -> Table {
+        self.header = Some(header)
+        self
+    }
+    /// The same table framed by `block`.
+    pub fn block(mut self, block: Block) -> Table {
+        self.block = Some(block)
+        self
+    }
+    /// The same table in `style`.
+    pub fn style(mut self, style: Style) -> Table {
+        self.style = style
+        self
+    }
+    /// The same table drawing its selected row in `style`.
+    pub fn row_highlight_style(mut self, style: Style) -> Table {
+        self.row_highlight_style = style
+        self
+    }
+    /// The same table with `spacing` blank columns between columns.
+    pub fn column_spacing(mut self, spacing: u16) -> Table {
+        self.column_spacing = spacing
+        self
+    }
+    /// The rows.
+    pub fn rows(&self) -> &Vec<Row> {
+        &self.rows
+    }
+}
+
+impl Widget for Table {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let mut state = TableState::default()
+        self.render_stateful(area, buf, &mut state)
+    }
+}
+
+impl pkg::widget::StatefulWidget<TableState> for Table {
+    fn render_stateful(&self, area: Rect, buf: &mut Buffer, state: &mut TableState) {
+        buf.set_style(area, self.style)
+        let inner = match &self.block {
+            Some(block) => {
+                block.render(area, buf)
+                block.inner(area)
+            }
+            None => area
+        }
+        if inner.is_empty() {
+            return
+        }
+        let column_count = self.column_count()
+        if column_count == 0 {
+            return
+        }
+        let columns = self.column_rects(inner, column_count)
+        let mut y = inner.top()
+        if let Some(header) = &self.header {
+            let height = header.row_height()
+            let row_area = Rect::new(inner.x, y, inner.width, height)
+            buf.set_style(row_area, header.style)
+            self.render_cells(&header.cells, &columns, row_area, header.style, buf)
+            y = y.saturating_add(height)
+        }
+        let mut index = 0
+        while index < self.rows.len() && y < inner.bottom() {
+            let row = &self.rows[index]
+            let height = row.row_height()
+            if y.saturating_add(height) > inner.bottom() {
+                break
+            }
+            let row_area = Rect::new(inner.x, y, inner.width, height)
+            buf.set_style(row_area, row.style)
+            self.render_cells(&row.cells, &columns, row_area, row.style, buf)
+            if state.selected == Some(index) {
+                buf.set_style(row_area, self.row_highlight_style)
+            }
+            y = y.saturating_add(height)
+            index += 1
+        }
+    }
+}
+
+impl Table {
+    /// How many columns the widest row has.
+    fn column_count(&self) -> usize {
+        let mut widest = 0
+        for row in &self.rows {
+            let count = row.cells.len()
+            if count > widest {
+                widest = count
+            }
+        }
+        if let Some(header) = &self.header {
+            if header.cells.len() > widest {
+                widest = header.cells.len()
+            }
+        }
+        widest
+    }
+    /// Where each column sits across `area`.
+    ///
+    /// The blank columns between columns are taken out of the area first, then
+    /// the widths are solved over what is left — the same result as ratatui's
+    /// `Layout::spacing`, which is what a `Table` builds.
+    fn column_rects(&self, area: Rect, count: usize) -> Vec<Rect> {
+        let gaps = if count > 1 {
+            self.column_spacing.saturating_mul(u16::saturating_from(count - 1))
+        } else {
+            0
+        }
+        let widths = if self.widths.is_empty() {
+            let each = area.width.saturating_sub(gaps) / u16::saturating_from(count)
+            let mut equal: Vec<Constraint> = Vec::with_capacity(count)
+            for index in 0..count {
+                equal.push(Constraint::Length(each))
+            }
+            equal
+        } else {
+            self.widths.clone()
+        }
+        let solver_area = Rect::new(area.x, area.y, area.width.saturating_sub(gaps), 1)
+        let solved = Layout::horizontal(widths).split(solver_area)
+        let mut rects: Vec<Rect> = Vec::with_capacity(solved.len())
+        let mut offset: u16 = 0
+        for &item in &solved {
+            rects.push(Rect::new(area.x.saturating_add(offset), area.y, item.width, 1))
+            offset = offset.saturating_add(item.width).saturating_add(self.column_spacing)
+        }
+        rects
+    }
+    /// Draw one row's cells into their columns.
+    fn render_cells(
+        &self,
+        cells: &Vec<Text>,
+        columns: &Vec<Rect>,
+        row_area: Rect,
+        row_style: Style,
+        buf: &mut Buffer,
+    ) {
+        let mut index = 0
+        while index < cells.len() && index < columns.len() {
+            let cell_area = Rect::new(
+                columns[index].x,
+                row_area.y,
+                columns[index].width,
+                row_area.height,
+            )
+            render_text(&cells[index], row_style, cell_area, buf)
+            index += 1
+        }
+    }
+}

@@ -1,0 +1,82 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! release
+//! stdout:
+//!   drop pointer
+//! caught true
+//!   drop quiet
+//! caught false
+//!   drop boom 1
+//!   drop boom 2
+//!   drop boom 3
+//!   drop slice
+//! caught true
+//! exit: 0
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// Under `panic = "unwind"` a `catch_unwind` around a call that can
+// panic only through a function pointer still drops what the frame holds.
+struct Noisy {
+    name: String
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("  drop {}", self.name)
+    }
+}
+
+fn quiet(x: u8) -> u8 {
+    x
+}
+
+fn loud(x: u8) -> u8 {
+    let v: Vec<u8> = Vec::new()
+    v[x as usize]
+}
+
+#[inline(never)]
+fn only_pointer(f: fn(u8) -> u8, x: u8) -> u8 {
+    f(x)
+}
+
+fn opaque() -> u8 {
+    u8::saturating_from(std::env::args().count())
+}
+
+fn held(f: fn(u8) -> u8, name: &str) -> u8 {
+    let x = opaque()
+    let _n = Noisy { name: name.to_string() }
+    only_pointer(f, x)
+}
+
+/// An element whose own `Drop` panics.
+struct Boom(i32)
+
+impl Drop for Boom {
+    fn drop(&mut self) {
+        println("  drop boom {}", self.0)
+        if self.0 == 2 {
+            panic("element")
+        }
+    }
+}
+
+/// The slice's drop loop panics on its second element, so the third
+/// must still drop, and `_n` — live in this frame, not in the loop — must
+/// drop after it. This is a release fixture, so it also covers the slot
+/// promotion that must keep the loop's index.
+fn sliced() -> u8 {
+    let x = opaque()
+    let _n = Noisy { name: "slice".to_string() }
+    let b: Box<[Boom]> = Box::new([Boom(1), Boom(2), Boom(3)])
+    b.len() as u8 + x
+}
+
+fn main() {
+    let r = std::panic::catch(fn() { held(loud, "pointer") })
+    println("caught {}", r.is_err())
+    let r = std::panic::catch(fn() { held(quiet, "quiet") })
+    println("caught {}", r.is_err())
+    let r = std::panic::catch(fn() { sliced() })
+    println("caught {}", r.is_err())
+}

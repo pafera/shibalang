@@ -1,0 +1,193 @@
+//! stdout:
+//! ok null
+//! ok true
+//! ok false
+//! ok 0
+//! ok -0.0
+//! ok 12
+//! ok -3.5
+//! ok 1000.0
+//! ok 0.015
+//! ok 123456789012345678
+//! ok 0.1
+//! ok "plain"
+//! ok "esc \" \\ / \b \f \n \r \t"
+//! ok "é中😀"
+//! ok "é中😀 raw"
+//! ok []
+//! ok {}
+//! ok [1,[2,[3,[]]],{}]
+//! ok {"b":1,"a":{"z":null,"y":[true]}}
+//! ok {"dup":2}
+//! err EOF while parsing a value at line 1 column 0
+//! err EOF while parsing a value at line 1 column 3
+//! err EOF while parsing a value at line 1 column 3
+//! err expected `,` or `]` at line 1 column 4
+//! err expected `:` at line 1 column 6
+//! err key must be a string at line 1 column 2
+//! err trailing comma at line 1 column 9
+//! err trailing comma at line 1 column 4
+//! err invalid number at line 1 column 2
+//! err EOF while parsing a value at line 1 column 2
+//! err expected value at line 1 column 1
+//! err expected value at line 1 column 1
+//! err EOF while parsing a value at line 1 column 2
+//! err EOF while parsing a value at line 1 column 3
+//! err EOF while parsing a value at line 1 column 3
+//! err EOF while parsing a string at line 1 column 13
+//! err invalid escape at line 1 column 7
+//! err unexpected end of hex escape at line 1 column 8
+//! err lone leading surrogate in hex escape at line 1 column 7
+//! err EOF while parsing a string at line 1 column 6
+//! err control character (\u0000-\u001F) found while parsing a string at line 1 column 5
+//! err trailing characters at line 1 column 3
+//! err trailing characters at line 2 column 1
+//! err expected value at line 2 column 8
+//! err recursion limit exceeded at line 1 column 128
+//! true
+//! Some("shiba") Some(3)
+//! Some(3.25) None
+//! Some(String("b")) None
+//! Some(true) None
+//! true true true
+//! 2
+//! Some(String("shiba"))
+//! {
+//!   "name": "shiba",
+//!   "age": 3,
+//!   "tags": [
+//!     "a",
+//!     "b"
+//!   ],
+//!   "nested": {
+//!     "ok": true
+//!   },
+//!   "none": null,
+//!   "pi": 3.25
+//! }
+//! []
+//! [
+//!   {},
+//!   [],
+//!   1
+//! ]
+//! {"name":"shiba","age":3,"tags":["a","b"],"nested":{"ok":true},"none":null,"pi":3.25}
+//! true
+//! false
+//! true
+//! "line\nbreak \"q\" \u0001 é"
+//! null
+//! 0.3333333333333333
+//! 1e+21
+//! -0.0
+//! 123456789.0
+//! EOF while parsing a value 1 3
+//! exit: 0
+use std::json
+use std::json::Value
+
+fn show(text: &str) {
+    match json::parse(text) {
+        Ok(value) => { println("ok {}", json::to_string(&value)) }
+        Err(error) => { println("err {error}") }
+    }
+}
+
+fn main() {
+    show("null")
+    show("true")
+    show(" false ")
+    show("0")
+    show("-0")
+    show("12")
+    show("-3.5")
+    show("1e3")
+    show("1.5E-2")
+    show("123456789012345678")
+    show("0.1")
+    show("\"plain\"")
+    show("\"esc \\\" \\\\ \\/ \\b \\f \\n \\r \\t\"")
+    show("\"\\u00e9\\u4e2d\\ud83d\\ude00\"")
+    show("\"é中😀 raw\"")
+    show("[]")
+    show("{}")
+    show("[1, [2, [3, []]], {}]")
+    show("{\"b\": 1, \"a\": {\"z\": null, \"y\": [true]}}")
+    show("{\"dup\": 1, \"dup\": 2}")
+    // errors
+    show("")
+    show("   ")
+    show("[1,")
+    show("[1 2]")
+    show("{\"a\" 1}")
+    show("{a: 1}")
+    show("{\"a\": 1,}")
+    show("[1,]")
+    show("01")
+    show("1.")
+    show(".5")
+    show("+1")
+    show("1e")
+    show("tru")
+    show("nul")
+    show("\"unterminated")
+    show("\"bad \\q escape\"")
+    show("\"\\ud800\"")
+    show("\"\\udc00\"")
+    show("\"\\u12\"")
+    show("\"tab\there\"")
+    show("1 2")
+    show("[1]\n]")
+    show("{\n  \"a\": ?\n}")
+    // deep nesting is refused rather than overflowing the stack
+    let mut deep = String::new()
+    let mut i = 0
+    while i < 200 {
+        deep.push('[')
+        i += 1
+    }
+    show(deep.as_str())
+    let mut ok_deep = String::new()
+    i = 0
+    while i < 100 {
+        ok_deep.push('[')
+        i += 1
+    }
+    i = 0
+    while i < 100 {
+        ok_deep.push(']')
+        i += 1
+    }
+    println("{}", json::parse(ok_deep.as_str()).is_ok())
+    // reading values
+    let doc = json::parse("{\"name\": \"shiba\", \"age\": 3, \"tags\": [\"a\", \"b\"], \"nested\": {\"ok\": true}, \"none\": null, \"pi\": 3.25}").unwrap()
+    println("{:?} {:?}", doc.get("name").unwrap().as_str(), doc.get("age").unwrap().as_i64())
+    println("{:?} {:?}", doc.get("pi").unwrap().as_f64(), doc.get("pi").unwrap().as_i64())
+    println("{:?} {:?}", doc.get("tags").unwrap().at(1), doc.get("tags").unwrap().at(2))
+    println("{:?} {:?}", doc.get("nested").unwrap().get("ok").unwrap().as_bool(), doc.get("missing"))
+    println("{} {} {}", doc.get("none").unwrap().is_null(), doc.is_object(), doc.get("tags").unwrap().is_array())
+    println("{:?}", doc.get("tags").unwrap().as_array().unwrap().len())
+    println("{:?}", doc.get("name"))
+    // writing
+    println("{}", json::pretty(&doc))
+    println("{}", json::pretty(&json::parse("[]").unwrap()))
+    println("{}", json::pretty(&json::parse("[{}, [], 1]").unwrap()))
+    println("{doc}")
+    let again = json::parse(json::to_string(&doc).as_str()).unwrap()
+    println("{}", again == doc)
+    let different = json::parse("{\"name\": \"other\"}").unwrap()
+    println("{}", different == doc)
+    let copy = doc.clone()
+    println("{}", copy == doc)
+    let escapes = Value::String(String::from("line\nbreak \"q\" \x01 é"))
+    println("{}", json::to_string(&escapes))
+    println("{}", json::to_string(&Value::Number(json::Number::from_f64(f64::NAN))))
+    println("{}", json::to_string(&Value::Number(json::Number::from_f64(1.0 / 3.0))))
+    println("{}", json::to_string(&Value::Number(json::Number::from_f64(1e21))))
+    println("{}", json::to_string(&Value::Number(json::Number::from_f64(-0.0))))
+    println("{}", json::to_string(&Value::Number(json::Number::from_f64(123456789.0))))
+    match json::parse("[1,") {
+        Err(e) => { println("{} {} {}", e.message(), e.line(), e.column()) }
+        Ok(_) => {}
+    }
+}

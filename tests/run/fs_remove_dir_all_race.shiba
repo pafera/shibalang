@@ -1,0 +1,107 @@
+//! stdout:
+//! outside intact 25
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A directory swapped for a symbolic link between the listing and the
+// descent is not followed. `remove_dir_all` opens every entry by name relative
+// to its parent's descriptor, so a swapped-in link fails the open (`ELOOP`)
+// and is unlinked instead of read (CVE-2022-21658's shape).
+//
+// Each round parks twelve empty directories under `root/a`, every one of them
+// flipping between a directory and a link to `outside` while the walk runs. The
+// racer starts before the walk (the `ready` channel), so the walk always sees
+// a moving target: a walk that lists one as a directory and then opens it lands
+// on the link. A walk by path would follow it and delete `outside`'s files.
+
+use std::env
+use std::fs
+use std::process
+use std::sync::Arc
+use std::sync::atomic::AtomicBool
+use std::sync::mpsc
+use std::thread
+use std::time::SystemTime
+
+/// How many directories each round races at once.
+const RACED: u32 = 12
+
+/// How many rounds to run. A walk by path loses `outside` in round 0-3
+/// (60 of 60 runs, ~20% miss per round), so 25 misses with p < 1e-17.
+const ROUNDS: u32 = 25
+
+fn main() {
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let base = env::temp_dir().join(format("shiba_rda_race_{}_{stamp}", process::id()).as_str())
+    fs::create_dir(base.as_path()).unwrap()
+    let mut round = 0
+    while round < ROUNDS {
+        let root = base.join(format("root{round}").as_str())
+        let outside = base.join(format!("outside{round}").as_str())
+        fs::create_dir_all(root.join("a").as_path()).unwrap()
+        fs::create_dir(outside.as_path()).unwrap()
+        let mut index = 0
+        while index < 20 {
+            fs::write(outside.join(format("{index}").as_str()).as_path(), "out").unwrap()
+            index = index + 1
+        }
+        let mut racers = 0
+        while racers < RACED {
+            fs::create_dir(root.join("a").join(format("b{racers}").as_str()).as_path()).unwrap()
+            racers = racers + 1
+        }
+        // The racer flips every parked directory between an empty directory and
+        // a link to `outside`. It reports once it has done a full cycle, so the
+        // walk never runs against a still thread. The wait blocks (a spin
+        // starves the racer under load).
+        let stop = Arc::new(AtomicBool::new(false))
+        let (started, ready) = mpsc::channel::<u32>()
+        let flag = stop.clone()
+        let a = root.join("a")
+        let target = outside.clone()
+        let racer = thread::spawn(move fn() -> u64 {
+            let mut flips = 0
+            let mut told = false
+            while !flag.load() {
+                let mut index = 0
+                while index < RACED {
+                    let path = a.join(format("b{index}").as_str())
+                    let _ = fs::remove_file(path.as_path())
+                    let _ = fs::remove_dir(path.as_path())
+                    let _ = fs::create_dir(path.as_path())
+                    let _ = fs::remove_dir(path.as_path())
+                    let _ = fs::symlink(target.as_path(), path.as_path())
+                    index = index + 1
+                }
+                flips = flips + 1
+                if !told {
+                    told = true
+                    started.send(1).unwrap()
+                }
+            }
+            flips
+        })
+        ready.recv().unwrap()
+        // An error is fine: the racer removes what the walk is deleting.
+        let _ = fs::remove_dir_all(root.as_path())
+        stop.store(true)
+        let _ = racer.join()
+        // Every one of `outside`'s files must still be there.
+        let mut kept = 0
+        let mut walk = fs::read_dir(outside.as_path()).unwrap()
+        while let Some(entry) = walk.next() {
+            let entry = entry.unwrap()
+            if fs::symlink_metadata(entry.path_os()).is_ok() {
+                kept = kept + 1
+            }
+        }
+        if kept != 20 {
+            println("outside lost {} of 20 at round {round}", 20 - kept)
+            std::process::exit(1)
+        }
+        let _ = fs::remove_dir_all(root.as_path())
+        fs::remove_dir_all(outside.as_path()).unwrap()
+        round = round + 1
+    }
+    println("outside intact {round}")
+    fs::remove_dir_all(base.as_path()).unwrap()
+}

@@ -1,0 +1,11 @@
+//! stdout:
+//! before
+//! exit: 134
+//! overflow-checks: false
+fn main() {
+    println("before")
+    // Wrapping covers `+ - *` only: a division by zero still panics, which
+    // the header's exit code and the absence of "after" both show.
+    let divisor = 0
+    println("after {}", 1 / divisor)
+}

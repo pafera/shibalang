@@ -1,0 +1,11 @@
+fn r1<'b>(v: &'b [String]) -> Vec<&'static String> { let u: Vec<&String> = v.iter().collect(); u }
+fn r2<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u }
+fn r3<'b>(v: &'b [String]) -> Vec<&'static String> { v.iter().collect() }
+fn r4<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u.iter().copied().collect() }
+fn r5<'b>(v: &'b [String]) -> Vec<&'static String> { let u = v.iter().collect::<Vec<_>>(); u.clone() }
+fn r6(v: &[String], o: &[&String]) -> usize { let w = v.to_vec(); let u = w.iter().collect::<Vec<_>>(); let x = u.iter().copied().collect::<Vec<_>>(); drop(w); x.len() }
+fn r7<'b>(v: &'b [String]) -> &'static String { let u = v.iter().collect::<Vec<_>>(); u.iter().copied().max().unwrap() }
+fn r8<'b>(v: &'b [String]) -> Vec<&'static String> { let u = vec![&v[0]]; u.iter().copied().collect() }
+fn r9<'b>(v: &'b [String]) -> Vec<&'static String> { let u = vec![&v[0]]; let o: Vec<&'static String> = u.iter().copied().collect(); o }
+fn r10<'b>(v: &'b [String]) -> Option<&'static String> { let u = vec![&v[0]]; u.iter().copied().next() }
+fn main() {}

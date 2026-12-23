@@ -1,0 +1,27 @@
+// A `fn` pointer's result may hold a closure `dyn`'s lifetime.
+use std::marker::Static
+
+trait Z {}
+
+fn only<T>(_t: T) where T: Static {}
+
+fn closure<'a>(g: fn() -> Box<dyn Fn() + 'a>) {
+    only(g)
+//~ E0748 9:5
+}
+
+fn ok(b: fn() -> Box<dyn Fn()>, c: fn() -> Box<dyn Z>) {
+    only(b)
+    only(c)
+}
+
+fn behind(a: fn() -> &'static dyn Fn(), b: fn() -> &'static dyn Z) {
+    only(a)
+    only(b)
+}
+
+fn bound(a: fn(&u8) -> Box<dyn Fn() + '_>) {
+    only(a)
+}
+
+fn main() {}

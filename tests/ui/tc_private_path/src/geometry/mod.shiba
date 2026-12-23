@@ -1,0 +1,27 @@
+fn secret() -> i32 {
+    1
+}
+
+const HIDDEN: i32 = 2
+
+struct Closed {
+    pub a: i32
+}
+
+pub struct Shape {
+    pub a: i32
+}
+
+impl Shape {
+    fn make() -> Shape {
+        Shape { a: secret() }
+    }
+
+    pub fn new() -> Shape {
+        Shape::make()
+    }
+}
+
+pub fn open() -> i32 {
+    secret() + pkg::geometry::HIDDEN + pkg::geometry::inner::deep()
+}

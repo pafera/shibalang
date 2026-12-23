@@ -1,0 +1,172 @@
+//! Installed font families on macOS, through AppKit's `NSFontManager`, `dlopen`ed
+//! by `csrc/shiba_fonts.c` on the first call (the `keyring` pattern: no system
+//! header, only `-ldl`, so a program that never enumerates fonts neither links nor
+//! loads AppKit, and the package compiles everywhere). Off macOS, or when AppKit
+//! cannot be loaded, every call is `Err(FontsError::Unavailable)`, never a panic.
+//!
+//! The lists are every
+//! available family (`availableFontFamilies`), and the families owning a
+//! fixed-pitch face (`availableFontNamesWithTraits:` with `NSFixedPitchFontMask`,
+//! each name resolved through `NSFont` to its `familyName`). Both come back
+//! sorted and deduplicated.
+import c "shiba_fonts.h" as ffi
+
+const OK: i32 = 0
+
+const UNAVAILABLE: i32 = 3
+
+const INVALID: i32 = 5
+
+const ERR_CAP: usize = 512
+
+const START_CAP: usize = 8192
+
+/// Why a call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FontsError {
+    /// No AppKit to ask: not macOS, or the framework could not be loaded.
+    Unavailable(String)
+    /// Anything else.
+    Other(String)
+}
+
+pub type Result<T> = std::result::Result<T, FontsError>
+
+impl std::fmt::Display for FontsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let (kind, msg) = match self {
+            FontsError::Unavailable(m) => ("fonts unavailable", m)
+            FontsError::Other(m) => ("fonts error", m)
+        }
+        f.write_str(format("{kind}: {msg}").as_str())
+    }
+}
+
+impl std::error::Error for FontsError {}
+
+/// Every installed font family, sorted and deduplicated.
+pub fn families() -> Result<Vec<String>> {
+    list(false)
+}
+
+/// The installed families that own a fixed-pitch face, sorted and deduplicated.
+pub fn monospace_families() -> Result<Vec<String>> {
+    list(true)
+}
+
+fn list(monospace: bool) -> Result<Vec<String>> {
+    let fetch = fn(cap: usize) -> (i32, Vec<u8>, i32, Vec<u8>) {
+        let mut out = vec![0u8; cap]
+        let mut len = vec![0i32; 1]
+        let mut err = vec![0u8; ERR_CAP]
+        let code = unsafe {
+            ffi::shiba_fonts_list(
+                i32::from(monospace),
+                out.as_mut_ptr(),
+                n32(cap),
+                len.as_mut_ptr(),
+                err.as_mut_ptr(),
+                n32(ERR_CAP),
+            )
+        }
+        (code, out, len[0], err)
+    }
+    list_with(fetch, START_CAP)
+}
+
+/// The capacity-retry loop over one shim round `fetch(cap) -> (code, out,
+/// reported_len, err)`: when the packed buffer is larger than `cap`, grow to
+/// the reported length and retry; once it fits, decode, sort and dedupe.
+/// Factored over `fetch` so tests can drive the grow-and-retry branch with a
+/// tiny start capacity — the live lists on a typical machine are smaller
+/// than `START_CAP`, so the retry never runs against the real shim there.
+fn list_with<F>(
+    mut fetch: F,
+    start_cap: usize,
+) -> Result<Vec<String>> where F: FnMut(usize) -> (i32, Vec<u8>, i32, Vec<u8>) {
+    let mut cap = start_cap
+    loop {
+        let (code, mut out, reported, err) = fetch(cap)
+        if code != OK {
+            return Err(fail(code, &err))
+        }
+        let n = usize::saturating_from(reported)
+        if n <= cap {
+            out.truncate(n)
+            return Ok(sorted_deduped(decode_names(&out)))
+        }
+        cap = n
+    }
+}
+
+/// The packed buffer the shim writes: names as UTF-8 bytes, each NUL-terminated.
+/// Empty fields are skipped, and a trailing name without its NUL still counts.
+fn decode_names(bytes: &[u8]) -> Vec<String> {
+    decode_names_inner(bytes)
+}
+
+/// The module is named `tests` by its file, so the headless tests call these
+/// cfg(test) re-exports rather than an inline module (the tls pattern).
+#[cfg(test)]
+pub fn decode_names_for_tests(bytes: &[u8]) -> Vec<String> {
+    decode_names(bytes)
+}
+
+#[cfg(test)]
+pub fn sorted_deduped_for_tests(names: Vec<String>) -> Vec<String> {
+    sorted_deduped(names)
+}
+
+#[cfg(test)]
+pub fn list_with_for_tests<F>(
+    fetch: F,
+    start_cap: usize,
+) -> Result<Vec<String>> where F: FnMut(usize) -> (i32, Vec<u8>, i32, Vec<u8>) {
+    list_with(fetch, start_cap)
+}
+
+fn decode_names_inner(bytes: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new()
+    let mut start = 0
+    let mut i = 0
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == 0 {
+            if start < i {
+                names.push(String::from_utf8_lossy(&bytes[start..i]).to_string())
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    names
+}
+
+fn sorted_deduped(mut names: Vec<String>) -> Vec<String> {
+    names.sort()
+    names.dedup()
+    names
+}
+
+/// The message the shim left in `buffer`.
+fn err_text(buffer: &[u8]) -> String {
+    let mut end = 0
+    while end < buffer.len() && buffer[end] != 0 {
+        end += 1
+    }
+    String::from_utf8_lossy(&buffer[..end]).to_string()
+}
+
+fn fail(code: i32, err: &[u8]) -> FontsError {
+    let text = err_text(err)
+    match code {
+        UNAVAILABLE => FontsError::Unavailable(text)
+        // INVALID (5) lands here too: the wrapper never sends bad arguments,
+        // so it can only be a shim-side surprise, reported as Other.
+        _ => FontsError::Other(text)
+    }
+}
+
+/// A length as the shim's `int32_t`, clamped.
+fn n32(n: usize) -> i32 {
+    i32::saturating_from(n)
+}

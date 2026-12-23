@@ -1,0 +1,6 @@
+fn main() {
+    let c = RefCell::new(1) //~ W0006 2:13
+    //~ fix: use std::cell::RefCell
+    //~ fix-ok
+    println("{}", *c.borrow())
+}

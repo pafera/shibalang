@@ -1,0 +1,71 @@
+// ! zlib, RFC 1950: a two-byte header, a DEFLATE stream and an Adler-32.
+use std::intrinsics
+
+use pkg::FlateError
+use pkg::Status
+use pkg::crc32::adler32
+use pkg::deflate::deflate
+use pkg::inflate::Inflater
+
+/// Compress `input` as a zlib stream at `level` 0-9.
+pub fn compress(input: &[u8], level: u8) -> Vec<u8> {
+    let mut out = Vec::new()
+    // 0x78: deflate with a 32K window; 0x9C: no dictionary, default level, and
+    // the two bytes together are a multiple of 31.
+    out.push(120)
+    out.push(156)
+    let body = deflate(input, level)
+    out.extend_from_slice(body.as_slice())
+    let sum = adler32(input)
+    out.push((sum >> 24) as u8)
+    out.push((sum >> 16) as u8)
+    out.push((sum >> 8) as u8)
+    out.push(sum as u8)
+    out
+}
+
+/// Decompress a zlib stream, refusing more than `limit` bytes.
+pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, FlateError> {
+    if input.len() < 6 {
+        return Err(FlateError::new("a zlib stream is a header, a body and four bytes of Adler-32"))
+    }
+    let cmf = input[0] as u32
+    let flg = input[1] as u32
+    if (cmf & 15) != 8 {
+        return Err(FlateError::new("the zlib header does not name deflate"))
+    }
+    let header = (cmf << 8) | flg
+    // The two header bytes, read as one number, are a multiple of 31.
+    if header % 31 != 0 {
+        return Err(FlateError::new("the zlib header check failed"))
+    }
+    if (flg & 32) != 0 {
+        return Err(FlateError::new("a preset dictionary is not supported"))
+    }
+    let mut inflater = Inflater::new(limit)
+    let mut out = Vec::new()
+    match inflater.push(input.slice(2, input.len()), &mut out) {
+        Ok(status) => {
+            if let Status::NeedInput = status {
+                if let Err(why) = inflater.finish(&mut out) {
+                    return Err(why)
+                }
+            }
+        }
+        Err(why) => {
+            return Err(why)
+        }
+    }
+    // The Adler-32 follows the deflate stream, and nothing follows it.
+    let at = 2 + inflater.consumed()
+    if at + 4 != input.len() {
+        return Err(FlateError::new("the Adler-32 is not where the stream ends"))
+    }
+    let expected = ((input[at] as u32) << 24) | ((input[at + 1] as u32) << 16) |
+        (((input[at + 2] as u32) << 8) | input[at + 3] as u32)
+    let found = adler32(out.as_slice())
+    if found != expected {
+        return Err(FlateError::new("the Adler-32 does not match"))
+    }
+    Ok(out)
+}

@@ -1,0 +1,171 @@
+// ! AES-256 encryption (FIPS 197), with no secret-dependent table lookups.
+// !
+// ! The S-box is computed, not looked up: the inverse in GF(2^8) is `x^254`,
+// ! taken eight bytes at a time in a `u64`, then the affine map. Nothing
+// ! indexes memory by key or data, so the cipher leaks nothing through the
+// ! cache.
+/// The low bit of every byte of a `u64`.
+const LOW: u64 = 0x0101010101010101
+
+/// The high bit of every byte.
+const HIGH: u64 = 0x8080808080808080
+
+/// Each byte times `x` in GF(2^8).
+fn xtime(a: u64) -> u64 {
+    ((a & !HIGH) << 1) ^ ((a >> 7) & LOW) * 0x1b
+}
+
+/// The bytewise product of `a` and `b` in GF(2^8), in constant time.
+fn mul(a: u64, b: u64) -> u64 {
+    let mut product: u64 = 0
+    let mut x = a
+    for bit in 0..8 {
+        product ^= x & ((b >> bit) & LOW) * 0xff
+        x = xtime(x)
+    }
+    product
+}
+
+/// Each byte rotated left by `n` (1 to 7).
+fn rotl(a: u64, n: u32) -> u64 {
+    let low: u64 = (0xff >> 8 - n) * LOW
+    ((a << n) & !low) | ((a >> 8 - n) & low)
+}
+
+/// The S-box of every byte of `a`.
+fn sub8(a: u64) -> u64 {
+    let x2 = mul(a, a)
+    let x3 = mul(x2, a)
+    let x6 = mul(x3, x3)
+    let x12 = mul(x6, x6)
+    let x15 = mul(x12, x3)
+    let x30 = mul(x15, x15)
+    let x60 = mul(x30, x30)
+    let x120 = mul(x60, x60)
+    let x240 = mul(x120, x120)
+    let x252 = mul(x240, x12)
+    let inv = mul(x252, x2)
+    inv ^ rotl(inv, 1) ^ rotl(inv, 2) ^ rotl(inv, 3) ^ rotl(inv, 4) ^ 0x63 * LOW
+}
+
+/// Eight bytes as a `u64`, little-endian.
+fn load(bytes: &[u8]) -> u64 {
+    let mut word: u64 = 0
+    for i in 0..8 {
+        word |= (bytes[i] as u64) << 8 * i as u32
+    }
+    word
+}
+
+/// `word` back into eight bytes.
+fn store(word: u64, bytes: &mut [u8]) {
+    for i in 0..8 {
+        bytes[i] = (word >> 8 * i as u32) as u8
+    }
+}
+
+/// The S-box of one byte: what the key schedule needs.
+fn sub_word(word: [u8; 4]) -> [u8; 4] {
+    let packed = word[0] as u64 | ((word[1] as u64) << 8) | ((word[2] as u64) << 16) |
+        ((word[3] as u64) << 24)
+    let s = sub8(packed)
+    [s as u8, (s >> 8) as u8, (s >> 16) as u8, (s >> 24) as u8]
+}
+
+/// An AES-256 key, expanded into its fifteen round keys.
+pub struct Aes256 { round_keys: [u8; 240] }
+
+impl Aes256 {
+    /// Expand a 32-byte key.
+    pub fn new(key: &[u8; 32]) -> Aes256 {
+        let mut w: [u8; 240] = [0; 240]
+        for i in 0..32 {
+            w[i] = key[i]
+        }
+        let mut rcon: u8 = 1
+        for n in 8..60 {
+            let mut t = [w[4 * n - 4], w[4 * n - 3], w[4 * n - 2], w[4 * n - 1]]
+            if n % 8 == 0 {
+                t = sub_word([t[1], t[2], t[3], t[0]])
+                t[0] ^= rcon
+                rcon = xtime(rcon as u64) as u8
+            } else if n % 8 == 4 {
+                t = sub_word(t)
+            }
+            for j in 0..4 {
+                w[4 * n + j] = w[4 * n - 32 + j] ^ t[j]
+            }
+        }
+        Aes256 { round_keys: w }
+    }
+    /// Encrypt one 16-byte block.
+    pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut s = *block
+        self.add_round_key(&mut s, 0)
+        let mut round = 1
+        while round <= 14 {
+            // SubBytes.
+            let lo = sub8(load(&s[0..8]))
+            let hi = sub8(load(&s[8..16]))
+            store(lo, &mut s[0..8])
+            store(hi, &mut s[8..16])
+            // ShiftRows: row r (bytes r, r+4, r+8, r+12) rotates left by r.
+            let t = s
+            for c in 0..4 {
+                for r in 1..4 {
+                    s[4 * c + r] = t[4 * ((c + r) % 4) + r]
+                }
+            }
+            if round < 14 {
+                // MixColumns, the four columns at once: `rows[r]` is row r.
+                let mut rows: [u64; 4] = [0; 4]
+                for r in 0..4 {
+                    rows[r] = s[r] as u64 | ((s[4 + r] as u64) << 8) | ((s[8 + r] as u64) << 16) |
+                        ((s[12 + r] as u64) << 24)
+                }
+                for r2 in 0..4 {
+                    let a0 = rows[r2]
+                    let a1 = rows[(r2 + 1) % 4]
+                    let a2 = rows[(r2 + 2) % 4]
+                    let a3 = rows[(r2 + 3) % 4]
+                    let out = xtime(a0) ^ xtime(a1) ^ a1 ^ a2 ^ a3
+                    for col in 0..4 {
+                        s[4 * col + r2] = (out >> 8 * col as u32) as u8
+                    }
+                }
+            }
+            self.add_round_key(&mut s, round)
+            round += 1
+        }
+        s
+    }
+    /// XOR round key `round` into `s`.
+    fn add_round_key(&self, s: &mut [u8; 16], round: usize) {
+        for i in 0..16 {
+            s[i] = s[i] ^ self.round_keys[16 * round + i]
+        }
+    }
+}
+
+#[test]
+fn the_sbox_matches_fips_197() {
+    assert(sub_word([0, 1, 0x53, 0xff]) == [0x63, 0x7c, 0xed, 0x16], "sbox")
+}
+
+#[test]
+fn fips_197_appendix_c3() {
+    let mut key: [u8; 32] = [0; 32]
+    let mut block: [u8; 16] = [0; 16]
+    for i in 0..32 {
+        key[i] = i as u8
+        if i < 16 {
+            block[i] = (i * 17) as u8
+        }
+    }
+    let out = Aes256::new(&key).encrypt_block(&block)
+    let want: [u8; 16] = [
+        0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60,
+        0x89,
+    ]
+    assert(out == want, "AES-256 C.3")
+}

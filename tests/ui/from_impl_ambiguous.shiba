@@ -1,0 +1,23 @@
+// `Type::from(x)` with several `From` impls selects by `x`'s type; when
+// nothing decides it, one error names the impls, with no `E0722` follow-on.
+
+struct Unit {
+    n: i64
+}
+
+impl From<bool> for Unit {
+    fn from(value: bool) -> Unit {
+        Unit { n: 1 }
+    }
+}
+
+impl From<String> for Unit {
+    fn from(value: String) -> Unit {
+        Unit { n: 2 }
+    }
+}
+
+fn main() {
+    let unit = Unit::from(Default::default()) //~ E0722 21:16
+    println("{}", unit.n)
+}

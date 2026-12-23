@@ -1,0 +1,43 @@
+//! stdout:
+//! name a.txt
+//! ok a.txt
+//! lossy a.txt
+//! str Some("a.txt")
+//! err 3 true
+//! exit: 0
+// `DirEntry::file_name` is an `OsString` and `OsString::into_string`
+// a `Result<String, OsString>`, as in Rust.
+
+use std::env
+use std::ffi::OsString
+use std::fs
+use std::time::SystemTime
+
+fn main() {
+    for e in std::fs::read_dir(".").unwrap() {
+        let name: String = e.unwrap().file_name().into_string().unwrap()
+        let _ = name
+    }
+    let stamp = SystemTime::now().duration_since_epoch().as_nanos_u64()
+    let root = env::temp_dir().join(format("shiba_dir_entry_{stamp}").as_str())
+    fs::create_dir(root.as_path()).unwrap()
+    fs::write(root.join("a.txt").as_path(), "x").unwrap()
+    for e in fs::read_dir(root.as_str()).unwrap() {
+        let e = e.unwrap()
+        let name: String = e.file_name().into_string().unwrap()
+        println("name {name}")
+        match e.file_name().into_string() {
+            Ok(s) => println("ok {s}")
+            Err(os) => println("err {os:?}")
+        }
+        let lossy = e.file_name().to_string_lossy()
+        println("lossy {lossy}")
+        println("str {:?}", e.file_name().to_str())
+    }
+    let bad = OsString::from_bytes(&[97u8, 255u8, 98u8])
+    match bad.into_string() {
+        Ok(s) => println("ok {s}")
+        Err(os) => println("err {} {}", os.as_bytes().len(), os.as_bytes()[1] == 255u8)
+    }
+    fs::remove_dir_all(root.as_path()).unwrap()
+}

@@ -1,0 +1,58 @@
+// An associated type is implicitly `Sized` unless the trait
+// says `type A: ?Sized`, so `type A = dyn Both` against `type A: Speak` is
+// rustc's E0277. A generic body erased `&X::A` to `&dyn Speak` and ran `both`.
+trait Speak {
+    fn say(&self) -> i32
+}
+trait Both: Speak {
+    fn both(&self) -> i32
+}
+struct Dog {}
+impl Speak for Dog {
+    fn say(&self) -> i32 {
+        1
+    }
+}
+impl Both for Dog {
+    fn both(&self) -> i32 {
+        9
+    }
+}
+
+trait Has {
+    type A: Speak
+    fn get(&self) -> &Self::A
+}
+
+struct H {
+    b: Box<dyn Both>
+}
+
+impl Has for H {
+    type A = dyn Both //~ E0744 32:5
+    fn get(&self) -> &dyn Both {
+        &*self.b
+    }
+}
+
+// The nearest sound program: a `Sized` value.
+struct G {
+    d: Dog
+}
+
+impl Has for G {
+    type A = Dog
+    fn get(&self) -> &Dog {
+        &self.d
+    }
+}
+
+fn up<X>(h: &X) -> &dyn Speak where X: Has {
+    h.get()
+}
+
+fn main() {
+    let h = H { b: Box::new(Dog {}) }
+    println("{}", up(&h).say())
+    println("{}", up(&G { d: Dog {} }).say())
+}

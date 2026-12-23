@@ -1,0 +1,212 @@
+//! windows-llvm: skip a panic skips drops in LLVM code on Windows (docs/windows.md)
+//! panic: unwind
+//! stdout:
+//! thread 6
+//! panicked true
+//! drops 8
+//! slice 3
+//! slice panicked true
+//! slice drops 3
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 6
+//! resize
+//! drop 3
+//! retain
+//! keep 1
+//! keep 2
+//! keep 3
+//! keep 4
+//! keep 5
+//! keep 6
+//! drop 1
+//! drop 5
+//! drop 3
+//! left 2 4 6
+//! caught true
+//! len 4
+//! drop 4
+//! drop 3
+//! drop 2
+//! drop 1
+//! drop 1
+//! dedup caught true
+//! drop 4
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+use std::collections::BTreeMap
+use std::collections::BinaryHeap
+use std::collections::VecDeque
+use std::thread
+
+static mut DROPS: i32 = 0
+
+/// A value whose drops are counted, so a container that leaked or freed one
+/// twice while unwinding would show it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Tracked {
+    id: i32
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+    }
+}
+
+fn tracked(id: i32) -> Tracked {
+    Tracked { id: id }
+}
+
+/// An element whose own `Drop` panics. The slice's drop is a loop in
+/// codegen, so it needs an unwind entry of its own; without one the elements
+/// after this one are abandoned.
+struct Boom(i32)
+
+impl Drop for Boom {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS += 1
+        }
+        if self.0 == 2 {
+            panic("element")
+        }
+    }
+}
+
+fn drops() -> i32 {
+    unsafe { DROPS }
+}
+
+fn main() {
+    // Every container of the thread's frame is emptied by the unwind, and a
+    // value removed before the panic is dropped exactly once.
+    let before = drops()
+    let handle = thread::spawn(fn() -> i32 {
+        let mut vector: Vec<Tracked> = Vec::new()
+        vector.push(tracked(1))
+        vector.push(tracked(2))
+        let mut map: Map<i32, Tracked> = Map::new()
+        map.insert(1, tracked(3))
+        map.insert(2, tracked(4))
+        map.remove(&2)
+        let mut tree: BTreeMap<i32, Tracked> = BTreeMap::new()
+        tree.insert(1, tracked(5))
+        let mut queue: VecDeque<Tracked> = VecDeque::new()
+        queue.push_back(tracked(6))
+        let mut heap: BinaryHeap<Tracked> = BinaryHeap::new()
+        heap.push(tracked(7))
+        heap.push(tracked(8))
+        let text = String::from("held")
+        println("thread {}", text.len() as i32 + vector.len() as i32)
+        panic("boom")
+        0
+    })
+    println("panicked {}", handle.join().is_err())
+    println("drops {}", drops() - before)
+
+    // The slice's own drop loop panics in the middle. Every element
+    // must still drop — three of them — and the panic must reach `join`.
+    let before = drops()
+    let handle = thread::spawn(fn() -> i32 {
+        let slice: Box<[Boom]> = Box::new([Boom(1), Boom(2), Boom(3)])
+        println("slice {}", slice.len())
+        slice.len() as i32
+    })
+    println("slice panicked {}", handle.join().is_err())
+    println("slice drops {}", drops() - before)
+    deque()
+}
+
+// `VecDeque::truncate` drops front to back; `retain` swaps the kept
+// elements forward, so a panicking predicate loses none.
+struct Noisy(i32)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+// Six elements whose ring wraps.
+fn six() -> VecDeque<Noisy> {
+    let mut q: VecDeque<Noisy> = VecDeque::with_capacity(8)
+    for i in (1..4).rev() {
+        q.push_front(Noisy(i))
+    }
+    for i in 4..7 {
+        q.push_back(Noisy(i))
+    }
+    q
+}
+
+fn deque() {
+    {
+        let mut q = six()
+        q.truncate(2)
+        q.truncate(9)
+        println("resize")
+        q.push_back(Noisy(6))
+        std::mem::forget(q)
+    }
+    let mut r: VecDeque<Noisy> = VecDeque::new()
+    r.push_back(Noisy(3))
+    r.truncate(0)
+    println("retain")
+    let mut q = six()
+    q.retain(fn(n: &Noisy) -> bool {
+        println("keep {}", n.0)
+        n.0 % 2 == 0
+    })
+    print("left")
+    for n in q.iter() {
+        print(" {}", n.0)
+    }
+    println("")
+    std::mem::forget(q)
+    let mut p: VecDeque<i32> = VecDeque::from([1, 2, 3, 4])
+    let caught = std::panic::catch_unwind(
+        fn() {
+            p.retain(fn(n: &i32) -> bool {
+                if *n == 3 {
+                    panic("boom")
+                }
+                *n != 1
+            })
+        },
+    )
+    println("caught {}", caught.is_err())
+    println("len {}", p.len())
+    let mut s: VecDeque<Noisy> = VecDeque::new()
+    for i in 1..5 {
+        s.push_front(Noisy(i))
+    }
+    drop(s)
+    dedup_panics()
+}
+
+/// An `eq` that panics on 9.
+struct Key(i32, Noisy)
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Key) -> bool {
+        if self.0 == 9 {
+            panic("boom")
+        }
+        self.0 == other.0
+    }
+}
+
+/// `eq` panics halfway through `dedup`: nothing is dropped twice.
+fn dedup_panics() {
+    let mut keys = vec![]
+    for n in [1, 1, 2, 9, 3] {
+        keys.push(Key(n, Noisy(n)))
+    }
+    let caught = std::panic::catch_unwind(fn() { keys.dedup() })
+    println("dedup caught {}", caught.is_err())
+    keys.push(Key(4, Noisy(4)))
+}

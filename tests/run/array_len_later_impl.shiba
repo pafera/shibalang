@@ -1,0 +1,15 @@
+//! stdout:
+//! 3
+//! exit: 0
+// An array length may name an associated const whose impl comes later.
+struct Z { a: [i64; W::K] }
+
+struct W
+
+impl W {
+    const K: usize = 3
+}
+
+fn main() {
+    println("{}", Z { a: [1; 3] }.a.len())
+}

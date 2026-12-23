@@ -1,0 +1,29 @@
+//! stdout:
+//! 1
+//! exit: 0
+// A tuple alias's item comes from the trait it implements.
+trait A {
+    fn two() -> i64
+}
+
+trait B {
+    fn two() -> i64
+}
+
+type Pr = (i64, i64)
+
+impl A for Pr {
+    fn two() -> i64 {
+        1
+    }
+}
+
+impl B for (u8, u8) {
+    fn two() -> i64 {
+        2
+    }
+}
+
+fn main() {
+    println("{}", Pr::two())
+}

@@ -1,0 +1,47 @@
+//! stdout:
+//! 15
+//! 3
+//! exit: 0
+use std::boxed::Box
+
+enum Tree {
+    Leaf(i32)
+    Node(Box<Tree>, Box<Tree>)
+}
+
+fn sum(tree: &Tree) -> i32 {
+    match tree {
+        Tree::Leaf(value) => {
+            *value
+        }
+        Tree::Node(left, right) => {
+            sum(left.get()) + sum(right.get())
+        }
+    }
+}
+
+fn depth(tree: &Tree) -> i32 {
+    match tree {
+        Tree::Leaf(_) => {
+            0
+        }
+        Tree::Node(left, right) => {
+            let l = depth(left.get())
+            let r = depth(right.get())
+            if l > r {
+                l + 1
+            } else {
+                r + 1
+            }
+        }
+    }
+}
+
+fn main() {
+    let left = Tree::Node(Box::new(Tree::Leaf(1)), Box::new(Tree::Leaf(2)))
+    let deep = Tree::Node(Box::new(Tree::Leaf(4)), Box::new(Tree::Leaf(5)))
+    let right = Tree::Node(Box::new(Tree::Leaf(3)), Box::new(deep))
+    let tree = Tree::Node(Box::new(left), Box::new(right))
+    println("{}", sum(&tree))
+    println("{}", depth(&tree))
+}

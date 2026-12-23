@@ -1,0 +1,74 @@
+use std::io
+
+struct Node {
+    value: i64
+    next: Option<Box<Node>>
+}
+
+fn build(values: &Vec<i64>) -> Option<Box<Node>> {
+    let mut head: Option<Box<Node>> = None
+    for value in values.iter().rev() {
+        head = Some(
+            Box::new(
+                Node {
+                    value: *value,
+                    next: head,
+                },
+            ),
+        )
+    }
+    head
+}
+
+fn reverse(list: Option<Box<Node>>) -> Option<Box<Node>> {
+    let mut head = list
+    let mut done: Option<Box<Node>> = None
+    loop {
+        match head {
+            Some(node) => {
+                let mut inner = node
+                head = inner.next.take()
+                inner.next = done
+                done = Some(inner)
+            }
+            None => {
+                return done
+            }
+        }
+    }
+}
+
+fn render(list: &Option<Box<Node>>) -> String {
+    let mut parts: Vec<String> = Vec::new()
+    let mut cur = list
+    while let Some(node) = cur {
+        parts.push(format("{}", node.value))
+        cur = &node.next
+    }
+    if parts.is_empty() {
+        return "empty"
+    }
+    parts.join(" -> ")
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let text = line.unwrap()
+        let values: Vec<i64> = text.split_whitespace().map(
+            fn(w: &str) -> i64 { w.parse::<i64>().unwrap() },
+        ).collect()
+        let list = build(&values)
+        println("list: {}", render(&list))
+        let reversed = reverse(list)
+        println("reversed: {}", render(&reversed))
+        let mut len = 0
+        let mut sum: i64 = 0
+        let mut cur = &reversed
+        while let Some(node) = cur {
+            len += 1
+            sum += node.value
+            cur = &node.next
+        }
+        println("len {len} sum {sum}")
+    }
+}

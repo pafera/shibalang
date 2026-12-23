@@ -1,0 +1,30 @@
+// `T::mk()` is `T`, so binding it to `i32` is a mismatch; before, the
+// expected type chose `Self` and `f(String)` ran `i32`'s impl.
+trait Mk {
+    fn mk() -> Self
+    fn fresh(&self) -> i32 {
+        let x: i32 = Self::mk() //~ E0710 6:22
+        x
+    }
+}
+
+impl Mk for i32 {
+    fn mk() -> i32 {
+        32
+    }
+}
+
+impl Mk for String {
+    fn mk() -> String {
+        String::new()
+    }
+}
+
+fn f<T>(_x: T) -> i32 where T: Mk {
+    let x: i32 = T::mk() //~ E0710 24:18
+    x
+}
+
+fn main() {
+    println("{}", f(String::from("q")))
+}

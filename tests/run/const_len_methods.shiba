@@ -1,0 +1,85 @@
+//! stdout:
+//! 9 4 8 6 8 6 16 15 6 3 5 2 11
+// Methods, generic `const fn`s, `for`, `loop`, structs and tuples in a length.
+use std::mem
+
+const THREE: usize = 3
+
+struct Grid {
+    w: usize
+    h: usize
+}
+
+impl Grid {
+    const SIDE: usize = 5
+    const fn area(&self) -> usize {
+        self.w * self.h
+    }
+    const fn square(side: usize) -> Self {
+        Grid { w: side, h: side }
+    }
+}
+
+const GRID: Grid = Grid { w: 3, h: 4 }
+
+const PAIR: (usize, usize) = (2, 3)
+
+const LIST: [usize; 2] = [2, 3]
+
+const fn double<const N: usize>() -> usize {
+    N * 2
+}
+
+const fn bytes<T>(n: usize) -> usize {
+    mem::size_of::<T>() * n
+}
+
+const fn sum(n: usize) -> usize {
+    let mut total = 0
+    for i in 0..n {
+        total += i
+    }
+    total
+}
+
+const fn grow(n: usize) -> usize {
+    let mut size = 1
+    loop {
+        size *= 2
+        if size > n {
+            break size
+        }
+    }
+}
+
+const fn find(n: usize) -> usize {
+    let mut at = 0
+    'outer: while true {
+        while true {
+            at += 1
+            if at >= n {
+                break 'outer
+            }
+        }
+    }
+    at
+}
+
+fn main() {
+    let a = [0u8; THREE.pow(2)]
+    let b = [0u8; THREE.max(5).min(4)]
+    let c = [0u8; usize::pow(2, 3)]
+    let d = [0u8; double::<3>()]
+    let e = [0u8; bytes::<u16>(4)]
+    let f = [0u8; sum(4)]
+    let g = [0u8; grow(9)]
+    let h = [0u8; GRID.area() + GRID.w]
+    let i = [0u8; PAIR.0 * PAIR.1]
+    let j = [0u8; LIST[1]]
+    let k = [0u8; find(5)]
+    let l = [0u8; THREE.saturating_sub(1)]
+    let m = [0u8; Grid::square(2).area() + Grid::SIDE + 64u64.is_power_of_two() as usize + 1]
+    print("{} {} {} {} {} ", a.len(), b.len(), c.len(), d.len(), e.len())
+    print("{} {} {} {} {} ", f.len(), g.len(), h.len(), i.len(), j.len())
+    println("{} {} {}", k.len(), l.len(), m.len())
+}

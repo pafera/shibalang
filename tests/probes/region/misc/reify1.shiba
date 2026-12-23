@@ -1,0 +1,2 @@
+fn two<'a>(x: &'a str, y: &str) -> &'a str { x }
+fn main() { let c: fn(&str, &str) -> &str = two; println("{}", c("a", "b")) }

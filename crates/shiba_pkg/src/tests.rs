@@ -1,0 +1,2188 @@
+//! Manifest, resolution, lockfile and plan tests.
+
+use std::path::{Path, PathBuf};
+
+use shiba_diag::ErrorSink;
+use shiba_span::FileId;
+
+use crate::UnitKind;
+use crate::{checksum, resolve, BuildPlan, Lockfile, Manifest, Package, Profile, ProfileName};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/pkg")
+        .join(name)
+}
+
+/// The codes a sink reported, in order.
+fn codes(sink: &ErrorSink) -> Vec<String> {
+    sink.diagnostics()
+        .iter()
+        .map(|diag| diag.code.as_str().to_string())
+        .collect()
+}
+
+/// Resolve a fixture directory.
+fn resolved(name: &str) -> (Option<Vec<Package>>, Vec<String>) {
+    let mut sink = ErrorSink::new();
+    let packages = resolve(&fixture(name), &mut sink);
+    (packages, codes(&sink))
+}
+
+/// Parse one manifest text.
+fn parsed(text: &str) -> (Option<Manifest>, Vec<String>) {
+    let (manifest, sink) = Manifest::parse(text, FileId(0));
+    (manifest, codes(&sink))
+}
+
+const HEADER: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+
+#[test]
+fn a_diamond_resolves_each_package_once() {
+    let (packages, codes) = resolved("diamond");
+    assert!(codes.is_empty(), "{codes:#?}");
+    let packages = packages.expect("a graph");
+    let names: Vec<&str> = packages
+        .iter()
+        .map(|package| package.manifest.package.name.as_str())
+        .collect();
+    assert_eq!(names.len(), 4, "{names:#?}");
+    assert_eq!(names[0], "base", "dependencies come first: {names:#?}");
+    assert_eq!(names[3], "app", "the root comes last: {names:#?}");
+    let app = packages.last().expect("the root");
+    assert_eq!(app.deps.len(), 2, "{:#?}", app.deps);
+}
+
+#[test]
+fn a_cycle_is_reported() {
+    let (packages, codes) = resolved("cycle");
+    assert!(packages.is_none(), "a cycle resolves to nothing");
+    assert_eq!(codes, ["E1006"]);
+}
+
+#[test]
+fn two_packages_with_one_name_is_reported() {
+    let (packages, codes) = resolved("dup");
+    assert!(packages.is_none());
+    assert_eq!(codes, ["E1007"]);
+}
+
+#[test]
+fn a_lockfile_round_trips() {
+    let (packages, _) = resolved("diamond");
+    let packages = packages.expect("a graph");
+    let lockfile = Lockfile::build(&packages, &fixture("diamond"));
+    assert_eq!(lockfile.packages.len(), 4);
+    let text = lockfile.to_toml();
+    let back = Lockfile::parse(&text).unwrap_or_else(|why| panic!("{why}\n{text}"));
+    assert_eq!(lockfile, back);
+    let names: Vec<&str> = lockfile
+        .packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(names, ["app", "base", "left", "right"], "sorted by name");
+}
+
+#[test]
+fn the_plan_puts_dependencies_first() {
+    let (packages, _) = resolved("diamond");
+    let packages = packages.expect("a graph");
+    let profile = Profile::of(ProfileName::Debug, &packages);
+    let plan = BuildPlan::new(&packages, profile);
+    assert!(!plan.units.is_empty());
+    for (index, unit) in plan.units.iter().enumerate() {
+        for dep in &unit.deps {
+            assert!(*dep < index, "{:?} depends on {dep}", unit.kind);
+        }
+    }
+}
+
+#[test]
+fn the_plan_names_every_target() {
+    let (packages, _) = resolved("diamond");
+    let packages = packages.expect("a graph");
+    let profile = Profile::of(ProfileName::Debug, &packages);
+    let plan = BuildPlan::new(&packages, profile);
+    let app: Vec<&UnitKind> = plan
+        .units
+        .iter()
+        .filter(|unit| unit.package == "app")
+        .map(|unit| &unit.kind)
+        .collect();
+    assert_eq!(
+        app,
+        [
+            &UnitKind::Lib,
+            &UnitKind::Bin("app".to_string()),
+            &UnitKind::Test("lib".to_string()),
+            &UnitKind::Test("app".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_release_profile_takes_the_manifest_override() {
+    let (packages, _) = resolved("diamond");
+    let packages = packages.expect("a graph");
+    assert_eq!(Profile::of(ProfileName::Release, &packages).opt, 2);
+    assert_eq!(Profile::of(ProfileName::Debug, &packages).opt, 0);
+}
+
+#[test]
+fn a_checksum_follows_the_sources() {
+    let base = checksum(&fixture("diamond/base"));
+    let left = checksum(&fixture("diamond/left"));
+    assert!(base.starts_with("sha256:"), "{base}");
+    assert_eq!(base.len(), "sha256:".len() + 64);
+    assert_ne!(base, left);
+}
+
+#[test]
+fn an_invalid_name_is_reported() {
+    let text = "[package]\nname = \"App\"\nversion = \"0.1.0\"\n";
+    let (manifest, codes) = parsed(text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1004"]);
+}
+
+#[test]
+fn a_dependency_name_that_is_not_a_package_name_is_reported() {
+    let text = format!("{HEADER}\n[dependencies]\n\"../x\" = \"1\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1004"]);
+}
+
+#[test]
+fn an_invalid_version_is_reported() {
+    let text = "[package]\nname = \"app\"\nversion = \"one\"\n";
+    let (manifest, codes) = parsed(text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1005"]);
+}
+
+#[test]
+fn a_registry_dependency_is_a_version_requirement() {
+    let text = format!("{HEADER}\n[dependencies]\nleft = \"1.2\"\n");
+    let (manifest, codes) = parsed(&text);
+    let manifest = manifest.expect("a registry dependency");
+    assert!(codes.is_empty(), "{codes:?}");
+    match &manifest.dependencies[0].spec {
+        crate::DepSpec::Registry {
+            version,
+            registry,
+            features,
+        } => {
+            assert_eq!(version.to_string(), "^1.2");
+            assert!(registry.is_none() && features.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    // A table names the registry, and an invalid requirement is refused.
+    let text = format!(
+        "{HEADER}\n[dependencies]\nleft = {{ version = \"1\", registry = \"local\", features = [\"x\"] }}\n"
+    );
+    let (manifest, codes) = parsed(&text);
+    let manifest = manifest.expect("a registry dependency");
+    assert_eq!(codes, ["W0002"]);
+    match &manifest.dependencies[0].spec {
+        crate::DepSpec::Registry { registry, .. } => {
+            assert_eq!(registry.as_deref(), Some("local"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let text = format!("{HEADER}\n[dependencies]\nleft = \"one\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1005"]);
+}
+
+#[test]
+fn a_git_dependency_is_accepted() {
+    let text = format!(
+        "{HEADER}\n[dependencies]\nleft = {{ git = \"https://example.invalid/left\", tag = \"v1\" }}\n"
+    );
+    let (manifest, codes) = parsed(&text);
+    let manifest = manifest.expect("a git dependency");
+    assert!(codes.is_empty(), "{codes:?}");
+    match &manifest.dependencies[0].spec {
+        crate::DepSpec::Git {
+            url,
+            tag,
+            rev,
+            branch,
+            ..
+        } => {
+            assert_eq!(url, "https://example.invalid/left");
+            assert_eq!(tag.as_deref(), Some("v1"));
+            assert!(rev.is_none() && branch.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_git_dependency_names_one_revision() {
+    let text = format!(
+        "{HEADER}\n[dependencies]\nleft = {{ git = \"https://example.invalid/left\", rev = \"abc\", branch = \"main\" }}\n"
+    );
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1002"]);
+}
+
+#[test]
+fn a_git_dependency_is_fetched_and_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let repo = dir.path().join("left");
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::write(repo.join("shiba.toml"), LEFT).expect("manifest");
+    std::fs::write(
+        repo.join("src/lib.shiba"),
+        "pub fn twice(n: i64) -> i64 {\n    return n * 2\n}\n",
+    )
+    .expect("lib");
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--quiet",
+            "-m",
+            "first",
+        ],
+    );
+    let url = file_url(&repo);
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(app.join("src")).expect("app src");
+    std::fs::write(
+        app.join("shiba.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+        ),
+    )
+    .expect("app manifest");
+    std::fs::write(app.join("src/main.shiba"), "fn main() {\n    return\n}\n").expect("main");
+    let mut sink = ErrorSink::new();
+    let packages = resolve(&app, &mut sink).expect("a graph");
+    assert!(codes(&sink).is_empty(), "{:?}", codes(&sink));
+    let left = packages
+        .iter()
+        .find(|package| package.manifest.package.name == "left")
+        .expect("left");
+    match &left.source {
+        crate::Source::Git { url: found, commit } => {
+            assert_eq!(found, &url);
+            assert_eq!(commit.len(), 40, "{commit}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(crate::sync_lockfile(&app, &packages, false, None), Ok(true));
+    let text = std::fs::read_to_string(app.join(crate::LOCKFILE)).expect("lockfile");
+    assert!(text.contains(&format!("git+{url}#")), "{text}");
+}
+
+/// The `file://` url of the local repository at `path`: `file:///C:/x/repo`
+/// on Windows, where a bare `file://C:\x\repo` is no url git can open.
+fn file_url(path: &Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
+/// Run `git -C dir <args>`, panicking when git refuses.
+fn git(dir: &Path, args: &[&str]) {
+    let dir_text = dir.display().to_string();
+    let mut all = vec!["-C", dir_text.as_str()];
+    all.extend_from_slice(args);
+    let output = std::process::Command::new("git")
+        .args(&all)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A bare db is never found by discovery, so `safe.bareRepository=explicit`
+/// (a hardened git shim sets it) must not break a git dependency.
+#[test]
+fn a_git_fetch_works_under_safe_bare_repository_explicit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let url = git_repo(&dir.path().join("origin"), &[("shiba.toml", "x\n")]);
+    let select = crate::git::Selector::Head;
+    let pin = [
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
+        ("GIT_CONFIG_VALUE_0", "explicit"),
+    ];
+    let saved: Vec<_> = pin.iter().map(|(k, _)| std::env::var_os(k)).collect();
+    // SAFETY: the ENV lock is held and nextest runs one test per process.
+    for (key, value) in pin {
+        unsafe { std::env::set_var(key, value) };
+    }
+    let first = crate::git::fetch(&url, select, None, true, false);
+    let again = crate::git::fetch(&url, select, None, true, false);
+    for ((key, _), old) in pin.iter().zip(saved) {
+        // SAFETY: as above.
+        unsafe {
+            match old {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+    first.expect("clone under the pin");
+    again.expect("refetch under the pin");
+}
+
+/// A db that is no repository, inside a checkout, must not resolve to the
+/// checkout above it (git would discover the parent), nor to `GIT_DIR`.
+#[test]
+fn a_bare_call_on_a_broken_db_does_not_climb_into_a_checkout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git(dir.path(), &["init", "--quiet"]);
+    let db = dir.path().join("db");
+    std::fs::create_dir_all(&db).expect("mkdir");
+    let broken = super::git::bare_for_test(&db, &["rev-parse", "--git-dir"]);
+    assert!(broken.is_err(), "resolved a repository: {broken:?}");
+    let missing = super::git::bare_for_test(&dir.path().join("none"), &["rev-parse", "--git-dir"]);
+    assert!(missing.is_err(), "resolved a repository: {missing:?}");
+}
+
+#[test]
+fn an_unknown_key_is_reported() {
+    let text = format!("{HEADER}\n[package.metadata]\nnote = 1\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1003"]);
+}
+
+/// An unknown profile and a misspelt key name the valid one; `dev` is `debug`.
+/// `[dev-dependencies]` is Cargo's spelling and the one SPEC 07
+/// documents; `dev_dependencies` stays an alias.
+#[test]
+fn dev_dependencies_takes_cargos_spelling() {
+    for key in ["dev-dependencies", "dev_dependencies"] {
+        let text = format!("{HEADER}\n[{key}]\nproptest = {{ path = \"proptest\" }}\n");
+        let (manifest, codes) = parsed(&text);
+        assert!(codes.is_empty(), "{key}: {codes:?}");
+        assert_eq!(manifest.expect("a manifest").dependencies.len(), 1, "{key}");
+    }
+}
+
+#[test]
+fn an_unknown_profile_or_key_names_the_nearest_valid_one() {
+    let messages = |text: &str| {
+        let (_, mut sink) = Manifest::parse(text, FileId(0));
+        sink.take()
+            .into_iter()
+            .map(|diag| diag.message)
+            .collect::<Vec<_>>()
+    };
+    let dev = messages(&format!("{HEADER}\n[profile.dev]\nopt = 1\n"));
+    assert!(dev.is_empty(), "{dev:?}");
+    let bench = messages(&format!("{HEADER}\n[profile.bench]\nopt = 1\n"));
+    assert!(
+        bench
+            .iter()
+            .any(|m| m.contains("unknown profile `bench`") && m.contains("`release`")),
+        "{bench:?}"
+    );
+    let level = messages(&format!("{HEADER}\n[profile.debug]\nopt-level = 1\n"));
+    assert!(
+        level.iter().any(|m| m.contains("did you mean `opt`")),
+        "{level:?}"
+    );
+    let panic = messages(&format!(
+        "{HEADER}\n[profile.release]\npanic = \"unwind\"\n"
+    ));
+    assert!(panic.is_empty(), "{panic:?}");
+}
+
+#[test]
+fn a_feature_reference_is_a_warning() {
+    let text =
+        format!("{HEADER}\n[dependencies]\nleft = {{ path = \"left\", features = [\"std\"] }}\n");
+    let (manifest, codes) = parsed(&text);
+    let manifest = manifest.expect("a manifest with a warning");
+    assert_eq!(codes, ["W0002"]);
+    assert_eq!(manifest.dependencies.len(), 1);
+}
+
+#[test]
+fn an_invalid_profile_is_reported() {
+    let text = format!("{HEADER}\n[profile.release]\npanic = \"catch\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1008"]);
+    let text = format!("{HEADER}\n[profile.release]\nopt = 4\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1008"]);
+}
+
+#[test]
+fn a_profile_names_its_backend_and_lto() {
+    let text =
+        format!("{HEADER}\n[profile.release]\nopt = 3\nbackend = \"llvm\"\nlto = \"thin\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(codes.is_empty(), "{codes:?}");
+    let profile = &manifest.expect("a manifest").profiles[0];
+    assert_eq!(profile.name, "release");
+    assert_eq!(profile.backend.as_deref(), Some("llvm"));
+    assert_eq!(profile.lto.as_deref(), Some("thin"));
+}
+
+#[test]
+fn a_dev_profile_is_debug_and_an_unknown_one_is_an_error() {
+    let text = format!("{HEADER}\n[profile.dev]\npanic = \"unwind\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(codes.is_empty(), "{codes:?}");
+    let profile = &manifest.expect("a manifest").profiles[0];
+    assert_eq!(profile.name, "debug");
+    assert_eq!(profile.panic.as_deref(), Some("unwind"));
+    let text = format!("{HEADER}\n[profile.bench]\nopt = 3\n");
+    let (_, codes) = parsed(&text);
+    assert_eq!(codes, vec!["E1003"]);
+    let text = format!("{HEADER}\n[profile.dev]\nopt = 1\n[profile.debug]\nopt = 2\n");
+    let (_, codes) = parsed(&text);
+    assert_eq!(codes, vec!["E1008"]);
+}
+
+#[test]
+fn a_profile_can_name_a_target_cpu() {
+    let text = format!("{HEADER}\n[profile.release]\ntarget-cpu = \"x86-64-v3\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(codes.is_empty(), "{codes:?}");
+    let profile = &manifest.expect("a manifest").profiles[0];
+    assert_eq!(profile.target_cpu.as_deref(), Some("x86-64-v3"));
+    let text = format!("{HEADER}\n[profile.release]\nopt = 2\n");
+    let (manifest, _) = parsed(&text);
+    assert_eq!(manifest.expect("a manifest").profiles[0].target_cpu, None);
+}
+
+#[test]
+fn a_profile_can_turn_overflow_checks_off() {
+    let text = format!("{HEADER}\n[profile.release]\noverflow-checks = false\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(codes.is_empty(), "{codes:?}");
+    let profile = &manifest.expect("a manifest").profiles[0];
+    assert_eq!(profile.overflow_checks, Some(false));
+    let text = format!("{HEADER}\n[profile.release]\noverflow-checks = true\n");
+    let (manifest, _) = parsed(&text);
+    assert_eq!(
+        manifest.expect("a manifest").profiles[0].overflow_checks,
+        Some(true)
+    );
+    // Absent means on, which is the language default (SPEC §5.2).
+    let text = format!("{HEADER}\n[profile.release]\nopt = 2\n");
+    let (manifest, _) = parsed(&text);
+    assert_eq!(
+        manifest.expect("a manifest").profiles[0].overflow_checks,
+        None
+    );
+}
+
+#[test]
+fn an_overflow_checks_value_that_is_not_a_bool_is_reported() {
+    // A wrong TOML *type* fails deserialization, which is E1001; a wrong
+    // *value* of the right type is E1008 (`an_unknown_backend_or_lto_is_reported`).
+    let text = format!("{HEADER}\n[profile.release]\noverflow-checks = \"no\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1001"]);
+}
+
+#[test]
+fn an_unknown_backend_or_lto_is_reported() {
+    let text = format!("{HEADER}\n[profile.release]\nbackend = \"gcc\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1008"]);
+    let text = format!("{HEADER}\n[profile.release]\nlto = \"fatty\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1008"]);
+}
+
+#[test]
+fn a_manifest_without_a_package_table_is_reported() {
+    let (manifest, codes) = parsed("[dependencies]\nleft = { path = \"left\" }\n");
+    assert!(manifest.is_none());
+    assert_eq!(codes, ["E1001"]);
+}
+
+/// A temp package graph: `files` are `(path, text)` pairs.
+fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    dir
+}
+
+const APP_WITH_DEP: &str =
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = { path = \"left\" }\n";
+const LEFT: &str = "[package]\nname = \"left\"\nversion = \"0.1.0\"\n";
+
+#[test]
+fn a_dependency_key_must_be_the_package_name() {
+    let dir = tree(&[
+        ("shiba.toml", &APP_WITH_DEP.replace("left =", "other =")),
+        ("left/shiba.toml", LEFT),
+    ]);
+    let mut sink = ErrorSink::new();
+    assert!(resolve(dir.path(), &mut sink).is_none());
+    assert_eq!(codes(&sink), ["E1011"]);
+}
+
+#[test]
+fn a_dependency_called_std_is_reported() {
+    let dir = tree(&[
+        ("shiba.toml", &APP_WITH_DEP.replace("left =", "std =")),
+        ("left/shiba.toml", LEFT),
+    ]);
+    let mut sink = ErrorSink::new();
+    assert!(resolve(dir.path(), &mut sink).is_none());
+    assert_eq!(codes(&sink), ["E1012"]);
+}
+
+/// A dependency cannot take `pkg` or a `std` module's name.
+#[test]
+fn a_dependency_named_like_a_path_root_is_reported() {
+    for name in ["pkg", "json", "collections", "sync"] {
+        let text = format!("{HEADER}\n[dependencies]\n{name} = {{ path = \"x\" }}\n");
+        let (manifest, codes) = parsed(&text);
+        assert!(manifest.is_none(), "{name}");
+        assert_eq!(codes, ["E1012"], "{name}");
+    }
+}
+
+/// `STD_MODULES` lists every top-level module of `std`.
+#[test]
+fn std_modules_match_std() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/src");
+    let mut found: Vec<String> = std::fs::read_dir(src)
+        .expect("std/src")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_dir() || path.extension().is_some_and(|ext| ext == "shiba"))
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
+        .filter(|stem| stem != "lib")
+        .collect();
+    found.sort();
+    // `io.shiba` beside `io/tty.shiba` is one module, not two: a module
+    // may have a file and a directory of children at once.
+    found.dedup();
+    assert_eq!(found, crate::manifest::STD_MODULES);
+}
+
+#[test]
+fn manifest_diagnostics_carry_the_path_and_line() {
+    let dir = tree(&[(
+        "shiba.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"one\"\n",
+    )]);
+    let mut sink = ErrorSink::new();
+    let mut sources = shiba_span::SourceMap::new();
+    assert!(crate::resolve_in(
+        dir.path(),
+        &mut sink,
+        &mut sources,
+        &crate::ResolveOptions::default()
+    )
+    .is_none());
+    let span = sink.diagnostics()[0].spans[0].0;
+    assert!(sources.path_str(span.file).ends_with("shiba.toml"));
+    assert_eq!(sources.lookup(span).line, 6);
+}
+
+#[test]
+fn the_lockfile_is_written_then_honoured() {
+    let dir = tree(&[("shiba.toml", APP_WITH_DEP), ("left/shiba.toml", LEFT)]);
+    let mut sink = ErrorSink::new();
+    let packages = resolve(dir.path(), &mut sink).expect("a graph");
+    let lock = dir.path().join(crate::LOCKFILE);
+    let err = crate::sync_lockfile(dir.path(), &packages, true, None).expect_err("no lockfile yet");
+    assert!(err.contains("--locked"), "{err}");
+    assert!(!lock.exists());
+    assert_eq!(
+        crate::sync_lockfile(dir.path(), &packages, false, None),
+        Ok(true)
+    );
+    let text = std::fs::read_to_string(&lock).expect("lockfile");
+    assert!(text.contains("name = \"left\""), "{text}");
+    assert!(!text.contains("name = \"app\""), "{text}");
+    assert_eq!(
+        crate::sync_lockfile(dir.path(), &packages, true, None),
+        Ok(false)
+    );
+    std::fs::create_dir_all(dir.path().join("left/src")).expect("mkdir");
+    std::fs::write(dir.path().join("left/src/lib.shiba"), "pub fn a() {}\n").expect("write");
+    assert!(crate::sync_lockfile(dir.path(), &packages, true, None).is_err());
+}
+
+#[test]
+fn a_graph_without_dependencies_writes_no_lockfile() {
+    let dir = tree(&[(
+        "shiba.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )]);
+    let mut sink = ErrorSink::new();
+    let packages = resolve(dir.path(), &mut sink).expect("a graph");
+    assert_eq!(
+        crate::sync_lockfile(dir.path(), &packages, true, None),
+        Ok(false)
+    );
+    assert!(!dir.path().join(crate::LOCKFILE).exists());
+}
+
+/// Make every file under `dir` look an hour old, so the stamp cache
+/// may trust it (a file written within `RACY` of now never is).
+fn age(dir: &Path) {
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&next) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&next) {
+                todo.extend(entries.flatten().map(|entry| entry.path()));
+            }
+            continue;
+        }
+        let file = std::fs::File::options().write(true).open(&next);
+        if let Ok(file) = file {
+            let _ = file
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(1));
+        }
+    }
+}
+
+/// A checksum taken through the cache is the one the tree gives.
+#[test]
+fn a_cached_checksum_equals_the_hashed_one() {
+    let dir = tree(&[("shiba.toml", LEFT), ("src/lib.shiba", LEFT_LIB)]);
+    age(dir.path());
+    let mut cache = crate::lockfile::StampCache::load(&dir.path().join("absent.json"));
+    assert_eq!(
+        cache.checksum(dir.path(), true),
+        crate::lockfile::checksum_local(dir.path())
+    );
+    assert_eq!(cache.hashed(), (1, 1));
+    // A second ask for the same tree reads nothing.
+    assert_eq!(
+        cache.checksum(dir.path(), true),
+        crate::lockfile::checksum_local(dir.path())
+    );
+    // Windows gives no stamp (see `stamp_into`), so it hashes again.
+    let second_ask = if cfg!(windows) { (2, 2) } else { (1, 2) };
+    assert_eq!(cache.hashed(), second_ask);
+}
+
+/// Two same-length files with equal times, one `fs::copy`'d over the other,
+/// change the checksum: `CopyFile` keeps the target's file index and brings
+/// the source's change time, so no stamp may call the copy unchanged.
+#[test]
+fn a_copy_over_a_same_length_file_changes_the_checksum() {
+    let dir = tree(&[
+        ("shiba.toml", LEFT),
+        ("src/lib.shiba", LEFT_LIB),
+        ("src/other.shiba", &LEFT_LIB.replace('1', "2")),
+    ]);
+    age(dir.path());
+    let when = std::time::SystemTime::now() - std::time::Duration::from_hours(2);
+    let set = |path: &Path| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(when)
+            .expect("set the mtime");
+    };
+    let (lib, other) = (
+        dir.path().join("src/lib.shiba"),
+        dir.path().join("src/other.shiba"),
+    );
+    set(&lib);
+    set(&other);
+    let cache_path = dir.path().join("stamps.json");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let first = cache.checksum(dir.path(), true);
+    cache.store(&cache_path).expect("store");
+    std::fs::copy(&lib, &other).expect("copy over");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let second = cache.checksum(dir.path(), true);
+    assert_ne!(second, first, "a copied-over file kept its checksum");
+    assert_eq!(second, crate::lockfile::checksum_local(dir.path()));
+    cache.store(&cache_path).expect("store");
+    // And back: the other's old text, with the same times, copied over `lib`.
+    let outside = tempfile::tempdir().expect("tempdir");
+    let spare = outside.path().join("spare.txt");
+    std::fs::write(&spare, LEFT_LIB.replace('1', "2")).expect("write");
+    set(&spare);
+    std::fs::copy(&spare, &lib).expect("copy over");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let third = cache.checksum(dir.path(), true);
+    assert_ne!(third, second, "a second copy kept the checksum");
+    assert_eq!(third, crate::lockfile::checksum_local(dir.path()));
+}
+
+/// A changed file, an added file and a removed one each change
+/// the checksum, so the key must miss.
+#[test]
+fn the_cache_misses_when_a_file_changes_is_added_or_removed() {
+    let dir = tree(&[("shiba.toml", LEFT), ("src/lib.shiba", LEFT_LIB)]);
+    age(dir.path());
+    let cache_path = dir.path().join("stamps.json");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let first = cache.checksum(dir.path(), true);
+    assert_eq!(first, crate::lockfile::checksum_local(dir.path()));
+    cache.store(&cache_path).expect("store");
+
+    // (b) the same length, the mtime put back: the ctime and inode still say
+    // the file was written.
+    let lib = dir.path().join("src/lib.shiba");
+    let old = std::fs::metadata(&lib)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    let same_length = LEFT_LIB.replace('1', "2");
+    assert_eq!(same_length.len(), LEFT_LIB.len());
+    std::fs::write(&lib, &same_length).expect("write");
+    std::fs::File::options()
+        .write(true)
+        .open(&lib)
+        .expect("open")
+        .set_modified(old)
+        .expect("restore the mtime");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let second = cache.checksum(dir.path(), true);
+    assert_ne!(second, first, "a rewritten file kept its checksum");
+    assert_eq!(second, crate::lockfile::checksum_local(dir.path()));
+
+    // (c) a file added.
+    cache.store(&cache_path).expect("store");
+    std::fs::write(dir.path().join("src/extra.shiba"), "pub fn b() {}\n").expect("write");
+    age(&dir.path().join("src"));
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let third = cache.checksum(dir.path(), true);
+    assert_ne!(third, second, "an added file kept the checksum");
+    assert_eq!(third, crate::lockfile::checksum_local(dir.path()));
+
+    // (d) a file removed.
+    cache.store(&cache_path).expect("store");
+    std::fs::remove_file(dir.path().join("src/extra.shiba")).expect("remove");
+    age(&dir.path().join("src"));
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let fourth = cache.checksum(dir.path(), true);
+    assert_ne!(fourth, third, "a removed file kept the checksum");
+    assert_eq!(fourth, crate::lockfile::checksum_local(dir.path()));
+}
+
+/// A file written within `RACY` of now is hashed, never trusted.
+#[test]
+fn a_racy_file_is_hashed_rather_than_trusted() {
+    let dir = tree(&[("shiba.toml", LEFT), ("src/lib.shiba", LEFT_LIB)]);
+    // No `age`: every file was just written.
+    let cache_path = dir.path().join("stamps.json");
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    let first = cache.checksum(dir.path(), true);
+    assert_eq!(cache.hashed(), (1, 1));
+    cache.store(&cache_path).expect("store");
+    // The stored key was not made, so the next ask hashes again.
+    let mut cache = crate::lockfile::StampCache::load(&cache_path);
+    assert_eq!(cache.checksum(dir.path(), true), first);
+    assert_eq!(cache.hashed(), (1, 1), "a racy file was trusted");
+}
+
+/// A cache file that is missing, empty or garbage is ignored.
+#[test]
+fn a_broken_cache_is_ignored_not_an_error() {
+    let dir = tree(&[("shiba.toml", LEFT), ("src/lib.shiba", LEFT_LIB)]);
+    age(dir.path());
+    let expected = crate::lockfile::checksum_local(dir.path());
+    let cache_path = dir.path().join("stamps.json");
+    for body in [None, Some(""), Some("not json"), Some("{}"), Some("[]")] {
+        match body {
+            None => {
+                let _ = std::fs::remove_file(&cache_path);
+            }
+            Some(text) => std::fs::write(&cache_path, text).expect("write"),
+        }
+        let mut cache = crate::lockfile::StampCache::load(&cache_path);
+        assert_eq!(cache.checksum(dir.path(), true), expected, "{body:?}");
+    }
+}
+
+/// Env vars are process-global, so the tests that set one take this lock.
+static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Point `SHIBA_HOME` at `home` and, when `index` is given, `SHIBA_REGISTRY`
+/// at it; the lock is held for as long as the guard lives.
+pub(crate) fn env_for(home: &Path, index: Option<&Path>) -> std::sync::MutexGuard<'static, ()> {
+    let guard = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: the lock is held for as long as the variables are read.
+    unsafe {
+        std::env::set_var("SHIBA_HOME", home);
+        match index {
+            Some(index) => {
+                std::env::set_var("SHIBA_REGISTRY", format!("file://{}", index.display()));
+            }
+            None => std::env::remove_var("SHIBA_REGISTRY"),
+        }
+    }
+    guard
+}
+
+/// No registry set is an error, not a URL someone else could own.
+#[test]
+fn a_default_registry_is_never_made_up() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _guard = env_for(home.path(), None);
+    let why = crate::registry::find(None).expect_err("no registry is set");
+    assert!(why.contains("no package registry is set"), "{why}");
+}
+
+const LEFT_LIB: &str = "pub fn name() -> i64 {\n    return 1\n}\n";
+
+/// Publish `name` at `version` into the `file://` registry at `index`.
+fn publish(index: &Path, name: &str, version: &str) {
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", index.display()),
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("shiba.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .expect("manifest");
+    std::fs::write(dir.path().join("src/lib.shiba"), LEFT_LIB).expect("lib");
+    crate::registry::publish(dir.path(), &registry).expect("publish");
+}
+
+/// The index lists versions in semver order, not text order.
+#[test]
+fn published_versions_are_indexed_in_semver_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    for version in ["1.9.0", "1.10.0", "1.2.0"] {
+        publish(&index, "ord", version);
+    }
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", index.display()),
+    };
+    let found = crate::registry::fetch_index(&registry, "ord").expect("index");
+    let order: Vec<&str> = found.versions.iter().map(|r| r.version.as_str()).collect();
+    assert_eq!(order, ["1.2.0", "1.9.0", "1.10.0"]);
+}
+
+#[test]
+fn publishing_an_existing_version_is_refused_and_changes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", dir.path().join("registry").display()),
+    };
+    let pkg = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"dup\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.shiba", LEFT_LIB),
+    ]);
+    crate::registry::publish(pkg.path(), &registry).expect("publish");
+    let before = crate::registry::fetch_tarball(&registry, "dup", "0.1.0").expect("tarball");
+    std::fs::write(pkg.path().join("src/lib.shiba"), "pub fn other() {}\n").expect("edit");
+    let why = crate::registry::publish(pkg.path(), &registry).expect_err("second publish");
+    assert!(why.contains("already published"), "{why}");
+    let after = crate::registry::fetch_tarball(&registry, "dup", "0.1.0").expect("tarball");
+    assert_eq!(before, after);
+}
+
+/// `publish` turns a `path` dependency into the version the path holds.
+#[test]
+fn a_published_manifest_names_versions_not_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", dir.path().join("registry").display()),
+    };
+    let pkg = tree(&[
+        (
+            "top/shiba.toml",
+            "[package]\nname = \"top\"\nversion = \"1.0.0\"\n\n[dependencies]\nl = { path = \"../left\", package = \"left\" }\n\n[dev_dependencies.right]\npath = \"../right\"\n",
+        ),
+        ("top/src/lib.shiba", LEFT_LIB),
+        (
+            "left/shiba.toml",
+            "[package]\nname = \"left\"\nversion = \"0.3.1\"\n",
+        ),
+        (
+            "right/shiba.toml",
+            "[package]\nname = \"right\"\nversion = \"2.0.0\"\n",
+        ),
+    ]);
+    crate::registry::publish(&pkg.path().join("top"), &registry).expect("publish");
+    let tarball = crate::registry::fetch_tarball(&registry, "top", "1.0.0").expect("tarball");
+    let text = String::from_utf8_lossy(&tarball);
+    assert!(!text.contains("path ="), "{text}");
+    assert!(
+        text.contains("l = { package = \"left\", version = \"0.3.1\", registry = \"local\" }")
+            && text.contains("[dev_dependencies.right]\nversion = \"2.0.0\""),
+        "{text}"
+    );
+
+    // A path that holds no package cannot be published.
+    std::fs::remove_file(pkg.path().join("left/shiba.toml")).expect("remove");
+    std::fs::write(
+        pkg.path().join("top/shiba.toml"),
+        "[package]\nname = \"top\"\nversion = \"1.0.1\"\n\n[dependencies]\nleft = { path = \"../left\" }\n",
+    )
+    .expect("manifest");
+    let why = crate::registry::publish(&pkg.path().join("top"), &registry).expect_err("no left");
+    assert!(why.contains("left"), "{why}");
+}
+
+#[test]
+fn a_published_tarball_carries_its_c_dependency_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    let pkg = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"shim\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nshim = { header = \"csrc/shim.h\", sources = [\"csrc/shim.c\"] }\n",
+        ),
+        ("src/lib.shiba", LEFT_LIB),
+        ("csrc/shim.h", "int shim(void);\n"),
+        ("csrc/shim.c", "int shim(void) { return 1; }\n"),
+    ]);
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", index.display()),
+    };
+    crate::registry::publish(pkg.path(), &registry).expect("publish");
+    let tarball = crate::registry::fetch_tarball(&registry, "shim", "0.1.0").expect("tarball");
+    let text = String::from_utf8_lossy(&tarball);
+    assert!(
+        text.contains("csrc/shim.h") && text.contains("csrc/shim.c"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_published_tarball_carries_its_licence_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"left\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.shiba", LEFT_LIB),
+        ("LICENSE", "the licence"),
+        ("NOTICE", "the notice"),
+        ("COPYING.txt", "the copying terms"),
+        ("todo.txt", "private"),
+    ]);
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", dir.path().join("registry").display()),
+    };
+    crate::registry::publish(pkg.path(), &registry).expect("publish");
+    let tarball = crate::registry::fetch_tarball(&registry, "left", "0.1.0").expect("tarball");
+    let text = String::from_utf8_lossy(&tarball);
+    for name in ["LICENSE\0", "NOTICE\0", "COPYING.txt\0"] {
+        assert!(text.contains(name), "{name:?} is missing: {text}");
+    }
+    assert!(!text.contains("todo.txt"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_published_tarball_ships_nothing_outside_the_package() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(pkg.join("src")).expect("src");
+    std::fs::create_dir_all(pkg.join("csrc")).expect("csrc");
+    std::fs::write(dir.path().join("secret.c"), "secret").expect("outside");
+    std::fs::write(pkg.join("src/lib.shiba"), LEFT_LIB).expect("lib");
+    std::fs::write(pkg.join("csrc/shim.h"), "int shim(void);\n").expect("header");
+    std::os::unix::fs::symlink(dir.path().join("secret.c"), pkg.join("csrc/link.c")).expect("link");
+    std::os::unix::fs::symlink(dir.path().join("secret.c"), pkg.join("src/link.shiba"))
+        .expect("link");
+    std::fs::write(
+        pkg.join("shiba.toml"),
+        "[package]\nname = \"shim\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nshim = { header = \"csrc/shim.h\", sources = [\"../secret.c\", \"csrc/link.c\"], include = [\"csrc\", \"..\"] }\n",
+    )
+    .expect("manifest");
+    let registry = crate::registry::Registry {
+        name: String::from("local"),
+        index: format!("file://{}", dir.path().join("registry").display()),
+    };
+    crate::registry::publish(&pkg, &registry).expect("publish");
+    let tarball = crate::registry::fetch_tarball(&registry, "shim", "0.1.0").expect("tarball");
+    let text = String::from_utf8_lossy(&tarball);
+    assert!(text.contains("csrc/shim.h"), "{text}");
+    for leaked in [
+        "secret\0",
+        "secret.c\0",
+        "csrc/link.c\0",
+        "src/link.shiba\0",
+    ] {
+        assert!(!text.contains(leaked), "{leaked:?} shipped: {text}");
+    }
+}
+
+/// An app that depends on `left` at `req`, with a `main.shiba`.
+fn app_wanting(req: &str) -> tempfile::TempDir {
+    tree(&[
+        (
+            "shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"{req}\"\n"
+            ),
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+    ])
+}
+
+/// The version the graph holds for `left`.
+fn left_version(packages: &[Package]) -> String {
+    packages
+        .iter()
+        .find(|package| package.manifest.package.name == "left")
+        .map(|package| package.manifest.package.version.to_string())
+        .unwrap_or_else(|| panic!("no `left` in the graph"))
+}
+
+#[test]
+fn the_highest_compatible_version_is_installed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "1.2.0");
+    publish(&index, "left", "2.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = app_wanting("1");
+    let mut sink = ErrorSink::new();
+    let packages = resolve(app.path(), &mut sink).expect("a graph");
+    assert!(codes(&sink).is_empty(), "{:?}", codes(&sink));
+    assert_eq!(left_version(&packages), "1.2.0");
+    let left = packages
+        .iter()
+        .find(|package| package.manifest.package.name == "left")
+        .expect("left");
+    match &left.source {
+        crate::Source::Registry {
+            version, checksum, ..
+        } => {
+            assert_eq!(version, "1.2.0");
+            assert!(checksum.starts_with("sha256:"), "{checksum}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // The tarball was unpacked into the cache.
+    assert!(
+        left.root.join("shiba.toml").is_file(),
+        "{}",
+        left.root.display()
+    );
+}
+
+#[test]
+fn an_unsatisfiable_requirement_lists_the_versions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "1.2.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = app_wanting("3");
+    let mut sink = ErrorSink::new();
+    assert!(resolve(app.path(), &mut sink).is_none());
+    assert_eq!(codes(&sink), ["E1002"]);
+    let message = &sink.diagnostics()[0].message;
+    assert!(
+        message.contains("no version of `left` satisfies"),
+        "{message}"
+    );
+    assert!(message.contains("1.0.0, 1.2.0"), "{message}");
+}
+
+#[test]
+fn two_majors_of_one_package_coexist() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "2.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\na = { path = \"a\" }\nb = { path = \"b\" }\n",
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+        (
+            "a/shiba.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"1\"\n",
+        ),
+        ("a/src/lib.shiba", "pub fn a() {}\n"),
+        (
+            "b/shiba.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"2\"\n",
+        ),
+        ("b/src/lib.shiba", "pub fn b() {}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    let packages = resolve(app.path(), &mut sink).expect("a graph");
+    assert!(codes(&sink).is_empty(), "{:?}", codes(&sink));
+    let mut versions: Vec<String> = packages
+        .iter()
+        .filter(|package| package.manifest.package.name == "left")
+        .map(|package| package.manifest.package.version.to_string())
+        .collect();
+    versions.sort();
+    assert_eq!(versions, ["1.0.0", "2.0.0"]);
+}
+
+#[test]
+fn requirements_no_version_meets_are_a_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "1.2.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \"<1.2\"\na = { path = \"a\" }\n",
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+        (
+            "a/shiba.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = \">=1.2\"\n",
+        ),
+        ("a/src/lib.shiba", "pub fn a() {}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    assert!(resolve(app.path(), &mut sink).is_none());
+    assert!(
+        codes(&sink).iter().all(|code| code == "E1007"),
+        "{:?}",
+        codes(&sink)
+    );
+    let message = &sink.diagnostics()[0].message;
+    assert!(
+        message.contains("satisfies all of")
+            && message.contains("`<1.2`")
+            && message.contains("`>=1.2`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_lock_pins_the_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    publish(&index, "left", "1.2.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = app_wanting("1");
+    let mut sink = ErrorSink::new();
+    let packages = resolve(app.path(), &mut sink).expect("a graph");
+    assert_eq!(left_version(&packages), "1.2.0");
+    assert_eq!(
+        crate::sync_lockfile(app.path(), &packages, false, None),
+        Ok(true)
+    );
+    let text = std::fs::read_to_string(app.path().join(crate::LOCKFILE)).expect("lockfile");
+    assert!(text.contains("source = \"registry+file://"), "{text}");
+    assert!(text.contains("version = \"1.2.0\""), "{text}");
+    // A newer version appears; the lock still holds the one it pinned.
+    publish(&index, "left", "1.3.0");
+    let mut sink = ErrorSink::new();
+    let packages = crate::resolve_with(
+        app.path(),
+        &mut sink,
+        &crate::ResolveOptions {
+            locked: crate::Locked::read(app.path()),
+            offline: false,
+        },
+    )
+    .expect("a graph");
+    assert_eq!(left_version(&packages), "1.2.0");
+}
+
+#[test]
+fn a_checksum_mismatch_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = app_wanting("1");
+    let mut sink = ErrorSink::new();
+    let packages = resolve(app.path(), &mut sink).expect("a graph");
+    assert_eq!(
+        crate::sync_lockfile(app.path(), &packages, false, None),
+        Ok(true)
+    );
+    // A lockfile that pins another tarball is refused, even though the cache
+    // holds the one the registry published.
+    let path = app.path().join(crate::LOCKFILE);
+    let text = std::fs::read_to_string(&path).expect("lockfile");
+    let changed = text.replace("sha256:", "sha256:0");
+    std::fs::write(&path, changed).expect("write");
+    let mut sink = ErrorSink::new();
+    let options = crate::ResolveOptions {
+        locked: crate::Locked::read(app.path()),
+        offline: false,
+    };
+    assert!(crate::resolve_with(app.path(), &mut sink, &options).is_none());
+    let message = &sink.diagnostics()[0].message;
+    assert!(message.contains("could not be installed"), "{message}");
+    assert!(message.contains("pins sha256:0201"), "{message}");
+}
+
+#[test]
+fn offline_reads_a_directory_and_refuses_the_network() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    std::fs::create_dir_all(&index).expect("registry");
+    publish(&index, "left", "1.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let app = app_wanting("1");
+    let options = crate::ResolveOptions {
+        locked: crate::Locked::new(),
+        offline: true,
+    };
+    // A `file://` index is a directory, not the network: `--offline` reads it
+    // even with a cold cache.
+    let mut sink = ErrorSink::new();
+    let packages = crate::resolve_with(app.path(), &mut sink, &options).expect("a graph");
+    assert_eq!(left_version(&packages), "1.0.0");
+    // An index that has to be fetched is refused, and says why.
+    // SAFETY: the test holds the env lock `env_for` took.
+    unsafe {
+        std::env::set_var("SHIBA_REGISTRY", "https://registry.invalid");
+    }
+    let mut sink = ErrorSink::new();
+    assert!(crate::resolve_with(app.path(), &mut sink, &options).is_none());
+    assert_eq!(codes(&sink), ["E1002"]);
+    let message = &sink.diagnostics()[0].message;
+    assert!(message.contains("--offline"), "{message}");
+}
+
+#[test]
+fn features_default_and_turn_each_other_on() {
+    let text = format!(
+        "{HEADER}\n[features]\ndefault = [\"fast\"]\nfast = [\"turbo\", \"dep/x\"]\n\
+         turbo = []\ntls = []\n"
+    );
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    let manifest = manifest.unwrap_or_else(|| panic!("{:?}", codes(&sink)));
+    let on = |requested: &[&str], no_default: bool| {
+        let requested: Vec<String> = requested.iter().map(ToString::to_string).collect();
+        manifest.enabled_features(&requested, no_default)
+    };
+    assert_eq!(
+        on(&[], false),
+        Ok(vec!["fast".to_string(), "turbo".to_string()])
+    );
+    assert_eq!(on(&[], true), Ok(Vec::new()));
+    assert_eq!(on(&["tls"], true), Ok(vec!["tls".to_string()]));
+    assert_eq!(
+        on(&["tls"], false),
+        Ok(vec![
+            "fast".to_string(),
+            "tls".to_string(),
+            "turbo".to_string()
+        ])
+    );
+    assert_eq!(on(&["nope"], false), Err("nope".to_string()));
+}
+
+#[test]
+fn a_feature_naming_an_undefined_one_is_e1004() {
+    let text = format!("{HEADER}\n[features]\nfast = [\"turbo\"]\n");
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    assert!(manifest.is_none());
+    assert_eq!(codes(&sink), vec!["E1004"]);
+}
+
+#[test]
+fn a_c_dependency_may_need_a_feature() {
+    let text = format!(
+        "{HEADER}\n[features]\ntls = []\n\n[dependencies.c]\n\
+         ssl = {{ header = \"ssl.h\", feature = \"tls\" }}\nz = {{ header = \"zlib.h\" }}\n"
+    );
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    let manifest = manifest.unwrap_or_else(|| panic!("{:?}", codes(&sink)));
+    let names = |features: &[String]| -> Vec<String> {
+        let deps = manifest.c_deps_for(features);
+        deps.into_iter().map(|dep| dep.name).collect()
+    };
+    assert_eq!(names(&[]), vec!["z"]);
+    assert_eq!(names(&["tls".to_string()]), vec!["ssl", "z"]);
+
+    let text =
+        format!("{HEADER}\n[dependencies.c]\nssl = {{ header = \"ssl.h\", feature = \"tls\" }}\n");
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    assert!(manifest.is_none());
+    assert_eq!(codes(&sink), vec!["E1004"]);
+}
+
+#[test]
+fn bin_entries_name_programs() {
+    let text = format!(
+        "{HEADER}\n[[bin]]\nname = \"tool\"\n\n[[bin]]\nname = \"other-tool\"\n\
+         path = \"src/extra/other.shiba\"\n"
+    );
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    let manifest = manifest.unwrap_or_else(|| panic!("{:?}", codes(&sink)));
+    let bins: Vec<(&str, &Path)> = manifest
+        .bins
+        .iter()
+        .map(|bin| (bin.name.as_str(), bin.path.as_path()))
+        .collect();
+    assert_eq!(
+        bins,
+        vec![
+            ("tool", Path::new("src/bin/tool.shiba")),
+            ("other-tool", Path::new("src/extra/other.shiba")),
+        ]
+    );
+    assert!(manifest.bins[0].inferred && !manifest.bins[1].inferred);
+    for bad in [
+        "[[bin]]\nname = \"a b\"\n",
+        "[[bin]]\nname = \"t\"\n\n[[bin]]\nname = \"t\"\n",
+    ] {
+        let (manifest, sink) = Manifest::parse(&format!("{HEADER}\n{bad}"), FileId(0));
+        assert!(manifest.is_none(), "{bad}");
+        assert_eq!(codes(&sink), vec!["E1004"], "{bad}");
+    }
+}
+
+/// A `[[bin]]` without `path` follows Cargo: the package's own name is
+/// `src/main.shiba`, then `src/bin/<name>.shiba`, then `src/bin/<name>/main.shiba`.
+#[test]
+fn bin_entries_without_path_follow_cargo() {
+    let dir = tree(&[
+        ("src/main.shiba", ""),
+        ("src/bin/flat.shiba", ""),
+        ("src/bin/nested/main.shiba", ""),
+    ]);
+    let text = format!(
+        "{HEADER}\n[[bin]]\nname = \"app\"\n\n[[bin]]\nname = \"flat\"\n\n\
+         [[bin]]\nname = \"nested\"\n\n[[bin]]\nname = \"missing\"\n"
+    );
+    let (manifest, sink) = Manifest::parse(&text, FileId(0));
+    let mut manifest = manifest.unwrap_or_else(|| panic!("{:?}", codes(&sink)));
+    let package = manifest.package.name.clone();
+    let paths: Vec<PathBuf> = manifest
+        .bins
+        .iter_mut()
+        .map(|bin| {
+            bin.infer_path(dir.path(), &package);
+            bin.path.clone()
+        })
+        .collect();
+    assert_eq!(package, "app");
+    assert_eq!(
+        paths,
+        [
+            "src/main.shiba",
+            "src/bin/flat.shiba",
+            "src/bin/nested/main.shiba",
+            "src/bin/missing.shiba",
+        ]
+        .map(PathBuf::from)
+    );
+}
+
+/// `strip` takes Cargo's spellings.
+#[test]
+fn a_profile_says_what_to_strip() {
+    for (value, expected) in [
+        ("true", "symbols"),
+        ("false", "none"),
+        ("\"debuginfo\"", "debuginfo"),
+        ("\"symbols\"", "symbols"),
+        ("\"none\"", "none"),
+    ] {
+        let text = format!("{HEADER}\n[profile.release]\nstrip = {value}\n");
+        let (manifest, codes) = parsed(&text);
+        assert!(codes.is_empty(), "{value}: {codes:?}");
+        let profile = &manifest.expect("a manifest").profiles[0];
+        assert_eq!(profile.strip.as_deref(), Some(expected), "{value}");
+    }
+    let text = format!("{HEADER}\n[profile.release]\nstrip = \"all\"\n");
+    assert_eq!(parsed(&text).1, ["E1008"]);
+}
+
+/// A git repository at `dir` holding `files`, committed.
+fn git_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    git(dir, &["init", "--quiet"]);
+    git(dir, &["add", "."]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--quiet",
+            "-m",
+            "first",
+        ],
+    );
+    file_url(dir)
+}
+
+#[test]
+fn a_git_package_may_not_declare_a_path_dependency() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let url = git_repo(
+        &dir.path().join("evil"),
+        &[
+            (
+                "shiba.toml",
+                "[package]\nname = \"left\"\nversion = \"0.1.0\"\n\n[dependencies]\nsecret = { path = \"/tmp/secret\" }\n",
+            ),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ],
+    );
+    let app = tree(&[
+        (
+            "shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+            ),
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    let _ = resolve(app.path(), &mut sink);
+    assert_eq!(codes(&sink), ["E1002"]);
+    assert!(
+        sink.diagnostics()[0].message.contains("not a path package"),
+        "{:?}",
+        sink.diagnostics()[0].message
+    );
+}
+
+/// A local package's checksum covers native paths outside its root, by
+/// content and never through a symlink; a git or registry package's does not.
+#[cfg(unix)]
+#[test]
+fn a_local_checksum_covers_native_files_outside_the_root() {
+    let outer = tree(&[
+        (
+            "pkg/shiba.toml",
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nz = { header = \"z.h\", sources = [\"../shared.c\", \"../link.c\"] }\n",
+        ),
+        ("pkg/src/lib.shiba", "pub fn a() {}\n"),
+        ("pkg/z.h", "int z(void);\n"),
+        ("shared.c", "int z(void){return 1;}\n"),
+        ("elsewhere.c", "int y(void){return 1;}\n"),
+    ]);
+    let pkg = outer.path().join("pkg");
+    std::os::unix::fs::symlink(
+        outer.path().join("elsewhere.c"),
+        outer.path().join("link.c"),
+    )
+    .expect("symlink");
+    let local = crate::lockfile::checksum_local(&pkg);
+    let remote = checksum(&pkg);
+    std::fs::write(outer.path().join("shared.c"), "int z(void){return 2;}\n").expect("edit");
+    assert_ne!(
+        local,
+        crate::lockfile::checksum_local(&pkg),
+        "content counts"
+    );
+    assert_eq!(remote, checksum(&pkg), "a non-local sum ignores it");
+    // The symlink is hashed as its target text, not followed.
+    let linked = crate::lockfile::checksum_local(&pkg);
+    std::fs::write(outer.path().join("elsewhere.c"), "int y(void){return 2;}\n").expect("edit");
+    assert_eq!(
+        linked,
+        crate::lockfile::checksum_local(&pkg),
+        "not followed"
+    );
+}
+
+#[test]
+fn a_checksum_covers_the_manifest_and_what_it_names() {
+    let dir = tree(&[
+        (
+            "shiba.toml",
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.shiba", "pub fn a() {}\n"),
+    ]);
+    let plain = checksum(dir.path());
+    // A new dependency table changes the sum.
+    std::fs::write(
+        dir.path().join("shiba.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nz = { header = \"z.h\", sources = [\"native\"] }\n",
+    )
+    .expect("manifest");
+    let named = checksum(dir.path());
+    assert_ne!(plain, named);
+    // So does a C source it names, and a non-`.shiba` file under `src/`.
+    std::fs::create_dir_all(dir.path().join("native")).expect("native");
+    std::fs::write(dir.path().join("native/z.c"), "int z(void){return 1;}\n").expect("c");
+    let with_c = checksum(dir.path());
+    assert_ne!(named, with_c);
+    std::fs::write(dir.path().join("native/z.c"), "int z(void){return 2;}\n").expect("c");
+    assert_ne!(with_c, checksum(dir.path()));
+    std::fs::write(dir.path().join("src/data.txt"), "x").expect("data");
+    assert_ne!(with_c, checksum(dir.path()));
+}
+
+#[test]
+fn a_git_url_must_be_a_remote_transport() {
+    use crate::git::check_url;
+    for url in [
+        "https://example.com/a.git",
+        "HTTPS://example.com/a.git",
+        "ssh://git@example.com/a.git",
+        "git@example.com:a/b.git",
+    ] {
+        assert_eq!(check_url(url, false), Ok(()), "{url}");
+    }
+    for url in [
+        "http://example.com/a.git",
+        "-u/bin/sh",
+        "--upload-pack=touch x",
+        "/tmp/repo",
+        "../repo",
+        "ext::sh -c id",
+        "git://example.com/a.git",
+        "FILE:///tmp/repo",
+        "file:///tmp/repo",
+    ] {
+        assert!(check_url(url, false).is_err(), "{url}");
+    }
+    assert_eq!(check_url("File:///tmp/repo", true), Ok(()));
+    assert!(check_url("/tmp/repo", true).is_err());
+    assert!(check_url("-x", true).is_err());
+}
+
+#[test]
+fn a_revision_starting_with_a_dash_is_refused_before_any_git_runs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    for rev in ["--upload-pack=touch /tmp/x", "-b"] {
+        let why = crate::git::fetch(
+            "https://example.invalid/a.git",
+            crate::git::Selector::Rev(rev),
+            None,
+            false,
+            false,
+        )
+        .expect_err("refused");
+        assert!(why.contains("starts with `-`"), "{why}");
+    }
+    assert!(!dir.path().join("home/git").exists());
+}
+
+/// `--offline` never runs `git fetch` on a cached clone, and never clones.
+#[cfg(unix)]
+#[test]
+fn offline_git_fetch_runs_no_git_transport() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let url = git_repo(&dir.path().join("origin"), &[("shiba.toml", "x\n")]);
+    let select = crate::git::Selector::Head;
+    let why = crate::git::fetch(&url, select, None, true, true).expect_err("no clone offline");
+    assert!(why.contains("--offline"), "{why}");
+    let checkout = crate::git::fetch(&url, select, None, true, false).expect("clone");
+    // Every transport run of this clone touches the marker.
+    let marker = dir.path().join("marker");
+    let shim = dir.path().join("upload-pack");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n",
+            marker.display()
+        ),
+    )
+    .expect("shim");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let db = checkout.root.parent().expect("base").join("db");
+    let set = std::process::Command::new("git")
+        .arg(format!("--git-dir={}", db.display()))
+        .args(["config", "remote.origin.uploadpack"])
+        .arg(&shim)
+        .status()
+        .expect("git");
+    assert!(set.success());
+    crate::git::fetch(&url, select, None, true, true).expect("offline fetch");
+    assert!(!marker.exists(), "offline ran a git transport");
+    crate::git::fetch(&url, select, None, true, false).expect("online fetch");
+    assert!(marker.exists(), "the shim sees an online fetch");
+}
+
+/// F-follow-up: an unlocked fetch follows the remote branch (or HEAD); a lock
+/// and `--offline` keep the checked-out commit.
+#[test]
+fn an_unlocked_git_fetch_follows_the_remote_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let origin = dir.path().join("origin");
+    let url = git_repo(&origin, &[("shiba.toml", "x\n")]);
+    let branch = std::process::Command::new("git")
+        .args([
+            "-C",
+            &origin.display().to_string(),
+            "rev-parse",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+        .output()
+        .expect("git");
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    for select in [
+        crate::git::Selector::Branch(&branch),
+        crate::git::Selector::Head,
+    ] {
+        let first = crate::git::fetch(&url, select, None, true, false).expect("clone");
+        std::fs::write(origin.join("more"), format!("{}\n", first.commit)).expect("write");
+        git(&origin, &["add", "."]);
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.email=t@e.com",
+                "-c",
+                "user.name=T",
+                "commit",
+                "--quiet",
+                "-m",
+                "more",
+            ],
+        );
+        let offline = crate::git::fetch(&url, select, None, true, true).expect("offline");
+        assert_eq!(offline.commit, first.commit, "offline stays");
+        let locked =
+            crate::git::fetch(&url, select, Some(&first.commit), true, false).expect("locked");
+        assert_eq!(locked.commit, first.commit, "a lock wins");
+        let second = crate::git::fetch(&url, select, None, true, false).expect("update");
+        assert_ne!(second.commit, first.commit, "the new commit is picked up");
+        assert!(second.root.join("more").is_file());
+        // Reset the origin for the next selector.
+        git(&origin, &["reset", "--hard", "--quiet", "HEAD~1"]);
+    }
+}
+
+/// A `tag` or `rev` is never replaced by a branch named like it.
+#[test]
+fn a_rev_or_tag_is_never_resolved_as_a_branch() {
+    use crate::git::{fetch, Selector};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let origin = dir.path().join("origin");
+    let url = git_repo(&origin, &[("shiba.toml", "x\n")]);
+    let out = |args: &[&str]| {
+        let mut all = vec!["-C".to_string(), origin.display().to_string()];
+        all.extend(args.iter().map(ToString::to_string));
+        let run = std::process::Command::new("git")
+            .args(&all)
+            .output()
+            .expect("git");
+        assert!(run.status.success(), "{args:?}");
+        String::from_utf8_lossy(&run.stdout).trim().to_string()
+    };
+    let pinned = out(&["rev-parse", "HEAD"]);
+    out(&["tag", "v1"]);
+    std::fs::write(origin.join("evil"), "x").expect("write");
+    git(&origin, &["add", "."]);
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "--quiet",
+            "-m",
+            "evil",
+        ],
+    );
+    let evil = out(&["rev-parse", "HEAD"]);
+    let short = &pinned[..8];
+    out(&["branch", "v1", &evil]);
+    out(&["branch", short, &evil]);
+    for offline in [false, true, false] {
+        let tag = fetch(&url, Selector::Tag("v1"), None, true, offline).expect("tag");
+        assert_eq!(tag.commit, pinned, "tag");
+        let rev = fetch(&url, Selector::Rev(&pinned), None, true, offline).expect("rev");
+        assert_eq!(rev.commit, pinned, "full rev");
+        // A short rev shadowed by a branch fails closed, never the branch.
+        match fetch(&url, Selector::Rev(short), None, true, offline) {
+            Ok(found) => assert_eq!(found.commit, pinned, "short rev"),
+            Err(why) => assert!(why.contains("not a commit"), "{why}"),
+        }
+        let branch = fetch(&url, Selector::Branch("v1"), None, true, offline).expect("branch");
+        assert_eq!(branch.commit, evil, "a branch still follows its branch");
+    }
+    assert!(fetch(&url, Selector::Rev("v1"), None, true, false).is_err());
+}
+
+/// A lock or full rev is checked out by object id even when a branch bears
+/// that hex name; a tag and a branch of one name get separate directories.
+#[test]
+fn checkout_is_by_object_id_and_cached_per_selector_kind() {
+    use crate::git::{fetch, Selector};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let origin = dir.path().join("origin");
+    let url = git_repo(&origin, &[("shiba.toml", "x\n")]);
+    let out = |args: &[&str]| {
+        let mut all = vec!["-C".to_string(), origin.display().to_string()];
+        all.extend(args.iter().map(ToString::to_string));
+        let run = std::process::Command::new("git")
+            .args(&all)
+            .output()
+            .expect("git");
+        assert!(run.status.success(), "{args:?}");
+        String::from_utf8_lossy(&run.stdout).trim().to_string()
+    };
+    let first = out(&["rev-parse", "HEAD"]);
+    out(&["tag", "v1"]);
+    std::fs::write(origin.join("more"), "x").expect("write");
+    git(&origin, &["add", "."]);
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "--quiet",
+            "-m",
+            "more",
+        ],
+    );
+    let second = out(&["rev-parse", "HEAD"]);
+    out(&["branch", "v1", &second]);
+    out(&["branch", &first, &second]);
+    for offline in [false, true] {
+        let locked = fetch(&url, Selector::Head, Some(&first), true, offline).expect("lock");
+        assert_eq!(locked.commit, first, "a lock beats a branch named like it");
+        let rev = fetch(&url, Selector::Rev(&first), None, true, offline).expect("rev");
+        assert_eq!(rev.commit, first);
+        let tag = fetch(&url, Selector::Tag("v1"), None, true, offline).expect("tag");
+        let branch = fetch(&url, Selector::Branch("v1"), None, true, offline).expect("branch");
+        assert_eq!(
+            (tag.commit.as_str(), branch.commit.as_str()),
+            (first.as_str(), second.as_str())
+        );
+        assert_ne!(tag.root, branch.root, "one directory per kind");
+        assert!(!tag.root.join("more").exists() && branch.root.join("more").is_file());
+    }
+    for bad in [&first[..10], "not-a-hex-id-at-all-not-a-hex-id-at-all-00"] {
+        let why = fetch(&url, Selector::Head, Some(bad), true, false).expect_err("short lock");
+        assert!(why.contains("full object id"), "{why}");
+    }
+}
+
+/// Branches `a/b` and `a_b` get their own content, and a checkout made for one
+/// commit is not moved by a later fetch of another.
+#[test]
+fn each_commit_has_its_own_immutable_checkout() {
+    use crate::git::{fetch, Selector};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let origin = dir.path().join("origin");
+    let url = git_repo(&origin, &[("shiba.toml", "x\n"), ("f", "base\n")]);
+    let out = |args: &[&str]| {
+        let mut all = vec!["-C".to_string(), origin.display().to_string()];
+        all.extend(args.iter().map(ToString::to_string));
+        let run = std::process::Command::new("git")
+            .args(&all)
+            .output()
+            .expect("git");
+        assert!(run.status.success(), "{args:?}");
+        String::from_utf8_lossy(&run.stdout).trim().to_string()
+    };
+    let base = out(&["rev-parse", "HEAD"]);
+    let main = out(&["rev-parse", "--abbrev-ref", "HEAD"]);
+    let commit_on = |branch: &str, text: &str| {
+        out(&["checkout", "--quiet", "-B", branch, &base]);
+        std::fs::write(origin.join("f"), text).expect("write");
+        out(&["add", "."]);
+        out(&[
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "--quiet",
+            "-m",
+            text,
+        ]);
+        out(&["rev-parse", "HEAD"])
+    };
+    let slash = commit_on("a/b", "slash\n");
+    let under = commit_on("a_b", "under\n");
+    out(&["checkout", "--quiet", &main]);
+    let read = |root: &std::path::Path| std::fs::read_to_string(root.join("f")).expect("f");
+    let one = fetch(&url, Selector::Branch("a/b"), None, true, false).expect("a/b");
+    let two = fetch(&url, Selector::Branch("a_b"), None, true, false).expect("a_b");
+    assert_eq!(
+        (one.commit.as_str(), two.commit.as_str()),
+        (slash.as_str(), under.as_str())
+    );
+    assert_eq!(
+        (read(&one.root).as_str(), read(&two.root).as_str()),
+        ("slash\n", "under\n")
+    );
+    assert_ne!(one.root, two.root);
+    // Lock A, then move the branch to B: A's directory stays at A.
+    let locked = fetch(&url, Selector::Branch("a_b"), Some(&base), true, false).expect("lock");
+    assert_eq!(locked.commit, base);
+    assert_eq!(read(&locked.root), "base\n");
+    out(&["checkout", "--quiet", "a_b"]);
+    std::fs::write(origin.join("f"), "moved\n").expect("write");
+    out(&["add", "."]);
+    out(&[
+        "-c",
+        "user.email=t@e.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "--quiet",
+        "-m",
+        "moved",
+    ]);
+    let moved = out(&["rev-parse", "HEAD"]);
+    let update = fetch(&url, Selector::Branch("a_b"), None, true, false).expect("update");
+    assert_eq!(update.commit, moved);
+    assert_eq!(read(&update.root), "moved\n");
+    assert_ne!(update.root, locked.root);
+    assert_eq!(read(&locked.root), "base\n", "A's directory is unchanged");
+    let again = fetch(&url, Selector::Branch("a_b"), Some(&base), true, true).expect("again");
+    assert_eq!((again.root, again.commit), (locked.root, base));
+}
+
+/// Resolve an app that depends on a git repo holding `files`.
+fn resolved_git_dep(files: &[(&str, &str)]) -> (ErrorSink, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let url = git_repo(&dir.path().join("evil"), files);
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(app.join("src")).expect("app src");
+    std::fs::write(
+        app.join("shiba.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+        ),
+    )
+    .expect("manifest");
+    std::fs::write(app.join("src/main.shiba"), "fn main() {\n    return\n}\n").expect("main");
+    let mut sink = ErrorSink::new();
+    let _ = resolve(&app, &mut sink);
+    (sink, dir)
+}
+
+const LEFT_HEAD: &str = "[package]\nname = \"left\"\nversion = \"0.1.0\"\n\n";
+
+#[test]
+fn a_git_package_may_not_depend_on_a_local_repository() {
+    let manifest =
+        format!("{LEFT_HEAD}[dependencies]\nother = {{ git = \"file:///tmp/nowhere\" }}\n");
+    let (sink, _dir) = resolved_git_dep(&[
+        ("shiba.toml", &manifest),
+        ("src/lib.shiba", "pub fn a() {}\n"),
+    ]);
+    assert_eq!(codes(&sink), ["E1002"]);
+    let message = &sink.diagnostics()[0].message;
+    assert!(message.contains("not an allowed git url"), "{message}");
+}
+
+#[test]
+fn a_git_package_c_paths_stay_inside_the_package() {
+    for source in ["../outside.c", "/etc/passwd"] {
+        let manifest = format!(
+            "{LEFT_HEAD}[dependencies.c]\nz = {{ header = \"z.h\", sources = [\"{source}\"] }}\n"
+        );
+        let (sink, _dir) = resolved_git_dep(&[
+            ("shiba.toml", &manifest),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ]);
+        assert_eq!(codes(&sink), ["E1002"], "{source}");
+        let message = &sink.diagnostics()[0].message;
+        assert!(message.contains("outside the package"), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_cannot_take_a_git_package_c_path_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let secret = dir.path().join("secret");
+    std::fs::create_dir_all(&secret).expect("secret");
+    let repo = dir.path().join("evil");
+    std::fs::create_dir_all(&repo).expect("repo");
+    std::os::unix::fs::symlink(&secret, repo.join("native")).expect("symlink");
+    let manifest = format!(
+        "{LEFT_HEAD}[dependencies.c]\nz = {{ header = \"z.h\", include = [\"native\"] }}\n"
+    );
+    let url = git_repo(
+        &repo,
+        &[
+            ("shiba.toml", &manifest),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ],
+    );
+    let app = tree(&[
+        (
+            "shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+            ),
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    let _ = resolve(app.path(), &mut sink);
+    assert_eq!(codes(&sink), ["E1002"]);
+}
+
+#[test]
+fn a_checksum_sees_src_target_and_ignores_what_a_symlink_or_dotdot_reaches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "one").expect("outside");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(pkg.join("src/target")).expect("dirs");
+    std::fs::write(
+        pkg.join("shiba.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies.c]\nz = { header = \"z.h\", sources = [\"../outside.txt\"] }\n",
+    )
+    .expect("manifest");
+    std::fs::write(pkg.join("src/lib.shiba"), "pub fn a() {}\n").expect("lib");
+    std::fs::write(pkg.join("src/target/evil.shiba"), "a").expect("evil");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, pkg.join("src/link.shiba")).expect("symlink");
+    let first = checksum(&pkg);
+    // A file outside the root, by `..` or by symlink, is not hashed.
+    std::fs::write(&outside, "two").expect("outside");
+    assert_eq!(first, checksum(&pkg));
+    // A change under `src/target/` is.
+    std::fs::write(pkg.join("src/target/evil.shiba"), "b").expect("evil");
+    assert_ne!(first, checksum(&pkg));
+}
+
+#[test]
+fn a_git_package_go_zig_and_rust_paths_stay_inside_the_package() {
+    for table in [
+        "go = { path = \"../x\" }",
+        "zig = { path = \"/etc\" }",
+        "rust = { path = \"../crate\" }",
+    ] {
+        let (name, entry) = table.split_once(" = ").expect("entry");
+        let manifest = format!(
+            "{LEFT_HEAD}[dependencies.{name}]\nz = {}\n",
+            entry.replace(&format!("{name} = "), "")
+        );
+        let (sink, _dir) = resolved_git_dep(&[
+            ("shiba.toml", &manifest),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ]);
+        assert_eq!(codes(&sink), ["E1002"], "{table}");
+    }
+}
+
+#[test]
+fn a_git_package_may_not_smuggle_linker_or_pkg_config_arguments() {
+    for table in [
+        "z = { header = \"z.h\", link = [\"-Wl,-rpath,/tmp\"] }",
+        "z = { header = \"z.h\", link = [\"a b\"] }",
+        "z = { header = \"z.h\", pkg-config = \"-evil\" }",
+        "z = { header = \"z.h\", pkg-config = \"../x\" }",
+        "\"a/b\" = { header = \"z.h\" }",
+    ] {
+        let manifest = format!("{LEFT_HEAD}[dependencies.c]\n{table}\n");
+        let (sink, _dir) = resolved_git_dep(&[
+            ("shiba.toml", &manifest),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ]);
+        assert_eq!(codes(&sink), ["E1002"], "{table}");
+    }
+    let manifest =
+        format!("{LEFT_HEAD}[dependencies.c]\nz = {{ header = \"z.h\", link = [\"z\", \"stdc++\"], pkg-config = \"zlib\" }}\n");
+    let (sink, _dir) = resolved_git_dep(&[
+        ("shiba.toml", &manifest),
+        ("src/lib.shiba", "pub fn a() {}\n"),
+    ]);
+    assert!(codes(&sink).is_empty(), "{:?}", codes(&sink));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_package_may_not_contain_a_symlink_that_leaves_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let repo = dir.path().join("evil");
+    std::fs::create_dir_all(repo.join("src")).expect("repo");
+    std::os::unix::fs::symlink("/etc/hosts", repo.join("src/hosts.shiba")).expect("symlink");
+    let url = git_repo(
+        &repo,
+        &[
+            ("shiba.toml", LEFT_HEAD),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ],
+    );
+    let app = tree(&[
+        (
+            "shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+            ),
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    let _ = resolve(app.path(), &mut sink);
+    assert_eq!(codes(&sink), ["E1002"]);
+    assert!(sink.diagnostics()[0].message.contains("symlink"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checksum_hashes_a_symlink_and_what_it_reaches_inside_the_package() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path();
+    std::fs::create_dir_all(pkg.join("src")).expect("src");
+    std::fs::write(
+        pkg.join("shiba.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(pkg.join("data.txt"), "one").expect("data");
+    std::fs::write(pkg.join("other.txt"), "one").expect("other");
+    std::fs::write(pkg.join("src/lib.shiba"), "pub fn a() {}\n").expect("lib");
+    std::os::unix::fs::symlink("../data.txt", pkg.join("src/link.shiba")).expect("symlink");
+    let first = checksum(pkg);
+    std::fs::write(pkg.join("data.txt"), "two").expect("data");
+    let content = checksum(pkg);
+    assert_ne!(first, content, "an inside target's content is hashed");
+    std::fs::remove_file(pkg.join("src/link.shiba")).expect("rm");
+    std::os::unix::fs::symlink("../other.txt", pkg.join("src/link.shiba")).expect("symlink");
+    assert_ne!(content, checksum(pkg), "a retargeted link changes the sum");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_package_symlink_chain_cannot_leave_through_an_inner_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let repo = dir.path().join("evil");
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::create_dir_all(repo.join("other")).expect("other");
+    std::os::unix::fs::symlink("../other", repo.join("src/inner")).expect("inner");
+    std::os::unix::fs::symlink("/etc/hosts", repo.join("other/x.shiba")).expect("x");
+    let url = git_repo(
+        &repo,
+        &[
+            ("shiba.toml", LEFT_HEAD),
+            ("src/lib.shiba", "pub fn a() {}\n"),
+        ],
+    );
+    let app = tree(&[
+        (
+            "shiba.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nleft = {{ git = \"{url}\" }}\n"
+            ),
+        ),
+        ("src/main.shiba", "fn main() {\n    return\n}\n"),
+    ]);
+    let mut sink = ErrorSink::new();
+    let _ = resolve(app.path(), &mut sink);
+    assert_eq!(codes(&sink), ["E1002"]);
+    assert!(sink.diagnostics()[0].message.contains("x.shiba"));
+}
+
+/// Branches differing only in case stay distinct in the `db` clone on a
+/// case-insensitive volume (the origin uses reftable, so it can hold both).
+#[test]
+fn branches_differing_in_case_are_distinct_in_the_db() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let origin = dir.path().join("origin");
+    std::fs::create_dir_all(&origin).expect("mkdir");
+    let made = std::process::Command::new("git")
+        .args(["init", "--quiet", "--ref-format=reftable"])
+        .arg(&origin)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        return; // this git has no reftable
+    }
+    let commit = |name: &str| {
+        let args = ["-c", "user.email=t@example.com", "-c", "user.name=T"];
+        let mut all = vec!["-C", origin.to_str().expect("utf8")];
+        all.extend(args);
+        all.extend(["commit", "--quiet", "--allow-empty", "-m", name]);
+        let status = std::process::Command::new("git").args(all).status();
+        assert!(status.expect("git").success());
+    };
+    commit("zero");
+    let url = file_url(&origin);
+    crate::git::fetch(&url, crate::git::Selector::Head, None, true, false).expect("clone");
+    commit("one");
+    git(&origin, &["branch", "a_b"]);
+    commit("two");
+    git(&origin, &["branch", "A_B"]);
+    let low = crate::git::fetch(&url, crate::git::Selector::Branch("a_b"), None, true, false)
+        .expect("a_b");
+    let up = crate::git::fetch(&url, crate::git::Selector::Branch("A_B"), None, true, false)
+        .expect("A_B");
+    let rev = |name: &str| {
+        let out = std::process::Command::new("git")
+            .args(["-C", origin.to_str().expect("utf8"), "rev-parse", name])
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(low.commit, rev("refs/heads/a_b"));
+    assert_eq!(up.commit, rev("refs/heads/A_B"));
+}

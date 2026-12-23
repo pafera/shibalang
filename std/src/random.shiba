@@ -1,0 +1,54 @@
+use std::io
+use std::panic::panic_with
+
+extern "c" {
+    /// Fill `length` bytes at `buffer` from the OS source: 0, or `-errno`.
+    fn shiba_rt_random_fill(buffer: *mut u8, length: usize) -> i32
+}
+
+/// Fill `buffer` with random bytes.
+///
+/// The bytes come from the operating system's CSPRNG (`arc4random_buf`,
+/// `getrandom`, WASI `random_get`), so they are suitable for tokens and keys.
+/// Panics (P0007) only if the OS source fails.
+pub fn fill(buffer: &mut [u8]) {
+    let code = unsafe {
+        shiba_rt_random_fill(buffer.as_mut_ptr(), buffer.len())
+    }
+    if code != 0 {
+        panic_with("P0007", &format("the OS random source failed: {}", io::Error::from_code(code)))
+    }
+}
+
+/// A random `u64` from the OS CSPRNG, suitable for tokens.
+pub fn u64() -> u64 {
+    let mut bytes = [0u8; 8]
+    fill(&mut bytes)
+    let mut value = 0u64
+    for i in 0..8 {
+        value = (value << 8) | bytes[i] as u64
+    }
+    value
+}
+
+/// A random `u32` from the OS CSPRNG, suitable for tokens.
+pub fn u32() -> u32 {
+    (u64() >> 32) as u32
+}
+
+/// A uniform random `u64` in `low..high`, without modulo bias (rejection
+/// sampling over the OS CSPRNG). Panics (P0001) if `low >= high`.
+pub fn range(low: u64, high: u64) -> u64 {
+    if low >= high {
+        panic_with("P0001", "random range is empty")
+    }
+    let span = high - low
+    // Draws below `2^64 mod span` would make some results likelier.
+    let reject = 0u64.wrapping_sub(span) % span
+    loop {
+        let value = u64()
+        if value >= reject {
+            return low + value % span
+        }
+    }
+}

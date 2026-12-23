@@ -1,0 +1,734 @@
+// ! Round trips, streams made by python's zlib, and malformed input.
+use std::fs
+use std::intrinsics
+use std::process::Command
+
+use pkg::Status
+use pkg::deflate::Deflater
+use pkg::deflate::deflate
+use pkg::gzip
+use pkg::inflate::Inflater
+use pkg::inflate::inflate
+use pkg::zlib
+
+/// Whether two byte strings are equal.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for (i, &item) in a.iter().enumerate() {
+        if item != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// The text corpus the fixtures were built from.
+fn corpus() -> Vec<u8> {
+    fs::read("tests/fixtures/text.txt").unwrap()
+}
+
+/// `length` pseudo-random bytes from a fixed seed.
+fn noise(length: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(length)
+    let mut seed: u64 = 88172645463325252
+    for i in 0..length {
+        seed = intrinsics::int_wrapping_add(
+            intrinsics::int_wrapping_mul(seed, 6364136223846793005),
+            1442695040888963407,
+        )
+        bytes.push((seed >> 33) as u8)
+    }
+    bytes
+}
+
+#[test]
+fn deflate_round_trips_every_level() {
+    let text = corpus()
+    let mut level = 0
+    while level <= 9 {
+        let packed = deflate(text.as_slice(), level as u8)
+        let back = inflate(packed.as_slice(), 1048576).unwrap()
+        assert(same(back.as_slice(), text.as_slice()), "level")
+        level += 1
+    }
+}
+
+/// Matches at every short distance, of lengths across the copy paths of
+/// `inflate::copy_match`, and long matches near the window's far end.
+#[test]
+fn matches_at_every_distance_inflate() {
+    let source = noise(70000)
+    let mut data: Vec<u8> = Vec::new()
+    let mut at = 0
+    for distance in 1..48usize {
+        for length in [3usize, 7, 15, 16, 17, 31, 32, 33, 64, 200, 258, 600].iter() {
+            let period = source.slice(at, at + distance)
+            at += distance
+            for k in 0..distance + *length {
+                data.push(period[k % distance])
+            }
+        }
+    }
+    let far = data.len()
+    data.extend_from_slice(source.slice(0, 33000))
+    data.extend_from_slice(source.slice(0, 33000))
+    assert(data.len() > far, "built")
+    for level in [1u8, 6, 9].iter() {
+        let packed = deflate(data.as_slice(), *level)
+        let back = inflate(packed.as_slice(), 1 << 24).unwrap()
+        assert(same(back.as_slice(), data.as_slice()), "round trip")
+        let mut inflater = Inflater::new(1 << 24)
+        let mut out: Vec<u8> = Vec::new()
+        for piece in packed.chunks(997) {
+            let pushed = inflater.push(piece, &mut out)
+            assert(pushed.is_ok(), "push")
+        }
+        assert(inflater.finish(&mut out).is_ok(), "finish")
+        assert(same(out.as_slice(), data.as_slice()), "streamed")
+    }
+}
+
+#[test]
+fn deflate_round_trips_edge_inputs() {
+    let empty: Vec<u8> = Vec::new()
+    let one = [65]
+    let zeros: [u8; 1024] = [0; 1024]
+    let random = noise(100000)
+    let mut level = 1
+    while level <= 9 {
+        let a = inflate(deflate(empty.as_slice(), level as u8).as_slice(), 1048576).unwrap()
+        assert(a.len() == 0, "empty")
+        let b = inflate(deflate(&one, level as u8).as_slice(), 1048576).unwrap()
+        assert(same(b.as_slice(), &one), "one byte")
+        let c = inflate(deflate(&zeros, level as u8).as_slice(), 1048576).unwrap()
+        assert(same(c.as_slice(), &zeros), "zeros")
+        let d = inflate(deflate(random.as_slice(), level as u8).as_slice(), 1048576).unwrap()
+        assert(same(d.as_slice(), random.as_slice()), "random")
+        level += 1
+    }
+}
+
+#[test]
+fn deflate_compresses_a_repetition() {
+    let zeros: [u8; 65536] = [0; 65536]
+    let packed = deflate(&zeros, 6)
+    assert(packed.len() < 1024, "a run of zeros is a handful of matches")
+}
+
+#[test]
+fn python_made_deflate_streams_inflate() {
+    let text = corpus()
+    let six = fs::read("tests/fixtures/text.deflate").unwrap()
+    let back = inflate(six.as_slice(), 1048576).unwrap()
+    assert(same(back.as_slice(), text.as_slice()), "dynamic Huffman")
+    let nine = fs::read("tests/fixtures/text.level9.deflate").unwrap()
+    let again = inflate(nine.as_slice(), 1048576).unwrap()
+    assert(same(again.as_slice(), text.as_slice()), "level 9")
+}
+
+#[test]
+fn zlib_and_gzip_round_trip() {
+    let text = corpus()
+    let packed = zlib::compress(text.as_slice(), 6)
+    let back = zlib::decompress(packed.as_slice(), 1048576).unwrap()
+    assert(same(back.as_slice(), text.as_slice()), "zlib")
+    let gz = gzip::compress(text.as_slice(), 6)
+    let plain = gzip::decompress(gz.as_slice(), 1048576).unwrap()
+    assert(same(plain.as_slice(), text.as_slice()), "gzip")
+}
+
+#[test]
+fn python_made_zlib_and_gzip_decompress() {
+    let text = corpus()
+    let packed = fs::read("tests/fixtures/text.zlib").unwrap()
+    let back = zlib::decompress(packed.as_slice(), 1048576).unwrap()
+    assert(same(back.as_slice(), text.as_slice()), "zlib")
+    let gz = fs::read("tests/fixtures/text.gz").unwrap()
+    let plain = gzip::decompress(gz.as_slice(), 1048576).unwrap()
+    assert(same(plain.as_slice(), text.as_slice()), "gzip")
+    let multi = fs::read("tests/fixtures/text.multi.gz").unwrap()
+    let both = gzip::decompress(multi.as_slice(), 1048576).unwrap()
+    assert(same(both.as_slice(), text.as_slice()), "two members")
+}
+
+#[test]
+fn many_gzip_members_decompress_in_linear_time() {
+    let member = gzip::compress("a".as_bytes(), 0)
+    let mut all = Vec::new()
+    for i in 0..65536 {
+        all.extend_from_slice(member.as_slice())
+    }
+    let out = gzip::decompress(all.as_slice(), 1048576).unwrap()
+    assert(out.len() == 65536, "one byte per member")
+}
+
+#[test]
+fn malformed_streams_error_without_panicking() {
+    for round in 0..2000 {
+        let length = round * 7 % 64
+        let bytes = noise(length + 1)
+        let mut slice = Vec::new()
+        for i in 0..length {
+            slice.push(bytes[i])
+        }
+        match inflate(slice.as_slice(), 65536) {
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+}
+
+#[test]
+fn a_truncated_stream_says_so() {
+    let text = corpus()
+    let packed = zlib::compress(text.as_slice(), 6)
+    let mut cut = Vec::new()
+    let mut i = 0
+    while i < packed.len() / 2 {
+        cut.push(packed[i])
+        i += 1
+    }
+    if let Ok(_) = zlib::decompress(cut.as_slice(), 1048576) {
+        assert(false, "a truncated stream cannot decompress")
+    }
+}
+
+#[test]
+fn the_output_limit_is_enforced() {
+    let text = corpus()
+    let packed = zlib::compress(text.as_slice(), 6)
+    if let Ok(_) = zlib::decompress(packed.as_slice(), 100) {
+        assert(false, "the limit must be enforced")
+    }
+}
+
+#[test]
+fn a_wrong_checksum_is_refused() {
+    let text = corpus()
+    let mut packed = zlib::compress(text.as_slice(), 6)
+    let last = packed.len() - 1
+    packed[last] = intrinsics::int_wrapping_add(packed[last], 1)
+    if let Ok(_) = zlib::decompress(packed.as_slice(), 1048576) {
+        assert(false, "a wrong Adler-32 must be refused")
+    }
+}
+
+/// Python's zlib, level 9, with a full and a sync flush: a dynamic block, an
+/// empty stored block, fixed blocks and a final block.
+const MULTI_BLOCK: [u8; 140] = [
+    76, 143, 139, 13, 0, 33, 8, 67, 103, 237, 103, 255, 25, 14, 10, 196, 211, 40, 177, 85, 250, 4,
+    64, 64, 236, 226, 218, 103, 156, 68, 214, 138, 160, 145, 107, 158, 209, 123, 148, 174, 101, 211,
+    125, 69, 185, 218, 178, 99, 77, 47, 192, 121, 46, 82, 214, 53, 138, 145, 128, 228, 204, 195,
+    133, 224, 52, 75, 181, 86, 114, 41, 154, 72, 63, 210, 160, 46, 94, 91, 21, 18, 62, 75, 226, 243,
+    126, 127, 91, 236, 208, 30, 227, 192, 92, 31, 92, 78, 179, 57, 7, 225, 3, 0, 0, 255, 255, 202,
+    72, 205, 201, 201, 87, 200, 64, 34, 203, 243, 139, 114, 82, 184, 0, 0, 0, 0, 255, 255, 51, 48,
+    52, 50, 54, 49, 53, 51, 183, 176, 196, 198, 2, 0,
+]
+
+/// A non-final stored block of `abc`, then nothing: the zero padding read as a
+/// stored header rewound the input onto this block forever.
+const LOOPING: [u8; 8] = [0, 3, 0, 252, 255, 97, 98, 99]
+
+/// What [`MULTI_BLOCK`] inflates to.
+fn multi_block_text() -> String {
+    let mut text = "aaabaacbaabadbaaaaaaaabaacbaabbbabbaaaabcaaaabababcbaabbbaaabbababaabbacaabdaaaacabcaababadabaabaabaacaadaaabacbbcdcaabababcaacaaabbaabbabbbcaabadbaaaaabaaaacaabaaadcaaaaabadacacbabaabdaaaaaaabaaacbaaaaaababbaabcbbbbbaadcccbcbaaaaaabaaaaaaaaabaaababaabaacabaabaabaaaacaaaaaaaababaacbabaabaabbdacbabca".to_string()
+    text.push_str("hello hello hello world\n")
+    text.push_str("012345678901234567890123456789")
+    text
+}
+
+#[test]
+fn a_stream_split_anywhere_inflates() {
+    let expected = multi_block_text()
+    let whole = inflate(&MULTI_BLOCK, 65536).unwrap()
+    assert(same(whole.as_slice(), expected.as_bytes()), "in one call")
+    let mut split = 0
+    while split <= MULTI_BLOCK.len() {
+        let mut inflater = Inflater::new(65536)
+        let mut out = Vec::new()
+        let first = inflater.push(MULTI_BLOCK.slice(0, split), &mut out).unwrap()
+        let mut status = inflater.push(
+            MULTI_BLOCK.slice(split, MULTI_BLOCK.len()),
+            &mut out,
+        ).unwrap()
+        if let Status::NeedInput = status {
+            status = inflater.finish(&mut out).unwrap()
+        }
+        let _ = first
+        let _ = status
+        assert(same(out.as_slice(), expected.as_bytes()), "split")
+        assert(inflater.consumed() == MULTI_BLOCK.len(), "consumed")
+        split += 1
+    }
+    // One byte at a time.
+    let mut inflater = Inflater::new(65536)
+    let mut out = Vec::new()
+    for i in 0..MULTI_BLOCK.len() {
+        let _ = inflater.push(MULTI_BLOCK.slice(i, i + 1), &mut out).unwrap()
+    }
+    let _ = inflater.finish(&mut out).unwrap()
+    assert(same(out.as_slice(), expected.as_bytes()), "byte by byte")
+}
+
+#[test]
+fn padding_after_the_end_is_not_a_block() {
+    // A non-final fixed block holding only end-of-block, then the input ends:
+    // the zero padding must not be read as a stored block.
+    let mut cases = Vec::new()
+    cases.push(vec![2, 0])
+    cases.push(Vec::from(&LOOPING))
+    for case in &cases {
+        match inflate(case.as_slice(), 1048576) {
+            Ok(_) => {
+                assert(false, "a stream with no final block")
+            }
+            Err(why) => {
+                assert(why.message() != "the output limit was reached", why.message())
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_deflate_streams_never_panic() {
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 40) as usize
+        let mut bytes = Vec::new()
+        for i in 0..length {
+            bytes.push(next(&mut state) as u8)
+        }
+        // 40 bytes cannot say more than 40 * 8 * 258 bytes, so reaching the
+        // limit means the inflater looped.
+        if let Err(why) = inflate(bytes.as_slice(), 1048576) {
+            assert(why.message() != "the output limit was reached", "a loop")
+        }
+        round += 1
+    }
+    round = 0
+    while round < 2000 {
+        let mut bytes = MULTI_BLOCK.to_vec()
+        let at = (next(&mut state) % bytes.len() as u64) as usize
+        bytes[at] = next(&mut state) as u8
+        let _ = inflate(bytes.as_slice(), 1048576)
+        round += 1
+    }
+}
+
+#[test]
+fn gzip_checks_isize() {
+    let text = corpus()
+    let mut packed = gzip::compress(text.as_slice(), 6)
+    let last = packed.len() - 4
+    packed[last] = intrinsics::int_wrapping_add(packed[last], 1)
+    assert(gzip::decompress(packed.as_slice(), 1048576).is_err(), "a wrong ISIZE")
+}
+
+#[test]
+fn zlib_refuses_trailing_bytes() {
+    let text = corpus()
+    let packed = zlib::compress(text.as_slice(), 6)
+    // The real Adler-32, then junk, then the Adler-32 again.
+    let mut padded = packed.clone()
+    padded.extend_from_slice("junk".as_bytes())
+    padded.extend_from_slice(packed.slice(packed.len() - 4, packed.len()))
+    assert(zlib::decompress(padded.as_slice(), 1048576).is_err(), "trailing bytes")
+}
+
+/// A xorshift64 step.
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    *state = x
+    x
+}
+
+#[test]
+fn hostile_gzip_and_zlib_never_panic() {
+    let mut state: u64 = 2463534242
+    let mut round = 0
+    while round < 10000 {
+        let length = (next(&mut state) % 64) as usize
+        let mut bytes = Vec::new()
+        for i in 0..length {
+            bytes.push(next(&mut state) as u8)
+        }
+        if length >= 2 && (round as u64 & 1) == 0 {
+            // A valid header, so the body is reached.
+            bytes[0] = 31
+            bytes[1] = 139
+            if length >= 3 {
+                bytes[2] = 8
+            }
+            let _ = gzip::decompress(bytes.as_slice(), 4096)
+        } else {
+            if length >= 2 {
+                bytes[0] = 120
+                bytes[1] = 156
+            }
+            let _ = zlib::decompress(bytes.as_slice(), 4096)
+        }
+        round += 1
+    }
+    let line = "a line of text, a line of text, and one more line\n".as_bytes()
+    let gz = gzip::compress(line, 6)
+    let z = zlib::compress(line, 6)
+    round = 0
+    while round < 3000 {
+        let mut a = gz.clone()
+        let mut b = z.clone()
+        let at = (next(&mut state) % a.len() as u64) as usize
+        a[at] = next(&mut state) as u8
+        let bt = (next(&mut state) % b.len() as u64) as usize
+        b[bt] = next(&mut state) as u8
+        let _ = gzip::decompress(a.as_slice(), 4096)
+        let _ = zlib::decompress(b.as_slice(), 4096)
+        round += 1
+    }
+}
+
+/// Whether `name` runs as Python. The Microsoft Store's `python3` stub on
+/// Windows exits at once, and the real interpreter is `python` there.
+fn runs_python(name: &str) -> bool {
+    let mut command = Command::new(name)
+    command.arg("-c")
+    command.arg("import sys,zlib")
+    match command.output() {
+        Ok(output) => {
+            output.status.success()
+        }
+        Err(_) => {
+            false
+        }
+    }
+}
+
+/// The Python 3 interpreter's name: `python3`, or else `python`.
+fn python() -> &'static str {
+    if runs_python("python3") {
+        "python3"
+    } else {
+        "python"
+    }
+}
+
+#[test]
+fn python_decodes_what_the_deflater_writes() {
+    let text = corpus()
+    let packed = deflate(text.as_slice(), 6)
+    // Per call: concurrent runs in other worktrees shared a fixed /tmp path.
+    let Ok(dir) = fs::TempDir::new() else {
+        return
+    }
+    let path = dir.path().join("check.deflate")
+    if let Err(_) = fs::write(path.as_str(), packed.as_slice()) {
+        return
+    }
+    let mut command = Command::new(python())
+    command.arg("-c")
+    command.arg(
+        "import sys,zlib;sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1],'rb').read(),-15))",
+    )
+    command.arg(path.as_str())
+    let Ok(output) = command.output() else {
+        // No python3 on this machine: nothing to check against.
+        return
+    }
+    assert(output.status.success(), "python3 refused the stream")
+    assert(same(output.stdout.as_slice(), text.as_slice()), "python3 decoded it")
+}
+
+#[test]
+fn gzip_decodes_what_the_encoder_writes() {
+    let text = corpus()
+    let packed = gzip::compress(text.as_slice(), 6)
+    let Ok(dir) = fs::TempDir::new() else {
+        return
+    }
+    let path = dir.path().join("check.gz")
+    if let Err(_) = fs::write(path.as_str(), packed.as_slice()) {
+        return
+    }
+    let mut command = Command::new("gzip")
+    command.arg("-dc")
+    command.arg(path.as_str())
+    let Ok(output) = command.output() else {
+        return
+    }
+    assert(output.status.success(), "gzip refused the stream")
+    assert(same(output.stdout.as_slice(), text.as_slice()), "gzip decoded it")
+}
+
+/// What python's zlib makes of `data` at `level`, as raw DEFLATE; `None`
+/// without python3.
+fn python_deflate(data: &[u8], level: u32) -> Option<Vec<u8>> {
+    let Ok(dir) = fs::TempDir::new() else {
+        return None
+    }
+    let path = dir.path().join("python.in")
+    if let Err(_) = fs::write(path.as_str(), data) {
+        return None
+    }
+    let mut command = Command::new(python())
+    command.arg("-c")
+    command.arg(
+        "import sys,zlib;c=zlib.compressobj(int(sys.argv[2]),zlib.DEFLATED,-15);sys.stdout.buffer.write(c.compress(open(sys.argv[1],'rb').read())+c.flush())",
+    )
+    command.arg(path.as_str())
+    command.arg(&format("{level}"))
+    match command.output() {
+        Ok(output) => {
+            assert(output.status.success(), "python3 failed")
+            Some(output.stdout)
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+/// Inflate `packed` whole and in `piece`-byte pushes; both must give `plain`.
+fn inflates_to(packed: &[u8], plain: &[u8], piece: usize) {
+    let whole = inflate(packed, 16777216).unwrap()
+    assert(same(whole.as_slice(), plain), "in one call")
+    let mut inflater = Inflater::new(16777216)
+    let mut out = Vec::new()
+    let mut at = 0
+    while at < packed.len() {
+        let end = if at + piece < packed.len() {
+            at + piece
+        } else {
+            packed.len()
+        }
+        let _ = inflater.push(packed.slice(at, end), &mut out).unwrap()
+        at = end
+    }
+    let _ = inflater.finish(&mut out).unwrap()
+    assert(same(out.as_slice(), plain), "in pieces")
+    assert(inflater.consumed() == packed.len(), "consumed")
+}
+
+#[test]
+fn python_made_long_codes_and_stored_blocks_inflate() {
+    // Geometric byte values give Huffman codes past the 10-bit root table.
+    let mut state: u64 = 2463534242
+    let mut skewed = Vec::new()
+    while skewed.len() < 300000 {
+        let mut value = next(&mut state)
+        let mut zeros = 0
+        while zeros < 40 && (value & 1) == 0 {
+            value = value >> 1
+            zeros += 1
+        }
+        skewed.push(zeros as u8)
+    }
+    let random = noise(200000)
+    let mut level = 0
+    while level <= 9 {
+        let Some(packed) = python_deflate(skewed.as_slice(), level) else {
+            return
+        }
+        inflates_to(packed.as_slice(), skewed.as_slice(), 4093)
+        level += 3
+    }
+    // Level 0 ends with an empty final stored block, once taken as not final.
+    let stored = python_deflate(random.as_slice(), 0).unwrap()
+    inflates_to(stored.as_slice(), random.as_slice(), 7)
+    inflates_to(stored.as_slice(), random.as_slice(), 65536)
+}
+
+/// What python's zlib inflates raw DEFLATE `packed` to; `None` without
+/// python3, panics if python refuses it.
+fn python_inflate(packed: &[u8]) -> Option<Vec<u8>> {
+    let Ok(dir) = fs::TempDir::new() else {
+        return None
+    }
+    let path = dir.path().join("python.deflate")
+    if let Err(_) = fs::write(path.as_str(), packed) {
+        return None
+    }
+    let mut command = Command::new(python())
+    command.arg("-c")
+    command.arg(
+        "import sys,zlib;sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1],'rb').read(),-15))",
+    )
+    command.arg(path.as_str())
+    match command.output() {
+        Ok(output) => {
+            assert(output.status.success(), "python3 refused the stream")
+            Some(output.stdout)
+        }
+        Err(_) => {
+            None
+        }
+    }
+}
+
+#[test]
+fn python_inflates_dynamic_blocks_at_every_level() {
+    let empty: Vec<u8> = Vec::new()
+    let one = [65]
+    let same_bytes: Vec<u8> = vec![7; 100000]
+    let random = noise(200000)
+    let mut text = Vec::new()
+    while text.len() < 300000 {
+        text.extend_from_slice(corpus().as_slice())
+        let at = text.len() % 100000
+        text.extend_from_slice(random.slice(at, at + text.len() % 977))
+    }
+    let mut inputs = Vec::new()
+    inputs.push(empty.as_slice())
+    inputs.push(&one)
+    inputs.push(same_bytes.as_slice())
+    inputs.push(random.as_slice())
+    inputs.push(text.as_slice())
+    let mut level = 0
+    while level <= 9 {
+        for &input in &inputs {
+            let packed = deflate(input, level as u8)
+            let back = inflate(packed.as_slice(), 16777216).unwrap()
+            assert(same(back.as_slice(), input), "our inflater")
+            let Some(plain) = python_inflate(packed.as_slice()) else {
+                return
+            }
+            assert(same(plain.as_slice(), input), "python's zlib")
+        }
+        level += 1
+    }
+    // Noise is stored: 5 bytes per block of 16384 symbols.
+    assert(deflate(random.as_slice(), 6).len() <= random.len() + 100, "noise is stored")
+}
+
+#[test]
+fn the_deflater_streams_a_block_at_a_time() {
+    let random = noise(200000)
+    let mut text = Vec::new()
+    while text.len() < 400000 {
+        text.extend_from_slice(corpus().as_slice())
+        let at = text.len() % 100000
+        text.extend_from_slice(random.slice(at, at + text.len() % 977))
+    }
+    let mut deflater = Deflater::new(6)
+    let mut out = Vec::new()
+    let mut at = 0
+    while at < text.len() {
+        let end = if at + 1000 < text.len() {
+            at + 1000
+        } else {
+            text.len()
+        }
+        deflater.push(text.slice(at, end), &mut out).unwrap()
+        at = end
+    }
+    assert(out.len() > 0, "blocks are written before finish")
+    deflater.finish(&mut out).unwrap()
+    assert(deflater.finish(&mut out).is_err(), "finished twice")
+    assert(same(out.as_slice(), deflate(text.as_slice(), 6).as_slice()), "as in one call")
+    let back = inflate(out.as_slice(), 16777216).unwrap()
+    assert(same(back.as_slice(), text.as_slice()), "round trip")
+}
+
+#[bench]
+pub fn level_six(b: &mut Bencher) {
+    let mut text = Vec::new()
+    let line = "the quick brown fox jumps over the lazy dog and then sleeps\n".as_bytes()
+    for i in 0..180000 {
+        text.extend_from_slice(line)
+    }
+    b.iter(
+        fn() -> i64 {
+            let packed = deflate(text.as_slice(), 6)
+            black_box(packed.len() as i64)
+        },
+    )
+}
+
+/// One line, 180,000 times (10.8 MB).
+fn line_corpus() -> Vec<u8> {
+    let mut text = Vec::new()
+    let line = "the quick brown fox jumps over the lazy dog and then sleeps\n".as_bytes()
+    for i in 0..180000 {
+        text.extend_from_slice(line)
+    }
+    text
+}
+
+/// 10 MiB of text: the language spec, then std's sources by name, repeated.
+fn text_corpus() -> Vec<u8> {
+    let mut unit = fs::read("../../SPEC.md").unwrap()
+    let mut names = Vec::new()
+    for entry in fs::read_dir("../../std/src").unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap()
+        if name.ends_with(".shiba") {
+            names.push(name)
+        }
+    }
+    names.sort()
+    for item in &names {
+        let path = format("../../std/src/{}", *item)
+        unit.extend_from_slice(fs::read(path.as_str()).unwrap().as_slice())
+    }
+    let mut text = Vec::with_capacity(10485760)
+    while text.len() < 10485760 {
+        let left = 10485760 - text.len()
+        if left < unit.len() {
+            text.extend_from_slice(unit.slice(0, left))
+        } else {
+            text.extend_from_slice(unit.as_slice())
+        }
+    }
+    text
+}
+
+#[bench]
+pub fn text_level_six(b: &mut Bencher) {
+    let text = text_corpus()
+    b.iter(
+        fn() -> i64 {
+            let packed = deflate(text.as_slice(), 6)
+            black_box(packed.len() as i64)
+        },
+    )
+}
+
+#[bench]
+pub fn inflate_line(b: &mut Bencher) {
+    let packed = deflate(line_corpus().as_slice(), 6)
+    b.iter(
+        fn() -> i64 {
+            let back = inflate(packed.as_slice(), 16777216).unwrap()
+            black_box(back.len() as i64)
+        },
+    )
+}
+
+#[bench]
+pub fn inflate_text(b: &mut Bencher) {
+    let packed = deflate(text_corpus().as_slice(), 6)
+    b.iter(
+        fn() -> i64 {
+            let back = inflate(packed.as_slice(), 16777216).unwrap()
+            black_box(back.len() as i64)
+        },
+    )
+}
+
+#[test]
+fn the_errors_convert_with_a_question_mark() {
+    fn unpack() -> Result<usize, Error> {
+        Ok(inflate(b"\xff\xff", 100)?.len())
+    }
+    fn open() -> Result<(), Error> {
+        pkg::zip::Archive::new(b"not a zip")?
+        Ok(())
+    }
+    let stream = inflate(b"\xff\xff", 100).err().unwrap().message
+    assert_eq(unpack().unwrap_err().to_string(), stream)
+    let archive = pkg::zip::Archive::new(b"not a zip").err().unwrap().message
+    assert_eq(open().unwrap_err().to_string(), archive)
+}

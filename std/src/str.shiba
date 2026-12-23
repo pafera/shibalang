@@ -1,0 +1,1976 @@
+use std::clone::Clone
+pub use std::convert::FromStr
+use std::intrinsics
+use std::iter::DoubleEndedIterator
+use std::iter::ExactSizeIterator
+use std::iter::IntoIter
+use std::iter::IntoIterator
+use std::iter::Iterator
+use std::marker::PhantomData
+pub use std::num::ParseBoolError
+use std::ops::Fn
+use std::ops::Index
+use std::ops::IndexMut
+use std::ops::Range
+use std::ops::RangeFrom
+use std::ops::RangeFull
+use std::ops::RangeInclusive
+use std::ops::RangeTo
+use std::ops::RangeToInclusive
+use std::option::Option
+use std::panic::panic_with
+use std::panic::range_oob
+use std::result::Result
+use std::slice::SliceRange
+use std::slice::inclusive_end
+use std::string::String
+use std::vec::Vec
+
+extern "c" {
+    /// Whether the `length` bytes at `bytes` are well-formed UTF-8.
+    fn shiba_rt_utf8_valid(bytes: *const u8, length: usize) -> i32
+    /// The length of the longest well-formed prefix.
+    fn shiba_rt_utf8_valid_up_to(bytes: *const u8, length: usize) -> usize
+    /// The length of the maximal invalid subpart at `bytes` (1 at least);
+    /// `usize::MAX` is never returned, a truncated tail counts too.
+    fn shiba_rt_utf8_error_len(bytes: *const u8, length: usize) -> usize
+}
+
+/// Bytes that `str::from_utf8` refused.
+pub struct Utf8Error {
+    /// Bytes before the first invalid one.
+    up_to: usize
+    /// Length of the invalid subpart, or 0 for an incomplete sequence at
+    /// the end (Rust's `None`).
+    bad_len: usize
+}
+
+impl Utf8Error {
+    /// The index of the first invalid byte: `bytes[..valid_up_to()]` is
+    /// well-formed UTF-8.
+    pub fn valid_up_to(&self) -> usize {
+        self.up_to
+    }
+    /// The length of the invalid byte sequence at `valid_up_to()`, or
+    /// `None` when the input ends mid-sequence (it may be valid so far).
+    pub fn error_len(&self) -> Option<usize> {
+        if self.bad_len == 0 {
+            None
+        } else {
+            Some(self.bad_len)
+        }
+    }
+}
+
+impl std::fmt::Display for Utf8Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if self.bad_len == 0 {
+            formatter.write_str("incomplete utf-8 byte sequence from index ")
+        } else {
+            formatter.write_str("invalid utf-8 sequence of ")
+            formatter.write_str(&self.bad_len.to_string())
+            formatter.write_str(" bytes from index ")
+        }
+        formatter.write_str(&self.up_to.to_string())
+    }
+}
+
+impl std::fmt::Debug for Utf8Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.debug_struct("Utf8Error").field("valid_up_to", &self.up_to).field(
+            "error_len",
+            &self.error_len(),
+        ).finish()
+    }
+}
+
+impl std::error::Error for Utf8Error {}
+
+/// The text `bytes` spells, or an error when it is not valid UTF-8.
+///
+/// The module-level twin of `str::from_utf8`, so `std::str::from_utf8` resolves
+/// the way a Rust habit writes it.
+pub fn from_utf8(bytes: &[u8]) -> Result<&str, Utf8Error> {
+    str::from_utf8(bytes)
+}
+
+/// The UTF-8 string slice type, which lives in this module for `impl`s only.
+pub struct StrMarker {}
+
+impl str {
+    /// The number of bytes.
+    #[inline]
+    pub fn len(&self) -> usize {
+        intrinsics::slice_len(self.as_bytes())
+    }
+    /// Whether there are no bytes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The bytes of the string.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        intrinsics::str_bytes(self)
+    }
+    /// The text `bytes` spells, or an error when it is not valid UTF-8.
+    pub fn from_utf8(bytes: &[u8]) -> Result<&str, Utf8Error> {
+        let up_to = unsafe {
+            shiba_rt_utf8_valid_up_to(bytes.as_ptr(), bytes.len())
+        }
+        if up_to != bytes.len() {
+            // `error_len` at the bad byte: the runtime counts a truncated
+            // tail too, so tell an incomplete-at-end sequence (Rust's
+            // `None`) from a genuinely invalid one by whether the bytes
+            // from there could still be a prefix of a valid sequence:
+            // the runtime's subpart length reaching the end of input
+            // with a lead byte that starts a longer sequence is that
+            // case only when every trailing byte is a continuation the
+            // lead allows. The runtime gives no such flag, so recompute
+            // the width check it already passed for the second byte.
+            let bad_len = utf8_bad_len(bytes, up_to)
+            return Err(Utf8Error { up_to, bad_len })
+        }
+        Ok(
+            unsafe {
+                intrinsics::str_from_utf8_unchecked(bytes)
+            },
+        )
+    }
+    /// The address of the first byte, which is not NUL-terminated.
+    #[inline]
+    pub fn as_ptr(&self) -> *const u8 {
+        self.as_bytes().as_ptr()
+    }
+    fn is_continuation(&self, index: usize) -> bool {
+        let byte = self.as_bytes()[index]
+        byte >= 128 && byte < 192
+    }
+    /// The part of the string starting at byte `start`.
+    #[track_caller]
+    pub fn slice_from(&self, start: usize) -> &str {
+        self.slice_range(start, self.len())
+    }
+    /// The bytes between `start` and `end`.
+    #[track_caller]
+    pub fn slice_range(&self, start: usize, end: usize) -> &str {
+        if start > end || end > self.len() {
+            range_oob(start, end, self.len())
+        }
+        // P0006: both ends must start a character.
+        if start < self.len() && self.is_continuation(start) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        if end < self.len() && self.is_continuation(end) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        unsafe {
+            intrinsics::str_slice(self, start, end)
+        }
+    }
+    /// The bytes between `start` and `end`, mutably.
+    #[track_caller]
+    fn slice_range_mut(&mut self, start: usize, end: usize) -> &mut str {
+        if start > end || end > self.len() {
+            range_oob(start, end, self.len())
+        }
+        if start < self.len() && self.is_continuation(start) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        if end < self.len() && self.is_continuation(end) {
+            panic_with("P0006", "string index is not on a character boundary")
+        }
+        unsafe {
+            intrinsics::transmute::<&mut [u8], &mut str>(
+                intrinsics::slice_range_mut(
+                    intrinsics::transmute::<&mut str, &mut [u8]>(self),
+                    start,
+                    end,
+                ),
+            )
+        }
+    }
+    /// `slice_range` without the checks; both ends must be character boundaries.
+    #[inline]
+    fn slice_unchecked(&self, start: usize, end: usize) -> &str {
+        unsafe {
+            intrinsics::str_slice(self, start, end)
+        }
+    }
+    /// The characters of the string, decoded from UTF-8.
+    pub fn chars(&self) -> Chars {
+        let bytes = self.as_bytes()
+        Chars {
+            text: self,
+            pointer: bytes.as_ptr(),
+            length: bytes.len(),
+            index: 0,
+        }
+    }
+}
+
+/// The characters of a string. `text` ties it to the string's borrow; the
+/// raw pointer is the fast path to the bytes.
+pub struct Chars<'a> {
+    text: &'a str
+    pointer: *const u8
+    length: usize
+    index: usize
+}
+
+impl Chars {
+    /// The byte `offset` past the current one.
+    fn byte(&self, offset: usize) -> u32 {
+        let at = (self.index + offset) as isize
+        let byte = unsafe {
+            intrinsics::ptr_read(intrinsics::ptr_offset(self.pointer, at))
+        }
+        byte as u32
+    }
+}
+
+impl Iterator for Chars {
+    type Item = char
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let bytes = self.length - self.index
+        ((bytes + 3) / 4, Some(bytes))
+    }
+    fn next(&mut self) -> Option<char> {
+        if self.index >= self.length {
+            return None
+        }
+        let first = self.byte(0)
+        if first < 128 {
+            self.index += 1
+            return Some(
+                unsafe {
+                    intrinsics::transmute::<u32, char>(first)
+                },
+            )
+        }
+        let mut width = 1
+        let mut code = first
+        if first >= 240 {
+            width = 4
+            code = first % 8
+        } else if first >= 224 {
+            width = 3
+            code = first % 16
+        } else if first >= 192 {
+            width = 2
+            code = first % 32
+        }
+        if self.index + width > self.length {
+            // A truncated sequence decodes to U+FFFD.
+            self.index = self.length
+            return Some('�')
+        }
+        let mut offset = 1
+        while offset < width {
+            code = code * 64 + self.byte(offset) % 64
+            offset += 1
+        }
+        self.index += width
+        Some(
+            unsafe {
+                intrinsics::transmute::<u32, char>(code)
+            },
+        )
+    }
+}
+
+/// The pieces of a string between matches of a pattern, found one at a time;
+/// see `str::split`.
+pub struct Split<'a, P> {
+    text: &'a str
+    pattern: P
+    /// Where the next piece starts.
+    piece: usize
+    /// Where the next search starts.
+    from: usize
+    /// Where the piece still to produce ends; `next_back` moves it left.
+    piece_end: usize
+    /// How far back the next backward search may look.
+    back: usize
+    /// How many pieces may still be produced.
+    left: usize
+    /// Whether a match may still end a piece.
+    matching: bool
+}
+
+impl<'a, P> Split<'a, P> {
+    fn new(text: &'a str, pattern: P, limit: usize) -> Split<'a, P> {
+        Split {
+            text,
+            pattern,
+            piece: 0,
+            from: 0,
+            piece_end: text.len(),
+            back: text.len(),
+            left: limit,
+            matching: true,
+        }
+    }
+}
+
+impl<'a, P> Iterator for Split<'a, P> where P: Pattern {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        if self.left == 0 {
+            return None
+        }
+        if self.matching && self.left > 1 {
+            // A match at or past `back` belongs to a piece `next_back` has
+            // already taken.
+            if let Some((start, end)) = self.pattern.find_from(self.text, self.from) {
+                if end <= self.back {
+                    let piece = self.text.slice_range(self.piece, start)
+                    self.piece = end
+                    self.from = end
+                    self.left -= 1
+                    if end == start {
+                        // An empty match: step over one character.
+                        if start >= self.piece_end {
+                            self.matching = false
+                        } else {
+                            self.from = end + width_of(self.text.as_bytes()[end])
+                        }
+                    }
+                    return Some(piece)
+                }
+            }
+        }
+        self.left = 0
+        Some(self.text.slice_range(self.piece, self.piece_end))
+    }
+}
+
+impl<'a, P> DoubleEndedIterator for Split<'a, P> where P: DoubleEndedPattern + Pattern {
+    fn next_back(&mut self) -> Option<&'a str> {
+        if self.left == 0 {
+            return None
+        }
+        if self.matching {
+            // A match before `piece` belongs to a piece `next` already took.
+            if let Some((start, end)) = self.pattern.rfind_from(self.text, self.back) {
+                if start >= self.piece {
+                    let piece = self.text.slice_range(end, self.piece_end)
+                    self.piece_end = start
+                    self.back = start
+                    if end == start {
+                        // An empty match: step back over one character.
+                        if start <= self.piece {
+                            self.matching = false
+                        } else {
+                            self.back = start - width_ending_at(self.text, start)
+                        }
+                    }
+                    return Some(piece)
+                }
+            }
+        }
+        self.left = 0
+        Some(self.text.slice_range(self.piece, self.piece_end))
+    }
+}
+
+/// At most `count` pieces, the last one keeping the rest of the string; see
+/// `str::splitn`. Not double-ended, as in Rust.
+pub struct SplitN<'a, P> { inner: Split<'a, P> }
+
+impl<'a, P> Iterator for SplitN<'a, P> where P: Pattern {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        self.inner.next()
+    }
+}
+
+/// The lines of a string, found one at a time; see `str::lines`.
+pub struct Lines<'a> {
+    text: &'a str
+    /// Where the next line starts.
+    begin: usize
+    /// Where the line still to produce ends; `next_back` moves it left.
+    end: usize
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        if self.begin >= self.end {
+            return None
+        }
+        let begin = self.begin
+        let mut index = begin
+        while index < self.end {
+            if bytes[index] == 10 {
+                let mut end = index
+                if end > begin && bytes[end - 1] == 13 {
+                    end -= 1
+                }
+                self.begin = index + 1
+                return Some(self.text.slice_range(begin, end))
+            }
+            index += 1
+        }
+        self.begin = self.end
+        let mut end = self.end
+        if end > begin && bytes[end - 1] == 13 {
+            end -= 1
+        }
+        Some(self.text.slice_range(begin, end))
+    }
+}
+
+impl<'a> DoubleEndedIterator for Lines<'a> {
+    fn next_back(&mut self) -> Option<&'a str> {
+        if self.begin >= self.end {
+            return None
+        }
+        let bytes = self.text.as_bytes()
+        let mut end = self.end
+        // A trailing newline ends the last line instead of starting an empty
+        // one, so it is not part of the text the line covers.
+        if bytes[end - 1] == 10 {
+            end -= 1
+        }
+        let mut start = end
+        while start > self.begin {
+            if bytes[start - 1] == 10 {
+                break
+            }
+            start -= 1
+        }
+        // The newline just before `start` separated this line from the one
+        // before it, and stays in the window as that one's terminator.
+        self.end = if start > self.begin {
+            start
+        } else {
+            self.begin
+        }
+        let mut covered = end
+        if covered > start && bytes[covered - 1] == 13 {
+            covered -= 1
+        }
+        Some(self.text.slice_range(start, covered))
+    }
+}
+
+/// The pieces of a string between matches of a pattern, last first; see
+/// `str::rsplit`.
+pub struct RSplit<'a, P> {
+    text: &'a str
+    pattern: P
+    /// Where the next piece ends.
+    piece: usize
+    /// How far back the next search may look.
+    back: usize
+    /// Where the piece still to produce starts; `next_back` moves it right.
+    piece_start: usize
+    /// Where the next forward search starts.
+    from: usize
+    /// How many pieces may still be produced.
+    left: usize
+    /// Whether a match may still start a piece.
+    matching: bool
+}
+
+impl<'a, P> Iterator for RSplit<'a, P> where P: Pattern {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        if self.left == 0 {
+            return None
+        }
+        if self.matching && self.left > 1 {
+            // A match before `piece_start` belongs to a piece `next_back` has
+            // already taken.
+            if let Some((start, end)) = self.pattern.rfind_from(self.text, self.back) {
+                if start >= self.piece_start {
+                    let piece = self.text.slice_range(end, self.piece)
+                    self.piece = start
+                    self.back = start
+                    self.left -= 1
+                    if end == start {
+                        // An empty match: step back over one character.
+                        if start <= self.piece_start {
+                            self.matching = false
+                        } else {
+                            self.back = start - width_ending_at(self.text, start)
+                        }
+                    }
+                    return Some(piece)
+                }
+            }
+        }
+        self.left = 0
+        Some(self.text.slice_range(self.piece_start, self.piece))
+    }
+}
+
+impl<'a, P> DoubleEndedIterator for RSplit<'a, P> where P: DoubleEndedPattern + Pattern {
+    fn next_back(&mut self) -> Option<&'a str> {
+        if self.left == 0 {
+            return None
+        }
+        if self.matching {
+            // A match at or past `piece` belongs to a piece `next` already took.
+            if let Some((start, end)) = self.pattern.find_from(self.text, self.from) {
+                if end <= self.piece {
+                    let piece = self.text.slice_range(self.piece_start, start)
+                    self.piece_start = end
+                    self.from = end
+                    if end == start {
+                        // An empty match: step over one character.
+                        if start >= self.piece {
+                            self.matching = false
+                        } else {
+                            self.from = end + width_of(self.text.as_bytes()[end])
+                        }
+                    }
+                    return Some(piece)
+                }
+            }
+        }
+        self.left = 0
+        Some(self.text.slice_range(self.piece_start, self.piece))
+    }
+}
+
+/// At most `count` pieces from the back, the last one keeping the rest of the
+/// string; see `str::rsplitn`. Not double-ended, as in Rust.
+pub struct RSplitN<'a, P> { inner: RSplit<'a, P> }
+
+impl<'a, P> Iterator for RSplitN<'a, P> where P: Pattern {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        self.inner.next()
+    }
+}
+
+/// The words of a string, found one at a time; see `str::split_whitespace`.
+pub struct SplitWhitespace<'a> {
+    text: &'a str
+    /// Where the next search starts.
+    index: usize
+    /// Where the word still to produce ends; `next_back` moves it left.
+    end: usize
+}
+
+impl<'a> Iterator for SplitWhitespace<'a> {
+    type Item = &'a str
+    fn next(&mut self) -> Option<&'a str> {
+        let length = self.text.len()
+        let bytes = self.text.as_bytes()
+        // A local index stays in a register; `index < length` bounds the adds.
+        let mut index = self.index
+        // Skip the white space before the next word.
+        while index < length {
+            let byte = bytes[index]
+            // ASCII needs no decoding.
+            if byte < 128 {
+                if !ascii_space(byte) {
+                    break
+                }
+                index = intrinsics::int_wrapping_add(index, 1)
+                continue
+            }
+            let step = wide_step(self.text, index)
+            if !step.1 {
+                break
+            }
+            index += step.0
+        }
+        if index >= length {
+            self.index = index
+            return None
+        }
+        let begin = index
+        while index < length {
+            let byte = bytes[index]
+            if byte < 128 {
+                if ascii_space(byte) {
+                    break
+                }
+                index = intrinsics::int_wrapping_add(index, 1)
+                continue
+            }
+            let step = wide_step(self.text, index)
+            if step.1 {
+                break
+            }
+            index += step.0
+        }
+        self.index = index
+        Some(self.text.slice_unchecked(begin, index))
+    }
+}
+
+impl<'a> DoubleEndedIterator for SplitWhitespace<'a> {
+    fn next_back(&mut self) -> Option<&'a str> {
+        let bytes = self.text.as_bytes()
+        let mut end = self.end
+        if self.index >= end {
+            return None
+        }
+        // Skip the white space after the last word.
+        while end > self.index {
+            let step = width_ending_at(self.text, end)
+            if !char_at(self.text, end - step).is_whitespace() {
+                break
+            }
+            end -= step
+        }
+        if end <= self.index {
+            self.end = end
+            return None
+        }
+        let last = end
+        while end > self.index {
+            let step = width_ending_at(self.text, end)
+            if char_at(self.text, end - step).is_whitespace() {
+                break
+            }
+            end -= step
+        }
+        self.end = end
+        Some(self.text.slice_unchecked(end, last))
+    }
+}
+
+/// Every byte offset with the character that starts there, from either end;
+/// see `str::char_indices`.
+pub struct CharIndices<'a> {
+    text: &'a str
+    /// The byte the next value starts at.
+    front: usize
+    /// The byte just past the last value still to produce.
+    back: usize
+}
+
+impl<'a> Iterator for CharIndices<'a> {
+    type Item = (usize, char)
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let bytes = self.back - self.front
+        ((bytes + 3) / 4, Some(bytes))
+    }
+    fn next(&mut self) -> Option<(usize, char)> {
+        if self.front >= self.back {
+            return None
+        }
+        let at = self.front
+        let c = char_at(self.text, at)
+        self.front += c.len_utf8()
+        Some((at, c))
+    }
+}
+
+impl<'a> DoubleEndedIterator for CharIndices<'a> {
+    fn next_back(&mut self) -> Option<(usize, char)> {
+        if self.front >= self.back {
+            return None
+        }
+        let at = self.back - width_ending_at(self.text, self.back)
+        let c = char_at(self.text, at)
+        self.back = at
+        Some((at, c))
+    }
+}
+
+/// The bytes of a string, from either end; see `str::bytes`.
+pub struct Bytes<'a> {
+    text: &'a str
+    /// The byte the next value comes from.
+    front: usize
+    /// The byte just past the last value still to produce.
+    back: usize
+}
+
+impl<'a> Iterator for Bytes<'a> {
+    type Item = u8
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len()
+        (len, Some(len))
+    }
+    fn next(&mut self) -> Option<u8> {
+        if self.front >= self.back {
+            return None
+        }
+        let byte = self.text.as_bytes()[self.front]
+        // `front < back <= len`, so it cannot overflow.
+        self.front = self.front.wrapping_add(1)
+        Some(byte)
+    }
+}
+
+impl<'a> DoubleEndedIterator for Bytes<'a> {
+    #[inline]
+    fn next_back(&mut self) -> Option<u8> {
+        if self.front >= self.back {
+            return None
+        }
+        // `front < back`, so `back > 0` and it cannot underflow.
+        self.back = self.back.wrapping_sub(1)
+        Some(self.text.as_bytes()[self.back])
+    }
+}
+
+impl<'a> ExactSizeIterator for Bytes<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.back.wrapping_sub(self.front)
+    }
+}
+
+impl DoubleEndedIterator for Chars {
+    fn next_back(&mut self) -> Option<char> {
+        if self.index >= self.length {
+            return None
+        }
+        // Back over at most three continuation bytes to the leading one.
+        let end = self.length
+        let mut start = end - 1
+        while start > self.index && end - start < 4 {
+            let byte = unsafe {
+                intrinsics::ptr_read(intrinsics::ptr_offset(self.pointer, start as isize))
+            }
+            if byte < 128 || byte >= 192 {
+                break
+            }
+            start -= 1
+        }
+        let front = self.index
+        self.index = start
+        let value = self.next()
+        self.index = front
+        self.length = start
+        value
+    }
+}
+
+/// The UTF-8 byte at `index` as a character, when the byte is ASCII.
+pub fn ascii_byte(text: &str, index: usize) -> Option<char> {
+    let byte = text.as_bytes()[index]
+    if byte < 128 {
+        return Some(byte as char)
+    }
+    None
+}
+
+/// The invalid subpart at `at` in `bytes`, or 0 when it is an incomplete
+/// sequence at the end (Rust's `error_len() == None`).
+fn utf8_bad_len(bytes: &[u8], at: usize) -> usize {
+    let rest = bytes.slice(at, bytes.len())
+    let unit = unsafe {
+        shiba_rt_utf8_error_len(rest.as_ptr(), rest.len())
+    }
+    if unit < rest.len() {
+        return unit
+    }
+    // The subpart reaches the end: incomplete only when a valid lead byte
+    // promises more bytes than remain and every present byte fits it.
+    let lead = rest[0]
+    let mut width = 0
+    let mut low: u8 = 128
+    let mut high: u8 = 191
+    if lead >= 194 && lead <= 223 {
+        width = 2
+    } else if lead >= 224 && lead <= 239 {
+        width = 3
+        if lead == 224 {
+            low = 160
+        } else if lead == 237 {
+            high = 159
+        }
+    } else if lead >= 240 && lead <= 244 {
+        width = 4
+        if lead == 240 {
+            low = 144
+        } else if lead == 244 {
+            high = 143
+        }
+    }
+    if width == 0 || rest.len() >= width {
+        return unit
+    }
+    if rest.len() >= 2 && (rest[1] < low || rest[1] > high) {
+        return unit
+    }
+    let mut index = 2
+    while index < rest.len() {
+        if rest[index] < 128 || rest[index] > 191 {
+            return unit
+        }
+        index += 1
+    }
+    0
+}
+
+/// The byte length of the character that starts with `byte`.
+fn width_of(byte: u8) -> usize {
+    if byte >= 240 {
+        return 4
+    }
+    if byte >= 224 {
+        return 3
+    }
+    if byte >= 192 {
+        return 2
+    }
+    1
+}
+
+/// The byte length of the character whose last byte is `end - 1`.
+fn width_ending_at(text: &str, end: usize) -> usize {
+    let bytes = text.as_bytes()
+    let mut start = end - 1
+    while start > 0 && bytes[start] >= 128 && bytes[start] < 192 {
+        start -= 1
+    }
+    end - start
+}
+
+/// Whether the ASCII `byte` is white space.
+fn ascii_space(byte: u8) -> bool {
+    byte == 32 || (byte >= 9 && byte <= 13)
+}
+
+/// The byte length and white-space-ness of the non-ASCII character at `index`,
+/// off the hot path of `split_whitespace`.
+#[cold]
+fn wide_step(text: &str, index: usize) -> (usize, bool) {
+    let c = char_at(text, index)
+    (c.len_utf8(), c.is_whitespace())
+}
+
+/// The character starting at byte `index` of `text`.
+fn char_at(text: &str, index: usize) -> char {
+    let mut chars = text.slice_from(index).chars()
+    chars.next().unwrap()
+}
+
+/// Whether `pat` occurs in `hay` at byte `at`, which must leave room for it.
+fn bytes_match(hay: &[u8], pat: &[u8], at: usize) -> bool {
+    let mut index = 0
+    while index < pat.len() {
+        if hay[at + index] != pat[index] {
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+/// Something a string can be searched for: a `&str`, a `&String` or a `char`.
+pub trait Pattern {
+    /// The byte range of the first match at or after byte `start` of `text`.
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)>
+    /// The length of the match when `text` starts with the pattern.
+    fn prefix_len(&self, text: &str) -> Option<usize>
+    /// The length of the match when `text` ends with the pattern.
+    fn suffix_len(&self, text: &str) -> Option<usize>
+    /// The byte range of the last match that ends at or before `back`.
+    ///
+    /// The default walks `find_from` forward, so a pattern only needs to
+    /// override it to search from the back directly.
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        let mut found = None
+        let mut from = 0
+        loop {
+            match self.find_from(text, from) {
+                Some((start, end)) => {
+                    if end > back {
+                        break
+                    }
+                    found = Some((start, end))
+                    if start >= back {
+                        break
+                    }
+                    from = start + width_of(text.as_bytes()[start])
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        found
+    }
+}
+
+/// A pattern Rust's `Split`/`RSplit` are double-ended for: a `char`, a
+/// predicate on characters, or a set of them. A `&str` is not, because its
+/// search is not (Rust's `StrSearcher` is no `DoubleEndedSearcher`).
+pub trait DoubleEndedPattern: Pattern {}
+
+impl DoubleEndedPattern for char {}
+
+impl<F> DoubleEndedPattern for F where F: Fn(char) -> bool {}
+
+impl DoubleEndedPattern for &[char] {}
+
+impl<const N: usize> DoubleEndedPattern for [char; N] {}
+
+impl<const N: usize> DoubleEndedPattern for &[char; N] {}
+
+fn str_find_from(needle: &str, text: &str, start: usize) -> Option<(usize, usize)> {
+    let hay = text.as_bytes()
+    let pat = needle.as_bytes()
+    if start > hay.len() || pat.len() > hay.len() {
+        return None
+    }
+    let last = hay.len() - pat.len()
+    let mut at = start
+    while at <= last {
+        if bytes_match(hay, pat, at) {
+            return Some((at, at + pat.len()))
+        }
+        at += 1
+    }
+    None
+}
+
+fn str_prefix_len(needle: &str, text: &str) -> Option<usize> {
+    if needle.len() <= text.len() && bytes_match(text.as_bytes(), needle.as_bytes(), 0) {
+        return Some(needle.len())
+    }
+    None
+}
+
+fn str_suffix_len(needle: &str, text: &str) -> Option<usize> {
+    if needle.len() <= text.len() {
+        if bytes_match(text.as_bytes(), needle.as_bytes(), text.len() - needle.len()) {
+            return Some(needle.len())
+        }
+    }
+    None
+}
+
+impl Pattern for &str {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        str_find_from(*self, text, start)
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        str_prefix_len(*self, text)
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        str_suffix_len(*self, text)
+    }
+}
+
+impl Pattern for &&str {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        str_find_from(**self, text, start)
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        str_prefix_len(**self, text)
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        str_suffix_len(**self, text)
+    }
+}
+
+impl Pattern for &String {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        str_find_from((*self).as_str(), text, start)
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        str_prefix_len((*self).as_str(), text)
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        str_suffix_len((*self).as_str(), text)
+    }
+}
+
+// A `char` is encoded on the stack, and an ASCII one is a byte search.
+impl Pattern for char {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        let code = *self as u32
+        if code < 128 {
+            let hay = text.as_bytes()
+            let mut at = start
+            while at < hay.len() {
+                if hay[at] as u32 == code {
+                    return Some((at, at + 1))
+                }
+                at += 1
+            }
+            return None
+        }
+        let mut buffer = [0u8; 4]
+        let encoded = self.encode_utf8(&mut buffer)
+        str_find_from(encoded, text, start)
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        let mut buffer = [0u8; 4]
+        let encoded = self.encode_utf8(&mut buffer)
+        str_prefix_len(encoded, text)
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        let mut buffer = [0u8; 4]
+        let encoded = self.encode_utf8(&mut buffer)
+        str_suffix_len(encoded, text)
+    }
+    fn rfind_from(&self, text: &str, back: usize) -> Option<(usize, usize)> {
+        let mut buffer = [0u8; 4]
+        let width = self.encode_utf8(&mut buffer).len()
+        let hay = text.as_bytes()
+        let mut end = if back < hay.len() {
+            back
+        } else {
+            hay.len()
+        }
+        while end >= width {
+            if bytes_match(hay, &buffer[..width], end - width) {
+                return Some((end - width, end))
+            }
+            end -= 1
+        }
+        None
+    }
+}
+
+impl str {
+    /// Whether `pattern` appears anywhere in the string.
+    pub fn contains<P>(&self, pattern: P) -> bool where P: ?Sized + Pattern {
+        pattern.find_from(self, 0).is_some()
+    }
+    /// Whether the string starts with `pattern`.
+    pub fn starts_with<P>(&self, pattern: P) -> bool where P: Pattern {
+        pattern.prefix_len(self).is_some()
+    }
+    /// Whether the string ends with `pattern`.
+    pub fn ends_with<P>(&self, pattern: P) -> bool where P: Pattern {
+        pattern.suffix_len(self).is_some()
+    }
+    /// The byte index of the first match of `pattern`.
+    pub fn find<P>(&self, pattern: P) -> Option<usize> where P: Pattern {
+        match pattern.find_from(self, 0) {
+            Some((start, _)) => {
+                Some(start)
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The byte index of the last match of `pattern`.
+    pub fn rfind<P>(&self, pattern: P) -> Option<usize> where P: Pattern {
+        let mut found = None
+        let mut from = 0
+        loop {
+            match pattern.find_from(self, from) {
+                Some((start, _)) => {
+                    found = Some(start)
+                    if start >= self.len() {
+                        break
+                    }
+                    from = start + width_of(self.as_bytes()[start])
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        found
+    }
+    /// The pieces of the string between matches of `pattern`.
+    pub fn split<P>(&self, pattern: P) -> Split<P> where P: Pattern {
+        Split::new(self, pattern, usize::MAX)
+    }
+    /// At most `count` pieces; the last one keeps the rest of the string.
+    pub fn splitn<P>(&self, count: usize, pattern: P) -> SplitN<P> where P: Pattern {
+        SplitN { inner: Split::new(self, pattern, count) }
+    }
+    /// The pieces of the string between matches of `pattern`, last first.
+    pub fn rsplit<P>(&self, pattern: P) -> RSplit<P> where P: Pattern {
+        RSplit {
+            text: self,
+            pattern,
+            piece: self.len(),
+            back: self.len(),
+            piece_start: 0,
+            from: 0,
+            left: usize::MAX,
+            matching: true,
+        }
+    }
+    /// At most `count` pieces from the back; the last one keeps the rest of the string.
+    pub fn rsplitn<P>(&self, count: usize, pattern: P) -> RSplitN<P> where P: Pattern {
+        RSplitN { inner: RSplit {
+            text: self,
+            pattern,
+            piece: self.len(),
+            back: self.len(),
+            piece_start: 0,
+            from: 0,
+            left: count,
+            matching: true,
+        } }
+    }
+    /// The text before and after the first match of `pattern`.
+    pub fn split_once<P>(&self, pattern: P) -> Option<(&str, &str)> where P: Pattern {
+        match pattern.find_from(self, 0) {
+            Some((start, end)) => {
+                Some((self.slice_range(0, start), self.slice_range(end, self.len())))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The text before and after the last match of `pattern`.
+    pub fn rsplit_once<P>(&self, pattern: P) -> Option<(&str, &str)> where P: Pattern {
+        let mut found = None
+        let mut from = 0
+        loop {
+            match pattern.find_from(self, from) {
+                Some((start, end)) => {
+                    found = Some((start, end))
+                    if start >= self.len() {
+                        break
+                    }
+                    from = start + width_of(self.as_bytes()[start])
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        match found {
+            Some((start, end)) => {
+                Some((self.slice_range(0, start), self.slice_range(end, self.len())))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The words between runs of white space.
+    pub fn split_whitespace(&self) -> SplitWhitespace {
+        SplitWhitespace {
+            text: self,
+            index: 0,
+            end: self.len(),
+        }
+    }
+    /// The lines, split at `\n` or `\r\n`, without a final empty line.
+    pub fn lines(&self) -> Lines {
+        Lines {
+            text: self,
+            begin: 0,
+            end: self.len(),
+        }
+    }
+    /// The string without leading white space.
+    pub fn trim_start(&self) -> &str {
+        let mut start = 0
+        while start < self.len() {
+            let mut chars = self.slice_from(start).chars()
+            let c = chars.next().unwrap()
+            if !c.is_whitespace() {
+                break
+            }
+            start += c.len_utf8()
+        }
+        self.slice_from(start)
+    }
+    /// The string without trailing white space.
+    pub fn trim_end(&self) -> &str {
+        let mut end = self.len()
+        while end > 0 {
+            let mut at = end - 1
+            while at > 0 && self.is_continuation(at) {
+                at -= 1
+            }
+            let mut chars = self.slice_from(at).chars()
+            let c = chars.next().unwrap()
+            if !c.is_whitespace() {
+                break
+            }
+            end = at
+        }
+        self.slice_range(0, end)
+    }
+    /// The string without leading and trailing white space.
+    pub fn trim(&self) -> &str {
+        self.trim_start().trim_end()
+    }
+    /// The string without leading copies of `pattern`.
+    pub fn trim_start_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        let mut rest = self
+        loop {
+            match pattern.prefix_len(rest) {
+                Some(length) => {
+                    if length == 0 {
+                        break
+                    }
+                    rest = rest.slice_from(length)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        rest
+    }
+    /// The string without trailing copies of `pattern`.
+    pub fn trim_end_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        let mut rest = self
+        loop {
+            match pattern.suffix_len(rest) {
+                Some(length) => {
+                    if length == 0 {
+                        break
+                    }
+                    rest = rest.slice_range(0, rest.len() - length)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        rest
+    }
+    /// The string without leading or trailing copies of `pattern`.
+    pub fn trim_matches<P>(&self, pattern: P) -> &str where P: Pattern {
+        let mut rest = self
+        loop {
+            match pattern.prefix_len(rest) {
+                Some(length) => {
+                    if length == 0 {
+                        break
+                    }
+                    rest = rest.slice_from(length)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        loop {
+            match pattern.suffix_len(rest) {
+                Some(length) => {
+                    if length == 0 {
+                        break
+                    }
+                    rest = rest.slice_range(0, rest.len() - length)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        rest
+    }
+    /// The string after `prefix`, when it starts with it.
+    pub fn strip_prefix<P>(&self, prefix: P) -> Option<&str> where P: ?Sized + Pattern {
+        match prefix.prefix_len(self) {
+            Some(length) => {
+                Some(self.slice_from(length))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The string before `suffix`, when it ends with it.
+    pub fn strip_suffix<P>(&self, suffix: P) -> Option<&str> where P: Pattern {
+        match suffix.suffix_len(self) {
+            Some(length) => {
+                Some(self.slice_range(0, self.len() - length))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The string with every match of `from` replaced by `to`.
+    pub fn replace<P>(&self, from: P, to: &str) -> String where P: Pattern {
+        let mut out = String::new()
+        let mut piece = 0
+        let mut search = 0
+        loop {
+            match from.find_from(self, search) {
+                Some((start, end)) => {
+                    out.push_str(self.slice_range(piece, start))
+                    out.push_str(to)
+                    piece = end
+                    search = end
+                    if end == start {
+                        // An empty match: copy one character and go on.
+                        if start >= self.len() {
+                            break
+                        }
+                        let next = start + width_of(self.as_bytes()[start])
+                        out.push_str(self.slice_range(start, next))
+                        piece = next
+                        search = next
+                    }
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out.push_str(self.slice_from(piece))
+        out
+    }
+    /// The string in lower case, character by character.
+    pub fn to_lowercase(&self) -> String {
+        let mut out = String::new()
+        for c in self.chars() {
+            for mapped in c.to_lowercase() {
+                out.push(mapped)
+            }
+        }
+        out
+    }
+    /// The string in upper case, character by character.
+    pub fn to_uppercase(&self) -> String {
+        let mut out = String::new()
+        for c in self.chars() {
+            for mapped in c.to_uppercase() {
+                out.push(mapped)
+            }
+        }
+        out
+    }
+    /// The string with ASCII letters in lower case.
+    pub fn to_ascii_lowercase(&self) -> String {
+        let mut out = String::new()
+        for c in self.chars() {
+            out.push(c.to_ascii_lowercase())
+        }
+        out
+    }
+    /// The string with ASCII letters in upper case.
+    pub fn to_ascii_uppercase(&self) -> String {
+        let mut out = String::new()
+        for c in self.chars() {
+            out.push(c.to_ascii_uppercase())
+        }
+        out
+    }
+    /// Whether the two strings are equal when ASCII case is ignored.
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        if self.len() != other.len() {
+            return false
+        }
+        let left = self.as_bytes()
+        let right = other.as_bytes()
+        let mut index = 0
+        while index < left.len() {
+            if (left[index] as char).to_ascii_lowercase() != (right[index] as char).to_ascii_lowercase() {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+    /// `count` copies of the string, one after the other.
+    pub fn repeat(&self, count: usize) -> String {
+        let mut out = String::new()
+        let each = self.len()
+        if each == 0 || count == 0 {
+            return out
+        }
+        // Rust's limit, checked before allocating.
+        if count > (usize::MAX >> 1) / each {
+            panic_with("P0001", "capacity overflow")
+        }
+        out.reserve(each * count)
+        for done in 0..count {
+            out.push_str(self)
+        }
+        out
+    }
+    /// An owned copy.
+    pub fn to_owned(&self) -> String {
+        String::from(self)
+    }
+    /// The string parsed as an `F`.
+    pub fn parse<F>(&self) -> Result<F, F::Err> where F: FromStr {
+        F::from_str(self)
+    }
+    /// Whether byte `index` starts a character (or is the end).
+    pub fn is_char_boundary(&self, index: usize) -> bool {
+        if index > self.len() {
+            return false
+        }
+        index == self.len() || !self.is_continuation(index)
+    }
+    /// The bytes in `range`, when both ends are character boundaries and the
+    /// range fits (`"hea lo".get(1..3)`; a bad range is `None`, not a panic).
+    /// Rust's `str::get`: `None` for an out-of-bounds or reversed range and for
+    /// an end inside a character, where the indexing operator panics.
+    pub fn get<R>(&self, range: R) -> Option<&str> where R: SliceRange {
+        let bounds = range.try_bounds(self.len())
+        match bounds {
+            Some((start, end)) => {
+                if !self.is_char_boundary(start) || !self.is_char_boundary(end) {
+                    return None
+                }
+                Some(self.slice_unchecked(start, end))
+            }
+            None => {
+                None
+            }
+        }
+    }
+    /// The string split in two at byte `middle`.
+    #[track_caller]
+    pub fn split_at(&self, middle: usize) -> (&str, &str) {
+        (self.slice_range(0, middle), self.slice_from(middle))
+    }
+    /// Every byte offset with the character that starts there.
+    pub fn char_indices(&self) -> CharIndices {
+        CharIndices {
+            text: self,
+            front: 0,
+            back: self.len(),
+        }
+    }
+    /// The bytes of the string.
+    pub fn bytes(&self) -> Bytes {
+        Bytes {
+            text: self,
+            front: 0,
+            back: self.len(),
+        }
+    }
+}
+
+/// Text that `join` and `concat` can read: a `&str` or a `String`.
+pub trait AsStr {
+    /// The text.
+    fn as_text(&self) -> &str
+}
+
+impl AsStr for &str {
+    fn as_text(&self) -> &str {
+        *self
+    }
+}
+
+impl AsStr for String {
+    fn as_text(&self) -> &str {
+        self
+    }
+}
+
+impl Index<Range<usize>> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: Range<usize>) -> &str {
+        self.slice_range(range.start, range.end)
+    }
+}
+
+impl Index<RangeFrom<usize>> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeFrom<usize>) -> &str {
+        self.slice_range(range.start, self.len())
+    }
+}
+
+impl Index<RangeTo<usize>> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeTo<usize>) -> &str {
+        self.slice_range(0, range.end)
+    }
+}
+
+impl Index<RangeInclusive<usize>> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeInclusive<usize>) -> &str {
+        self.slice_range(range.start, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl Index<RangeToInclusive<usize>> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, range: RangeToInclusive<usize>) -> &str {
+        self.slice_range(0, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl Index<RangeFull> for str {
+    type Output = str
+    #[inline]
+    #[track_caller]
+    fn index(&self, _range: RangeFull) -> &str {
+        self.slice_range(0, self.len())
+    }
+}
+
+impl IndexMut<Range<usize>> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: Range<usize>) -> &mut str {
+        self.slice_range_mut(range.start, range.end)
+    }
+}
+
+impl IndexMut<RangeFrom<usize>> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut str {
+        self.slice_range_mut(range.start, self.len())
+    }
+}
+
+impl IndexMut<RangeTo<usize>> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeTo<usize>) -> &mut str {
+        self.slice_range_mut(0, range.end)
+    }
+}
+
+impl IndexMut<RangeInclusive<usize>> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut str {
+        self.slice_range_mut(range.start, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl IndexMut<RangeToInclusive<usize>> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut str {
+        self.slice_range_mut(0, inclusive_end(range.end, self.len()))
+    }
+}
+
+impl IndexMut<RangeFull> for str {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, _range: RangeFull) -> &mut str {
+        self.slice_range_mut(0, self.len())
+    }
+}
+
+impl Clone for Chars {
+    fn clone(&self) -> Chars {
+        Chars {
+            text: self.text,
+            pointer: self.pointer,
+            length: self.length,
+            index: self.index,
+        }
+    }
+}
+
+/// A predicate on characters is a pattern: `text.split(|c: char| c == ',')`,
+/// `text.find(char::is_whitespace)`.
+impl<F> Pattern for F where F: Fn(char) -> bool {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        if start > text.len() {
+            return None
+        }
+        let mut at = start
+        for c in text.slice_from(start).chars() {
+            let width = c.len_utf8()
+            if self(c) {
+                return Some((at, at + width))
+            }
+            at += width
+        }
+        None
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        let mut chars = text.chars()
+        match chars.next() {
+            Some(c) => {
+                if self(c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        let mut chars = text.chars()
+        match chars.next_back() {
+            Some(c) => {
+                if self(c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+/// Whether `c` is one of `set`.
+fn char_in_set(set: &[char], c: char) -> bool {
+    for &member in set {
+        if member == c {
+            return true
+        }
+    }
+    false
+}
+
+impl Pattern for &[char] {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        if start > text.len() {
+            return None
+        }
+        let mut at = start
+        for c in text.slice_from(start).chars() {
+            let width = c.len_utf8()
+            if char_in_set(*self, c) {
+                return Some((at, at + width))
+            }
+            at += width
+        }
+        None
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next() {
+            Some(c) => {
+                if char_in_set(*self, c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next_back() {
+            Some(c) => {
+                if char_in_set(*self, c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<const N: usize> Pattern for [char; N] {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        if start > text.len() {
+            return None
+        }
+        let mut at = start
+        for c in text.slice_from(start).chars() {
+            let width = c.len_utf8()
+            if char_in_set(&self[..], c) {
+                return Some((at, at + width))
+            }
+            at += width
+        }
+        None
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next() {
+            Some(c) => {
+                if char_in_set(&self[..], c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next_back() {
+            Some(c) => {
+                if char_in_set(&self[..], c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl<const N: usize> Pattern for &[char; N] {
+    fn find_from(&self, text: &str, start: usize) -> Option<(usize, usize)> {
+        if start > text.len() {
+            return None
+        }
+        let mut at = start
+        for c in text.slice_from(start).chars() {
+            let width = c.len_utf8()
+            if char_in_set(&(**self)[..], c) {
+                return Some((at, at + width))
+            }
+            at += width
+        }
+        None
+    }
+    fn prefix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next() {
+            Some(c) => {
+                if char_in_set(&(**self)[..], c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+    fn suffix_len(&self, text: &str) -> Option<usize> {
+        match text.chars().next_back() {
+            Some(c) => {
+                if char_in_set(&(**self)[..], c) {
+                    Some(c.len_utf8())
+                } else {
+                    None
+                }
+            }
+            None => {
+                None
+            }
+        }
+    }
+}
+
+impl str {
+    /// The text itself: a path part or an OS string that is already UTF-8.
+    pub fn to_str(&self) -> Option<&str> {
+        Some(self)
+    }
+    /// Whether every byte is ASCII.
+    pub fn is_ascii(&self) -> bool {
+        let bytes = self.as_bytes()
+        let mut index = 0
+        while index < bytes.len() {
+            if bytes[index] >= 128 {
+                return false
+            }
+            index += 1
+        }
+        true
+    }
+    /// The parts between runs of ASCII whitespace.
+    pub fn split_ascii_whitespace(&self) -> SplitWhitespace {
+        self.split_whitespace()
+    }
+    /// The string with its first `count` matches of `from` replaced by `to`.
+    pub fn replacen<P>(&self, from: P, to: &str, count: usize) -> String where P: Pattern {
+        let mut out = String::new()
+        let mut at = 0
+        let mut done = 0
+        while done < count {
+            match from.find_from(self, at) {
+                Some((start, end)) => {
+                    out.push_str(self.slice_range(at, start))
+                    out.push_str(to)
+                    if end == start {
+                        break
+                    }
+                    at = end
+                    done += 1
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out.push_str(self.slice_from(at))
+        out
+    }
+    /// The byte offset and text of every match of `pattern`, in order.
+    pub fn match_indices<P>(&self, pattern: P) -> IntoIter<(usize, &str)> where P: Pattern {
+        let mut out: Vec<(usize, &str)> = Vec::new()
+        let mut at = 0
+        loop {
+            match pattern.find_from(self, at) {
+                Some((start, end)) => {
+                    if end == start {
+                        break
+                    }
+                    out.push((start, self.slice_range(start, end)))
+                    at = end
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out.into_iter()
+    }
+    /// Every character's [`char::escape_default`].
+    pub fn escape_default<'a>(&'a self) -> StrEscape<'a> {
+        let mut out: Vec<char> = Vec::new()
+        for c in self.chars() {
+            for escaped in c.escape_default() {
+                out.push(escaped)
+            }
+        }
+        StrEscape {
+            out,
+            at: 0,
+            text: PhantomData,
+        }
+    }
+    /// [`str::match_indices`] from the back.
+    pub fn rmatch_indices<P>(&self, pattern: P) -> IntoIter<(usize, &str)> where P: Pattern {
+        let mut out: Vec<(usize, &str)> = Vec::new()
+        let mut back = self.len()
+        while let Some((start, end)) = pattern.rfind_from(self, back) {
+            if end == start {
+                break
+            }
+            out.push((start, self.slice_range(start, end)))
+            back = start
+        }
+        out.into_iter()
+    }
+    /// [`str::matches`] from the back.
+    pub fn rmatches<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
+        let mut out: Vec<&str> = Vec::new()
+        for (_, text) in self.rmatch_indices(pattern) {
+            out.push(text)
+        }
+        out.into_iter()
+    }
+    /// The string as UTF-16 code units.
+    pub fn encode_utf16(&self) -> IntoIter<u16> {
+        let mut out: Vec<u16> = Vec::new()
+        for c in self.chars() {
+            let code = c as u32
+            if code < 0x10000 {
+                out.push(code as u16)
+            } else {
+                let rest = code - 0x10000
+                out.push((0xD800 + (rest >> 10)) as u16)
+                out.push((0xDC00 + (rest & 0x3FF)) as u16)
+            }
+        }
+        out.into_iter()
+    }
+    /// The text of every match of `pattern`, in order.
+    pub fn matches<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
+        let mut out: Vec<&str> = Vec::new()
+        let mut found = self.match_indices(pattern)
+        loop {
+            match found.next() {
+                Some((_, text)) => {
+                    out.push(text)
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        out.into_iter()
+    }
+    /// The parts `pattern` ends, each with its match; a last part without
+    /// one is kept when it is not empty.
+    pub fn split_inclusive<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
+        let mut out: Vec<&str> = Vec::new()
+        let mut at = 0
+        loop {
+            match pattern.find_from(self, at) {
+                Some((start, end)) => {
+                    if end == start {
+                        break
+                    }
+                    out.push(self.slice_range(at, end))
+                    at = end
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        if at < self.len() {
+            out.push(self.slice_from(at))
+        }
+        out.into_iter()
+    }
+    /// The parts between matches of `pattern`, without an empty last part.
+    pub fn split_terminator<P>(&self, pattern: P) -> IntoIter<&str> where P: Pattern {
+        let mut out: Vec<&str> = Vec::new()
+        let mut at = 0
+        loop {
+            match pattern.find_from(self, at) {
+                Some((start, end)) => {
+                    if end == start {
+                        break
+                    }
+                    out.push(self.slice_range(at, start))
+                    at = end
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        if at < self.len() {
+            out.push(self.slice_from(at))
+        }
+        out.into_iter()
+    }
+}
+
+/// `str::escape_default`'s characters.
+pub struct StrEscape<'a> {
+    out: Vec<char>
+    at: usize
+    /// Borrows the string, as Rust's does.
+    text: PhantomData<&'a str>
+}
+
+impl<'a> Iterator for StrEscape<'a> {
+    type Item = char
+    fn next(&mut self) -> Option<char> {
+        let next = self.out.get(self.at).copied()
+        if next.is_some() {
+            self.at += 1
+        }
+        next
+    }
+}
+
+impl<'a> std::fmt::Display for StrEscape<'a> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let mut text = String::new()
+        for index in self.at..self.out.len() {
+            text.push(self.out[index])
+        }
+        formatter.write_str(&text)
+    }
+}

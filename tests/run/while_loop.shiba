@@ -1,0 +1,19 @@
+//! stdout:
+//! 3
+//! 40
+//! exit: 0
+fn main() {
+    let mut i = 0
+    while i < 3 {
+        i = i + 1
+    }
+    println("{i}")
+    let mut n = 0
+    let found = loop {
+        n = n + 1
+        if n == 4 {
+            break n * 10
+        }
+    }
+    println("{found}")
+}

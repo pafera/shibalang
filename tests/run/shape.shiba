@@ -1,0 +1,30 @@
+//! stdout:
+//! exit: 42
+use std::process
+
+enum Shape {
+    Empty
+    Circle(i32)
+    Rect {
+        width: i32
+        height: i32
+    }
+}
+
+fn main() {
+    let shape = Shape::Circle(7)
+    match shape {
+        Shape::Empty => {
+            process::exit(1)
+        }
+        Shape::Circle(value) => {
+            if value == 7 {
+                process::exit(42)
+            }
+            process::exit(2)
+        }
+        Shape::Rect { width: _, height: _ } => {
+            process::exit(3)
+        }
+    }
+}

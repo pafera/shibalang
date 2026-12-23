@@ -1,0 +1,20 @@
+//! stdout:
+//! played
+//! exit: 0
+// A private `#[cfg(test)]` module holding `#[test]`s stays out of a
+// normal run, and the module around it is still ordinary code.
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {}
+}
+
+mod sound {
+    pub fn play() {
+        println("played")
+    }
+}
+
+fn main() {
+    sound::play()
+}

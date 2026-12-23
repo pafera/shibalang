@@ -1,0 +1,68 @@
+//! stdout:
+//! 1 2 3 5
+//! a b c d
+//! 2 e 3
+//! 2 3 9 10 5
+//! 6
+// A `fn` held by smart pointers is called through them.
+use std::rc::Rc
+use std::sync::Arc
+
+fn len(s: &str) -> usize {
+    s.len()
+}
+
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+fn id(x: &str) -> &str {
+    x
+}
+
+fn mk() -> Box<fn(i64) -> i64> {
+    Box::new(inc)
+}
+
+struct T {
+    f: Box<fn(&str) -> usize>
+    g: Arc<fn(i64) -> i64>
+}
+
+impl T {
+    fn go(&self, s: &str) -> usize {
+        (self.f)(s)
+    }
+    fn step(&mut self) -> i64 {
+        (self.g)(1) + (self.g)(2)
+    }
+}
+
+fn pass<X>(f: &Box<fn(X) -> X>, x: X) -> X {
+    f(x)
+}
+
+fn main() {
+    let mut t = T { f: Box::new(len), g: Arc::new(inc) }
+    println("{} {} {} {}", (t.f)("f"), (t.f)("ff"), t.go("fff"), t.step())
+    let b: Box<fn(&str) -> &str> = Box::new(id)
+    let r = &b
+    println("{} {} {} {}", b("a"), (&b)("b"), r("c"), (*b)("d"))
+    let rc: Rc<Box<fn(&str) -> usize>> = Rc::new(Box::new(len))
+    let v = vec![b]
+    println("{} {} {}", rc("ab"), v[0]("e"), rc.clone()("abc"))
+    let item = Box::new(inc)
+    let c = mk()
+    let h = fn() { c(8) }
+    println("{} {} {} {} {}", item(1), mk()(2), h(), c(9), pass(&c, 4))
+    let moved = mk()
+    println(
+        "{}",
+        moved(
+            {
+                drop(moved)
+                5
+            },
+        ),
+    )
+}

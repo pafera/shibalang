@@ -1,0 +1,21 @@
+// A `String` matched against string literals needs `_`, as a `&str`.
+fn f(s: String) -> i32 {
+    match s {
+//~ E0330 3:5
+    //~ fix: _ => { todo() }
+        "a" | "b" => { 1 }
+    }
+}
+
+fn g(s: &Option<String>) -> i32 {
+    match s {
+//~ E0330 11:5
+    //~ fix: &Some(_) => { todo() }
+        Some("a") => { 1 }
+        None => { 0 }
+    }
+}
+
+fn main() {
+    println("{} {}", f("a".to_string()), g(&None))
+}

@@ -1,0 +1,404 @@
+---
+source: crates/shiba_parser/src/tests.rs
+expression: "json(\"fn types(\\n    a: &'a mut T,\\n    b: *const u8,\\n    c: [u8; 4],\\n    d: [u8],\\n    e: (i32, bool),\\n    f: fn(i32) -> i32,\\n    g: dyn Area + Send,\\n    h: impl Area,\\n    i: !,\\n) {}\\n\")"
+---
+{
+  "items": [
+    {
+      "id": 19,
+      "span": "0:0..174",
+      "doc": null,
+      "attrs": [],
+      "vis": "Private",
+      "kind": {
+        "Fn": {
+          "name": {
+            "name": "types",
+            "span": "0:3..8"
+          },
+          "generics": {
+            "params": [],
+            "span": "0:8..8"
+          },
+          "params": [
+            {
+              "Named": {
+                "name": {
+                  "name": "a",
+                  "span": "0:14..15"
+                },
+                "ty": {
+                  "id": 1,
+                  "span": "0:17..26",
+                  "kind": {
+                    "Ref": [
+                      {
+                        "name": "a",
+                        "span": "0:18..20"
+                      },
+                      "Mut",
+                      {
+                        "id": 0,
+                        "span": "0:25..26",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "T",
+                                  "span": "0:25..26"
+                                }
+                              ],
+                              "span": "0:25..26"
+                            },
+                            []
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:14..26"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "b",
+                  "span": "0:32..33"
+                },
+                "ty": {
+                  "id": 3,
+                  "span": "0:35..44",
+                  "kind": {
+                    "Ptr": [
+                      "Not",
+                      {
+                        "id": 2,
+                        "span": "0:42..44",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "u8",
+                                  "span": "0:42..44"
+                                }
+                              ],
+                              "span": "0:42..44"
+                            },
+                            []
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:32..44"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "c",
+                  "span": "0:50..51"
+                },
+                "ty": {
+                  "id": 6,
+                  "span": "0:53..60",
+                  "kind": {
+                    "Array": [
+                      {
+                        "id": 4,
+                        "span": "0:54..56",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "u8",
+                                  "span": "0:54..56"
+                                }
+                              ],
+                              "span": "0:54..56"
+                            },
+                            []
+                          ]
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "span": "0:58..59",
+                        "kind": {
+                          "Lit": {
+                            "Int": {
+                              "value": 4,
+                              "suffix": null
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:50..60"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "d",
+                  "span": "0:66..67"
+                },
+                "ty": {
+                  "id": 8,
+                  "span": "0:69..73",
+                  "kind": {
+                    "Slice": {
+                      "id": 7,
+                      "span": "0:70..72",
+                      "kind": {
+                        "Path": [
+                          {
+                            "segments": [
+                              {
+                                "name": "u8",
+                                "span": "0:70..72"
+                              }
+                            ],
+                            "span": "0:70..72"
+                          },
+                          []
+                        ]
+                      }
+                    }
+                  }
+                },
+                "mutable": false,
+                "span": "0:66..73"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "e",
+                  "span": "0:79..80"
+                },
+                "ty": {
+                  "id": 11,
+                  "span": "0:82..93",
+                  "kind": {
+                    "Tuple": [
+                      {
+                        "id": 9,
+                        "span": "0:83..86",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "i32",
+                                  "span": "0:83..86"
+                                }
+                              ],
+                              "span": "0:83..86"
+                            },
+                            []
+                          ]
+                        }
+                      },
+                      {
+                        "id": 10,
+                        "span": "0:88..92",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "bool",
+                                  "span": "0:88..92"
+                                }
+                              ],
+                              "span": "0:88..92"
+                            },
+                            []
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:79..93"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "f",
+                  "span": "0:99..100"
+                },
+                "ty": {
+                  "id": 14,
+                  "span": "0:102..116",
+                  "kind": {
+                    "FnPtr": [
+                      [
+                        {
+                          "id": 12,
+                          "span": "0:105..108",
+                          "kind": {
+                            "Path": [
+                              {
+                                "segments": [
+                                  {
+                                    "name": "i32",
+                                    "span": "0:105..108"
+                                  }
+                                ],
+                                "span": "0:105..108"
+                              },
+                              []
+                            ]
+                          }
+                        }
+                      ],
+                      {
+                        "id": 13,
+                        "span": "0:113..116",
+                        "kind": {
+                          "Path": [
+                            {
+                              "segments": [
+                                {
+                                  "name": "i32",
+                                  "span": "0:113..116"
+                                }
+                              ],
+                              "span": "0:113..116"
+                            },
+                            []
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:99..116"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "g",
+                  "span": "0:122..123"
+                },
+                "ty": {
+                  "id": 15,
+                  "span": "0:125..140",
+                  "kind": {
+                    "Dyn": [
+                      [
+                        {
+                          "path": {
+                            "segments": [
+                              {
+                                "name": "Area",
+                                "span": "0:129..133"
+                              }
+                            ],
+                            "span": "0:129..133"
+                          },
+                          "args": [],
+                          "span": "0:129..133"
+                        },
+                        {
+                          "path": {
+                            "segments": [
+                              {
+                                "name": "Send",
+                                "span": "0:136..140"
+                              }
+                            ],
+                            "span": "0:136..140"
+                          },
+                          "args": [],
+                          "span": "0:136..140"
+                        }
+                      ],
+                      null
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:122..140"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "h",
+                  "span": "0:146..147"
+                },
+                "ty": {
+                  "id": 16,
+                  "span": "0:149..158",
+                  "kind": {
+                    "Impl": [
+                      {
+                        "path": {
+                          "segments": [
+                            {
+                              "name": "Area",
+                              "span": "0:154..158"
+                            }
+                          ],
+                          "span": "0:154..158"
+                        },
+                        "args": [],
+                        "span": "0:154..158"
+                      }
+                    ]
+                  }
+                },
+                "mutable": false,
+                "span": "0:146..158"
+              }
+            },
+            {
+              "Named": {
+                "name": {
+                  "name": "i",
+                  "span": "0:164..165"
+                },
+                "ty": {
+                  "id": 17,
+                  "span": "0:167..168",
+                  "kind": "Never"
+                },
+                "mutable": false,
+                "span": "0:164..168"
+              }
+            }
+          ],
+          "ret": null,
+          "where_": [],
+          "body": {
+            "id": 18,
+            "span": "0:172..174",
+            "stmts": [],
+            "tail": null
+          },
+          "is_unsafe": false,
+          "abi": null,
+          "span": "0:0..174"
+        }
+      }
+    }
+  ],
+  "comments": []
+}

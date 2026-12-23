@@ -1,0 +1,534 @@
+//! Splitting an area into rows or columns.
+//!
+//! The constraint kinds are `Length`, `Min`, `Max`, `Percentage`, `Ratio` and
+//! `Fill`.
+//!
+//! `solve` is ratatui-core 0.1.2's `Layout::split` (`Flex::Start`): the same
+//! constraint system, strengths and rounding, solved by `cassowary`.
+use std::string::String
+use std::vec::Vec
+
+use pkg::cassowary::Expr
+use pkg::cassowary::Op
+use pkg::cassowary::REQUIRED
+use pkg::cassowary::Solver
+
+/// A rectangle of cells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Rect {
+    pub x: u16
+    pub y: u16
+    pub width: u16
+    pub height: u16
+}
+
+impl Rect {
+    /// A rectangle at `(x, y)` of `width` by `height`.
+    pub fn new(x: u16, y: u16, width: u16, height: u16) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+    /// A rectangle with no area at the origin, as ratatui's `Rect::ZERO`.
+    pub fn zero() -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+    /// The right edge, one past the last column.
+    pub fn right(&self) -> u16 {
+        self.x.saturating_add(self.width)
+    }
+    /// The bottom edge, one past the last row.
+    pub fn bottom(&self) -> u16 {
+        self.y.saturating_add(self.height)
+    }
+    /// The left edge.
+    pub fn left(&self) -> u16 {
+        self.x
+    }
+    /// The top edge.
+    pub fn top(&self) -> u16 {
+        self.y
+    }
+    /// How many cells the rectangle covers.
+    pub fn area(&self) -> u32 {
+        self.width as u32 * self.height as u32
+    }
+    /// Whether either side is zero, so the rectangle covers nothing.
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+    /// Whether `(x, y)` is inside.
+    pub fn contains(&self, x: u16, y: u16) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+    /// Whether `other` overlaps this rectangle at all.
+    pub fn intersects(&self, other: Rect) -> bool {
+        self.x < other.right() && self.right() > other.x && self.y < other.bottom() &&
+            self.bottom() > other.y
+    }
+    /// The same rectangle shrunk by `margin` on every side, or one with no area
+    /// when it is too small to shrink — ratatui's rule, which moves the origin
+    /// to the top left of nothing.
+    pub fn inner<M>(&self, margin: M) -> Rect where M: Into<Margin> {
+        let margin = margin.into()
+        let doubled_horizontal = margin.horizontal.saturating_mul(2)
+        let doubled_vertical = margin.vertical.saturating_mul(2)
+        if self.width < doubled_horizontal || self.height < doubled_vertical {
+            return Rect::zero()
+        }
+        Rect {
+            x: self.x.saturating_add(margin.horizontal),
+            y: self.y.saturating_add(margin.vertical),
+            width: self.width.saturating_sub(doubled_horizontal),
+            height: self.height.saturating_sub(doubled_vertical),
+        }
+    }
+    /// The smallest rectangle covering both.
+    pub fn union(&self, other: Rect) -> Rect {
+        let x1 = if self.x < other.x {
+            self.x
+        } else {
+            other.x
+        }
+        let y1 = if self.y < other.y {
+            self.y
+        } else {
+            other.y
+        }
+        let right = if self.right() > other.right() {
+            self.right()
+        } else {
+            other.right()
+        }
+        let bottom = if self.bottom() > other.bottom() {
+            self.bottom()
+        } else {
+            other.bottom()
+        }
+        Rect {
+            x: x1,
+            y: y1,
+            width: right.saturating_sub(x1),
+            height: bottom.saturating_sub(y1),
+        }
+    }
+    /// What both cover, with no area when they do not overlap.
+    pub fn intersection(&self, other: Rect) -> Rect {
+        let x1 = if self.x > other.x {
+            self.x
+        } else {
+            other.x
+        }
+        let y1 = if self.y > other.y {
+            self.y
+        } else {
+            other.y
+        }
+        let right = if self.right() < other.right() {
+            self.right()
+        } else {
+            other.right()
+        }
+        let bottom = if self.bottom() < other.bottom() {
+            self.bottom()
+        } else {
+            other.bottom()
+        }
+        Rect {
+            x: x1,
+            y: y1,
+            width: right.saturating_sub(x1),
+            height: bottom.saturating_sub(y1),
+        }
+    }
+}
+
+/// How far in from each edge `Rect::inner` moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Margin {
+    pub horizontal: u16
+    pub vertical: u16
+}
+
+impl Margin {
+    /// A margin `horizontal` cells in from the sides and `vertical` from the
+    /// top and bottom.
+    pub fn new(horizontal: u16, vertical: u16) -> Margin {
+        Margin {
+            horizontal,
+            vertical,
+        }
+    }
+}
+
+impl From<u16> for Margin {
+    fn from(value: u16) -> Margin {
+        Margin::new(value, value)
+    }
+}
+
+/// A column and a row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Position {
+    pub x: u16
+    pub y: u16
+}
+
+impl Position {
+    /// The position at `(x, y)`.
+    pub fn new(x: u16, y: u16) -> Position {
+        Position { x, y }
+    }
+}
+
+impl From<(u16, u16)> for Position {
+    fn from(at: (u16, u16)) -> Position {
+        Position::new(at.0, at.1)
+    }
+}
+
+/// A width and a height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Size {
+    pub width: u16
+    pub height: u16
+}
+
+impl Size {
+    /// A size of `width` by `height`.
+    pub fn new(width: u16, height: u16) -> Size {
+        Size { width, height }
+    }
+}
+
+/// How much of the area one piece wants.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Constraint {
+    /// Exactly this many cells.
+    Length(u16)
+    /// At least this many, more if there is room.
+    Min(u16)
+    /// At most this many.
+    Max(u16)
+    /// This percent of the area, rounded down.
+    Percentage(u16)
+    /// `numerator / denominator` of the area.
+    Ratio(u16, u16)
+    /// A share of what is left, in proportion to the weight.
+    Fill(u16)
+}
+
+/// Which way a layout splits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    /// Side by side, left to right.
+    Horizontal
+    /// Stacked, top to bottom.
+    Vertical
+}
+
+/// One split: a direction, constraints, and an optional margin.
+///
+/// The area is supplied to `split`, as ratatui takes it, so one `Layout` can
+/// split different areas — a picker and the screen behind it often use the same
+/// constraint list.
+pub struct Layout {
+    direction: Direction
+    area: Rect
+    constraints: Vec<Constraint>
+    margin: u16
+}
+
+impl Layout {
+    /// A layout over `area` with `constraints` along `direction`.
+    pub fn new(direction: Direction, area: Rect, constraints: Vec<Constraint>) -> Layout {
+        Layout {
+            direction,
+            area,
+            constraints,
+            margin: 0,
+        }
+    }
+    /// An empty vertical layout, as ratatui's `Layout::default()`.
+    pub fn default() -> Layout {
+        Layout {
+            direction: Direction::Vertical,
+            area: Rect::zero(),
+            constraints: Vec::new(),
+            margin: 0,
+        }
+    }
+    /// A vertical layout with `constraints`.
+    pub fn vertical(constraints: Vec<Constraint>) -> Layout {
+        let mut layout = Layout::default()
+        layout.direction = Direction::Vertical
+        layout.constraints = constraints
+        layout
+    }
+    /// A horizontal layout with `constraints`.
+    pub fn horizontal(constraints: Vec<Constraint>) -> Layout {
+        let mut layout = Layout::default()
+        layout.direction = Direction::Horizontal
+        layout.constraints = constraints
+        layout
+    }
+    /// The same layout splitting the other way.
+    pub fn direction(mut self, direction: Direction) -> Layout {
+        self.direction = direction
+        self
+    }
+    /// The same layout with `constraints`.
+    pub fn constraints(mut self, constraints: Vec<Constraint>) -> Layout {
+        self.constraints = constraints
+        self
+    }
+    /// The same layout inset by `margin` on every side before splitting.
+    pub fn margin(mut self, margin: u16) -> Layout {
+        self.margin = margin
+        self
+    }
+    /// The area this layout was built around.
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+    /// The pieces, in order, covering `area` inset by the margin.
+    ///
+    /// Sizes come from [`solve`], which follows ratatui's priority order; the
+    /// pieces then follow one another from the area's start.
+    pub fn split(&self, area: Rect) -> Vec<Rect> {
+        let inner = if self.margin == 0 {
+            area
+        } else {
+            area.inner(self.margin)
+        }
+        let total = match self.direction {
+            Direction::Horizontal => inner.width
+            Direction::Vertical => inner.height
+        }
+        let sizes = solve(&self.constraints, total)
+        let mut pieces: Vec<Rect> = Vec::with_capacity(sizes.len())
+        let mut offset: u16 = 0
+        for &size in &sizes {
+            let piece = match self.direction {
+                Direction::Horizontal => {
+                    Rect::new(inner.x.saturating_add(offset), inner.y, size, inner.height)
+                }
+                Direction::Vertical => {
+                    Rect::new(inner.x, inner.y.saturating_add(offset), inner.width, size)
+                }
+            }
+            pieces.push(piece)
+            offset = offset.saturating_add(size)
+        }
+        pieces
+    }
+    /// The pieces this layout splits its own area into.
+    pub fn split_own(&self) -> Vec<Rect> {
+        self.split(self.area)
+    }
+}
+
+/// ratatui works in hundredths of a cell.
+const SCALE: f64 = 100.0
+
+/// An element's size, `end - start`.
+fn size_of(start: usize, end: usize) -> Expr {
+    Expr::var(end).minus(&Expr::var(start))
+}
+
+fn put(solver: &mut Solver, lhs: Expr, op: Op, rhs: Expr, strength: f64) {
+    let _added = solver.add(&lhs.minus(&rhs), op, strength)
+}
+
+/// A fill's scaling factor; a `Min` counts as one.
+fn fill_scale(constraint: &Constraint) -> Option<f64> {
+    match *constraint {
+        Constraint::Fill(weight) => {
+            let scale = f64::from(weight)
+            Some(
+                if scale < 0.000001 {
+                    0.000001
+                } else {
+                    scale
+                },
+            )
+        }
+        Constraint::Min(_) => Some(1.0)
+        _ => None
+    }
+}
+
+/// A position in hundredths as a whole cell, rounded as ratatui does.
+fn cell_of(value: f64) -> u16 {
+    let cell = (value.round() / SCALE).round()
+    if cell < 0.0 {
+        0
+    } else if cell > 65535.0 {
+        65535
+    } else {
+        cell as u16
+    }
+}
+
+/// The size each constraint gets out of `total` cells.
+///
+/// ratatui-core 0.1.2's `Layout::split` with `Flex::Start`: the same
+/// constraint system, weights and solver (`cassowary`), rounded the same way.
+/// Every segment's size is a weighted soft equation, so an area too small for
+/// its `Length`s is shared the way the solver shares it: neither evenly nor in
+/// order.
+pub fn solve(constraints: &[Constraint], total: u16) -> Vec<u16> {
+    let count = constraints.len()
+    let mut sizes: Vec<u16> = Vec::with_capacity(count)
+    if count == 0 {
+        return sizes
+    }
+    // Variables 2i and 2i+1 bound spacer i; 2i+1 and 2i+2 bound segment i.
+    let last = count * 2 + 1
+    let mut solver = Solver::new(last + 1)
+    let area_end = f64::from(total) * SCALE
+    let area = size_of(0, last)
+    put(&mut solver, Expr::var(0), Op::Eq, Expr::constant(0.0), REQUIRED)
+    put(&mut solver, Expr::var(last), Op::Eq, Expr::constant(area_end), REQUIRED)
+    let mut index = 0
+    while index <= last {
+        put(&mut solver, Expr::var(index), Op::Ge, Expr::var(0), REQUIRED)
+        put(&mut solver, Expr::var(index), Op::Le, Expr::var(last), REQUIRED)
+        index += 1
+    }
+    index = 1
+    while index < last {
+        put(&mut solver, Expr::var(index), Op::Le, Expr::var(index + 1), REQUIRED)
+        index += 2
+    }
+    // Flex::Start: spacers between segments are empty, the first is empty and
+    // the last takes what is left.
+    index = 1
+    while index < count {
+        put(
+            &mut solver,
+            size_of(index * 2, index * 2 + 1),
+            Op::Eq,
+            Expr::constant(0.0),
+            REQUIRED / 10.0,
+        )
+        index += 1
+    }
+    put(&mut solver, size_of(0, 1), Op::Eq, Expr::constant(0.0), 1001000999.0)
+    put(&mut solver, size_of(count * 2, last), Op::Eq, size_of(0, last), 100.0)
+    index = 0
+    while index < count {
+        let seg = size_of(index * 2 + 1, index * 2 + 2)
+        match constraints[index] {
+            Constraint::Max(max) => {
+                let cells = f64::from(max) * SCALE
+                put(&mut solver, seg, Op::Le, Expr::constant(cells), 100000000.0)
+                put(
+                    &mut solver,
+                    size_of(index * 2 + 1, index * 2 + 2),
+                    Op::Eq,
+                    Expr::constant(cells),
+                    10000.0,
+                )
+            }
+            Constraint::Min(min) => {
+                put(
+                    &mut solver,
+                    seg,
+                    Op::Ge,
+                    // ratatui narrows the floor to `i16`, so a huge `Min` wraps.
+                    Expr::constant(f64::from(min as i16) * SCALE),
+                    100000000.0,
+                )
+                put(
+                    &mut solver,
+                    size_of(index * 2 + 1, index * 2 + 2),
+                    Op::Eq,
+                    size_of(0, last),
+                    1000.0,
+                )
+            }
+            Constraint::Length(length) => {
+                put(&mut solver, seg, Op::Eq, Expr::constant(f64::from(length) * SCALE), 10000000.0)
+            }
+            Constraint::Percentage(percent) => {
+                let want = size_of(0, last).times(f64::from(percent)).over(100.0)
+                put(&mut solver, seg, Op::Eq, want, 1000000.0)
+            }
+            Constraint::Ratio(numerator, denominator) => {
+                let divisor = if denominator == 0 {
+                    1
+                } else {
+                    denominator
+                }
+                let want = size_of(0, last).times(f64::from(numerator)).over(f64::from(divisor))
+                put(&mut solver, seg, Op::Eq, want, 100000.0)
+            }
+            Constraint::Fill(_) => {
+                put(&mut solver, seg, Op::Eq, size_of(0, last), 1000.0)
+            }
+        }
+        index += 1
+    }
+    // Fills (and `Min`s) grow in proportion to their scale.
+    index = 0
+    while index < count {
+        for other in index + 1..count {
+            if let (Some(left), Some(right)) = (
+                fill_scale(&constraints[index]),
+                fill_scale(&constraints[other]),
+            ) {
+                let lhs = size_of(index * 2 + 1, index * 2 + 2).times(right)
+                let rhs = size_of(other * 2 + 1, other * 2 + 2).times(left)
+                put(&mut solver, lhs, Op::Eq, rhs, 100.0)
+            }
+        }
+        index += 1
+    }
+    index = 0
+    while index + 1 < count {
+        put(
+            &mut solver,
+            size_of(index * 2 + 1, index * 2 + 2),
+            Op::Eq,
+            size_of(index * 2 + 3, index * 2 + 4),
+            1.0,
+        )
+        index += 1
+    }
+    index = 0
+    while index < count {
+        let start = cell_of(solver.value(index * 2 + 1))
+        let end = cell_of(solver.value(index * 2 + 2))
+        sizes.push(end.saturating_sub(start))
+        index += 1
+    }
+    sizes
+}
+
+/// A one-line description of `constraints`, for a test message.
+pub fn describe(constraints: &[Constraint]) -> String {
+    let mut text = String::new()
+    for constraint in constraints {
+        if !text.is_empty() {
+            text.push_str(", ")
+        }
+        match *constraint {
+            Constraint::Length(value) => text.push_str(&format("len {value}"))
+            Constraint::Min(value) => text.push_str(&format("min {value}"))
+            Constraint::Max(value) => text.push_str(&format("max {value}"))
+            Constraint::Percentage(value) => text.push_str(&format("pct {value}"))
+            Constraint::Ratio(a, b) => text.push_str(&format("ratio {a}/{b}"))
+            Constraint::Fill(value) => text.push_str(&format("fill {value}"))
+        }
+    }
+    text
+}

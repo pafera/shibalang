@@ -1,0 +1,4 @@
+use pkg::nothing::Here //~ E0405 1:1
+
+fn main() {
+}
