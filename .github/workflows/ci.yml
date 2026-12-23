@@ -51,11 +51,18 @@ jobs:
   # `--no-default-features` skips `llvm-sys`, which needs the LLVM 23.1
   # release archive (setup-llvm-windows.ps1) that the runner does not carry;
   # tests that need Unix tools are `#[cfg(unix)]` and do not compile here.
+  # Split in three: one machine took 52 minutes.
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
       - name: Format
         run: cargo fmt --check
       # packages/tls and packages/webview; docs/windows.md has the same setup.
@@ -81,8 +88,14 @@ jobs:
           $env:PKG_CONFIG_PATH = $env:RUNNER_TEMP
           pkg-config --cflags --libs openssl
           packages/webview/scripts/fetch-webview2-sdk.ps1 -Version 1.0.4402.50 -Sha512 '424rmGU0W+m74G3HM6s+MvPDZa8hGdIsU87vRgVDkzKg67q5Hp2t7quzdEXWqh1KkofUHkcgwHj2dZts1fDR0Q=='
+      - name: Install cargo-nextest
+        run: |
+          $zip = "$env:RUNNER_TEMP\nextest.zip"
+          Invoke-WebRequest https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '5e12f72b603894c6e0a2b2b8c4421e1a3009633ff6ef49be8c85be61f43a9e83') { throw 'cargo-nextest: wrong checksum' }
+          Expand-Archive $zip "$env:USERPROFILE\.cargo\bin" -Force
       - name: Test (Windows, no LLVM)
-        run: cargo test --workspace --no-default-features --no-fail-fast --locked
+        run: cargo nextest run --workspace --no-default-features --no-fail-fast --locked --partition slice:${{ matrix.part }}/3
 
   # Optimized code differs from debug code (overflow checks, inlining), so the
   # tests also run in release mode.
