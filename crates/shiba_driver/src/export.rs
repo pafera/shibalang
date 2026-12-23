@@ -66,6 +66,74 @@ pub fn is_exportable_name(name: &str) -> bool {
         && !name.starts_with(|c: char| c.is_ascii_digit())
 }
 
+/// Whether link.exe reads `name` in a `.def` file as a keyword.
+#[must_use]
+pub fn is_def_keyword(name: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "APPLICATION",
+        "BASE",
+        "CODE",
+        "CONSTANT",
+        "DATA",
+        "DESCRIPTION",
+        "DEV2",
+        "DISCARDABLE",
+        "DYNAMIC",
+        "EXECUTEONLY",
+        "EXECUTEREAD",
+        "EXETYPE",
+        "EXPORTS",
+        "FIXED",
+        "FUNCTIONS",
+        "HEAPSIZE",
+        "IMPORTS",
+        "IMPURE",
+        "INCLUDE",
+        "INITINSTANCE",
+        "IOPL",
+        "LIBRARY",
+        "LOADONCALL",
+        "LONGNAMES",
+        "MOVABLE",
+        "MOVEABLE",
+        "MULTIPLE",
+        "NAME",
+        "NEWFILES",
+        "NODATA",
+        "NOIOPL",
+        "NONAME",
+        "NONCONFORMING",
+        "NONDISCARDABLE",
+        "NONE",
+        "NONSHARED",
+        "NOTWINDOWCOMPAT",
+        "OBJECTS",
+        "OLD",
+        "PRELOAD",
+        "PRIVATE",
+        "PROTMODE",
+        "PURE",
+        "READONLY",
+        "READWRITE",
+        "REALMODE",
+        "RESIDENT",
+        "RESIDENTNAME",
+        "SECTIONS",
+        "SEGMENTS",
+        "SHARED",
+        "SINGLE",
+        "STACKSIZE",
+        "STUB",
+        "VERSION",
+        "WINDOWAPI",
+        "WINDOWCOMPAT",
+        "WINDOWS",
+    ];
+    KEYWORDS
+        .iter()
+        .any(|keyword| name.eq_ignore_ascii_case(keyword))
+}
+
 /// What a package offers to other languages.
 pub struct Surface {
     /// The package, which names the library.

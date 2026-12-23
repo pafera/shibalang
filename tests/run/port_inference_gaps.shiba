@@ -155,7 +155,7 @@ mod callable {
         let h = p.parent().and_then(Path::parent).unwrap_or(Path::new(""))
         println!("{}", h.display())
         let name = p.parent().and_then(Path::file_name).and_then(|n| n.to_str())
-        println!("{:?} {} {}", name, by_ref(Path::is_absolute) == cfg!(unix), by_ref(Path::is_relative) == cfg!(unix))
+        println!("{:?} {} {}", name, by_ref(Path::is_absolute) == !cfg!(windows), by_ref(Path::is_relative) == !cfg!(windows))
         let f: fn(&Path) -> bool = Path::has_root
         println!("{}", f(p))
         let b = b"1234x"
@@ -177,5 +177,5 @@ fn main() {
     bytes::all()
     empty::all()
     callable::all()
-    println!("{}", Path::new("/x").is_absolute() == cfg!(unix))
+    println!("{}", Path::new("/x").is_absolute() == !cfg!(windows))
 }

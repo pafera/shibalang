@@ -2009,8 +2009,8 @@ fn unsafe_no_mangle_functions_are_library_roots_and_never_generic_ones() {
     assert!(!text.contains("app_generic"), "{text}");
 }
 
-/// A `.def` file reads `EXPORTS`, `DATA`, `PRIVATE` and the like as keywords
-/// unless quoted, and a comma in the output path must not split the link flag.
+/// A `.def` file reads `EXPORTS`, `DATA`, `PRIVATE` and the like as keywords,
+/// and a comma in the output path must not split the link flag.
 #[test]
 fn a_cdylib_exports_keyword_names_and_builds_under_a_path_with_a_comma() {
     let names = [

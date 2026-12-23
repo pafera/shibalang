@@ -3424,8 +3424,13 @@ impl Session {
             let definition = self.options.out_dir.join(format!("{}.def", pkg.name));
             let mut text = format!("LIBRARY {}\nEXPORTS\n", pkg.name);
             for (name, _) in &names {
-                // Quoted, so `EXPORTS`, `DATA`, `PRIVATE` and the like are names.
-                text.push_str(&format!("    \"{name}\"\n"));
+                // link.exe takes quotes as part of the name, so a `.def` keyword
+                // is exported by a flag instead.
+                if export::is_def_keyword(name) {
+                    c_libs.push(format!("-Xlinker /EXPORT:{name}"));
+                } else {
+                    text.push_str(&format!("    {name}\n"));
+                }
             }
             fs::write(&definition, text).map_err(internal)?;
             // `-Xlinker`, not `-Wl,`: the path may hold a comma.

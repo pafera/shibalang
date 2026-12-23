@@ -1629,6 +1629,8 @@ fn excludes_file_parses_the_gitconfig_forms() {
     assert(quoted.as_str() == "/a/b c", "a quoted value may hold a space")
     let tilde = excludes_from_config("excludesFile = ~/x\n").unwrap()
     assert(slashed(tilde.as_str()).as_str() == "/home/fixture/x", "`~` is the home directory")
+    let inner = excludes_from_config("excludesFile = /RUNNER~1/x~\n").unwrap()
+    assert(inner.as_str() == "/RUNNER~1/x~", "a `~` inside a name is kept")
     let elsewhere = excludes_from_config("[gui]\n\texcludesFile = /a/b\n").unwrap()
     assert(elsewhere.as_str() == "/a/b", "the section is not read")
     assert(excludes_from_config("[core]\n\tautocrlf = true\n").is_none(), "no key")

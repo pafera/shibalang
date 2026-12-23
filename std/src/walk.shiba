@@ -1418,12 +1418,15 @@ pub(package) fn excludes_from_config(text: &str) -> Option<PathBuf> {
     None
 }
 
-/// `text` with every `~` standing for the home directory, as the `ignore`
-/// crate spells it (`ignore-0.4.34/src/gitignore.rs:691-698`).
+/// `text` with a leading `~` standing for the home directory, as git reads it;
+/// any other `~` is part of a name (`C:/Users/RUNNER~1`).
 fn expand_tilde(text: &str) -> String {
+    if text != "~" && !text.starts_with("~/") {
+        return String::from(text)
+    }
     match std::env::home_dir() {
         Some(home) => {
-            text.replace("~", home.as_str())
+            format("{}{}", home.as_str(), text.slice_from(1))
         }
         None => {
             String::from(text)

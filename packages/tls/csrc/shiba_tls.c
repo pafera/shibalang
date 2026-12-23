@@ -98,7 +98,10 @@ static int shiba_bwrite(BIO *bio, const char *in, int len) {
 }
 
 static long shiba_bctrl(BIO *bio, int cmd, long num, void *ptr) {
-    (void)bio;
+    if (cmd == BIO_CTRL_EOF) {
+        /* OpenSSL 3 asks this to tell a closed connection from a failed read. */
+        return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+    }
     (void)num;
     (void)ptr;
     return cmd == BIO_CTRL_FLUSH ? 1 : 0;

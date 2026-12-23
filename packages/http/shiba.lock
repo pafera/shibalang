@@ -10,10 +10,10 @@ checksum = "sha256:f1be04718e2e1a342bd7a6c170e0fef81989a101a257d46f1725a161ab2b3
 name = "flate"
 version = "0.1.0"
 source = "path+../flate"
-checksum = "sha256:ee0ba52e0e96eea8b1dc91e5eb2fa14e5bda47b1eb609ab020de9d168f9b904a"
+checksum = "sha256:0d938a20ba3d77c3d37003ba796a4070e967df6f05f15da0dd6408b2a9f63344"
 
 [[package]]
 name = "tls"
 version = "0.1.0"
 source = "path+../tls"
-checksum = "sha256:48c92c9adaf9a93ec8712238cba851e5a6dec51ff45e69b4c1835f614b403033"
+checksum = "sha256:5f72c4e1e152f1d6cc497d5ae17951102438011d45dc960f37df52daf3e35858"
