@@ -1,0 +1,31 @@
+name: llvm
+
+# Compiles the static LLVM for scripts/get-llvm.sh; see scripts/pack-llvm.sh.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu here, as for the release.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/llvm-static
+          key: llvm-static-${{ matrix.os }}-${{ hashFiles('scripts/build-llvm.sh') }}
+      - run: sh scripts/build-llvm.sh "$HOME/llvm-static"
+      - run: sh scripts/pack-llvm.sh "$HOME/llvm-static" out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: llvm-${{ matrix.os }}
+          path: out/*
+          compression-level: 0

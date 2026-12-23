@@ -20,15 +20,13 @@ jobs:
         # The oldest Ubuntu here, so that the binary runs on older systems too.
         os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 350
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/llvm-static
-          key: llvm-static-${{ matrix.os }}-${{ hashFiles('scripts/build-llvm.sh') }}
-      - name: Build the static LLVM
-        run: sh scripts/build-llvm.sh "$HOME/llvm-static"
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Get the static LLVM
+        run: sh scripts/get-llvm.sh "$HOME/llvm-static"
       - name: Package
         env:
           SHIBA_STATIC_LLVM: "1"
