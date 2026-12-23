@@ -440,6 +440,12 @@ impl Object {
             values: self.values.iter_mut(),
         }
     }
+    /// Take every member out.
+    pub fn clear(&mut self) {
+        self.keys.clear()
+        self.values.clear()
+        self.slots.clear()
+    }
     /// `remove`, under `serde_json`'s order-keeping name.
     pub fn shift_remove(&mut self, key: &str) -> Option<Value> {
         self.remove(key)
@@ -642,6 +648,22 @@ impl IntoIterator for Object {
             keys,
             values,
         }
+    }
+}
+
+impl<'a> IntoIterator for &'a Object {
+    type Item = (&'a String, &'a Value)
+    type IntoIter = ObjectIter<'a>
+    fn into_iter(self) -> ObjectIter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Object {
+    type Item = (&'a String, &'a mut Value)
+    type IntoIter = ObjectIterMut<'a>
+    fn into_iter(self) -> ObjectIterMut<'a> {
+        self.iter_mut()
     }
 }
 

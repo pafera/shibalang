@@ -10,6 +10,9 @@
 // found by walking the frame-pointer chain.
 
 #include <errno.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <pthread.h>
 #include <sched.h>
 #ifdef _WIN32
@@ -1064,6 +1067,12 @@ int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
       "threads are not supported on wasm32-wasip1";
   shiba_rt_panic("P0007", unsupported, sizeof unsupported - 1, "", 0, 0);
 }
+
+int shiba_rt_thread_spawn_sized(void (*start)(void *), void *arg, size_t stack,
+                                void **out) {
+  (void)stack;
+  return shiba_rt_thread_spawn(start, arg, out);
+}
 #else
 void shiba_rt_small_release(void);
 extern int shiba_rt_threaded;
@@ -1233,9 +1242,10 @@ const char *shiba_rt_caught_message(void) {
   return caught_message == NULL ? "" : caught_message;
 }
 
-/// Start `start(arg)` on a new thread with an 8 MiB stack. Stores the handle
-/// in `*out`; returns 0, or the error number.
-int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
+/// Start `start(arg)` on a new thread with a stack of `stack` bytes. Stores
+/// the handle in `*out`; returns 0, or the error number.
+int shiba_rt_thread_spawn_sized(void (*start)(void *), void *arg, size_t stack,
+                                void **out) {
   shiba_thread *t = calloc(1, sizeof *t);
   if (t == NULL) {
     return ENOMEM;
@@ -1247,8 +1257,10 @@ int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
   vc_spawned(t, 1);
   pthread_attr_t attr;
   pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, (size_t)8 << 20);
-  int failed = pthread_create(&t->tid, &attr, trampoline, t);
+  int failed = pthread_attr_setstacksize(&attr, stack);
+  if (failed == 0) {
+    failed = pthread_create(&t->tid, &attr, trampoline, t);
+  }
   pthread_attr_destroy(&attr);
   if (failed != 0) {
     vc_spawned(t, -1);
@@ -1258,7 +1270,24 @@ int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
   *out = t;
   return 0;
 }
+
+/// `shiba_rt_thread_spawn_sized` with an 8 MiB stack.
+int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
+  return shiba_rt_thread_spawn_sized(start, arg, (size_t)8 << 20, out);
+}
 #endif
+
+/// Name the calling thread for debuggers and `ps`. Linux keeps 15 bytes.
+/// Does nothing where the system has no call for it.
+void shiba_rt_thread_set_name(const char *name) {
+#if defined(__linux__)
+  prctl(PR_SET_NAME, name, 0, 0, 0);
+#elif defined(__APPLE__)
+  pthread_setname_np(name);
+#else
+  (void)name;
+#endif
+}
 
 /// Wait for the thread; 1 when it panicked.
 int shiba_rt_thread_join(void *raw) {

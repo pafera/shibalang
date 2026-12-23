@@ -7944,3 +7944,64 @@ fn civil_dates_and_days_are_inverse() {
         assert_eq(std::time::days_from_civil(year, month, day), days)
     }
 }
+
+// `clear` also empties the index an object past the scan limit has.
+#[test]
+fn json_object_clear_forgets_its_members_and_index() {
+    let mut object = std::json::Object::new()
+    for i in 0..100 {
+        object.insert(format("k{i}"), std::json::Value::from(i))
+    }
+    object.clear()
+    assert(object.is_empty())
+    assert(object.get("k5").is_none())
+    object.insert("k5".into(), std::json::Value::from(7))
+    assert_eq(object.len(), 1)
+    assert_eq(object.get("k5").unwrap().as_i64(), Some(7))
+}
+
+#[test]
+fn json_object_references_are_iterable_in_order() {
+    let mut object = std::json::Object::new()
+    object.insert("b".into(), std::json::Value::from(1))
+    object.insert("a".into(), std::json::Value::from(2))
+    for (_, value) in &mut object {
+        *value = std::json::Value::from(value.as_i64().unwrap() * 10)
+    }
+    let mut seen = String::new()
+    for (key, value) in &object {
+        seen.push_str(&format("{key}={value};"))
+    }
+    assert_eq(seen, "b=10;a=20;")
+}
+
+#[test]
+fn thread_builder_runs_the_closure_and_returns_its_value() {
+    let builder = std::thread::Builder::new().name("worker".into()).stack_size(1 << 20)
+    let handle = builder.spawn(move fn() { 6 * 7 }).unwrap()
+    assert_eq(handle.join().unwrap(), 42)
+    // Less than systems accept: raised, not refused.
+    let small = std::thread::Builder::new().stack_size(1).spawn(move fn() { 1 }).unwrap()
+    assert_eq(small.join().unwrap(), 1)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn thread_builder_names_the_thread() {
+    let read = move fn() { std::fs::read_to_string("/proc/thread-self/comm").unwrap() }
+    let handle = std::thread::Builder::new().name("a-name-past-fifteen".into()).spawn(read).unwrap()
+    assert_eq(handle.join().unwrap(), "a-name-past-fif\n")
+}
+
+#[test]
+fn thread_builder_reports_a_stack_the_os_refuses() {
+    let huge = std::thread::Builder::new().stack_size(1 << 60)
+    assert(huge.spawn(move fn() {}).is_err())
+}
+
+#[test]
+#[should_panic]
+fn thread_builder_refuses_a_nul_in_the_name() {
+    let handle = std::thread::Builder::new().name("a\0b".into()).spawn(move fn() {}).unwrap()
+    handle.join().unwrap()
+}
