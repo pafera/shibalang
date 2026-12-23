@@ -163,7 +163,7 @@ programs then need `backend = "cranelift"` under `[profile.release]`.
 
 `install.sh` does not install the packages. Run `sh scripts/package.sh` and set
 `SHIBA_REGISTRY=file://<this directory>/dist/registry`, or name a package by path:
-`encoding = { path = "<this directory>/packages/encoding" }`.
+`regex = { path = "<this directory>/packages/regex" }`.
 
 ## Documentation
 

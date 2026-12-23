@@ -1,7 +1,6 @@
-// ! Base32, RFC 4648 §6: `A-Z 2-7`, padded to a multiple of eight.
+//! Base32, RFC 4648 §6: `A-Z 2-7`, padded to a multiple of eight.
+use std::encoding::DecodeError
 use std::intrinsics
-
-use pkg::DecodeError
 
 /// Encode `bytes` as base32, padded with `=`.
 pub fn encode(bytes: &[u8]) -> String {

@@ -7,16 +7,10 @@ source = "path+../digest"
 checksum = "sha256:f1be04718e2e1a342bd7a6c170e0fef81989a101a257d46f1725a161ab2b3a6e"
 
 [[package]]
-name = "encoding"
-version = "0.1.0"
-source = "path+../encoding"
-checksum = "sha256:1488b3793fad1d37f7939458491874824da8a02e7ba0a0eb363cde9a0518ac59"
-
-[[package]]
 name = "flate"
 version = "0.1.0"
 source = "path+../flate"
-checksum = "sha256:216d4c9a655d74398e22e4656b493cd579209e084a4f931024ef06c59a8bc226"
+checksum = "sha256:ee0ba52e0e96eea8b1dc91e5eb2fa14e5bda47b1eb609ab020de9d168f9b904a"
 
 [[package]]
 name = "tls"

@@ -7,11 +7,11 @@ To use one, add it to your `shiba.toml`:
 
 ```toml
 [dependencies]
-encoding = "0.1"
+regex = "0.1"
 ```
 
 A release of shiba includes all of them, so this works without a network. If you
-built shiba from source, use a path: `encoding = { path = "<shibalang>/packages/encoding" }`.
+built shiba from source, use a path: `regex = { path = "<shibalang>/packages/regex" }`.
 
 ## Text and data
 
@@ -20,7 +20,6 @@ built shiba from source, use a path: `encoding = { path = "<shibalang>/packages/
 | [`cli`](cli/README.md) | command-line arguments, help and shell completions |
 | [`csv`](csv/README.md) | reads and writes CSV |
 | [`diff`](diff/README.md) | line and character diffs |
-| [`encoding`](encoding/README.md) | hex, base64, base32 and percent encoding |
 | [`html`](html/README.md) | HTML5 parser |
 | [`html2text`](html2text/README.md) | HTML to plain text |
 | [`log`](log/README.md) | logging with levels |

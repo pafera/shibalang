@@ -1,0 +1,4 @@
+/// `bytes` in padded base64.
+pub fn encode(bytes: &[u8]) -> String {
+    std::encoding::Engine::Standard.encode(bytes)
+}

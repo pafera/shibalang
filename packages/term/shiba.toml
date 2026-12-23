@@ -5,5 +5,4 @@ description = "terminal user interfaces: styled text, layout, widgets, input and
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 
 [dependencies]
-encoding = { path = "../encoding" }
 unicode_width = { path = "../unicode_width" }

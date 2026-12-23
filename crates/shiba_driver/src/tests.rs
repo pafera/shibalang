@@ -2682,7 +2682,7 @@ fn std_layout_reserves_what_every_std_file_allocates() {
     let mut session = Session::new(options(dir.path()));
     let loaded = session.load(&package).expect("read the sources");
     let std_count = loaded.iter().filter(|item| item.module.is_std()).count();
-    assert_eq!(std_count, 88);
+    assert_eq!(std_count, 93);
     let host = shiba_resolve::cfg::Config::default();
     let targets = [
         (
@@ -2788,7 +2788,7 @@ fn the_std_front_covers_every_std_file_cleanly() {
         .filter(|item| item.module.is_std() && !item.is_test_only())
         .map(|item| item.module.clone())
         .collect();
-    assert_eq!(std.len(), 87);
+    assert_eq!(std.len(), 92);
     let files = front.files();
     assert_eq!(files.len(), std.len() + 1);
     assert_eq!(front.resolved().file_count(), files.len());

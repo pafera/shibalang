@@ -1,7 +1,7 @@
-// ! A dependency that uses two others, and has a `hex` module as `encoding` does.
+//! A dependency that uses two others, and has a `hex` module as `codec` does.
 use digest::sha256::sha256
 
 /// The SHA-256 of `bytes`, in hex.
 pub fn sum(bytes: &[u8]) -> String {
-    return encoding::hex::encode(&sha256(bytes))
+    return codec::hex::encode(&sha256(bytes))
 }

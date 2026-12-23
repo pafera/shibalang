@@ -1,0 +1,4 @@
+/// `bytes` in hex.
+pub fn encode(bytes: &[u8]) -> String {
+    std::encoding::hex::encode(bytes)
+}

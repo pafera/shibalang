@@ -1,10 +1,10 @@
-// ! Hex, base64, base32 and percent encodings.
-// !
-// ! Every encoder is pure shiba and allocates one output; every decoder
-// ! refuses what it cannot read with a [`DecodeError`] naming the byte offset.
-// ! The base64 engines are values, so `base64::STANDARD.encode(bytes)` reads
-// ! like the Rust crate's API without a trait.
-pub use pkg::base64::Engine
+//! Hex, base64, base32 and percent encodings.
+//!
+//! Every encoder is pure shiba and allocates one output; every decoder
+//! refuses what it cannot read with a [`DecodeError`] naming the byte offset.
+//! The base64 engines are values, so `base64::STANDARD.encode(bytes)` reads
+//! like the Rust crate's API without a trait.
+pub use std::encoding::base64::Engine
 
 /// Why a decoder refused its input, and where.
 #[derive(Debug)]

@@ -24,6 +24,17 @@ fn mix(a: u64, b: u64) -> u64 {
     product as u64 ^ (product >> 64) as u64
 }
 
+/// The 64-bit FNV-1a hash of `bytes`. It is the same in every process and
+/// version, so it can name a file or a cache entry. It is not safe against
+/// chosen input: use the `digest` package for that.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 14695981039346656037
+    for &byte in bytes {
+        hash = (hash ^ byte as u64).wrapping_mul(1099511628211)
+    }
+    hash
+}
+
 /// A hasher fed one value at a time, Rust's `std::hash::Hasher`. An
 /// integer's bytes are little-endian and a string ends with `0xff`, so
 /// `finish()` of `DefaultHasher` is Rust's for the same input.

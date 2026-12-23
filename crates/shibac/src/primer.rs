@@ -60,7 +60,11 @@ pub const LEAN_MODULES: [&str; 36] = [
 /// [`the_lean_surface_names_only_what_std_has`] fails on a module that is in
 /// neither this list nor [`LEAN_MODULES`].
 #[cfg(test)]
-pub const LEAN_DROP: [(&str, &str); 41] = [
+pub const LEAN_DROP: [(&str, &str); 42] = [
+    (
+        "encoding",
+        "the primer names it; `shibac api --search` finds the rest",
+    ),
     (
         "borrow",
         "`Borrow` is `#[not_prelude]`; map lookups take `K: PartialEq<Q>`",

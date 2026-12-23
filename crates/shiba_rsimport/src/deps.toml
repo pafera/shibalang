@@ -69,8 +69,16 @@ package = "toml"
 package = "digest"
 
 [base64]
-package = "encoding"
-advice = "its `base64` module"
+advice = "`std::encoding::base64`: an `Engine` value has `encode` and `decode`"
+api = ["std::encoding::base64"]
+
+[hex]
+advice = "`std::encoding::hex`"
+api = ["std::encoding::hex"]
+
+[percent-encoding]
+advice = "`std::encoding::percent`: functions for a component, a path and a form"
+api = ["std::encoding::percent"]
 
 [zip]
 package = "flate"

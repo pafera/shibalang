@@ -2720,18 +2720,18 @@ fn a_package_outside_the_tree_installs_a_shipped_package_offline() {
     ];
 
     // Publish the real first-party package, from the tree it lives in.
-    let encoding = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/encoding")
+    let natsort = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/natsort")
         .canonicalize()
-        .expect("packages/encoding");
-    let published = shibac_env(&encoding, &["publish"], &env);
+        .expect("packages/natsort");
+    let published = shibac_env(&natsort, &["publish"], &env);
     assert_eq!(
         published.code, 0,
         "{}{}",
         published.stdout, published.stderr
     );
     assert!(
-        registry.path().join("index/encoding.json").is_file(),
+        registry.path().join("index/natsort.json").is_file(),
         "the index entry"
     );
 
@@ -2740,20 +2740,20 @@ fn a_package_outside_the_tree_installs_a_shipped_package_offline() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(
         dir.path().join("shiba.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nencoding = \"0.1\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nnatsort = \"0.1\"\n",
     )
     .expect("manifest");
     let src = dir.path().join("src");
     fs::create_dir_all(&src).expect("src");
     fs::write(
         src.join("main.shiba"),
-        "use encoding::hex\n\nfn main() {\n    println(\"{}\", hex::encode(\"hi\".as_bytes()))\n}\n",
+        "fn main() {\n    println(\"{:?}\", natsort::compare(\"z9\", \"z10\"))\n}\n",
     )
     .expect("main");
 
     let run = shibac_env(dir.path(), &["run", "--offline"], &env);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    assert_eq!(run.stdout.trim(), "6869");
+    assert_eq!(run.stdout.trim(), "Less");
 }
 
 #[cfg(unix)]

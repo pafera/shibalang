@@ -17,6 +17,7 @@
 //! One worker thread is held for the life of an upgraded connection, so the
 //! server's `Limits.max_connections` counts it until the socket closes.
 use std::boxed::Box
+use std::encoding::Engine
 use std::fmt::Debug
 use std::fmt::Formatter
 use std::io
@@ -31,7 +32,6 @@ use std::sync::Arc
 use std::sync::Mutex
 use std::vec::Vec
 
-use b64::base64::Engine
 use digest::sha1::sha1
 
 use pkg::server::Request

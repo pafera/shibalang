@@ -7878,3 +7878,38 @@ fn btreemap_range_full_takes_an_unsized_key() {
     m.insert("b".to_string(), 2)
     assert_eq(m.range::<str, _>(..).count(), 2)
 }
+
+#[test]
+fn fnv1a_matches_the_published_values() {
+    assert_eq(std::hash::fnv1a(b""), 0xcbf29ce484222325)
+    assert_eq(std::hash::fnv1a(b"a"), 0xaf63dc4c8601ec8c)
+    assert_eq(std::hash::fnv1a(b"foobar"), 0x85944171f73967e8)
+}
+
+#[test]
+fn uuid_v4_sets_its_version_and_variant() {
+    let id = std::random::uuid_v4()
+    let bytes = id.as_bytes()
+    assert_eq(bytes.len(), 36)
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index == 8 || index == 13 || index == 18 || index == 23 {
+            assert_eq(byte, b'-')
+        } else {
+            assert(byte.is_ascii_digit() || (byte >= b'a' && byte <= b'f'), &id)
+        }
+    }
+    assert_eq(bytes[14], b'4')
+    assert(b"89ab".contains(&bytes[19]), &id)
+    assert(id != std::random::uuid_v4(), "two are equal")
+}
+
+#[test]
+fn civil_dates_and_days_are_inverse() {
+    assert_eq(std::time::civil_from_days(0), (1970, 1, 1))
+    assert_eq(std::time::civil_from_days(-1), (1969, 12, 31))
+    assert_eq(std::time::days_from_civil(2000, 2, 29), 11016)
+    for days in -800000..800000 {
+        let (year, month, day) = std::time::civil_from_days(days)
+        assert_eq(std::time::days_from_civil(year, month, day), days)
+    }
+}

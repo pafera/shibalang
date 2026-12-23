@@ -8,4 +8,3 @@ license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 tls = { path = "../tls" }
 flate = { path = "../flate" }
 digest = { path = "../digest" }
-b64 = { path = "../encoding", package = "encoding" }

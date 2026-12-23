@@ -341,7 +341,6 @@ pub use pkg::proxy::ProxyMatcher
 pub use pkg::proxy::ProxyScheme
 pub(package) use pkg::proxy::ProxyServer
 pub use pkg::proxy::SystemProxies
-pub(package) use pkg::proxy::base64
 
 /// Sends requests through proxies by a `ProxyMatcher`: a `CONNECT` tunnel
 /// for `https://` over an HTTP proxy (TLS then runs end to end),

@@ -81,7 +81,7 @@ std::path      Path, PathBuf
 std::env       args, var, vars, set_var, remove_var, scoped_var, scoped_unset, current_dir, consts::{OS, ARCH, FAMILY}
 std::process   Command, Child, Stdio, ExitStatus, Output, exit, id, kill, kill_group, Command::spawn_pty, PtyChild, Pty
 std::net       TcpListener, TcpStream, UdpSocket, SocketAddr, IpAddr, lookup_host, ToSocketAddrs, Poller, Waker, Server, Service, Step, detach, AddrParseError
-std::time      Instant, Duration, SystemTime, DateTime, local_offset_at, testing::{pause, advance}
+std::time      Instant, Duration, SystemTime, DateTime, local_offset_at, days_from_civil, civil_from_days, testing::{pause, advance}
 std::thread    spawn, scope, sleep, current, available_parallelism, Pool
 std::sync      Mutex, RwLock, Arc, Weak, Condvar, Notify, Once, OnceLock, LazyLock, channel, broadcast, watch, atomic, Select, CancelToken, Semaphore
 std::collections  BTreeMap, BTreeSet, VecDeque, BinaryHeap
@@ -95,7 +95,9 @@ std::ptr       null; unsafe: read, write, copy
 std::error     Error trait
 std::json      Value, Object, Number, Writer, parse, to_string, pretty, pretty_with, from_str, from_value, derive(Serialize, Deserialize)
 std::signal    catch, reset, Signals, Signal
-std::random    fill, u64, u32, range (OS CSPRNG)
+std::random    fill, u64, u32, range, uuid_v4 (OS CSPRNG)
+std::encoding  hex, base64, base32, percent, Engine, DecodeError
+std::hash      Hash, Hasher, DefaultHasher, fnv1a
 std::normalize nfc, nfd, is_nfc, fold_name (NFC then lowercase), UnicodeNormalization (`s.nfc()`, `s.nfd()`; UAX #15 NFC/NFD, tables from the UCD; NFKC/NFKD are not provided)
 std::include   include_bytes, include_str
 std::test      assert, assert_eq, assert_ne, assert_err, bench

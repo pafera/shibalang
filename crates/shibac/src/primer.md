@@ -14,7 +14,7 @@ Rust's syntax with the choices removed; only what a diagnostic does not teach in
 - `json::to_string(v)` is infallible here: it returns a bare `String`, not serde_json's `Result<String, Error>` — bind it directly, no `if let Ok(..)`
 - Rust's spellings (`println!`, `;`, `Point { x }`, `crate::`, inline bounds, `return x`) compile as written; `shibac fmt` normalizes
 - There is no `async`, `.await` or `#[tokio::main]`: write a blocking fn
-- Randomness is `std::random`: `random::u64()`, `random::range(lo, hi)`, `random::fill(&mut buf)`. Bundled packages, named in `[dependencies]` as `regex = "0.1"` (`shibac add <name>` writes the version): regex, toml, http, tls, cli, digest, encoding, flate, image, sqlite, diff, term; `packages/README.md` lists all
+- Randomness is `std::random`: `random::u64()`, `random::range(lo, hi)`, `random::fill(&mut buf)`; hex, base64 and percent coding are in `std::encoding`. Bundled packages, named in `[dependencies]` as `regex = "0.1"` (`shibac add <name>` writes the version): regex, toml, http, tls, cli, digest, flate, image, sqlite, diff, term; `packages/README.md` lists all
 
 ```shiba
 fn main() {

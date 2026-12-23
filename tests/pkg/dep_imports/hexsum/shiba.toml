@@ -3,5 +3,5 @@ name = "hexsum"
 version = "0.1.0"
 
 [dependencies]
+codec = { path = "../codec" }
 digest = { path = "../../../../packages/digest" }
-encoding = { path = "../../../../packages/encoding" }

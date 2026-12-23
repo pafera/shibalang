@@ -7,9 +7,8 @@
 //! Only the sequences a TUI commonly sends are here. The two OSC
 //! helpers are the ones a TUI needs and a terminal protocol provides: OSC 9 for
 //! a desktop notification and OSC 52 for a clipboard write that works over ssh.
+use std::encoding::Engine
 use std::string::String
-
-use encoding::Engine
 
 /// Turn bracketed paste on: a paste arrives wrapped in `CSI 200~`/`CSI 201~`,
 /// so the decoder can tell it from typing.

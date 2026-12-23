@@ -85,7 +85,6 @@ every_package!(
     csv,
     diff,
     digest,
-    encoding,
     exif,
     flate,
     fonts,

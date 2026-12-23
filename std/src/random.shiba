@@ -36,6 +36,25 @@ pub fn u32() -> u32 {
     (u64() >> 32) as u32
 }
 
+/// A random version 4 UUID (RFC 9562), `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`
+/// in lowercase. The `uuid` package also parses and compares them.
+pub fn uuid_v4() -> String {
+    let mut bytes = [0u8; 16]
+    fill(&mut bytes)
+    bytes[6] = (bytes[6] & 15) | 64
+    bytes[8] = (bytes[8] & 63) | 128
+    let digits = b"0123456789abcdef"
+    let mut out = String::with_capacity(36)
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index == 4 || index == 6 || index == 8 || index == 10 {
+            out.push('-')
+        }
+        out.push(digits[(byte >> 4) as usize] as char)
+        out.push(digits[(byte & 15) as usize] as char)
+    }
+    out
+}
+
 /// A uniform random `u64` in `low..high`, without modulo bias (rejection
 /// sampling over the OS CSPRNG). Panics (P0001) if `low >= high`.
 pub fn range(low: u64, high: u64) -> u64 {

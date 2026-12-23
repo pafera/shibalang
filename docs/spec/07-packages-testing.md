@@ -129,7 +129,7 @@ A dependency's `[dependencies.c]` entries (under its default features, with path
 - **Lockfile.** `shiba.lock` is always written and always used; `--locked` fails if it would change. `shibac update [name]` resolves `name` (or every dependency) against the registry again, ignores what the lock pinned, and writes the lock. `shiba.lock` and `shiba.toml` are replaced through a new file in the same directory, and keep the old mode. A symlink or non-regular file there is refused. A shiba home that `shibac` creates is `0700` whatever the umask.
 - **Features** only add, and are unified across the graph.
 - **Names.** Every package is compiled under its own name. The consumer reaches a dependency's items as `<name>::…`. Inside that package `pkg::` is the package itself, and `pub(package)` means the package the item is in.
-  - Two packages may each have a module of the same name (`encoding::base64` and `argon2::base64`).
+  - Two packages may each have a module of the same name (`codec::base64` and `argon2::base64`).
   - A package names only `std`, itself and the dependencies its own manifest lists. A transitive dependency is not a path root (`E0409`).
   - A name in scope (an item or a `use` binding) shadows a dependency of the same name as a path's first segment, as it shadows `std`. A dependency cannot be called `std`, `pkg` or after a top-level module of `std` (`json`, `fs`, ...): `E1012`.
 - **Registry.** A registry is a base URL that holds `index.json` (the search listing), `index/<name>.json` (one package's versions and each version's SHA-256) and `packages/<name>/<name>-<version>.tar`. `shibac publish` writes all three, and `shibac search` reads the listing.

@@ -1,6 +1,8 @@
 //! Proxy configuration: proxy URLs (`http`, `https`, `socks4`, `socks4a`,
 //! `socks5`, `socks5h`) and `ProxyMatcher`, which decides per destination
 //! which proxy to use, with the `NO_PROXY` rules of hyper-util's matcher.
+use std::encoding::Engine
+use std::encoding::percent
 use std::fmt::Debug
 use std::fmt::Formatter
 use std::net::IpAddr
@@ -86,15 +88,18 @@ impl ProxyServer {
         let mut authorization: Option<String> = None
         if let Some((userinfo, after)) = authority.rsplit_once('@') {
             let (user, pass) = match userinfo.split_once(':') {
-                Some((user, pass)) => (percent_decode(user), Some(percent_decode(pass)))
-                None => (percent_decode(userinfo), None)
+                Some((user, pass)) => (
+                    percent::decode_lossy(user),
+                    Some(percent::decode_lossy(pass)),
+                )
+                None => (percent::decode_lossy(userinfo), None)
             }
             let mut pair = user.clone()
             pair.push(':')
             if let Some(pass) = &pass {
                 pair.push_str(pass)
             }
-            authorization = Some(format("Basic {}", base64(pair.as_bytes())))
+            authorization = Some(format("Basic {}", Engine::Standard.encode(pair.as_bytes())))
             username = Some(user)
             password = pass
             hostport = after
@@ -578,58 +583,4 @@ fn v6_bytes(segments: [u16; 8]) -> Vec<u8> {
         out.push(u8::saturating_from(segment & 255))
     }
     out
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes()
-    let mut out: Vec<u8> = Vec::new()
-    let mut index = 0
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() && text.is_char_boundary(index + 3) {
-            let hex = &text[index + 1..index + 3]
-            if let Ok(value) = u8::from_str_radix(hex, 16) {
-                out.push(value)
-                index += 3
-                continue
-            }
-        }
-        out.push(bytes[index])
-        index += 1
-    }
-    String::from_utf8_lossy(&out)
-}
-
-/// Standard base64 with padding.
-pub(package) fn base64(data: &[u8]) -> String {
-    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let mut out: Vec<u8> = Vec::with_capacity((data.len() + 2) / 3 * 4)
-    let mut index = 0
-    while index < data.len() {
-        let b0 = data[index] as u32
-        let b1 = if index + 1 < data.len() {
-            data[index + 1] as u32
-        } else {
-            0
-        }
-        let b2 = if index + 2 < data.len() {
-            data[index + 2] as u32
-        } else {
-            0
-        }
-        let word = (b0 << 16) | (b1 << 8) | b2
-        out.push(table[((word >> 18) & 63) as usize])
-        out.push(table[((word >> 12) & 63) as usize])
-        if index + 1 < data.len() {
-            out.push(table[((word >> 6) & 63) as usize])
-        } else {
-            out.push(b'=')
-        }
-        if index + 2 < data.len() {
-            out.push(table[(word & 63) as usize])
-        } else {
-            out.push(b'=')
-        }
-        index += 3
-    }
-    String::from_utf8_lossy(&out)
 }

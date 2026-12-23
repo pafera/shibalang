@@ -1,7 +1,6 @@
-// ! Base64, RFC 4648 §4 (standard) and §5 (URL-safe).
+//! Base64, RFC 4648 §4 (standard) and §5 (URL-safe).
+use std::encoding::DecodeError
 use std::intrinsics
-
-use pkg::DecodeError
 
 /// One base64 alphabet and whether it pads.
 ///

@@ -1,8 +1,7 @@
-// ! Percent-encoding, RFC 3986, plus the `application/x-www-form-urlencoded`
-// ! variant that writes a space as `+`.
+//! Percent-encoding, RFC 3986, plus the `application/x-www-form-urlencoded`
+//! variant that writes a space as `+`.
+use std::encoding::DecodeError
 use std::intrinsics
-
-use pkg::DecodeError
 
 /// Encode `text` for a URL component: everything but the unreserved set and
 /// the sub-delimiters JavaScript's `encodeURIComponent` keeps is escaped.
@@ -95,6 +94,26 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>, DecodeError> {
     Ok(out)
 }
 
+/// Decode percent escapes; a malformed one stays as it is, and bytes that are
+/// not UTF-8 become `U+FFFD`.
+pub fn decode_lossy(text: &str) -> String {
+    let bytes = text.as_bytes()
+    let mut out = Vec::with_capacity(bytes.len())
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (digit(bytes[i + 1]), digit(bytes[i + 2])) {
+                out.push(((high << 4) | low) as u8)
+                i += 3
+                continue
+            }
+        }
+        out.push(bytes[i])
+        i += 1
+    }
+    String::from_utf8_lossy(&out)
+}
+
 /// Decode a form body or query: `+` is a space, then percent escapes.
 pub fn form_decode(text: &str) -> Result<String, DecodeError> {
     let bytes = text.as_bytes()
@@ -178,6 +197,15 @@ fn decode_keeps_plus_and_form_does_not() {
     assert(decode("a+b%20c").unwrap() == "a+b c", "plus is literal")
     assert(form_decode("a+b%20c").unwrap() == "a b c", "plus is a space")
     assert(decode("%C3%A9").unwrap() == "\u{e9}", "UTF-8")
+}
+
+#[test]
+fn lossy_keeps_malformed_escapes() {
+    assert(decode_lossy("a%20b+c") == "a b+c", "decoded")
+    assert(decode_lossy("50%") == "50%" && decode_lossy("%4") == "%4", "short")
+    assert(decode_lossy("%zz%41") == "%zzA", "not hex")
+    assert(decode_lossy("%+1\u{e9}") == "%+1\u{e9}", "a sign is not a digit")
+    assert(decode_lossy("%FF") == "\u{fffd}", "not UTF-8")
 }
 
 #[test]
