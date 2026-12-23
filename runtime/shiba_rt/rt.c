@@ -4120,6 +4120,10 @@ static void serve(char *argv0) {
     }
     signal(caught[i], serve_terminated);
   }
+  // Ready: a test's time limit starts after this, not at our first exec.
+  if (write(0, "\n", 1) != 1) {
+    _exit(0);
+  }
   for (;;) {
     char text[32];
     int fds[2];

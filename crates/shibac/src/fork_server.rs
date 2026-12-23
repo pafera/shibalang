@@ -4,7 +4,8 @@
 //!
 //! The socket is the server's fd 0. A request is the test's index with the
 //! write ends of its stdout and stderr pipes (`SCM_RIGHTS`); the reply is the
-//! child's raw wait status and a newline.
+//! child's raw wait status and a newline. The server sends one newline when it
+//! is ready.
 
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -20,7 +21,12 @@ use crate::context::ChildEnv;
 pub struct Server {
     process: Child,
     socket: Option<UnixStream>,
+    ready: bool,
 }
+
+/// How long a server may take to start: a scanner can hold a new binary's
+/// first exec for seconds.
+const START_LIMIT: Duration = Duration::from_mins(1);
 
 impl Server {
     /// `binary` as a server, in the environment its tests would get.
@@ -39,6 +45,7 @@ impl Server {
         Some(Server {
             process,
             socket: Some(ours),
+            ready: false,
         })
     }
 
@@ -49,6 +56,16 @@ impl Server {
     /// socket makes the server do it) and the flag is set; the server is gone.
     pub fn output(&mut self, index: usize, limit: Option<Duration>) -> io::Result<(Output, bool)> {
         let socket = self.socket.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        if !self.ready {
+            let mut byte = [0u8];
+            if !readable(socket, Some(Instant::now() + START_LIMIT)) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if socket.read(&mut byte)? != 1 || byte[0] != b'\n' {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.ready = true;
+        }
         let (out, out_w) = io::pipe()?;
         let (err, err_w) = io::pipe()?;
         send(
