@@ -10,3 +10,4 @@ __pycache__/
 eval/out/
 .playwright-mcp/
 .cargo/config.toml
+/dist/

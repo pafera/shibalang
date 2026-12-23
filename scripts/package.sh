@@ -11,6 +11,11 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 triple=$(rustc -vV | sed -n 's/^host: //p')
 
+# The oldest macOS that the runtime, and so a user's programs, must run on.
+if [ "$(uname -s)" = Darwin ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+fi
+
 # The build script of shiba_link reports where libshiba_rt.a went.
 # With LLVM when one is found: `--release` then uses it.
 features=""

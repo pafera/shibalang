@@ -10,6 +10,7 @@ fn main() {
     let thread = manifest.join("../../runtime/shiba_rt/thread.c");
     let net = manifest.join("../../runtime/shiba_rt/net.c");
     let watch = manifest.join("../../runtime/shiba_rt/watch.c");
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     // Package-relative, so a seeded `target/` reruns for this tree's sources.
     for name in ["rt.c", "entry.c", "thread.c", "net.c", "watch.c"] {
         println!("cargo:rerun-if-changed=../../runtime/shiba_rt/{name}");
