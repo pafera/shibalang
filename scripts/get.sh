@@ -93,8 +93,11 @@ main() {
   if [ "$os" = apple-darwin ]; then
     xcode-select -p >/dev/null 2>&1 ||
       say "shibac links with Apple's command line tools. Install them with: xcode-select --install"
-  elif ! command -v cc >/dev/null 2>&1; then
-    say "shibac links with a C compiler, and there is none. On Debian and Ubuntu: sudo apt install build-essential"
+  else
+    command -v cc >/dev/null 2>&1 ||
+      say "shibac links with a C compiler, and there is none. On Debian and Ubuntu: sudo apt install build-essential"
+    command -v bwrap >/dev/null 2>&1 ||
+      say "shibac runs packages' build scripts in a bubblewrap sandbox, and there is none. On Debian and Ubuntu: sudo apt install bubblewrap"
   fi
 }
 

@@ -71,10 +71,11 @@ The [releases page](https://github.com/pafera/shibalang/releases) also has:
 - An archive for each system, with a checksum. Unpack it anywhere, keep its files
   together, and add the folder to your `PATH`.
 
-`shibac` links programs with a C compiler, which you may need to install:
+`shibac` links programs with a C compiler, and on Linux it runs packages' build scripts in a
+`bubblewrap` sandbox. You may need to install these:
 
 - **macOS:** `xcode-select --install`
-- **Debian and Ubuntu:** `sudo apt install build-essential`
+- **Debian and Ubuntu:** `sudo apt install build-essential bubblewrap`
 - **Windows:** clang and the Visual Studio Build Tools, which the installer offers to
   install.
 
