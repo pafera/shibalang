@@ -4383,6 +4383,9 @@ impl Session {
                 dep.path.display().to_string(),
             ];
             if self.run_tool("go", &args, span) && header.is_file() {
+                if shiba_link::is_windows(&self.options.target) {
+                    self.start_go_runtime(&dir, span);
+                }
                 self.add_c_dep(dep.name, &header, Some(&archive), &dir);
             } else if !header.is_file() {
                 self.emit(Diagnostic::error(

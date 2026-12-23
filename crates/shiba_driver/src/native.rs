@@ -27,6 +27,45 @@ impl Session {
         });
     }
 
+    /// A Go archive starts its runtime from `.ctors`, which MSVC's CRT does not
+    /// run, so the first call would wait forever: start it from `.CRT$XCU`.
+    pub(super) fn start_go_runtime(&mut self, dir: &Path, span: Span) {
+        let source = dir.join("go_start.c");
+        let object = dir.join("go_start.o");
+        if self.cpp_objects.contains(&object) {
+            return;
+        }
+        let arch = match self.options.target.architecture {
+            target_lexicon::Architecture::Aarch64(_) => "arm64",
+            _ => "amd64",
+        };
+        let text = format!(
+            "extern void _rt0_{arch}_windows_lib(void);\n\
+             __attribute__((section(\".CRT$XCU\"), used))\n\
+             static void (*const start)(void) = _rt0_{arch}_windows_lib;\n"
+        );
+        if let Err(why) = fs::write(&source, text) {
+            self.emit(Diagnostic::error(
+                codes::E1014,
+                span,
+                format!("`{}` could not be written: {why}", source.display()),
+            ));
+            return;
+        }
+        let Some((program, mut args)) = shiba_link::toolchain(&self.options.target) else {
+            return;
+        };
+        args.extend([
+            String::from("-c"),
+            String::from("-o"),
+            object.display().to_string(),
+            source.display().to_string(),
+        ]);
+        if self.run_tool(&program, &args, span) {
+            self.cpp_objects.push(object);
+        }
+    }
+
     /// Build the `[dependencies.rust]` crates as staticlibs and add them as C
     /// dependencies: the archive is linked, and the crate's C header — named by
     /// `header`, or written by `cbindgen` — is what `import c` binds (SPEC §8.3).

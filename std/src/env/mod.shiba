@@ -489,8 +489,17 @@ pub fn set_current_dir<P>(path: P) -> Result<(), io::Error> where P: AsPath {
     Ok(())
 }
 
-/// The directory temporary files belong in: `$TMPDIR`, or `/tmp`.
+/// The directory temporary files belong in: `$TMPDIR`, or `/tmp`. On Windows
+/// `%TMP%`, `%TEMP%` or `%USERPROFILE%`, the first that is set.
 pub fn temp_dir() -> PathBuf {
+    if consts::OS == "windows" {
+        for name in ["TMP", "TEMP", "USERPROFILE"] {
+            if let Ok(text) = var(name) {
+                return PathBuf::from(&text)
+            }
+        }
+        return PathBuf::from("C:\\Windows")
+    }
     match var("TMPDIR") {
         Ok(text) => {
             PathBuf::from(&text)

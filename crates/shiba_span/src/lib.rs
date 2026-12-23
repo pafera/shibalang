@@ -553,20 +553,23 @@ mod tests {
 
     #[test]
     fn portable_paths_are_relative_to_the_root_or_std() {
+        // An absolute path on Windows starts with a drive.
+        let at =
+            |path: &str| PathBuf::from(format!("{}{path}", if cfg!(windows) { "C:" } else { "" }));
         let anchors = Anchors {
-            root: PathBuf::from("/repo"),
-            std: Some(PathBuf::from("/repo/std")),
+            root: at("/repo"),
+            std: Some(at("/repo/std")),
         };
         assert_eq!(
-            anchors.portable(Path::new("/repo/src/main.shiba")),
+            anchors.portable(&at("/repo/src/main.shiba")),
             PathBuf::from("src/main.shiba")
         );
         assert_eq!(
-            anchors.portable(Path::new("/repo/std/src/lib.shiba")),
+            anchors.portable(&at("/repo/std/src/lib.shiba")),
             PathBuf::from("std/src/lib.shiba")
         );
         assert_eq!(
-            anchors.portable(Path::new("/other/pkg/x.shiba")),
+            anchors.portable(&at("/other/pkg/x.shiba")),
             PathBuf::from("../other/pkg/x.shiba")
         );
         // Relative paths and an unset root pass through unchanged.
@@ -575,13 +578,13 @@ mod tests {
             PathBuf::from("src/x.shiba")
         );
         assert_eq!(
-            Anchors::default().portable(Path::new("/abs/x.shiba")),
-            PathBuf::from("/abs/x.shiba")
+            Anchors::default().portable(&at("/abs/x.shiba")),
+            at("/abs/x.shiba")
         );
 
         let mut map = SourceMap::new();
-        let f = map.add_file("/repo/src/x.shiba", "fn x() {}\n");
-        map.set_anchors(Path::new("/repo"), Some(Path::new("/repo/std")));
+        let f = map.add_file(at("/repo/src/x.shiba"), "fn x() {}\n");
+        map.set_anchors(&at("/repo"), Some(&at("/repo/std")));
         assert_eq!(map.portable(f), PathBuf::from("src/x.shiba"));
         assert_eq!(map.portable(FileId(9)), PathBuf::new());
         assert_eq!(map.path_str(FileId(9)), "<unknown>");

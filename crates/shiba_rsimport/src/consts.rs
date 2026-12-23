@@ -907,7 +907,8 @@ impl<'ast> Visit<'ast> for Rule<'_> {
                 } else {
                     "used in the Rust at"
                 };
-                used.push_str(&format!("{lead} {}:{line}", file.display()));
+                let file = file.display().to_string().replace('\\', "/");
+                used.push_str(&format!("{lead} {file}:{line}"));
             }
             last = Some(file);
         }

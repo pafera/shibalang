@@ -1,5 +1,9 @@
 # Windows checkouts must stay byte-identical to macOS/Linux ones (snapshots,
 # `shibac fmt`, content hashes compare bytes). Binary fixtures are untouched.
+* text=auto eol=lf
+*.pdf binary
+*.png binary
+*.bin binary
 *.rs eol=lf
 *.shiba eol=lf
 *.sh eol=lf
