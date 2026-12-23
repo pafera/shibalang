@@ -1,0 +1,22 @@
+//! stdout:
+//! None true None
+//! false false
+//! exit: 0
+// An enum with no variants derives like any other; its impls can never run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+enum Never {}
+
+#[derive(Serialize, Deserialize)]
+#[json(tag = "kind")]
+enum Tagged {}
+
+#[derive(Serialize, Deserialize)]
+#[json(untagged)]
+enum Untagged {}
+
+fn main() {
+    let none: Option<Never> = None
+    let copy = none
+    println("{:?} {} {:?}", none, none == copy, none.max(copy))
+    println("{} {}", std::json::from_str::<Never>("\"A\"").is_ok(), std::json::from_str::<Vec<Tagged>>("[1]").is_ok())
+}

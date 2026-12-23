@@ -517,6 +517,16 @@ struct Target<'a> {
 }
 
 impl Target<'_> {
+    /// The head of a `match` over every variant. With none there is nothing to
+    /// bind, and only the place itself, not a reference to it, matches no arms.
+    fn match_self(&self) -> &'static str {
+        if self.variants.is_empty() {
+            "match *self {"
+        } else {
+            "match self {"
+        }
+    }
+
     /// The JSON name of `variant`.
     fn variant_name(&self, variant: &VariantRef) -> String {
         let all = if self.is_enum {
@@ -891,8 +901,11 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
         }
     }
     let rebuilds = matches!(trait_, "Deserialize");
-    let first = &target.variants[0];
-    if rebuilds && !target.is_enum && first.shape == Shape::Tuple && first.fields.len() != 1 {
+    // An enum may have no variants; a struct always has its one.
+    let tuple_struct = !target.is_enum
+        && target.variants[0].shape == Shape::Tuple
+        && target.variants[0].fields.len() != 1;
+    if rebuilds && tuple_struct {
         return Some((
             codes::E0505,
             format!(
@@ -1370,7 +1383,7 @@ fn generate(target: &Target, trait_: &str) -> String {
         "Serialize" => {
             out.line("fn to_json(&self) -> std::json::Value {");
             if target.is_enum {
-                out.line("match self {");
+                out.line(target.match_self());
                 for variant in &target.variants {
                     out.line(&format!("{} => {{", pattern(target, variant, Some("l"))));
                     serialize(&mut out, target, variant, Side::Ref("l"));
@@ -1491,7 +1504,7 @@ fn for_each_arm(
         body(out, &target.variants[0], Side::Field("self"));
         return;
     }
-    out.line("match self {");
+    out.line(target.match_self());
     for variant in &target.variants {
         out.line(&format!("{} => {{", pattern(target, variant, Some(prefix))));
         body(out, variant, Side::Ref(prefix));
@@ -1518,7 +1531,7 @@ fn compare(out: &mut Out, target: &Target, how: Compare) {
     let several = target.variants.len() > 1;
     if how == Compare::Eq {
         // A different variant is unequal.
-        out.line("match self {");
+        out.line(target.match_self());
         for variant in &target.variants {
             out.line(&format!("{} => {{", pattern(target, variant, Some("l"))));
             out.line("match other {");
@@ -1561,7 +1574,7 @@ fn compare(out: &mut Out, target: &Target, how: Compare) {
         out.line(&format!("return {greater}"));
         out.line("}");
     }
-    out.line("match self {");
+    out.line(target.match_self());
     for variant in &target.variants {
         out.line(&format!("{} => {{", pattern(target, variant, Some("l"))));
         if !variant.fields.is_empty() {
@@ -2001,7 +2014,6 @@ fn quoted(names: &[String]) -> String {
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
-    let first = &target.variants[0];
     let keys = if target.is_enum {
         if target.json.tag.is_some() || target.json.untagged {
             return;
@@ -2011,9 +2023,13 @@ fn keys_method(out: &mut Out, target: &Target) {
             .iter()
             .map(|variant| target.variant_name(variant))
             .collect()
-    } else if first.shape == Shape::Named && !first.fields.iter().any(|field| field.json.flatten) {
+    } else if target.variants[0].shape == Shape::Named {
+        let first = &target.variants[0];
+        if first.fields.iter().any(|field| field.json.flatten) {
+            return;
+        }
         members_read(target, first)
-    } else if first.shape == Shape::Tuple {
+    } else if target.variants[0].shape == Shape::Tuple {
         out.line(HEADER);
         out.line(&format!(
             "return std::json::keys_through::<_, {}>({})",
