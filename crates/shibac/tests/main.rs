@@ -170,3 +170,15 @@ fn toml_path(path: &std::path::Path) -> String {
 /// the shell's `128 + SIGABRT` on Unix, `3` on Windows (docs/windows.md), where
 /// Rust's MSVC programs exit with 3 and there are no signals.
 const ABORT_EXIT: i32 = if cfg!(windows) { 3 } else { 134 };
+
+/// Copy an executable that is about to run. `cp` does it, because a child that
+/// another test forks meanwhile would inherit this process's open file, and
+/// Linux does not run a file that is open for writing (`ETXTBSY`).
+#[cfg(unix)]
+fn copy_executable(from: impl AsRef<std::path::Path>, to: impl AsRef<std::path::Path>) {
+    let done = std::process::Command::new("cp")
+        .args([from.as_ref(), to.as_ref()])
+        .status()
+        .expect("run cp");
+    assert!(done.success(), "cp failed");
+}

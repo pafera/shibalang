@@ -3191,7 +3191,7 @@ fn publish_to_a_github_registry_proposes_a_file() {
 fn shipped_packages_answer_for_an_unreachable_public_registry() {
     let install = tempfile::tempdir().expect("install");
     let shibac = install.path().join("shibac");
-    fs::copy(env!("CARGO_BIN_EXE_shibac"), &shibac).expect("copy");
+    crate::copy_executable(env!("CARGO_BIN_EXE_shibac"), &shibac);
     let registry = format!("file://{}", install.path().join("registry").display());
     let left = package("");
     fs::remove_file(left.path().join("src/main.shiba")).expect("remove");

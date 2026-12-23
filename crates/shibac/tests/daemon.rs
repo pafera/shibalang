@@ -886,7 +886,7 @@ fn another_compiler_binary_is_not_served() {
     let fixture = Fixture::new(MAIN);
     // A copy of the binary is another compiler as far as the daemon knows.
     let copy = fixture.runtime.path().join("shibac-copy");
-    fs::copy(env!("CARGO_BIN_EXE_shibac"), &copy).expect("copy shibac");
+    crate::copy_executable(env!("CARGO_BIN_EXE_shibac"), &copy);
     let started = Command::new(&copy)
         .current_dir(fixture.root())
         .args(["daemon", "start"])
@@ -1603,13 +1603,13 @@ fn a_binary_swap_mid_request_refuses_the_queue_and_starts_a_new_daemon() {
     let first = Fixture::new(WAITING);
     let second = first.beside(MAIN);
     let copy = first.runtime.path().join("shibac-copy");
-    fs::copy(shibac(), &copy).expect("copy shibac");
+    crate::copy_executable(shibac(), &copy);
     let running = first.client(&copy, &["test"]);
     let old = first.ping_until(&copy, |status| status["busy"] == true);
     let queued = second.client(&copy, &["--json", "check"]);
     first.ping_until(&copy, |status| status["pending"] == 2);
     let new = first.runtime.path().join("shibac-new");
-    fs::copy(shibac(), &new).expect("copy shibac");
+    crate::copy_executable(shibac(), &new);
     fs::rename(&new, &copy).expect("swap the binary");
     let socket = PathBuf::from(old["socket"].as_str().expect("socket"));
     let draining = ping_until(&socket, |ping| ping["draining"].is_string());
