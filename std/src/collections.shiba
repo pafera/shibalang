@@ -2865,10 +2865,16 @@ impl<K, V> BTreeMap<K, V> {
                 chunk = count - 1
                 at = self.chunks.as_slice()[chunk].keys.len()
             } else {
+                // The first chunk grows as needed; one after a full chunk is likely to fill.
+                let room = if count == 0 {
+                    0
+                } else {
+                    BTREE_CHUNK
+                }
                 self.chunks.push(
                     BTreeChunk {
-                        keys: Vec::new(),
-                        values: Vec::new(),
+                        keys: Vec::with_capacity(room),
+                        values: Vec::with_capacity(room),
                     },
                 )
                 at = 0
@@ -3007,13 +3013,17 @@ impl<K, V> BTreeMap<K, V> {
     }
     /// Store `value` under `key`, returning the value it replaced.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> where K: Ord {
-        // An append to a last chunk with room: one comparison, two pushes.
+        // An append: one comparison, two pushes.
         if let Some(last) = self.chunks.last_mut() {
             let count = last.keys.len()
-            if count < BTREE_CHUNK && last.keys.as_slice()[count - 1].cmp(&key) == Ordering::Less {
-                last.keys.push(key)
-                last.values.push(value)
-                self.len += 1
+            if last.keys.as_slice()[count - 1].cmp(&key) == Ordering::Less {
+                if count < BTREE_CHUNK {
+                    last.keys.push(key)
+                    last.values.push(value)
+                    self.len += 1
+                } else {
+                    self.insert_at((self.chunks.len(), 0), key, value)
+                }
                 return None
             }
         }

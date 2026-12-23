@@ -2504,41 +2504,43 @@ fn btree_matches_a_sorted_vec_over_ten_thousand_random_operations() {
     }
 }
 
-#[test]
-fn btree_sequential_inserts_stay_within_twenty_times_a_vec_push() {
-    let count: i64 = 100000
-    let mut vec_best: u64 = 0
-    let mut tree_best: u64 = 0
-    let mut round = 0
-    while round < 3 {
-        let start = std::time::Instant::now()
-        let mut pushed: Vec<i64> = Vec::new()
-        let mut i: i64 = 0
-        while i < count {
-            pushed.push(i)
-            i += 1
-        }
-        std::test::black_box(pushed.len())
-        let vec_ns = start.elapsed().as_nanos_u64()
-        let start = std::time::Instant::now()
-        let mut tree: BTreeMap<i64, i64> = BTreeMap::new()
-        let mut i: i64 = 0
-        while i < count {
-            tree.insert(i, i)
-            i += 1
-        }
-        std::test::black_box(tree.len())
-        let tree_ns = start.elapsed().as_nanos_u64()
-        if round == 0 || vec_ns < vec_best {
-            vec_best = vec_ns
-        }
-        if round == 0 || tree_ns < tree_best {
-            tree_best = tree_ns
-        }
-        round += 1
+/// A key that counts how often it is compared.
+struct CountedKey<'a> {
+    key: i64
+    count: &'a std::cell::Cell<i64>
+}
+
+impl<'a> PartialEq for CountedKey<'a> {
+    fn eq(&self, other: &CountedKey<'a>) -> bool {
+        self.cmp(other) == Ordering::Equal
     }
-    println("btree sequential: vec {vec_best} ns, tree {tree_best} ns")
-    assert(tree_best <= vec_best * 20, "100,000 sequential inserts within 20x a Vec push loop")
+}
+
+impl<'a> Eq for CountedKey<'a> {}
+
+impl<'a> PartialOrd for CountedKey<'a> {
+    fn partial_cmp(&self, other: &CountedKey<'a>) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<'a> Ord for CountedKey<'a> {
+    fn cmp(&self, other: &CountedKey<'a>) -> Ordering {
+        self.count.set(self.count.get() + 1)
+        self.key.cmp(&other.key)
+    }
+}
+
+// Counted, not timed: a ratio of two timings depends on the machine.
+#[test]
+fn btree_sequential_inserts_compare_once_each() {
+    let count = std::cell::Cell::new(0)
+    let mut tree: BTreeMap<CountedKey<'_>, i64> = BTreeMap::new()
+    for i in 0..100000 {
+        tree.insert(CountedKey { key: i, count: &count }, i)
+    }
+    assert_eq(tree.len(), 100000)
+    assert_eq(count.get(), 99999)
 }
 
 #[test]
