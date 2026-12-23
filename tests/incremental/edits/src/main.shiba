@@ -26,7 +26,8 @@ fn main() {
     for path in paths {
         let mut request = Request::new("GET", path)
         let response = router.dispatch(&context, &mut request)
-        println("{path} {} {}", response.status, response.text())
+        let status = response.status
+        println("{path} {status} {}", response.text())
     }
     println("{}", pkg::util::stats::summary(&store.values()))
 }
