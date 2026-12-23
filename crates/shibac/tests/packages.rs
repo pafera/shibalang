@@ -245,14 +245,19 @@ fn a_gated_dep_build_script_contributes_nothing_off_target() {
     )
     .expect("manifest");
     std::fs::write(dir.path().join("src/main.shiba"), "fn main() {}\n").expect("main");
-    let (ok, text) = shibac(
-        dir.path(),
-        &["check", "--target", "x86_64-unknown-linux-gnu"],
-    );
+    // Not the host: its output directory has no target in its path.
+    let target = if cfg!(target_arch = "x86_64") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    let (ok, text) = shibac(dir.path(), &["check", "--target", target]);
     assert!(ok, "{text}");
     let build = dir
         .path()
-        .join("target/shiba/x86_64-unknown-linux-gnu/debug/build");
+        .join("target/shiba")
+        .join(target)
+        .join("debug/build");
     let mut directives = String::new();
     for entry in std::fs::read_dir(&build).expect("build dir") {
         let entry = entry.expect("entry");

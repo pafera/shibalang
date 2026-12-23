@@ -17,6 +17,9 @@
  */
 #include "shiba_usernotify.h"
 
+/* `src/lib.shiba` calls nothing here on another system. */
+#ifdef __APPLE__
+
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -784,3 +787,5 @@ int32_t shiba_un_set_response(void *ctx, void (*respond)(void *, const uint8_t *
 }
 
 int32_t shiba_un_has_response(void) { return atomic_load(&g_installed); }
+
+#endif /* __APPLE__ */
