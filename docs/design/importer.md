@@ -63,7 +63,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `layout.rs` | decides which shiba packages a Cargo package becomes |
 | `manifest.rs` | writes `shiba.toml` |
 | `names.rs` | resolves names to the paths they were imported from |
-| `rules.rs`, `comments.rs`, `consts.rs` | the rewrites of §5.4 |
+| `rules.rs`, `comments.rs`, `consts.rs`, `json.rs` | the rewrites of §5.4 |
 | `deps.rs`, `deps.toml` | the crate table of §6 |
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
@@ -118,6 +118,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
 | R16 | wrap `lock()`, `read()` and `write()` in `Ok::<_, Infallible>(..)` where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
+| R17 | make `serde_json` calls fit `std::json`, whose `to_string` and `to_value` cannot fail; build a `json!` object with a computed key by `insert` |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 

@@ -107,7 +107,6 @@ fn errors_go_to_the_crate_they_come_from() {
             "No async",
             "**`sqlparser`**: 1 errors, 1 uses in 1 files: `parse` 1. No replacement is known",
             "`pub fn home_dir() -> Option<PathBuf>`",
-            "`to_string` (1 uses) returns a `String`",
             "not named in the code: `unused-one`",
         ],
     );

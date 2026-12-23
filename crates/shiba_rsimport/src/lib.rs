@@ -7,6 +7,7 @@ mod comments;
 mod consts;
 mod deps;
 mod edits;
+mod json;
 mod layout;
 mod manifest;
 mod names;

@@ -35,12 +35,11 @@ preserve_order = "JSON objects keep insertion order; serde_json sorted their key
 "error::Error" = "JsonError"
 "from_str" = "from_str"
 "json" = "json!"
-
-[serde_json.changed]
-"to_string" = { to = "to_string", text = "returns a `String`, not a `Result`" }
-"to_string_pretty" = { to = "to_string_pretty", text = "returns a `String`, not a `Result`" }
-"to_value" = { to = "to_value", text = "takes `&T` and returns a `Value`, not a `Result`" }
-"from_value" = { to = "from_value", text = "takes `&Value`" }
+# `json.rs` rewrites their calls.
+"to_string" = "to_string"
+"to_string_pretty" = "to_string_pretty"
+"to_value" = "to_value"
+"from_value" = "from_value"
 
 [serde]
 to = "std::json"

@@ -12,7 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{comments, deps, tree};
+use crate::{comments, deps, json, tree};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -41,8 +41,10 @@ type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 5] = [
+    let passes: [&Pass<'_>; 6] = [
         &|text, file, edits, out| names(text, file, crates, edits, out),
+        // Before the paths change.
+        &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
@@ -76,14 +78,14 @@ fn block_comments(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rew
     );
 }
 
-fn count(counts: &mut Counts, rule: &'static str, times: usize) {
+pub fn count(counts: &mut Counts, rule: &'static str, times: usize) {
     if times > 0 {
         *counts.entry(rule).or_default() += times;
     }
 }
 
 /// The expressions a macro's arguments are, when they are that.
-fn arguments(call: &syn::Macro) -> Vec<Expr> {
+pub fn arguments(call: &syn::Macro) -> Vec<Expr> {
     let name = last_name(&call.path);
     if matches!(
         name.as_str(),
@@ -1370,6 +1372,49 @@ mod tests {
             new("a.m.lock().await.ok();"),
             ("a.m.lock().ok();".to_string(), 0)
         );
+    }
+
+    #[test]
+    fn r17_gives_back_what_serde_json_would() {
+        let uses = "use serde_json::{json, Map, Value};\nuse serde_json as sj;\n";
+        let new = |body: &str| {
+            let text = format!("{uses}fn f() {{\n{body}\n}}\n");
+            let file = tree::parse(&text, syn::parse_file).expect("Rust");
+            let mut crates = crate::names::Crate::default();
+            let json = "serde_json".to_string();
+            crates.crates.insert(json.clone(), json);
+            crates.add(&file, text.parse().expect("tokens"));
+            let out = super::rewrite(&text, &crates)
+                .expect("Rust")
+                .expect("still Rust");
+            let start = out.text.find("fn f() {\n").expect("f") + 9;
+            out.text[start..].trim_end_matches("\n}\n").to_string()
+        };
+        let ok = "Ok::<_, std::json::JsonError>";
+        for (rust, wanted) in [
+            ("let s = serde_json::to_string(&v).unwrap();", "let s = std::json::to_string(&v);".to_string()),
+            ("let s = sj::to_string(&v)\n    .unwrap_or_default();", "let s = std::json::to_string(&v);".to_string()),
+            ("let s = serde_json::to_string_pretty(&v)?;", format!("let s = {ok}(std::json::to_string_pretty(&v))?;")),
+            ("let s = serde_json::to_vec(&v).map_err(g)?;", format!("let s = {ok}(std::json::to_string(&v).into_bytes()).map_err(g)?;")),
+            ("let s = serde_json::to_value(a.b()).ok();", format!("let s = {ok}(std::json::to_value(&a.b())).ok();")),
+            ("let s = serde_json::to_value(&a).unwrap();", "let s = std::json::to_value(&a);".to_string()),
+            ("let s = serde_json::to_value(a + 1).unwrap();", "let s = std::json::to_value(&(a + 1));".to_string()),
+            ("let s: T = serde_json::from_value(v).unwrap();", "let s: T = std::json::from_value(&v).unwrap();".to_string()),
+            ("let s = match v { Value::Number(n) => n.as_f64(), _ => None };", "let s = match v { Value::Number(n) => Some(n.as_f64()), _ => None };".to_string()),
+            ("let s = if let Some(Value::Number(n)) = v { n.as_f64() } else { n.as_f64() };", "let s = if let Some(Value::Number(n)) = v { Some(n.as_f64()) } else { n.as_f64() };".to_string()),
+            ("let s = json!({\"a\": {k: [1, 2], \"b\": T::c}});", "let s = json!({\"a\": ({ let mut json_object = std::json::Object::new(); json_object.insert((k).into(), json!([1, 2])); json_object.insert((\"b\").into(), json!(T::c)); std::json::Value::Object(json_object) })});".to_string()),
+        ] {
+            assert_eq!(new(rust), wanted, "from {rust}");
+        }
+        for same in [
+            "let s = v.as_f64();",
+            "let s = other::to_string(&v).unwrap();",
+            "let s = match v { Value::Number(n) => { let n = h(n); n.as_f64() } _ => None };",
+            "let s = match v { Value::String(n) => n.as_f64(), _ => None };",
+            "let s = json!({\"a\": {\"b\": f(T { c: 1 })}});",
+        ] {
+            assert_eq!(new(same), same);
+        }
     }
 
     #[test]

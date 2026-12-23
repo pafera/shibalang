@@ -475,8 +475,6 @@ mod shapes {
 fn json_reads_and_writes_what_serde_did() {
     const TEXT: &str = include_str!("import_fixtures/shapes.rs");
     let wanted = shapes::lines();
-    // What `PORT.md` says of `to_string`.
-    let source = TEXT.replace("to_string(value).unwrap()", "to_string(value)");
     let main = "mod shapes;\nfn main() {\n    for line in shapes::lines() {\n        \
                 println!(\"{}\", line);\n    }\n}\n";
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
@@ -484,7 +482,7 @@ fn json_reads_and_writes_what_serde_did() {
     let dir = tree(&[
         ("rs/Cargo.toml", manifest),
         ("rs/src/main.rs", main),
-        ("rs/src/shapes.rs", &source),
+        ("rs/src/shapes.rs", TEXT),
     ]);
     let (data, files) = import(&dir);
     let text = &files["src/shapes.shiba"];
@@ -838,4 +836,51 @@ fn main() {
 "#,
         &["a lock is never `Err`"; 6],
     );
+}
+
+#[test]
+fn json_calls_give_what_serde_json_gives() {
+    let source = r#"
+use serde_json::{json, Map, Value};
+
+fn number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        _ => v.as_f64(),
+    }
+}
+fn text(v: &Value) -> Result<String, serde_json::Error> {
+    let s = serde_json::to_string(v)?;
+    Ok(s)
+}
+fn main() {
+    let key = String::from("k");
+    let v = json!({"a": {&key: [1, 2.5], "b": null}, "c": 3});
+    println!("{v}");
+    println!("{} {}", text(&v).unwrap(), serde_json::to_string_pretty(&v["a"]).unwrap());
+    println!("{:?} {:?}", number(&v["c"]), number(&v["a"]));
+    println!("{}", serde_json::to_vec(&v).map(|b| b.len()).unwrap_or(0));
+    if let Ok(copy) = serde_json::to_value(vec![1, 2]) {
+        let back: Vec<i64> = serde_json::from_value(copy).unwrap();
+        println!("{back:?}");
+    }
+    let whole: Map<String, Value> = serde_json::from_value(v).unwrap();
+    println!("{}", whole.len());
+}
+"#;
+    let cargo = manifest_with("serde_json = \"1\"\n");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What serde_json 1 with `preserve_order` prints.
+    let wanted = "{\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3}\n\
+                  {\"a\":{\"k\":[1,2.5],\"b\":null},\"c\":3} {\n  \"k\": [\n    1,\n    2.5\n  ],\n  \"b\": null\n}\n\
+                  Some(3.0) None\n34\n[1, 2]\n2\n";
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}");
+}
+
+fn manifest_with(dependencies: &str) -> String {
+    format!("{}[dependencies]\n{dependencies}", MANIFEST.1)
 }
