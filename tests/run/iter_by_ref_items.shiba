@@ -1,0 +1,33 @@
+//! stdout:
+//! ["a", "b"] Some("c")
+//! [2, 3] Some(4) Some(5)
+//! [2] Some(3) Some(4)
+//! exit: 0
+// Items taken through `&mut it` do not hold that borrow.
+struct Own { v: Vec<i64>, at: usize }
+
+impl Iterator for Own {
+    type Item = i64
+    fn next(&mut self) -> Option<i64> {
+        self.at += 1
+        self.v.get(self.at - 1).copied()
+    }
+}
+
+fn main() {
+    let mut words = "a b c".split(" ")
+    let first: Vec<&str> = (&mut words).take(2).collect()
+    println("{:?} {:?}", first, words.next())
+
+    let v = vec![1, 2, 3, 4, 5]
+    let mut it = v.iter()
+    let more: Vec<i64> = it.by_ref().map(fn(x) { *x + 1 }).take(2).collect()
+    let skipped: Option<&i64> = it.by_ref().skip(1).next()
+    let last = it.next()
+    println("{:?} {:?} {:?}", more, skipped, last)
+
+    let mut own = Own { v: vec![1, 2, 3], at: 0 }
+    let big: Vec<i64> = own.by_ref().filter(fn(x) { *x > 1 }).take(1).collect()
+    own.v.push(4)
+    println("{:?} {:?} {:?}", big, own.next(), own.next())
+}

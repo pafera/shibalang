@@ -1,0 +1,73 @@
+// What an iterator reached through `&mut` lends stays borrowed.
+struct Own { v: Vec<i64> }
+
+impl Iterator for Own {
+    type Item = i64
+    fn next(&mut self) -> Option<i64> {
+        self.v.pop()
+    }
+}
+
+struct Lend<I>(Option<I>)
+
+impl<'a> Iterator for Lend<&'a mut Own> {
+    type Item = &'a i64
+    fn next(&mut self) -> Option<&'a i64> {
+        match self.0.take() {
+            Some(own) => Some(&own.v[0])
+            None => None
+        }
+    }
+}
+
+fn source() {
+    let mut v = vec!["a".to_string()]
+    let mut it = v.iter()
+    let held: Vec<&String> = it.by_ref().take(2).collect()
+    v.push("b".to_string())
+    //~ E0802 27:5
+    println("{held:?}")
+}
+
+fn adapter() {
+    let v = vec![1, 2]
+    let mut it = v.iter()
+    let taken = it.by_ref().take(1)
+    let n = it.next()
+    //~ E0802 36:13
+    println("{n:?} {}", taken.count())
+}
+
+fn collected() {
+    let mut own = Own { v: vec![1, 2] }
+    let held: Vec<&i64> = Lend(Some(&mut own)).take(1).collect()
+    own.v = Vec::new()
+    //~ E0804 44:5
+    println("{held:?}")
+}
+
+fn next_item() {
+    let mut own = Own { v: vec![1, 2] }
+    let mut lend = Lend(Some(&mut own))
+    let held = lend.next()
+    own.v = Vec::new()
+    //~ E0804 53:5
+    println("{held:?}")
+}
+
+fn folded() {
+    let mut own = Own { v: vec![1, 2] }
+    let mut other = Own { v: vec![1] }
+    let held = other.by_ref().fold(&mut own, fn(a, _x) { a })
+    own.v = Vec::new()
+    //~ E0804 62:5
+    println("{:?}", held.v)
+}
+
+fn main() {
+    source()
+    adapter()
+    collected()
+    next_item()
+    folded()
+}

@@ -71,6 +71,9 @@ struct CallFlow {
     /// Arguments in `whole`/`inner` whose lending loans (a drain's
     /// borrow of its container) the result does not hold.
     unlend: Vec<usize>,
+    /// The result holds no `&mut` of an iterator that the first argument
+    /// does (`it.by_ref().take(2).collect()`), unless the region check says so.
+    items_only: bool,
 }
 
 /// The loans of one body, in creation order.
@@ -104,6 +107,8 @@ pub struct Loans {
     /// lifetime its owned items do not carry (`v.drain(..)`), that argument,
     /// read off the callee's signature.
     lend_args: FxHashMap<Location, usize>,
+    /// `&mut` borrows of a value that is itself an `Iterator`.
+    iterators: FxHashSet<u32>,
     /// Per such call, the locals its argument's borrow is made into.
     lend_chain: FxHashMap<Location, FxHashSet<Local>>,
     /// Per such call, the loans that argument carries there; set once,
@@ -338,10 +343,17 @@ impl Loans {
         }
         let lend_args = lend_args(body, ctxt);
         let lend_chain = lend_chain(body, ctxt, &lend_args);
+        let iterators = (0..loans.len() as u32)
+            .filter(|&index| {
+                let loan: &Loan = &loans[index as usize];
+                loan.mutable && is_iterator(ctxt, loan.place.ty(body, ctxt))
+            })
+            .collect();
         let unlenders = unlenders(body, &calls, &lend_args);
         Loans {
             loans,
             lend_args,
+            iterators,
             lend_chain,
             lent: std::cell::OnceCell::new(),
             unlenders,
@@ -2316,6 +2328,11 @@ fn call_flow(
         flow.closures.clear();
         flow.callee = false;
     }
+    flow.items_only = def.is_some_and(|def| iterator_method(ctxt, def))
+        && !holds_lender(tcx, dest_ty)
+        && arg_tys
+            .first()
+            .is_some_and(|&ty| only_lends_iterators(ctxt, ty));
     // Through a linked call, a lender's own borrow (a drain's `&mut v`)
     // does not reach a result or sink that holds no lender; loans the items
     // hold are other loans and still flow.
@@ -2361,6 +2378,53 @@ fn holds_lender(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
         stack.extend(ty.walk(tcx));
     }
     false
+}
+
+/// Whether `ty` is a data type that implements `Iterator`.
+fn is_iterator(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let TyKind::Adt(id, _) = ctxt.tcx().kind(ty) else {
+        return false;
+    };
+    ctxt.first_named("Iterator", DefKind::Trait)
+        .is_some_and(|iterator| !ctxt.impls_of_trait_for(iterator, id).is_empty())
+}
+
+/// Whether `def` is a method of `Iterator` or of its adapters' trait, or an
+/// implementation's.
+fn iterator_method(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let Some(parent) = ctxt.pkg().def(def).parent else {
+        return false;
+    };
+    let parent = (ctxt.impl_trait_ref(parent)).map_or(parent, |of| of.trait_);
+    ["Iterator", "IterExt"]
+        .iter()
+        .any(|name| ctxt.first_named(name, DefKind::Trait) == Some(parent))
+}
+
+/// Whether the only borrows `ty` names are `&mut` of iterators; what a closure
+/// captures is not looked at.
+fn only_lends_iterators(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let tcx = ctxt.tcx();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        match tcx.kind(ty) {
+            TyKind::Ref(_, Mutability::Mut, inner) if is_iterator(ctxt, inner) => continue,
+            TyKind::Closure(..) => continue,
+            TyKind::Ref(..)
+            | TyKind::Dyn(..)
+            | TyKind::Opaque(..)
+            | TyKind::Projection { .. }
+            | TyKind::Infer(_) => return false,
+            TyKind::Adt(_, substs)
+                if (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_))) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    true
 }
 
 /// Whether every lifetime parameter of `id` occurs only under a
@@ -3772,9 +3836,17 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                         }
                         carried
                     };
+                    let items_of = |index: usize, mut carried: BitSet| {
+                        if flow.items_only && index == 0 {
+                            for &loan in &loans.iterators {
+                                carried.remove(loan);
+                            }
+                        }
+                        carried
+                    };
                     for &index in &flow.whole {
                         if let Some(arg) = args.get(index) {
-                            held.union(&carried_by(state, index, arg));
+                            held.union(&items_of(index, carried_by(state, index, arg)));
                         }
                     }
                     for &index in &flow.inner {
@@ -3782,7 +3854,8 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                             continue;
                         };
                         let carried = carried_by(state, index, arg);
-                        held.union(&referent_loans(paths, loans, state, &carried));
+                        let inner = referent_loans(paths, loans, state, &carried);
+                        held.union(&items_of(index, inner));
                     }
                     // A captured `&T` place yields what it points to; any
                     // other capture, its own borrow.
