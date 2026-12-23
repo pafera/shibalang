@@ -1,0 +1,112 @@
+//! The server's side.
+use std::io::Read
+use std::io::Write
+
+use rs_http::HeaderValue
+
+use pkg::error::Error
+use pkg::error::ProtocolError
+use pkg::handshake::HandshakeError
+use pkg::handshake::derive_accept_key
+use pkg::handshake::lists
+use pkg::handshake::read_head
+use pkg::handshake::write_headers
+use pkg::protocol::Role
+use pkg::protocol::WebSocket
+
+pub type Request = rs_http::Request<()>
+
+pub type Response = rs_http::Response<()>
+
+/// What a callback refuses a connection with.
+pub type ErrorResponse = rs_http::Response<Option<String>>
+
+/// Answer the handshake a client began on `stream`.
+pub fn accept<S>(stream: S) -> Result<WebSocket<S>, HandshakeError> where S: Read + Write {
+    accept_hdr(stream, fn(_, response) { Ok(response) })
+}
+
+/// The same; `callback` sees the request, and may change the response or
+/// refuse the connection.
+pub fn accept_hdr<S, C>(stream: S, callback: C) -> Result<
+    WebSocket<S>,
+    HandshakeError,
+> where S: Read + Write, C: FnOnce(&Request, Response) -> Result<Response, ErrorResponse> {
+    let mut stream = stream
+    let (head, rest) = read_head(&mut stream)?
+    let mut parts = head.line.split(' ')
+    let method = parts.next().unwrap_or("")
+    let target = parts.next().unwrap_or("")
+    if method != "GET" {
+        return Err(ProtocolError::WrongHttpMethod.fail())
+    }
+    if parts.next() != Some("HTTP/1.1") {
+        return Err(ProtocolError::WrongHttpVersion.fail())
+    }
+    if !lists(&head.headers, "connection", "upgrade") {
+        return Err(ProtocolError::MissingConnectionUpgradeHeader.fail())
+    }
+    if !lists(&head.headers, "upgrade", "websocket") {
+        return Err(ProtocolError::MissingUpgradeWebSocketHeader.fail())
+    }
+    if !head.headers.get("sec-websocket-version").is_some_and(fn(v) { v.as_bytes() == b"13" }) {
+        return Err(ProtocolError::MissingSecWebSocketVersionHeader.fail())
+    }
+    let Some(key) = head.headers.get("sec-websocket-key") else {
+        return Err(ProtocolError::MissingSecWebSocketKey.fail())
+    }
+    let key = derive_accept_key(key.as_bytes())
+    let mut request = rs_http::Request::builder().uri(target).body(()).map_err(
+        fn(e) { Error::HttpFormat(e) },
+    )?
+    *request.headers_mut() = head.headers
+    let response = rs_http::Response::builder().status(101u16).header(
+        "connection",
+        "Upgrade",
+    ).header("upgrade", "websocket").header("sec-websocket-accept", key).body(()).map_err(
+        fn(e) { Error::HttpFormat(e) },
+    )?
+    match callback(&request, response) {
+        Ok(response) => {
+            let mut out = status_line(response.status())
+            write_headers(&mut out, response.headers())
+            send(&mut stream, &out)?
+            Ok(WebSocket::from_partially_read(stream, rest, Role::Server, None))
+        }
+        Err(refusal) => {
+            let mut refusal = refusal
+            let body = refusal.body_mut().take().map(fn(b) { b.into_bytes() })
+            let size = body.as_ref().map(fn(b) { b.len() }).unwrap_or(0)
+            if !refusal.headers().contains_key("content-length") {
+                let size = HeaderValue::from_str(&size.to_string()).map_err(
+                    fn(e) { Error::HttpFormat(e) },
+                )?
+                refusal.headers_mut().insert("content-length", size)
+            }
+            let mut out = status_line(refusal.status())
+            write_headers(&mut out, refusal.headers())
+            if let Some(body) = &body {
+                out.extend_from_slice(body)
+            }
+            send(&mut stream, &out)?
+            let mut told = rs_http::Response::new(body)
+            *told.status_mut() = refusal.status()
+            *told.headers_mut() = refusal.headers().clone()
+            Err(HandshakeError::Failure(Error::Http(Box::new(told))))
+        }
+    }
+}
+
+fn status_line(status: rs_http::StatusCode) -> Vec<u8> {
+    format(
+        "HTTP/1.1 {} {}\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or(""),
+    ).into_bytes()
+}
+
+fn send<S>(stream: &mut S, bytes: &[u8]) -> Result<(), Error> where S: Write {
+    stream.write_all(bytes)?
+    stream.flush()?
+    Ok(())
+}

@@ -78,7 +78,9 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 
 | package | what it does |
 |---|---|
+| [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
+| [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 
 ## Working on a package
 

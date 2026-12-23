@@ -1,0 +1,6 @@
+//! The client's side.
+/// What `client` sends.
+pub type Request = rs_http::Request<()>
+
+/// What the server answered.
+pub type Response = rs_http::Response<Option<Vec<u8>>>

@@ -1,0 +1,9 @@
+[package]
+name = "rs_tungstenite"
+version = "0.1.0"
+description = "the API of the Rust crate tungstenite 0.27, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }
+rs_http = { path = "../rs_http" }

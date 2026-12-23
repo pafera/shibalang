@@ -1,0 +1,570 @@
+//! Messages and the open connection.
+use std::io::Read
+use std::io::Write
+
+pub use frame::CloseFrame
+use frame::coding::CloseCode
+
+use pkg::error::CapacityError
+use pkg::error::Error
+use pkg::error::ProtocolError
+use pkg::error::Result
+
+/// Which side of the connection this is: clients mask what they send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Server
+    Client
+}
+
+/// Limits on what the other side may send; `None` is no limit.
+#[derive(Debug, Clone, Copy)]
+pub struct WebSocketConfig {
+    pub max_message_size: Option<usize>
+    pub max_frame_size: Option<usize>
+}
+
+impl Default for WebSocketConfig {
+    fn default() -> WebSocketConfig {
+        WebSocketConfig { max_message_size: Some(64 << 20), max_frame_size: Some(16 << 20) }
+    }
+}
+
+/// One message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Text(String)
+    Binary(Vec<u8>)
+    Ping(Vec<u8>)
+    Pong(Vec<u8>)
+    Close(Option<CloseFrame>)
+}
+
+impl Message {
+    pub fn text<S>(text: S) -> Message where S: Into<String> {
+        Message::Text(text.into())
+    }
+    pub fn binary<B>(bytes: B) -> Message where B: Into<Vec<u8>> {
+        Message::Binary(bytes.into())
+    }
+    pub fn is_text(&self) -> bool {
+        match self {
+            Message::Text(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn is_binary(&self) -> bool {
+        match self {
+            Message::Binary(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn is_ping(&self) -> bool {
+        match self {
+            Message::Ping(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn is_pong(&self) -> bool {
+        match self {
+            Message::Pong(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    pub fn is_close(&self) -> bool {
+        match self {
+            Message::Close(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+    }
+    /// The bytes it carries; a close's are its reason.
+    pub fn into_data(self) -> Vec<u8> {
+        match self {
+            Message::Text(text) => text.into_bytes()
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data
+            Message::Close(None) => Vec::new()
+            Message::Close(Some(frame)) => frame.reason.into_bytes()
+        }
+    }
+    pub fn len(&self) -> usize {
+        match self {
+            Message::Text(text) => text.len()
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data.len()
+            Message::Close(None) => 0
+            Message::Close(Some(frame)) => frame.reason.len()
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The payload as text, whatever the kind of message.
+    pub fn to_text(&self) -> Result<&str> {
+        match self {
+            Message::Text(text) => Ok(text.as_str())
+            Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => {
+                std::str::from_utf8(data).map_err(fn(e) { Error::Utf8(e.to_string()) })
+            }
+            Message::Close(None) => Ok("")
+            Message::Close(Some(frame)) => Ok(frame.reason.as_str())
+        }
+    }
+    pub fn into_text(self) -> Result<String> {
+        String::from_utf8(self.into_data()).map_err(fn(e) { Error::Utf8(e.to_string()) })
+    }
+}
+
+impl std::fmt::Display for Message {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self.to_text() {
+            Ok(text) => formatter.write_str(text)
+            Err(_) => formatter.write_str(&format("Binary Data<length={}>", self.len()))
+        }
+    }
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Message {
+        Message::Text(text)
+    }
+}
+
+impl From<&str> for Message {
+    fn from(text: &str) -> Message {
+        Message::Text(String::from(text))
+    }
+}
+
+impl From<Vec<u8>> for Message {
+    fn from(data: Vec<u8>) -> Message {
+        Message::Binary(data)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Open
+    /// We sent a close and wait for the other side's.
+    ClosedByUs
+    /// The other side closed; our answer may still be unsent.
+    ClosedByPeer
+    /// `ConnectionClosed` was reported.
+    Done
+}
+
+/// An open connection over `stream`.
+pub struct WebSocket<S> {
+    stream: S
+    role: Role
+    config: WebSocketConfig
+    state: State
+    /// Bytes that arrived and are not yet a whole frame.
+    incoming: Vec<u8>
+    /// Frames, or the rest of one, the stream has not taken.
+    outgoing: Vec<u8>
+    /// The data message whose fragments are arriving: is it text, and what
+    /// came so far.
+    partial: Option<(bool, Vec<u8>)>
+}
+
+struct Frame {
+    fin: bool
+    opcode: u8
+    payload: Vec<u8>
+}
+
+impl<S> WebSocket<S> {
+    pub fn get_ref(&self) -> &S {
+        &self.stream
+    }
+    pub fn get_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
+    pub fn get_config(&self) -> &WebSocketConfig {
+        &self.config
+    }
+    /// Whether messages may still arrive.
+    pub fn can_read(&self) -> bool {
+        self.state == State::Open || self.state == State::ClosedByUs
+    }
+    /// Whether messages may still be sent.
+    pub fn can_write(&self) -> bool {
+        self.state == State::Open
+    }
+}
+
+impl<S> WebSocket<S> where S: Read + Write {
+    /// A connection whose handshake is already done.
+    pub fn from_raw_socket(stream: S, role: Role, config: Option<WebSocketConfig>) -> WebSocket<S> {
+        WebSocket::from_partially_read(stream, Vec::new(), role, config)
+    }
+    /// The same, when `part` was read past the handshake.
+    pub fn from_partially_read(
+        stream: S,
+        part: Vec<u8>,
+        role: Role,
+        config: Option<WebSocketConfig>,
+    ) -> WebSocket<S> {
+        WebSocket {
+            stream,
+            role,
+            config: config.unwrap_or_default(),
+            state: State::Open,
+            incoming: part,
+            outgoing: Vec::new(),
+            partial: None,
+        }
+    }
+    /// The next message. It answers a ping or a close by itself; the answer
+    /// leaves with this call or the next one.
+    pub fn read(&mut self) -> Result<Message> {
+        if self.state == State::Done {
+            return Err(Error::AlreadyClosed)
+        }
+        loop {
+            self.push_out()?
+            if self.state == State::ClosedByPeer {
+                self.state = State::Done
+                return Err(Error::ConnectionClosed)
+            }
+            while let Some(frame) = self.take_frame()? {
+                if let Some(message) = self.accept_frame(frame)? {
+                    if self.state == State::Open || message.is_close() {
+                        // An answer the stream cannot take now goes later.
+                        if let Err(e) = self.push_out() {
+                            if !is_retry(&e) {
+                                return Err(e)
+                            }
+                        }
+                    }
+                    return Ok(message)
+                }
+            }
+            let mut chunk = [0u8; 8192]
+            let count = self.stream.read(&mut chunk)?
+            if count == 0 {
+                if self.state == State::Open {
+                    self.state = State::Done
+                    return Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
+                }
+                self.state = State::Done
+                return Err(Error::ConnectionClosed)
+            }
+            self.incoming.extend_from_slice(&chunk[..count])
+        }
+    }
+    /// `write`, then `flush`.
+    pub fn send(&mut self, message: Message) -> Result<()> {
+        self.write(message)?
+        self.flush()
+    }
+    /// Queue `message`; `flush` or the next `read` sends it.
+    pub fn write(&mut self, message: Message) -> Result<()> {
+        match self.state {
+            State::Open => {}
+            State::Done => return Err(Error::AlreadyClosed)
+            _ => return Err(Error::Protocol(ProtocolError::SendAfterClosing))
+        }
+        match message {
+            Message::Text(text) => self.queue(1, text.as_bytes())
+            Message::Binary(data) => self.queue(2, &data)
+            Message::Ping(data) => {
+                if data.len() > 125 {
+                    return Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
+                }
+                self.queue(9, &data)
+            }
+            Message::Pong(data) => {
+                if data.len() > 125 {
+                    return Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
+                }
+                self.queue(10, &data)
+            }
+            Message::Close(frame) => return self.queue_close(frame)
+        }
+        Ok(())
+    }
+    /// Send all that is queued.
+    pub fn flush(&mut self) -> Result<()> {
+        self.push_out()
+    }
+    /// Begin the closing handshake; keep reading until `ConnectionClosed`.
+    pub fn close(&mut self, frame: Option<CloseFrame>) -> Result<()> {
+        if self.state == State::Open {
+            self.queue_close(frame)?
+        }
+        self.push_out()
+    }
+    fn queue_close(&mut self, frame: Option<CloseFrame>) -> Result<()> {
+        let payload = close_payload(&frame)
+        if payload.len() > 125 {
+            return Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
+        }
+        self.queue(8, &payload)
+        self.state = State::ClosedByUs
+        Ok(())
+    }
+    /// Hand the stream what is queued; what it does not take stays queued.
+    fn push_out(&mut self) -> Result<()> {
+        let mut done = 0
+        let mut failed = None
+        while done < self.outgoing.len() {
+            match self.stream.write(&self.outgoing[done..]) {
+                Ok(0) => {
+                    failed = Some(
+                        std::io::Error::new(
+                            std::io::ErrorKind::ConnectionReset,
+                            "Connection reset while sending",
+                        ),
+                    )
+                    break
+                }
+                Ok(count) => {
+                    done += count
+                }
+                Err(e) => {
+                    failed = Some(e)
+                    break
+                }
+            }
+        }
+        self.outgoing.drain(..done)
+        match failed {
+            Some(e) => Err(Error::Io(e))
+            None => {
+                self.stream.flush()?
+                Ok(())
+            }
+        }
+    }
+    fn queue(&mut self, opcode: u8, payload: &[u8]) {
+        let mask = if self.role == Role::Client {
+            128u8
+        } else {
+            0u8
+        }
+        self.outgoing.push(128 | opcode)
+        let len = payload.len()
+        if len < 126 {
+            self.outgoing.push(mask | len as u8)
+        } else if len < 65536 {
+            self.outgoing.push(mask | 126)
+            self.outgoing.extend_from_slice(&(len as u16).to_be_bytes())
+        } else {
+            self.outgoing.push(mask | 127)
+            self.outgoing.extend_from_slice(&(len as u64).to_be_bytes())
+        }
+        if self.role == Role::Client {
+            let key = std::random::u32().to_be_bytes()
+            self.outgoing.extend_from_slice(&key)
+            for (i, &b) in payload.iter().enumerate() {
+                self.outgoing.push(b ^ key[i & 3])
+            }
+        } else {
+            self.outgoing.extend_from_slice(payload)
+        }
+    }
+    /// The first whole frame of `incoming`, or `None` when more must arrive.
+    fn take_frame(&mut self) -> Result<Option<Frame>> {
+        let bytes = &self.incoming
+        if bytes.len() < 2 {
+            return Ok(None)
+        }
+        let (first, second) = (bytes[0], bytes[1])
+        if (first & 0x70) != 0 {
+            return Err(Error::Protocol(ProtocolError::NonZeroReservedBits))
+        }
+        let masked = (second & 128) != 0
+        let mut at = 2
+        let mut len = (second & 127) as u64
+        let extra = if len == 126 {
+            2
+        } else if len == 127 {
+            8
+        } else {
+            0
+        }
+        if extra > 0 {
+            if bytes.len() < at + extra {
+                return Ok(None)
+            }
+            len = 0
+            for i in 0..extra {
+                len = (len << 8) | bytes[at + i] as u64
+            }
+            at += extra
+        }
+        // Judged on the header, before the payload is waited for.
+        if let Some(most) = self.config.max_frame_size {
+            if len > most as u64 {
+                return Err(too_long(len, most))
+            }
+        }
+        if self.role == Role::Server && !masked {
+            return Err(Error::Protocol(ProtocolError::UnmaskedFrameFromClient))
+        }
+        if self.role == Role::Client && masked {
+            return Err(Error::Protocol(ProtocolError::MaskedFrameFromServer))
+        }
+        let len = usize::try_from(len).map_err(fn(_) { too_long(len, usize::MAX) })?
+        let key_at = at
+        if masked {
+            at += 4
+        }
+        if bytes.len() < at || bytes.len() - at < len {
+            return Ok(None)
+        }
+        let mut payload = bytes[at..at + len].to_vec()
+        if masked {
+            for i in 0..len {
+                payload[i] = payload[i] ^ bytes[key_at + (i & 3)]
+            }
+        }
+        self.incoming.drain(..at + len)
+        Ok(Some(Frame { fin: (first & 128) != 0, opcode: first & 15, payload }))
+    }
+    /// The message `frame` completes, if it does.
+    fn accept_frame(&mut self, frame: Frame) -> Result<Option<Message>> {
+        if frame.opcode >= 8 {
+            return self.accept_control(frame)
+        }
+        let (text, mut data) = match frame.opcode {
+            0 => self.partial.take().ok_or_else(
+                fn() { Error::Protocol(ProtocolError::UnexpectedContinueFrame) },
+            )?
+            1 | 2 => {
+                if self.partial.is_some() {
+                    return Err(Error::Protocol(ProtocolError::ExpectedFragment))
+                }
+                (frame.opcode == 1, Vec::new())
+            }
+            other => return Err(Error::Protocol(ProtocolError::UnknownDataFrameType(other)))
+        }
+        if let Some(most) = self.config.max_message_size {
+            let size = data.len() + frame.payload.len()
+            if size > most {
+                return Err(too_long(size as u64, most))
+            }
+        }
+        data.extend_from_slice(&frame.payload)
+        if !frame.fin {
+            self.partial = Some((text, data))
+            return Ok(None)
+        }
+        if self.state != State::Open {
+            // After our close, data still under way is dropped.
+            return Ok(None)
+        }
+        if text {
+            return match String::from_utf8(data) {
+                Ok(text) => Ok(Some(Message::Text(text)))
+                Err(e) => Err(Error::Utf8(e.to_string()))
+            }
+        }
+        Ok(Some(Message::Binary(data)))
+    }
+    fn accept_control(&mut self, frame: Frame) -> Result<Option<Message>> {
+        if !frame.fin {
+            return Err(Error::Protocol(ProtocolError::FragmentedControlFrame))
+        }
+        if frame.payload.len() > 125 {
+            return Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
+        }
+        match frame.opcode {
+            8 => {
+                let close = parse_close(&frame.payload)?
+                if self.state == State::Open {
+                    // Answer with the same code, unless it may not be sent.
+                    let answer = match &close {
+                        Some(frame) if !frame.code.is_allowed() => {
+                            Some(
+                                CloseFrame {
+                                    code: CloseCode::Protocol,
+                                    reason: "Protocol violation",
+                                },
+                            )
+                        }
+                        other => other.clone()
+                    }
+                    let payload = close_payload(&answer)
+                    self.queue(8, &payload)
+                }
+                self.state = State::ClosedByPeer
+                Ok(Some(Message::Close(close)))
+            }
+            9 => {
+                if self.state == State::Open {
+                    self.queue(10, &frame.payload)
+                }
+                Ok(Some(Message::Ping(frame.payload)))
+            }
+            10 => Ok(Some(Message::Pong(frame.payload)))
+            other => Err(Error::Protocol(ProtocolError::UnknownControlFrameType(other)))
+        }
+    }
+}
+
+fn too_long(size: u64, most: usize) -> Error {
+    Error::Capacity(
+        CapacityError::MessageTooLong(usize::try_from(size).unwrap_or(usize::MAX), most),
+    )
+}
+
+fn is_retry(e: &Error) -> bool {
+    match e {
+        Error::Io(io) => match io.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                true
+            }
+            _ => {
+                false
+            }
+        }
+        _ => false
+    }
+}
+
+fn close_payload(frame: &Option<CloseFrame>) -> Vec<u8> {
+    let mut payload = Vec::new()
+    if let Some(frame) = frame {
+        payload.extend_from_slice(&u16::from(frame.code).to_be_bytes())
+        payload.extend_from_slice(frame.reason.as_bytes())
+    }
+    payload
+}
+
+fn parse_close(payload: &[u8]) -> Result<Option<CloseFrame>> {
+    match payload.len() {
+        0 => Ok(None)
+        1 => Err(Error::Protocol(ProtocolError::InvalidCloseSequence))
+        _ => {
+            let code = CloseCode::from(((payload[0] as u16) << 8) | payload[1] as u16)
+            match std::str::from_utf8(&payload[2..]) {
+                Ok(reason) => Ok(Some(CloseFrame { code, reason: String::from(reason) }))
+                Err(e) => Err(Error::Utf8(e.to_string()))
+            }
+        }
+    }
+}

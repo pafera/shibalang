@@ -1,0 +1,164 @@
+//! Status codes.
+use pkg::Error
+
+/// A status code, 100 to 999.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StatusCode { code: u16 }
+
+impl StatusCode {
+    pub const CONTINUE: StatusCode = StatusCode { code: 100 }
+    pub const SWITCHING_PROTOCOLS: StatusCode = StatusCode { code: 101 }
+    pub const OK: StatusCode = StatusCode { code: 200 }
+    pub const CREATED: StatusCode = StatusCode { code: 201 }
+    pub const ACCEPTED: StatusCode = StatusCode { code: 202 }
+    pub const NO_CONTENT: StatusCode = StatusCode { code: 204 }
+    pub const PARTIAL_CONTENT: StatusCode = StatusCode { code: 206 }
+    pub const MOVED_PERMANENTLY: StatusCode = StatusCode { code: 301 }
+    pub const FOUND: StatusCode = StatusCode { code: 302 }
+    pub const SEE_OTHER: StatusCode = StatusCode { code: 303 }
+    pub const NOT_MODIFIED: StatusCode = StatusCode { code: 304 }
+    pub const TEMPORARY_REDIRECT: StatusCode = StatusCode { code: 307 }
+    pub const PERMANENT_REDIRECT: StatusCode = StatusCode { code: 308 }
+    pub const BAD_REQUEST: StatusCode = StatusCode { code: 400 }
+    pub const UNAUTHORIZED: StatusCode = StatusCode { code: 401 }
+    pub const FORBIDDEN: StatusCode = StatusCode { code: 403 }
+    pub const NOT_FOUND: StatusCode = StatusCode { code: 404 }
+    pub const METHOD_NOT_ALLOWED: StatusCode = StatusCode { code: 405 }
+    pub const NOT_ACCEPTABLE: StatusCode = StatusCode { code: 406 }
+    pub const REQUEST_TIMEOUT: StatusCode = StatusCode { code: 408 }
+    pub const CONFLICT: StatusCode = StatusCode { code: 409 }
+    pub const GONE: StatusCode = StatusCode { code: 410 }
+    pub const LENGTH_REQUIRED: StatusCode = StatusCode { code: 411 }
+    pub const PRECONDITION_FAILED: StatusCode = StatusCode { code: 412 }
+    pub const PAYLOAD_TOO_LARGE: StatusCode = StatusCode { code: 413 }
+    pub const UNSUPPORTED_MEDIA_TYPE: StatusCode = StatusCode { code: 415 }
+    pub const RANGE_NOT_SATISFIABLE: StatusCode = StatusCode { code: 416 }
+    pub const UNPROCESSABLE_ENTITY: StatusCode = StatusCode { code: 422 }
+    pub const UPGRADE_REQUIRED: StatusCode = StatusCode { code: 426 }
+    pub const TOO_MANY_REQUESTS: StatusCode = StatusCode { code: 429 }
+    pub const INTERNAL_SERVER_ERROR: StatusCode = StatusCode { code: 500 }
+    pub const NOT_IMPLEMENTED: StatusCode = StatusCode { code: 501 }
+    pub const BAD_GATEWAY: StatusCode = StatusCode { code: 502 }
+    pub const SERVICE_UNAVAILABLE: StatusCode = StatusCode { code: 503 }
+    pub const GATEWAY_TIMEOUT: StatusCode = StatusCode { code: 504 }
+    pub const HTTP_VERSION_NOT_SUPPORTED: StatusCode = StatusCode { code: 505 }
+    pub fn from_u16(code: u16) -> Result<StatusCode, Error> {
+        if code < 100 || code > 999 {
+            return Err(Error::of("invalid status code"))
+        }
+        Ok(StatusCode { code })
+    }
+    pub fn as_u16(&self) -> u16 {
+        self.code
+    }
+    pub fn is_informational(&self) -> bool {
+        self.code / 100 == 1
+    }
+    pub fn is_success(&self) -> bool {
+        self.code / 100 == 2
+    }
+    pub fn is_redirection(&self) -> bool {
+        self.code / 100 == 3
+    }
+    pub fn is_client_error(&self) -> bool {
+        self.code / 100 == 4
+    }
+    pub fn is_server_error(&self) -> bool {
+        self.code / 100 == 5
+    }
+    /// The phrase that goes with the code, for the common ones.
+    pub fn canonical_reason(&self) -> Option<&'static str> {
+        match self.code {
+            100 => Some("Continue")
+            101 => Some("Switching Protocols")
+            200 => Some("OK")
+            201 => Some("Created")
+            202 => Some("Accepted")
+            204 => Some("No Content")
+            206 => Some("Partial Content")
+            301 => Some("Moved Permanently")
+            302 => Some("Found")
+            303 => Some("See Other")
+            304 => Some("Not Modified")
+            307 => Some("Temporary Redirect")
+            308 => Some("Permanent Redirect")
+            400 => Some("Bad Request")
+            401 => Some("Unauthorized")
+            403 => Some("Forbidden")
+            404 => Some("Not Found")
+            405 => Some("Method Not Allowed")
+            406 => Some("Not Acceptable")
+            408 => Some("Request Timeout")
+            409 => Some("Conflict")
+            410 => Some("Gone")
+            411 => Some("Length Required")
+            412 => Some("Precondition Failed")
+            413 => Some("Payload Too Large")
+            415 => Some("Unsupported Media Type")
+            416 => Some("Range Not Satisfiable")
+            422 => Some("Unprocessable Entity")
+            426 => Some("Upgrade Required")
+            429 => Some("Too Many Requests")
+            500 => Some("Internal Server Error")
+            501 => Some("Not Implemented")
+            502 => Some("Bad Gateway")
+            503 => Some("Service Unavailable")
+            504 => Some("Gateway Timeout")
+            505 => Some("HTTP Version Not Supported")
+            _ => None
+        }
+    }
+}
+
+impl Default for StatusCode {
+    fn default() -> StatusCode {
+        StatusCode::OK
+    }
+}
+
+impl std::fmt::Display for StatusCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(
+            &format("{} {}", self.code, self.canonical_reason().unwrap_or("<unknown status code>")),
+        )
+    }
+}
+
+impl std::fmt::Debug for StatusCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.code.to_string())
+    }
+}
+
+impl PartialEq<u16> for StatusCode {
+    fn eq(&self, other: &u16) -> bool {
+        self.code == *other
+    }
+}
+
+/// What a builder's `status` takes: a code or its number.
+pub trait IntoStatus {
+    fn into_status(self) -> Result<StatusCode, Error>
+}
+
+impl IntoStatus for StatusCode {
+    fn into_status(self) -> Result<StatusCode, Error> {
+        Ok(self)
+    }
+}
+
+impl IntoStatus for u16 {
+    fn into_status(self) -> Result<StatusCode, Error> {
+        StatusCode::from_u16(self)
+    }
+}
+
+// A bare `403` is an `i64` here; Rust reads it as the `u16` this needs.
+impl IntoStatus for i64 {
+    fn into_status(self) -> Result<StatusCode, Error> {
+        match u16::try_from(self) {
+            Ok(code) => StatusCode::from_u16(code)
+            Err(_) => Err(Error::of("invalid status code"))
+        }
+    }
+}

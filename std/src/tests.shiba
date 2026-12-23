@@ -8037,3 +8037,38 @@ fn lock_results_report_poison_and_keep_the_guard() {
     assert(shared.write_result().is_err())
     assert(lock.is_poisoned() && shared.is_poisoned())
 }
+
+// Every form of address Rust's `ToSocketAddrs` takes.
+#[test]
+fn sockets_open_on_every_form_of_address() {
+    use std::net::IpAddr
+    use std::net::Ipv4Addr
+    use std::net::TcpListener
+    use std::net::TcpStream
+    use std::net::UdpSocket
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap()
+    let addr = listener.local_addr().unwrap()
+    let port = addr.port()
+    let local = Ipv4Addr::new(127, 0, 0, 1)
+    let text = format("127.0.0.1:{port}")
+    drop(TcpStream::connect(addr).unwrap())
+    drop(TcpStream::connect(&addr).unwrap())
+    drop(TcpStream::connect(("127.0.0.1", port)).unwrap())
+    drop(TcpStream::connect((String::from("127.0.0.1"), port)).unwrap())
+    drop(TcpStream::connect((IpAddr::V4(local), port)).unwrap())
+    drop(TcpStream::connect((local, port)).unwrap())
+    drop(TcpStream::connect(text.as_str()).unwrap())
+    drop(TcpStream::connect(&text).unwrap())
+    drop(TcpStream::connect(text).unwrap())
+    // A port another socket holds, and text that is no address.
+    assert(TcpListener::bind(addr).is_err())
+    assert(TcpStream::connect("nonsense").is_err())
+    let one = UdpSocket::bind((local, 0)).unwrap()
+    let two = UdpSocket::bind("127.0.0.1:0").unwrap()
+    let to = two.local_addr().unwrap()
+    assert_eq(one.send_to(b"hi", to).unwrap(), 2)
+    assert_eq(one.send_to(b"hey", ("127.0.0.1", to.port())).unwrap(), 3)
+    let mut buffer = [0u8; 8]
+    assert_eq(two.recv_from(&mut buffer).unwrap().0, 2)
+    assert_eq(two.recv_from(&mut buffer).unwrap().0, 3)
+}

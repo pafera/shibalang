@@ -1115,8 +1115,12 @@ impl Debug for TcpListener {
 }
 
 impl TcpListener {
-    /// Listen on `addr` (`host:port`; port 0 picks a free one).
-    pub fn bind(addr: &str) -> Result<TcpListener, io::Error> {
+    /// Listen on `addr`: a `host:port` string (port 0 picks a free one), a
+    /// `SocketAddr` or a `(host, port)` pair. The first address that binds.
+    pub fn bind<A>(addr: A) -> Result<TcpListener, io::Error> where A: ToSocketAddrs {
+        each_address(&addr, fn(text: &str) { TcpListener::bind_text(text) })
+    }
+    fn bind_text(addr: &str) -> Result<TcpListener, io::Error> {
         let bytes = addr.as_bytes()
         let fd = unsafe {
             shiba_rt_tcp_bind(bytes.as_ptr(), bytes.len())
@@ -1149,7 +1153,7 @@ impl TcpListener {
     /// Listen on `addr`.
     pub fn bind_addr(addr: SocketAddr) -> Result<TcpListener, io::Error> {
         let text = addr.text()
-        TcpListener::bind(&text)
+        TcpListener::bind_text(&text)
     }
     /// Wait up to `limit` for a connection; `None` when none arrived.
     pub fn accept_timeout(&self, limit: Duration) -> Result<
@@ -1419,8 +1423,12 @@ pub enum Shutdown {
 pub struct TcpStream { fd: i32 }
 
 impl TcpStream {
-    /// Connect to `addr` (`host:port`), trying each address it resolves to.
-    pub fn connect(addr: &str) -> Result<TcpStream, io::Error> {
+    /// Connect to `addr`, trying each address it names: a `host:port` string,
+    /// a `SocketAddr` or a `(host, port)` pair.
+    pub fn connect<A>(addr: A) -> Result<TcpStream, io::Error> where A: ToSocketAddrs {
+        each_address(&addr, fn(text: &str) { TcpStream::connect_text(text) })
+    }
+    fn connect_text(addr: &str) -> Result<TcpStream, io::Error> {
         let bytes = addr.as_bytes()
         let fd = unsafe {
             shiba_rt_tcp_connect(bytes.as_ptr(), bytes.len())
@@ -1433,7 +1441,7 @@ impl TcpStream {
     /// Connect to `addr`.
     pub fn connect_addr(addr: SocketAddr) -> Result<TcpStream, io::Error> {
         let text = addr.text()
-        TcpStream::connect(&text)
+        TcpStream::connect_text(&text)
     }
     /// Connect to the first address `addr` names that answers, giving up after
     /// `limit` in total. `addr` is a `SocketAddr`, a `host:port` string, or a
@@ -1732,6 +1740,29 @@ pub fn lookup_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, io::Error> 
 pub trait ToSocketAddrs {
     /// Every address `self` names, or why it could not be resolved.
     fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error>
+    /// The `host:port` text it is, which the system then resolves.
+    fn as_host_port(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// The first success of `open` over the addresses `addr` names.
+fn each_address<A, T, F>(addr: &A, open: F) -> Result<T, io::Error> where A: ToSocketAddrs,
+    F: Fn(&str) -> Result<T, io::Error> {
+    if let Some(text) = addr.as_host_port() {
+        return open(text)
+    }
+    let addresses = addr.to_socket_addrs()?
+    let mut last = io::Error::new(io::ErrorKind::InvalidInput, "could not resolve to any addresses")
+    for address in addresses.iter() {
+        match open(&address.text()) {
+            Ok(opened) => return Ok(opened)
+            Err(error) => {
+                last = error
+            }
+        }
+    }
+    Err(last)
 }
 
 impl ToSocketAddrs for SocketAddr {
@@ -1755,12 +1786,62 @@ impl ToSocketAddrs for &str {
         )?
         lookup_host(host, port)
     }
+    fn as_host_port(&self) -> Option<&str> {
+        Some(*self)
+    }
+}
+
+impl ToSocketAddrs for &&str {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        let text: &str = **self
+        text.to_socket_addrs()
+    }
+    fn as_host_port(&self) -> Option<&str> {
+        Some(**self)
+    }
 }
 
 impl ToSocketAddrs for &String {
     fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
         let text: &str = self.as_str()
         text.to_socket_addrs()
+    }
+    fn as_host_port(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+}
+
+impl ToSocketAddrs for String {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        let text: &str = self.as_str()
+        text.to_socket_addrs()
+    }
+    fn as_host_port(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+}
+
+impl ToSocketAddrs for &SocketAddr {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        (**self).to_socket_addrs()
+    }
+}
+
+impl ToSocketAddrs for (String, u16) {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        lookup_host(self.0.as_str(), self.1)
+    }
+}
+
+impl ToSocketAddrs for (IpAddr, u16) {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        Ok(vec![SocketAddr::new(self.0, self.1)])
+    }
+}
+
+impl ToSocketAddrs for (Ipv4Addr, u16) {
+    fn to_socket_addrs(&self) -> Result<Vec<SocketAddr>, io::Error> {
+        Ok(vec![SocketAddr::new(IpAddr::V4(self.0), self.1)])
     }
 }
 
@@ -1815,8 +1896,11 @@ impl Debug for UdpSocket {
 }
 
 impl UdpSocket {
-    /// Bind to `addr` (`host:port`; port 0 picks a free one).
-    pub fn bind(addr: &str) -> Result<UdpSocket, io::Error> {
+    /// Bind to `addr`, as `TcpListener::bind` does.
+    pub fn bind<A>(addr: A) -> Result<UdpSocket, io::Error> where A: ToSocketAddrs {
+        each_address(&addr, fn(text: &str) { UdpSocket::bind_text(text) })
+    }
+    fn bind_text(addr: &str) -> Result<UdpSocket, io::Error> {
         let bytes = addr.as_bytes()
         let fd = unsafe {
             shiba_rt_udp_bind(bytes.as_ptr(), bytes.len())
@@ -1862,8 +1946,21 @@ impl UdpSocket {
     pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
         socket_addr(self.fd, 1)
     }
-    /// Send `buffer` as one datagram to `addr` (`host:port`).
-    pub fn send_to(&self, buffer: &[u8], addr: &str) -> Result<usize, io::Error> {
+    /// Send `buffer` as one datagram to the first address `addr` names.
+    pub fn send_to<A>(&self, buffer: &[u8], addr: A) -> Result<
+        usize,
+        io::Error,
+    > where A: ToSocketAddrs {
+        if let Some(text) = addr.as_host_port() {
+            return self.send_to_text(buffer, text)
+        }
+        let addresses = addr.to_socket_addrs()?
+        match addresses.first() {
+            Some(first) => self.send_to_addr(buffer, *first)
+            None => Err(io::Error::new(io::ErrorKind::InvalidInput, "no addresses to send data to"))
+        }
+    }
+    fn send_to_text(&self, buffer: &[u8], addr: &str) -> Result<usize, io::Error> {
         let text = addr.as_bytes()
         let count = unsafe {
             shiba_rt_udp_send_to_str(

@@ -1,0 +1,15 @@
+//! The parts of a close message.
+use coding::CloseCode
+
+/// Why a side closed the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseFrame {
+    pub code: CloseCode
+    pub reason: String
+}
+
+impl std::fmt::Display for CloseFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&format("{} ({})", self.reason, self.code))
+    }
+}

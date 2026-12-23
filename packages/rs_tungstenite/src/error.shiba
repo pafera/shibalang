@@ -1,0 +1,134 @@
+//! What can go wrong.
+use rs_http::Response
+
+pub type Result<T> = std::result::Result<T, Error>
+
+#[derive(Debug)]
+pub enum Error {
+    /// The closing handshake is done; not a failure.
+    ConnectionClosed
+    /// A read or write after `ConnectionClosed`.
+    AlreadyClosed
+    /// The stream failed. After `WouldBlock` or `TimedOut` the call can be
+    /// repeated: a frame that arrived in part is kept.
+    Io(std::io::Error)
+    Capacity(CapacityError)
+    Protocol(ProtocolError)
+    /// A text message that is not UTF-8.
+    Utf8(String)
+    Url(UrlError)
+    /// The other side answered the handshake with this instead of a 101.
+    Http(Box<Response<Option<Vec<u8>>>>)
+    HttpFormat(rs_http::Error)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapacityError {
+    TooManyHeaders
+    MessageTooLong(usize, usize)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    WrongHttpMethod
+    WrongHttpVersion
+    MissingConnectionUpgradeHeader
+    MissingUpgradeWebSocketHeader
+    MissingSecWebSocketVersionHeader
+    MissingSecWebSocketKey
+    SecWebSocketAcceptKeyMismatch
+    BadRequest
+    HandshakeIncomplete
+    SendAfterClosing
+    ReceivedAfterClosing
+    NonZeroReservedBits
+    UnmaskedFrameFromClient
+    MaskedFrameFromServer
+    FragmentedControlFrame
+    ControlFrameTooBig
+    UnknownControlFrameType(u8)
+    UnknownDataFrameType(u8)
+    UnexpectedContinueFrame
+    ExpectedFragment
+    ResetWithoutClosingHandshake
+    InvalidCloseSequence
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UrlError {
+    NoHostName
+    UnsupportedUrlScheme
+}
+
+impl std::fmt::Display for ProtocolError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let text = match self {
+            ProtocolError::WrongHttpMethod => "Unsupported HTTP method used - only GET is allowed"
+            ProtocolError::WrongHttpVersion => "HTTP version must be 1.1 or higher"
+            ProtocolError::MissingConnectionUpgradeHeader => "No \"Connection: upgrade\" header"
+            ProtocolError::MissingUpgradeWebSocketHeader => "No \"Upgrade: websocket\" header"
+            ProtocolError::MissingSecWebSocketVersionHeader => "No \"Sec-WebSocket-Version: 13\" header"
+            ProtocolError::MissingSecWebSocketKey => "No \"Sec-WebSocket-Key\" header"
+            ProtocolError::SecWebSocketAcceptKeyMismatch => "Key mismatch in \"Sec-WebSocket-Accept\" header"
+            ProtocolError::BadRequest => "Malformed HTTP head"
+            ProtocolError::HandshakeIncomplete => "Handshake not finished"
+            ProtocolError::SendAfterClosing => "Sending after closing is not allowed"
+            ProtocolError::ReceivedAfterClosing => "Remote sent after having closed"
+            ProtocolError::NonZeroReservedBits => "Reserved bits are non-zero"
+            ProtocolError::UnmaskedFrameFromClient => "Received an unmasked frame from client"
+            ProtocolError::MaskedFrameFromServer => "Received a masked frame from server"
+            ProtocolError::FragmentedControlFrame => "Fragmented control frame"
+            ProtocolError::ControlFrameTooBig => "Control frame too big (payload must be 125 bytes or less)"
+            ProtocolError::UnknownControlFrameType(_) => "Unknown control frame type"
+            ProtocolError::UnknownDataFrameType(_) => "Unknown data frame type"
+            ProtocolError::UnexpectedContinueFrame => "Continue frame but nothing to continue"
+            ProtocolError::ExpectedFragment => "While waiting for more fragments received a new message"
+            ProtocolError::ResetWithoutClosingHandshake => "Connection reset without closing handshake"
+            ProtocolError::InvalidCloseSequence => "Invalid close sequence"
+        }
+        formatter.write_str(text)
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        let text = match self {
+            Error::ConnectionClosed => String::from("Connection closed normally")
+            Error::AlreadyClosed => "Trying to work with closed connection"
+            Error::Io(e) => format("IO error: {e}")
+            Error::Capacity(CapacityError::TooManyHeaders) => {
+                "Space limit exceeded: Too many headers"
+            }
+            Error::Capacity(CapacityError::MessageTooLong(size, most)) => {
+                format("Space limit exceeded: Message too long: {size} > {most}")
+            }
+            Error::Protocol(e) => format("WebSocket protocol error: {e}")
+            Error::Utf8(e) => format("UTF-8 encoding error: {e}")
+            Error::Url(UrlError::NoHostName) => "URL error: No host name in the URL"
+            Error::Url(UrlError::UnsupportedUrlScheme) => "URL error: URL scheme not supported"
+            Error::Http(response) => format("HTTP error: {}", response.status())
+            Error::HttpFormat(e) => format("HTTP format error: {e}")
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::Io(e)
+    }
+}
+
+impl From<rs_http::Error> for Error {
+    fn from(e: rs_http::Error) -> Error {
+        Error::HttpFormat(e)
+    }
+}
+
+impl From<ProtocolError> for Error {
+    fn from(e: ProtocolError) -> Error {
+        Error::Protocol(e)
+    }
+}

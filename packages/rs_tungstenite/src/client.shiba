@@ -1,0 +1,123 @@
+//! Begin a connection on a stream that is already open.
+use std::io::Read
+use std::io::Write
+
+use rs_http::Uri
+
+use pkg::error::Error
+use pkg::error::ProtocolError
+use pkg::error::UrlError
+use pkg::handshake::HandshakeError
+use pkg::handshake::client::Request
+use pkg::handshake::client::Response
+use pkg::handshake::derive_accept_key
+use pkg::handshake::lists
+use pkg::handshake::read_head
+use pkg::handshake::write_headers
+use pkg::protocol::Role
+use pkg::protocol::WebSocket
+
+/// What `client` makes its request from: an address, or a request with the
+/// headers a program added.
+pub trait IntoClientRequest {
+    fn into_client_request(self) -> Result<Request, Error>
+}
+
+impl IntoClientRequest for &str {
+    fn into_client_request(self) -> Result<Request, Error> {
+        self.parse::<Uri>()?.into_client_request()
+    }
+}
+
+impl IntoClientRequest for String {
+    fn into_client_request(self) -> Result<Request, Error> {
+        self.parse::<Uri>()?.into_client_request()
+    }
+}
+
+impl IntoClientRequest for &String {
+    fn into_client_request(self) -> Result<Request, Error> {
+        self.parse::<Uri>()?.into_client_request()
+    }
+}
+
+impl IntoClientRequest for Uri {
+    fn into_client_request(self) -> Result<Request, Error> {
+        let host = String::from(self.host_and_port().ok_or(Error::Url(UrlError::NoHostName))?)
+        let mut nonce = [0u8; 16]
+        std::random::fill(&mut nonce)
+        let key = std::encoding::base64::Engine::Standard.encode(&nonce)
+        let request = rs_http::Request::builder().uri(self).header("host", host).header(
+            "connection",
+            "Upgrade",
+        ).header("upgrade", "websocket").header("sec-websocket-version", "13").header(
+            "sec-websocket-key",
+            key,
+        ).body(())?
+        Ok(request)
+    }
+}
+
+impl IntoClientRequest for Request {
+    fn into_client_request(self) -> Result<Request, Error> {
+        Ok(self)
+    }
+}
+
+/// The client handshake over `stream`; the connection and the server's
+/// response. A response other than 101 is `Error::Http`.
+pub fn client<R, S>(request: R, stream: S) -> Result<
+    (WebSocket<S>, Response),
+    HandshakeError,
+> where R: IntoClientRequest, S: Read + Write {
+    let mut stream = stream
+    let request = request.into_client_request()?
+    if let Some(scheme) = request.uri().scheme_str() {
+        if scheme != "ws" && scheme != "wss" {
+            return Err(HandshakeError::Failure(Error::Url(UrlError::UnsupportedUrlScheme)))
+        }
+    }
+    let Some(key) = request.headers().get("sec-websocket-key") else {
+        return Err(ProtocolError::MissingSecWebSocketKey.fail())
+    }
+    let key = derive_accept_key(key.as_bytes())
+    let mut out = format("GET {} HTTP/1.1\r\n", request.uri().target()).into_bytes()
+    write_headers(&mut out, request.headers())
+    stream.write_all(&out).map_err(fn(e) { Error::Io(e) })?
+    stream.flush().map_err(fn(e) { Error::Io(e) })?
+    let (head, rest) = read_head(&mut stream)?
+    let mut parts = head.line.split(' ')
+    if !parts.next().unwrap_or("").starts_with("HTTP/1.") {
+        return Err(ProtocolError::WrongHttpVersion.fail())
+    }
+    let status = parts.next().unwrap_or("").parse::<u16>().map_err(
+        fn(_) { ProtocolError::BadRequest.fail() },
+    )?
+    let upgraded = lists(&head.headers, "connection", "upgrade")
+    let websocket = lists(&head.headers, "upgrade", "websocket")
+    let same = head.headers.get("sec-websocket-accept").is_some_and(
+        fn(v) { v.as_bytes() == key.as_bytes() },
+    )
+    let body = if status == 101 {
+        None
+    } else {
+        Some(rest.clone())
+    }
+    let mut response = rs_http::Response::builder().status(status).body(body).map_err(
+        fn(e) { Error::HttpFormat(e) },
+    )?
+    *response.headers_mut() = head.headers
+    if status != 101 {
+        return Err(HandshakeError::Failure(Error::Http(Box::new(response))))
+    }
+    if !websocket {
+        return Err(ProtocolError::MissingUpgradeWebSocketHeader.fail())
+    }
+    if !upgraded {
+        return Err(ProtocolError::MissingConnectionUpgradeHeader.fail())
+    }
+    if !same {
+        return Err(ProtocolError::SecWebSocketAcceptKeyMismatch.fail())
+    }
+    Ok((WebSocket::from_partially_read(stream, rest, Role::Client, None), response))
+}
