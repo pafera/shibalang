@@ -46,8 +46,11 @@ const IDLE: Duration = Duration::from_mins(10);
 /// on it and compiles in-process.
 const PROBE: Duration = Duration::from_millis(20);
 /// How long a client waits for a daemon it started to answer, and what
-/// `daemon start`/`stop` wait for too.
+/// `daemon stop` waits for too.
 const START: Duration = Duration::from_secs(10);
+/// How long `daemon start` waits for a daemon that is still running: on a busy
+/// machine it can be slow to answer, and nothing else does the work.
+const START_ASKED: Duration = Duration::from_mins(1);
 const MAX_REQUEST: u64 = 1 << 20;
 /// The default footprint budget, in MiB, over which the least recently
 /// used roots are dropped. One port root after `check --tests`, `build` and
@@ -365,13 +368,18 @@ fn start(root: Option<&Path>) -> Report {
             );
         }
     }
-    if let Err(why) = spawn() {
-        return Report::internal(format!("starting the daemon: {why}"));
-    }
+    let mut child = match spawn() {
+        Ok(child) => child,
+        Err(why) => return Report::internal(format!("starting the daemon: {why}")),
+    };
     let mut info = None;
-    let _ = wait_until(START, || {
+    // One that exits `USAGE` lost the lock to another daemon: wait for that one.
+    let _ = wait_until(START_ASKED, || {
         info = ping(root);
         info.is_some()
+            || child
+                .try_wait()
+                .is_ok_and(|done| done.is_some_and(|status| status.code() != Some(USAGE.into())))
     });
     match info {
         Some(info) => info_report(format!("started a daemon (pid {})", info["pid"]), info),
