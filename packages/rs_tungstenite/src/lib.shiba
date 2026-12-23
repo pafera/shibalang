@@ -8,4 +8,3 @@ pub use handshake::server::accept
 pub use handshake::server::accept_hdr
 pub use protocol::Message
 pub use protocol::WebSocket
-pub use rs_http as http
