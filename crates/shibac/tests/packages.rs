@@ -98,6 +98,7 @@ every_package!(
     natsort,
     pdf,
     regex,
+    rs_rand,
     sherpa,
     sqlite,
     term,
