@@ -139,7 +139,7 @@ The `W0008` idioms whose rewrite keeps behaviour are treated the same way (§11.
 | a block's `{` on the line after its `fn`/`if`/`else`/`while`/`for`/`loop`/`match`/`impl`/`trait`/`struct`/`enum` header | `{` at the end of the header's line |
 | a line starting with `.`, `&&` or `||` | the operator at the end of the previous line |
 | `"a \` newline `   b"` | `"a b"` (the line break and the next line's leading whitespace dropped) |
-| `impl Trait + '_`, `impl Trait + 'a` (also `impl 'a + Trait`) | `impl Trait`: it captures the lifetimes its value borrows |
+| `impl Trait + '_`, `impl Trait + 'a` (also `impl 'a + Trait`) | `impl Trait`: it captures the lifetimes its value borrows. `+ 'static` stays: it is the bound `Static` |
 | `pub(crate)`, `pub(super)` | `pub(package)` |
 | `crate::a::b`, `self::b`, `super::b` in a `use`, a type or an expression | the absolute path: `pkg::a::b` |
 | `mod name;` | nothing: a file is a module already |

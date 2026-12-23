@@ -1,9 +1,9 @@
 // A callee's `&'static U` owes `U: 'static`, as a `dyn` does:
 // the demand path of `well_formed` asks it, never assumes it.
 //
-// D, not S: shibalang drops `impl Trait + 'a` (W0006), so `rpit` below is
-// accepted where rustc gives E0310; the opaque captures `T`, and a caller that
-// needs it `'static` is refused (`rpit_caller`).
+// `impl Trait + 'static` is a bound, so `rpit` below is refused, as rustc
+// refuses it (E0310). `impl Trait + 'a` is dropped (W0006): the opaque
+// captures `T`.
 use std::fmt::Debug
 
 fn need<U: Debug>(_u: Option<&'static U>) {}
@@ -79,8 +79,8 @@ fn ret_call<T: Debug>(_x: T) {
 fn rpit<T: Debug>(x: T) -> impl Debug + 'static {
 //~ W0006 79:10
 //~ fix: 
-//~ W0006 79:41
-//~ fix: 
+//~ E0748 79:28
+// rustc: E0310.
     x
 }
 

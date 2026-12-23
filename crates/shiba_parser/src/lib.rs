@@ -2757,7 +2757,8 @@ impl<'a> Parser<'a> {
         (traits, lifetimes, unsized_)
     }
 
-    /// A trait, or `'static`, kept as a path spelled with its quote.
+    /// A trait, or `'static`, kept as a path spelled with its quote
+    /// ([`TraitRef::is_static`]).
     fn parse_bound_ref(&mut self) -> Option<TraitRef> {
         let token = self.peek_token();
         if self.at(TokenKind::Lifetime) && token_text(self.source, token) == "'static" {
@@ -3111,10 +3112,13 @@ impl<'a> Parser<'a> {
                 TypeKind::Dyn(traits, lifetime)
             } else {
                 // `impl Tr + 'a`: a lifetime bound is inferred (`impl_lifetime`).
+                // `'static` is the `Static` trait, as in a bound list.
                 let mut traits = Vec::new();
                 let mut sep = None;
                 loop {
-                    if self.at(TokenKind::Lifetime) {
+                    if self.at(TokenKind::Lifetime)
+                        && token_text(self.source, self.peek_token()) != "'static"
+                    {
                         let at = self.lo();
                         self.bump();
                         let lifetime = self.span_from(at);
@@ -3130,7 +3134,7 @@ impl<'a> Parser<'a> {
                             None => lifetime,
                         };
                         self.impl_lifetime(lifetime, cut);
-                    } else if let Some(tr) = self.parse_trait_ref() {
+                    } else if let Some(tr) = self.parse_bound_ref() {
                         traits.push(tr);
                     } else {
                         break;
@@ -3140,8 +3144,8 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                // `impl 'a` alone names no trait.
-                if traits.is_empty() {
+                // `impl 'a` or `impl 'static` alone names no trait.
+                if traits.iter().all(TraitRef::is_static) {
                     self.error_expected(TokenKind::TypeIdent);
                 }
                 TypeKind::Impl(traits)
