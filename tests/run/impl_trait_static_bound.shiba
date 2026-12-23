@@ -1,0 +1,19 @@
+//! stdout:
+//! spawned
+//! made 3
+use std::thread
+
+// `'static` on an `impl Trait` parameter is a bound, as it is on a named one.
+fn spawned(f: impl FnOnce() + Send + 'static) {
+    thread::spawn(f).join().unwrap()
+}
+
+fn counter(start: i32) -> impl Fn() -> i32 + Send + 'static {
+    move fn() -> i32 { start + 1 }
+}
+
+fn main() {
+    spawned(move fn() { println("spawned") })
+    let next = counter(2)
+    thread::spawn(move fn() { println("made {}", next()) }).join().unwrap()
+}

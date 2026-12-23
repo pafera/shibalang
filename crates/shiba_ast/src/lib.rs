@@ -254,6 +254,15 @@ pub struct TraitRef {
     pub bindings: Vec<TraitBinding>,
 }
 
+impl TraitRef {
+    /// Whether this is `'static`, which a bound list keeps as a path spelled
+    /// with its quote.
+    #[must_use]
+    pub fn is_static(&self) -> bool {
+        matches!(self.path.segments.as_slice(), [only] if only.name.as_str() == "'static")
+    }
+}
+
 /// One `Name = Type` binding inside a trait reference's arguments.
 #[derive(Debug, Clone, Serialize)]
 pub struct TraitBinding {
