@@ -1355,12 +1355,25 @@ fn cancel_later(
     )
 }
 
+/// How long a new thread takes to wake this one: a cancel's own hand-offs.
+fn plain_wake() -> Duration {
+    let (sender, receiver) = std::sync::mpsc::channel()
+    let start = Instant::now()
+    let waker = thread::spawn(move fn() { sender.send(()).unwrap() })
+    receiver.recv().unwrap()
+    let took = start.elapsed()
+    waker.join().unwrap()
+    took
+}
+
 /// Runs `ROUNDS` sends of `url` cancelled mid-phase, asserting each ends
-/// `Cancelled`, 95% within 50 ms of the cancel and all within 1 s (every
+/// `Cancelled`, 95% within 50 ms of the cancel plus twice what a plain thread
+/// wake takes on this machine right now, and all within 1 s (every
 /// limit is 5 s, so no timeout ended them; the margin is for a loaded
 /// machine's scheduler); the slowest.
 fn cancel_rounds(client: &Client, url: &str, server: Option<&Server>, in_body: bool) -> Duration {
     let mut took_all: Vec<Duration> = Vec::new()
+    let mut wakes: Vec<Duration> = Vec::new()
     for round in 0..ROUNDS {
         let token = CancelToken::new()
         let shared = match server {
@@ -1393,13 +1406,17 @@ fn cancel_rounds(client: &Client, url: &str, server: Option<&Server>, in_body: b
             Duration::from_millis(0)
         }
         took_all.push(took)
+        wakes.push(plain_wake())
     }
     took_all.sort()
     let p95 = took_all[ROUNDS * 95 / 100]
     let slowest = took_all[ROUNDS - 1]
+    wakes.sort()
+    let wake = wakes[ROUNDS * 95 / 100]
+    println("cancel p95 {p95:?}, max {slowest:?}; plain wake p95 {wake:?}")
     assert(
-        p95 < Duration::from_millis(50) && slowest < Duration::from_secs(1),
-        &format("cancel p95 {p95:?}, max {slowest:?}"),
+        p95 < Duration::from_millis(50) + wake * 2 && slowest < Duration::from_secs(1),
+        &format("cancel p95 {p95:?}, max {slowest:?}; plain wake p95 {wake:?}"),
     )
     slowest
 }
