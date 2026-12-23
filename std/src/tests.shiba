@@ -8005,3 +8005,35 @@ fn thread_builder_refuses_a_nul_in_the_name() {
     let handle = std::thread::Builder::new().name("a\0b".into()).spawn(move fn() {}).unwrap()
     handle.join().unwrap()
 }
+
+// Rust's lock results: `Err` holds the guard, and the lock stays poisoned.
+#[test]
+fn lock_results_report_poison_and_keep_the_guard() {
+    let lock = std::sync::Arc::new(std::sync::Mutex::new(1))
+    let shared = std::sync::Arc::new(std::sync::RwLock::new(1))
+    *lock.lock_result().unwrap() += 1
+    *shared.write_result().unwrap() += 1
+    assert_eq(*shared.read_result().unwrap(), 2)
+    let (mine, ours) = (lock.clone(), shared.clone())
+    let failed = std::thread::spawn(
+        move fn() {
+            let _a = mine.lock()
+            let _b = ours.write()
+            panic("poison")
+        },
+    ).join()
+    assert(failed.is_err())
+    assert(lock.lock_result().is_err())
+    let error = lock.lock_result().err().unwrap()
+    assert_eq(error.to_string(), "poisoned lock: another task failed inside")
+    let mut guard = error.into_inner()
+    assert_eq(*guard, 2)
+    *guard = 5
+    drop(guard)
+    // Every error above released the lock when it went.
+    let value = lock.lock_result().unwrap_or_else(fn(e) { e.into_inner() })
+    assert_eq(*value, 5)
+    assert(shared.read_result().is_err())
+    assert(shared.write_result().is_err())
+    assert(lock.is_poisoned() && shared.is_poisoned())
+}
