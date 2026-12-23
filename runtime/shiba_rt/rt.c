@@ -1005,6 +1005,17 @@ static void *small_orphans[SMALL_CLASSES];
 static pthread_mutex_t small_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t small_once = PTHREAD_ONCE_INIT;
 
+/// Leave a reserved region out of core dumps: one sent to a program holds
+/// every untouched page as zeros, tens of gigabytes here.
+static void no_dump(void *region, size_t span) {
+#ifdef MADV_DONTDUMP
+  madvise(region, span, MADV_DONTDUMP);
+#else
+  (void)region;
+  (void)span;
+#endif
+}
+
 static void small_init(void) {
   size_t span = (size_t)SMALL_CLASSES << SMALL_SLICE_SHIFT;
   void *region = mmap(NULL, span, PROT_READ | PROT_WRITE,
@@ -1012,6 +1023,7 @@ static void small_init(void) {
   if (region == MAP_FAILED) {
     return;
   }
+  no_dump(region, span);
   small_base = (uintptr_t)region;
   __atomic_store_n(&small_span, span, __ATOMIC_RELEASE);
 }
@@ -1167,6 +1179,7 @@ static void slot_init(void) {
     munmap(table, meta);
     return;
   }
+  no_dump(region, span + SLOT);
   slot_used = table;
   slot_clean = slot_used + SLOT_COUNT;
   slot_base = ((uintptr_t)region + SLOT - 1) & ~(SLOT - 1);
