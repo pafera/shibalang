@@ -1,0 +1,159 @@
+//! stdout:
+//! 3 3
+//! 0
+//! 8
+//! 5
+//! 5
+//! 5
+//! 6
+//! 9
+//! 9
+//! "own"
+//! 2
+//! exit: 0
+// A closure that reads through a `Deref` to a type with a `dyn` in a cell
+// borrows nothing of the iterator that calls it.
+use std::cell::Cell
+use std::cell::RefCell
+use std::fmt::Debug
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::Arc
+use std::sync::Mutex
+
+struct State<'a, T> { value: &'a T }
+
+impl<'a, T> Deref for State<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+struct Edit<'a, T> { value: &'a mut T }
+
+impl<'a, T> Deref for Edit<'a, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<'a, T> DerefMut for Edit<'a, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.value
+    }
+}
+
+struct App {
+    hook: Mutex<Box<dyn Fn(i32) -> i32 + Send>>
+    n: usize
+}
+
+impl App {
+    fn size(&self) -> usize {
+        self.n
+    }
+}
+
+struct Shown {
+    last: RefCell<Box<dyn Debug>>
+    n: usize
+}
+
+struct Slot {
+    hook: Cell<Option<Box<dyn Fn(&str) -> usize>>>
+    n: usize
+}
+
+struct Outer {
+    inner: Arc<App>
+    n: usize
+}
+
+struct Both<T> {
+    hook: Mutex<Box<dyn Fn(i32) -> i32 + Send>>
+    item: T
+}
+
+const NAMES: [&str; 2] = ["a", "bcd"]
+
+fn count(s: State<'_, App>) -> usize {
+    if NAMES.iter().any(fn(id) { s.n < id.len() }) {
+        return 0
+    }
+    s.n
+}
+
+fn method(s: State<'_, App>) -> usize {
+    if NAMES.iter().any(fn(id) { s.size() < id.len() }) {
+        return 0
+    }
+    s.size()
+}
+
+fn shown(s: State<'_, Shown>) -> usize {
+    if NAMES.iter().any(fn(id) { s.n < id.len() }) {
+        return 0
+    }
+    *s.last.borrow_mut() = Box::new(s.n)
+    println("{:?}", s.last.borrow())
+    s.n
+}
+
+fn slot(s: State<'_, Slot>) -> usize {
+    if NAMES.iter().any(fn(id) { s.n < id.len() }) {
+        return 0
+    }
+    s.hook.set(Some(Box::new(fn(t) { t.len() })))
+    s.n
+}
+
+fn nested(s: State<'_, Outer>) -> usize {
+    if NAMES.iter().any(fn(id) { s.inner.n + s.n < id.len() }) {
+        return 0
+    }
+    s.inner.n + s.n
+}
+
+fn generic<T>(s: State<'_, Both<T>>) -> usize where T: Copy + Into<usize> {
+    if NAMES.iter().any(fn(id) { s.item.into() < id.len() }) {
+        return 0
+    }
+    s.item.into()
+}
+
+fn edit(mut s: Edit<'_, App>) -> usize {
+    NAMES.iter().for_each(fn(id) { s.n += id.len() })
+    s.n += 1
+    s.n
+}
+
+fn stores(s: State<'_, Shown>) -> usize {
+    {
+        let names = vec!["own".to_string()]
+        names.iter().for_each(fn(name) { *s.last.borrow_mut() = Box::new(name.clone()) })
+    }
+    println("{:?}", s.last.borrow())
+    s.n
+}
+
+fn hook() -> Mutex<Box<dyn Fn(i32) -> i32 + Send>> {
+    Mutex::new(Box::new(fn(x) { x + 1 }))
+}
+
+fn main() {
+    let mut app = App { hook: hook(), n: 3 }
+    println("{} {}", count(State { value: &app }), method(State { value: &app }))
+    println("{}", count(State { value: &App { hook: hook(), n: 1 } }))
+    println("{}", edit(Edit { value: &mut app }))
+    {
+        let f = app.hook.lock()
+        println("{}", (*f)(4))
+    }
+    println("{}", shown(State { value: &Shown { last: RefCell::new(Box::new("x")), n: 5 } }))
+    println("{}", slot(State { value: &Slot { hook: Cell::new(None), n: 6 } }))
+    println("{}", nested(State { value: &Outer { inner: Arc::new(app), n: 1 } }))
+    println("{}", generic(State { value: &Both { hook: hook(), item: 9usize } }))
+    println("{}", stores(State { value: &Shown { last: RefCell::new(Box::new(0)), n: 2 } }))
+}
