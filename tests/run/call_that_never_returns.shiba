@@ -1,0 +1,70 @@
+//! stdout:
+//! 2
+//! 3
+//! 5
+//! 7
+//! exit: 0
+// What a call of type `!` takes is not moved on the path that does not make it.
+struct Quit { code: i32 }
+
+impl Quit {
+    fn end(&self, why: String) -> ! {
+        panic(&format("{why} {}", self.code))
+    }
+}
+
+fn stop(why: String) -> ! {
+    panic(&format("{why}"))
+}
+
+fn plain(text: String, bad: bool) -> usize {
+    if bad {
+        stop(text)
+    }
+    text.len()
+}
+
+fn method(text: String, bad: bool, quit: &Quit) -> usize {
+    if bad {
+        quit.end(text)
+    }
+    text.len()
+}
+
+fn pointer(text: String, bad: bool, end: fn(String) -> !) -> usize {
+    if bad {
+        end(text)
+    }
+    text.len()
+}
+
+fn arm(text: String, n: Option<usize>) -> usize {
+    let Some(more) = n else {
+        stop(text)
+    }
+    let n = match n {
+        Some(0) => 1
+        Some(n) => n
+        None => stop(text)
+    }
+    text.len() + n + more
+}
+
+// A type that only the use of a call tells is the `()` its block has to have.
+fn any<T>() -> T {
+    panic("any")
+}
+
+fn unit(bad: bool) {
+    if bad {
+        any()
+    }
+}
+
+fn main() {
+    println("{}", plain("ab".to_string(), false))
+    println("{}", method("abc".to_string(), false, &Quit { code: 1 }))
+    println("{}", pointer("abcde".to_string(), false, stop))
+    println("{}", arm("abc".to_string(), Some(2)))
+    unit(false)
+}

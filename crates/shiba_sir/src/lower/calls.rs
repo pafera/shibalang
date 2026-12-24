@@ -11,6 +11,7 @@ impl Lowerer<'_, '_> {
     // ---- calls ------------------------------------------------------------
 
     pub(super) fn call(&mut self, func: Operand, args: Vec<Operand>, dest: Place) {
+        let ends = self.never_returns(&func, &dest);
         let next = self.new_block();
         self.terminate(Terminator::Call {
             func,
@@ -19,6 +20,23 @@ impl Lowerer<'_, '_> {
             next,
         });
         self.start(next);
+        if ends {
+            // What follows is on no path, as after a `return`.
+            self.terminate(Terminator::Unreachable);
+        }
+    }
+
+    /// Whether a call of `func` has the type `!`.
+    fn never_returns(&self, func: &Operand, dest: &Place) -> bool {
+        let never = |ty: Ty| matches!(self.tcx().kind(ty), TyKind::Never);
+        let output = match func {
+            Operand::Const(Const {
+                kind: ConstKind::FnItem(def, _),
+                ..
+            }) => self.ctxt.fn_sig(*def).map(|sig| sig.output),
+            _ => None,
+        };
+        output.is_some_and(never) || never(dest.ty(&self.body, self.ctxt))
     }
 
     /// A tuple-variant constructor used as a call, which builds the value

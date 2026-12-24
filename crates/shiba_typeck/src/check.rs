@@ -384,7 +384,8 @@ struct Checker<'a, 'pkg> {
     negations: Vec<(Ty, Span)>,
     /// The `Ok` types of `?` operands, which default to `()` (`Err(e)?`),
     /// and the return types of closures whose bodies diverge, which default
-    /// to `()` as Rust's never-type fallback does (`|| panic!()`).
+    /// to `()` as Rust's never-type fallback does (`|| panic!()`). Also
+    /// the types of calls that end a block with no value (`if c { any() }`).
     try_oks: Vec<Ty>,
     /// The `Box<dyn Fn…>` the closure about to be checked is boxed into.
     boxed_closure: Option<Ty>,

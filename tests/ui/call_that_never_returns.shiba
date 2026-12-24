@@ -1,0 +1,19 @@
+// A call that may return still moves what it takes, and one of type `!` does
+// on its own path.
+fn stop(why: String) -> ! { panic("{why}") }
+
+fn maybe(why: String) { println("{why}") }
+
+fn returns(text: String, bad: bool) -> usize {
+    if bad {
+        maybe(text)
+    }
+    text.len()
+}
+
+fn twice(text: String) -> usize {
+    drop(text)
+    stop(text)
+}
+
+fn main() {}
