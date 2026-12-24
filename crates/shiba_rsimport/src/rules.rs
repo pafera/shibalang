@@ -44,7 +44,7 @@ pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static 
     let passes: [&Pass<'_>; 9] = [
         &foreign::rewrite,
         &forms::items,
-        &forms::patterns,
+        &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),
         &|text, file, edits, out| names(text, file, crates, edits, out),
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),

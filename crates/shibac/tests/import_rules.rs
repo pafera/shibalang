@@ -938,6 +938,39 @@ fn main() {
 }
 
 #[test]
+fn file_times_are_results() {
+    same(
+        r#"
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+fn age(path: &str) -> std::io::Result<Duration> {
+    let m = std::fs::metadata(path)?;
+    let when = m.modified()?;
+    if let Ok(age) = when.elapsed() {
+        return Ok(age);
+    }
+    Ok(Duration::ZERO)
+}
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_str().unwrap();
+    println!("{}", age(exe).unwrap().as_secs() < 86_400 * 365);
+    println!("{}", age("/no/such/file").is_err());
+    let m = std::fs::metadata(exe).unwrap();
+    let old = m.modified().unwrap().elapsed().ok().map(|d| d.as_secs() < 1 << 40);
+    println!("{old:?} {}", m.accessed().is_ok());
+    println!("{}", m.created().is_ok() || m.created().is_err());
+    let later = SystemTime::now() + Duration::from_secs(60);
+    println!("{} {}", later.elapsed().is_err(), UNIX_EPOCH.duration_since(later).is_err());
+    match later.duration_since(UNIX_EPOCH) {
+        Ok(d) => println!("{}", d.as_secs() > 1_000_000),
+        Err(_) => println!("before"),
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn syntax_that_shiba_lacks_is_written_another_way() {
     same(
         r##"

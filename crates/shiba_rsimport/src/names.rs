@@ -239,6 +239,8 @@ pub struct Crate {
     pub crates: BTreeMap<String, String>,
     /// The outside crates that need another name: shiba keeps theirs.
     pub renamed: BTreeMap<String, String>,
+    /// The functions and methods of its own.
+    pub functions: BTreeSet<String>,
     /// Every name a path of the crate starts with, or a `use` brings in.
     pub heads: BTreeSet<String>,
     /// The types, traits, modules and aliases it defines.
@@ -339,6 +341,7 @@ impl<'ast> Visit<'ast> for Typed<'_> {
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        self.0.functions.insert(signature.ident.to_string());
         self.add(&signature.ident, &signature.output);
         visit::visit_signature(self, signature);
     }

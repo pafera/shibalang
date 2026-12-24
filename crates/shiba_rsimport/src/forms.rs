@@ -9,7 +9,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token, Type};
 
 use crate::edits::Edits;
-use crate::names;
+use crate::names::{self, Crate};
 use crate::rules::{count, range, Rewritten};
 
 const RULE: &str = "R19 syntax forms";
@@ -20,8 +20,20 @@ pub fn items(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritte
     Items { text, edits, out }.visit_file(file);
 }
 
-pub fn patterns(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
-    Patterns { text, edits, out }.visit_file(file);
+pub fn patterns(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    edits: &mut Edits,
+    out: &mut Rewritten,
+) {
+    Patterns {
+        text,
+        crates,
+        edits,
+        out,
+    }
+    .visit_file(file);
 }
 
 struct Items<'a> {
@@ -222,21 +234,61 @@ impl<'ast> Visit<'ast> for Items<'_> {
 
 struct Patterns<'a> {
     text: &'a str,
+    crates: &'a Crate,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
 
 impl Patterns<'_> {
-    /// `X.strip_prefix(y)` used as a `Result`, so a path's: here an
-    /// `Option` of a `&str`.
-    fn stripped(&mut self, value: &Expr) {
-        if matches!(value, Expr::MethodCall(call)
-            if call.method == "strip_prefix" && call.args.len() == 1)
-        {
-            self.edits
-                .after(range(value).end, ".map(std::path::Path::new).ok_or(())");
-            count(&mut self.out.counts, RULE, 1);
+    /// A call used as a `Result`, so a path's `strip_prefix` or a
+    /// `SystemTime`'s method: here each gives an `Option`, or is not there.
+    fn result(&mut self, value: &Expr) {
+        let Expr::MethodCall(call) = value else {
+            return;
+        };
+        let name = call.method.to_string();
+        let end = range(value).end;
+        match (name.as_str(), call.args.len()) {
+            ("strip_prefix", 1) => self
+                .edits
+                .after(end, ".map(std::path::Path::new).ok_or(())"),
+            ("duration_since", 1) if self.outside(&name) => self.edits.after(end, ".ok_or(())"),
+            ("elapsed", 0) if self.outside(&name) => {
+                let now = "std::time::SystemTime::now().duration_since_epoch().checked_sub(";
+                self.edits.before(range(value).start, now);
+                let method = range(&call.method).start..end;
+                self.edits
+                    .replace(method, "duration_since_epoch()).ok_or(())");
+            }
+            _ => return,
         }
+        count(&mut self.out.counts, RULE, 1);
+    }
+
+    /// Whether no function of the crate has that name.
+    fn outside(&self, name: &str) -> bool {
+        !self.crates.functions.contains(name)
+    }
+
+    /// The times of a file's `Metadata`, which cannot fail here.
+    fn time(&mut self, call: &syn::ExprMethodCall) {
+        let name = call.method.to_string();
+        if !call.args.is_empty() || !self.outside(&name) {
+            return;
+        }
+        let place = range(call);
+        match name.as_str() {
+            "modified" | "accessed" => {
+                self.edits.before(place.start, "Ok::<_, std::io::Error>(");
+                self.edits.after(place.end, ")");
+            }
+            "created" => self.edits.after(
+                place.end,
+                ".ok_or(std::io::Error::from(std::io::ErrorKind::Unsupported))",
+            ),
+            _ => return,
+        }
+        count(&mut self.out.counts, RULE, 1);
     }
 
     /// A struct with fields under one `cfg`: the whole of it twice, since
@@ -311,21 +363,21 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
 
     fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
         if is_ok_of(&test.pat) {
-            self.stripped(&test.expr);
+            self.result(&test.expr);
         }
         visit::visit_expr_let(self, test);
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
-            self.stripped(&init.expr);
+            self.result(&init.expr);
         }
         visit::visit_local(self, local);
     }
 
     fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
         if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
-            self.stripped(&choice.expr);
+            self.result(&choice.expr);
         }
         visit::visit_expr_match(self, choice);
     }
@@ -335,8 +387,9 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
             call.method.to_string().as_str(),
             "ok" | "map_err" | "is_ok" | "is_err"
         ) {
-            self.stripped(&call.receiver);
+            self.result(&call.receiver);
         }
+        self.time(call);
         visit::visit_expr_method_call(self, call);
     }
 
