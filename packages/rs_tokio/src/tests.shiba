@@ -1105,3 +1105,31 @@ fn the_value_of_a_task_nobody_waits_for_may_wait_when_dropped() {
     assert_eq(got, want.to_vec())
     other.wait_task().unwrap()
 }
+
+struct Told { told: Arc<AtomicUsize> }
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.told.fetch_add(1)
+    }
+}
+
+#[test]
+fn what_on_is_given_lives_to_the_end_of_the_statement() {
+    let told = Arc::new(AtomicUsize::new(0))
+    let made = fn() { Told { told: told.clone() } }
+    match time::timeout(
+        Duration::from_secs(5),
+        pkg::on(
+            (&made(), 2),
+            move fn(item) {
+                let (a, b) = item
+                a.told.load() + b
+            },
+        ),
+    ) {
+        Ok(n) => assert_eq((n, told.load()), (2, 0))
+        Err(_) => panic("late")
+    }
+    assert_eq(told.load(), 1)
+}

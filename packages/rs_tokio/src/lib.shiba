@@ -10,7 +10,7 @@ pub use kept::task_scope
 pub use macros::*
 pub use task::spawn
 pub use wait::WaitTask
-pub use wait::once
+pub use wait::{on, once}
 
 /// Wait forever, or until the task, `timeout` or `select` around it ends.
 pub fn pending<T>() -> T {
