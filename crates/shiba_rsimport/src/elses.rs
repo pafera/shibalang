@@ -511,6 +511,27 @@ fn json_values(tokens: TokenStream, inside: bool, found: &mut Vec<Expr>) {
     }
 }
 
+/// `value` without the `?` and `unwrap` that hand it on.
+fn given(value: &Expr) -> &Expr {
+    match value {
+        Expr::Try(value) => given(bare(&value.expr)),
+        Expr::MethodCall(call) if call.method == "unwrap" || call.method == "expect" => {
+            given(bare(&call.receiver))
+        }
+        value => value,
+    }
+}
+
+/// The fields or elements that `value` is written with.
+fn parts(value: &Expr) -> Box<dyn Iterator<Item = &Expr> + '_> {
+    match value {
+        Expr::Struct(value) => Box::new(value.fields.iter().map(|field| &field.expr)),
+        Expr::Tuple(value) => Box::new(value.elems.iter()),
+        Expr::Array(value) => Box::new(value.elems.iter()),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
 /// Whether making `value` calls anything.
 fn runs(value: &Expr) -> bool {
     struct Runs(bool);
@@ -576,31 +597,29 @@ impl Early<'_> {
     /// shiba also what making it leaves.
     fn extended(&mut self, value: &Expr) {
         match bare(value) {
-            Expr::Reference(borrow) => {
-                let on = bare(&borrow.expr);
-                if matches!(
-                    on,
-                    Expr::Binary(_)
-                        | Expr::Call(_)
-                        | Expr::Cast(_)
-                        | Expr::Macro(_)
-                        | Expr::Match(_)
-                        | Expr::MethodCall(_)
-                ) && keeps(on, self.crates)
-                {
-                    let place = range(on);
-                    self.borrowed.insert((place.start, place.end));
-                }
-                self.extended(on);
-            }
-            Expr::Struct(value) => {
-                for field in &value.fields {
-                    self.extended(&field.expr);
-                }
-            }
-            Expr::Tuple(parts) => parts.elems.iter().for_each(|part| self.extended(part)),
-            Expr::Array(parts) => parts.elems.iter().for_each(|part| self.extended(part)),
+            Expr::Reference(borrow) => self.lent(root(&borrow.expr)),
             Expr::Cast(value) => self.extended(&value.expr),
+            // `Some(&e)`
+            Expr::Call(call) if called(call).is_some_and(|name| !is_name(name)) => {
+                call.args.iter().for_each(|given| self.extended(given));
+            }
+            value => parts(value).for_each(|part| self.extended(part)),
+        }
+    }
+
+    /// Note `value`, which is borrowed, or its parts.
+    fn lent(&mut self, value: &Expr) {
+        match bare(value) {
+            value @ (Expr::Reference(_) | Expr::Path(_) | Expr::Lit(_)) => self.extended(value),
+            value @ (Expr::Struct(_) | Expr::Tuple(_) | Expr::Array(_)) => {
+                parts(value).for_each(|part| self.lent(part));
+            }
+            // They let go of theirs.
+            Expr::Block(_) | Expr::Unsafe(_) | Expr::If(_) | Expr::Closure(_) => {}
+            value if keeps(given(value), self.crates) => {
+                let place = range(value);
+                self.borrowed.insert((place.start, place.end));
+            }
             _ => {}
         }
     }
@@ -909,6 +928,22 @@ mod tests {
                 "let a = S { b: &({ let made = n().c(); made }) };".into(),
             ),
             ("let a = &m.lock().unwrap().b;".into(), String::new()),
+            (
+                "let a = &m.lock().unwrap().b.clone()?;".into(),
+                "let a = &({ let made = m.lock().unwrap().b.clone()?; made });".into(),
+            ),
+            (
+                "let a = &m.lock().unwrap().clone().b[..1];".into(),
+                "let a = &({ let made = m.lock().unwrap().clone(); made }).b[..1];".into(),
+            ),
+            (
+                "let a = &S { b: n().len() };".into(),
+                "let a = &S { b: ({ let made = n().len(); made }) };".into(),
+            ),
+            (
+                "let a = Some(&n().c());".into(),
+                "let a = Some(&({ let made = n().c(); made }));".into(),
+            ),
             (
                 "let a = &(n().len() + 1);".into(),
                 "let a = &(({ let made = n().len() + 1; made }));".into(),
