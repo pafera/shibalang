@@ -26,6 +26,9 @@ struct Json {
     rename_all: Option<Rule>,
     /// `Some(None)` for `default`, `Some(Some(path))` for `default = "path"`.
     default: Option<Option<String>>,
+    /// Whether a missing member is that field of the struct's own default: the
+    /// container's `default`, which no `default` of the field replaces.
+    whole: bool,
     skip: bool,
     skip_if_none: bool,
     /// The fn whose `true` for `&field` leaves the member out.
@@ -774,7 +777,7 @@ fn target<'a>(item: &'a Item, sink: &mut ErrorSink) -> Option<Target<'a>> {
     };
     let (params, declared) = (wrap(all), wrap(declared));
     let container_lenient = json.lenient;
-    let container_default = json.default.clone();
+    let container_default = json.default.is_some();
     let variants = variants
         .into_iter()
         .map(|(name, shape, fields, json, default)| VariantRef {
@@ -788,13 +791,8 @@ fn target<'a>(item: &'a Item, sink: &mut ErrorSink) -> Option<Target<'a>> {
                         // A struct's `lenient` covers fields not flattened nor given `error`.
                         field.lenient |=
                             container_lenient && !field.flatten && field.error.is_none();
-                        // serde container `default`: every uncovered field
-                        // falls back to `Default::default()`.
-                        if field.default.is_none() && !field.flatten {
-                            if let Some(d) = &container_default {
-                                field.default = Some(d.clone());
-                            }
-                        }
+                        field.whole =
+                            container_default && field.default.is_none() && !field.flatten;
                         field
                     })
                 })
@@ -1804,7 +1802,17 @@ fn object_binding(out: &mut Out) {
 
 /// Whether a missing member makes the field `Default::default()`.
 fn missing_is_default(field: &FieldRef) -> bool {
-    matches!(field.json.default, Some(None)) || is_option(field.ty)
+    matches!(field.json.default, Some(None)) || (is_option(field.ty) && !field.json.whole)
+}
+
+/// What a missing member makes the field, unless it is the default of its type:
+/// a call of the function it names, or its place in the struct's own default.
+fn own_default(field: &FieldRef) -> Option<String> {
+    match &field.json.default {
+        Some(Some(path)) => Some(format!("{path}()")),
+        None if field.json.whole => Some(format!("__json_default.{}", field.suffix)),
+        _ => None,
+    }
 }
 
 /// Read one named field of `source` into `f<index>`, then run its `check`.
@@ -1831,10 +1839,8 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
     }
     if field.json.skip {
         // serde's `skip`: the member is never read.
-        let value = match &field.json.default {
-            Some(Some(path)) => format!("{path}()"),
-            _ => "std::default::Default::default()".to_string(),
-        };
+        let value = own_default(field)
+            .unwrap_or_else(|| "std::default::Default::default()".to_string());
         out.line(&format!("let {var} = {value}"));
         return;
     }
@@ -1849,8 +1855,8 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
         return;
     }
     if let Some((module, _)) = &field.json.with {
-        let missing = match &field.json.default {
-            Some(Some(path)) => format!("{path}()"),
+        let missing = match own_default(field) {
+            Some(value) => value,
             _ if missing_is_default(field) => "std::default::Default::default()".to_string(),
             _ => format!(
                 "return std::result::Result::Err(std::json::JsonError::of(\"missing field `{name}`\"))"
@@ -1877,7 +1883,7 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
         out.line("}");
         return;
     }
-    if let Some(Some(path)) = &field.json.default {
+    if let Some(value) = own_default(field) {
         out.line(&format!(
             "let {var} = match std::json::read_field({args})? {{"
         ));
@@ -1885,7 +1891,7 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
         out.line("found");
         out.line("}");
         out.line("std::option::Option::None => {");
-        out.line(&format!("{path}()"));
+        out.line(&value);
         out.line("}");
         out.line("}");
     } else if missing_is_default(field) {
@@ -1900,8 +1906,8 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
 /// A `lenient` or `error` field's read: a missing member gives the default or
 /// the error, a mistyped one the default (`lenient`) or the error.
 fn lenient_read(out: &mut Out, field: &FieldRef, var: &str, args: &str) {
-    let default = match &field.json.default {
-        Some(Some(path)) => Some(format!("{path}()")),
+    let default = match own_default(field) {
+        Some(value) => Some(value),
         _ if field.json.lenient || missing_is_default(field) => {
             Some("std::default::Default::default()".to_string())
         }
@@ -2101,6 +2107,10 @@ fn deserialize_struct(out: &mut Out, target: &Target) {
     } else {
         object_binding(out);
         unknown_check(out, target, variant);
+        if let Some(path) = &target.json.default {
+            let path = path.as_deref().unwrap_or("std::default::Default::default");
+            out.line(&format!("let __json_default: Self = {path}()"));
+        }
         field_values(out, target, variant, "value")
     };
     out.line(&format!(
