@@ -1,6 +1,8 @@
+use std::fs
 use std::io::Cursor
 use std::io::Read
 use std::io::Write
+use std::path::PathBuf
 
 use pkg::CompressionMethod
 use pkg::ZipArchive
@@ -21,7 +23,10 @@ fn an_archive_reads_back() {
     let bytes = writer.finish().unwrap().into_inner()
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap()
     assert_eq(archive.len(), 2)
-    assert_eq(archive.file_names().collect::<Vec<String>>().join(" ").as_str(), "a/text.txt raw")
+    let names: Vec<String> = archive.file_names().map(
+        fn(name) { name.unwrap().into_owned() },
+    ).collect()
+    assert_eq(names.join(" ").as_str(), "a/text.txt raw")
     let mut file = archive.by_name("a/text.txt").unwrap()
     let mut read = String::new()
     file.read_to_string(&mut read).unwrap()
@@ -30,7 +35,7 @@ fn an_archive_reads_back() {
     let mut read = String::new()
     raw.read_to_string(&mut read).unwrap()
     assert_eq(read.as_str(), "one two")
-    assert(raw.name() == "raw" && raw.is_file())
+    assert(raw.name().unwrap() == "raw" && raw.is_file())
     assert(
         match archive.by_name("none") {
             Err(ZipError::FileNotFound) => {
@@ -57,4 +62,124 @@ fn what_is_no_archive_is_an_error() {
     )
     let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()))
     assert(writer.write_all(b"before any entry").is_err())
+}
+
+/// Entries' names and texts as an archive.
+fn archive_of(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()))
+    for (name, text) in entries {
+        writer.start_file(*name, SimpleFileOptions::default()).unwrap()
+        writer.write_all(text.as_bytes()).unwrap()
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// As one with Unix modes: its entries' external attributes, set to `mode`.
+fn with_mode(archive: Vec<u8>, mode: u32) -> Vec<u8> {
+    let mut bytes = archive
+    for at in 0..bytes.len() - 46 {
+        if bytes[at..].starts_with(b"PK\x01\x02") {
+            // Made on Unix.
+            bytes[at + 5] = 3
+            bytes[at + 40] = (mode & 255) as u8
+            bytes[at + 41] = (mode >> 8) as u8
+        }
+    }
+    bytes
+}
+
+/// A new directory, removed at the end.
+struct Scratch(PathBuf)
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format("rs_zip_{name}_{}", std::process::id()))
+        fs::create_dir_all(&dir).unwrap()
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0)
+    }
+}
+
+fn unpack(bytes: Vec<u8>, to: &PathBuf) -> Result<(), String> {
+    ZipArchive::new(Cursor::new(bytes)).unwrap().extract(to).map_err(fn(e) { e.to_string() })
+}
+
+#[test]
+fn an_archive_unpacks() {
+    let dir = Scratch::new("unpacks")
+    let to = dir.0.join("new/target")
+    let bytes = archive_of(
+        &[
+            ("top.txt", "1"),
+            ("a/b/c.txt", "2"),
+            ("a/b/../d.txt", "3"),
+            ("/abs.txt", "4"),
+            ("w\\x.txt", "5"),
+            ("empty/", ""),
+            ("top.txt", "6"),
+        ],
+    )
+    unpack(bytes.clone(), &to).unwrap()
+    let read = fn(name: &str) { fs::read_to_string(to.join(name)).unwrap() }
+    assert_eq(
+        read("top.txt") +
+            &read("a/b/c.txt") +
+            &read("a/d.txt") +
+            &read("abs.txt") +
+            &read("w/x.txt"),
+        "62345",
+    )
+    assert(to.join("empty").is_dir())
+    // Again over what is there, also with modes.
+    unpack(with_mode(bytes, 0o100440), &to).unwrap()
+    assert_eq(read("top.txt"), "6")
+    assert_eq(fs::metadata(to.join("a/b/c.txt")).unwrap().mode() & 0o777, 0o440)
+}
+
+#[test]
+fn an_archive_cannot_lead_out() {
+    let dir = Scratch::new("lead_out")
+    let to = dir.0.join("to")
+    for name in ["../out", "a/../../out", "..\\out", "c:/../out", "a/..", "."] {
+        let bytes = archive_of(&[(name, "x")])
+        let mut archive = ZipArchive::new(Cursor::new(bytes.clone())).unwrap()
+        let up = name != "a/.." && name != "."
+        assert_eq(archive.by_index_raw(0).unwrap().enclosed_name().is_none(), up)
+        assert_eq(unpack(bytes, &to).unwrap_err(), "invalid Zip archive: Invalid file path")
+    }
+    assert(!dir.0.join("out").exists())
+    // Links that are there already: to a file, and to a directory.
+    fs::write(dir.0.join("file"), "kept").unwrap()
+    fs::create_dir(dir.0.join("dir")).unwrap()
+    fs::symlink("../file", to.join("file")).unwrap()
+    fs::symlink("../dir", to.join("dir")).unwrap()
+    fs::symlink("../made", to.join("dangling")).unwrap()
+    for name in ["file", "dir/x", "dangling", "dir/", "dangling/x"] {
+        let e = unpack(archive_of(&[(name, "x")]), &to).unwrap_err()
+        assert_eq(e, "invalid Zip archive: a path goes through a symbolic link", name)
+    }
+    assert_eq(fs::read_to_string(dir.0.join("file")).unwrap(), "kept")
+    assert(!dir.0.join("dir/x").exists() && !dir.0.join("made").exists())
+    let link = with_mode(archive_of(&[("link", "/etc")]), 0o120777)
+    let mut archive = ZipArchive::new(Cursor::new(link.clone())).unwrap()
+    let entry = archive.by_index(0).unwrap()
+    assert(entry.is_symlink() && !entry.is_file() && entry.unix_mode() == Some(0o120777))
+    assert(unpack(link, &to).unwrap_err().contains("symbolic link"))
+    assert(!to.join("link").is_symlink())
+}
+
+#[test]
+fn a_raw_entry_is_what_is_stored() {
+    let text = "abc".repeat(1000)
+    let mut archive = ZipArchive::new(Cursor::new(archive_of(&[("t", &text)]))).unwrap()
+    let mut raw = archive.by_index_raw(0).unwrap()
+    let mut bytes = Vec::new()
+    raw.read_to_end(&mut bytes).unwrap()
+    assert(bytes.len() as u64 == raw.compressed_size() && bytes.len() < 100 && raw.size() == 3000)
+    assert(archive.by_index_raw(1).is_err())
 }

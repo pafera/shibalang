@@ -384,11 +384,10 @@ struct Checker<'a, 'pkg> {
     negations: Vec<(Ty, Span)>,
     /// The `Ok` types of `?` operands, which default to `()` (`Err(e)?`),
     /// and the return types of closures whose bodies diverge, which default
-    /// to `()` as Rust's never-type fallback does (`|| panic!()`).
-    try_oks: Vec<Ty>,
-    /// The types of calls that end a block with no value (`if c { any() }`),
-    /// which are `()` if not even a literal's default decides them.
-    lone_calls: Vec<Ty>,
+    /// to `()` as Rust's never-type fallback does (`|| panic!()`). Also the
+    /// types of calls that end a block with no value (`if c { any() }`). A
+    /// literal's default may decide one first.
+    open_units: Vec<Ty>,
     /// The `Box<dyn Fn…>` the closure about to be checked is boxed into.
     boxed_closure: Option<Ty>,
     /// Matches on a type with a literal variable left, checked after defaults.
@@ -858,8 +857,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             closure_redundant: rustc_hash::FxHashMap::default(),
             tail_closures: Vec::new(),
             negations: Vec::new(),
-            try_oks: Vec::new(),
-            lone_calls: Vec::new(),
+            open_units: Vec::new(),
             boxed_closure: None,
             open_matches: Vec::new(),
             casts: Vec::new(),
@@ -925,8 +923,6 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.bind_associated_obligations();
         // `Item = F` may have said what `F: FnOnce() -> T` is about.
         self.match_fn_bounds(true);
-        let oks = std::mem::take(&mut self.try_oks);
-        self.default_to_unit(oks);
         // rustc checks casts before the literal fallback.
         self.open_ref_casts();
         self.solve_literal_bounds();
@@ -938,8 +934,13 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             self.solve_open_selves();
             self.bind_associated_obligations();
         }
-        let calls = std::mem::take(&mut self.lone_calls);
-        if self.default_to_unit(calls) {
+        if self.extend_by_value() {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            self.bind_associated_obligations();
+        }
+        let open = std::mem::take(&mut self.open_units);
+        if self.default_to_unit(open) {
             self.solve_open_bounds();
             self.solve_open_selves();
             self.bind_associated_obligations();
@@ -1630,14 +1631,19 @@ fn cond_value(part: &CondPart) -> &HirExpr {
     value
 }
 
+/// What an expression writes: itself if there are no patterns, else as the
+/// value they are matched with.
+type Writes<'w, T> = &'w dyn Fn(&HirExpr, &[&HirPat]) -> T;
+
 /// Whether the closure body assigns to a local it did not bind.
-fn mutates_upvar(pkg: &Package, block: &HirBlock, writes: &dyn Fn(&HirExpr) -> bool) -> bool {
-    fn walk(pkg: &Package, expr: &HirExpr, writes: &dyn Fn(&HirExpr) -> bool) -> bool {
-        if writes(expr) {
+fn mutates_upvar(pkg: &Package, block: &HirBlock, writes: Writes<'_, bool>) -> bool {
+    fn walk(pkg: &Package, expr: &HirExpr, writes: Writes<'_, bool>) -> bool {
+        if writes(expr, &[]) {
             return true;
         }
         let walk = |expr: &HirExpr| walk(pkg, expr, writes);
         let walk_block = |block: &HirBlock| walk_block(pkg, block, writes);
+        let part = |part: &CondPart| walk(cond_value(part)) || matched(part, writes);
         match &expr.kind {
             ExprKind::Assign(_, lhs, rhs) => walk(lhs) || walk(rhs),
             ExprKind::Unary(_, inner)
@@ -1658,18 +1664,21 @@ fn mutates_upvar(pkg: &Package, block: &HirBlock, writes: &dyn Fn(&HirExpr) -> b
                 walk(cond) || walk_block(then) || otherwise.as_ref().is_some_and(|expr| walk(expr))
             }
             ExprKind::Match(scrutinee, arms) => {
-                walk(scrutinee) || arms.iter().any(|arm| walk_block(&arm.body))
+                let pats: Vec<&HirPat> = arms.iter().map(|arm| &arm.pat).collect();
+                writes(scrutinee, &pats)
+                    || walk(scrutinee)
+                    || arms.iter().any(|arm| {
+                        arm.guard.as_ref().is_some_and(|guard| walk(guard)) || walk_block(&arm.body)
+                    })
             }
             ExprKind::Loop(_, block) | ExprKind::Unsafe(block) => walk_block(block),
             ExprKind::While(_, cond, block) => walk(cond) || walk_block(block),
             ExprKind::IfChain(parts, then, otherwise) => {
-                parts.iter().any(|part| walk(cond_value(part)))
+                parts.iter().any(part)
                     || walk_block(then)
                     || otherwise.as_ref().is_some_and(|expr| walk(expr))
             }
-            ExprKind::WhileChain(_, parts, block) => {
-                parts.iter().any(|part| walk(cond_value(part))) || walk_block(block)
-            }
+            ExprKind::WhileChain(_, parts, block) => parts.iter().any(part) || walk_block(block),
             ExprKind::For(_, _, iter, block) => walk(iter) || walk_block(block),
             // `writes` judges a nested closure by its captures.
             ExprKind::Closure(..) => false,
@@ -1688,13 +1697,19 @@ fn mutates_upvar(pkg: &Package, block: &HirBlock, writes: &dyn Fn(&HirExpr) -> b
         }
     }
 
-    fn walk_block(pkg: &Package, block: &HirBlock, writes: &dyn Fn(&HirExpr) -> bool) -> bool {
+    fn walk_block(pkg: &Package, block: &HirBlock, writes: Writes<'_, bool>) -> bool {
         let walk = |expr: &HirExpr| walk(pkg, expr, writes);
         block.stmts.iter().any(|stmt| match &stmt.kind {
-            StmtKind::Let(_, _, init) => init.as_ref().is_some_and(walk),
+            StmtKind::Let(pat, _, init) => {
+                (init.as_ref()).is_some_and(|init| writes(init, &[pat]) || walk(init))
+            }
             StmtKind::Expr(expr) => walk(expr),
             StmtKind::Item(_) => false,
         }) || block.tail.as_ref().is_some_and(|tail| walk(tail))
+    }
+
+    fn matched(part: &CondPart, writes: Writes<'_, bool>) -> bool {
+        matches!(part, CondPart::Let(pat, value) if writes(value, &[pat]))
     }
 
     walk_block(pkg, block, writes)
@@ -1705,19 +1720,24 @@ fn mutates_upvar(pkg: &Package, block: &HirBlock, writes: &dyn Fn(&HirExpr) -> b
 fn writes_upvar(
     pkg: &Package,
     block: &HirBlock,
-    write: &dyn Fn(&HirExpr) -> Option<(CapturePlace, Span)>,
+    write: Writes<'_, Option<(CapturePlace, Span)>>,
 ) -> Vec<(CapturePlace, Span)> {
-    fn walk(
-        pkg: &Package,
-        expr: &HirExpr,
-        write: &dyn Fn(&HirExpr) -> Option<(CapturePlace, Span)>,
-        out: &mut Vec<(CapturePlace, Span)>,
-    ) {
-        if let Some(found) = write(expr) {
+    /// Keep the first write of each place.
+    fn note(found: Option<(CapturePlace, Span)>, out: &mut Vec<(CapturePlace, Span)>) {
+        if let Some(found) = found {
             if !out.iter().any(|(place, _)| *place == found.0) {
                 out.push(found);
             }
         }
+    }
+
+    fn walk(
+        pkg: &Package,
+        expr: &HirExpr,
+        write: Writes<'_, Option<(CapturePlace, Span)>>,
+        out: &mut Vec<(CapturePlace, Span)>,
+    ) {
+        note(write(expr, &[]), out);
         macro_rules! walk {
             ($e:expr) => {
                 walk(pkg, $e, write, out)
@@ -1771,8 +1791,13 @@ fn writes_upvar(
                 }
             }
             ExprKind::Match(scrutinee, arms) => {
+                let pats: Vec<&HirPat> = arms.iter().map(|arm| &arm.pat).collect();
+                note(write(scrutinee, &pats), out);
                 walk!(scrutinee);
                 for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        walk!(guard);
+                    }
                     walk_block!(&arm.body);
                 }
             }
@@ -1782,6 +1807,9 @@ fn writes_upvar(
             }
             ExprKind::IfChain(parts, then, otherwise) => {
                 for part in parts {
+                    if let CondPart::Let(pat, value) = part {
+                        note(write(value, &[pat]), out);
+                    }
                     walk!(cond_value(part));
                 }
                 walk_block!(then);
@@ -1791,6 +1819,9 @@ fn writes_upvar(
             }
             ExprKind::WhileChain(_, parts, block) => {
                 for part in parts {
+                    if let CondPart::Let(pat, value) = part {
+                        note(write(value, &[pat]), out);
+                    }
                     walk!(cond_value(part));
                 }
                 walk_block!(block);
@@ -1826,12 +1857,15 @@ fn writes_upvar(
     fn walk_block(
         pkg: &Package,
         block: &HirBlock,
-        write: &dyn Fn(&HirExpr) -> Option<(CapturePlace, Span)>,
+        write: Writes<'_, Option<(CapturePlace, Span)>>,
         out: &mut Vec<(CapturePlace, Span)>,
     ) {
         for stmt in &block.stmts {
             match &stmt.kind {
-                StmtKind::Let(_, _, Some(init)) => walk(pkg, init, write, out),
+                StmtKind::Let(pat, _, Some(init)) => {
+                    note(write(init, &[pat]), out);
+                    walk(pkg, init, write, out);
+                }
                 StmtKind::Expr(expr) => walk(pkg, expr, write, out),
                 _ => {}
             }

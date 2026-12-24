@@ -1,5 +1,5 @@
 [package]
 name = "flate"
-version = "0.1.0"
+version = "0.1.1"
 description = "DEFLATE, zlib, gzip, zip and tar, in pure shiba"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

@@ -145,7 +145,7 @@ impl Checker<'_, '_> {
                     let mut warned = self.check_discarded(tail, natural);
                     if matches!(self.tcx().kind(resolved), TyKind::Infer(_)) {
                         // Only the use can tell: `()`, if nothing else does.
-                        self.lone_calls.push(natural);
+                        self.open_units.push(natural);
                         warned = true;
                     }
                     if fn_body && !warned && !self.routinely_ignored(tail, resolved) {

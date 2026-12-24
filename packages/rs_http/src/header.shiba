@@ -229,9 +229,3 @@ impl std::fmt::Debug for HeaderMap {
         formatter.write_debug(&self.entries)
     }
 }
-
-impl AsRef<str> for &HeaderName {
-    fn as_ref(&self) -> &str {
-        &self.text
-    }
-}

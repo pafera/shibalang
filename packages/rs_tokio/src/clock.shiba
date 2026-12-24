@@ -1,0 +1,189 @@
+//! The clock of `time::pause`: it stands still while a task of its runtime runs, and
+//! goes to the next deadline when all of them wait.
+//!
+//! Threads have it from the one that started them. Those without one use the real
+//! clock, and nothing here costs them anything.
+use std::net::Poller
+use std::sync::Arc
+use std::sync::Mutex
+use std::time::Duration
+use std::time::Instant
+
+use pkg::wait::Waiter
+
+pub(package) struct Clock { state: Mutex<State> }
+
+struct State {
+    /// The time, if it stands still.
+    frozen: Option<Instant>
+    /// Where it last went on from, and the real time then.
+    from: (Instant, Instant)
+    /// Deadlines are met on a millisecond from here, as tokio's timers are.
+    base: Instant
+    /// The threads that run by themselves, but for those that wait.
+    running: usize
+    /// Who waits until when.
+    timers: Vec<(Instant, Arc<Waiter>)>
+    /// Who waits for which descriptor, to read or write it.
+    sockets: Vec<(i32, bool, u64)>
+    /// Whether the code it was made for is over: what is left waits forever.
+    over: bool
+}
+
+impl State {
+    fn now(&self) -> Instant {
+        self.frozen.unwrap_or_else(fn() { self.from.0 + self.from.1.elapsed() })
+    }
+    /// Take out who waited until now.
+    fn due(&mut self) -> Vec<Arc<Waiter>> {
+        let now = self.now()
+        let (due, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers).into_iter().partition(
+            fn(timer) { timer.0 <= now },
+        )
+        self.timers = left
+        due.into_iter().map(fn(timer) { timer.1 }).collect()
+    }
+    /// The first deadline, on tokio's millisecond.
+    fn next(&self) -> Option<Instant> {
+        let first = self.timers.iter().map(fn(timer) { timer.0 }).min()?
+        let nanos = first.saturating_duration_since(self.base).as_nanos()
+        let millis = u64::saturating_from((nanos + 999_999) / 1_000_000)
+        Some(self.base + Duration::from_millis(millis))
+    }
+    /// Whether a descriptor somebody waits for is ready, so that they are about to run.
+    fn socket_ready(&self) -> bool {
+        if self.sockets.is_empty() {
+            return false
+        }
+        let Ok(poller) = Poller::new() else {
+            return false
+        }
+        self.sockets.iter().any(
+            fn(socket) {
+                if poller.add(socket.0, 0, !socket.1, socket.1).is_err() {
+                    return false
+                }
+                let ready = poller.wait_one(Some(Duration::ZERO))
+                let _ = poller.remove(socket.0)
+                ready.is_ok_and(fn(event) { event.is_some() })
+            },
+        )
+    }
+}
+
+impl Clock {
+    /// One that stands still, for one thread that runs.
+    pub(package) fn frozen() -> Clock {
+        let now = Instant::now()
+        Clock { state: Mutex::new(
+            State {
+                frozen: Some(now),
+                from: (now, now),
+                base: now,
+                running: 1,
+                timers: Vec::new(),
+                sockets: Vec::new(),
+                over: false,
+            },
+        ) }
+    }
+    pub(package) fn now(&self) -> Instant {
+        self.state.lock().now()
+    }
+    /// How long to really wait for `deadline`; `None` if the clock will say.
+    pub(package) fn left(&self, deadline: Instant) -> Option<Duration> {
+        let state = self.state.lock()
+        if state.frozen.is_some() {
+            return None
+        }
+        Some(deadline.saturating_duration_since(state.now()))
+    }
+    /// Stop it. `false` if it stood still.
+    pub(package) fn pause(&self) -> bool {
+        let mut state = self.state.lock()
+        if state.frozen.is_some() {
+            return false
+        }
+        state.frozen = Some(state.now())
+        true
+    }
+    /// Let it go on. `false` if it did.
+    pub(package) fn resume(&self) -> bool {
+        let waiting = {
+            let mut state = self.state.lock()
+            let Some(now) = state.frozen.take() else {
+                return false
+            }
+            state.from = (now, Instant::now())
+            state.timers.iter().map(fn(timer) { timer.1.clone() }).collect()
+        }
+        // They wait for the clock, and now have to for the time.
+        wake(waiting)
+        true
+    }
+    /// Put it forward. `false` if it does not stand still.
+    pub(package) fn advance(&self, by: Duration) -> bool {
+        let due = {
+            let mut state = self.state.lock()
+            let Some(now) = state.frozen else {
+                return false
+            }
+            state.frozen = Some(now + by)
+            state.due()
+        }
+        wake(due)
+        true
+    }
+    /// It ends with the code it was made for.
+    pub(package) fn end(&self) {
+        self.state.lock().over = true
+    }
+    /// One more thread runs.
+    pub(package) fn busy(&self) {
+        self.state.lock().running += 1
+    }
+    /// One fewer does. The last one puts the clock forward.
+    pub(package) fn idle(&self) {
+        loop {
+            let due = {
+                let mut state = self.state.lock()
+                state.running -= 1
+                if state.running > 0 || state.over || state.frozen.is_none() {
+                    return
+                }
+                let Some(next) = state.next() else {
+                    return
+                }
+                if state.socket_ready() {
+                    return
+                }
+                state.frozen = Some(state.now().max(next))
+                // This thread runs until it has woken them.
+                state.running = 1
+                state.due()
+            }
+            wake(due)
+        }
+    }
+    /// `waiter` waits until `deadline`.
+    pub(package) fn add_timer(&self, deadline: Instant, waiter: &Arc<Waiter>) {
+        self.state.lock().timers.push((deadline, waiter.clone()))
+    }
+    /// It no longer does.
+    pub(package) fn drop_timer(&self, waiter: &Arc<Waiter>) {
+        self.state.lock().timers.retain(fn(timer) { !Arc::ptr_eq(&timer.1, waiter) })
+    }
+    /// The waiter numbered `id` waits for `fd`.
+    pub(package) fn add_socket(&self, fd: i32, write: bool, id: u64) {
+        self.state.lock().sockets.push((fd, write, id))
+    }
+    pub(package) fn drop_socket(&self, id: u64) {
+        self.state.lock().sockets.retain(fn(socket) { socket.2 != id })
+    }
+}
+
+fn wake(due: Vec<Arc<Waiter>>) {
+    for waiter in due {
+        waiter.wake()
+    }
+}

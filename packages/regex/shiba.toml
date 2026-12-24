@@ -1,5 +1,5 @@
 [package]
 name = "regex"
-version = "0.1.0"
+version = "0.1.1"
 description = "linear-time regular expressions"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

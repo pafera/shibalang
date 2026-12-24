@@ -27,7 +27,7 @@ use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::DefId;
 use shiba_mono::{layout_of, vtable_methods, Instance, Reloc, VTABLE_FIRST_METHOD};
 use shiba_span::{SourceMap, Span};
-use shiba_typeck::{ClosureKind, GlobalCtxt};
+use shiba_typeck::GlobalCtxt;
 use shiba_types::{Substs, TraitRef, Ty};
 use std::sync::Arc;
 use target_lexicon::Triple;
@@ -1497,13 +1497,9 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         let sret = usize::from(matches!(self.layout(ret).abi, shiba_mono::Abi::Aggregate));
         let env = self.layout(ty);
         let words = abi::param_types(self.ctxt, ty, self.ptr_ty).unwrap_or_default();
-        // An `FnMut` body already takes its environment as one `&mut`.
-        let by_mut = self
-            .ctxt
-            .closure_info(def)
-            .is_some_and(|info| info.0 == ClosureKind::FnMut)
-            && !words.is_empty();
-        let env_words = if by_mut { 1 } else { words.len() };
+        // An `Fn` or `FnMut` body already takes its environment as one pointer.
+        let by_ref = shiba_mono::env_reference(self.ctxt, def, substs).is_some();
+        let env_words = if by_ref { 1 } else { words.len() };
         let mut sig = target_sig.clone();
         sig.params
             .splice(sret..sret + env_words, [AbiParam::new(self.ptr_ty)]);
@@ -1537,9 +1533,9 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             let params = builder.block_params(block).to_vec();
             let data = params[sret];
             let flags = MemFlagsData::new();
-            // An `FnMut` body takes `&mut` to its environment, and the data
-            // pointer is already that: pass it, do not load from it.
-            let env_args: Vec<cranelift_codegen::ir::Value> = if by_mut {
+            // An `Fn` or `FnMut` body takes a reference to its environment, and
+            // the data pointer is already that: pass it, do not load from it.
+            let env_args: Vec<cranelift_codegen::ir::Value> = if by_ref {
                 vec![data]
             } else {
                 match env.abi {

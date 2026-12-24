@@ -801,6 +801,12 @@ impl Debug for JsonError {
 
 impl Error for JsonError {}
 
+impl From<JsonError> for std::io::Error {
+    fn from(error: JsonError) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, &error.to_string())
+    }
+}
+
 /// `value` as an `i64`, when it is an integral number in range.
 fn whole_number(value: f64) -> Option<i64> {
     if value.floor() == value && value >= -9223372036854775808.0 && value < 9223372036854775808.0 {

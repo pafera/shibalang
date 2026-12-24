@@ -25,6 +25,8 @@ use std::thread::LocalKey
 use std::time::Duration
 use std::time::Instant
 
+use pkg::clock::Clock
+
 /// The code of a cancel that stops a task or a branch; its message is whose.
 const STOPPED: &str = "RS_TOKIO_STOPPED"
 
@@ -65,6 +67,22 @@ struct State {
     done: bool
     /// Who polled it since it was last woken.
     pollers: Waiters
+    /// The clock of its runtime, if that is not the real one.
+    clock: Option<Arc<Clock>>
+    /// Whether that counts who waits for it as not running: its own thread, or the one
+    /// that polls it.
+    idle: bool
+}
+
+impl State {
+    /// Who waits for it runs from now on.
+    fn resume(&mut self) {
+        if std::mem::replace(&mut self.idle, false) {
+            if let Some(clock) = &self.clock {
+                clock.busy()
+            }
+        }
+    }
 }
 
 /// What a poll finds.
@@ -75,7 +93,7 @@ pub(package) enum Polled {
 }
 
 impl Waiter {
-    fn with(polled: bool) -> Arc<Waiter> {
+    fn with(polled: bool, clock: Option<Arc<Clock>>) -> Arc<Waiter> {
         Arc::new(
             Waiter {
                 id: fresh_id(),
@@ -91,6 +109,8 @@ impl Waiter {
                         away: false,
                         done: false,
                         pollers: Waiters::new(),
+                        clock,
+                        idle: false,
                     },
                 ),
                 signal: Condvar::new(),
@@ -98,13 +118,20 @@ impl Waiter {
             },
         )
     }
-    /// One for a thread that runs by itself.
+    /// One for a thread this one starts, that runs by itself.
     pub(package) fn new() -> Arc<Waiter> {
-        Waiter::with(false)
+        let clock = clock()
+        if let Some(clock) = &clock {
+            clock.busy()
+        }
+        Waiter::with(false, clock)
     }
-    /// One for a thread that runs while it is polled.
+    /// One for a thread this one starts, that runs while it is polled.
     pub(package) fn polled() -> Arc<Waiter> {
-        Waiter::with(true)
+        Waiter::with(true, clock())
+    }
+    fn clock(&self) -> Option<Arc<Clock>> {
+        self.state.lock().clock.clone()
     }
     pub(package) fn id(&self) -> u64 {
         self.id
@@ -114,6 +141,7 @@ impl Waiter {
         let mut pollers = {
             let mut state = self.state.lock()
             state.woken = true
+            state.resume()
             if let Some(waker) = &state.polling {
                 let _ = waker.wake()
             }
@@ -161,8 +189,25 @@ impl Waiter {
     pub(package) fn finish(&self, by: &Arc<Waiter>) {
         self.stop()
         while self.poll(by) == Polled::Pending {
+            self.rest_until(fn(state) { state.done || (state.woken && !state.away) })
+        }
+    }
+    /// Block until `ready`, which a wake or its end may bring about.
+    fn rest_until<F>(&self, ready: F) where F: Fn(&State) -> bool {
+        loop {
+            let clock = {
+                let mut state = self.state.lock()
+                if ready(&state) {
+                    return
+                }
+                state.idle = true
+                state.clock.clone()
+            }
+            if let Some(clock) = clock {
+                clock.idle()
+            }
             let mut state = self.state.lock()
-            while !state.done && (!state.woken || state.away) {
+            while state.idle {
                 self.signal.wait(&mut state)
             }
         }
@@ -185,11 +230,17 @@ impl Waiter {
             let mut state = self.state.lock()
             state.done = true
             state.turn = false
+            state.resume()
             self.back.notify_all()
             self.signal.notify_all()
             std::mem::replace(&mut state.pollers, Waiters::new())
         }
         pollers.wake()
+        if !self.polled {
+            if let Some(clock) = self.clock() {
+                clock.idle()
+            }
+        }
     }
     fn wait_for_turn(&self) {
         let mut state = self.state.lock()
@@ -226,7 +277,7 @@ struct Context {
 fn fresh_context() -> RefCell<Context> {
     RefCell::new(
         Context {
-            me: Waiter::new(),
+            me: Waiter::with(false, None),
             budget: BUDGET,
             limits: Vec::new(),
             shield: None,
@@ -241,6 +292,134 @@ static CONTEXT: LocalKey<RefCell<Context>> = LocalKey::new(fresh_context)
 /// This thread, to be woken.
 pub(package) fn me() -> Arc<Waiter> {
     CONTEXT.with_borrow(fn(c) { c.me.clone() })
+}
+
+/// This thread's clock, if it is not the real one.
+fn clock() -> Option<Arc<Clock>> {
+    me().clock()
+}
+
+/// The time on this thread's clock.
+pub(package) fn now() -> Instant {
+    match clock() {
+        Some(clock) => clock.now()
+        None => Instant::now()
+    }
+}
+
+/// Run `f` with a clock that stands still, which the threads it starts share.
+pub(package) fn with_frozen_clock<F, T>(f: F) -> T where F: FnOnce() -> T {
+    let me = me()
+    assert(!me.polled, "a branch has no clock of its own")
+    let _keep = keep_clock()
+    me.state.lock().clock = Some(Arc::new(Clock::frozen()))
+    f()
+}
+
+/// Give this thread the clock it has now again when dropped, and end the one it has
+/// by then.
+fn keep_clock() -> KeepClock {
+    let me = me()
+    let before = me.clock()
+    KeepClock { me, before, home: None }
+}
+
+/// A runtime's clock, once something in it has paused it.
+pub(package) struct Home {
+    clock: Option<Arc<Clock>>
+    /// How many threads are in the runtime. The clock counts one that runs also when
+    /// there is none, so that it stands still between two `block_on`s.
+    inside: usize
+}
+
+impl Home {
+    pub(package) fn new() -> Mutex<Home> {
+        Mutex::new(Home { clock: None, inside: 0 })
+    }
+    /// That of the runtime this thread is in, which counts for itself.
+    pub(package) fn current() -> Mutex<Home> {
+        Mutex::new(Home { clock: clock(), inside: 1 })
+    }
+}
+
+/// Give this thread the clock of `home`, if that has one, until the result is dropped.
+/// A clock the thread has by then stays with `home`.
+pub(package) fn enter_clock(home: &Arc<Mutex<Home>>) -> KeepClock {
+    let me = me()
+    let before = me.clock()
+    // A branch has the clock of what polls it.
+    if !me.polled {
+        let mut home = home.lock()
+        if let Some(clock) = home.clock.clone() {
+            if !before.as_ref().is_some_and(fn(before) { Arc::ptr_eq(before, &clock) }) {
+                if home.inside > 0 {
+                    clock.busy()
+                }
+                home.inside += 1
+                me.state.lock().clock = Some(clock)
+            }
+        }
+    }
+    KeepClock { me, before, home: Some(home.clone()) }
+}
+
+pub(package) struct KeepClock {
+    me: Arc<Waiter>
+    before: Option<Arc<Clock>>
+    home: Option<Arc<Mutex<Home>>>
+}
+
+impl Drop for KeepClock {
+    fn drop(&mut self) {
+        let before = self.before.take()
+        let Some(now) = self.me.clock() else {
+            return
+        }
+        if before.as_ref().is_some_and(fn(before) { Arc::ptr_eq(before, &now) }) {
+            return
+        }
+        self.me.state.lock().clock = before
+        if let Some(home) = &self.home {
+            let mut home = home.lock()
+            let Some(clock) = &home.clock else {
+                home.clock = Some(now)
+                return
+            }
+            if Arc::ptr_eq(clock, &now) {
+                home.inside -= 1
+                if home.inside == 0 {
+                    return
+                }
+            } else {
+                now.end()
+            }
+        } else {
+            now.end()
+        }
+        now.idle()
+    }
+}
+
+/// Give this thread a clock that stands still, or stop the one it has. `false` if it
+/// stood still.
+pub(package) fn pause_clock() -> bool {
+    let me = me()
+    if let Some(clock) = me.clock() {
+        return clock.pause()
+    }
+    assert(!me.polled, "`time::pause` has to be called before the `select` or `join` it is in")
+    me.state.lock().clock = Some(Arc::new(Clock::frozen()))
+    true
+}
+
+/// `false` if it did not stand still.
+pub(package) fn resume_clock() -> bool {
+    clock().is_some_and(fn(clock) { clock.resume() })
+}
+
+/// `false` if it does not stand still.
+pub(package) fn advance_clock(by: Duration) -> bool {
+    clock().is_some_and(fn(clock) { clock.advance(by) })
 }
 
 /// Make this thread run `me`'s work.
@@ -286,8 +465,12 @@ fn open_limits() -> Vec<(u64, Instant)> {
 
 /// Leave for the outermost `timeout` that has passed.
 fn leave_if_expired() {
-    let now = Instant::now()
-    if let Some((id, _)) = open_limits().into_iter().find(fn(limit) { limit.1 <= now }) {
+    let limits = open_limits()
+    if limits.is_empty() {
+        return
+    }
+    let now = now()
+    if let Some((id, _)) = limits.into_iter().find(fn(limit) { limit.1 <= now }) {
         panic::cancel(Panic::new(EXPIRED, &id.to_string()))
     }
 }
@@ -398,7 +581,7 @@ pub fn until_at<F, T>(
             return Some(value)
         }
         if let Some(limit) = limit {
-            if limit <= Instant::now() {
+            if limit <= now() {
                 return None
             }
         }
@@ -427,13 +610,24 @@ fn rest(me: &Arc<Waiter>, interest: Interest, limit: Option<Instant>) {
         (Some(a), Some(b)) => Some(a.min(b))
         (a, b) => a.or(b)
     }
-    if me.polled {
-        me.give_back(false)
+    let clock = me.clock()
+    // The clock has to know the deadline before this thread counts as waiting.
+    if let (Some(clock), Some(first)) = (&clock, first) {
+        clock.add_timer(first, me)
     }
+    let clock = clock.as_deref()
     match interest {
-        Interest::Wake => sleep_until_woken(me, first)
-        Interest::Read(fd) => poll(me, fd, false, first)
-        Interest::Write(fd) => poll(me, fd, true, first)
+        Interest::Wake => {
+            if me.polled {
+                me.give_back(false)
+            }
+            sleep_until_woken(me, first, clock)
+        }
+        Interest::Read(fd) => poll(me, fd, false, first, clock)
+        Interest::Write(fd) => poll(me, fd, true, first, clock)
+    }
+    if let (Some(clock), Some(_)) = (clock, first) {
+        clock.drop_timer(me)
     }
     if me.polled {
         me.wake()
@@ -448,10 +642,18 @@ pub fn outside<F, T>(f: F) -> T where F: FnOnce() -> T {
     if !me.polled {
         return f()
     }
+    // What polls this may wait meanwhile, but the clock may not go on.
+    let clock = me.clock()
+    if let Some(clock) = &clock {
+        clock.busy()
+    }
     me.give_back(true)
     let result = panic::catch(f)
     me.state.lock().away = false
     me.wake()
+    if let Some(clock) = clock {
+        clock.idle()
+    }
     me.wait_for_turn()
     match result {
         Ok(value) => value
@@ -459,26 +661,73 @@ pub fn outside<F, T>(f: F) -> T where F: FnOnce() -> T {
     }
 }
 
-fn sleep_until_woken(me: &Waiter, until: Option<Instant>) {
+/// How long to really wait for `until`; `None` is until this is woken.
+fn left(until: Option<Instant>, clock: Option<&Clock>) -> Option<Duration> {
+    let until = until?
+    match clock {
+        Some(clock) => clock.left(until)
+        None => Some(until.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Count this thread as waiting, unless it was woken. One that is polled runs only
+/// while the one that polls it does, which counts for both.
+fn go_idle(me: &Waiter, clock: Option<&Clock>) {
+    let Some(clock) = clock else {
+        return
+    }
+    if me.polled {
+        return
+    }
+    {
+        let mut state = me.state.lock()
+        if state.woken {
+            return
+        }
+        state.idle = true
+    }
+    clock.idle()
+}
+
+fn sleep_until_woken(me: &Waiter, until: Option<Instant>, clock: Option<&Clock>) {
+    go_idle(me, clock)
     let mut state = me.state.lock()
     while !state.woken {
-        match until {
+        match left(until, clock) {
             None => me.signal.wait(&mut state)
-            Some(until) => {
-                let left = until.saturating_duration_since(Instant::now())
+            Some(left) => {
                 if left.is_zero() {
-                    return
+                    break
                 }
                 let _ = me.signal.wait_timeout(&mut state, left)
             }
         }
     }
+    state.resume()
 }
 
 /// The token a `Waker` is reported under.
 const WOKEN: usize = 1
 
-fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>) {
+fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option<&Clock>) {
+    // The clock has to know of the socket, too, before this thread counts as waiting.
+    if let Some(clock) = clock {
+        clock.add_socket(fd, write, me.id)
+    }
+    if me.polled {
+        me.give_back(false)
+    }
+    poll_socket(me, fd, write, until, clock)
+    if let Some(clock) = clock {
+        // The one that polls this has to run before the clock forgets the socket.
+        if me.polled {
+            me.wake()
+        }
+        clock.drop_socket(me.id)
+    }
+}
+
+fn poll_socket(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option<&Clock>) {
     let Ok((poller, waker)) = this_poller() else {
         // No descriptor left for a poller: look again soon instead.
         thread::sleep(Duration::from_millis(10))
@@ -492,11 +741,15 @@ fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>) {
         state.polling = Some(waker.clone())
     }
     if poller.add(fd, 0, !write, write).is_ok() {
-        let left = until.map(fn(until) { until.saturating_duration_since(Instant::now()) })
-        let _ = poller.wait_one(left)
+        go_idle(me, clock)
+        let _ = poller.wait_one(left(until, clock))
         let _ = poller.remove(fd)
     }
-    me.state.lock().polling = None
+    {
+        let mut state = me.state.lock()
+        state.polling = None
+        state.resume()
+    }
     let _ = waker.reset()
 }
 

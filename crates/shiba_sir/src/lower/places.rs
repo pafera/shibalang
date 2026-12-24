@@ -2,9 +2,9 @@
 
 use super::{
     capture_path, BinOp, CapturePlace, CaptureProj, CastKind, Const, ConstKind, ConstValue, DefId,
-    DefKind, ExprKind, GenericArg, HirExpr, HirId, HirPat, LocalId, Lowerer, MethodResolution,
-    Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator, Ty, TyKind,
-    UintTy, ENV,
+    DefKind, ExprKind, GenericArg, HirExpr, HirId, HirPat, Local, LocalId, Lowerer,
+    MethodResolution, Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator,
+    Ty, TyKind, UintTy, ENV,
 };
 
 impl Lowerer<'_, '_> {
@@ -111,7 +111,7 @@ impl Lowerer<'_, '_> {
         );
         path.is_some_and(|(path, _)| {
             !self.locals.contains_key(&path.local) && self.capture_place(&path).is_none()
-        })
+        }) && self.upvar_pointee(expr).is_none()
     }
 
     pub(super) fn self_place(&self) -> Option<Place> {
@@ -123,6 +123,15 @@ impl Lowerer<'_, '_> {
     pub(super) fn place(&mut self, expr: &HirExpr) -> Option<Place> {
         if let Some(place) = self.upvar_place(expr) {
             return Some(place);
+        }
+        // A closure may hold only what a reference points to: lend that again.
+        if let Some(pointee) = self.upvar_pointee(expr) {
+            let ty = self.ty_of(expr);
+            if let TyKind::Ref(_, mutability, _) = self.tcx().kind(ty) {
+                let local = self.temp(ty);
+                self.assign(local, Rvalue::Ref(mutability, pointee));
+                return Some(Place::new(local));
+            }
         }
         match &expr.kind {
             ExprKind::Res(Res::Local(id), _) => self.local_place(*id),
@@ -143,7 +152,7 @@ impl Lowerer<'_, '_> {
                 if shiba_typeck::frozen(self.ctxt, ty) {
                     return Some(place);
                 }
-                let local = self.temp(ty);
+                let local = self.root_temp(expr, ty);
                 self.assign(Place::new(local), Rvalue::Use(Operand::Copy(place)));
                 Some(Place::new(local))
             }
@@ -418,10 +427,28 @@ impl Lowerer<'_, '_> {
             return place;
         }
         let ty = self.ty_of(expr);
-        let local = self.temp(ty);
+        let local = self.root_temp(expr, ty);
         let place = Place::new(local);
         self.expr_into(expr, place.clone());
         place
+    }
+
+    /// The temporary for `expr`'s value, which a `let` that borrows it or a
+    /// part of it keeps to the end of its block.
+    fn root_temp(&mut self, expr: &HirExpr, ty: Ty) -> Local {
+        let at = match &self.lift {
+            Some((parts, at)) if parts.contains(&expr.id) => *at,
+            _ => return self.temp(ty),
+        };
+        let held: Vec<bool> = self.scopes[at..]
+            .iter_mut()
+            .map(|scope| std::mem::replace(&mut scope.temps, false))
+            .collect();
+        let local = self.temp(ty);
+        for (scope, temps) in self.scopes[at..].iter_mut().zip(held) {
+            scope.temps = temps;
+        }
+        local
     }
 
     /// Whether `ty` is a tuple or a tuple struct.
@@ -537,7 +564,14 @@ impl Lowerer<'_, '_> {
                 base = base.deref();
                 continue;
             }
-            break;
+            if matches!(self.tcx().kind(ty), TyKind::Array(..) | TyKind::Slice(_)) {
+                break;
+            }
+            // Or behind a user `Deref`.
+            let Some(target) = self.overloaded_deref(base.clone(), self.mutable_place) else {
+                break;
+            };
+            base = target;
         }
         let base_ty = base.ty(&self.body, self.ctxt);
         let length = match self.tcx().kind(base_ty) {

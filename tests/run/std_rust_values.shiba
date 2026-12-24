@@ -1,0 +1,53 @@
+//! stdout:
+//! true true false
+//! ab AB [120, 32, 121] []
+//! 2s 0ns 1s true
+//! true false true
+//! 10.0.0.1 true
+//! InvalidData true
+//! exit: 0
+// Values that compare, clamp and convert as Rust's do.
+use std::io
+use std::json
+use std::json::Value
+use std::net::IpAddr
+use std::net::Ipv4Addr
+use std::net::SocketAddr
+use std::time::Duration
+
+fn number(text: &str) -> Result<i64, io::Error> {
+    let value: Value = json::parse(text)?
+    Ok(value.as_i64().unwrap_or(0))
+}
+
+fn main() {
+    let bytes = "Hello world".as_bytes()
+    let (from, to) = (0, 5)
+    println(
+        "{} {} {}",
+        bytes[from..to].eq_ignore_ascii_case(b"hELLO"),
+        bytes.is_ascii(),
+        bytes.eq_ignore_ascii_case(b"hello"),
+    )
+    println(
+        "{} {} {:?} {:?}",
+        String::from_utf8_lossy(&b"aB"[..].to_ascii_lowercase()),
+        String::from_utf8_lossy(&b"aB"[..].to_ascii_uppercase()),
+        b" \tx y\n"[..].trim_ascii(),
+        b" \n"[..].trim_ascii(),
+    )
+    let (short, long) = (Duration::from_secs(1), Duration::from_secs(3))
+    println(
+        "{:?} {:?} {:?} {}",
+        long.saturating_sub(short),
+        short.saturating_sub(long),
+        Duration::from_secs(2).abs_diff(long),
+        long.saturating_add(Duration::MAX) == Duration::MAX,
+    )
+    let (mut a, b) = ("a".to_string(), "a".to_string())
+    let (left, right) = (&mut a, &b)
+    println("{} {} {}", right == left, right != left, left == right)
+    let addr: SocketAddr = "10.0.0.1:80".parse().unwrap()
+    println("{} {}", addr.ip(), addr.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)))
+    println("{:?} {}", number("{").unwrap_err().kind(), number("4").is_ok_and(fn(n) { n == 4 }))
+}

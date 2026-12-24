@@ -679,6 +679,38 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// `v.extend(["a".into()])`: std's collections take items and references
+    /// to them. What nothing has said is an item. Whether there was one.
+    pub(super) fn extend_by_value(&mut self) -> bool {
+        let mut any = false;
+        for index in 0..self.obligations.len() {
+            let obligation = self.obligations[index].0.clone();
+            if !self
+                .ctxt
+                .pkg()
+                .is_std_item(obligation.trait_, "iter_ext", "Extend")
+            {
+                continue;
+            }
+            let Some(item) = obligation.substs.ty(0).map(|ty| self.infcx.resolve(ty)) else {
+                continue;
+            };
+            let TyKind::Adt(id, substs) = self.tcx().kind(self.infcx.resolve(obligation.self_ty))
+            else {
+                continue;
+            };
+            let [GenericArg::Ty(own)] = substs.0[..] else {
+                continue;
+            };
+            if crate::solve::in_std(self.ctxt, id)
+                && matches!(self.infcx.var_kind_of(item), Some(VarKind::General))
+            {
+                any |= self.infcx.unify(item, own);
+            }
+        }
+        any
+    }
+
     /// `x: Into<Vec<_>>`: the one `From` impl of the target's type that takes
     /// `x` decides the rest of both (`vec![1, 2, 3]`, and the
     /// literals of `let v: Vec<u8> = [1, 2].into()`).
@@ -1187,6 +1219,11 @@ impl Checker<'_, '_> {
         // first and the call is fine. A name only the primitives define
         // (`wrapping_add`, `abs`) cannot be probed on `{integer}`, which is
         // what rustc reports.
+        // A type that is known has no such method, which is what to say.
+        let ty = self.peel_refs(ty);
+        if !matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+            return false;
+        }
         let Some(options) = self.literal_types(self.infcx.var_kind_of(ty).unwrap_or(VarKind::Int))
         else {
             return false;

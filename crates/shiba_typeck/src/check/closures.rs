@@ -103,7 +103,7 @@ impl Checker<'_, '_> {
         self.ret_ty = saved;
         self.unify_expect(ret_ty, body_ty, block.span);
         if matches!(self.tcx().kind(self.infcx.resolve(body_ty)), TyKind::Never) {
-            self.try_oks.push(ret_ty);
+            self.open_units.push(ret_ty);
         }
         // A `move` closure takes its captures by value. Otherwise each is
         // taken by the least its uses need: by value if moved out, `&mut` if
@@ -176,8 +176,8 @@ impl Checker<'_, '_> {
         let captured = &used;
         let kind = if self.consumes_block(block, captured) {
             ClosureKind::FnOnce
-        } else if mutates_upvar(self.ctxt.pkg(), block, &|expr| {
-            self.writes_capture(expr, captured)
+        } else if mutates_upvar(self.ctxt.pkg(), block, &|expr, pats| {
+            self.writes_capture(expr, pats, captured)
         }) {
             // A `move` closure owns its environment, so its writes persist:
             // an `FnMut` body takes `&mut` to it (SIR lowering).
@@ -195,8 +195,8 @@ impl Checker<'_, '_> {
         // Only for a closure written at the `Fn` site: one stored in a local
         // first is rustc's unmapped E0525, which stays E0744.
         let writes = if has_wanted {
-            writes_upvar(self.ctxt.pkg(), block, &|expr| {
-                self.write_place(expr, captured)
+            writes_upvar(self.ctxt.pkg(), block, &|expr, pats| {
+                self.write_place(expr, pats, captured)
             })
         } else {
             Vec::new()
@@ -364,9 +364,21 @@ impl Checker<'_, '_> {
     }
 
     /// Whether `expr` writes, `&mut`-borrows or calls a `&mut self` method
-    /// on a place rooted at one of `captured`.
-    pub(super) fn writes_capture(&self, expr: &HirExpr, captured: &[LocalId]) -> bool {
+    /// on a place rooted at one of `captured`. If `pats` match its value,
+    /// whether one of them borrows a part of the place mutably.
+    pub(super) fn writes_capture(
+        &self,
+        expr: &HirExpr,
+        pats: &[&HirPat],
+        captured: &[LocalId],
+    ) -> bool {
         let place = match &expr.kind {
+            _ if !pats.is_empty() => {
+                if !pats.iter().any(|pat| self.binds_by_mut(pat)) {
+                    return false;
+                }
+                expr
+            }
             // `f(r)` writes through the `&mut` it hands on.
             _ if self.reborrow_of(expr) == Some(Mutability::Mut) => expr,
             ExprKind::Assign(_, lhs, _) => lhs,
@@ -425,9 +437,16 @@ impl Checker<'_, '_> {
     pub(super) fn write_place(
         &self,
         expr: &HirExpr,
+        pats: &[&HirPat],
         captured: &[LocalId],
     ) -> Option<(CapturePlace, Span)> {
         let place = match &expr.kind {
+            _ if !pats.is_empty() => {
+                if !pats.iter().any(|pat| self.binds_by_mut(pat)) {
+                    return None;
+                }
+                expr
+            }
             ExprKind::Assign(_, lhs, _) => lhs,
             ExprKind::Ref(Mutability::Mut, inner) => inner,
             ExprKind::Cast(inner, _) if self.mut_ptr_cast(expr, inner) => inner,
@@ -814,7 +833,53 @@ impl Checker<'_, '_> {
             PatKind::Struct(_, fields, _) => {
                 fields.iter().any(|(_, field)| self.binds_by_value(field))
             }
-            _ => false,
+            PatKind::Ref(_, inner) => self.binds_by_value(inner),
+            PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::Range(..)
+            | PatKind::Res(_)
+            | PatKind::Rest => false,
+        }
+    }
+
+    /// Whether `pat` binds a part of what it matches by `&mut`.
+    pub(super) fn binds_by_mut(&self, pat: &HirPat) -> bool {
+        match &pat.kind {
+            PatKind::Bind(_, _, id, sub) => {
+                let ty = self.infcx.resolve(self.results.local(*id));
+                let matched = self.results.pat_ty.get(&self.hir(pat.id));
+                (self.is_mut_ref(ty) && matched.is_some_and(|&ty2| self.infcx.resolve(ty2) != ty))
+                    || sub.as_deref().is_some_and(|sub| self.binds_by_mut(sub))
+            }
+            PatKind::TupleStruct(_, items)
+            | PatKind::Tuple(items)
+            | PatKind::Slice(items)
+            | PatKind::Or(items) => items.iter().any(|item| self.binds_by_mut(item)),
+            PatKind::Struct(_, fields, _) => {
+                fields.iter().any(|(_, field)| self.binds_by_mut(field))
+            }
+            PatKind::Ref(_, inner) => self.binds_by_mut(inner),
+            PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::Range(..)
+            | PatKind::Res(_)
+            | PatKind::Rest => false,
+        }
+    }
+
+    /// Record the use of `value` by the patterns it is matched with.
+    fn matched_uses(&self, value: &HirExpr, pats: &[&HirPat], cx: &mut CaptureCx<'_>) {
+        let ctx = self.pat_ctx(pats.iter().copied());
+        self.note_pattern_capture(value, pats, ctx, cx);
+        // Patterns that look through a `&mut` borrow what it points to.
+        let through = ctx == Ctx::Write
+            && !(pats.iter()).any(|pat| matches!(pat.kind, PatKind::Bind(..)))
+            && (self.results.expr(self.hir(value.id)))
+                .is_some_and(|ty| self.is_mut_ref(self.infcx.resolve(ty)));
+        if through {
+            self.referent_uses(value, ctx, cx);
+        } else {
+            self.expr_uses(value, ctx, cx);
         }
     }
 
@@ -1098,9 +1163,7 @@ impl Checker<'_, '_> {
                         if !pat.binds() && self.mention(init, cx) {
                             continue;
                         }
-                        let ctx = self.pat_ctx(std::iter::once(pat));
-                        self.note_pattern_capture(init, &[pat], ctx, cx);
-                        self.expr_uses(init, ctx, cx);
+                        self.matched_uses(init, &[pat], cx);
                     }
                 }
                 StmtKind::Expr(expr) => self.expr_uses(expr, Ctx::Value, cx),
@@ -1114,9 +1177,11 @@ impl Checker<'_, '_> {
 
     /// How a pattern uses the place it matches: by value if it moves a part
     /// out, else by reference.
-    pub(super) fn pat_ctx<'p>(&self, mut pats: impl Iterator<Item = &'p HirPat>) -> Ctx {
-        if pats.any(|pat| self.binds_by_value(pat)) {
+    pub(super) fn pat_ctx<'p>(&self, pats: impl Iterator<Item = &'p HirPat> + Clone) -> Ctx {
+        if pats.clone().any(|pat| self.binds_by_value(pat)) {
             Ctx::Value
+        } else if pats.clone().any(|pat| self.binds_by_mut(pat)) {
+            Ctx::Write
         } else {
             Ctx::Read
         }
@@ -1177,11 +1242,7 @@ impl Checker<'_, '_> {
         for part in parts {
             match part {
                 CondPart::Expr(value) => self.expr_uses(value, Ctx::Value, cx),
-                CondPart::Let(pat, value) => {
-                    let ctx = self.pat_ctx(std::iter::once(pat));
-                    self.note_pattern_capture(value, &[pat], ctx, cx);
-                    self.expr_uses(value, ctx, cx);
-                }
+                CondPart::Let(pat, value) => self.matched_uses(value, &[pat], cx),
             }
         }
     }
@@ -1336,10 +1397,8 @@ impl Checker<'_, '_> {
                 let mention = arms.iter().all(|arm| self.tests_nothing(&arm.pat))
                     && self.mention(scrutinee, cx);
                 if !mention {
-                    let ctx = self.pat_ctx(arms.iter().map(|arm| &arm.pat));
                     let pats: Vec<&HirPat> = arms.iter().map(|arm| &arm.pat).collect();
-                    self.note_pattern_capture(scrutinee, &pats, ctx, cx);
-                    self.expr_uses(scrutinee, ctx, cx);
+                    self.matched_uses(scrutinee, &pats, cx);
                 }
                 for arm in arms {
                     if let Some(guard) = &arm.guard {

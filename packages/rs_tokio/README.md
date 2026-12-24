@@ -39,12 +39,14 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `timeout(limit, m.lock().await.work()).await` | `time::timeout(limit, on(&mut m.lock(), move fn(g) { g.work() }))`: the lock is held to the end of the statement |
 | `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
 | `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |
+| `#[tokio::test(start_paused = true)]` | `#[test]`, with the body in `time::paused(fn() { .. })` |
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
   `AbortHandle`, `JoinError`, `JoinSet` (without task ids,
   local tasks, `spawn_on`, `spawn_blocking_on`, `poll_join_next` and `build_task`).
-- `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
+- `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`,
+  `Instant`, `pause`, `resume`, `advance`.
 - `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`, `watch`, `broadcast`
   (without weak senders).
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
@@ -77,9 +79,15 @@ itself a `select` or `join`.
 - A `watch::Ref` is not `Send`, so a branch cannot return one: return what is needed of
   the value, as in `rx.wait_for(..).map(fn(r) { r.clone() })`.
 - A kept task may only borrow what outlives its `task_scope`.
+- `time::pause` holds for the task that calls it, what it runs and what it spawns from
+  then on, not for tasks that run already. The clock goes on when all of these wait in
+  this package, so a `std::sync::mpsc` or a `join` of a thread keeps it still. Of two
+  tasks that wake at the same time, either may run first. After a `block_on` the clock
+  stays with its `Runtime`, and stands still until the next one.
+- A `time::Instant` is not a `std::time::Instant`: use `from_std` and `into_std`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 
 Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
-`Barrier` and `OnceCell`, `task::LocalSet`, paused time, `io::split` and the
+`Barrier` and `OnceCell`, `task::LocalSet`, `io::split` and the
 buffered readers and writers.

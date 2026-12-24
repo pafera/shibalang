@@ -12,6 +12,8 @@ use std::fmt::Display
 use std::fmt::Formatter
 use std::hash::Hash
 use std::hash::Hasher
+use std::intrinsics
+use std::iter_ext::FromIterator
 use std::mem
 use std::mem::align_of
 use std::mem::size_of
@@ -204,6 +206,69 @@ impl<T> AsRef<T> for Rc<T> where T: ?Sized {
 impl<T> From<T> for Rc<T> {
     fn from(value: T) -> Rc<T> {
         Rc::new(value)
+    }
+}
+
+/// As for `Arc`.
+impl<T> From<Vec<T>> for Rc<[T]> {
+    fn from(value: Vec<T>) -> Rc<[T]> {
+        let mut value = value
+        let length = value.len()
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(RC_HEAD + size_of::<T>() * length, align)
+        let first = block.add(RC_HEAD) as *mut T
+        let pointer = unsafe {
+            ptr::write(block as *mut usize, 1)
+            ptr::write((block as *mut usize).add(1), 1)
+            ptr::copy_nonoverlapping(value.as_ptr(), first, length)
+            // They are the new block's now.
+            value.set_len(0)
+            intrinsics::slice_from_raw_parts_mut(first, length) as *mut [T]
+        }
+        Rc { pointer }
+    }
+}
+
+impl<T> From<&[T]> for Rc<[T]> where T: Clone {
+    fn from(value: &[T]) -> Rc<[T]> {
+        Rc::from(value.to_vec())
+    }
+}
+
+impl<T> From<Box<[T]>> for Rc<[T]> {
+    fn from(value: Box<[T]>) -> Rc<[T]> {
+        Rc::from(value.into_vec())
+    }
+}
+
+impl<T> FromIterator<T> for Rc<[T]> {
+    fn from_items(items: Vec<T>) -> Rc<[T]> {
+        Rc::from(items)
+    }
+}
+
+impl From<&str> for Rc<str> {
+    fn from(value: &str) -> Rc<str> {
+        let bytes: Rc<[u8]> = Rc::from(value.as_bytes())
+        let pointer = bytes.pointer as *mut str
+        mem::forget(bytes)
+        Rc { pointer }
+    }
+}
+
+impl From<String> for Rc<str> {
+    fn from(value: String) -> Rc<str> {
+        Rc::from(value.as_str())
+    }
+}
+
+impl From<Box<str>> for Rc<str> {
+    fn from(value: Box<str>) -> Rc<str> {
+        Rc::from(&*value)
     }
 }
 

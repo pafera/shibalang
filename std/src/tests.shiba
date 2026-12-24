@@ -3786,7 +3786,7 @@ fn rc_and_arc_convert_from_their_value() {
     let a2: std::sync::Arc<i32> = 10.into()
     assert(*a2 == 10, "Arc via into")
     // A `String` moves into the smart pointer without a copy of the value.
-    let s: std::rc::Rc<String> = std::rc::Rc::from("owned")
+    let s: std::rc::Rc<String> = std::rc::Rc::from("owned".to_string())
     assert(s.len() == 5, "a non-Copy value converts too")
 }
 
@@ -7102,7 +7102,7 @@ fn socket_addr_new_round_trips_v4_and_v6() {
     let addr = SocketAddr::new(v4.clone(), 8080)
     assert(addr.ip_addr() == v4, "v4 ip_addr")
     assert_eq(addr.to_string(), "192.0.2.1:8080".to_string())
-    assert_eq(addr.ip(), "192.0.2.1".to_string())
+    assert_eq(addr.ip().to_string(), "192.0.2.1")
     assert(addr == SocketAddr::parse("192.0.2.1:8080").unwrap(), "v4 == parse")
     let v6 = IpAddr::parse("2001:db8::1").unwrap()
     let addr6 = SocketAddr::new(v6.clone(), 443)

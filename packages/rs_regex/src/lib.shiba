@@ -95,7 +95,7 @@ impl RegexBuilder {
 }
 
 /// A compiled pattern.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Regex {
     inner: regex::Regex
     pattern: String

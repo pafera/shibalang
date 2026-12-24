@@ -102,6 +102,13 @@ impl Checker<'_, '_> {
                     | PatKind::Lit(Lit::ByteStr(_))
             ),
         };
+        // A shape needs the type, which a pending bound may give (`collect` into
+        // `Vec<_>`).
+        let resolved = if peel && self.settle_open_receiver(resolved) {
+            self.infcx.resolve(expected)
+        } else {
+            resolved
+        };
         if peel && !mode.exact {
             let mut shared = false;
             let mut peeled = 0;

@@ -1023,22 +1023,9 @@ impl SocketAddr {
         }
         IpAddr::V6(Ipv6Addr::from_bytes(&raw))
     }
-    /// The IP address as text, without the port or brackets.
-    pub fn ip(&self) -> String {
-        let text = self.text()
-        let full = text.as_str()
-        let colon = match full.rfind(':') {
-            Some(at) => {
-                at
-            }
-            None => {
-                full.len()
-            }
-        }
-        if self.family == 6 {
-            return String::from(full.slice_range(1, colon - 1))
-        }
-        String::from(full.slice_range(0, colon))
+    /// The address without its port, as Rust names it.
+    pub fn ip(&self) -> IpAddr {
+        self.ip_addr()
     }
     /// The address in `ip:port` or `[ip]:port` form.
     fn text(&self) -> String {

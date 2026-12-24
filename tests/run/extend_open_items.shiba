@@ -1,0 +1,20 @@
+//! stdout:
+//! ["-o", "x", "y", "z", "w"] [7] true
+//! exit: 0
+// What nothing else says an `extend` takes is an item, not a reference to one.
+use std::collections::Set
+use std::collections::VecDeque
+
+fn main() {
+    let mut o: Vec<String> = Vec::new()
+    o.extend(["-o".into(), "x".into()])
+    o.extend(Some("y".into()))
+    o.extend(["z"].iter().map(fn(s) { (*s).into() }))
+    let more = vec!["w".to_string()]
+    o.extend(&more)
+    let mut n: VecDeque<i64> = VecDeque::new()
+    n.extend(["7".parse().unwrap()])
+    let mut set: Set<String> = Set::new()
+    set.extend(["k".into()])
+    println("{o:?} {n:?} {}", set.contains("k"))
+}

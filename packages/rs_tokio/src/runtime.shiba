@@ -2,48 +2,56 @@
 use std::fmt
 use std::fmt::Display
 use std::io
+use std::sync::Arc
+use std::sync::Mutex
 
 use pkg::task
 use pkg::task::JoinHandle
 use pkg::wait
+use pkg::wait::Home
+use pkg::wait::KeepClock
 
 /// Where tasks run.
 #[derive(Debug)]
-pub struct Runtime(())
+pub struct Runtime { handle: Handle }
 
 impl Runtime {
     pub fn new() -> Result<Runtime, io::Error> {
-        Ok(Runtime(()))
+        Ok(Runtime { handle: Handle { home: Arc::new(Home::new()) } })
     }
     pub fn handle(&self) -> &Handle {
-        &HANDLE
+        &self.handle
     }
     /// Run `f` here as a task.
     pub fn block_on<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
-        HANDLE.block_on(f)
+        self.handle.block_on(f)
     }
     pub fn spawn<F, T>(
         &self,
         f: F,
     ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
-        task::spawn(f)
+        self.handle.spawn(f)
     }
     pub fn spawn_blocking<F, T>(
         &self,
         f: F,
     ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
-        task::spawn_blocking(f)
+        self.handle.spawn_blocking(f)
     }
     pub fn enter(&self) -> EnterGuard {
-        HANDLE.enter()
+        self.handle.enter()
     }
 }
 
-static HANDLE: Handle = Handle(())
-
 /// A [`Runtime`], to share.
-#[derive(Clone, Debug)]
-pub struct Handle(())
+#[derive(Clone)]
+pub struct Handle { home: Arc<Mutex<Home>> }
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Handle")
+    }
+}
 
 impl Handle {
     /// The runtime of the task this is called in. Panics outside one.
@@ -57,7 +65,7 @@ impl Handle {
     /// package started.
     pub fn try_current() -> Result<Handle, TryCurrentError> {
         if wait::inside() {
-            Ok(Handle(()))
+            Ok(Handle { home: Arc::new(Home::current()) })
         } else {
             Err(TryCurrentError(()))
         }
@@ -66,12 +74,14 @@ impl Handle {
         &self,
         f: F,
     ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        let _guard = self.enter()
         task::spawn(f)
     }
     pub fn spawn_blocking<F, T>(
         &self,
         f: F,
     ) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+        let _guard = self.enter()
         task::spawn_blocking(f)
     }
     pub fn block_on<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
@@ -80,13 +90,21 @@ impl Handle {
     }
     /// Make this thread one of the runtime's until the guard is dropped.
     pub fn enter(&self) -> EnterGuard {
-        EnterGuard { before: wait::set_inside(true) }
+        EnterGuard { before: wait::set_inside(true), _clock: wait::enter_clock(&self.home) }
     }
 }
 
 /// Leaves the runtime when dropped.
-#[derive(Debug)]
-pub struct EnterGuard { before: bool }
+pub struct EnterGuard {
+    before: bool
+    _clock: KeepClock
+}
+
+impl fmt::Debug for EnterGuard {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("EnterGuard")
+    }
+}
 
 impl Drop for EnterGuard {
     fn drop(&mut self) {

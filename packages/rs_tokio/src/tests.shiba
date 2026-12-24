@@ -793,6 +793,11 @@ fn a_listener_hears_what_came_before_it_waits() {
     assert(time::timeout(ms(10), fn() { second.wait_task() }).is_err())
 }
 
+/// What a `(self.run)(n).await` on a generic callback becomes.
+fn run<F, Fut, T>(f: F) -> T where F: Fn(i32) -> Fut, Fut: FnOnce() -> T {
+    f(4)()
+}
+
 #[test]
 fn a_boxed_closure_can_be_waited_for() {
     let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(fn() { 6 })

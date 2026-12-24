@@ -1,8 +1,16 @@
 //! Reading archives.
+use std::borrow::Cow
+use std::fs
+use std::fs::OpenOptions
+use std::fs::Permissions
 use std::io::Cursor
+use std::io::ErrorKind
 use std::io::Read
 use std::iter::IntoIter
+use std::path::AsPath
+use std::path::PathBuf
 
+use flate::zip::Entry
 use result::ZipError
 use result::ZipResult
 use result::invalid
@@ -25,10 +33,10 @@ impl ZipArchive {
         self.inner.is_empty()
     }
     /// The entries' names, in the archive's order.
-    pub fn file_names(&self) -> IntoIter<String> {
-        let mut names: Vec<String> = Vec::new()
+    pub fn file_names(&self) -> IntoIter<ZipResult<Cow<'static, str>>> {
+        let mut names = Vec::new()
         for index in 0..self.inner.len() {
-            names.push(self.inner.entry(index).name.clone())
+            names.push(Ok(Cow::<str>::Owned(self.inner.entry(index).name.clone())))
         }
         names.into_iter()
     }
@@ -49,17 +57,128 @@ impl ZipArchive {
         }
         let entry = self.inner.entry(index)
         let limit = usize::try_from(entry.size).unwrap_or(usize::MAX)
-        let bytes = self.inner.read(index, limit).map_err(invalid)?
-        Ok(
-            ZipFile {
-                name: entry.name.clone(),
-                compressed: entry.compressed,
-                size: entry.size,
-                is_dir: entry.is_dir,
-                bytes: Cursor::new(bytes),
-            },
-        )
+        Ok(ZipFile::of(entry, self.inner.read(index, limit).map_err(invalid)?))
     }
+    /// The entry at `index`, not unpacked: reading it gives the bytes in the archive.
+    pub fn by_index_raw(&mut self, index: usize) -> ZipResult<ZipFile> {
+        if index >= self.inner.len() {
+            return Err(ZipError::FileNotFound)
+        }
+        Ok(ZipFile::of(self.inner.entry(index), self.inner.read_raw(index).map_err(invalid)?))
+    }
+    /// Unpack everything into `directory`, made if there is none. It stops at the first
+    /// entry whose name leads out of it, that would go through a symbolic link, or that
+    /// is one; what was unpacked by then stays.
+    pub fn extract<P>(&mut self, directory: P) -> ZipResult<()> where P: AsPath {
+        let directory = directory.as_path()
+        fs::create_dir_all(directory)?
+        let root = fs::canonicalize(directory)?
+        // Set last: a directory may be read-only, and an entry replaced by a later one.
+        let mut modes: Vec<(PathBuf, u32)> = Vec::new()
+        for index in 0..self.inner.len() {
+            let (is_dir, is_symlink, mode, names) = {
+                let entry = self.inner.entry(index)
+                (entry.is_dir, entry.is_symlink, entry.mode & 0o777, inside(&entry.name))
+            }
+            let Some(names) = names else {
+                return Err(refused("Invalid file path"))
+            }
+            if is_symlink {
+                return Err(refused("a symbolic link is not unpacked"))
+            }
+            let (file, dirs) = match names.split_last() {
+                Some((file, dirs)) if !is_dir => (Some(file), dirs)
+                _ => (None, names.as_slice())
+            }
+            let mut at = root.clone()
+            for name in dirs {
+                at.push(name)
+                make_dir(&at)?
+            }
+            match file {
+                None if is_dir => {}
+                None => return Err(refused("Invalid file path"))
+                Some(file) => {
+                    at.push(file)
+                    self.unpack(index, &at)?
+                }
+            }
+            modes.retain(fn(known) { known.0 != at })
+            if mode != 0 && at != root {
+                modes.push((at, mode))
+            }
+        }
+        // The innermost first, while the ones around it can still be entered.
+        modes.sort_by(
+            fn(a, b) { b.0.as_path().components().count().cmp(&a.0.as_path().components().count()) },
+        )
+        for (path, mode) in modes {
+            fs::set_permissions(&path, Permissions::from_mode(mode))?
+        }
+        Ok(())
+    }
+    /// Write the entry at `index` to a file at `path`, which may be there already.
+    fn unpack(&self, index: usize, path: &PathBuf) -> ZipResult<()> {
+        let mut out = OpenOptions::new().write(true).create(true).truncate(true).nofollow(
+            true,
+        ).open(path).map_err(
+            fn(why) {
+                if path.is_symlink() {
+                    return refused("a path goes through a symbolic link")
+                }
+                ZipError::Io(why)
+            },
+        )?
+        let _ = self.inner.extract(index, self.inner.entry(index).size, &mut out).map_err(invalid)?
+        Ok(())
+    }
+}
+
+fn refused(why: &str) -> ZipError {
+    ZipError::InvalidArchive(why.to_string())
+}
+
+/// A directory at `path`, whose parent is one.
+fn make_dir(path: &PathBuf) -> ZipResult<()> {
+    match fs::create_dir(path) {
+        Err(why) if why.kind() == ErrorKind::AlreadyExists => {
+            if path.is_symlink() {
+                return Err(refused("a path goes through a symbolic link"))
+            }
+            if path.is_dir() {
+                Ok(())
+            } else {
+                Err(ZipError::Io(why))
+            }
+        }
+        done => Ok(done?)
+    }
+}
+
+/// The parts of the path `name` stands for below some directory, or `None` if it leads
+/// out of it. As in Rust, `\\` separates too, and a leading `/` or drive is dropped.
+fn inside(name: &str) -> Option<Vec<String>> {
+    if name.contains('\0') {
+        return None
+    }
+    let bytes = name.as_bytes()
+    let drive = bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
+    let rest = if drive {
+        &name[2..]
+    } else {
+        name
+    }
+    let mut parts: Vec<String> = Vec::new()
+    for part in rest.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                let _ = parts.pop()?
+            }
+            _ => parts.push(part.to_string())
+        }
+    }
+    Some(parts)
 }
 
 /// One entry, read as a file.
@@ -68,12 +187,43 @@ pub struct ZipFile {
     compressed: u64
     size: u64
     is_dir: bool
+    is_symlink: bool
+    mode: u32
+    crc: u32
     bytes: Cursor<Vec<u8>>
 }
 
 impl ZipFile {
-    pub fn name(&self) -> &str {
-        &self.name
+    fn of(entry: &Entry, bytes: Vec<u8>) -> ZipFile {
+        ZipFile {
+            name: entry.name.clone(),
+            compressed: entry.compressed,
+            size: entry.size,
+            is_dir: entry.is_dir,
+            is_symlink: entry.is_symlink,
+            mode: entry.mode,
+            crc: entry.crc,
+            bytes: Cursor::new(bytes),
+        }
+    }
+    /// The name in the archive. Beware: it may be absolute or lead out of a directory.
+    pub fn name(&self) -> ZipResult<Cow<str>> {
+        Ok(Cow::Borrowed(self.name.as_str()))
+    }
+    /// The name as a path that stays in the directory it is joined to.
+    pub fn enclosed_name(&self) -> Option<PathBuf> {
+        inside(&self.name).map(fn(parts) { PathBuf::from(parts.join("/")) })
+    }
+    /// The Unix permissions and type, if the archive has them.
+    pub fn unix_mode(&self) -> Option<u32> {
+        (self.mode != 0).then_some(self.mode)
+    }
+    /// The CRC-32 of what it holds.
+    pub fn crc32(&self) -> u32 {
+        self.crc
+    }
+    pub fn is_symlink(&self) -> bool {
+        self.is_symlink
     }
     /// How many bytes it holds.
     pub fn size(&self) -> u64 {
@@ -87,7 +237,7 @@ impl ZipFile {
         self.is_dir
     }
     pub fn is_file(&self) -> bool {
-        !self.is_dir
+        !self.is_dir && !self.is_symlink
     }
 }
 
