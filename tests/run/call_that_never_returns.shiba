@@ -4,6 +4,7 @@
 //! 5
 //! 7
 //! i64
+//! i64
 //! exit: 0
 // What a call of type `!` takes is not moved on the path that does not make it.
 struct Quit { code: i32 }
@@ -89,6 +90,18 @@ fn literal(go: bool) {
     }
 }
 
+// So it does for the value of a `?`.
+fn kept<T>(value: T) -> Result<T, String> {
+    Ok(value)
+}
+
+fn tried() -> Result<(), String> {
+    if true {
+        kept(turn(5))?
+    }
+    Ok(())
+}
+
 fn main() {
     println("{}", plain("ab".to_string(), false))
     println("{}", method("abc".to_string(), false, &Quit { code: 1 }))
@@ -96,4 +109,5 @@ fn main() {
     println("{}", arm("abc".to_string(), Some(2)))
     unit(false)
     literal(true)
+    tried().unwrap()
 }

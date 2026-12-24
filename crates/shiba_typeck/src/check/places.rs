@@ -523,7 +523,7 @@ impl Checker<'_, '_> {
                     && !open(self.infcx.resolve(err))
                     && self.infcx.unify(ret_ty, err)
                 {
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 }
                 let Some((target_adt, target_substs)) = target else {
@@ -536,7 +536,7 @@ impl Checker<'_, '_> {
                         );
                         self.emit(codes::E0717, span, message);
                     }
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 };
                 if Some(target_adt) != result {
@@ -548,7 +548,7 @@ impl Checker<'_, '_> {
                         );
                         self.emit(codes::E0717, span, message);
                     }
-                    self.try_oks.push(ok);
+                    self.open_units.push(ok);
                     return ok;
                 }
                 let target_err = target_substs.ty(1).unwrap_or_else(|| self.error_ty());
@@ -564,7 +564,7 @@ impl Checker<'_, '_> {
                     );
                     self.emit(codes::E0717, span, message);
                 }
-                self.try_oks.push(ok);
+                self.open_units.push(ok);
                 ok
             }
             id if id == option => {

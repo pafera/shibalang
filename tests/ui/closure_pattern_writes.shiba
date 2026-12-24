@@ -1,0 +1,51 @@
+// A closure that borrows a captured place by `&mut` through a pattern is not
+// `Fn` (rustc's E0596), and holds the place meanwhile (E0501).
+fn twice<F>(f: F) where F: Fn() {
+    f()
+    f()
+}
+
+fn lent(o: &mut Option<i32>) {
+    twice(fn() { if let Some(v) = o { *v += 1 } })
+//~ E0809 9:35
+}
+
+fn owned(o: &mut Option<i32>) {
+    twice(move fn() { if let Some(v) = o { *v += 1 } })
+//~ E0809 14:40
+}
+
+fn explicit() {
+    let mut o = Some(1)
+    twice(fn() { if let Some(ref mut v) = o { *v += 1 } })
+//~ E0809 20:43
+}
+
+fn returned(o: &mut Option<i32>) -> impl Fn() {
+    move fn() { if let Some(v) = o { *v += 1 } }
+//~ E0809 25:34
+}
+
+fn guarded(on: Option<i32>) {
+    let mut n = 0
+    twice(fn() {
+        match on {
+            Some(_) if {
+                n += 1
+                n > 5
+            } => {}
+            _ => {}
+        }
+    })
+//~ E0809 34:17
+}
+
+fn held(o: &mut Option<i32>) {
+    let mut f = fn() { if let Some(v) = o { *v += 1 } }
+    let seen = &*o
+//~ E0803 45:16
+    f()
+    println("{seen:?}")
+}
+
+fn main() {}
