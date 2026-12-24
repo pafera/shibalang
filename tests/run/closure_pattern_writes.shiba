@@ -1,0 +1,124 @@
+//! stdout:
+//! if let: Some(3)
+//! ref mut: Some(3)
+//! fields: 2 Some(5)
+//! while let: Some(7)
+//! move: Some(9)
+//! shared: 9
+//! let: (3, "axx")
+//! guard: 2
+//! exit: 0
+// A pattern in a closure that binds a part of a captured place by `&mut`
+// borrows it mutably, and only what a captured `&mut` points to.
+fn if_let(o: &mut Option<i32>) {
+    let mut f = fn() {
+        if let Some(v) = o {
+            *v += 1
+        }
+    }
+    f()
+    f()
+    println("if let: {o:?}")
+}
+
+fn ref_mut() {
+    let mut o = Some(1)
+    let mut f = fn() {
+        if let Some(ref mut v) = o {
+            *v += 1
+        }
+    }
+    f()
+    f()
+    println("ref mut: {o:?}")
+}
+
+struct Pair {
+    o: Option<i32>
+    n: i32
+}
+
+fn fields(s: &mut Pair) {
+    let n = &s.n
+    let mut f = fn() {
+        match &mut s.o {
+            Some(v) => *v += 1
+            None => println("none")
+        }
+        let Some(v) = &mut s.o else {
+            return
+        }
+        *v += 1
+    }
+    f()
+    f()
+    println("fields: {n} {:?}", s.o)
+}
+
+fn while_let(o: &mut Option<i32>, r: &Option<i32>) {
+    let mut f = fn() {
+        while let Some(v) = o {
+            *v += 1
+            if *v > 5 {
+                break
+            }
+        }
+    }
+    f()
+    f()
+    println("while let: {o:?}")
+    let by = 1
+    let mut g = move fn() {
+        match o {
+            Some(v) => *v += by
+            None => println("none")
+        }
+        *o
+    }
+    let _ = g()
+    println("move: {:?}", g())
+    let h = fn() {
+        if let Some(v) = r {
+            println("shared: {v}")
+        }
+    }
+    h()
+}
+
+fn plain_let(p: &mut (i32, String)) {
+    let mut f = fn() {
+        let (a, b) = p
+        *a += 1
+        b.push('x')
+    }
+    f()
+    f()
+}
+
+// A guard's write counts too.
+fn guard() {
+    let mut n = 0
+    let mut f = fn(on: Option<i32>) {
+        match on {
+            Some(_) if {
+                n += 1
+                n > 5
+            } => {}
+            _ => {}
+        }
+    }
+    f(Some(1))
+    f(Some(1))
+    println("guard: {n}")
+}
+
+fn main() {
+    if_let(&mut Some(1))
+    ref_mut()
+    fields(&mut Pair { o: Some(1), n: 2 })
+    while_let(&mut Some(1), &Some(9))
+    let mut p = (1, "a".to_string())
+    plain_let(&mut p)
+    println("let: {p:?}")
+    guard()
+}

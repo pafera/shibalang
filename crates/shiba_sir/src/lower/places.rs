@@ -110,7 +110,7 @@ impl Lowerer<'_, '_> {
         );
         path.is_some_and(|(path, _)| {
             !self.locals.contains_key(&path.local) && self.capture_place(&path).is_none()
-        })
+        }) && self.upvar_pointee(expr).is_none()
     }
 
     pub(super) fn self_place(&self) -> Option<Place> {
@@ -122,6 +122,15 @@ impl Lowerer<'_, '_> {
     pub(super) fn place(&mut self, expr: &HirExpr) -> Option<Place> {
         if let Some(place) = self.upvar_place(expr) {
             return Some(place);
+        }
+        // A closure may hold only what a reference points to: lend that again.
+        if let Some(pointee) = self.upvar_pointee(expr) {
+            let ty = self.ty_of(expr);
+            if let TyKind::Ref(_, mutability, _) = self.tcx().kind(ty) {
+                let local = self.temp(ty);
+                self.assign(local, Rvalue::Ref(mutability, pointee));
+                return Some(Place::new(local));
+            }
         }
         match &expr.kind {
             ExprKind::Res(Res::Local(id), _) => self.local_place(*id),
