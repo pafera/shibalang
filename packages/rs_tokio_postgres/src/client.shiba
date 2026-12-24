@@ -1,0 +1,458 @@
+//! What a program asks the server.
+use std::collections::Map
+use std::net::SocketAddr
+use std::sync::Mutex
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+
+use config::NoTls
+use connection::Request
+use error::Error
+use row::Column
+use row::Row
+use rs_futures::StreamExt
+use rs_futures::TryStreamExt
+use rs_tokio::io::AsyncWriteExt
+use rs_tokio::sync::mpsc
+use statement::Statement
+use statement::ToStatement
+use stream::Answers
+use stream::CopyOutStream
+use stream::RowStream
+use stream::SimpleQueryMessage
+use stream::SimpleQueryStream
+use types::FromSql
+use types::IsNull
+use types::ToSql
+use types::Type
+use types::WrongType
+use wire::Reader
+use wire::Writer
+
+/// Numbers the statements of every client, so that no name is used twice.
+static NEXT: AtomicUsize = AtomicUsize::new(0)
+
+/// What a client shares with its statements.
+pub struct Shared {
+    requests: mpsc::UnboundedSender<Request>
+    /// The types that are not built in, by number.
+    types: Mutex<Map<u32, Type>>
+}
+
+impl Shared {
+    /// Queue a request. The connection's task sends it, so a caller that is stopped
+    /// never leaves half of one on the socket.
+    pub(package) fn send(&self, bytes: Vec<u8>) -> Result<Answers, Error> {
+        let (answer, receiver) = mpsc::channel(1)
+        match self.requests.send(Request { bytes, answer }) {
+            Ok(()) => Ok(Answers::new(receiver))
+            Err(_) => Err(Error::closed())
+        }
+    }
+    pub(package) fn prepare(self: &Arc<Shared>, sql: &str, types: &[Type]) -> Result<
+        Statement,
+        Error,
+    > {
+        self.prepare_with(sql, types, fn(oid) { self.type_of(oid) })
+    }
+    /// Prepare; `type_of` gives the types of the parameters and columns.
+    fn prepare_with<F>(self: &Arc<Shared>, sql: &str, types: &[Type], type_of: F) -> Result<
+        Statement,
+        Error,
+    > where F: Fn(u32) -> Result<Type, Error> {
+        let name = format("s{}", NEXT.fetch_add(1))
+        let mut out = Writer::new()
+        out.message(
+            b'P',
+            fn(m) {
+                m.text(&name)?
+                m.text(sql)?
+                m.count(types.len())?
+                for kind in types.iter() {
+                    m.raw(&kind.oid().to_be_bytes())
+                }
+                Ok(())
+            },
+        ).map_err(Error::encode)?
+        out.message(
+            b'D',
+            fn(m) {
+                m.u8(b'S')
+                m.text(&name)
+            },
+        ).map_err(Error::encode)?
+        wire::sync(&mut out).map_err(Error::encode)?
+        let mut answers = self.send(out.finish())?
+        let _ = answers.expect(b'1')?
+        let given = answers.expect(b't')?
+        let described = answers.next()?
+        let fields = match described.kind {
+            b'T' => statement::fields(&described.body).map_err(Error::parse)?
+            b'n' => Vec::new()
+            _ => return Err(Error::unexpected())
+        }
+        let mut params = Vec::new()
+        let mut given = Reader::new(&given.body)
+        for _ in 0..given.count().map_err(Error::parse)? {
+            params.push(type_of(given.oid().map_err(Error::parse)?)?)
+        }
+        let mut columns = Vec::new()
+        for field in fields {
+            columns.push(
+                Column {
+                    name: field.name,
+                    table_oid: Some(field.table).filter(fn(n) { *n != 0 }),
+                    column_id: Some(field.column).filter(fn(n) { *n != 0 }),
+                    modifier: field.modifier,
+                    kind: type_of(field.kind)?,
+                },
+            )
+        }
+        Ok(Statement::new(Arc::downgrade(self), name, params, columns))
+    }
+    /// The type with this number, which the server is asked about once.
+    fn type_of(self: &Arc<Shared>, oid: u32) -> Result<Type, Error> {
+        if let Some(known) = Type::from_oid(oid) {
+            return Ok(known)
+        }
+        if let Some(known) = self.types.lock().get(&oid).cloned() {
+            return Ok(known)
+        }
+        // A number is safe in the text of a query.
+        let sql = format(
+            "SELECT t.typname, n.nspname FROM pg_catalog.pg_type t INNER JOIN pg_catalog.pg_namespace n ON t.typnamespace OPERATOR(pg_catalog.=) n.oid WHERE t.oid OPERATOR(pg_catalog.=) {oid}",
+        )
+        // The answer has built-in types, or a server could ask for lookups without end.
+        let built_in = fn(oid) { Type::from_oid(oid).ok_or_else(Error::unexpected) }
+        let statement = self.prepare_with(&sql, &[], built_in)?
+        let row = one(self.run(&statement, &[])?)?
+        let found = Type::named(oid, row.try_get(0usize)?, row.try_get(1usize)?)
+        let _ = self.types.lock().insert(oid, found.clone())
+        Ok(found)
+    }
+    /// Bind the parameters and start the statement.
+    fn bind(&self, statement: &Statement, params: &[&dyn ToSql]) -> Result<Answers, Error> {
+        let kinds = statement.params()
+        if kinds.len() != params.len() {
+            return Err(Error::parameters(params.len(), kinds.len()))
+        }
+        let mut values = Vec::with_capacity(params.len())
+        for (at, param) in params.iter().enumerate() {
+            let kind = &kinds[at]
+            if let Some(name) = param.refuses(kind) {
+                let wrong = WrongType::new(kind.clone(), name)
+                return Err(Error::to_sql(Box::new(wrong), at))
+            }
+            let mut value = Vec::new()
+            match param.to_sql(kind, &mut value).map_err(fn(e) { Error::to_sql(e, at) })? {
+                IsNull::Yes => values.push(None)
+                IsNull::No => values.push(Some(value))
+            }
+        }
+        let mut out = Writer::new()
+        out.message(
+            b'B',
+            fn(m) {
+                // The portal without a name.
+                m.text("")?
+                m.text(statement.name())?
+                m.count(values.len())?
+                for _ in values.iter() {
+                    m.i16(1)
+                }
+                m.count(values.len())?
+                for value in values.iter() {
+                    match value {
+                        Some(value) => m.sized(
+                            false,
+                            fn(m) {
+                                m.raw(value)
+                                Ok(())
+                            },
+                        )?
+                        None => m.i32(-1)
+                    }
+                }
+                // Every column in the binary format.
+                m.i16(1)
+                m.i16(1)
+                Ok(())
+            },
+        ).map_err(Error::encode)?
+        out.message(
+            b'E',
+            fn(m) {
+                m.text("")?
+                m.i32(0)
+                Ok(())
+            },
+        ).map_err(Error::encode)?
+        wire::sync(&mut out).map_err(Error::encode)?
+        let mut answers = self.send(out.finish())?
+        let _ = answers.expect(b'2')?
+        Ok(answers)
+    }
+    fn run(&self, statement: &Statement, params: &[&dyn ToSql]) -> Result<RowStream, Error> {
+        let answers = self.bind(statement, params)?
+        Ok(RowStream { answers, statement: statement.clone(), affected: None })
+    }
+}
+
+/// The only row of `rows`.
+fn one(rows: RowStream) -> Result<Row, Error> {
+    match at_most_one(rows)? {
+        Some(row) => Ok(row)
+        None => Err(Error::row_count())
+    }
+}
+
+fn at_most_one(rows: RowStream) -> Result<Option<Row>, Error> {
+    let mut rows = rows
+    let first = rows.try_next()?
+    if first.is_some() && rows.try_next()?.is_some() {
+        return Err(Error::row_count())
+    }
+    Ok(first)
+}
+
+/// A parameter of [`Client::query_raw`].
+pub trait BorrowToSql {
+    fn borrow_to_sql(&self) -> &dyn ToSql
+}
+
+impl BorrowToSql for &dyn ToSql {
+    fn borrow_to_sql(&self) -> &dyn ToSql {
+        *self
+    }
+}
+
+impl BorrowToSql for &dyn ToSql + Sync {
+    fn borrow_to_sql(&self) -> &dyn ToSql {
+        *self
+    }
+}
+
+impl<T> BorrowToSql for T where T: ToSql {
+    fn borrow_to_sql(&self) -> &dyn ToSql {
+        self
+    }
+}
+
+/// A connection to a server. Requests from several tasks are answered in turn.
+/// Dropping it ends the connection once every answer has been read.
+pub struct Client {
+    shared: Arc<Shared>
+    canceller: Canceller
+}
+
+impl Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str("Client")
+    }
+}
+
+impl Client {
+    pub(package) fn new(requests: mpsc::UnboundedSender<Request>, canceller: Canceller) -> Client {
+        Client { shared: Arc::new(Shared { requests, types: Mutex::new(Map::new()) }), canceller }
+    }
+    pub fn prepare(&self, sql: &str) -> Result<Statement, Error> {
+        self.shared.prepare(sql, &[])
+    }
+    /// Prepare with the types of the first parameters given.
+    pub fn prepare_typed(&self, sql: &str, types: &[Type]) -> Result<Statement, Error> {
+        self.shared.prepare(sql, types)
+    }
+    /// All the rows of a query.
+    pub fn query<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Vec<Row>,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        self.rows(statement, params)?.try_collect()
+    }
+    /// The row of a query; another number of rows is an error.
+    pub fn query_one<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Row,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        one(self.rows(statement, params)?)
+    }
+    /// The row of a query, if there is one; more are an error.
+    pub fn query_opt<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Option<Row>,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        at_most_one(self.rows(statement, params)?)
+    }
+    /// The rows of a query as they come.
+    pub fn query_raw<Q, P, I>(&self, statement: &Q, params: I) -> Result<
+        RowStream,
+        Error,
+    > where Q: ?Sized + ToStatement, P: BorrowToSql, I: IntoIterator<Item = P> {
+        let statement = statement.prepared(&self.shared)?
+        let owned: Vec<P> = params.into_iter().collect()
+        let params: Vec<&dyn ToSql> = owned.iter().map(fn(p) { p.borrow_to_sql() }).collect()
+        self.shared.run(&statement, &params)
+    }
+    /// Run a statement; how many rows it changed.
+    pub fn execute<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        u64,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        let mut rows = self.rows(statement, params)?
+        while let Some(_) = rows.try_next()? {}
+        Ok(rows.rows_affected().unwrap_or(0))
+    }
+    fn rows<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        RowStream,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        let statement = statement.prepared(&self.shared)?
+        let params: Vec<&dyn ToSql> = params.iter().map(fn(p) -> &dyn ToSql { *p }).collect()
+        self.shared.run(&statement, &params)
+    }
+    /// Start a `COPY ... TO STDOUT`.
+    pub fn copy_out<Q>(&self, statement: &Q) -> Result<CopyOutStream, Error> where Q: ?Sized +
+        ToStatement {
+        let statement = statement.prepared(&self.shared)?
+        let mut answers = self.shared.bind(&statement, &[])?
+        let _ = answers.expect(b'H')?
+        Ok(CopyOutStream { answers })
+    }
+    /// Run statements separated by `;`. Every value comes back as text. Never put a
+    /// value from outside into `sql`; give it to `query` as a parameter.
+    pub fn simple_query(&self, sql: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
+        self.simple_query_raw(sql)?.try_collect()
+    }
+    /// As `simple_query`, with the answers as they come.
+    pub fn simple_query_raw(&self, sql: &str) -> Result<SimpleQueryStream, Error> {
+        let answers = self.shared.send(wire::query(sql).map_err(Error::encode)?)?
+        Ok(SimpleQueryStream { answers, columns: None })
+    }
+    /// As `simple_query`, without the answers.
+    pub fn batch_execute(&self, sql: &str) -> Result<(), Error> {
+        let mut answers = self.shared.send(wire::query(sql).map_err(Error::encode)?)?
+        loop {
+            match answers.next()?.kind {
+                b'Z' => return Ok(())
+                b'C' | b'I' | b'T' | b'D' => {}
+                _ => return Err(Error::unexpected())
+            }
+        }
+    }
+    /// Begin a transaction, which is rolled back when it is dropped.
+    pub fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
+        // Made first: if this task is stopped while it waits, `BEGIN` may run all
+        // the same, and the drop rolls it back.
+        let transaction = Transaction { client: self, done: false }
+        transaction.client.batch_execute("BEGIN")?
+        Ok(transaction)
+    }
+    /// What another task needs to stop a query of this client.
+    pub fn cancel_token(&self) -> CancelToken {
+        CancelToken { canceller: self.canceller.clone() }
+    }
+    /// Whether the connection has ended.
+    pub fn is_closed(&self) -> bool {
+        self.shared.requests.is_closed()
+    }
+}
+
+/// Where a server is, and which of its processes serves a client.
+#[derive(Clone)]
+pub(package) struct Canceller {
+    pub(package) address: SocketAddr
+    pub(package) limit: Option<Duration>
+    pub(package) process: i32
+    pub(package) secret: i32
+}
+
+/// Stops the query that a client waits for.
+#[derive(Clone)]
+pub struct CancelToken { canceller: Canceller }
+
+impl CancelToken {
+    /// Ask the server, over a connection of its own, to stop what the client runs. The
+    /// server does not say whether there was anything to stop.
+    pub fn cancel_query(&self, _tls: NoTls) -> Result<(), Error> {
+        let mut stream = config::open(self.canceller.address, self.canceller.limit)?
+        let mut out = Writer::new()
+        out.message(
+            0,
+            fn(m) {
+                m.i32(80_877_102)
+                m.i32(self.canceller.process)
+                m.i32(self.canceller.secret)
+                Ok(())
+            },
+        ).map_err(Error::encode)?
+        stream.write_all(&out.finish()).map_err(Error::io)?
+        stream.shutdown().map_err(Error::io)
+    }
+}
+
+/// A transaction. Dropped without a `commit`, it is rolled back.
+pub struct Transaction<'a> {
+    client: &'a Client
+    done: bool
+}
+
+impl Transaction<'_> {
+    pub fn commit(self) -> Result<(), Error> {
+        let mut this = self
+        this.done = true
+        this.client.batch_execute("COMMIT")
+    }
+    pub fn rollback(self) -> Result<(), Error> {
+        let mut this = self
+        this.done = true
+        this.client.batch_execute("ROLLBACK")
+    }
+    /// The client, for everything else that runs in this transaction.
+    pub fn client(&self) -> &Client {
+        self.client
+    }
+    pub fn prepare(&self, sql: &str) -> Result<Statement, Error> {
+        self.client.prepare(sql)
+    }
+    pub fn query<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Vec<Row>,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        self.client.query(statement, params)
+    }
+    pub fn query_one<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Row,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        self.client.query_one(statement, params)
+    }
+    pub fn query_opt<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        Option<Row>,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        self.client.query_opt(statement, params)
+    }
+    pub fn execute<Q>(&self, statement: &Q, params: &[&dyn ToSql + Sync]) -> Result<
+        u64,
+        Error,
+    > where Q: ?Sized + ToStatement {
+        self.client.execute(statement, params)
+    }
+    pub fn simple_query(&self, sql: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
+        self.client.simple_query(sql)
+    }
+    pub fn batch_execute(&self, sql: &str) -> Result<(), Error> {
+        self.client.batch_execute(sql)
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            if let Ok(sql) = wire::query("ROLLBACK") {
+                // Nobody waits for the answer.
+                let _ = self.client.shared.send(sql)
+            }
+        }
+    }
+}

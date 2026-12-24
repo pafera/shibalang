@@ -99,6 +99,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
 | [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync and TCP on threads, as `tokio` 1 |
+| [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |
 | [`rs_tokio_util`](rs_tokio_util/README.md) | the codecs of `tokio-util` 0.7 |
 | [`rs_toml`](rs_toml/README.md) | TOML, as `toml` |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |

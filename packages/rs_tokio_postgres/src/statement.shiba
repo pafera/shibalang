@@ -1,0 +1,117 @@
+//! Prepared statements.
+use std::io
+use std::sync::Weak
+
+use client::Shared
+use error::Error
+use row::Column
+use types::Type
+use wire::Reader
+use wire::Writer
+
+/// A statement the server has prepared. It is closed there when the last clone of it
+/// is dropped.
+#[derive(Clone)]
+pub struct Statement { inner: Arc<Prepared> }
+
+struct Prepared {
+    client: Weak<Shared>
+    name: String
+    params: Vec<Type>
+    columns: Vec<Column>
+}
+
+impl Statement {
+    pub(package) fn new(
+        client: Weak<Shared>,
+        name: String,
+        params: Vec<Type>,
+        columns: Vec<Column>,
+    ) -> Statement {
+        Statement { inner: Arc::new(Prepared { client, name, params, columns }) }
+    }
+    pub(package) fn name(&self) -> &str {
+        &self.inner.name
+    }
+    pub fn params(&self) -> &[Type] {
+        &self.inner.params
+    }
+    pub fn columns(&self) -> &[Column] {
+        &self.inner.columns
+    }
+}
+
+impl Debug for Statement {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("Statement({:?})", self.inner.name))
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let Some(client) = self.client.upgrade() else {
+            return
+        }
+        let mut out = Writer::new()
+        let closed = out.message(
+            b'C',
+            fn(m) {
+                m.u8(b'S')
+                m.text(&self.name)
+            },
+        ).and_then(fn(_) { wire::sync(&mut out) })
+        if closed.is_ok() {
+            // Nobody waits for the answer.
+            let _ = client.send(out.finish())
+        }
+    }
+}
+
+/// What a query can be given as: its text, or a statement prepared before.
+pub trait ToStatement {
+    fn prepared(&self, client: &Arc<Shared>) -> Result<Statement, Error>
+}
+
+impl ToStatement for Statement {
+    fn prepared(&self, _client: &Arc<Shared>) -> Result<Statement, Error> {
+        Ok(self.clone())
+    }
+}
+
+impl ToStatement for str {
+    fn prepared(&self, client: &Arc<Shared>) -> Result<Statement, Error> {
+        client.prepare(self, &[])
+    }
+}
+
+impl ToStatement for String {
+    fn prepared(&self, client: &Arc<Shared>) -> Result<Statement, Error> {
+        client.prepare(self, &[])
+    }
+}
+
+/// A column as the server describes it.
+pub(package) struct Field {
+    pub(package) name: String
+    pub(package) table: u32
+    pub(package) column: i16
+    pub(package) kind: u32
+    pub(package) modifier: i32
+}
+
+pub(package) fn fields(body: &[u8]) -> Result<Vec<Field>, io::Error> {
+    let mut reader = Reader::new(body)
+    let mut found = Vec::new()
+    for _ in 0..reader.count()? {
+        let name = reader.text()?
+        let table = reader.oid()?
+        let column = reader.i16()?
+        let kind = reader.oid()?
+        // Its size and, at the end, its format.
+        let _ = reader.i16()?
+        let modifier = reader.i32()?
+        let _ = reader.i16()?
+        found.push(Field { name, table, column, kind, modifier })
+    }
+    Ok(found)
+}

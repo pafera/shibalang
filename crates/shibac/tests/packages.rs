@@ -119,6 +119,7 @@ every_package!(
     rs_sqlparser,
     rs_sysinfo,
     rs_tokio,
+    rs_tokio_postgres,
     rs_tokio_util,
     rs_toml,
     rs_tracing,
