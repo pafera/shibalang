@@ -1250,6 +1250,10 @@ mod tests {
             .collect();
         entries.sort();
         for path in entries {
+            // Other tests build there meanwhile, and files come and go.
+            if path.ends_with("target") {
+                continue;
+            }
             if path.is_dir() {
                 files(&path, out);
             } else if path.extension().is_some_and(|ext| ext == "shiba") {

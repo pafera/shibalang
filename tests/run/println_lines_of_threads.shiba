@@ -1,0 +1,47 @@
+//! stdout:
+//! 1600 lines, 0 broken
+//! 1600 lines, 0 broken
+//! exit: 0
+//! windows: skip a pipe takes the writes of threads in parts there
+//! wasm: skip threads and processes
+// A line of `println` or `eprintln` is one write, so threads do not mix theirs.
+use std::env
+use std::process::Command
+use std::thread
+
+fn print_lines() {
+    let threads: Vec<thread::JoinHandle<()>> = (0..8).map(
+        fn(n) {
+            thread::spawn(
+                move fn() {
+                    for i in 0..200 {
+                        println("line {n} {i}")
+                        eprintln("line {n} {i}")
+                    }
+                },
+            )
+        },
+    ).collect()
+    for thread in threads {
+        thread.join().unwrap()
+    }
+}
+
+fn check(output: &[u8]) {
+    let text = String::from_utf8_lossy(output)
+    let broken = text.lines().filter(
+        fn(line) { line.split(' ').count() != 3 || !line.starts_with("line ") },
+    ).count()
+    println("{} lines, {broken} broken", text.lines().count())
+}
+
+fn main() {
+    if env::var("PRINT_LINES").is_ok() {
+        print_lines()
+        return
+    }
+    let exe = env::current_exe().unwrap()
+    let output = Command::new(exe.as_str()).env("PRINT_LINES", "1").output().unwrap()
+    check(&output.stdout)
+    check(&output.stderr)
+}

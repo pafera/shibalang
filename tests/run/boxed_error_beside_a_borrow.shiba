@@ -1,0 +1,60 @@
+//! stdout:
+//! 3 bad utf-8
+//! 3 bad utf-8
+//! 3 bad utf-8
+//! 7 too long
+//! None None
+// The error of a `Result<&'a str, Box<dyn Error>>` borrows nothing, so it may leave
+// a function that the `&'a str` may not.
+use std::error::Error
+use std::str
+
+fn text_of<'a>(raw: &'a [u8]) -> Result<&'a str, Box<dyn Error + Send + Sync>> {
+    match str::from_utf8(raw) {
+        Ok(text) => Ok(text)
+        Err(_) => Err(Box::new(std::io::Error::other("bad utf-8")))
+    }
+}
+
+fn by_question(raw: &[u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
+    Ok(text_of(raw)?.len())
+}
+
+fn by_match<'a>(raw: &'a [u8]) -> Result<usize, Box<dyn Error + Send + Sync>> {
+    match text_of(raw) {
+        Ok(text) => Ok(text.len())
+        Err(e) => Err(e)
+    }
+}
+
+trait Read<'a>: Sized {
+    fn read(raw: &'a [u8]) -> Result<Self, Box<dyn Error + Send + Sync>>
+}
+
+impl<'a> Read<'a> for String {
+    fn read(raw: &'a [u8]) -> Result<String, Box<dyn Error + Send + Sync>> {
+        Ok(text_of(raw)?.to_string())
+    }
+}
+
+fn limit<'a>(text: &'a str) -> Result<&'a str, Box<dyn Fn() -> String>> {
+    if text.len() > 9 {
+        Err(Box::new(fn() { "too long".to_string() }))
+    } else {
+        Ok(text)
+    }
+}
+
+fn length(text: &str) -> Result<usize, Box<dyn Fn() -> String>> {
+    Ok(limit(text)?.len())
+}
+
+fn main() {
+    let bad = [255u8]
+    println("{} {}", by_question(b"abc").unwrap(), by_question(&bad).unwrap_err())
+    println("{} {}", by_match(b"abc").unwrap(), by_match(&bad).unwrap_err())
+    println("{} {}", String::read(b"abc").unwrap().len(), String::read(&bad).unwrap_err())
+    println("{} {}", length("shorter").ok().unwrap(), length("much too long").err().unwrap()())
+    // The target of a cast settles what the value leaves open.
+    println("{:?} {:?}", None as Option<String>, &(None as Option<i32>))
+}

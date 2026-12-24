@@ -1117,10 +1117,11 @@ fn ref_free_results(body: &Body, ctxt: &GlobalCtxt<'_>) -> FxHashSet<Location> {
     out
 }
 
-/// The places read whose type is a `&'static` reference, and whose
-/// value came from a call that returns one. Such a read carries no loan, so
-/// binding the `'static` part of a result ends it (`Err(e) => e` out of
-/// `Result<&'a u8, &'static str>`).
+/// The places read whose type is a `&'static` reference, or owns a `dyn` that
+/// is `'static` and no other borrow, and whose value came from a call that
+/// returns one. Such a read carries no loan, so binding the `'static` part of a
+/// result ends it (`Err(e) => e` out of `Result<&'a u8, &'static str>` or
+/// `Result<&'a u8, Box<dyn Error>>`).
 ///
 /// A `&'static` place that a cast or a `Ref` made is not here: `let (x, _):
 /// (&'static str, i32) = (local.as_str(), 1)` coerces a shorter borrow and
@@ -1181,10 +1182,8 @@ fn static_reads(
         if !from_call.contains(&place.local) {
             return;
         }
-        if matches!(
-            tcx.kind(place.ty(body, ctxt)),
-            TyKind::Ref(Region::Static, _, _)
-        ) {
+        let ty = place.ty(body, ctxt);
+        if matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty) {
             out.insert(place.clone());
         }
     };
