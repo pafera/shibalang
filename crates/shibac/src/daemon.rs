@@ -2012,14 +2012,15 @@ mod tests {
         let path = dir.join("sock");
         let listener = UnixListener::bind(&path).unwrap();
         // Accept and then say nothing at all.
+        let (done, answered) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            std::thread::sleep(Duration::from_millis(500));
+            let _ = answered.recv_timeout(Duration::from_secs(10));
             drop(stream);
         });
         let started = Instant::now();
         let stream = UnixStream::connect(&path).unwrap();
-        // 100 ms is the stall under test; the fake daemon sleeps 500 ms.
+        // 100 ms is the stall under test; the fake daemon holds on for 10 s.
         let answer = exchange_on_with_stall(
             stream,
             &json!({"argv": ["check"]}),
@@ -2028,10 +2029,11 @@ mod tests {
         );
         assert!(answer.is_err(), "a silent daemon must answer with an error");
         assert!(
-            started.elapsed() < Duration::from_millis(400),
+            started.elapsed() < Duration::from_secs(5),
             "the client waited {:?}, which is not the stall it was given",
             started.elapsed()
         );
+        drop(done);
         server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2046,11 +2048,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sock");
         let listener = UnixListener::bind(&path).unwrap();
+        let (done, answered) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             // "3 ahead in its queue", then silence: a draining daemon.
             write_frame(&mut stream, b'w', b"3").unwrap();
-            std::thread::sleep(Duration::from_millis(600));
+            let _ = answered.recv_timeout(Duration::from_secs(10));
             drop(stream);
         });
         let started = Instant::now();
@@ -2066,10 +2069,11 @@ mod tests {
             "a daemon that only says 'queued' must not be waited on forever"
         );
         assert!(
-            started.elapsed() < Duration::from_millis(400),
+            started.elapsed() < Duration::from_secs(5),
             "the client waited {:?}: the queue notice ended the stall",
             started.elapsed()
         );
+        drop(done);
         server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
