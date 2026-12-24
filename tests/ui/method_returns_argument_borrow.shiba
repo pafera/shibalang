@@ -1,0 +1,25 @@
+// Returning an argument with a borrow of `self` is fine; returning a borrow
+// of the argument is not.
+struct Rows<'s> { data: &'s Vec<i32> }
+
+struct Pair<'s, F> {
+    rows: Rows<'s>
+    f: &'s F
+}
+
+struct Holder<'c> { data: &'c Vec<i32> }
+
+impl<'c> Holder<'c> {
+    fn query(&mut self) -> Rows<'_> {
+        Rows { data: self.data }
+    }
+    fn lent<F>(&mut self, f: F) -> Pair<'_, F> {
+        Pair {
+            rows: self.query(),
+            f: &f,
+        }
+//~ E0805 17:9
+    }
+}
+
+fn main() {}
