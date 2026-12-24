@@ -8246,3 +8246,45 @@ fn fetch_update_stores_or_leaves() {
     )
     assert_eq(value.load(), 6)
 }
+
+/// Copies through whatever reads and writes.
+fn copied<R, W>(reader: R, writer: W) where R: std::io::Read, W: std::io::Write {
+    let mut reader = reader
+    let mut writer = writer
+    let mut bytes: Vec<u8> = Vec::new()
+    reader.read_to_end(&mut bytes).unwrap()
+    writer.write_all(&bytes).unwrap()
+    writer.flush().unwrap()
+}
+
+#[test]
+fn borrowed_and_boxed_streams_are_streams() {
+    let mut from: &[u8] = b"abcdef"
+    let mut out: Vec<u8> = Vec::new()
+    let mut two = [0u8; 2]
+    std::io::Read::read_exact(&mut &mut from, &mut two).unwrap()
+    copied(&mut from, &mut out)
+    assert(out == b"cdef" && from.is_empty())
+    let boxed: Box<dyn std::io::Read> = Box::new(&b"gh"[..])
+    copied(boxed, &mut out)
+    let some: &mut dyn std::io::Write = &mut out
+    copied(&b"i"[..], some)
+    assert(out == b"cdefghi")
+}
+
+#[test]
+fn utf_16_becomes_text() {
+    let text = "aé€😀"
+    let units: Vec<u16> = text.encode_utf16().collect()
+    assert(String::from_utf16(&units).unwrap() == text)
+    assert(String::from_utf16_lossy(&units) == text)
+    assert(String::from_utf16(&units[..units.len() - 1]).is_err())
+    assert_eq(String::from_utf16_lossy(&[0xdc00, 97, 0xd800]).as_str(), "\u{fffd}a\u{fffd}")
+}
+
+#[test]
+fn a_slice_loses_its_ends() {
+    let all = [1, 2, 3]
+    assert(all.strip_prefix(&[1, 2]) == Some(&[3][..]) && all.strip_prefix(&[2]).is_none())
+    assert(all.strip_suffix(&[3]) == Some(&[1, 2][..]) && all.strip_suffix(&[1, 2, 3, 4]).is_none())
+}

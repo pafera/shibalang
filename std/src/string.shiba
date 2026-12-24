@@ -56,6 +56,42 @@ extern "c" {
 /// Bytes that `String::from_utf8` refused.
 pub struct FromUtf8Error { bytes: Vec<u8> }
 
+/// UTF-16 with half of a surrogate pair in it.
+#[derive(Debug)]
+pub struct FromUtf16Error {}
+
+impl std::fmt::Display for FromUtf16Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str("invalid utf-16: lone surrogate found")
+    }
+}
+
+impl std::error::Error for FromUtf16Error {}
+
+/// `None` for half of a pair, unless `lossy`.
+fn utf16(units: &[u16], lossy: bool) -> Option<String> {
+    let mut out = String::with_capacity(units.len())
+    let mut at = 0
+    while at < units.len() {
+        let unit = units[at] as u32
+        at += 1
+        let mut code = unit
+        if unit >= 0xd800 && unit < 0xdc00 && at < units.len() {
+            let low = units[at] as u32
+            if low >= 0xdc00 && low < 0xe000 {
+                code = 0x10000 + (unit - 0xd800 << 10) + (low - 0xdc00)
+                at += 1
+            }
+        }
+        match char::from_u32(code) {
+            Some(c) => out.push(c)
+            None if lossy => out.push('\u{fffd}')
+            None => return None
+        }
+    }
+    Some(out)
+}
+
 impl FromUtf8Error {
     /// The bytes, given back.
     pub fn into_bytes(self) -> Vec<u8> {
@@ -115,6 +151,14 @@ impl String {
             return Err(FromUtf8Error { bytes })
         }
         Ok(String { bytes })
+    }
+    /// The text `units` spell, or an error for half of a surrogate pair.
+    pub fn from_utf16(units: &[u16]) -> Result<String, FromUtf16Error> {
+        utf16(units, false).ok_or(FromUtf16Error {})
+    }
+    /// The text `units` spell, with U+FFFD for each half of a surrogate pair.
+    pub fn from_utf16_lossy(units: &[u16]) -> String {
+        utf16(units, true).unwrap_or_default()
     }
     /// The text `bytes` spells when it is valid UTF-8, borrowed: `Some` is a
     /// view of `bytes`, not a copy.

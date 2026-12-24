@@ -1,3 +1,4 @@
+use std::boxed::Box
 use std::convert::AsBytes
 use std::fmt::Debug
 use std::fmt::Display
@@ -692,6 +693,54 @@ impl Read for &[u8] {
         }
         *self = data.slice(count, data.len())
         Ok(count)
+    }
+}
+
+impl<R> Read for &mut R where R: ?Sized + Read {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        (**self).read(buffer)
+    }
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, Error> {
+        (**self).read_to_end(out)
+    }
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
+        (**self).read_exact(buffer)
+    }
+}
+
+impl<W> Write for &mut W where W: ?Sized + Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        (**self).write(buffer)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        (**self).flush()
+    }
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), Error> {
+        (**self).write_all(buffer)
+    }
+}
+
+impl<R> Read for Box<R> where R: ?Sized + Read {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        (**self).read(buffer)
+    }
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, Error> {
+        (**self).read_to_end(out)
+    }
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
+        (**self).read_exact(buffer)
+    }
+}
+
+impl<W> Write for Box<W> where W: ?Sized + Write {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        (**self).write(buffer)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        (**self).flush()
+    }
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), Error> {
+        (**self).write_all(buffer)
     }
 }
 

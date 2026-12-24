@@ -2241,6 +2241,22 @@ impl<T> [T] {
         let last = self.len() - 1
         Some((&self[last], self.slice(0, last)))
     }
+    /// What follows `prefix`, or `None` when the slice does not start with it.
+    pub fn strip_prefix(&self, prefix: &[T]) -> Option<&[T]> where T: PartialEq<T> {
+        if self.starts_with(prefix) {
+            Some(&self[prefix.len()..])
+        } else {
+            None
+        }
+    }
+    /// What precedes `suffix`, or `None` when the slice does not end with it.
+    pub fn strip_suffix(&self, suffix: &[T]) -> Option<&[T]> where T: PartialEq<T> {
+        if self.ends_with(suffix) {
+            Some(&self[..self.len() - suffix.len()])
+        } else {
+            None
+        }
+    }
     /// Whether the slice begins with the elements of `prefix`.
     pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq<T> {
         if prefix.len() > self.len() {
