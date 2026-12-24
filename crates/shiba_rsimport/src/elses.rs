@@ -1,9 +1,10 @@
 //! R30: where Rust drops what a value leaves, such as a lock, before the statement ends, and
 //! shiba does not: the value of a `let .. else`, with what does not match, before the `else`;
-//! what each side of `&&` and `||` leaves; and what the arguments of `format!` leave.
+//! what each side of `&&` and `||` leaves; and what the arguments of `format!` and the values of `json!` leave.
 
 use std::collections::BTreeSet;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, Pat, Stmt};
 
@@ -141,15 +142,28 @@ const SAME: [&str; 9] = [
 ];
 
 /// Methods that take a lock or a borrow, whatever else the project calls so.
-const LOCKS: [&str; 8] = [
+const LOCKS: [&str; 21] = [
     "acquire",
+    "acquire_many",
+    "acquire_many_owned",
+    "acquire_owned",
     "borrow",
+    "borrow_and_update",
     "borrow_mut",
     "lock",
+    "lock_owned",
     "read",
+    "read_owned",
     "try_acquire",
+    "try_acquire_owned",
+    "try_borrow",
+    "try_borrow_mut",
     "try_lock",
+    "try_lock_owned",
+    "try_read",
+    "try_write",
     "write",
+    "write_owned",
 ];
 
 /// What a `let .. else` holds through its `else`, and Rust does not.
@@ -214,10 +228,10 @@ fn is_some(pat: &Pat) -> bool {
 
 /// Whether dropping `value` may do something, as far as names tell.
 fn acts(value: &Expr, crates: &Crate) -> bool {
-    let is_empty = |name: &syn::Ident| is_plain(name, &EMPTY, crates);
+    let is_empty = |name: &syn::Ident, own: bool| is_plain(name, own, &EMPTY, crates);
     match bare(value) {
-        Expr::MethodCall(call) if is_empty(&call.method) => false,
-        Expr::Call(call) if called(call).is_some_and(is_empty) => false,
+        Expr::MethodCall(call) if is_empty(&call.method, on_self(call)) => false,
+        Expr::Call(call) if called(call).is_some_and(|name| is_empty(name, true)) => false,
         Expr::Await(value) => acts(&value.base, crates),
         Expr::Tuple(parts) => parts.elems.iter().any(|part| acts(part, crates)),
         Expr::Array(parts) => parts.elems.iter().any(|part| acts(part, crates)),
@@ -226,11 +240,20 @@ fn acts(value: &Expr, crates: &Crate) -> bool {
     }
 }
 
-/// Whether what a function `name` gives is plain: the project's own say, or it is one of `names`.
-fn is_plain(name: &syn::Ident, names: &[&str], crates: &Crate) -> bool {
+/// Whether what a function `name` gives is plain: it is one of `names`, or, where it is the
+/// project's `own`, its type tells.
+fn is_plain(name: &syn::Ident, own: bool, names: &[&str], crates: &Crate) -> bool {
     !LOCKS.iter().any(|lock| name == lock)
-        && (crates.asyncs.gives_plain(&name.to_string()))
-            .unwrap_or_else(|| names.iter().any(|plain| name == plain))
+        && match crates.asyncs.gives_plain(&name.to_string()) {
+            Some(false) => false,
+            Some(true) if own => true,
+            _ => names.iter().any(|plain| name == plain),
+        }
+}
+
+/// Whether `call` is of a method of `self`.
+fn on_self(call: &syn::ExprMethodCall) -> bool {
+    matches!(bare(&call.receiver), Expr::Path(path) if path.path.is_ident("self"))
 }
 
 /// The last name of what `call` calls.
@@ -353,18 +376,24 @@ fn keeps(value: &Expr, crates: &Crate) -> bool {
                 Expr::MethodCall(call) => Some(&*call.receiver),
                 Expr::Reference(value) => Some(&*value.expr),
                 Expr::Field(_) | Expr::Index(_) | Expr::Unary(_) => Some(value),
+                Expr::Match(choice) => Some(&*choice.expr),
+                Expr::Let(test) => Some(&*test.expr),
                 Expr::Closure(_) | Expr::Async(_) => return,
                 // They let go of theirs.
                 Expr::Binary(both) if is_lazy(&both.op) => return,
-                value if formatted(value).is_some() => return,
+                value if formatted(value).is_some() || json(value).is_some() => return,
                 _ => None,
             };
-            self.0 |= (on.map(root)).is_some_and(|on| is_made(on) && !is_quiet(on, self.1));
+            self.0 |= on.is_some_and(|on| leaves(on, self.1));
             visit::visit_expr(self, value);
         }
 
         fn visit_macro(&mut self, call: &'ast syn::Macro) {
-            for given in &arguments(call) {
+            let given = arguments(call);
+            // `matches!` is a `match`.
+            self.0 |= (call.path.segments.last()).is_some_and(|last| last.ident == "matches")
+                && given.first().is_some_and(|on| leaves(on, self.1));
+            for given in &given {
                 self.visit_expr(given);
             }
         }
@@ -374,32 +403,46 @@ fn keeps(value: &Expr, crates: &Crate) -> bool {
     found.0
 }
 
+/// Whether `on`, borrowed or looked at, is a temporary whose drop may do something.
+fn leaves(on: &Expr, crates: &Crate) -> bool {
+    let on = root(on);
+    is_made(on) && !is_quiet(on, crates)
+}
+
+/// Whether an `else` after `test` could see something held.
+pub fn passes(test: &syn::ExprLet, crates: &Crate) -> bool {
+    keeps(&test.expr, crates)
+        || leaves(&test.expr, crates) && !is_some(&test.pat) && acts(&test.expr, crates)
+}
+
 /// Whether dropping `value`, which is new, only frees memory, as far as names tell.
 fn is_quiet(value: &Expr, crates: &Crate) -> bool {
-    let by_name =
-        |name: &syn::Ident| is_plain(name, &QUIET, crates) || is_plain(name, &EMPTY, crates);
+    let by_name = |name: &syn::Ident, own: bool| {
+        is_plain(name, own, &QUIET, crates) || is_plain(name, own, &EMPTY, crates)
+    };
     match value {
         Expr::MethodCall(call) if SAME.iter().any(|same| call.method == same) => {
             let on = root(&call.receiver);
-            !is_made(on) || is_quiet(on, crates)
+            is_made(on) && is_quiet(on, crates)
         }
         // `pool.get()`, not `map.get(k)`.
         Expr::MethodCall(call) if call.method == "get" && call.args.is_empty() => {
-            is_plain(&call.method, &[], crates)
+            is_plain(&call.method, on_self(call), &[], crates)
         }
-        Expr::MethodCall(call) => by_name(&call.method),
+        Expr::MethodCall(call) => by_name(&call.method, on_self(call)),
         // `Some(a)`, `Path::new(a)`.
         Expr::Call(call) if called(call).is_some_and(|name| !is_name(name)) || is_std(call) => {
-            let mut given = call.args.iter().map(root);
-            given.all(|given| !is_made(given) || is_quiet(given, crates))
+            !call.args.iter().any(|given| leaves(given, crates))
         }
-        Expr::Call(call) => called(call).is_some_and(by_name),
+        Expr::Call(call) => called(call).is_some_and(|name| by_name(name, true)),
         Expr::Await(value) => is_quiet(bare(&value.base), crates),
         Expr::Try(value) => is_quiet(bare(&value.expr), crates),
-        Expr::Macro(call) => ["format", "vec"]
-            .iter()
-            .any(|name| call.mac.path.is_ident(name)),
-        Expr::Array(_) | Expr::Binary(_) | Expr::Cast(_) | Expr::Range(_) | Expr::Unary(_) => true,
+        Expr::Macro(call) if call.mac.path.is_ident("vec") => {
+            !(arguments(&call.mac).iter()).any(|given| leaves(given, crates))
+        }
+        Expr::Macro(_) => formatted(value).is_some() || json(value).is_some(),
+        Expr::Array(parts) => !parts.elems.iter().any(|given| leaves(given, crates)),
+        Expr::Binary(_) | Expr::Cast(_) | Expr::Range(_) | Expr::Unary(_) => true,
         _ => false,
     }
 }
@@ -416,6 +459,45 @@ fn formatted(value: &Expr) -> Option<Vec<Expr>> {
         }
         Expr::Macro(call) if call.mac.path.is_ident("format") => Some(arguments(&call.mac)),
         _ => None,
+    }
+}
+
+/// The values in `value`, a `json!`.
+fn json(value: &Expr) -> Option<Vec<Expr>> {
+    match value {
+        Expr::Macro(call) if call.mac.path.segments.last()?.ident == "json" => {
+            let mut found = Vec::new();
+            json_values(call.mac.tokens.clone(), &mut found);
+            Some(found)
+        }
+        _ => None,
+    }
+}
+
+fn json_values(tokens: TokenStream, found: &mut Vec<Expr>) {
+    let all: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let is = |token: &TokenTree, mark: char| matches!(token, TokenTree::Punct(one) if one.as_char() == mark);
+    if let [TokenTree::Group(group)] = all.as_slice() {
+        let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        for part in inner.split(|token| is(token, ',')) {
+            // The first `:` that is not of a `::`.
+            let key = (0..part.len()).find(|&at| {
+                is(&part[at], ':')
+                    && !part.get(at + 1).is_some_and(|next| is(next, ':'))
+                    && !(at > 0 && is(&part[at - 1], ':'))
+            });
+            match (group.delimiter(), key) {
+                (Delimiter::Brace, Some(key)) => {
+                    json_values(part[key + 1..].iter().cloned().collect(), found);
+                }
+                (Delimiter::Bracket, _) => json_values(part.iter().cloned().collect(), found),
+                _ => {}
+            }
+        }
+    }
+    if !matches!(all.as_slice(), [TokenTree::Group(group)] if group.delimiter() != Delimiter::Parenthesis)
+    {
+        found.extend(syn::parse2::<Expr>(tokens));
     }
 }
 
@@ -618,6 +700,18 @@ impl<'ast> Visit<'ast> for Early<'_> {
             return;
         }
         let given = formatted(value).filter(|_| !ends).unwrap_or_default();
+        if let Some(given) = json(value) {
+            // Each value is a statement of its own.
+            let seen = !ends || given.len() > 1;
+            for given in &given {
+                if seen && (keeps(given, self.crates) || guards(given)) {
+                    self.block(given);
+                } else {
+                    self.visit_expr(given);
+                }
+            }
+            return;
+        }
         if (given.iter()).any(|given| keeps(given, self.crates) || guards(given)) {
             self.block(value);
         } else {
@@ -746,6 +840,11 @@ mod tests {
     fn each_side_and_each_text_lets_go_of_its_own() {
         const M: &str = "m.lock().unwrap().is_empty()";
         for (old, wanted) in [
+            ("let a = json!({ \"n\": n().len() });".into(), String::new()),
+            (
+                "let a = json!({ \"n\": n().len(), A::B: 1 });".into(),
+                "let a = json!({ \"n\": ({ let made = n().len(); made }), A::B: 1 });".into(),
+            ),
             (
                 format!("let a = !{M} || g();"),
                 format!("let a = ({{ let made = !{M}; made }}) || g();"),
@@ -763,6 +862,30 @@ mod tests {
             ),
             ("let a = name().len() > 1 && g();".into(), String::new()),
             (
+                "let a = slot().is_some() && g();".into(),
+                "let a = ({ let made = slot().is_some(); made }) && g();".into(),
+            ),
+            (
+                "let a = v.name().len() > 1 && g();".into(),
+                "let a = ({ let made = v.name().len() > 1; made }) && g();".into(),
+            ),
+            (
+                "let a = o.unwrap().len() > 1 && g();".into(),
+                "let a = ({ let made = o.unwrap().len() > 1; made }) && g();".into(),
+            ),
+            (
+                "let a = matches!(n(), Ok(_)) && g();".into(),
+                "let a = ({ let made = matches!(n(), Ok(_)); made }) && g();".into(),
+            ),
+            (
+                "g(json!({ \"n\": [n().len()] }), b);".into(),
+                "g(json!({ \"n\": [({ let made = n().len(); made })] }), b);".into(),
+            ),
+            (
+                "g(json!({ \"n\": s.trim().len() }), b);".into(),
+                String::new(),
+            ),
+            (
                 format!("g(format(\"{{}}\", {M}));"),
                 format!("g(({{ let made = format(\"{{}}\", {M}); made }}));"),
             ),
@@ -770,7 +893,7 @@ mod tests {
             ("g(format(\"{a}{}\", name().len()));".into(), String::new()),
         ] {
             let text = |line: &str| {
-                format!("fn name() -> String {{\n    n()\n}}\nfn f() {{\n    {line}\n}}\n")
+                format!("type Slot = Option<Permit>;\nfn slot() -> Slot {{\n    n()\n}}\nfn name() -> String {{\n    n()\n}}\nfn f() {{\n    {line}\n}}\n")
             };
             let file = syn::parse_file(&text(&old)).expect("Rust");
             let mut crates = Crate::default();

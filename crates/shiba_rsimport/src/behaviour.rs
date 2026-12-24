@@ -47,7 +47,7 @@ pub struct Asyncs {
     consts: BTreeMap<String, BTreeSet<String>>,
     /// A type of the project is a future, so any function may give one.
     futures: bool,
-    /// The types a function gives by value, and those of a type's fields.
+    /// The types a function gives by value, and those of a type's fields or an alias.
     given: BTreeMap<String, BTreeSet<String>>,
     fields: BTreeMap<String, BTreeSet<String>>,
     /// The type of the `impl` being read.
@@ -106,19 +106,21 @@ impl Asyncs {
     }
 
     fn is_plain(&self, word: &str) -> bool {
-        const PLAIN: [&str; 7] = ["Cow", "Error", "Map", "Path", "Result", "Value", "Weak"];
+        const PLAIN: [&str; 6] = ["Cow", "Error", "Map", "Path", "Result", "Value"];
         let mut seen = BTreeSet::new();
         let mut left = vec![word];
         while let Some(word) = left.pop() {
-            if !seen.insert(word) || is_quiet(word) || PLAIN.contains(&word) {
+            if !seen.insert(word) {
                 continue;
             }
-            let fields = self.fields.get(word).or_else(|| self.aliases.get(word));
-            match fields {
-                Some(fields) if !self.drops.contains(word) => {
-                    left.extend(fields.iter().map(String::as_str));
-                }
-                _ => return false,
+            // Dropping an `Arc` changes a count that can be read.
+            if self.drops.contains(word) || word == "Arc" || word == "Rc" {
+                return false;
+            }
+            match self.fields.get(word).or_else(|| self.aliases.get(word)) {
+                Some(fields) => left.extend(fields.iter().map(String::as_str)),
+                None if is_quiet(word) || PLAIN.contains(&word) => {}
+                None => return false,
             }
         }
         true
@@ -337,6 +339,8 @@ impl<'ast> Visit<'ast> for Asyncs {
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         let words = self.aliases.entry(item.ident.to_string()).or_default();
         words.extend(head(&item.ty, &BTreeSet::new()));
+        let words = self.fields.entry(item.ident.to_string()).or_default();
+        owned(&item.ty, None, words);
     }
 
     fn visit_use_rename(&mut self, name: &'ast syn::UseRename) {
@@ -422,7 +426,7 @@ const TAIL: &str = "the value a block ends with holds a lock or a borrow, which 
 const KEPT: &str =
     "a `thread_local!` value of the main thread is not dropped when the program ends";
 const FALLBACK: &str = "what this `let .. else` takes apart is held while the `else` runs";
-const SCRUTINEE: &str = "the lock or borrow in this `if let` is held through the `else`";
+const SCRUTINEE: &str = "what this `if let` looks at, such as a lock, is held through the `else`";
 
 /// Crates whose functions run things beside each other.
 const BESIDE: [&str; 8] = [
@@ -937,7 +941,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             self.edition >= 2024,
             branch.else_branch.is_some(),
         ) {
-            if guards(&head.expr) {
+            if guards(&head.expr) || elses::passes(head, self.crates) {
                 self.say(branch, SCRUTINEE);
             }
         }
