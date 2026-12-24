@@ -1,0 +1,10 @@
+#[test]
+fn bytes_and_numbers_differ_from_call_to_call() {
+    let mut first = [0u8; 32]
+    let mut second = [0u8; 32]
+    pkg::fill(&mut first).unwrap()
+    pkg::fill(&mut second[..]).unwrap()
+    assert(first != second && first != [0u8; 32])
+    assert(pkg::u64().unwrap() != pkg::u64().unwrap())
+    assert(pkg::u32().is_ok())
+}

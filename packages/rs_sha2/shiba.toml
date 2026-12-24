@@ -1,0 +1,8 @@
+[package]
+name = "rs_sha2"
+version = "0.1.0"
+description = "SHA-256 and SHA-512 with the API of the Rust crate sha2, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+digest = { path = "../digest" }

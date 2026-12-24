@@ -1,0 +1,26 @@
+use pkg::Engine
+use pkg::engine::general_purpose::STANDARD
+use pkg::engine::general_purpose::STANDARD_NO_PAD
+use pkg::engine::general_purpose::URL_SAFE
+use pkg::engine::general_purpose::URL_SAFE_NO_PAD
+
+#[test]
+fn each_engine_reads_what_it_writes() {
+    let bytes = vec![0xfbu8, 0xff, 0x01, 0x02]
+    assert_eq(STANDARD.encode(&bytes).as_str(), "+/8BAg==")
+    assert_eq(STANDARD_NO_PAD.encode(&bytes).as_str(), "+/8BAg")
+    assert_eq(URL_SAFE.encode(&bytes).as_str(), "-_8BAg==")
+    assert_eq(URL_SAFE_NO_PAD.encode(&bytes).as_str(), "-_8BAg")
+    assert(STANDARD.decode("+/8BAg==").unwrap() == bytes)
+    assert(URL_SAFE_NO_PAD.decode(String::from("-_8BAg")).unwrap() == bytes)
+}
+
+#[test]
+fn text_and_bytes_encode_and_bad_text_does_not_decode() {
+    assert_eq(STANDARD.encode("hi").as_str(), "aGk=")
+    assert_eq(STANDARD.encode(b"hi").as_str(), "aGk=")
+    assert_eq(STANDARD.encode(vec![104u8, 105]).as_str(), "aGk=")
+    assert(STANDARD.decode("aGk").is_err() && STANDARD.decode("a*k=").is_err())
+    assert(STANDARD_NO_PAD.decode("aGk=").is_err())
+    assert(STANDARD.decode(&[0xffu8, 0xfe][..]).is_err())
+}

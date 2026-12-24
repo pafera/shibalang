@@ -1,0 +1,63 @@
+//! Making archives.
+use std::io::Error
+use std::io::Write
+
+use flate::zip::Method
+use result::ZipResult
+use result::invalid
+
+/// How to store an entry; `Deflated` unless told otherwise.
+#[derive(Debug, Clone, Copy)]
+pub struct SimpleFileOptions { method: CompressionMethod }
+
+impl Default for SimpleFileOptions {
+    fn default() -> SimpleFileOptions {
+        SimpleFileOptions { method: CompressionMethod::Deflated }
+    }
+}
+
+impl SimpleFileOptions {
+    pub fn compression_method(self, method: CompressionMethod) -> SimpleFileOptions {
+        SimpleFileOptions { method }
+    }
+}
+
+/// An archive being written to `W`. What is written goes to the entry
+/// started last; the archive is whole once `finish` returns.
+pub struct ZipWriter<W> { inner: flate::zip::Writer<W> }
+
+impl<W> ZipWriter<W> where W: Write {
+    pub fn new(out: W) -> ZipWriter<W> {
+        ZipWriter { inner: flate::zip::Writer::to(out) }
+    }
+    /// Start an entry, ending the one before.
+    pub fn start_file<S>(
+        &mut self,
+        name: S,
+        options: SimpleFileOptions,
+    ) -> ZipResult<()> where S: ToString {
+        let method = match options.method {
+            CompressionMethod::Stored => Method::Stored
+            CompressionMethod::Deflated => Method::Deflated
+        }
+        self.inner.start_file(&name.to_string(), method, 0).map_err(invalid)
+    }
+    /// End the archive and give back what it was written to.
+    pub fn finish(self) -> ZipResult<W> {
+        let mut writer = self
+        writer.inner.finish().map_err(invalid)
+    }
+}
+
+impl<W> Write for ZipWriter<W> where W: Write {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        match self.inner.write(bytes) {
+            Ok(_) => Ok(bytes.len())
+            Err(error) => Err(Error::other(&error.message))
+        }
+    }
+    /// Nothing to do: an entry's last bytes are written when it ends.
+    fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}

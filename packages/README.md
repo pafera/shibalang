@@ -78,16 +78,21 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 
 | package | what it does |
 |---|---|
+| [`rs_aho_corasick`](rs_aho_corasick/README.md) | many strings found at once, as `aho-corasick` 1 |
 | [`rs_anyhow`](rs_anyhow/README.md) | one error type with context, as `anyhow` 1 |
+| [`rs_base64`](rs_base64/README.md) | base64 engines, as `base64` |
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
 | [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
+| [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
-| [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
+| [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
+| [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+| [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
 
 ## Working on a package
 

@@ -1,0 +1,98 @@
+use pkg::AhoCorasick
+use pkg::Input
+use pkg::MatchKind
+
+/// Each match as pattern, start and end.
+fn found(kind: MatchKind, patterns: &[&str], text: &str) -> Vec<(usize, usize, usize)> {
+    let searcher = AhoCorasick::builder().match_kind(kind).build(patterns).unwrap()
+    searcher.find_iter(text).map(fn(m) { (m.pattern().as_usize(), m.start(), m.end()) }).collect()
+}
+
+#[test]
+fn the_kind_picks_among_overlapping_matches() {
+    let patterns = ["b", "abc", "abcd"]
+    assert(found(MatchKind::Standard, &patterns, "abcd") == vec![(0, 1, 2)])
+    assert(found(MatchKind::LeftmostFirst, &patterns, "abcd") == vec![(1, 0, 3)])
+    assert(found(MatchKind::LeftmostLongest, &patterns, "abcd") == vec![(2, 0, 4)])
+    assert(found(MatchKind::LeftmostLongest, &patterns, "xxb abc") == vec![(0, 2, 3), (1, 4, 7)])
+    // Of two that end together, the one that starts first.
+    assert(found(MatchKind::Standard, &["bc", "abc"], "abc") == vec![(1, 0, 3)])
+    assert(found(MatchKind::Standard, &["a", "a"], "aa") == vec![(0, 0, 1), (0, 1, 2)])
+}
+
+#[test]
+fn empty_patterns_match_between_bytes() {
+    assert(found(MatchKind::LeftmostFirst, &[""], "ab") == vec![(0, 0, 0), (0, 1, 1), (0, 2, 2)])
+    assert(found(MatchKind::LeftmostLongest, &["", "a"], "ab") == vec![(1, 0, 1), (0, 2, 2)])
+    assert(found(MatchKind::Standard, &[], "ab").is_empty())
+}
+
+#[test]
+fn a_span_limits_the_search_and_keeps_places() {
+    let values = vec![String::from("key"), "keyring"]
+    let searcher = AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(
+        values.iter().map(fn(v) { v.as_str() }),
+    ).unwrap()
+    let text = "a keyring key"
+    let first = searcher.find(text).unwrap()
+    assert(first.pattern().as_usize() == 1 && first.range() == (2..9))
+    let next = searcher.find(Input::new(text).span(3..text.len())).unwrap()
+    assert(next.pattern().as_usize() == 0 && next.start() == 10)
+    assert(searcher.find(Input::new(text).span(2..6)).unwrap().end() == 5)
+    assert(searcher.find(Input::new(text).span(13..13)).is_none())
+}
+
+#[test]
+fn matches_are_replaced_and_case_can_be_ignored() {
+    let searcher = AhoCorasick::builder().ascii_case_insensitive(true).build([
+        "fox", "Dog",
+    ]).unwrap()
+    assert_eq(searcher.replace_all("The FOX and dog.", &["cat", "é"]).as_str(), "The cat and é.")
+    assert(searcher.is_match("DOG") && !searcher.is_match("do g"))
+    assert_eq(searcher.patterns_len(), 2)
+}
+
+/// Every kind against a search that tries each pattern at each place.
+#[test]
+fn searches_agree_with_trying_everything() {
+    let patterns = ["ab", "a", "bab", "abba", "bb", "aab"]
+    for number in 0u32..4096 {
+        let text: String = (0..12).map(
+            fn(bit) {
+                if ((number >> bit) & 1) == 1 {
+                    'a'
+                } else {
+                    'b'
+                }
+            },
+        ).collect()
+        for kind in [MatchKind::Standard, MatchKind::LeftmostFirst, MatchKind::LeftmostLongest] {
+            let mut best: Option<(usize, usize, usize)> = None
+            for (id, pattern) in patterns.iter().enumerate() {
+                let Some(start) = text.find(*pattern) else {
+                    continue
+                }
+                let new = (id, start, start + pattern.len())
+                let better = match best {
+                    None => true
+                    Some(old) => {
+                        match kind {
+                            MatchKind::Standard => (new.2, new.1) < (old.2, old.1)
+                            MatchKind::LeftmostFirst => new.1 < old.1
+                            MatchKind::LeftmostLongest => {
+                                new.1 < old.1 || (new.1 == old.1 && new.2 > old.2)
+                            }
+                        }
+                    }
+                }
+                if better {
+                    best = Some(new)
+                }
+            }
+            assert(
+                found(kind, &patterns, &text).first().copied() == best,
+                format("{text} {kind:?}"),
+            )
+        }
+    }
+}

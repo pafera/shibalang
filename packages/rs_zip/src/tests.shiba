@@ -1,0 +1,60 @@
+use std::io::Cursor
+use std::io::Read
+use std::io::Write
+
+use pkg::CompressionMethod
+use pkg::ZipArchive
+use pkg::ZipWriter
+use pkg::result::ZipError
+use pkg::write::SimpleFileOptions
+
+#[test]
+fn an_archive_reads_back() {
+    let text = "a line of text\n".repeat(100)
+    let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()))
+    writer.start_file("a/text.txt", SimpleFileOptions::default()).unwrap()
+    writer.write_all(text.as_bytes()).unwrap()
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+    writer.start_file(String::from("raw"), stored).unwrap()
+    writer.write_all(b"one ").unwrap()
+    writer.write_all(b"two").unwrap()
+    let bytes = writer.finish().unwrap().into_inner()
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap()
+    assert_eq(archive.len(), 2)
+    assert_eq(archive.file_names().collect::<Vec<String>>().join(" ").as_str(), "a/text.txt raw")
+    let mut file = archive.by_name("a/text.txt").unwrap()
+    let mut read = String::new()
+    file.read_to_string(&mut read).unwrap()
+    assert(read == text && file.size() == 1500 && file.compressed_size() < 200)
+    let mut raw = archive.by_index(1).unwrap()
+    let mut read = String::new()
+    raw.read_to_string(&mut read).unwrap()
+    assert_eq(read.as_str(), "one two")
+    assert(raw.name() == "raw" && raw.is_file())
+    assert(
+        match archive.by_name("none") {
+            Err(ZipError::FileNotFound) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+}
+
+#[test]
+fn what_is_no_archive_is_an_error() {
+    assert(
+        match ZipArchive::new(Cursor::new(b"not a zip".to_vec())) {
+            Err(ZipError::InvalidArchive(_)) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()))
+    assert(writer.write_all(b"before any entry").is_err())
+}

@@ -1,0 +1,39 @@
+//! Random bytes from the operating system, with the API of the Rust crate
+//! `getrandom`, over `std::random`.
+/// Why there were no random bytes. `std::random` panics when the system's
+/// source fails, so nothing here returns one.
+use std::fmt::Formatter
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error { code: i32 }
+
+impl Error {
+    /// The system's error code.
+    pub fn raw_os_error(&self) -> Option<i32> {
+        Some(self.code)
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&format("OS Error: {}", self.code))
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Fill `buffer`.
+pub fn fill(buffer: &mut [u8]) -> Result<(), Error> {
+    std::random::fill(buffer)
+    Ok(())
+}
+
+/// A random `u32`.
+pub fn u32() -> Result<u32, Error> {
+    Ok(std::random::u32())
+}
+
+/// A random `u64`.
+pub fn u64() -> Result<u64, Error> {
+    Ok(std::random::u64())
+}

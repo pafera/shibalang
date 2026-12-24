@@ -1,0 +1,406 @@
+//! Finding many strings at once, with the API of the Rust crate
+//! `aho-corasick` 1.
+use std::convert::AsBytes
+use std::convert::AsRef
+use std::fmt::Formatter
+use std::ops::Range
+
+/// Which match is found when several start or overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKind {
+    /// The one that ends first.
+    Standard
+    /// Of those that start first, the pattern given first.
+    LeftmostFirst
+    /// Of those that start first, the longest.
+    LeftmostLongest
+}
+
+/// Which pattern matched, by its place in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatternID { index: usize }
+
+impl PatternID {
+    pub fn as_usize(&self) -> usize {
+        self.index
+    }
+}
+
+/// Where a pattern was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match {
+    pattern: PatternID
+    start: usize
+    end: usize
+}
+
+impl Match {
+    pub fn pattern(&self) -> PatternID {
+        self.pattern
+    }
+    pub fn start(&self) -> usize {
+        self.start
+    }
+    pub fn end(&self) -> usize {
+        self.end
+    }
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+}
+
+/// What is searched: a text, and the part of it to look in.
+#[derive(Clone, Copy)]
+pub struct Input<'h> {
+    bytes: &'h [u8]
+    start: usize
+    end: usize
+}
+
+impl<'h> Input<'h> {
+    pub fn new<T>(haystack: &'h T) -> Input<'h> where T: ?Sized + Haystack {
+        let bytes = haystack.haystack()
+        Input {
+            bytes,
+            start: 0,
+            end: bytes.len(),
+        }
+    }
+    /// Look only in `span`; matches keep their places in the whole. Panics
+    /// when it does not fit.
+    pub fn span(self, span: Range<usize>) -> Input<'h> {
+        assert(
+            span.end <= self.bytes.len() && span.start <= span.end + 1,
+            format("invalid span {span:?} for haystack of length {}", self.bytes.len()),
+        )
+        Input {
+            bytes: self.bytes,
+            start: span.start,
+            end: span.end,
+        }
+    }
+    /// `span`.
+    pub fn range(self, range: Range<usize>) -> Input<'h> {
+        self.span(range)
+    }
+}
+
+/// Text or bytes to search.
+pub trait Haystack {
+    fn haystack(&self) -> &[u8]
+}
+
+impl Haystack for str {
+    fn haystack(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Haystack for String {
+    fn haystack(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl Haystack for [u8] {
+    fn haystack(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Haystack for Vec<u8> {
+    fn haystack(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl<'h, T> From<&'h T> for Input<'h> where T: ?Sized + Haystack {
+    fn from(haystack: &'h T) -> Input<'h> {
+        Input::new(haystack)
+    }
+}
+
+/// Why a searcher could not be built: it would be too large.
+#[derive(Debug, Clone)]
+pub struct BuildError {}
+
+impl Display for BuildError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("too many patterns")
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+/// No child, and no pattern.
+const NONE: u32 = u32::MAX
+
+/// A state of the trie of all patterns.
+#[derive(Clone)]
+struct Node {
+    /// The first of its children; the others follow by `sibling`.
+    child: u32
+    sibling: u32
+    /// The byte that leads here.
+    byte: u8
+    /// The first pattern that ends here.
+    pattern: u32
+}
+
+/// The settings of a searcher.
+#[derive(Debug, Clone)]
+pub struct AhoCorasickBuilder {
+    kind: MatchKind
+    ignore_case: bool
+}
+
+impl AhoCorasickBuilder {
+    pub fn new() -> AhoCorasickBuilder {
+        AhoCorasickBuilder {
+            kind: MatchKind::Standard,
+            ignore_case: false,
+        }
+    }
+    pub fn match_kind(&mut self, kind: MatchKind) -> &mut AhoCorasickBuilder {
+        self.kind = kind
+        self
+    }
+    /// Whether ASCII letters match in either case.
+    pub fn ascii_case_insensitive(&mut self, yes: bool) -> &mut AhoCorasickBuilder {
+        self.ignore_case = yes
+        self
+    }
+    pub fn build<I>(&self, patterns: I) -> Result<AhoCorasick, BuildError> where I: IntoIterator,
+        I::Item: AsBytes {
+        let mut out = AhoCorasick {
+            nodes: Vec::new(),
+            first: vec![NONE; 256],
+            empty: NONE,
+            count: 0,
+            kind: self.kind,
+            ignore_case: self.ignore_case,
+        }
+        for pattern in patterns.into_iter() {
+            out.add(pattern.byte_slice())?
+        }
+        Ok(out)
+    }
+}
+
+impl Default for AhoCorasickBuilder {
+    fn default() -> AhoCorasickBuilder {
+        AhoCorasickBuilder::new()
+    }
+}
+
+/// A searcher for a list of patterns.
+#[derive(Clone)]
+pub struct AhoCorasick {
+    nodes: Vec<Node>
+    /// The state after one byte.
+    first: Vec<u32>
+    /// The first empty pattern.
+    empty: u32
+    count: usize
+    kind: MatchKind
+    ignore_case: bool
+}
+
+impl AhoCorasick {
+    /// Find `patterns` by `MatchKind::Standard`.
+    pub fn new<I>(patterns: I) -> Result<AhoCorasick, BuildError> where I: IntoIterator,
+        I::Item: AsBytes {
+        AhoCorasickBuilder::new().build(patterns)
+    }
+    pub fn builder() -> AhoCorasickBuilder {
+        AhoCorasickBuilder::new()
+    }
+    /// How many patterns it looks for.
+    pub fn patterns_len(&self) -> usize {
+        self.count
+    }
+    pub fn match_kind(&self) -> MatchKind {
+        self.kind
+    }
+    fn fold(&self, byte: u8) -> u8 {
+        if self.ignore_case {
+            byte.to_ascii_lowercase()
+        } else {
+            byte
+        }
+    }
+    fn add(&mut self, pattern: &[u8]) -> Result<(), BuildError> {
+        let id = self.count as u32
+        if self.count >= NONE as usize || self.nodes.len() + pattern.len() >= NONE as usize {
+            return Err(BuildError {})
+        }
+        self.count += 1
+        let mut at = NONE
+        for &raw in pattern {
+            let byte = self.fold(raw)
+            let mut next = self.step(at, byte)
+            if next == NONE {
+                next = self.nodes.len() as u32
+                let sibling = if at == NONE {
+                    NONE
+                } else {
+                    self.nodes[at as usize].child
+                }
+                self.nodes.push(
+                    Node {
+                        child: NONE,
+                        sibling,
+                        byte,
+                        pattern: NONE,
+                    },
+                )
+                if at == NONE {
+                    self.first[byte as usize] = next
+                } else {
+                    self.nodes[at as usize].child = next
+                }
+            }
+            at = next
+        }
+        let end = if at == NONE {
+            &mut self.empty
+        } else {
+            &mut self.nodes[at as usize].pattern
+        }
+        if *end == NONE {
+            *end = id
+        }
+        Ok(())
+    }
+    /// The state after `byte` in the state `at`; `NONE` is the start.
+    fn step(&self, at: u32, byte: u8) -> u32 {
+        if at == NONE {
+            return self.first[byte as usize]
+        }
+        let mut child = self.nodes[at as usize].child
+        while child != NONE && self.nodes[child as usize].byte != byte {
+            child = self.nodes[child as usize].sibling
+        }
+        child
+    }
+    /// The match that starts at `start`, if one ends before `end`.
+    fn at(&self, bytes: &[u8], start: usize, end: usize) -> Option<Match> {
+        let mut found = NONE
+        let mut stop = start
+        if self.empty != NONE {
+            found = self.empty
+        }
+        let mut state = NONE
+        let mut at = start
+        while at < end && !(self.kind == MatchKind::Standard && found != NONE) {
+            state = self.step(state, self.fold(bytes[at]))
+            if state == NONE {
+                break
+            }
+            at += 1
+            let pattern = self.nodes[state as usize].pattern
+            // An earlier pattern has the lower number.
+            if pattern != NONE &&
+                (found == NONE || self.kind == MatchKind::LeftmostLongest || pattern < found) {
+                found = pattern
+                stop = at
+            }
+        }
+        if found == NONE {
+            return None
+        }
+        Some(
+            Match {
+                pattern: PatternID { index: found as usize },
+                start,
+                end: stop,
+            },
+        )
+    }
+    /// The first match.
+    pub fn find<'h, I>(&self, input: I) -> Option<Match> where I: Into<Input<'h>> {
+        self.search(&input.into())
+    }
+    fn search(&self, input: &Input) -> Option<Match> {
+        let mut best: Option<Match> = None
+        let mut start = input.start
+        while start <= input.end {
+            // By `Standard` a later start wins if it ends sooner.
+            let end = match best {
+                Some(found) => found.end - 1
+                None => input.end
+            }
+            if start > end {
+                break
+            }
+            if let Some(found) = self.at(input.bytes, start, end) {
+                best = Some(found)
+                if self.kind != MatchKind::Standard || found.is_empty() {
+                    break
+                }
+            }
+            start += 1
+        }
+        best
+    }
+    pub fn is_match<'h, I>(&self, input: I) -> bool where I: Into<Input<'h>> {
+        self.search(&input.into()).is_some()
+    }
+    /// The matches, none overlapping another.
+    pub fn find_iter<'h, I>(&'h self, input: I) -> FindIter<'h> where I: Into<Input<'h>> {
+        FindIter {
+            searcher: self,
+            input: input.into(),
+            last: None,
+        }
+    }
+    /// `haystack` with each match of pattern `i` replaced by the `i`th of
+    /// `with`. Panics when there are not as many as patterns.
+    pub fn replace_all<R>(&self, haystack: &str, with: &[R]) -> String where R: AsRef<str> {
+        assert_eq(with.len(), self.count, "replace_all requires a replacement for every pattern")
+        let mut out = String::with_capacity(haystack.len())
+        let mut copied = 0
+        for found in self.find_iter(haystack) {
+            out.push_str(&haystack[copied..found.start])
+            out.push_str(with[found.pattern.index].as_ref())
+            copied = found.end
+        }
+        out.push_str(&haystack[copied..])
+        out
+    }
+}
+
+/// The iterator of `find_iter`.
+pub struct FindIter<'h> {
+    searcher: &'h AhoCorasick
+    input: Input<'h>
+    /// Where the last match ended.
+    last: Option<usize>
+}
+
+impl<'h> Iterator for FindIter<'h> {
+    type Item = Match
+    fn next(&mut self) -> Option<Match> {
+        if self.input.start > self.input.end {
+            return None
+        }
+        let mut found = self.searcher.search(&self.input)?
+        // An empty match right after the last one is not another.
+        if found.is_empty() && self.last == Some(found.end) {
+            self.input.start += 1
+            if self.input.start > self.input.end {
+                return None
+            }
+            found = self.searcher.search(&self.input)?
+        }
+        self.input.start = found.end
+        self.last = Some(found.end)
+        Some(found)
+    }
+}
