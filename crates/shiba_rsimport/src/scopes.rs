@@ -198,6 +198,36 @@ fn put(all: &mut BTreeMap<String, Rc<Function>>, name: String, mut new: Function
     all.insert(name, Rc::new(new));
 }
 
+/// Whether `cfg` picks what has `attrs`: another of the name may be the real one.
+pub fn picked(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
+/// Add `new`; `_`, which is no known type, where two differ.
+fn put_type(all: &mut BTreeMap<String, Kept>, name: String, mut new: Kept) {
+    let text = |ty: &Type| ty.to_token_stream().to_string();
+    if let Some(old) = all.remove(&name) {
+        new.alias = match (old.alias, new.alias) {
+            (Some(old), Some(new)) if text(&old) == text(&new) => Some(new),
+            (None, None) => None,
+            _ => Some(syn::parse_quote!(_)),
+        };
+        new.params.extend(old.params);
+        for (name, ty) in old.fields {
+            put_field(&mut new.fields, name, ty);
+        }
+    }
+    all.insert(name, new);
+}
+
+fn put_field(all: &mut BTreeMap<String, Type>, name: String, mut ty: Type) {
+    let text = |ty: &Type| ty.to_token_stream().to_string();
+    if all.get(&name).is_some_and(|old| text(old) != text(&ty)) {
+        ty = syn::parse_quote!(_);
+    }
+    all.insert(name, ty);
+}
+
 fn parts(path: &syn::Path) -> Vec<String> {
     path.segments
         .iter()
@@ -302,7 +332,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
                 kept.params = params(&item.generics);
                 for field in &item.fields {
                     if let Some(name) = &field.ident {
-                        kept.fields.insert(plain(name), field.ty.clone());
+                        put_field(&mut kept.fields, plain(name), field.ty.clone());
                     }
                 }
                 &item.ident
@@ -317,7 +347,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
             syn::Item::Trait(item) => &item.ident,
             _ => continue,
         };
-        found.types.insert(plain(name), kept);
+        put_type(&mut found.types, plain(name), kept);
     }
     found
 }
@@ -388,7 +418,9 @@ impl Calls {
             for (name, function) in old.functions {
                 put(&mut module.functions, name, (*function).clone());
             }
-            module.types.extend(old.types);
+            for (name, kept) in old.types {
+                put_type(&mut module.types, name, kept);
+            }
             module.others.extend(old.others);
             module.uses.extend(old.uses);
             module.private.extend(old.private);
@@ -724,7 +756,8 @@ impl Calls {
                 self.full(&item.at, path, Want::Type, 0)
             };
             let Ty::Own(key) = self.ty(&item.ty, None, 0, &find) else {
-                if is_any(&item.ty, &item.params) {
+                // `Arc<Semaphore>` has these before the type inside.
+                if is_any(&item.ty, &item.params) || points(&item.ty) {
                     any.extend(names());
                 }
                 continue;
@@ -796,6 +829,11 @@ impl Calls {
             }
             _ => Called::Unknown,
         }
+    }
+
+    fn derefs(&self, key: &Key) -> bool {
+        let known = self.members();
+        (known.0.get(key)).is_some_and(|members| members.given.contains_key("deref"))
     }
 
     fn field(&self, key: &Key, name: &str) -> Option<(&Type, &BTreeSet<String>)> {
@@ -1144,7 +1182,11 @@ impl<'a> Here<'a> {
                 _ => Ty::Unknown,
             },
             Expr::MethodCall(call) if is_method(call, "clone") => {
-                self.type_of(&call.receiver, locals)
+                match self.type_of(&call.receiver, locals) {
+                    // It may be the clone of what is inside.
+                    Ty::Own(key) if self.calls.derefs(&key) => Ty::Unknown,
+                    ty => ty,
+                }
             }
             Expr::Call(call) if points_to(&call.func) && call.args.len() == 1 => {
                 self.type_of(&call.args[0], locals)

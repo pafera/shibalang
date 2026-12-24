@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::names::Crate;
-use crate::scopes::{Called, Here, Ty};
+use crate::scopes::{picked, Called, Here, Ty};
 use crate::{deps, futures, tree};
 
 /// A line and what may differ there.
@@ -35,6 +35,10 @@ pub struct Asyncs {
     aliases: BTreeMap<String, BTreeSet<String>>,
     /// The type parameters of the `impl` or trait being read.
     params: BTreeSet<String>,
+    /// The types with a `Drop` of their own.
+    drops: BTreeSet<String>,
+    /// The type of each constant.
+    consts: BTreeMap<String, BTreeSet<String>>,
     /// A type of the project is a future, so any function may give one.
     futures: bool,
 }
@@ -59,26 +63,39 @@ impl Asyncs {
 
     /// Whether what a function `name` gives may be awaited, though it is not `async`.
     pub fn may_give(&self, name: &str) -> bool {
-        self.futures || self.awaitable(self.gives.get(name))
+        self.futures || self.reaches(self.gives.get(name), is_awaited)
     }
 
     /// The same, of only the project's own functions.
     pub fn own_gives(&self, name: &str) -> bool {
         let words = self.gives.get(name);
-        words.is_some() && self.futures || self.awaitable(words)
+        words.is_some() && self.futures || self.reaches(words, is_awaited)
     }
 
-    /// Whether what an `async` function `name` gives may be awaited too.
+    /// Whether what an `async` function `name` gives has a `.wait_task()` too, as a
+    /// closure does.
     pub fn gives_more(&self, name: &str) -> bool {
         let words = self.waited.get(name);
-        words.is_some() && self.futures || self.awaitable(words)
+        words.is_some() && self.futures
+            || self.reaches(words, |word| word == CLOSURE || is_awaited(word))
     }
 
-    fn awaitable(&self, words: Option<&BTreeSet<String>>) -> bool {
+    /// Whether the path `name` is a value whose drop does something.
+    pub fn drops(&self, path: &syn::Path) -> bool {
+        let drops = |word: &str| self.drops.contains(word);
+        let names = path.segments.iter().rev().take(2);
+        names.map(|part| part.ident.to_string()).any(|name| {
+            let of = self.consts.get(&name);
+            drops(&name) || of.is_some() && self.reaches(of, drops)
+        })
+    }
+
+    /// Whether one of `words`, or what it is an alias of, is `wanted`.
+    fn reaches(&self, words: Option<&BTreeSet<String>>, wanted: impl Fn(&str) -> bool) -> bool {
         let mut seen = BTreeSet::new();
         let mut left: Vec<&String> = words.into_iter().flatten().collect();
         while let Some(word) = left.pop() {
-            if word.ends_with("Future") || AWAITED.contains(&word.as_str()) {
+            if wanted(word) {
                 return true;
             }
             if seen.insert(word) {
@@ -106,18 +123,28 @@ impl Asyncs {
 /// The names of types that can be awaited.
 const AWAITED: [&str; 4] = ["JoinHandle", "Receiver", "KeptTask", "impl"];
 
+fn is_awaited(word: &str) -> bool {
+    word.ends_with("Future") || AWAITED.contains(&word)
+}
+
+/// What `head` calls a closure.
+const CLOSURE: &str = "fn";
+
 /// The name of `ty` behind its pointers; `impl` where any type can be, `params` included.
 fn head(ty: &syn::Type, params: &BTreeSet<String>) -> Option<String> {
     let open = Some("impl".to_string());
     let bounds = |bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>| {
-        const OTHERS: [&str; 9] = [
-            "Any", "Debug", "Display", "Error", "Fn", "FnMut", "FnOnce", "Iterator", "Write",
-        ];
-        let known = bounds.iter().any(|bound| {
-            matches!(bound, syn::TypeParamBound::Trait(bound) if bound.path.segments.last()
-                .is_some_and(|last| OTHERS.iter().any(|name| last.ident == name)))
-        });
-        (!known).then(|| "impl".to_string())
+        const OTHERS: [&str; 6] = ["Any", "Debug", "Display", "Error", "Iterator", "Write"];
+        let has = |names: &[&str]| {
+            bounds.iter().any(|bound| {
+                matches!(bound, syn::TypeParamBound::Trait(bound) if bound.path.segments.last()
+                    .is_some_and(|last| names.iter().any(|name| last.ident == name)))
+            })
+        };
+        if has(&["Fn", "FnMut", "FnOnce"]) {
+            return Some(CLOSURE.to_string());
+        }
+        (!has(&OTHERS)).then(|| "impl".to_string())
     };
     match ty {
         syn::Type::Reference(ty) => head(&ty.elem, params),
@@ -146,6 +173,7 @@ fn head(ty: &syn::Type, params: &BTreeSet<String>) -> Option<String> {
             Some(last.ident.to_string())
         }
         syn::Type::Macro(_) => open,
+        syn::Type::FnPtr(_) => Some(CLOSURE.to_string()),
         _ => None,
     }
 }
@@ -191,6 +219,12 @@ impl<'ast> Visit<'ast> for Asyncs {
         visit::visit_signature(self, signature);
     }
 
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        let words = self.consts.entry(item.ident.to_string()).or_default();
+        words.extend(head(&item.ty, &BTreeSet::new()));
+        visit::visit_item_const(self, item);
+    }
+
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         let words = self.aliases.entry(item.ident.to_string()).or_default();
         words.extend(head(&item.ty, &BTreeSet::new()));
@@ -211,6 +245,9 @@ impl<'ast> Visit<'ast> for Asyncs {
             let last = path.segments.last();
             last.is_some_and(|last| last.ident == "Future" || last.ident == "IntoFuture")
         });
+        if (item.trait_.as_ref()).is_some_and(|(path, _)| path.is_ident("Drop")) {
+            self.drops.extend(head(&item.self_ty, &BTreeSet::new()));
+        }
         self.params = (item.generics.type_params())
             .map(|one| one.ident.to_string())
             .collect();
@@ -244,7 +281,7 @@ const MAYBE: &str =
     "if this is the project's `async` function, it runs here, to its end, not when it \
                      is awaited";
 pub const TWICE: &str =
-    "if this is the project's `async` function, this waits for the task it gives too";
+    "if this is the project's `async` function, this waits for the task or runs the closure it gives too";
 const VALUE: &str =
     "an `async fn` given as a value: a call of it runs to its end, not when it is awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
@@ -709,6 +746,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         let ty = local
             .init
             .as_ref()
+            .filter(|_| !picked(&local.attrs))
             .map(|init| (self.here).type_of(&init.expr, &|name| self.locals.get(name).cloned()));
         self.visit_pat(&local.pat);
         if let (syn::Pat::Ident(name), Some(ty)) = (&local.pat, ty) {

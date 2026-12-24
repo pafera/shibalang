@@ -14,7 +14,7 @@ use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
 use crate::scopes::{Called, Here, Ty};
-use crate::{comments, selects};
+use crate::{comments, scopes, selects};
 
 const RULE: &str = "R26 futures as closures";
 
@@ -132,6 +132,12 @@ struct Futures<'a> {
     out: &'a mut Rewritten,
 }
 
+/// Whether `call`, of `path`, is of a method: `x.f()` or `T::f(x)`.
+fn is_method_of(path: &[String], call: &Expr) -> bool {
+    let of = path.iter().rev().nth(1);
+    matches!(call, Expr::MethodCall(_)) || of.is_some_and(|of| of.starts_with(char::is_uppercase))
+}
+
 fn key(expr: &Expr) -> (usize, usize) {
     let place = range(expr);
     (place.start, place.end)
@@ -239,28 +245,36 @@ const WAITING: [&str; 10] = [
     "sqlx",
 ];
 
-/// Methods that types of `tokio` have themselves, so no trait and no value inside is asked.
-const INHERENT: [(&str, &[&str]); 12] = [
-    ("Sender", &["closed", "reserve", "send"]),
-    ("Receiver", &["changed", "recv", "recv_many", "wait_for"]),
-    ("UnboundedSender", &["closed"]),
-    ("UnboundedReceiver", &["recv", "recv_many"]),
-    ("Mutex", &["lock"]),
-    ("RwLock", &["read", "write"]),
-    ("Semaphore", &["acquire", "acquire_many"]),
-    ("Notify", &["notified"]),
-    ("Child", &["kill", "wait"]),
-    ("Interval", &["tick"]),
-    ("JoinSet", &["join_next"]),
-    ("CancellationToken", &["cancelled"]),
+/// Methods that types of `tokio` have themselves, which no trait on the type and no value
+/// inside can replace.
+const INHERENT: [(&str, &[&str]); 15] = [
+    ("tokio::process::Child", &["kill", "wait"]),
+    ("tokio::sync::Mutex", &["lock"]),
+    ("tokio::sync::Notify", &["notified"]),
+    ("tokio::sync::RwLock", &["read", "write"]),
+    ("tokio::sync::Semaphore", &["acquire", "acquire_many"]),
+    ("tokio::sync::broadcast::Receiver", &["recv"]),
+    ("tokio::sync::mpsc::Receiver", &["recv", "recv_many"]),
+    ("tokio::sync::mpsc::Sender", &["closed", "reserve", "send"]),
+    (
+        "tokio::sync::mpsc::UnboundedReceiver",
+        &["recv", "recv_many"],
+    ),
+    ("tokio::sync::mpsc::UnboundedSender", &["closed"]),
+    ("tokio::sync::watch::Receiver", &["changed", "wait_for"]),
+    ("tokio::sync::watch::Sender", &["closed"]),
+    ("tokio::task::JoinSet", &["join_next"]),
+    ("tokio::time::Interval", &["tick"]),
+    ("tokio_util::sync::CancellationToken", &["cancelled"]),
 ];
 
+/// Whether `path` is one of these.
 fn is_inherent(path: &[String]) -> bool {
-    let [from, .., of, name] = path else {
+    let Some((name, of)) = path.split_last() else {
         return false;
     };
-    from.starts_with("tokio")
-        && (INHERENT.iter()).any(|(ty, methods)| of == ty && methods.contains(&name.as_str()))
+    let of = of.join("::");
+    (INHERENT.iter()).any(|(ty, methods)| of == *ty && methods.contains(&name.as_str()))
 }
 
 /// Methods of those crates that wait, by name: no method of `std` with the name gives
@@ -599,8 +613,9 @@ impl Futures<'_> {
                         && !SPAWNS.contains(&name)
                         && !TAKES.contains(&name)
                         // A guard has the methods of its value, and a trait adds some.
-                        && !(matches!(call, Expr::MethodCall(_))
-                            && !is_inherent(&path) && (self.here.calls.is_loose(name) || own.own_gives(name)))
+                        && !(is_method_of(&path, call)
+                            && (self.here.calls.is_loose(name)
+                                || own.own_gives(name) && !is_inherent(&path)))
             }
             // `T::load()` of a trait of the project.
             (Called::Unknown, Expr::Call(call)) => match bare(&call.func) {
@@ -655,15 +670,15 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether `given` makes a value of a type that is written as its name: `Unit`.
-    fn makes_unit(&self, given: &Expr) -> bool {
-        struct Units<'a, 'b>(&'a Futures<'b>, bool);
-        impl<'ast> Visit<'ast> for Units<'_, '_> {
+    /// Whether `given` names a value whose drop does something: `Unit`, a constant.
+    fn makes_guard(&self, given: &Expr) -> bool {
+        struct Guards<'a>(&'a Crate, bool);
+        impl<'ast> Visit<'ast> for Guards<'_> {
             fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-                self.1 |= matches!(self.0.here.unit(&path.path), Ty::Own(_));
+                self.1 |= self.0.asyncs.drops(&path.path);
             }
         }
-        let mut found = Units(self, false);
+        let mut found = Guards(self.crates, false);
         found.visit_expr(given);
         found.1
     }
@@ -866,7 +881,7 @@ impl Futures<'_> {
             Place::Here => all.iter().all(|given| is_pure(given)),
             Place::Away => all.iter().all(|given| is_plain(given)),
         };
-        if free && !given.iter().any(|given| self.makes_unit(given)) {
+        if free && !all.iter().any(|given| self.makes_guard(given)) {
             let start = match place {
                 Place::Here => "|| ",
                 Place::Away => "move || ",
@@ -984,6 +999,9 @@ impl Futures<'_> {
             for given in &signature.inputs {
                 if let syn::FnArg::Typed(typed) = given {
                     futures.pattern(&Pat::Type(typed.clone()));
+                    if let (Pat::Ident(name), true) = (&*typed.pat, scopes::picked(&typed.attrs)) {
+                        futures.bind(name, Kind::Other, Ty::Unknown);
+                    }
                 }
             }
             futures.visit_block(block);
@@ -1196,6 +1214,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let mut kind = Kind::Other;
         let mut ty = Ty::Unknown;
+        let picked = scopes::picked(&local.attrs);
         if let Some(init) = &local.init {
             let made = bare(&init.expr);
             kind = self.kind(made);
@@ -1222,6 +1241,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             } else {
                 self.visit_local_init(init);
             }
+        }
+        // `.wait_task()` calls a closure too, so it fits whichever `cfg` picks.
+        if picked {
+            (kind, ty) = (Kind::Other, Ty::Unknown);
         }
         match &local.pat {
             Pat::Ident(name) => self.bind(name, kind, ty),
@@ -1561,9 +1584,42 @@ mod tests {
     }
 
     #[test]
+    fn what_cfg_picks_is_not_known() {
+        let own = "struct A;\nimpl A {\n    fn stop(&self) -> JoinHandle<()> {}\n}\nstruct B;\nimpl B {\n    async fn stop(&self) {}\n}\n#[cfg(unix)]\ntype C = A;\n#[cfg(windows)]\ntype C = B;\nstruct D {\n    #[cfg(unix)]\n    a: A,\n    #[cfg(windows)]\n    a: B,\n    b: B,\n}\n";
+        for (code, wanted) in [
+            ("c.stop().await;", "c.stop().wait_task();"),
+            ("d.a.stop().await;", "d.a.stop().wait_task();"),
+            ("d.b.stop().await;", "d.b.stop();"),
+            (
+                "#[cfg(unix)]\n    let e = A;\n    #[cfg(windows)]\n    let e = B;\n    e.stop().await;",
+                "e.stop().wait_task();",
+            ),
+        ] {
+            let text = format!("{own}async fn f(c: C, d: D) {{\n    {code}\n}}\n");
+            let out = new(&text);
+            assert!(out.contains(&format!("    {wanted}\n}}")), "{code}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_method_the_project_puts_on_a_crates_type_may_give_a_task() {
+        let own = "use std::sync::Arc;\nuse tokio::sync::{mpsc::Sender, oneshot, watch, Semaphore};\nuse tokio::task::JoinHandle;\ntrait T {\n    fn flush(&self) -> JoinHandle<()>;\n    fn wait_for(&self) -> JoinHandle<()>;\n}\nimpl T for Sender<u8> {}\ntrait U {\n    fn acquire(&self) -> JoinHandle<()>;\n}\nimpl U for Arc<Semaphore> {\n    fn acquire(&self) -> JoinHandle<()> {}\n}\n";
+        for (code, wanted) in [
+            ("Sender::flush(&t).await;", "Sender::flush(&t).wait_task();"),
+            ("o.wait_for().await;", "o.wait_for().wait_task();"),
+            ("w.wait_for().await;", "w.wait_for();"),
+            ("s.acquire().await;", "s.acquire().wait_task();"),
+        ] {
+            let text = format!("{own}async fn f(t: Sender<u8>, o: oneshot::Receiver<u8>, w: watch::Receiver<u8>, s: Arc<Semaphore>) {{\n    {code}\n}}\n");
+            let out = new(&text);
+            assert!(out.contains(&format!("    {wanted}\n}}")), "{code}: {out}");
+        }
+    }
+
+    #[test]
     fn a_unit_value_is_made_before_the_closure() {
         let out = new(
-            "struct G;\nasync fn hold(g: G) {}\nfn f() {\n    let a = hold(G);\n    drop(a);\n}\n",
+            "struct G;\nimpl Drop for G {}\nasync fn hold(g: G) {}\nfn f() {\n    let a = hold(G);\n    drop(a);\n}\n",
         );
         assert!(
             out.contains("let a = { let a0 = G; move || hold(a0) };"),
