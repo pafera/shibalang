@@ -3,7 +3,7 @@
 use crate::import::tree;
 
 /// Enough of `rs_tauri` to call a command by its name.
-const STAND_IN: &str = r##"use std::json::{Object, Value}
+const STAND_IN: &str = r#"use std::json::{Object, Value}
 
 pub struct State<'a, T> {
     pub of: &'a T,
@@ -82,7 +82,7 @@ pub fn answer(list: Vec<Command>, name: &str, given: &str) -> String {
     }
     "none"
 }
-"##;
+"#;
 
 const MAIN: &str = r##"mod jobs;
 
@@ -106,7 +106,7 @@ fn main() {
 }
 "##;
 
-const JOBS: &str = r##"use tauri::State;
+const JOBS: &str = r#"use tauri::State;
 
 type Out<T> = Result<T, String>;
 
@@ -128,7 +128,7 @@ pub async fn save(state: State<'_, tauri::Shared>, stop_all: Option<bool>, path:
 pub fn greet() -> Option<String> {
     None
 }
-"##;
+"#;
 
 #[test]
 fn commands_and_files_of_a_tauri_program() {
