@@ -48,7 +48,7 @@ enum Step {
 }
 
 /// The characters of a `[..]` or a `\w`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Set {
     ascii: Vec<bool>
     regex: regex::Regex
@@ -82,7 +82,7 @@ impl Set {
 }
 
 /// A pattern as steps.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(package) struct Program {
     steps: Vec<Step>
     sets: Vec<Set>
