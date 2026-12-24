@@ -1,3 +1,17 @@
+//! stdout:
+//! 3 6 0
+//! 3 1
+//! 8 2
+//! 2
+//! 3
+//! 5 4
+//! 3 6 21
+//! 15 7
+//! 3 7
+//! 14 7 7
+//! 4
+//! 5 6 6
+//! exit: 0
 use std::cell::Cell
 // A `Box` of a closure, or a reference to one, passed for an `F: Fn..`
 // parameter: the closure in it runs, and is dropped once.
@@ -86,4 +100,27 @@ fn main() {
     )
     println("{} {} {}", once(&mut b), (&mut b).go(), many(&mut b))
     println("{} {}", b.go(), once(Box::new(seven)))
+    // References and boxes in any order.
+    let mut c = fn() -> usize {
+        n += 1
+        n
+    }
+    println("{} {}", many(Box::new(&mut c)), once(Box::new(&seven)))
+    let d: Box<Box<dyn Fn() -> usize>> = Box::new(Box::new(seven))
+    println("{} {} {}", shared(&d), once(&&d), once(d))
+    let held = count()
+    let d: Box<Box<dyn FnOnce() -> Count>> = Box::new(Box::new(move fn() { held }))
+    let back = once(d)
+    println("{}", drops.get())
+    drop(back)
+    let held = count()
+    let d: Box<Box<dyn Fn() -> usize>> = Box::new(
+        Box::new(
+            move fn() {
+                let _held = &held
+                6
+            },
+        ),
+    )
+    println("{} {} {}", drops.get(), once(d), drops.get())
 }
