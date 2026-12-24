@@ -91,6 +91,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
 | [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
+| [`rs_sysinfo`](rs_sysinfo/README.md) | processes and the system, as `sysinfo` |
 | [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |

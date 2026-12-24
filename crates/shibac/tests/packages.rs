@@ -110,6 +110,7 @@ every_package!(
     rs_rand,
     rs_rusqlite,
     rs_sha2,
+    rs_sysinfo,
     rs_tracing,
     rs_tracing_subscriber,
     rs_tungstenite,
