@@ -1201,6 +1201,17 @@ fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeI
     }
 }
 
+/// The `e` of a `let P = e else { D }`, which is a `match` whose last arm
+/// diverges.
+fn let_else_operand(expr: &HirExpr) -> Option<&HirExpr> {
+    match &expr.kind {
+        ExprKind::Match(operand, arms) if arms.last().is_some_and(|arm| arm.diverges) => {
+            Some(operand)
+        }
+        _ => None,
+    }
+}
+
 fn extending_tail(pkg: &Package, block: &HirBlock, out: &mut FxHashSet<shiba_ast::NodeId>) {
     if let Some(tail) = &block.tail {
         extending(pkg, tail, out);

@@ -1,0 +1,183 @@
+//! panic: unwind
+//! stdout:
+//! free true
+//! held true
+//! 0 3
+//! make local
+//! make a
+//! make b
+//! make c
+//! drop b
+//! body a 1 c
+//! drop c
+//! drop a
+//! drop local
+//! make kept
+//! make gone
+//! drop gone
+//! body
+//! drop kept
+//! make outer
+//! make inner
+//! outer inner
+//! drop inner
+//! drop outer
+//! make p
+//! make q
+//! drop q
+//! drop p
+//! true
+//! make local
+//! make a
+//! make b
+//! make c
+//! drop b
+//! drop c
+//! drop a
+//! else
+//! drop local
+//! make kept
+//! make gone
+//! drop gone
+//! drop kept
+//! else
+//! make outer
+//! else
+//! drop outer
+//! make p
+//! make q
+//! drop q
+//! drop p
+//! true
+//! make turn
+//! make test
+//! drop test
+//! drop turn
+//! skip
+//! make turn
+//! make test
+//! drop test
+//! got turn
+//! drop turn
+//! make turn
+//! make test
+//! drop test
+//! drop turn
+//! skip
+//! 4
+//! exit: 0
+// `let .. else` keeps what its initializer borrows, and drops it before the `else`.
+use std::cell::RefCell
+use std::panic
+
+struct D(&'static str)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+impl D {
+    fn opt(&self, yes: bool) -> Option<i32> {
+        if yes {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+struct M { b: Option<String> }
+
+fn mk(name: &'static str) -> D {
+    println("make {name}")
+    D(name)
+}
+
+fn wrap(name: &'static str, yes: bool) -> Option<D> {
+    if yes {
+        Some(mk(name))
+    } else {
+        None
+    }
+}
+
+fn borrowed(m: &RefCell<M>) -> usize {
+    let Some(x) = &m.borrow().b else {
+        println("free {}", m.try_borrow_mut().is_ok())
+        m.borrow_mut().b = Some("new".to_string())
+        return 0
+    }
+    println("held {}", m.try_borrow_mut().is_err())
+    x.len()
+}
+
+fn order(yes: bool) {
+    let _local = mk("local")
+    let (a, Some(n), c) = (&mk("a"), mk("b").opt(yes), &mk("c")) else {
+        println("else")
+        return
+    }
+    println("body {} {n} {}", a.0, c.0)
+}
+
+fn unbound(yes: bool) {
+    let (_, Some(_)) = (&mk("kept"), mk("gone").opt(yes)) else {
+        println("else")
+        return
+    }
+    println("body")
+}
+
+fn looped() {
+    for i in 0..3 {
+        let (r, Some(_)) = (&mk("turn"), mk("test").opt(i == 1)) else {
+            println("skip")
+            if i == 2 {
+                break
+            }
+            continue
+        }
+        println("got {}", r.0)
+    }
+}
+
+fn nested(yes: bool) {
+    let Some(x) = &wrap("outer", true) else {
+        return
+    }
+    let Some(y) = &wrap("inner", yes) else {
+        println("else")
+        return
+    }
+    println("{} {}", x.0, y.0)
+}
+
+fn changed() {
+    let Some(v) = &mut Some(3) else {
+        return
+    }
+    *v += 1
+    println("{v}")
+}
+
+fn unwinds(yes: bool) {
+    let (_a, Some(_)) = (&mk("p"), mk("q").opt(yes)) else {
+        panic("else")
+    }
+    panic("body")
+}
+
+fn main() {
+    let m = RefCell::new(M { b: None })
+    println("{} {}", borrowed(&m), borrowed(&m))
+    for yes in [true, false] {
+        order(yes)
+        unbound(yes)
+        nested(yes)
+        println("{}", panic::catch(fn() { unwinds(yes) }).is_err())
+    }
+    looped()
+    changed()
+}

@@ -1,9 +1,9 @@
 //! Expressions, blocks and statements.
 
 use super::{
-    extending, pattern_bindings, AggKind, ByRef, CastKind, Const, ConstKind, DefKind, ExprKind,
-    HirBlock, HirExpr, HirId, HirPat, HirStmt, Lit, Local, Lowerer, Mutability, Operand, PatKind,
-    Place, Region, Res, Rvalue, Span, Stmt, StmtKind, Substs, Symbol, Ty, TyKind,
+    extending, let_else_operand, pattern_bindings, AggKind, ByRef, CastKind, Const, ConstKind,
+    DefKind, ExprKind, HirBlock, HirExpr, HirId, HirPat, HirStmt, Lit, Local, Lowerer, Mutability,
+    Operand, PatKind, Place, Region, Res, Rvalue, Span, Stmt, StmtKind, Substs, Symbol, Ty, TyKind,
 };
 use shiba_hir::{HirType, TypeKind};
 
@@ -564,7 +564,13 @@ impl Lowerer<'_, '_> {
         self.span = stmt.span;
         self.enter_temps();
         let outer = self.let_scope;
-        if let StmtKind::Let(_, _, Some(init)) = &stmt.kind {
+        let init = match &stmt.kind {
+            StmtKind::Let(_, _, Some(init)) => Some(let_else_operand(init).unwrap_or(init)),
+            // `let P = e else { D }` where `P` binds nothing.
+            StmtKind::Expr(expr) => let_else_operand(expr),
+            _ => None,
+        };
+        if let Some(init) = init {
             extending(self.ctxt.pkg(), init, &mut self.extended);
             self.let_scope = Some(self.scopes.len() - 1);
         }

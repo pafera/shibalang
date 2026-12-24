@@ -1,0 +1,34 @@
+// Only what the initializer of a `let .. else` borrows itself is kept.
+use std::cell::RefCell
+
+fn id<T>(x: &T) -> &T {
+    x
+}
+
+fn call() -> usize {
+    let Some(x) = id(&Some("a".to_string())) else {
+        return 0
+    }
+    x.len()
+}
+
+fn method(m: &RefCell<Option<String>>) -> usize {
+    let Some(x) = m.borrow().as_ref() else {
+        return 0
+    }
+    x.len()
+}
+
+fn escapes() -> &'static str {
+    let Some(x) = &Some("a".to_string()) else {
+        return ""
+    }
+    x.as_str()
+}
+
+fn main() {
+    println("{} {} {}", call(), method(&RefCell::new(None)), escapes())
+}
+//~ E0805 9:22
+//~ E0805 16:19
+//~ E0805 23:19

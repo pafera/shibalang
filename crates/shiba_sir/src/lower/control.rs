@@ -159,6 +159,7 @@ impl Lowerer<'_, '_> {
             _ => (arms, None),
         };
         let outside = self.scopes.len();
+        let held: Vec<usize> = self.scopes.iter().map(|scope| scope.locals.len()).collect();
         if otherwise.is_some() {
             self.enter_temps();
         }
@@ -181,6 +182,11 @@ impl Lowerer<'_, '_> {
             Some(place) => place,
             None => self.base_place(scrutinee),
         };
+        // What a `let .. else` keeps to the end of its block: the scope that
+        // has it, and where in that scope.
+        let kept = (held.into_iter().enumerate())
+            .map(|(at, from)| (at, from..self.scopes[at].locals.len()))
+            .find(|(_, range)| !range.is_empty());
         let join = self.new_block();
         let mut current = self.here();
         for arm in arms {
@@ -286,9 +292,22 @@ impl Lowerer<'_, '_> {
         self.start(current);
         if let Some(otherwise) = otherwise {
             self.exit_scope();
+            // The kept temporaries die here too. The `else` leaves, so its
+            // jumps must not end them again.
+            let kept = kept.map(|(at, range)| {
+                let from = range.start;
+                let locals: Vec<Local> = self.scopes[at].locals.drain(range).collect();
+                for local in self.death_order(locals.iter().copied()) {
+                    self.push(Stmt::StorageDead(local));
+                }
+                (at, from, locals)
+            });
             let value = self.block_value(otherwise);
             self.assign_operand(dest, value);
             self.goto(join);
+            if let Some((at, from, locals)) = kept {
+                self.scopes[at].locals.splice(from..from, locals);
+            }
         } else {
             self.terminate(Terminator::Unreachable);
         }
