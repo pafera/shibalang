@@ -186,7 +186,13 @@ fn parts<'ctx>(
     depth: u32,
 ) {
     for (index, &(ty, addr)) in parts.iter().enumerate() {
-        walk(ctxt, emit, pads, ty, addr, depth + 1, conts[index + 1]);
+        let cont = conts[index + 1];
+        if shiba_mono::glue_inlines(ctxt, ty) {
+            walk(ctxt, emit, pads, ty, addr, depth + 1, cont);
+        } else {
+            let glue = symbol(ctxt, emit.package, ty);
+            call_symbol(emit, &glue, addr, false, cont, pads);
+        }
     }
 }
 

@@ -11,14 +11,15 @@ use std::option::Option
 use std::panic::panic_with
 use std::result::Result
 use std::string::String
+use std::unicode::ALPHABETIC
 use std::unicode::LOWER
+use std::unicode::LOWERCASE
 use std::unicode::LOWER_FULL
+use std::unicode::NUMERIC
 use std::unicode::UPPER
+use std::unicode::UPPERCASE
 use std::unicode::UPPER_FULL
 
-// Character classes cover ASCII exactly and, beyond it, the Latin, Greek,
-// Cyrillic and CJK blocks: an approximation of the Unicode properties, not a
-// full table.
 /// The character with code `code`, which must be a scalar value.
 fn to_char(code: u32) -> char {
     unsafe {
@@ -30,53 +31,30 @@ fn within(code: u32, low: u32, high: u32) -> bool {
     code >= low && code <= high
 }
 
+/// Whether `code` is in a run of `table`, which holds where each run starts
+/// and the code point after it, sorted.
+fn in_runs(table: &[u32], code: u32) -> bool {
+    // `low` is how many entries are not above `code`: odd inside a run.
+    let mut low = 0
+    let mut high = table.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if table[mid] <= code {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    low % 2 == 1
+}
+
 /// Whether `code` is a letter outside ASCII.
 fn wide_alphabetic(code: u32) -> bool {
-    if code == 170 || code == 181 || code == 186 {
-        return true
-    }
-    if within(code, 192, 255) {
-        return code != 215 && code != 247
-    }
-    within(code, 256, 687) || within(code, 880, 883) || within(code, 886, 887) ||
-        within(code, 891, 893) ||
-        code == 895 ||
-        code == 902 ||
-        (within(code, 904, 1023) && code != 1014) ||
-        within(code, 1024, 1153) ||
-        within(code, 1162, 1327) ||
-        within(code, 1329, 1366) ||
-        within(code, 1377, 1415) ||
-        within(code, 1488, 1514) ||
-        within(code, 1569, 1610) ||
-        within(code, 1646, 1747) ||
-        within(code, 2308, 2361) ||
-        within(code, 3585, 3630) ||
-        within(code, 4256, 4351) ||
-        within(code, 4352, 4607) ||
-        within(code, 7680, 8191) ||
-        within(code, 12353, 12438) ||
-        within(code, 12449, 12538) ||
-        within(code, 12549, 12591) ||
-        within(code, 13312, 19903) ||
-        within(code, 19968, 40959) ||
-        within(code, 44032, 55203) ||
-        within(code, 63744, 64255) ||
-        within(code, 65313, 65338) ||
-        within(code, 65345, 65370) ||
-        within(code, 131072, 195103)
+    in_runs(&ALPHABETIC, code)
 }
 
 fn wide_numeric(code: u32) -> bool {
-    code == 178 || code == 179 || code == 185 || within(code, 188, 190) ||
-        within(code, 1632, 1641) ||
-        within(code, 1776, 1785) ||
-        within(code, 2406, 2415) ||
-        within(code, 8528, 8587) ||
-        within(code, 9312, 9371) ||
-        within(code, 65296, 65305) ||
-        code == 12295 ||
-        within(code, 12321, 12329)
+    in_runs(&NUMERIC, code)
 }
 
 fn wide_whitespace(code: u32) -> bool {
@@ -89,66 +67,12 @@ fn wide_whitespace(code: u32) -> bool {
 
 /// Whether `code` is an upper-case letter outside ASCII.
 fn wide_uppercase(code: u32) -> bool {
-    if within(code, 192, 222) {
-        return code != 215
-    }
-    if within(code, 256, 311) {
-        return code % 2 == 0
-    }
-    if within(code, 313, 328) {
-        return code % 2 == 1
-    }
-    if within(code, 330, 375) {
-        return code % 2 == 0
-    }
-    if code == 376 {
-        return true
-    }
-    if within(code, 377, 382) {
-        return code % 2 == 1
-    }
-    if code == 902 || within(code, 904, 906) || code == 908 || within(code, 910, 911) {
-        return true
-    }
-    if within(code, 913, 939) {
-        return code != 930
-    }
-    within(code, 1024, 1071)
+    in_runs(&UPPERCASE, code)
 }
 
 /// Whether `code` is a lower-case letter outside ASCII.
 fn wide_lowercase(code: u32) -> bool {
-    if code == 170 || code == 181 || code == 186 {
-        return true
-    }
-    if within(code, 223, 255) {
-        return code != 247
-    }
-    if within(code, 256, 311) {
-        return code % 2 == 1
-    }
-    if code == 312 {
-        return true
-    }
-    if within(code, 313, 328) {
-        return code % 2 == 0
-    }
-    if code == 329 {
-        return true
-    }
-    if within(code, 330, 375) {
-        return code % 2 == 1
-    }
-    if within(code, 377, 382) {
-        return code % 2 == 0
-    }
-    if code == 383 {
-        return true
-    }
-    if code == 940 || within(code, 941, 974) {
-        return true
-    }
-    within(code, 1072, 1119)
+    in_runs(&LOWERCASE, code)
 }
 
 /// The lower-case form of `code`, outside ASCII.
@@ -1010,7 +934,8 @@ impl Display for EscapeDebug {
 impl Display for ToUppercase {
     fn fmt(&self, formatter: &mut Formatter) {
         let mut text = String::new()
-        for code in [self.first as u32, self.second, self.third] {
+        text.push(self.first)
+        for code in [self.second, self.third] {
             if code != 0 {
                 text.push(to_char(code))
             }

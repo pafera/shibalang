@@ -79,7 +79,8 @@ fn f(values: &[&dyn Show], out: &mut Out) {
 }
 ";
     let sir = lower(source, "f");
-    assert!(sir.contains("call const fn show(copy (*_1)[_6]"), "{sir}");
+    assert!(sir.contains("= copy (*_1)[_6]"), "{sir}");
+    assert!(!sir.contains("move (*_1)"), "{sir}");
 }
 
 #[test]
