@@ -79,7 +79,9 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | package | what it does |
 |---|---|
 | [`rs_calamine`](rs_calamine/README.md) | reading xlsx files, as `calamine` 0.40 |
+| [`rs_dirs`](rs_dirs/README.md) | the user's directories, as `dirs` 6 |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
+| [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 

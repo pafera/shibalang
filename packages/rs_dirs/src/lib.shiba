@@ -1,0 +1,189 @@
+//! The user's directories, as the Rust crate `dirs` 6 finds them.
+//!
+//! `shibac import` points a program's `dirs::` paths here.
+use std::env
+use std::fs
+use std::path::PathBuf
+
+/// The user's home directory.
+pub fn home_dir() -> Option<PathBuf> {
+    env::home_dir()
+}
+
+/// `path` under the home directory.
+fn under_home(path: &str) -> Option<PathBuf> {
+    Some(home_dir()?.join(path))
+}
+
+/// The directory the variable `name` holds.
+fn named(name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(env::var(name).ok()?)
+    if path.as_path().is_absolute() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+mod place {
+    use std::path::PathBuf
+
+    pub(package) fn config() -> Option<PathBuf> {
+        pkg::named("XDG_CONFIG_HOME").or_else(fn() { pkg::under_home(".config") })
+    }
+
+    pub(package) fn data() -> Option<PathBuf> {
+        pkg::named("XDG_DATA_HOME").or_else(fn() { pkg::under_home(".local/share") })
+    }
+
+    pub(package) fn data_local() -> Option<PathBuf> {
+        data()
+    }
+
+    pub(package) fn cache() -> Option<PathBuf> {
+        pkg::named("XDG_CACHE_HOME").or_else(fn() { pkg::under_home(".cache") })
+    }
+
+    /// What `user-dirs.dirs` says; there is no default, as in Rust.
+    pub(package) fn user(key: &str, _name: &str) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(config()?.join("user-dirs.dirs")).ok()?
+        pkg::user_dir(&text, key, &pkg::home_dir()?)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod place {
+    use std::path::PathBuf
+
+    pub(package) fn config() -> Option<PathBuf> {
+        pkg::under_home("Library/Application Support")
+    }
+
+    pub(package) fn data() -> Option<PathBuf> {
+        config()
+    }
+
+    pub(package) fn data_local() -> Option<PathBuf> {
+        config()
+    }
+
+    pub(package) fn cache() -> Option<PathBuf> {
+        pkg::under_home("Library/Caches")
+    }
+
+    pub(package) fn user(_key: &str, name: &str) -> Option<PathBuf> {
+        pkg::under_home(name)
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod place {
+    use std::path::PathBuf
+
+    pub(package) fn config() -> Option<PathBuf> {
+        pkg::named("APPDATA")
+    }
+
+    pub(package) fn data() -> Option<PathBuf> {
+        config()
+    }
+
+    pub(package) fn data_local() -> Option<PathBuf> {
+        pkg::named("LOCALAPPDATA")
+    }
+
+    pub(package) fn cache() -> Option<PathBuf> {
+        data_local()
+    }
+
+    pub(package) fn user(_key: &str, name: &str) -> Option<PathBuf> {
+        pkg::under_home(
+            if name == "Movies" {
+                "Videos"
+            } else {
+                name
+            },
+        )
+    }
+}
+
+/// `key`'s directory in the text of a `user-dirs.dirs` file: absolute, or
+/// under `$HOME/`.
+fn user_dir(text: &str, key: &str, home: &PathBuf) -> Option<PathBuf> {
+    let mut found: Option<PathBuf> = None
+    for line in text.lines() {
+        let Some((name, value)) = line.trim().split_once('=') else {
+            continue
+        }
+        if name.trim() != key {
+            continue
+        }
+        let Some(value) = value.trim().strip_prefix("\"").and_then(
+            fn(v) { v.strip_suffix("\"") },
+        ) else {
+            continue
+        }
+        let mut plain = String::new()
+        let mut chars = value.chars()
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    plain.push(escaped)
+                }
+            } else {
+                plain.push(c)
+            }
+        }
+        if let Some(rest) = plain.strip_prefix("$HOME/") {
+            found = Some(home.join(rest))
+        } else if plain.starts_with("/") {
+            found = Some(PathBuf::from(plain.as_str()))
+        }
+    }
+    found
+}
+
+/// Where programs keep their settings.
+pub fn config_dir() -> Option<PathBuf> {
+    place::config()
+}
+
+/// Where programs keep their data.
+pub fn data_dir() -> Option<PathBuf> {
+    place::data()
+}
+
+/// Where programs keep data that stays on this machine.
+pub fn data_local_dir() -> Option<PathBuf> {
+    place::data_local()
+}
+
+/// Where programs keep what they can make again.
+pub fn cache_dir() -> Option<PathBuf> {
+    place::cache()
+}
+
+pub fn download_dir() -> Option<PathBuf> {
+    place::user("XDG_DOWNLOAD_DIR", "Downloads")
+}
+
+pub fn desktop_dir() -> Option<PathBuf> {
+    place::user("XDG_DESKTOP_DIR", "Desktop")
+}
+
+pub fn document_dir() -> Option<PathBuf> {
+    place::user("XDG_DOCUMENTS_DIR", "Documents")
+}
+
+pub fn audio_dir() -> Option<PathBuf> {
+    place::user("XDG_MUSIC_DIR", "Music")
+}
+
+pub fn picture_dir() -> Option<PathBuf> {
+    place::user("XDG_PICTURES_DIR", "Pictures")
+}
+
+pub fn video_dir() -> Option<PathBuf> {
+    place::user("XDG_VIDEOS_DIR", "Movies")
+}

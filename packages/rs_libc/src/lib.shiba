@@ -1,0 +1,73 @@
+//! The process, user and clock calls of the Rust crate `libc`, on Linux and
+//! macOS.
+//!
+//! `shibac import` points a program's `libc::` paths here. A type starts with
+//! a capital: `pid_t` is `PidT` and `timespec` is `Timespec`.
+pub type PidT = i32
+
+pub type UidT = u32
+
+pub type GidT = u32
+
+pub type ClockidT = i32
+
+pub type TimeT = i64
+
+/// Seconds and nanoseconds.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timespec {
+    pub tv_sec: i64
+    pub tv_nsec: i64
+}
+
+pub const SIGHUP: i32 = 1
+
+pub const SIGINT: i32 = 2
+
+pub const SIGQUIT: i32 = 3
+
+pub const SIGKILL: i32 = 9
+
+pub const SIGTERM: i32 = 15
+
+pub const EPERM: i32 = 1
+
+pub const ESRCH: i32 = 3
+
+pub const CLOCK_REALTIME: i32 = 0
+
+#[cfg(target_os = "macos")]
+pub const CLOCK_MONOTONIC: i32 = 6
+
+#[cfg(not(target_os = "macos"))]
+pub const CLOCK_MONOTONIC: i32 = 1
+
+#[cfg(target_os = "macos")]
+pub const CLOCK_PROCESS_CPUTIME_ID: i32 = 12
+
+#[cfg(not(target_os = "macos"))]
+pub const CLOCK_PROCESS_CPUTIME_ID: i32 = 2
+
+#[cfg(target_os = "macos")]
+pub const CLOCK_THREAD_CPUTIME_ID: i32 = 16
+
+#[cfg(not(target_os = "macos"))]
+pub const CLOCK_THREAD_CPUTIME_ID: i32 = 3
+
+#[cfg(not(target_os = "windows"))]
+pub extern "c" {
+    fn kill(pid: i32, signal: i32) -> i32
+    fn killpg(group: i32, signal: i32) -> i32
+    fn getpid() -> i32
+    fn getppid() -> i32
+    fn getpgid(pid: i32) -> i32
+    fn getsid(pid: i32) -> i32
+    fn setsid() -> i32
+    fn setpgid(pid: i32, group: i32) -> i32
+    fn getuid() -> u32
+    fn geteuid() -> u32
+    fn getgid() -> u32
+    fn getegid() -> u32
+    fn clock_gettime(clock: i32, time: *mut Timespec) -> i32
+}

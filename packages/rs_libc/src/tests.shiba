@@ -1,0 +1,57 @@
+//! wasm: skip processes
+use std::process::Command
+
+use pkg::CLOCK_MONOTONIC
+use pkg::CLOCK_THREAD_CPUTIME_ID
+use pkg::SIGKILL
+use pkg::Timespec
+
+#[test]
+fn a_child_is_found_and_killed() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap()
+    let pid = child.id() as i32
+    unsafe {
+        assert_eq(pkg::kill(pid, 0), 0)
+        assert_eq(pkg::getsid(pid), pkg::getsid(0))
+        assert_eq(pkg::getpgid(pid), pkg::getpgid(0))
+        assert_eq(pkg::kill(pid, SIGKILL), 0)
+    }
+    assert(!child.wait().unwrap().success())
+    assert_eq(
+        unsafe {
+            pkg::kill(pid, 0)
+        },
+        -1,
+    )
+}
+
+#[test]
+fn the_ids_are_this_process() {
+    unsafe {
+        assert_eq(pkg::getpid(), std::process::id())
+        assert(pkg::getppid() > 0)
+        assert_eq(pkg::getuid(), std::process::uid())
+    }
+}
+
+#[test]
+fn clocks_advance() {
+    for clock in [CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID] {
+        let mut first = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }
+        let mut second = first
+        let mut sum = 0u64
+        unsafe {
+            assert_eq(pkg::clock_gettime(clock, &mut first), 0)
+            for n in 0..2_000_000u64 {
+                sum = sum.wrapping_add(n * n)
+            }
+            assert_eq(pkg::clock_gettime(clock, &mut second), 0)
+        }
+        assert(sum > 0)
+        let passed = (second.tv_sec - first.tv_sec) * 1_000_000_000 + second.tv_nsec - first.tv_nsec
+        assert(passed > 0, format("clock {clock}: {passed}"))
+    }
+}
