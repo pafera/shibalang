@@ -801,6 +801,37 @@ fn a_files_own_import_is_not_the_crate() {
 }
 
 #[test]
+fn a_lock_is_let_go_before_the_else_of_a_let() {
+    same(
+        r#"
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+fn load(m: &Mutex<BTreeMap<String, i32>>, k: &str) -> i32 {
+    let Some(v) = m.lock().unwrap().get(k).copied() else {
+        m.lock().unwrap().insert(k.to_string(), 7);
+        return 1;
+    };
+    v
+}
+fn pair(c: &RefCell<Vec<i32>>) -> i32 {
+    let (Some(a), b) = (c.borrow_mut().pop(), 2) else {
+        c.borrow_mut().push(5);
+        return 0;
+    };
+    a + b
+}
+fn main() {
+    let m = Mutex::new(BTreeMap::new());
+    println!("{} {}", load(&m, "a"), load(&m, "a"));
+    let c = RefCell::new(vec![]);
+    println!("{} {}", pair(&c), pair(&c));
+}
+"#,
+    );
+}
+
+#[test]
 fn a_lock_used_as_a_result_still_locks() {
     same(
         r#"

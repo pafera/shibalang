@@ -116,10 +116,15 @@ fn head(m: &Mutex<Vec<i64>>) {
     if let Some(x) = m.lock().unwrap().first() {
         println!(\"{x}\");
     }
+    let 1 = m.lock().unwrap()[0] else {
+        println!(\"{}\", m.lock().unwrap().len());
+        return;
+    };
 }
 fn main() {}
 ";
     let old = check("2021", "", text);
+    assert_eq!(lines(&old, "takes apart is held"), [23], "{old:#?}");
     assert_eq!(lines(&old, "the value a block ends with"), [4], "{old:#?}");
     assert_eq!(lines(&old, "through the `else`"), [0; 0], "{old:#?}");
     let new = check("2024", "", text);

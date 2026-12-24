@@ -19,7 +19,7 @@ use crate::rules::{arguments, count, range, whole_line, Rewritten};
 const RULE: &str = "R27 select";
 const SELECT: &str =
     "`select!` makes what a branch is given when that branch first runs, and not at \
-                      all where its `if` is false";
+                      all where its `if` is false; a lock taken there is held while the branch runs";
 /// The scope's name.
 const TASKS: &str = "kept_tasks";
 

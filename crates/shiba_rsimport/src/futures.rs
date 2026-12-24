@@ -182,7 +182,7 @@ fn ident(expr: &Expr) -> Option<String> {
 }
 
 /// Whether making `expr` now or later is the same, as far as it can move or borrow.
-fn is_pure(expr: &Expr) -> bool {
+pub fn is_pure(expr: &Expr) -> bool {
     match expr {
         Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) | Expr::Async(_) => true,
         Expr::Field(field) => is_pure(&field.base),
@@ -288,6 +288,9 @@ const INHERENT: [(&str, &[&str]); 15] = [
     ("tokio::time::Interval", &["tick"]),
     ("tokio_util::sync::CancellationToken", &["cancelled"]),
 ];
+
+/// Those of `WAITS` that take `self` by value.
+const VALUES: [&str; 5] = ["bytes", "commit", "json", "rollback", "text"];
 
 /// Whether `path` is one of these.
 fn is_inherent(path: &[String]) -> bool {
@@ -404,7 +407,7 @@ fn is_part(expr: &Expr) -> bool {
 }
 
 /// What `value` is a part of.
-fn root(value: &Expr) -> &Expr {
+pub fn root(value: &Expr) -> &Expr {
     match bare(value) {
         Expr::Field(part) => root(&part.base),
         Expr::Index(part) => root(&part.expr),
@@ -418,7 +421,7 @@ fn root(value: &Expr) -> &Expr {
 }
 
 /// Whether `value` is new: borrowed, it is a temporary.
-fn is_made(value: &Expr) -> bool {
+pub fn is_made(value: &Expr) -> bool {
     !matches!(
         value,
         Expr::Path(_) | Expr::Lit(_) | Expr::Reference(_) | Expr::Closure(_) | Expr::Async(_)
@@ -1059,7 +1062,8 @@ impl Futures<'_> {
             self.detached
                 .extend(given.iter().map(|given| key(bare(given))));
         }
-        let own = match (call, self.called(call)) {
+        let called = self.called(call);
+        let own = match (call, &called) {
             (Expr::MethodCall(_), Called::Own(function)) => function.own,
             _ => None,
         };
@@ -1070,7 +1074,7 @@ impl Futures<'_> {
         // It takes what it is called on, by value.
         let takes = own == Some(Own::Value)
             || own.is_none()
-                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string()));
+                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called));
         // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
         let lent = place == Place::Away
             && !detached
@@ -1240,9 +1244,17 @@ impl Futures<'_> {
         }
     }
 
-    /// Whether a method `name` that is not found takes `self` by value, as far as the name tells.
-    fn takes(&self, name: &str) -> bool {
-        name.ends_with("_owned") || self.crates.asyncs.takes(name)
+    /// Whether a method `name` that is not surely the project's takes `self` by value, as far
+    /// as the name tells.
+    fn takes(&self, name: &str, called: &Called) -> bool {
+        let own = &self.crates.asyncs;
+        name.ends_with("_owned")
+            || own.takes(name)
+                && match called {
+                    Called::Outside(_) => own.in_trait(name),
+                    // One of a crate's would be dropped early.
+                    _ => VALUES.contains(&name) || !WAITS.contains(&name),
+                }
     }
 
     /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
@@ -2007,6 +2019,18 @@ mod tests {
             ),
             (
                 "async fn f(tx: Sender<u8>) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(&tx, n())",
+            ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f(tx: tokio::sync::mpsc::Sender<u8>) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(&tx, n())",
+            ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f(tx: Q) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(tx, n())",
+            ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f() {\n    let (tx, rx) = channel();\n    timeout(D, tx.send(n())).await;\n}",
                 "(&tx, n())",
             ),
         ] {

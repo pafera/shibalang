@@ -7,7 +7,7 @@ use syn::visit::{self, Visit};
 
 use crate::names::Crate;
 use crate::scopes::{picked, Called, Here, Ty};
-use crate::{deps, futures, scopes, tree};
+use crate::{deps, elses, futures, scopes, tree};
 
 /// A line and what may differ there.
 pub type Found = Vec<(usize, String)>;
@@ -346,6 +346,7 @@ const TAIL: &str = "the value a block ends with holds a lock or a borrow, which 
                     the block's locals, not after";
 const KEPT: &str =
     "a `thread_local!` value of the main thread is not dropped when the program ends";
+const FALLBACK: &str = "what this `let .. else` takes apart is held while the `else` runs";
 const SCRUTINEE: &str = "the lock or borrow in this `if let` is held through the `else`";
 
 /// Crates whose functions run things beside each other.
@@ -796,6 +797,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
+        if elses::held(local) == Some(elses::Held::Part) {
+            self.say(local, FALLBACK);
+        }
         // The value does not see the name.
         if let Some(init) = &local.init {
             if takes_apart(&local.pat) {
