@@ -60,6 +60,8 @@ const EARLY: &str = "an `async fn` called without `.await` runs here, to its end
                      awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
                     the block's locals, not after";
+const KEPT: &str =
+    "a `thread_local!` value of the main thread is not dropped when the program ends";
 const SCRUTINEE: &str = "the lock or borrow in this `if let` is held through the `else`";
 
 /// Crates whose functions run things beside each other.
@@ -208,7 +210,65 @@ fn guards(expr: &syn::Expr) -> bool {
     found.0
 }
 
+/// Whether dropping a `ty` can do more than free memory, as far as names tell.
+fn may_act(ty: &syn::Type) -> bool {
+    const QUIET: [&str; 36] = [
+        "std",
+        "core",
+        "alloc",
+        "cell",
+        "collections",
+        "string",
+        "vec",
+        "option",
+        "rc",
+        "sync",
+        "time",
+        "Cell",
+        "RefCell",
+        "Option",
+        "Vec",
+        "String",
+        "Box",
+        "Rc",
+        "Arc",
+        "HashMap",
+        "HashSet",
+        "BTreeMap",
+        "BTreeSet",
+        "VecDeque",
+        "Instant",
+        "Duration",
+        "PathBuf",
+        "path",
+        "bool",
+        "char",
+        "str",
+        "static",
+        "f32",
+        "f64",
+        "usize",
+        "isize",
+    ];
+    let mut words = BTreeSet::new();
+    crate::names::words(quote::ToTokens::to_token_stream(ty), &mut words);
+    let number = |word: &str| {
+        word.strip_prefix(['i', 'u'])
+            .is_some_and(|bits| bits.parse::<u8>().is_ok())
+    };
+    (words.iter()).any(|word| !QUIET.contains(&word.as_str()) && !number(word))
+}
+
 impl<'ast> Visit<'ast> for Finder<'_> {
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for local in crate::locals::of(call).unwrap_or_default() {
+            if may_act(&local.ty) {
+                self.say(&local.name, KEPT);
+            }
+        }
+        visit::visit_macro(self, call);
+    }
+
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
         match bare(&wait.base) {
             base @ (syn::Expr::Call(_) | syn::Expr::MethodCall(_)) => {

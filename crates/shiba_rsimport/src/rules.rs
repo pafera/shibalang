@@ -12,7 +12,9 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{anyhow, comments, deps, errors, foreign, forms, json, rusqlite, tracing, tree};
+use crate::{
+    anyhow, comments, deps, errors, foreign, forms, json, locals, rusqlite, tracing, tree,
+};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -50,7 +52,9 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 13] = [
+    let passes: [&Pass<'_>; 14] = [
+        // What it makes is for the others to see.
+        &locals::rewrite,
         &|text, file, edits, out| rusqlite::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
@@ -493,6 +497,14 @@ impl<'ast> Visit<'ast> for Names<'_> {
         ) {
             self.guard(&call.receiver);
         }
+        if call.method == "fetch_update" && call.args.len() == 3 {
+            let last = range(&call.args[2]).start;
+            if call.args.iter().take(2).all(is_ordering) {
+                let gap = range(&call.args[0]).start..last;
+                comments::erase(self.text, gap, &self.holders, self.edits);
+                self.count("R18 `std` forms");
+            }
+        }
         let Expr::MethodCall(lock) = &*call.receiver else {
             return;
         };
@@ -601,6 +613,14 @@ pub fn owner(value: &Expr) -> Option<String> {
 }
 
 /// `Ok(..)`.
+/// `Ordering::SeqCst`, of an atomic.
+fn is_ordering(value: &Expr) -> bool {
+    matches!(value, Expr::Path(path) if matches!(
+        last_name(&path.path).as_str(),
+        "Relaxed" | "Release" | "Acquire" | "AcqRel" | "SeqCst"
+    ))
+}
+
 fn is_ok_of(pattern: &syn::Pat) -> bool {
     matches!(pattern, syn::Pat::TupleStruct(pattern) if pattern.path.is_ident("Ok"))
 }

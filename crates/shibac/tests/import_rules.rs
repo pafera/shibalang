@@ -924,6 +924,54 @@ fn main() {
 }
 
 #[test]
+fn thread_locals_and_fetch_update() {
+    same_but(
+        r#"
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
+thread_local! {
+    /// Calls on this thread.
+    static CALLS: Cell<u32> = const { Cell::new(1) };
+    static WORDS: RefCell<Vec<String>> = RefCell::new(vec!["a".to_string()])
+}
+struct Loud;
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+fn hold() {
+    thread_local!(static LOUD: Loud = Loud);
+    LOUD.with(|_| println!("held"));
+}
+fn add(word: &str) -> usize {
+    CALLS.with(|c| c.set(c.get() + 1));
+    WORDS.with(|w| {
+        w.borrow_mut().push(word.to_string());
+        w.borrow().len()
+    })
+}
+fn main() {
+    println!("{} {}", add("b"), add("c"));
+    let other = std::thread::spawn(|| {
+        hold();
+        (add("d"), CALLS.get())
+    });
+    println!("{:?} {}", other.join().unwrap(), CALLS.get());
+    let n = AtomicUsize::new(1);
+    let mut step = || {
+        n.fetch_update(Ordering::SeqCst, Ordering::Relaxed, |v| {
+            (v < 2).then_some(v + 1)
+        })
+    };
+    println!("{:?} {:?}", step(), step());
+}
+"#,
+        &["src/main.rs:16 a `thread_local!` value of the main thread is not dropped"],
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn foreign_functions_keep_their_symbols() {
     same(

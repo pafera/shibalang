@@ -1,0 +1,2 @@
+//! The `keychain` store of the Rust crate `apple-native-keyring-store` 1, over the
+//! package `keyring`.

@@ -1,0 +1,9 @@
+[package]
+name = "rs_apple_native_keyring_store"
+version = "0.1.0"
+description = "the keychain store of the Rust crate apple-native-keyring-store 1, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+keyring = { path = "../keyring" }
+rs_keyring_core = { path = "../rs_keyring_core" }

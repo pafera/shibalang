@@ -1,0 +1,116 @@
+use std::collections::HashMap
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::Entry
+use pkg::Error
+use pkg::Result
+use pkg::api::CredentialApi
+use pkg::api::CredentialStoreApi
+
+type Items = Arc<Mutex<HashMap<String, Vec<u8>>>>
+
+struct One {
+    items: Items
+    service: String
+    user: String
+}
+
+impl CredentialApi for One {
+    fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        let _ = self.items.lock().insert(self.user.clone(), secret.to_vec())
+        Ok(())
+    }
+    fn get_secret(&self) -> Result<Vec<u8>> {
+        self.items.lock().get(&self.user).cloned().ok_or(Error::NoEntry)
+    }
+    fn delete_credential(&self) -> Result<()> {
+        self.items.lock().remove(&self.user).map(fn(_) { () }).ok_or(Error::NoEntry)
+    }
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        Some((self.service.clone(), self.user.clone()))
+    }
+}
+
+struct Store { items: Items }
+
+impl CredentialStoreApi for Store {
+    fn vendor(&self) -> String {
+        "test".to_string()
+    }
+    fn id(&self) -> String {
+        "1".to_string()
+    }
+    fn build(
+        &self,
+        service: &str,
+        user: &str,
+        modifiers: Option<&HashMap<&str, &str>>,
+    ) -> Result<Entry> {
+        if modifiers.is_some() {
+            return Err(Error::NotSupportedByStore("modifiers".to_string()))
+        }
+        let one = One {
+            items: self.items.clone(),
+            service: service.to_string(),
+            user: user.to_string(),
+        }
+        Ok(Entry::new_with_credential(Arc::new(one)))
+    }
+}
+
+// One test: the default store is the process's.
+#[test]
+fn entries_of_the_default_store() {
+    assert(
+        match Entry::new("s", "u") {
+            Err(Error::NoDefaultStore) => true
+            _ => false
+        },
+        "assertion failed: matches!(Entry::new(\"s\", \"u\"), Err(Error::NoDefaultStore))",
+    )
+    pkg::set_default_store(Arc::new(Store { items: Arc::new(Mutex::new(HashMap::new())) }))
+    let entry = Entry::new("s", "u").unwrap()
+    assert(
+        match entry.get_password() {
+            Err(Error::NoEntry) => true
+            _ => false
+        },
+        "assertion failed: matches!(entry.get_password(), Err(Error::NoEntry))",
+    )
+    assert(
+        match entry.delete_credential() {
+            Err(Error::NoEntry) => true
+            _ => false
+        },
+        "assertion failed: matches!(entry.delete_credential(), Err(Error::NoEntry))",
+    )
+    entry.set_password("pä").unwrap()
+    assert_eq(entry.get_password().unwrap(), "pä")
+    assert_eq(Entry::new("s", "u").unwrap().get_secret().unwrap(), "pä".as_bytes().to_vec())
+    entry.set_secret(&[255]).unwrap()
+    assert(
+        match entry.get_password() {
+            Err(Error::BadEncoding(bytes)) if bytes == [255] => true
+            _ => false
+        },
+        "assertion failed: matches!(entry.get_password(), Err(Error::BadEncoding(bytes)) if bytes == [255])",
+    )
+    entry.delete_credential().unwrap()
+    assert(entry.get_password().is_err())
+    assert_eq(format("{entry:?}"), "Entry { Some((\"s\", \"u\")) }")
+    let options: HashMap<&str, &str> = HashMap::new()
+    let refused = Entry::new_with_modifiers("s", "u", &options)
+    assert_eq(refused.err().unwrap().to_string(), "Unsupported: modifiers")
+    assert_eq(pkg::unset_default_store().unwrap().vendor(), "test")
+    assert(pkg::get_default_store().is_none())
+}
+
+#[test]
+fn errors_read_as_in_rust() {
+    assert_eq(Error::NoEntry.to_string(), "No matching credential found")
+    assert_eq(
+        Error::Invalid("user".to_string(), "cannot be empty".to_string()).to_string(),
+        "Value of 'user' is invalid: cannot be empty",
+    )
+}

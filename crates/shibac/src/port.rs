@@ -84,6 +84,9 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
                     return;
                 };
                 let root = dest.join(&package.dir);
+                // Of its own: two threads may not build one dependency's script.
+                let mut own = own.clone();
+                own.target_dir = Some(target.join(at.to_string()));
                 let mut checked = guarded(&|| check_one(dest, &root, &own));
                 checked.fixes = fixes[at].fixes;
                 done.lock()

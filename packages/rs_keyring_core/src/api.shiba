@@ -1,0 +1,40 @@
+//! What a credential store provides.
+use std::collections::HashMap
+use std::sync::Arc
+
+use pkg::Entry
+use pkg::error::Result
+use pkg::error::decode_password
+
+/// One secret of a store.
+pub trait CredentialApi {
+    fn set_password(&self, password: &str) -> Result<()> {
+        self.set_secret(password.as_bytes())
+    }
+    fn set_secret(&self, secret: &[u8]) -> Result<()>
+    /// `Error::NoEntry` when there is none.
+    fn get_password(&self) -> Result<String> {
+        decode_password(self.get_secret()?)
+    }
+    fn get_secret(&self) -> Result<Vec<u8>>
+    /// `Error::NoEntry` when there is none.
+    fn delete_credential(&self) -> Result<()>
+    /// The service and the user.
+    fn get_specifiers(&self) -> Option<(String, String)>
+}
+
+pub type Credential = dyn CredentialApi + Send + Sync
+
+pub trait CredentialStoreApi {
+    fn vendor(&self) -> String
+    fn id(&self) -> String
+    /// The entry for `service` and `user`; this stores nothing yet.
+    fn build(
+        &self,
+        service: &str,
+        user: &str,
+        modifiers: Option<&HashMap<&str, &str>>,
+    ) -> Result<Entry>
+}
+
+pub type CredentialStore = dyn CredentialStoreApi + Send + Sync

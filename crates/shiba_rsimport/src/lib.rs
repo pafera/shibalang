@@ -14,6 +14,7 @@ mod foreign;
 mod forms;
 mod json;
 mod layout;
+mod locals;
 mod manifest;
 mod names;
 mod oracle;

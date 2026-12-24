@@ -2,7 +2,6 @@
 //! stdout:
 //! spawned
 //! made 3
-//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 use std::thread
 
 // `'static` on an `impl Trait` parameter is a bound, as it is on a named one.

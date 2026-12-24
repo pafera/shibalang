@@ -1,0 +1,75 @@
+//! The API of the Rust crate `keyring-core` 1: entries of a credential store.
+use std::collections::HashMap
+use std::sync::Arc
+use std::sync::RwLock
+
+use pkg::api::Credential
+use pkg::api::CredentialStore
+pub use pkg::error::Error
+pub use pkg::error::Result
+
+static DEFAULT_STORE: RwLock<Option<Arc<CredentialStore>>> = RwLock::new(None)
+
+/// Set the store that `Entry::new` uses.
+pub fn set_default_store(new: Arc<CredentialStore>) {
+    *DEFAULT_STORE.write() = Some(new)
+}
+
+pub fn get_default_store() -> Option<Arc<CredentialStore>> {
+    DEFAULT_STORE.read().clone()
+}
+
+/// Forget the default store, and return it.
+pub fn unset_default_store() -> Option<Arc<CredentialStore>> {
+    DEFAULT_STORE.write().take()
+}
+
+/// A named entry in a credential store.
+pub struct Entry { inner: Arc<Credential> }
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(&format("Entry {{ {:?} }}", self.get_specifiers()))
+    }
+}
+
+impl Entry {
+    /// An entry in the default store.
+    pub fn new(service: &str, user: &str) -> Result<Entry> {
+        let store = get_default_store().ok_or(Error::NoDefaultStore)?
+        store.build(service, user, None)
+    }
+    /// As `new`, with options of the store.
+    pub fn new_with_modifiers(
+        service: &str,
+        user: &str,
+        modifiers: &HashMap<&str, &str>,
+    ) -> Result<Entry> {
+        let store = get_default_store().ok_or(Error::NoDefaultStore)?
+        store.build(service, user, Some(modifiers))
+    }
+    pub fn new_with_credential(credential: Arc<Credential>) -> Entry {
+        Entry { inner: credential }
+    }
+    pub fn set_password(&self, password: &str) -> Result<()> {
+        self.inner.set_password(password)
+    }
+    pub fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        self.inner.set_secret(secret)
+    }
+    /// The password; `Error::NoEntry` when there is none.
+    pub fn get_password(&self) -> Result<String> {
+        self.inner.get_password()
+    }
+    pub fn get_secret(&self) -> Result<Vec<u8>> {
+        self.inner.get_secret()
+    }
+    /// Remove the credential; `Error::NoEntry` when there is none.
+    pub fn delete_credential(&self) -> Result<()> {
+        self.inner.delete_credential()
+    }
+    /// The service and the user.
+    pub fn get_specifiers(&self) -> Option<(String, String)> {
+        self.inner.get_specifiers()
+    }
+}

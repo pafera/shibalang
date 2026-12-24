@@ -1,0 +1,5 @@
+[package]
+name = "rs_keyring_core"
+version = "0.1.0"
+description = "the API of the Rust crate keyring-core 1, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

@@ -1,0 +1,109 @@
+//! Generic passwords of the user's macOS keychain.
+use std::collections::HashMap
+use std::sync::Arc
+use std::time::SystemTime
+
+use keyring::KeyringError
+use rs_keyring_core::Entry
+use rs_keyring_core::Error
+use rs_keyring_core::Result
+use rs_keyring_core::api::CredentialApi
+use rs_keyring_core::api::CredentialStoreApi
+
+/// One generic password.
+struct Cred { entry: keyring::Entry }
+
+/// The error of `keyring-core` for one of `keyring`.
+pub(package) fn decode_error(error: KeyringError) -> Error {
+    match error {
+        KeyringError::Denied(_) | KeyringError::Unavailable(_) => Error::NoStorageAccess(
+            Box::new(error),
+        )
+        KeyringError::Invalid(why) => Error::Invalid("service or user".to_string(), why)
+        KeyringError::Other(_) => Error::PlatformFailure(Box::new(error))
+    }
+}
+
+impl CredentialApi for Cred {
+    fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        self.entry.set_secret(secret).map_err(decode_error)
+    }
+    fn get_secret(&self) -> Result<Vec<u8>> {
+        self.entry.get_secret().map_err(decode_error)?.ok_or(Error::NoEntry)
+    }
+    fn delete_credential(&self) -> Result<()> {
+        if self.entry.delete().map_err(decode_error)? {
+            return Ok(())
+        }
+        Err(Error::NoEntry)
+    }
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        Some((self.entry.service().to_string(), self.entry.account().to_string()))
+    }
+}
+
+/// The user's (login) keychain.
+#[derive(Debug)]
+pub struct Store { id: String }
+
+/// Only the user's keychain can be chosen.
+fn check(options: &HashMap<&str, &str>) -> Result<()> {
+    for (key, value) in options.iter() {
+        if *key != "keychain" {
+            return Err(Error::Invalid(key.to_string(), "unknown key".to_string()))
+        }
+        match value.to_ascii_lowercase().as_str() {
+            "user" => {}
+            "system" | "common" | "dynamic" => {
+                return Err(Error::NotSupportedByStore(format("the keychain '{value}'")))
+            }
+            _ => {
+                let why = format("'{value}' is not User, System, Common, or Dynamic")
+                return Err(Error::Invalid("keychain".to_string(), why))
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Store {
+    /// The store of the user's keychain; an error on another system than macOS.
+    pub fn new() -> Result<Arc<Store>> {
+        if keyring::platform() != "macos" {
+            return Err(Error::NotSupportedByStore("this system has no macOS keychain".to_string()))
+        }
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default()
+        let id = format("Keychain Storage, Instantiated at {}", now.as_secs_f64())
+        Ok(Arc::new(Store { id }))
+    }
+    pub fn new_with_configuration(configuration: &HashMap<&str, &str>) -> Result<Arc<Store>> {
+        check(configuration)?
+        Store::new()
+    }
+}
+
+impl CredentialStoreApi for Store {
+    fn vendor(&self) -> String {
+        "macOS Keychain Store, https://crates.io/crates/apple-native-keyring-store".to_string()
+    }
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+    fn build(
+        &self,
+        service: &str,
+        user: &str,
+        modifiers: Option<&HashMap<&str, &str>>,
+    ) -> Result<Entry> {
+        if let Some(options) = modifiers {
+            check(options)?
+        }
+        for (name, value) in [("service", service), ("user", user)] {
+            if value.is_empty() {
+                return Err(Error::Invalid(name.to_string(), "cannot be empty".to_string()))
+            }
+        }
+        let entry = keyring::Entry::new(service, user).map_err(decode_error)?
+        Ok(Entry::new_with_credential(Arc::new(Cred { entry })))
+    }
+}

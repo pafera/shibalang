@@ -107,8 +107,8 @@ drop = ["params"]
 differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only, and `FromSqlConversionFailure` holds text"
 package = "sqlite"
 
-[keyring-core]
-package = "keyring"
+[apple-native-keyring-store]
+differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; `keychain` may be `User` only"
 
 [tracing]
 differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; there are no spans"

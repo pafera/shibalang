@@ -1,0 +1,102 @@
+use std::collections::HashMap
+use std::time::SystemTime
+
+use keyring::KeyringError
+use rs_keyring_core::Error
+use rs_keyring_core::api::CredentialStoreApi
+
+use pkg::keychain::Store
+use pkg::keychain::decode_error
+
+#[test]
+fn errors_become_those_of_keyring_core() {
+    let denied = decode_error(KeyringError::Denied("locked".to_string()))
+    assert(
+        match denied {
+            Error::NoStorageAccess(_) => true
+            _ => false
+        },
+        "assertion failed: matches!(denied, Error::NoStorageAccess(_))",
+    )
+    let other = decode_error(KeyringError::Other("x".to_string()))
+    assert_eq(other.to_string(), "Platform failure: keyring error: x")
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn only_macos_has_the_store() {
+    assert(
+        match Store::new() {
+            Err(Error::NotSupportedByStore(_)) => true
+            _ => false
+        },
+        "assertion failed: matches!(Store::new(), Err(Error::NotSupportedByStore(_)))",
+    )
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn names_and_options_are_checked() {
+    let store = Store::new().unwrap()
+    let error = fn(service: &str, user: &str) {
+        store.build(service, user, None).err().unwrap().to_string()
+    }
+    assert_eq(error("", "u"), "Value of 'service' is invalid: cannot be empty")
+    assert_eq(error("s", ""), "Value of 'user' is invalid: cannot be empty")
+    let with = fn(key: &str, value: &str) {
+        let options = HashMap::from([(key, value)])
+        store.build("s", "u", Some(&options)).map(fn(entry) { entry.get_specifiers() })
+    }
+    assert_eq(with("keychain", "User").unwrap(), Some(("s".to_string(), "u".to_string())))
+    assert(
+        match with("keychain", "system") {
+            Err(Error::NotSupportedByStore(_)) => true
+            _ => false
+        },
+        "assertion failed: matches!(with(\"keychain\", \"system\"), Err(Error::NotSupportedByStore(_)))",
+    )
+    assert(
+        match with("keychain", "mine") {
+            Err(Error::Invalid(_, _)) => true
+            _ => false
+        },
+        "assertion failed: matches!(with(\"keychain\", \"mine\"), Err(Error::Invalid(_, _)))",
+    )
+    assert(
+        match with("target", "x") {
+            Err(Error::Invalid(_, _)) => true
+            _ => false
+        },
+        "assertion failed: matches!(with(\"target\", \"x\"), Err(Error::Invalid(_, _)))",
+    )
+}
+
+/// `#[ignore]`: it writes to the login keychain, and that can raise a password dialog.
+/// Remove the attribute to run it, as with the one in `keyring`.
+#[ignore]
+#[test]
+#[cfg(target_os = "macos")]
+fn keychain_round_trip() {
+    keyring::set_interaction_allowed(false).unwrap()
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos_u64()
+    let entry = Store::new().unwrap().build(&format("shiba-test-{nanos}"), "user", None).unwrap()
+    assert(
+        match entry.get_password() {
+            Err(Error::NoEntry) => true
+            _ => false
+        },
+        "assertion failed: matches!(entry.get_password(), Err(Error::NoEntry))",
+    )
+    entry.set_password("one").unwrap()
+    entry.set_password("two").unwrap()
+    let read = entry.get_password()
+    entry.delete_credential().unwrap()
+    assert_eq(read.unwrap(), "two")
+    assert(
+        match entry.delete_credential() {
+            Err(Error::NoEntry) => true
+            _ => false
+        },
+        "assertion failed: matches!(entry.delete_credential(), Err(Error::NoEntry))",
+    )
+}
