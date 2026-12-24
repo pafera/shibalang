@@ -934,6 +934,11 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             self.solve_open_selves();
             self.bind_associated_obligations();
         }
+        if self.extend_by_value() {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            self.bind_associated_obligations();
+        }
         let open = std::mem::take(&mut self.open_units);
         if self.default_to_unit(open) {
             self.solve_open_bounds();

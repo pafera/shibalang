@@ -1,0 +1,141 @@
+//! panic: unwind
+//! stdout:
+//! make 10
+//! have 10 None
+//! drop 10
+//! make 11
+//! have 11 None
+//! drop 11
+//! make 12
+//! make 20
+//! have 12 Some(20)
+//! drop 20
+//! drop 12
+//! make 99
+//! make 13
+//! drop 99
+//! make 20
+//! have 13 Some(20)
+//! drop 20
+//! drop 13
+//! make 30
+//! drop 30
+//! make 31
+//! 31
+//! drop 31
+//! 6
+//! (1, 1) (2, 2) [(3, 3), (4, 4)]
+//! 100
+//! drop 50
+//! 1
+//! 2
+//! exit: 0
+// A `let` keeps what a branch's last expression borrows; an `Fn` closure keeps its captures.
+use std::cell::Cell
+use std::cell::RefCell
+use std::panic
+
+struct D(i32)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+    }
+}
+
+fn mk(n: i32) -> D {
+    println("make {n}")
+    D(n)
+}
+
+fn pick(n: i32) {
+    let r: &D = if n == 0 {
+        &mk(10)
+    } else if n == 1 {
+        &mk(11)
+    } else {
+        match n {
+            2 => &mk(12)
+            _ => {
+                let _x = mk(99)
+                &mk(13)
+            }
+        }
+    }
+    let o = if n > 1 {
+        Some(&mk(20))
+    } else {
+        None
+    }
+    println("have {} {:?}", r.0, o.map(fn(d) { d.0 }))
+}
+
+fn boom(n: i32) {
+    let r: &D = if n == 0 {
+        &mk(30)
+    } else {
+        &mk(31)
+    }
+    if n == 0 {
+        panic("x")
+    }
+    println("{}", r.0)
+}
+
+fn text(n: i32) -> usize {
+    let mut total = 0
+    for i in 0..n {
+        let s: &str = if i % 2 == 0 {
+            ""
+        } else {
+            &format("{i}{i}")
+        }
+        total += s.len()
+    }
+    total
+}
+
+fn main() {
+    for n in 0..4 {
+        pick(n)
+    }
+    let _ = panic::catch(fn() { boom(0) })
+    boom(1)
+    println("{}", text(7))
+    let log = RefCell::new(Vec::<String>::new())
+    let n = Cell::new(0)
+    let f = move fn(s: &str) {
+        log.borrow_mut().push(s.to_string())
+        n.set(n.get() + 1)
+        (log.borrow().len(), n.get())
+    }
+    println(
+        "{:?} {:?} {:?}",
+        f("a"),
+        (&f)("b"),
+        [1, 2].iter().map(fn(_) { f("c") }).collect::<Vec<_>>(),
+    )
+    let d = D(50)
+    let k = move fn() { d.0 }
+    println("{}", k() + k())
+    let _ = panic::catch(
+        move fn() {
+            if k() == 50 {
+                panic("y")
+            }
+        },
+    )
+    let e = ()
+    let u = move fn() {
+        let _ = &e
+        1
+    }
+    println("{}", u())
+    let b: Box<dyn Fn() -> i32> = Box::new(
+        move fn() {
+            let _ = &e
+            u() + 1
+        },
+    )
+    println("{}", b())
+}

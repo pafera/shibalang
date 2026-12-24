@@ -578,6 +578,16 @@ impl Checker<'_, '_> {
                 let some = source_substs.ty(0).unwrap_or_else(|| self.error_ty());
                 match target {
                     Some((target_adt, _)) if Some(target_adt) == option => {}
+                    // A closure whose result nothing has said yet: its last
+                    // expression gives the rest.
+                    None if matches!(self.tcx().kind(ret_ty), TyKind::Infer(_)) => {
+                        let value = self.infcx.var_at(VarKind::General, span);
+                        let whole = self.tcx().intern(TyKind::Adt(
+                            source,
+                            Substs::new(vec![GenericArg::Ty(value)]),
+                        ));
+                        self.infcx.unify(ret_ty, whole);
+                    }
                     _ => self.emit(
                         codes::E0717,
                         span,

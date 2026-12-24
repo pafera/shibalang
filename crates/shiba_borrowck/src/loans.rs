@@ -921,8 +921,17 @@ fn static_dyn_only(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
             // The trait's own arguments and bindings, not its `Self`.
             TyKind::Dyn(refs, bindings, Region::Static) => {
                 seen = true;
-                stack.extend(refs.iter().flat_map(|r| r.substs.tys()));
-                stack.extend(bindings.iter().map(|&(_, ty)| ty));
+                let parts = (refs.iter().flat_map(|r| r.substs.tys()))
+                    .chain(bindings.iter().map(|&(_, ty)| ty));
+                if elided_is_higher(tcx, &refs) {
+                    // Those that name no other lifetime hold nothing.
+                    stack.extend(parts.filter(|&ty| {
+                        let part = Mentions::within(tcx, ty, true);
+                        part.elided || !part.only_static
+                    }));
+                } else {
+                    stack.extend(parts);
+                }
                 continue;
             }
             TyKind::Ref(Region::Static, _, _) | TyKind::FnPtr(..) | TyKind::FnDef(..) => continue,
@@ -2101,6 +2110,18 @@ pub fn borrows_nonstatic(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     false
 }
 
+/// Whether an elided lifetime in the arguments of a `dyn` of `refs` is any
+/// lifetime, given at each call (`dyn Fn(&[u8])`), so that the value holds no
+/// borrow of it.
+fn elided_is_higher(tcx: &TyCtxt<'_>, refs: &[TraitRef]) -> bool {
+    refs.iter().any(|reference| {
+        matches!(
+            tcx.def_name(reference.trait_).as_str(),
+            "Fn" | "FnMut" | "FnOnce"
+        )
+    })
+}
+
 /// What a signature type mentions that a borrow can travel by.
 #[derive(Default)]
 struct Mentions {
@@ -2123,22 +2144,33 @@ struct Mentions {
 
 impl Mentions {
     fn of(tcx: &TyCtxt<'_>, ty: Ty) -> Mentions {
+        Mentions::within(tcx, ty, false)
+    }
+
+    /// As `of`; `higher` in the arguments of a `dyn Fn`, whose elided lifetimes
+    /// are none of the value's.
+    fn within(tcx: &TyCtxt<'_>, ty: Ty, higher: bool) -> Mentions {
         let mut out = Mentions {
             only_static: true,
             ..Mentions::default()
         };
-        let mut stack = vec![(ty, false)];
-        while let Some((ty, behind)) = stack.pop() {
+        let mut stack = vec![(ty, false, higher)];
+        while let Some((ty, behind, higher)) = stack.pop() {
             let mut below = behind;
+            let mut higher = higher;
             match tcx.kind(ty) {
                 TyKind::Ref(region, _, _) => {
-                    out.region(region, behind);
+                    if !(higher && region == Region::Erased) {
+                        out.region(region, behind);
+                    }
                     below = true;
                 }
                 TyKind::Adt(_, substs) | TyKind::Closure(_, substs) => {
                     for arg in &substs.0 {
                         if let GenericArg::Region(region) = arg {
-                            out.region(*region, behind);
+                            if !(higher && *region == Region::Erased) {
+                                out.region(*region, behind);
+                            }
                         }
                     }
                     // std's `RefCell` guards borrow the cell, though
@@ -2159,14 +2191,17 @@ impl Mentions {
                 // owned `dyn` is `'static` (`Box<dyn Error>`), as in Rust,
                 // except a closure's that names a lifetime; behind
                 // a reference the reference's lifetime covers it.
-                TyKind::Dyn(_, _, region) if !behind => {
-                    out.region(region, behind);
+                TyKind::Dyn(refs, _, region) => {
+                    if !behind {
+                        out.region(region, behind);
+                    }
+                    higher = elided_is_higher(tcx, &refs);
                 }
                 TyKind::Param(index, _) if behind => out.behind.push(index),
                 TyKind::Param(index, _) => out.owned.push(index),
                 _ => {}
             }
-            stack.extend(ty.walk(tcx).map(|child| (child, below)));
+            stack.extend(ty.walk(tcx).map(|child| (child, below, higher)));
         }
         out
     }

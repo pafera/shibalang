@@ -1133,7 +1133,8 @@ fn collect_expr_locals(pkg: &Package, expr: &HirExpr, out: &mut Vec<LocalId>) {
 
 /// Collect the `&` expressions whose operand a `let` initializer extends to
 /// the end of the enclosing block: `&` itself, and the operands of tuples,
-/// arrays, struct literals, call arguments, casts and block tails.
+/// arrays, struct literals, constructor arguments, casts and the tails of
+/// blocks, `if` branches and `match` arms.
 fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeId>) {
     match &expr.kind {
         ExprKind::Ref(_, inner) => {
@@ -1176,12 +1177,25 @@ fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeI
             }
         }
         ExprKind::Cast(inner, _) => extending(pkg, inner, out),
-        ExprKind::Block(block) | ExprKind::Unsafe(block) => {
-            if let Some(tail) = &block.tail {
-                extending(pkg, tail, out);
+        ExprKind::Block(block) | ExprKind::Unsafe(block) => extending_tail(pkg, block, out),
+        ExprKind::If(_, then, otherwise) | ExprKind::IfChain(_, then, otherwise) => {
+            extending_tail(pkg, then, out);
+            if let Some(otherwise) = otherwise {
+                extending(pkg, otherwise, out);
+            }
+        }
+        ExprKind::Match(_, arms) => {
+            for arm in arms {
+                extending_tail(pkg, &arm.body, out);
             }
         }
         _ => {}
+    }
+}
+
+fn extending_tail(pkg: &Package, block: &HirBlock, out: &mut FxHashSet<shiba_ast::NodeId>) {
+    if let Some(tail) = &block.tail {
+        extending(pkg, tail, out);
     }
 }
 
