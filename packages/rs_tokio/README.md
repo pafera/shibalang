@@ -61,17 +61,14 @@ itself a `select` or `join`.
 
 - Tasks and branches are threads, so what they share has to be `Send`, also in a
   branch.
-- Starting a thread for each branch costs more than polling a future, and short
-  threads leave memory behind for later ones: a program that ran 10,000 `select2` calls
-  settled at about 1.3 GB on Linux with huge pages always on.
+- Starting a thread for each branch costs more than polling a future.
 - Code that blocks outside this package (`std::thread::sleep`, `std::fs`) is not
   stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
 - A `catch_unwind` around a wait catches the stop. The next wait stops again.
 - A `Drop` that panics while work is stopped ends the program.
 - `Notify::notified()` waits from where it is called. Code that makes the future
   first, then checks a condition, then awaits can miss a `notify_waiters` in between.
-- A kept task may only borrow what outlives its `task_scope`. The compiler checks this
-  where the scope is made, but not in a function the scope is passed to.
+- A kept task may only borrow what outlives its `task_scope`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 

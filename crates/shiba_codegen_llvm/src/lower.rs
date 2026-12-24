@@ -2660,8 +2660,11 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
                     other => other,
                 }
             }
-            "type_name" => {
-                let text = argument_ty(0).display(self.ctxt.tcx()).to_string();
+            "type_name" | "type_key" => {
+                let text = match name {
+                    "type_key" => shiba_mono::type_key(self.ctxt, argument_ty(0)),
+                    _ => argument_ty(0).display(self.ctxt.tcx()).to_string(),
+                };
                 let addr = self.c_string(&text)?;
                 let len: BasicValueEnum<'ctx> = self.ptr_int(text.len() as u64).into();
                 Val::Two(addr.into(), len)

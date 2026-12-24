@@ -7,6 +7,27 @@ use super::{
     Region, Res, Span, StmtKind, Substs, Ty, TyFlags, TyKind, VarKind,
 };
 
+use crate::impls::Erase;
+use shiba_types::{Folder, TyCtxt};
+
+/// Whether every lifetime of a type is elided.
+struct Elided(bool);
+
+impl Elided {
+    fn all(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+        let mut elided = Elided(true);
+        elided.fold_ty(tcx, ty);
+        elided.0
+    }
+}
+
+impl Folder for Elided {
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        self.0 &= matches!(region, Region::Erased | Region::Infer(_));
+        region
+    }
+}
+
 impl Checker<'_, '_> {
     pub(super) fn closure(
         &mut self,
@@ -18,6 +39,9 @@ impl Checker<'_, '_> {
     ) -> Ty {
         let block = self.ctxt.pkg().closure_block(def);
         let boxed = self.boxed_closure.is_some();
+        if !boxed && self.expects_once(expected) {
+            self.results.once_closures.insert(def);
+        }
         let wanted = self.expected_closure_sig(expected);
         // Annotations a boxed closure's `dyn` repeats are not flagged.
         let lint = if boxed { None } else { wanted.clone() };
@@ -157,7 +181,11 @@ impl Checker<'_, '_> {
         }) {
             // A `move` closure owns its environment, so its writes persist:
             // an `FnMut` body takes `&mut` to it (SIR lowering).
-            ClosureKind::FnMut
+            if self.results.once_closures.contains(&def) {
+                ClosureKind::FnOnce
+            } else {
+                ClosureKind::FnMut
+            }
         } else {
             ClosureKind::Fn
         };
@@ -260,12 +288,36 @@ impl Checker<'_, '_> {
             None => *output,
         };
         let want = self.infcx.resolve(self.normalize(want));
+        let written = self.infcx.resolve(written);
         let tcx = self.tcx();
+        // An elided lifetime is the expected one, whatever that is.
+        let elided = Erase.fold_ty(tcx, want);
+        let same = want == written
+            || Elided::all(tcx, written) && { elided == Erase.fold_ty(tcx, written) };
         // A `dyn` is a coercion target; a variable, a choice the annotation makes.
-        !want.has_infer(tcx)
-            && !want.has_error(tcx)
-            && !tcx.flags(want).intersects(TyFlags::DYN)
-            && want == self.infcx.resolve(written)
+        same && !elided.has_infer(tcx)
+            && !elided.has_error(tcx)
+            && !tcx.flags(elided).intersects(TyFlags::DYN)
+    }
+
+    /// Whether a closure is passed as a type that must be `FnOnce` and need
+    /// be neither `Fn` nor `FnMut`.
+    fn expects_once(&self, expected: Option<Ty>) -> bool {
+        let Some(expected) = expected.map(|ty| self.infcx.resolve(ty)) else {
+            return false;
+        };
+        let mut once = false;
+        for (obligation, _, _, _) in &self.obligations {
+            if self.infcx.resolve(obligation.self_ty) != expected {
+                continue;
+            }
+            match self.ctxt.lang_name(obligation.trait_) {
+                Some("FnOnce") => once = true,
+                Some("Fn" | "FnMut") => return false,
+                _ => {}
+            }
+        }
+        once
     }
 
     /// The parameter and return types a closure is expected to have: from an

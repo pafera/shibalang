@@ -1287,15 +1287,54 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             let (Operand::Copy(mut place) | Operand::Move(mut place)) = func.clone() else {
                 continue;
             };
-            // `&&F` (`f: &F` at `F = &G`) calls through to `&G`.
+            // `&&F` (`f: &F` at `F = &G`) calls through to `&G`, and a box of
+            // anything but a `dyn` calls what it holds. The arms below take
+            // what is left. A box moved into the call goes after it: whole, or
+            // only its memory if the call took the closure out of it.
             let mut ty = ty;
-            while let TyKind::Ref(_, _, inner) = tcx.kind(ty) {
-                if !matches!(tcx.kind(inner), TyKind::Ref(..)) {
-                    break;
+            let mut boxes = Vec::new();
+            let mut owned = matches!(func, Operand::Move(_));
+            let holds = |ty: Ty| match tcx.kind(ty) {
+                TyKind::Adt(_, held) if is_box(tcx, ty) => held
+                    .ty(0)
+                    .filter(|&held| !matches!(tcx.kind(held), TyKind::Dyn(..))),
+                _ => None,
+            };
+            loop {
+                if let Some(held) = holds(ty) {
+                    if owned {
+                        boxes.push(place.clone());
+                    }
+                    place = place.field(0).deref();
+                    ty = held;
+                } else {
+                    match tcx.kind(ty) {
+                        TyKind::Ref(_, _, inner)
+                            if matches!(tcx.kind(inner), TyKind::Ref(..))
+                                || holds(inner).is_some() =>
+                        {
+                            owned = false;
+                            place = place.deref();
+                            ty = inner;
+                        }
+                        _ => break,
+                    }
                 }
-                place = place.deref();
-                ty = inner;
                 *func = Operand::Copy(place.clone());
+            }
+            let taken = owned
+                && match tcx.kind(ty) {
+                    TyKind::Closure(def, _) => !self.kept.contains(&def),
+                    TyKind::Adt(_, held) if is_box(tcx, ty) => held
+                        .ty(0)
+                        .and_then(|held| fn_trait_of(self.ctxt, held))
+                        .is_some_and(|trait_| tcx.def_name(trait_).as_str() == "FnOnce"),
+                    _ => false,
+                };
+            if taken {
+                freed.extend(boxes.into_iter().map(|place| (index, place)));
+            } else if !boxes.is_empty() {
+                dropped.push((index, boxes.swap_remove(0)));
             }
             match tcx.kind(ty) {
                 TyKind::Closure(def, substs) => {
@@ -2247,11 +2286,17 @@ pub fn dyn_cast_slot(
 
 /// What a vtable is told apart by: the type and the trait reference.
 fn vtable_key(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> String {
-    format!(
-        "{}|{}",
+    let mut key = format!(
+        "{}|{}#{}",
         mangle::type_key(ctxt, ty),
-        reference.display(ctxt.tcx())
-    )
+        reference.display(ctxt.tcx()),
+        mangle::path(ctxt, reference.trait_)
+    );
+    for arg in reference.substs.tys() {
+        key.push(',');
+        key.push_str(&mangle::type_key(ctxt, arg));
+    }
+    key
 }
 
 /// How many parts that need dropping a type may have, at every depth, for

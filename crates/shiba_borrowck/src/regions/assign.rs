@@ -161,6 +161,9 @@ impl Build<'_, '_> {
                 local: place.local,
                 proj: place.proj[..at].to_vec(),
             };
+            if crate::places::box_deref(self.ctxt, self.body, &base) {
+                continue;
+            }
             let ty = self.place_ty(&base);
             match self.tcx().kind(ty) {
                 TyKind::Ref(outer, m, _) => {

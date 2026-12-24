@@ -724,6 +724,17 @@ impl Checker<'_, '_> {
                 return to;
             }
         }
+        // `None as Option<T>`: the target settles what the variant left open. Only
+        // a variant without fields: the borrow checker relates no lifetimes of a
+        // cast, so a value could leave as one that lives longer.
+        if let (TyKind::Adt(have, _), TyKind::Adt(want, _), ExprKind::Res(Res::Def(def), _)) =
+            (self.tcx().kind(from), self.tcx().kind(to), &inner.kind)
+        {
+            let variant = self.ctxt.pkg().def(*def).kind == DefKind::Variant;
+            if variant && have == want && self.infcx.unify(from, to) {
+                return to;
+            }
+        }
         if !self.cast_ok(from, to, span) {
             let message = format!("cannot cast `{}` to `{}`", self.show(from), self.show(to));
             self.emit(codes::E0718, span, message);

@@ -432,6 +432,28 @@ fn gather_terminator(term: &Terminator, out: &mut Vec<Place>) {
     }
 }
 
+/// Whether a `*` of `place` goes through std's `Box`: `place` is a box, or the
+/// pointer field in one, which `b.method()` and `b.field` read through. The box
+/// owns what it points at, so such a `*` ends no borrow, as a raw pointer's
+/// does. Known by identity: a user type called `Box` owns nothing.
+pub(crate) fn box_deref(ctxt: &GlobalCtxt<'_>, body: &Body, place: &Place) -> bool {
+    let Some(std_box) = ctxt.lang_item("Box") else {
+        return false;
+    };
+    let boxed = |place: &Place| {
+        let ty = place.ty(body, ctxt);
+        matches!(ctxt.tcx().kind(ty), TyKind::Adt(adt, _) if adt == std_box)
+    };
+    let owner = match place.proj.split_last() {
+        Some((Proj::Field(0), rest)) => boxed(&Place {
+            local: place.local,
+            proj: rest.to_vec(),
+        }),
+        _ => false,
+    };
+    owner || boxed(place)
+}
+
 /// Whether `local` is a closure body's captured environment: its first
 /// argument, which lowering names `env` and spans like the body.
 pub(crate) fn is_env(body: &Body, local: Local) -> bool {

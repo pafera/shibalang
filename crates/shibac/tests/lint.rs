@@ -330,6 +330,20 @@ fn closure_annotations_are_accepted_and_fix_reaches_a_fixpoint() {
     assert!(out.starts_with("3 ["), "{out}");
 }
 
+/// An annotation that only elides the expected lifetime is redundant, and
+/// taking it out does not count as a change of meaning.
+#[test]
+fn fix_takes_out_an_annotation_with_an_elided_lifetime() {
+    let dir = package(
+        "fn many<T, F>(x: T, f: F) -> T where F: Fn(T) -> T { f(x) }\n\n\
+         fn main() {\n    println(\"{}\", many(\"a\", fn(s: &str) -> &str { s }))\n}\n",
+    );
+    let (code, _, err) = shibac(dir.path(), &["fix", "--no-daemon"]);
+    assert_eq!(code, 0, "{err}");
+    let fixed = fs::read_to_string(dir.path().join("src/main.shiba")).expect("main");
+    assert!(fixed.contains("many(\"a\", fn(s) { s })"), "{fixed}");
+}
+
 const IDIOMS: &str = "fn main() {\n    let s = \"a\".to_string()\n    let t = String::from(s.as_str())\n    println(\"{} {}\", s, t)\n}\n";
 
 /// Hidden idioms are counted in one line, `[lints]` turns them on, and

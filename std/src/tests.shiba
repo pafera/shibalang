@@ -9,6 +9,7 @@ use std::collections::PeekMut
 use std::collections::Set
 use std::collections::VecDeque
 use std::ffi::OsStr
+use std::ffi::OsString
 use std::fmt::Alignment
 use std::fmt::Formatter
 // ! The standard library's own tests.
@@ -8404,6 +8405,16 @@ fn chars_show_the_text_that_is_left() {
 }
 
 #[test]
+fn a_result_of_an_option_turns_around() {
+    let good: Result<Option<i32>, String> = Ok(Some(1))
+    assert_eq(good.transpose(), Some(Ok(1)))
+    let none: Result<Option<i32>, String> = Ok(None)
+    assert_eq(none.transpose(), None)
+    let bad: Result<Option<i32>, String> = Err(String::from("no"))
+    assert_eq(bad.transpose(), Some(Err(String::from("no"))))
+}
+
+#[test]
 fn an_option_of_a_result_turns_around() {
     let good: Option<Result<i32, String>> = Some(Ok(1))
     assert_eq(good.transpose(), Ok(Some(1)))
@@ -8411,4 +8422,64 @@ fn an_option_of_a_result_turns_around() {
     assert_eq(bad.transpose(), Err(String::from("no")))
     let none: Option<Result<i32, String>> = None
     assert_eq(none.transpose(), Ok(None))
+}
+
+#[test]
+fn paths_and_names_convert_as_in_rust() {
+    let dir = PathBuf::from("/a/b")
+    let owned: OsString = dir.clone().into()
+    assert_eq(owned, OsString::from(&dir))
+    assert_eq(OsString::from(&"x".to_string()), OsString::from("x"))
+    let names: Vec<String> = dir.as_path().components().skip(1).map(
+        fn(part) { part.as_os_str().to_string_lossy() },
+    ).collect()
+    assert_eq(names, ["a", "b"])
+    let here = PathBuf::from(".")
+    assert(here.metadata().unwrap().is_dir())
+    assert(here.canonicalize().unwrap().is_dir())
+    assert(here.as_path().read_dir().is_ok())
+    assert(Path::new("no such file").symlink_metadata().is_err())
+}
+
+#[test]
+fn a_socket_address_is_made_from_a_pair() {
+    let pair = SocketAddr::from(([127u8, 0, 0, 1], 80u16))
+    assert_eq(pair.to_string(), "127.0.0.1:80")
+    let six: SocketAddr = (Ipv6Addr::LOCALHOST, 81u16).into()
+    assert_eq(six.to_string(), "[::1]:81")
+}
+
+#[test]
+fn drain_empties_a_map_and_a_set() {
+    let mut map = Map::new()
+    map.insert("a".to_string(), 1)
+    map.insert("b".to_string(), 2)
+    let pairs: Vec<(String, i32)> = map.drain().collect()
+    assert_eq(pairs, vec![("a".to_string(), 1i32), ("b".to_string(), 2i32)])
+    assert(map.is_empty())
+    map.insert("c".to_string(), 3)
+    // A drain that is dropped has still emptied it.
+    let _ = map.drain()
+    assert(map.is_empty())
+    let mut set = Set::new()
+    set.insert(3)
+    set.insert(1)
+    assert_eq(set.drain().collect::<Vec<i32>>(), vec![3, 1])
+    assert(set.is_empty())
+}
+
+#[test]
+fn json_takes_slices_and_str() {
+    let names: &'static [&'static str] = &["a", "b"]
+    assert_eq(json::to_string(names), "[\"a\",\"b\"]")
+    assert_eq(json::to_string(&names), "[\"a\",\"b\"]")
+    assert_eq(json::to_string("x"), "\"x\"")
+}
+
+#[test]
+fn a_list_of_strings_compares_with_literals() {
+    let names = vec!["a".to_string(), "b".to_string()]
+    assert(names == ["a", "b"] && names == &["a", "b"] && names == vec!["a", "b"])
+    assert(vec!["a", "b"] == names && names == ["a", "b"].as_slice())
+    assert(names != ["a"] && names != ["a", "c"])
 }

@@ -708,7 +708,9 @@ impl Checker<'_, '_> {
             // Writing through a pointer is not a write to the local itself.
             return;
         }
-        if body.local(place.local).mutable {
+        // A closure that runs once owns its captures; whether a captured
+        // binding is `mut` is checked where it is captured.
+        if body.local(place.local).mutable || crate::places::is_env(body, place.local) {
             return;
         }
         if place.proj.is_empty() {

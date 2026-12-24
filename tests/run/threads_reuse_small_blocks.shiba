@@ -1,0 +1,51 @@
+//! stdout:
+//! grew little: true
+//! exit: 0
+//! wasm: skip threads
+// The small blocks and the unused memory of a thread that ends serve later
+// threads: thousands of short threads need no more memory than a few.
+use std::fs
+use std::thread
+
+/// Memory in use, in pages; 0 where the system has no such file.
+fn resident() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/self/statm") else {
+        return 0
+    }
+    text.split(' ').nth(1).and_then(fn(pages) { pages.parse().ok() }).unwrap_or(0)
+}
+
+/// Threads side by side that each hold a different number of small blocks.
+fn round(seed: usize) -> usize {
+    let mut threads = Vec::new()
+    for i in 0..8usize {
+        let count = 1 + (seed * 8 + i) * 7919 % 600
+        threads.push(
+            thread::spawn(
+                move fn() {
+                    let mut kept = Vec::new()
+                    for n in 0..count {
+                        kept.push("x".repeat(1 + n * 31 % 128))
+                    }
+                    kept.iter().map(fn(text) { text.len() }).sum::<usize>()
+                },
+            ),
+        )
+    }
+    threads.into_iter().map(fn(t) { t.join().unwrap() }).sum()
+}
+
+fn main() {
+    let mut total = 0
+    for seed in 0..50 {
+        total += round(seed)
+    }
+    let early = resident()
+    for seed in 50..1000 {
+        total += round(seed)
+    }
+    let grown = resident().saturating_sub(early)
+    assert(total > 0)
+    // 32 MB in pages of 4 KB; it was over 1 GB.
+    println("grew little: {}", grown < 8192)
+}

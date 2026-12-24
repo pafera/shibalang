@@ -396,6 +396,12 @@ impl From<String> for OsString {
     }
 }
 
+impl From<&String> for OsString {
+    fn from(text: &String) -> OsString {
+        OsString::from_bytes(text.as_bytes())
+    }
+}
+
 impl<'a> From<&'a OsStr<'a>> for OsString {
     fn from(text: &OsStr<'a>) -> OsString {
         text.to_os_string()

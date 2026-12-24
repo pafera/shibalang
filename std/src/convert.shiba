@@ -123,6 +123,12 @@ impl AsBytes for &[u8] {
     }
 }
 
+impl AsBytes for &&[u8] {
+    fn byte_slice(&self) -> &[u8] {
+        **self
+    }
+}
+
 impl AsBytes for Vec<u8> {
     fn byte_slice(&self) -> &[u8] {
         self.as_slice()

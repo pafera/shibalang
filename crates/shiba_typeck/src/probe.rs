@@ -344,7 +344,28 @@ fn same_ignoring_regions(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
     let tcx = ctxt.tcx();
     // A variable still to be inferred (`&1`'s integer) matches anything.
     let open = |ty: Ty| matches!(tcx.kind(ty), TyKind::Infer(_) | TyKind::Error);
-    a == b || open(a) || open(b) || Erase.fold_ty(tcx, a) == Erase.fold_ty(tcx, b)
+    if a == b || open(a) || open(b) || Erase.fold_ty(tcx, a) == Erase.fold_ty(tcx, b) {
+        return true;
+    }
+    // Or a part of it: `Option<u8>` and `Option<{integer}>`.
+    let open_inside = |ty: Ty| ty.has_infer(tcx) || ty.has_error(tcx);
+    if !open_inside(a) && !open_inside(b) {
+        return false;
+    }
+    let same = |x: Ty, y: Ty| same_ignoring_regions(ctxt, x, y);
+    let all =
+        |xs: &[Ty], ys: &[Ty]| xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| same(x, y));
+    match (tcx.kind(a), tcx.kind(b)) {
+        (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
+            x == y && all(&xs.tys().collect::<Vec<_>>(), &ys.tys().collect::<Vec<_>>())
+        }
+        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => all(&xs, &ys),
+        (TyKind::Array(x, n), TyKind::Array(y, m)) => same(n, m) && same(x, y),
+        (TyKind::Slice(x), TyKind::Slice(y)) => same(x, y),
+        (TyKind::Ref(_, ma, x), TyKind::Ref(_, mb, y)) => ma == mb && same(x, y),
+        (TyKind::Ptr(ma, x), TyKind::Ptr(mb, y)) => ma == mb && same(x, y),
+        _ => false,
+    }
 }
 
 fn match_tys(ctxt: &GlobalCtxt<'_>, xs: &[Ty], ys: &[Ty], bindings: &mut [Option<Ty>]) -> bool {

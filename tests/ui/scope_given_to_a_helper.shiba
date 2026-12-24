@@ -1,0 +1,36 @@
+// A helper that spawns on borrowed data names how long that lives, and the
+// caller's data has to.
+use std::thread
+use std::thread::Scope
+
+fn unnamed(scope: &Scope, text: &str) {
+    let _ = scope.spawn(move fn() { println("{}", text.len()) })
+//~ E0805 7:13
+}
+
+fn local(scope: &Scope) {
+    let text = "x".to_string()
+    let _ = scope.spawn(fn() { println("{}", text.len()) })
+//~ E0805 13:25
+}
+
+fn generic<F>(scope: &Scope, f: F) where F: FnOnce() + Send {
+    let _ = scope.spawn(f)
+//~ E0805 18:13
+}
+
+fn named<'env>(scope: &Scope<'env>, text: &'env str) {
+    let _ = scope.spawn(move fn() { println("{}", text.len()) })
+}
+
+fn main() {
+    let outer = "x".to_string()
+    thread::scope(
+        fn(s) {
+            named(s, &outer)
+            let inner = "y".to_string()
+            named(s, &inner)
+//~ E0805 32:22
+        },
+    )
+}

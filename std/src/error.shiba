@@ -3,7 +3,9 @@ use std::convert::From
 use std::fmt::Debug
 use std::fmt::Display
 use std::fmt::Formatter
+use std::intrinsics
 use std::marker::Send
+use std::marker::Static
 use std::marker::Sync
 use std::option::Option
 use std::result::Result
@@ -14,6 +16,100 @@ pub trait Error: Debug + Display {
     /// The lower-level error this one came from, when there is one.
     fn source(&self) -> Option<&dyn Error> {
         None
+    }
+    /// Which type this is, for `downcast_ref`. No other package can name `Asked`,
+    /// so none can answer with another type.
+    fn type_key(&self, _asked: Asked) -> &'static str {
+        intrinsics::type_key::<Self>()
+    }
+}
+
+pub(package) struct Asked
+
+impl dyn Error {
+    /// Whether the error is a `T`.
+    pub fn is<T>(&self) -> bool where T: Error + Static {
+        self.type_key(Asked) == intrinsics::type_key::<T>()
+    }
+    /// The error, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const Self as *const T)
+            },
+        )
+    }
+    /// The error to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut Self as *mut T)
+            },
+        )
+    }
+}
+
+impl dyn Error + Send {
+    /// Whether the error is a `T`.
+    pub fn is<T>(&self) -> bool where T: Error + Static {
+        self.type_key(Asked) == intrinsics::type_key::<T>()
+    }
+    /// The error, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const Self as *const T)
+            },
+        )
+    }
+    /// The error to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut Self as *mut T)
+            },
+        )
+    }
+}
+
+impl dyn Error + Send + Sync {
+    /// Whether the error is a `T`.
+    pub fn is<T>(&self) -> bool where T: Error + Static {
+        self.type_key(Asked) == intrinsics::type_key::<T>()
+    }
+    /// The error, if it is a `T`.
+    pub fn downcast_ref<T>(&self) -> Option<&T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &*(self as *const Self as *const T)
+            },
+        )
+    }
+    /// The error to change, if it is a `T`.
+    pub fn downcast_mut<T>(&mut self) -> Option<&mut T> where T: Error + Static {
+        if !self.is::<T>() {
+            return None
+        }
+        Some(
+            unsafe {
+                &mut *(self as *mut Self as *mut T)
+            },
+        )
     }
 }
 

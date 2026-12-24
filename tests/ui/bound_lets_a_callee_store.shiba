@@ -1,0 +1,124 @@
+// `F: 'a` lets a callee put its `F` where a `Box<dyn Tr + 'a>` goes, so what the
+// argument borrows must live as long as `'a`, though no type names both. The
+// nearest sound program is `bound_lets_a_callee_store_ok`.
+use std::cell::RefCell
+use std::rc::Rc
+use std::sync::Mutex
+
+trait Say {
+    fn say(&self) -> usize
+}
+
+struct Text<'a>(&'a str)
+
+impl<'a> Say for Text<'a> {
+    fn say(&self) -> usize {
+        self.0.len()
+    }
+}
+
+fn push<'a, F>(f: F, out: &mut Vec<Box<dyn Say + 'a>>) where F: Say + 'a {
+    out.push(Box::new(f))
+}
+
+fn push_fn<'a, F>(f: F, out: &mut Vec<Box<dyn Fn() -> usize + 'a>>) where F: Fn() -> usize + 'a {
+    out.push(Box::new(f))
+}
+
+fn boxed<'a, F>(f: F) -> Box<dyn Say + 'a> where F: Say + 'a {
+    Box::new(f)
+}
+
+struct Bag<'a> { all: Mutex<Vec<Box<dyn Say + 'a>>> }
+
+impl<'a> Bag<'a> {
+    fn add<F>(&self, f: F) where F: Say + 'a {
+        self.all.lock().push(Box::new(f))
+    }
+}
+
+fn a_local(out: &mut Vec<Box<dyn Say + '_>>) {
+    let text = "abc".to_string()
+    push(Text(text.as_str()), out)
+//~ E0805 42:15
+}
+
+fn a_closure(text: String, out: &mut Vec<Box<dyn Fn() -> usize + '_>>) {
+    push_fn(fn() { text.len() }, out)
+//~ E0805 47:13
+}
+
+fn a_block() -> usize {
+    let mut all = Vec::new()
+    {
+        let text = "abc".to_string()
+        push_fn(fn() { text.len() }, &mut all)
+//~ E0805 55:17
+    }
+    all[0]()
+}
+
+fn behind_a_shared_reference(bag: &Bag<'_>) {
+    let text = "abc".to_string()
+    bag.add(Text(text.as_str()))
+//~ E0805 63:18
+}
+
+fn another_lifetime<'x, 'y>(text: &'x str, out: &mut Vec<Box<dyn Say + 'y>>) {
+    push(Text(text), out)
+//~ E0805 68:5
+}
+
+fn not_static<'x>(text: &'x str) -> Box<dyn Say + 'static> {
+    boxed(Text(text))
+//~ E0805 73:5
+}
+
+fn a_parameter<'y, T>(value: T, out: &mut Vec<Box<dyn Say + 'y>>) where T: Say {
+    push(value, out)
+//~ E0805 78:17
+}
+
+/// The impl has the bound, and the callee knows only the trait.
+trait Put<'a> {
+    fn put(self, out: &mut Vec<Box<dyn Fn() -> usize + 'a>>)
+}
+
+impl<'a, F> Put<'a> for F where F: Fn() -> usize + 'a {
+    fn put(self, out: &mut Vec<Box<dyn Fn() -> usize + 'a>>) {
+        out.push(Box::new(self))
+    }
+}
+
+fn via<'a, P>(value: P, out: &mut Vec<Box<dyn Fn() -> usize + 'a>>) where P: Put<'a> {
+    value.put(out)
+}
+
+fn through_an_impl(text: String, out: &mut Vec<Box<dyn Fn() -> usize + '_>>) {
+    via(fn() { text.len() }, out)
+//~ E0805 98:9
+}
+
+/// The bound is the trait's own, for a method that the impl leaves out.
+trait Keep<'a>: Say + 'a {
+    fn keep(self, out: Rc<RefCell<Vec<Box<dyn Say + 'a>>>>) where Self: Sized {
+        out.borrow_mut().push(Box::new(self))
+    }
+}
+
+impl<'a, T> Keep<'a> for T where T: Say + 'a {}
+
+fn through_a_default(out: Rc<RefCell<Vec<Box<dyn Say + '_>>>>) {
+    let text = "abc".to_string()
+    Text(text.as_str()).keep(out)
+//~ E0805 113:10
+}
+
+/// A `fn` type written in a body takes a box of any lifetime, but only one.
+fn stays_a_borrow<'x>(text: &'x str) -> Box<dyn Say + 'static> {
+    let same: fn(Box<dyn Say>) -> Box<dyn Say> = fn(value) { value }
+    same(Box::new(Text(text)))
+//~ E0805 120:5
+}
+
+fn main() {}

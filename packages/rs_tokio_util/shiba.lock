@@ -17,4 +17,4 @@ dependencies = ["rs_tokio"]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:ab2ff85a3a96b4d75658d4125368ab300c9ad0406d0cdab0b0b03fbfef0ed52a"
+checksum = "sha256:556f3a208060994cd95b0fefdf64a49b6153c6b3bb7e78cf296aa0a59ee3a9df"

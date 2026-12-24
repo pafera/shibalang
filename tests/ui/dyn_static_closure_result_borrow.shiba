@@ -83,7 +83,7 @@ where
 
 pub fn pushes_a_closure(s: String, out: &mut Vec<Box<dyn Fn() -> Lazy + '_>>) -> Option<Lazy> {
     pushes(
-//~ E0805 85:5
+//~ E0805 87:9
         fn() -> Lazy {
             let t = s.clone()
             Box::new(move fn() -> String { t.clone() })

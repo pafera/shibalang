@@ -1,0 +1,166 @@
+//! SCRAM-SHA-256 (RFC 5802 and 7677), without channel binding.
+use std::io
+
+use digest::ct_eq
+use digest::hmac::hmac_sha256
+use digest::sha256::sha256
+use error::bad
+
+/// The most rounds a server may ask for: PostgreSQL's default is 4096, and a false
+/// server could ask for work without end.
+const MOST_ROUNDS: u32 = 100_000
+
+const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub(package) fn to_base64(bytes: &[u8]) -> String {
+    let mut out = String::new()
+    for part in bytes.chunks(3) {
+        let at = fn(i: usize) -> u32 { part.get(i).copied().unwrap_or(0) as u32 }
+        let bits = (at(0) << 16) | (at(1) << 8) | at(2)
+        for i in 0..4usize {
+            if i <= part.len() {
+                out.push(LETTERS[((bits >> 18 - 6 * i as u32) & 63) as usize] as char)
+            } else {
+                out.push('=')
+            }
+        }
+    }
+    out
+}
+
+pub(package) fn from_base64(text: &str) -> Result<Vec<u8>, io::Error> {
+    let wrong = fn() -> io::Error { bad("invalid base64 in a SCRAM message") }
+    let bytes = text.as_bytes()
+    if bytes.len() % 4 != 0 {
+        return Err(wrong())
+    }
+    let mut out = Vec::new()
+    for (at, part) in bytes.chunks(4).enumerate() {
+        let filler = part.iter().rev().take_while(fn(b) { **b == b'=' }).count()
+        if filler > 2 || (filler > 0 && (at + 1) * 4 != bytes.len()) {
+            return Err(wrong())
+        }
+        let mut bits = 0u32
+        for letter in part[..4 - filler].iter() {
+            let value = LETTERS.iter().position(fn(l) { *l == letter }).ok_or_else(wrong)?
+            bits = (bits << 6) | u32::saturating_from(value)
+        }
+        bits <<= 6 * filler as u32
+        // Bits that the filler leaves over are zero.
+        if (bits & (1u32 << 8 * filler as u32) - 1) != 0 {
+            return Err(wrong())
+        }
+        out.extend_from_slice(&bits.to_be_bytes()[1..4 - filler])
+    }
+    Ok(out)
+}
+
+/// SASLprep, but for the compatibility forms (NFKC): other spaces become a space, and
+/// what is mapped to nothing goes.
+fn prepare(password: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(password) else {
+        return password.to_vec()
+    }
+    if text.is_ascii() {
+        return password.to_vec()
+    }
+    let mut out = String::new()
+    for c in text.chars() {
+        match c as u32 {
+            0xA0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x3000 => out.push(' ')
+            0xAD | 0x34F | 0x1806 | 0x180B..=0x180D | 0x200B..=0x200D | 0x2060 => {}
+            0xFE00..=0xFE0F | 0xFEFF => {}
+            _ => out.push(c)
+        }
+    }
+    out.into_bytes()
+}
+
+fn salted(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mut first = salt.to_vec()
+    first.extend_from_slice(&1u32.to_be_bytes())
+    let mut last = hmac_sha256(password, &first)
+    let mut all = last
+    for _ in 1..rounds {
+        last = hmac_sha256(password, &last)
+        for i in 0..32usize {
+            all[i] ^= last[i]
+        }
+    }
+    all
+}
+
+/// The client's side of one login.
+pub(package) struct Scram {
+    password: Vec<u8>
+    nonce: String
+    /// What the server has to prove that it knows, once it is asked.
+    expected: Option<[u8; 32]>
+}
+
+impl Scram {
+    pub(package) fn new(password: &[u8], nonce: &str) -> Scram {
+        Scram { password: prepare(password), nonce: nonce.to_string(), expected: None }
+    }
+    /// The first message; `n` says that this client has no channel binding.
+    pub(package) fn first(&self) -> String {
+        format("n,,{}", self.first_bare())
+    }
+    fn first_bare(&self) -> String {
+        format("n=,r={}", self.nonce)
+    }
+    /// The answer to the server's first message.
+    pub(package) fn answer(&mut self, challenge: &[u8]) -> Result<String, io::Error> {
+        let wrong = fn() -> io::Error { bad("invalid SCRAM message from the server") }
+        let Ok(challenge) = std::str::from_utf8(challenge) else {
+            return Err(wrong())
+        }
+        let parts: Vec<&str> = challenge.split(',').collect()
+        if parts.len() < 3 {
+            return Err(wrong())
+        }
+        let nonce = parts[0].strip_prefix("r=").ok_or_else(wrong)?
+        let salt = from_base64(parts[1].strip_prefix("s=").ok_or_else(wrong)?)?
+        let rounds: u32 = match parts[2].strip_prefix("i=").ok_or_else(wrong)?.parse::<u32>() {
+            Ok(rounds) => rounds
+            Err(_) => return Err(wrong())
+        }
+        if rounds == 0 {
+            return Err(wrong())
+        }
+        if rounds > MOST_ROUNDS {
+            return Err(bad("SCRAM iteration count exceeds the maximum allowed"))
+        }
+        // Without this, an old exchange could be played again.
+        if !nonce.starts_with(self.nonce.as_str()) || nonce.len() == self.nonce.len() {
+            return Err(bad("invalid nonce"))
+        }
+        let key = salted(&self.password, &salt, rounds)
+        let client = hmac_sha256(&key, b"Client Key")
+        let bare = format("c=biws,r={nonce}")
+        let signed = format("{},{challenge},{bare}", self.first_bare())
+        let signature = hmac_sha256(&sha256(&client), signed.as_bytes())
+        let mut proof = client
+        for i in 0..32usize {
+            proof[i] ^= signature[i]
+        }
+        self.expected = Some(hmac_sha256(&hmac_sha256(&key, b"Server Key"), signed.as_bytes()))
+        Ok(format("{bare},p={}", to_base64(&proof)))
+    }
+    /// Check that the server knows the password too.
+    pub(package) fn finish(&self, last: &[u8]) -> Result<(), io::Error> {
+        let wrong = fn() -> io::Error { bad("invalid SCRAM message from the server") }
+        let Ok(last) = std::str::from_utf8(last) else {
+            return Err(wrong())
+        }
+        let field = last.split(',').next().unwrap_or("")
+        if let Some(reason) = field.strip_prefix("e=") {
+            return Err(bad(&format("SCRAM error: {reason}")))
+        }
+        let proof = from_base64(field.strip_prefix("v=").ok_or_else(wrong)?)?
+        match self.expected {
+            Some(expected) if ct_eq(&proof, &expected) => Ok(())
+            _ => Err(bad("SCRAM verification error"))
+        }
+    }
+}

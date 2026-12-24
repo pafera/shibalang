@@ -1,0 +1,31 @@
+// What a function returns may not borrow the slice it was given for `'a` when
+// only the items live that long.
+struct Node { name: String }
+
+impl Node {
+    fn name(&self) -> &str { &self.name }
+}
+
+struct Holder<'a> { node: &'a Node }
+
+impl Holder<'_> {
+    fn short(&self) -> &str { &self.node.name }
+}
+
+fn owned<'a>(nodes: &[Node], _other: &'a str) -> Vec<&'a str> {
+    nodes.iter().map(fn(it) { it.name() }).collect()
+//~ E0805 16:5
+}
+
+fn of_the_slice<'a>(nodes: &[&'a Node]) -> Vec<&'a &'a Node> { nodes.iter().collect() }
+//~ E0805 20:64
+
+fn of_a_holder<'a>(holders: &[Holder<'a>]) -> Vec<&'a str> {
+    holders.iter().map(fn(it) { it.short() }).collect()
+//~ E0805 24:5
+}
+
+fn right<'a>(pair: (&'a Node, &Node)) -> &'a str { pair.1.name() }
+//~ E0805 28:52
+
+fn main() {}

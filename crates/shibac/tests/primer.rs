@@ -40,7 +40,7 @@ fn the_primer_is_small_and_states_every_rule() {
     assert_eq!(code, 0, "{stderr}");
     // A model reads the primer on every task, so it may grow only on purpose:
     // when it does, set the budget to the new size.
-    const PRIMER_BUDGET: usize = 13_005;
+    const PRIMER_BUDGET: usize = 13_547;
     assert!(
         text.len() <= PRIMER_BUDGET,
         "the primer is {} bytes, over the budget of {PRIMER_BUDGET} by {} (crates/shibac/tests/primer.rs:PRIMER_BUDGET); raise it if the growth is intended",
@@ -89,7 +89,7 @@ fn the_primer_json_carries_the_std_surface() {
     let surface = value["std"].as_str().expect("std");
     // The three tiers: a signature, a `Type: a, b` row, an index line.
     // The budget is the measured size.
-    const SURFACE_BUDGET: usize = 10_590;
+    const SURFACE_BUDGET: usize = 11_132;
     assert!(surface.contains("// std::fs\n") && surface.contains("fn exists<P>("));
     assert!(surface.contains("\nFile: open, create\n"), "{surface}");
     assert!(surface.contains("\n// std::net: ") && surface.contains(" TcpListener,"));

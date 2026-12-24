@@ -1,0 +1,45 @@
+//! stdout:
+//! ["a", "b"] ["b"] Some("a") ["a", "b"] a
+//! exit: 0
+// What a slice of references lends lives as long as the references say, not
+// only as long as the slice.
+struct Node {
+    name: String
+    n: i32
+}
+
+impl Node {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+fn names<'a>(nodes: &[&'a Node]) -> Vec<&'a str> {
+    nodes.iter().map(fn(it) { it.name() }).collect()
+}
+
+fn some<'a>(nodes: &[&'a Node]) -> Vec<&'a str> {
+    nodes.iter().filter_map(fn(it) { (it.n > 1).then_some(it.name()) }).collect()
+}
+
+fn first<'a>(nodes: &[&'a Node]) -> Option<&'a str> {
+    nodes.first().map(fn(it) { it.name() })
+}
+
+fn boxed<'a>(nodes: &[&'a Box<Node>]) -> Vec<&'a str> {
+    nodes.iter().map(fn(it) { it.name() }).collect()
+}
+
+fn left<'a>(pair: (&'a Node, &Node)) -> &'a str {
+    pair.0.name()
+}
+
+fn main() {
+    let a = Box::new(Node { name: "a".to_string(), n: 1 })
+    let b = Box::new(Node { name: "b".to_string(), n: 2 })
+    let (all, some, first, boxed) = {
+        let list: Vec<&Node> = vec![&a, &b]
+        (names(&list), some(&list), first(&list), boxed(&[&a, &b]))
+    }
+    println("{all:?} {some:?} {first:?} {boxed:?} {}", left((&a, &b)))
+}

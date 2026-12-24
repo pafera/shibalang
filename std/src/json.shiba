@@ -1835,7 +1835,7 @@ fn write_value(out: &mut String, value: &Value, pretty: bool, level: usize, inde
 /// Object keys come out in insertion order
 /// (declaration order for a derived struct); `Value::sort_keys` gives
 /// `serde_json::Value`'s byte order.
-pub fn to_string<T>(value: &T) -> String where T: Serialize {
+pub fn to_string<T>(value: &T) -> String where T: ?Sized + Serialize {
     let mut out = String::new()
     write_value(&mut out, &value.to_json(), false, 0, "  ")
     out
@@ -1855,7 +1855,7 @@ pub fn pretty_with(value: &Value, indent: &str) -> String {
 }
 
 /// `value` as JSON text indented by two spaces.
-pub fn to_string_pretty<T>(value: &T) -> String where T: Serialize {
+pub fn to_string_pretty<T>(value: &T) -> String where T: ?Sized + Serialize {
     let mut out = String::new()
     write_value(&mut out, &value.to_json(), true, 0, "  ")
     out
@@ -2463,6 +2463,12 @@ impl<T> Serialize for Vec<T> where T: Serialize {
             items.push(value.into_json())
         }
         Value::Array(items)
+    }
+}
+
+impl<T> Serialize for [T] where T: Serialize {
+    fn to_json(&self) -> Value {
+        Value::Array(self.iter().map(fn(value) { value.to_json() }).collect())
     }
 }
 
@@ -3731,7 +3737,7 @@ pub fn from_value<T>(value: &Value) -> Result<T, JsonError> where T: Deserialize
 /// `value` as a `Value` tree — the dual of [`from_value`]. A struct that
 /// derives `Serialize` writes the same member order here that [`to_string`]
 /// does, so the two never disagree.
-pub fn to_value<T>(value: &T) -> Value where T: Serialize {
+pub fn to_value<T>(value: &T) -> Value where T: ?Sized + Serialize {
     value.to_json()
 }
 

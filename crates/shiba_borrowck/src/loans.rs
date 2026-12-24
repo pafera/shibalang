@@ -102,6 +102,9 @@ pub struct Loans {
     /// Borrowed places whose last dereference is of a `&T`: the
     /// reborrow holds what that reference does, not what it was read through.
     shared_last: FxHashSet<Place>,
+    /// How many references and raw pointers a place that goes through a `Box`
+    /// reads through: a box's own `*` is not one.
+    boxed: FxHashMap<Place, usize>,
     /// Locals holding a static's address.
     statics: Vec<Local>,
     /// Per call, the seeds its result cannot hold by its type.
@@ -183,6 +186,7 @@ impl Loans {
         let mut plain = FxHashSet::default();
         let mut through_ref = FxHashSet::default();
         let mut shared_last = FxHashSet::default();
+        let mut boxed = FxHashMap::default();
         let (calls, direct) = flows(body, ctxt, facts);
         let links = links(body, ctxt);
         let Inferred {
@@ -245,15 +249,7 @@ impl Loans {
                     continue;
                 };
                 let mutable = *mutability == Mutability::Mut;
-                if let Some(last) = place
-                    .proj
-                    .iter()
-                    .rposition(|proj| matches!(proj, Proj::Deref))
-                {
-                    let pointer = Place {
-                        local: place.local,
-                        proj: place.proj[..last].to_vec(),
-                    };
+                if let Some(pointer) = pointers(body, ctxt, place).next() {
                     if matches!(
                         ctxt.tcx().kind(pointer.ty(body, ctxt)),
                         TyKind::Ref(_, Mutability::Not, _)
@@ -279,6 +275,15 @@ impl Loans {
                     ),
                     active_in: std::cell::OnceCell::new(),
                 });
+            }
+        }
+        for place in through_ref
+            .iter()
+            .chain(loans.iter().map(|loan| &loan.place))
+        {
+            let steps = pointers(body, ctxt, place).count();
+            if steps != derefs(place) {
+                boxed.insert(place.clone(), steps);
             }
         }
         let activations = loans.iter().filter_map(|loan| loan.activation).collect();
@@ -378,6 +383,7 @@ impl Loans {
             kills,
             unrelated,
             shared_last,
+            boxed,
             statics,
             unheld_seeds,
             copied,
@@ -402,6 +408,12 @@ impl Loans {
             .as_ref()?
             .seed_of(index)
             .map(|seed| seed.inner.as_slice())
+    }
+
+    /// How many references and raw pointers `place` reads through.
+    fn steps(&self, place: &Place) -> usize {
+        let boxed = self.boxed.get(place).copied();
+        boxed.unwrap_or_else(|| derefs(place))
     }
 
     /// `held` with each seed replaced by what it points to, `depth`
@@ -452,17 +464,21 @@ impl Loans {
     }
 
     /// The loans that stand for what an argument borrows at entry, each with
-    /// that argument.
-    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local)> {
+    /// that argument, and if it stands for a reference's region, that region
+    /// and what the reference points to.
+    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local, Option<Lent>)> {
         let seeds = self.universal.iter().flat_map(|universal| {
             (universal.first..)
                 .zip(&universal.seeds)
-                .map(|(index, seed)| (index, Local(seed.input as u32 + 1)))
+                .map(|(index, seed)| {
+                    let to = seed.pointee.map(|to| (seed.region, to));
+                    (index, Local(seed.input as u32 + 1), to)
+                })
         });
         let markers = self
             .unrelated
             .iter()
-            .map(|&(_, source, loan)| (loan, source));
+            .map(|&(_, source, loan)| (loan, source, None));
         seeds.chain(markers).collect()
     }
 
@@ -658,6 +674,32 @@ fn kills(body: &Body, ctxt: &GlobalCtxt<'_>, loans: &[Loan]) -> FxHashMap<Locati
     out
 }
 
+/// The region of a reference in an argument's type, and what it points to.
+pub(crate) type Lent = (crate::universal::Key, Ty);
+
+/// How many `*`s `place` has.
+fn derefs(place: &Place) -> usize {
+    let derefs = place.proj.iter().filter(|&proj| *proj == Proj::Deref);
+    derefs.count()
+}
+
+/// The references and raw pointers `place` reads through, the last first. A
+/// `Box` is not one: it is part of the place that holds it.
+pub(crate) fn pointers<'p>(
+    body: &'p Body,
+    ctxt: &'p GlobalCtxt<'_>,
+    place: &'p Place,
+) -> impl Iterator<Item = Place> + 'p {
+    (0..place.proj.len())
+        .rev()
+        .filter(|&at| place.proj[at] == Proj::Deref)
+        .map(|at| Place {
+            local: place.local,
+            proj: place.proj[..at].to_vec(),
+        })
+        .filter(|pointer| !crate::places::box_deref(ctxt, body, pointer))
+}
+
 /// Whether writing `place` only repoints a reference that `borrowed`
 /// reaches through, which leaves the old referent borrowed but intact.
 fn repoints(body: &Body, ctxt: &GlobalCtxt<'_>, place: &Place, borrowed: &Place) -> bool {
@@ -676,13 +718,7 @@ fn repoints(body: &Body, ctxt: &GlobalCtxt<'_>, place: &Place, borrowed: &Place)
     match tcx.kind(pointer.ty(body, ctxt)) {
         TyKind::Ref(..) => true,
         // A `Box`'s pointer owns its target: overwriting the box frees it.
-        TyKind::Ptr(..) => !matches!(
-            pointer.proj.split_last(),
-            Some((Proj::Field(_), parent)) if matches!(
-                tcx.kind(Place { local: pointer.local, proj: parent.to_vec() }.ty(body, ctxt)),
-                TyKind::Adt(id, _) if tcx.def_name(id).as_str() == "Box"
-            )
-        ),
+        TyKind::Ptr(..) => !crate::places::box_deref(ctxt, body, &pointer),
         _ => false,
     }
 }
@@ -1117,10 +1153,11 @@ fn ref_free_results(body: &Body, ctxt: &GlobalCtxt<'_>) -> FxHashSet<Location> {
     out
 }
 
-/// The places read whose type is a `&'static` reference, and whose
-/// value came from a call that returns one. Such a read carries no loan, so
-/// binding the `'static` part of a result ends it (`Err(e) => e` out of
-/// `Result<&'a u8, &'static str>`).
+/// The places read whose type is a `&'static` reference, or owns a `dyn` that
+/// is `'static` and no other borrow, and whose value came from a call that
+/// returns one. Such a read carries no loan, so binding the `'static` part of a
+/// result ends it (`Err(e) => e` out of `Result<&'a u8, &'static str>` or
+/// `Result<&'a u8, Box<dyn Error>>`).
 ///
 /// A `&'static` place that a cast or a `Ref` made is not here: `let (x, _):
 /// (&'static str, i32) = (local.as_str(), 1)` coerces a shorter borrow and
@@ -1181,10 +1218,8 @@ fn static_reads(
         if !from_call.contains(&place.local) {
             return;
         }
-        if matches!(
-            tcx.kind(place.ty(body, ctxt)),
-            TyKind::Ref(Region::Static, _, _)
-        ) {
+        let ty = place.ty(body, ctxt);
+        if matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty) {
             out.insert(place.clone());
         }
     };
@@ -2360,6 +2395,9 @@ fn call_flow(
                 }
             }
         }
+        if let Some(def) = def {
+            bound_sinks(ctxt, def, &sig.inputs, &mut flow);
+        }
         flow
     } else {
         let borrowing: Vec<usize> = (0..args.len())
@@ -2451,6 +2489,49 @@ fn call_flow(
             .collect();
     }
     Some(flow)
+}
+
+/// The arguments that `def` may store by a bound: `F: 'a` lets it put an `F`
+/// in the `Box<dyn Tr + 'a>` that another argument holds, though no type names
+/// both.
+fn bound_sinks(ctxt: &GlobalCtxt<'_>, def: DefId, inputs: &[Ty], flow: &mut CallFlow) {
+    let bounds = ctxt.declared_param_outlives(def);
+    if bounds.is_empty() {
+        return;
+    }
+    let tcx = ctxt.tcx();
+    let declared = ctxt.declared_outlives(def);
+    let ins: Vec<Mentions> = inputs.iter().map(|&ty| Mentions::of(tcx, ty)).collect();
+    let sinks: Vec<(usize, Mentions)> = (inputs.iter().enumerate())
+        .filter_map(|(at, &ty)| match tcx.kind(ty) {
+            TyKind::Ref(_, _, inner) => Some((at, Mentions::of(tcx, inner))),
+            _ => None,
+        })
+        .collect();
+    for (source, input) in ins.iter().enumerate() {
+        // The lifetimes the argument outlives, by its bounds and theirs.
+        let mut shorts: Vec<u32> = (bounds.iter())
+            .filter(|(param, _)| input.params().any(|own| own == param))
+            .map(|&(_, short)| short)
+            .collect();
+        let mut at = 0;
+        while let Some(&long) = shorts.get(at) {
+            for &(_, short) in declared.iter().filter(|&&(l, _)| l == long) {
+                if !shorts.contains(&short) {
+                    shorts.push(short);
+                }
+            }
+            at += 1;
+        }
+        for &(sink, ref held) in &sinks {
+            if sink != source
+                && held.names(&shorts)
+                && !flow.sinks.iter().any(|&(s, o, _)| s == sink && o == source)
+            {
+                flow.sinks.push((sink, source, !input.owned.is_empty()));
+            }
+        }
+    }
 }
 
 /// Whether `ty` may hold a lender itself or a lifetime-carrying data type,
@@ -4130,11 +4211,7 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
             } else {
                 path_loans(paths, loans, state, base_path(paths, place))
             };
-            let derefs = place
-                .proj
-                .iter()
-                .filter(|proj| matches!(proj, Proj::Deref))
-                .count();
+            let derefs = loans.steps(place);
             let depth = if derefs > 0 && loans.shared_last.contains(place) {
                 derefs - 1
             } else {
@@ -4422,19 +4499,11 @@ fn operand_loans(paths: &MovePaths, loans: &Loans, state: &State, operand: &Oper
                 }
                 let place = &loans.get(index).place;
                 let borrowed = path_loans(paths, loans, state, base_path(paths, place));
-                let derefs = place
-                    .proj
-                    .iter()
-                    .filter(|proj| matches!(proj, Proj::Deref))
-                    .count();
+                let derefs = loans.steps(place);
                 out.union(&loans.deref_seeds(&borrowed, derefs));
             }
             // Each further dereference reads what a seed points to.
-            let derefs = place
-                .proj
-                .iter()
-                .filter(|proj| matches!(proj, Proj::Deref))
-                .count();
+            let derefs = loans.steps(place);
             loans.deref_seeds(&out, derefs.saturating_sub(1))
         }
         Operand::Copy(place) | Operand::Move(place) if !loans.plain.contains(place) => {

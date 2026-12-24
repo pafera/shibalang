@@ -1,0 +1,28 @@
+// A cast to the same type with a longer lifetime is no way out for a borrow.
+struct Wrap<'a> { text: &'a str }
+
+fn from_local() -> Option<&'static str> {
+    let text = "x".to_string()
+    Some(text.as_str()) as Option<&'static str>
+//~ E0718 6:5
+}
+
+fn longer<'a, 'b>(text: &'a str) -> Option<&'b str> {
+    Some(text) as Option<&'b str>
+//~ E0718 11:5
+}
+
+fn wrapped() -> Wrap<'static> {
+    let text = "x".to_string()
+    Wrap { text: &text } as Wrap<'static>
+//~ E0718 17:5
+}
+
+fn main() {
+    let mut late = None
+    let early = late as Option<&'static str>
+//~ E0718 23:17
+    let text = "x".to_string()
+    late = Some(text.as_str())
+    println("{early:?} {late:?}")
+}
