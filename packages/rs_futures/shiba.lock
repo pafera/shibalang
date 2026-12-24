@@ -4,4 +4,4 @@
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:be546a1bae37024ed58fdd023ab93113eb4d4953368ff1d4922dba7341d96fce"
+checksum = "sha256:5d151f570297ef08cd8b8e96c78821ca68423a7293735612c573819f410f0b1e"
