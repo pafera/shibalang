@@ -191,6 +191,11 @@ impl Build<'_, '_> {
             if let Some(var) = var.filter(|var| !out.contains(var)) {
                 out.push(var);
             }
+            // A closure outlives what it captures does, not its function's parameters.
+            if let TyKind::Closure(_, substs) = tcx.kind_ref(part) {
+                stack.extend(substs.ty(0));
+                continue;
+            }
             stack.extend(free_parts(tcx, part));
         }
         out
