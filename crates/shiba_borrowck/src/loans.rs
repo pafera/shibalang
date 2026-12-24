@@ -803,6 +803,52 @@ fn may_keep(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
         })
 }
 
+/// The function an operand names.
+fn fn_item(func: &Operand) -> Option<DefId> {
+    match func {
+        Operand::Const(constant) => match &constant.kind {
+            ConstKind::FnItem(def, _) => Some(*def),
+            _ => None,
+        },
+        Operand::Copy(_) | Operand::Move(_) => None,
+    }
+}
+
+/// Whether the callee `def` can do no more with the closure it takes as
+/// input `index` than call or drop it: it may not keep it, and the only
+/// bounds that name its type are the `Fn` traits and markers. Through any
+/// other trait (`F: IntoHook<'a>`) it could be stored.
+fn only_calls_input(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
+    if may_keep(ctxt, def, index) {
+        return false;
+    }
+    let tcx = ctxt.tcx();
+    let Some((def, param)) = def.and_then(|def| Some((def, *ctxt.fn_sig(def)?.inputs.get(index)?)))
+    else {
+        return false;
+    };
+    std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
+        ctxt.predicates_of(id).iter().all(|bound| {
+            let mut stack: Vec<Ty> = vec![bound.self_ty];
+            stack.extend(bound.substs.0.iter().filter_map(|arg| match arg {
+                GenericArg::Ty(ty) => Some(*ty),
+                _ => None,
+            }));
+            let mut names = false;
+            while let Some(ty) = stack.pop() {
+                names |= ty == param;
+                stack.extend(ty.walk(tcx));
+            }
+            !names
+                || bound.self_ty == param
+                    && matches!(
+                        ctxt.lang_name(bound.trait_),
+                        Some("Fn" | "FnMut" | "FnOnce" | "Send" | "Sync" | "Sized")
+                    )
+        })
+    })
+}
+
 /// Whether `ty` names a `dyn` bound by `'static` and no other borrow:
 /// no reference but `&'static`, lifetime argument, type parameter, closure,
 /// opaque type or `dyn` with another region.
@@ -2136,7 +2182,9 @@ fn flows(
                 };
                 flow.copies_callee = copies(func);
                 flow.copies = (flow.closures.iter().copied())
-                    .filter(|&index| copies(&args[index]))
+                    .filter(|&index| {
+                        copies(&args[index]) && only_calls_input(ctxt, fn_item(func), index)
+                    })
                     .collect();
             }
             held.extend(
