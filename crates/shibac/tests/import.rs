@@ -235,7 +235,8 @@ fn import_splits_a_library_from_its_programs() {
         library.contains("base_lib = { path = \"../base\", features = [\"loud\"] }"),
         "{library}"
     );
-    assert!(!library.contains("[profile"), "{library}");
+    assert!(!library.contains("opt = "), "{library}");
+    assert!(library.contains("panic = \"unwind\""), "{library}");
     let program = &files["crates/app-bin/shiba.toml"];
     assert!(
         program.contains("app_core = { path = \"../app\" }"),

@@ -134,7 +134,11 @@ pub fn build(
             deps,
             features: package.features.clone().into_iter().collect(),
             bins: plan.bins.clone(),
-            profiles: if plan.library { "" } else { &profiles },
+            profiles: if plan.library {
+                manifest::LIBRARY_PROFILES
+            } else {
+                &profiles
+            },
         })
         .map_err(Error::Internal)?;
         files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
