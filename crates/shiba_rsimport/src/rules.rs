@@ -73,7 +73,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
-        &foreign::rewrite,
+        &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),
         &|text, file, edits, out| names(text, file, crates, edits, out),
@@ -648,7 +648,7 @@ impl Names<'_> {
                     self.crates.all_have(&owner, "Condvar")
                         && (self.is_from_std("Condvar") || self.crates.all_have(&owner, "std"))
                 }
-                None => self.is_from_std("Condvar") && !self.crates.functions.contains(&name),
+                None => self.is_from_std("Condvar") && !self.crates.methods.contains(&name),
             }
     }
 

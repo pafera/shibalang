@@ -141,6 +141,7 @@ pub struct Calls {
     heads: BTreeSet<String>,
     /// The methods of the `impl`s inside functions and of macros.
     loose: BTreeSet<String>,
+    inner: BTreeSet<String>,
     members: RefCell<Option<Rc<AllMembers>>>,
     known: RefCell<HashMap<Asked, Full>>,
     /// The lookups under way, so that globs in a circle end.
@@ -280,7 +281,13 @@ fn seen(item: &syn::Item) -> Option<Seen<'_>> {
 }
 
 /// The methods the table does not hold: of `impl`s inside functions, and of macros.
-struct Loose<'a>(&'a mut BTreeSet<String>, usize);
+struct Loose<'a> {
+    loose: &'a mut BTreeSet<String>,
+    /// Those of types that are inside a function too: no other type has them.
+    inner: &'a mut BTreeSet<String>,
+    /// The types of each block around.
+    blocks: Vec<BTreeSet<String>>,
+}
 
 impl Loose<'_> {
     fn tokens(&mut self, tokens: TokenStream) {
@@ -289,7 +296,7 @@ impl Loose<'_> {
             match token {
                 TokenTree::Group(group) => self.tokens(group.stream()),
                 TokenTree::Ident(name) if function => {
-                    self.0.insert(plain(&name));
+                    self.loose.insert(plain(&name));
                     function = false;
                 }
                 TokenTree::Ident(name) => function = name == "fn",
@@ -301,16 +308,32 @@ impl Loose<'_> {
 
 impl<'ast> Visit<'ast> for Loose<'_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.1 += 1;
+        let types = block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(syn::Item::Struct(item)) => Some(plain(&item.ident)),
+            syn::Stmt::Item(syn::Item::Enum(item)) => Some(plain(&item.ident)),
+            _ => None,
+        });
+        self.blocks.push(types.collect());
         visit::visit_block(self, block);
-        self.1 -= 1;
+        self.blocks.pop();
     }
 
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if self.1 > 0 {
-            self.0.insert(plain(&item.sig.ident));
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !self.blocks.is_empty() {
+            let inner = matches!(&*item.self_ty, Type::Path(ty)
+                if ty.path.segments.len() == 1
+                    && self.blocks.iter().any(|all| all.contains(&plain(&ty.path.segments[0].ident))));
+            let to = if inner {
+                &mut *self.inner
+            } else {
+                &mut *self.loose
+            };
+            to.extend(item.items.iter().filter_map(|item| match item {
+                syn::ImplItem::Fn(item) => Some(plain(&item.sig.ident)),
+                _ => None,
+            }));
         }
-        visit::visit_impl_item_fn(self, item);
+        visit::visit_item_impl(self, item);
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
@@ -477,7 +500,12 @@ impl Calls {
         self.modules.insert(at.clone(), module);
         for item in items {
             if !matches!(item, syn::Item::Mod(_)) {
-                Loose(&mut self.loose, 0).visit_item(item);
+                Loose {
+                    loose: &mut self.loose,
+                    inner: &mut self.inner,
+                    blocks: Vec::new(),
+                }
+                .visit_item(item);
             }
             match item {
                 syn::Item::Mod(syn::ItemMod {
@@ -875,7 +903,7 @@ impl Calls {
 
     /// Whether some type may have a method `name` that the table does not show.
     pub fn is_loose(&self, name: &str) -> bool {
-        self.members().1.contains(name)
+        self.inner.contains(name) || self.members().1.contains(name)
     }
 
     /// The method `name` of a type or a trait of the project. `Unknown` when two differ:

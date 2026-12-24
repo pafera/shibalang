@@ -483,7 +483,10 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         }
         if let (Some(only), 1) = (call.args.first(), call.args.len()) {
             // `Command::args` takes a slice here.
-            if call.method == "args" && matches!(only, Expr::Array(_)) && self.outside("args") {
+            if call.method == "args"
+                && matches!(only, Expr::Array(_))
+                && !self.crates.methods.contains("args")
+            {
                 self.edits.before(range(only).start, "&");
                 count(&mut self.out.counts, RULE, 1);
             }

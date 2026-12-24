@@ -1733,6 +1733,29 @@ mod tests {
         assert!(text.contains("again(|| || s.get(a))"), "{text}");
     }
 
+    #[test]
+    fn a_type_inside_a_function_hides_no_other_method() {
+        let new = |inner: &str| {
+            let text = new(&format!(
+                "trait Ops {{\n    async fn get(&self) -> u8;\n}}\nstruct Host;\nimpl Ops for Host {{\n    \
+                 async fn get(&self) -> u8 {{\n        1\n    }}\n}}\nfn t() {{\n    {inner}\n}}\n\
+                 async fn f(a: &impl Ops) {{\n    a.get().await;\n}}\n"
+            ));
+            text.contains("wait_task")
+        };
+        assert!(!new(
+            "struct K;\n    impl K {\n        fn get(&self) {}\n    }"
+        ));
+        assert!(new("impl Host {\n        fn get(&self) {}\n    }"));
+        // The nearer type of a name is the one meant.
+        let text = super::tests::new(
+            "struct A;\nimpl A {\n    async fn get(&self) {}\n}\nasync fn f() {\n    struct A;\n    \
+             impl A {\n        fn get(&self) -> JoinHandle<()> {\n            x()\n        }\n    }\n    \
+             let a: A = A;\n    a.get().await;\n}\n",
+        );
+        assert!(text.contains("a.get().wait_task()"), "{text}");
+    }
+
     /// `body` in a function, beside the project's own `async` functions.
     fn body(body: &str) -> String {
         let own = "async fn g() {}\nfn live() -> S {}\nasync fn q(a: u8) {}\nasync fn work(a: S, b: u8) -> u8 {\n    b\n}\n\
