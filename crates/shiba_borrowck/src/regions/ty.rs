@@ -260,6 +260,9 @@ pub(super) enum Site {
     Plain,
     /// Behind a reference of this region.
     Behind(Region),
+    /// In a type that inference made: no `dyn` in it has a default, for
+    /// `&mut *owner` holds the owner's `dyn Tr + 'static` for less long.
+    Inferred,
 }
 
 /// `ty` with each region replaced by `f`; `fn` types keep their elided ones.
@@ -272,13 +275,17 @@ pub(super) fn map(
     f: &mut dyn FnMut(Region) -> Region,
 ) -> Ty {
     let tcx = ctxt.tcx();
+    let within = match site {
+        Site::Inferred => site,
+        _ => Site::Plain,
+    };
     let map_args = |substs: &Substs, bound: bool, f: &mut dyn FnMut(Region) -> Region| {
         Substs(
             substs
                 .0
                 .iter()
                 .map(|arg| match *arg {
-                    GenericArg::Ty(ty) => GenericArg::Ty(map(ctxt, ty, Site::Plain, bound, f)),
+                    GenericArg::Ty(ty) => GenericArg::Ty(map(ctxt, ty, within, bound, f)),
                     GenericArg::Region(Region::Erased) if bound => *arg,
                     GenericArg::Region(region) => GenericArg::Region(f(region)),
                 })
@@ -292,15 +299,19 @@ pub(super) fn map(
             } else {
                 f(region)
             };
-            TyKind::Ref(region, m, map(ctxt, inner, Site::Behind(region), bound, f))
+            let behind = match site {
+                Site::Inferred => site,
+                _ => Site::Behind(region),
+            };
+            TyKind::Ref(region, m, map(ctxt, inner, behind, bound, f))
         }
-        TyKind::Ptr(m, inner) => TyKind::Ptr(m, map(ctxt, inner, Site::Plain, bound, f)),
-        TyKind::Slice(inner) => TyKind::Slice(map(ctxt, inner, Site::Plain, bound, f)),
-        TyKind::Array(inner, len) => TyKind::Array(map(ctxt, inner, Site::Plain, bound, f), len),
+        TyKind::Ptr(m, inner) => TyKind::Ptr(m, map(ctxt, inner, within, bound, f)),
+        TyKind::Slice(inner) => TyKind::Slice(map(ctxt, inner, within, bound, f)),
+        TyKind::Array(inner, len) => TyKind::Array(map(ctxt, inner, within, bound, f), len),
         TyKind::Tuple(items) => TyKind::Tuple(
             items
                 .into_iter()
-                .map(|ty| map(ctxt, ty, Site::Plain, bound, f))
+                .map(|ty| map(ctxt, ty, within, bound, f))
                 .collect(),
         ),
         TyKind::Adt(id, substs) => {
@@ -357,9 +368,9 @@ pub(super) fn map(
         TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
             inputs
                 .into_iter()
-                .map(|ty| map(ctxt, ty, Site::Plain, true, f))
+                .map(|ty| map(ctxt, ty, within, true, f))
                 .collect(),
-            map(ctxt, output, Site::Plain, true, f),
+            map(ctxt, output, within, true, f),
         ),
         TyKind::Dyn(refs, bindings, region) => {
             let calls = refs.iter().any(|r| is_fn_trait(ctxt, r.trait_));
@@ -378,7 +389,7 @@ pub(super) fn map(
             };
             let bindings = bindings
                 .into_iter()
-                .map(|(def, ty)| (def, map(ctxt, ty, Site::Plain, bound || calls, f)))
+                .map(|(def, ty)| (def, map(ctxt, ty, within, bound || calls, f)))
                 .collect();
             TyKind::Dyn(refs, bindings, region)
         }
@@ -389,24 +400,34 @@ pub(super) fn map(
 
 /// `ty` as typeck knows it.
 pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
-    /// Inside a `fn` type an erased region reads as elided (bound), so
-    /// a free one there (`'static`, a named one, a variable) erases to
-    /// `'static`: still free, and typeck's selection ignores which.
+    /// Inside a `fn` type or a `dyn Fn(..)` an erased region reads as
+    /// elided (bound), so a free one there (`'static`, a named one, a
+    /// variable) erases to `'static`: still free, and typeck's selection
+    /// ignores which.
     struct Erase(u32);
     impl shiba_types::Folder for Erase {
         fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-            let inside = matches!(tcx.kind(ty), TyKind::FnPtr(..));
-            let was_static = matches!(
-                tcx.kind_ref(ty),
-                TyKind::Dyn(.., Region::Static | Region::Infer(RegionVar(0)))
-            );
+            let (inside, own) = match tcx.kind_ref(ty) {
+                TyKind::FnPtr(..) => (true, None),
+                TyKind::Dyn(refs, _, region) => {
+                    let calls = refs.iter().any(|r| {
+                        matches!(tcx.def_name(r.trait_).as_str(), "Fn" | "FnMut" | "FnOnce")
+                    });
+                    // The `'static` default stays, as typeck lowered it.
+                    let own = match *region {
+                        Region::Static | Region::Infer(RegionVar(0)) => Region::Static,
+                        region => self.fold_region(tcx, region),
+                    };
+                    (calls, Some(own))
+                }
+                _ => (false, None),
+            };
             self.0 += u32::from(inside);
             let ty = shiba_types::fold_ty(self, tcx, ty);
             self.0 -= u32::from(inside);
             match tcx.kind(ty) {
-                // The `'static` default stays, as typeck lowered it.
-                TyKind::Dyn(refs, bindings, Region::Erased) if was_static => {
-                    tcx.intern(TyKind::Dyn(refs, bindings, Region::Static))
+                TyKind::Dyn(refs, bindings, region) if own.is_some_and(|own| own != region) => {
+                    tcx.intern(TyKind::Dyn(refs, bindings, own.unwrap_or(region)))
                 }
                 TyKind::Opaque(id, mut substs) => {
                     substs.0.retain(|arg| matches!(arg, GenericArg::Ty(_)));

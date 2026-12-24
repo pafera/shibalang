@@ -7,8 +7,7 @@ use shiba_ast::{Mutability, Symbol};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, ItemKind};
 use shiba_types::{
-    FloatTy, Folder, GenericArg, IntTy, Memo, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt,
-    TyFlags, TyKind,
+    FloatTy, Folder, GenericArg, IntTy, Memo, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
 };
 
 use crate::global::{GlobalCtxt, Scope};
@@ -990,7 +989,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         // A type has no binder: `fn(&'a str) -> &'a str` with the
                         // enclosing fn's `'a` looks the same as a bound one.
                         Region::Param(_) => own.contains(&region),
-                        UNNAMED => !own.is_empty(),
+                        Region::UNNAMED => !own.is_empty(),
                         Region::Infer(_) => false,
                     })
             }
@@ -2184,10 +2183,6 @@ pub fn object_methods(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Vec<(Trait
     out
 }
 
-/// The lifetime a closure's `dyn` names (`dyn Fn() + 'a`), counted only as
-/// not `'static`.
-const UNNAMED: Region = Region::Infer(RegionVar(u32::MAX));
-
 /// Where in a type a part sits: which way its lifetimes may move.
 #[derive(Clone, Copy, PartialEq)]
 enum Pos {
@@ -2228,7 +2223,7 @@ fn regions_of(ctxt: &GlobalCtxt<'_>, tys: Vec<Ty>, at: Pos) -> Vec<Region> {
                 let names = |name: &str| refs.iter().any(|r| ctxt.is_lang(r.trait_, name));
                 let closure = names("Fn") || names("FnMut") || names("FnOnce");
                 if closure && !behind && region != Region::Static {
-                    regions.push(UNNAMED);
+                    regions.push(Region::UNNAMED);
                 }
             }
             TyKind::Tuple(_) | TyKind::Array(..) | TyKind::Slice(_) => {}

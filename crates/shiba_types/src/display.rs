@@ -120,7 +120,9 @@ impl DisplayTy<'_, '_> {
                     f.write_str(&text)?;
                 }
                 // `'static` (the default) and an elided one print as written.
-                if matches!(region, Region::Param(_) | Region::Infer(_)) {
+                if region != Region::UNNAMED
+                    && matches!(region, Region::Param(_) | Region::Infer(_))
+                {
                     write!(f, " + {}", DisplayRegion(region))?;
                 }
                 Ok(())
