@@ -756,6 +756,14 @@ pub struct JsonError {
 }
 
 impl JsonError {
+    /// An error of a type's own `Deserialize`, as serde's `Error::custom`.
+    pub fn custom<T>(message: T) -> JsonError where T: Display {
+        JsonError {
+            message: message.to_string(),
+            line: 0,
+            column: 0,
+        }
+    }
     /// What was wrong.
     pub fn message(&self) -> &str {
         &self.message

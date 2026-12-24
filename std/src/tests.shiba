@@ -8288,3 +8288,25 @@ fn a_slice_loses_its_ends() {
     assert(all.strip_prefix(&[1, 2]) == Some(&[3][..]) && all.strip_prefix(&[2]).is_none())
     assert(all.strip_suffix(&[3]) == Some(&[1, 2][..]) && all.strip_suffix(&[1, 2, 3, 4]).is_none())
 }
+
+/// A number that is read from its text only when it is even.
+struct Even { number: u32 }
+
+impl json::Deserialize for Even {
+    fn from_json(value: &json::Value) -> Result<Even, json::JsonError> {
+        let number: u32 = json::from_value(value)?
+        if number % 2 == 1 {
+            return Err(json::JsonError::custom(format("{number} is odd")))
+        }
+        Ok(Even { number })
+    }
+}
+
+#[test]
+fn a_type_refuses_a_value_in_its_own_words() {
+    assert(json::from_str::<Even>("4").unwrap().number == 4)
+    match json::from_str::<Vec<Even>>("[2, 3]") {
+        Ok(_) => panic("3 is odd")
+        Err(error) => assert_eq(error.message(), "3 is odd")
+    }
+}
