@@ -542,6 +542,12 @@ pub fn once<F, T>(f: F) -> impl FnOnce() -> T where F: FnOnce() -> T {
     f
 }
 
+/// `f` with `given`, as a closure. `shibac import` writes `on(&mut pool.get(), move fn(a) { .. })`
+/// for a call that is waited for in the same statement: what `given` borrows lives until then.
+pub fn on<A, F, T>(given: A, f: F) -> impl FnOnce() -> T where F: FnOnce(A) -> T {
+    move fn() { f(given) }
+}
+
 // Not for every `F: FnOnce`, which `&mut` of a boxed closure can be too: see `once`.
 impl<'a, T> WaitTask for Box<dyn FnOnce() -> T + 'a> {
     type Output = T

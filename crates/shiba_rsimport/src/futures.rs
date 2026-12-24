@@ -58,6 +58,7 @@ pub fn rewrite(
         settled: BTreeSet::new(),
         detached: BTreeSet::new(),
         owned: false,
+        awaited: false,
         joined: false,
         mapped: false,
         typed: BTreeSet::new(),
@@ -88,6 +89,8 @@ struct Name {
     ty: Ty,
     /// Where `mut` goes, if it is not there.
     fixed: Option<usize>,
+    /// Whether it is declared a `&` or `&mut`.
+    refers: bool,
 }
 
 /// The type parameters of a function that are futures, and that give one.
@@ -131,10 +134,12 @@ struct Futures<'a> {
     handed: BTreeSet<usize>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
-    /// The calls that a task of its own makes: it can borrow no local.
+    /// The calls given to what surely, or by its name, starts a task: it can borrow no local.
     detached: BTreeSet<(usize, usize)>,
     /// Whether the function at hand owns its `self`.
     owned: bool,
+    /// Whether what is at hand is waited for before the statement ends.
+    awaited: bool,
     /// Whether the next call is a `sleep` or `timeout` given to `join!`.
     joined: bool,
     /// Whether the next call is the body of a closure given to `map`: it runs more than once,
@@ -398,6 +403,59 @@ fn is_part(expr: &Expr) -> bool {
     )
 }
 
+/// What `value` is a part of.
+fn root(value: &Expr) -> &Expr {
+    match bare(value) {
+        Expr::Field(part) => root(&part.base),
+        Expr::Index(part) => root(&part.expr),
+        Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Deref(_),
+            expr,
+            ..
+        }) => root(expr),
+        value => value,
+    }
+}
+
+/// Whether `value` is new: borrowed, it is a temporary.
+fn is_made(value: &Expr) -> bool {
+    matches!(
+        value,
+        Expr::Call(_) | Expr::MethodCall(_) | Expr::Await(_) | Expr::Macro(_) | Expr::Struct(_)
+    )
+}
+
+/// Whether `value` looks like the guard of a lock, or a part of one.
+fn guards(value: &Expr) -> bool {
+    match root(value) {
+        Expr::Await(_) => true,
+        Expr::MethodCall(call) => ["lock", "read", "write", "borrow", "borrow_mut", "unwrap"]
+            .iter()
+            .any(|name| call.method == name),
+        _ => false,
+    }
+}
+
+/// Whether making `value` leaves a temporary, which Rust drops when the statement ends.
+fn leaves(value: &Expr) -> bool {
+    struct Leaves(bool);
+    impl<'ast> Visit<'ast> for Leaves {
+        fn visit_expr(&mut self, value: &'ast Expr) {
+            self.0 |= match value {
+                Expr::MethodCall(call) => is_made(root(&call.receiver)),
+                Expr::Reference(value) => is_made(root(&value.expr)),
+                Expr::Field(_) | Expr::Index(_) | Expr::Unary(_) => is_made(root(value)),
+                Expr::Closure(_) | Expr::Async(_) | Expr::Block(_) => return,
+                _ => false,
+            };
+            visit::visit_expr(self, value);
+        }
+    }
+    let mut found = Leaves(false);
+    found.visit_expr(value);
+    found.0
+}
+
 /// The `Output` of a bound that is `Future<Output = R>`.
 fn output(bound: &syn::TypeParamBound) -> Option<(&syn::Path, &Type)> {
     let syn::TypeParamBound::Trait(bound) = bound else {
@@ -535,11 +593,31 @@ impl Futures<'_> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
+    /// As `bind`, for a name with a type written.
+    fn bind_as(&mut self, name: &syn::PatIdent, kind: Kind, ty: &Type) {
+        let found = self.here.ty(ty, None);
+        self.bind(name, kind, found);
+        let bound = self.scopes.last_mut();
+        if let Some(bound) = bound.and_then(|scope| scope.get_mut(&name.ident.to_string())) {
+            bound.refers = matches!(ty, Type::Reference(_));
+        }
+    }
+
     fn bind(&mut self, name: &syn::PatIdent, kind: Kind, ty: Ty) {
         let fixed =
             (name.mutability.is_none() && name.by_ref.is_none()).then(|| range(&name.ident).start);
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.ident.to_string(), Name { kind, ty, fixed });
+            let refers = false;
+            let name = name.ident.to_string();
+            scope.insert(
+                name,
+                Name {
+                    kind,
+                    ty,
+                    fixed,
+                    refers,
+                },
+            );
         }
     }
 
@@ -548,7 +626,7 @@ impl Futures<'_> {
             Pat::Type(typed) => match &*typed.pat {
                 Pat::Ident(name) => {
                     let kind = self.of_type(&typed.ty);
-                    self.bind(name, kind, self.here.ty(&typed.ty, None));
+                    self.bind_as(name, kind, &typed.ty);
                 }
                 other => self.pattern(other),
             },
@@ -875,6 +953,13 @@ impl Futures<'_> {
         future
     }
 
+    /// Do `inside` with `awaited` set to `on`.
+    fn awaiting(&mut self, on: bool, inside: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.awaited, on);
+        inside(self);
+        self.awaited = outer;
+    }
+
     /// Make a closure of `expr`, which is where a future is wanted.
     fn future(&mut self, expr: &Expr, place: Place) {
         let wait = |futures: &mut Self| {
@@ -979,13 +1064,28 @@ impl Futures<'_> {
             || matches!(call, Expr::MethodCall(call) if self.crates.asyncs.mutable(&call.method.to_string())),
             |own| own == Own::Changed,
         );
-        // A `move` closure would change a copy of what is `Copy`.
-        let lent = mutable
-            && place == Place::Away
+        // It takes what it is called on, by value.
+        let takes = own == Some(Own::Value)
+            || own.is_none()
+                && matches!(call, Expr::MethodCall(call) if call.method.to_string().ends_with("_owned"));
+        // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
+        let lent = place == Place::Away
             && !detached
+            && !takes
             && receiver.map(bare).is_some_and(|value| {
-                matches!(value, Expr::Path(_)) && !(mapped && self.is_innermost(value))
+                matches!(value, Expr::Path(_))
+                    && !(mapped && self.is_innermost(value))
+                    && (mutable || self.holds(value))
             });
+        // What a call gives lives on to the end of the statement.
+        let passing = self.awaited
+            && !detached
+            && !takes
+            && receiver
+                .is_some_and(|value| is_made(root(value)) && (own.is_some() || guards(value)));
+        let on = !drains
+            && self.awaited
+            && (passing || given.iter().any(leaves) || receiver.is_some_and(leaves));
         if free
             && !lent
             && clock.is_none()
@@ -1012,8 +1112,11 @@ impl Futures<'_> {
         let names: Vec<String> = (0..all.len()).map(|at| format!("a{at}")).collect();
         let borrowed = receiver.map(bare).is_some_and(|value| {
             // It is moved or copied when the call is made.
-            if own == Some(Own::Value) {
+            if takes {
                 return false;
+            }
+            if passing {
+                return true;
             }
             if !is_place(value) && is_part(value) {
                 let local = |all: &syn::ExprIndex| {
@@ -1039,8 +1142,15 @@ impl Futures<'_> {
             bound[0] = "mut a0".to_string();
         }
         let (open, close) = if all.len() > 1 { ("(", ")") } else { ("", "") };
-        let mut start = format!("{{ let {open}{}{close} = {open}", bound.join(", "));
-        if borrowed {
+        let bound = format!("{open}{}{close}", bound.join(", "));
+        let mut start = if on {
+            format!("tokio::on({open}")
+        } else {
+            format!("{{ let {bound} = {open}")
+        };
+        if passing && own.is_none() && receiver.is_some_and(|value| !is_part(value)) {
+            start.push_str("&mut ");
+        } else if borrowed {
             start.push_str(self.borrow(call, mutable, own.is_some()));
         }
         let first = range(all[0]);
@@ -1057,7 +1167,11 @@ impl Futures<'_> {
         let passed = names[usize::from(receiver.is_some())..].join(", ");
         self.edits.replace(
             last.end..whole.end,
-            format!("{close}; move || {callee}({passed}) }}"),
+            if on {
+                format!("{close}, move |{bound}| {callee}({passed}))")
+            } else {
+                format!("{close}; move || {callee}({passed}) }}")
+            },
         );
         for (at, given) in all.into_iter().enumerate() {
             match bare(given) {
@@ -1120,6 +1234,16 @@ impl Futures<'_> {
             (false, Some(true)) if !ours && !is_self(on) => "&mut ",
             _ => "&",
         }
+    }
+
+    /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
+    fn holds(&self, value: &Expr) -> bool {
+        if is_self(value) {
+            return self.owned;
+        }
+        ident(value)
+            .and_then(|name| self.find(&name))
+            .is_some_and(|name| !name.refers)
     }
 
     /// Whether `value` is a name that the closure or block at hand binds.
@@ -1202,7 +1326,7 @@ impl Futures<'_> {
                 self.listen(value);
             } else {
                 self.joined = self.clock(bare(value)).is_some();
-                self.future(value, Place::Here);
+                self.awaiting(true, |futures| futures.future(value, Place::Here));
                 self.joined = false;
             }
         }
@@ -1512,8 +1636,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 // `let name: _ = ..`
                 if let (Pat::Type(typed), true) = (other, kind != Kind::Other) {
                     if let Pat::Ident(name) = &*typed.pat {
-                        let ty = self.here.ty(&typed.ty, None);
-                        self.bind(name, kind, ty);
+                        self.bind_as(name, kind, &typed.ty);
                     }
                 }
                 if let (Pat::Type(typed), true) = (other, picked) {
@@ -1578,7 +1701,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         .after(range(call).end, " as Box<dyn FnOnce() -> _ + Send>");
                 }
             }
-            visit::visit_expr_closure(futures, closure);
+            futures.awaiting(false, |futures| {
+                visit::visit_expr_closure(futures, closure);
+            });
         });
     }
 
@@ -1594,7 +1719,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         self.edits.replace(word.start..next, "");
         self.edits.before(body, "|| ");
         self.count();
-        visit::visit_expr_async(self, block);
+        self.awaiting(false, |futures| visit::visit_expr_async(futures, block));
     }
 
     fn visit_expr_await(&mut self, wait: &'ast syn::ExprAwait) {
@@ -1612,7 +1737,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 self.settled.insert(key(base));
                 match self.way(base) {
                     // A call that waits by itself: R13 drops the `.await`.
-                    Way::Runs => return visit::visit_expr_await(self, wait),
+                    Way::Runs => {
+                        return self
+                            .awaiting(true, |futures| visit::visit_expr_await(futures, wait))
+                    }
                     Way::Gives => true,
                     Way::Task => {
                         self.twice(base, false);
@@ -1631,7 +1759,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             self.edits.replace(word, "wait_task()");
         }
         self.count();
-        visit::visit_expr_await(self, wait);
+        self.awaiting(true, |futures| visit::visit_expr_await(futures, wait));
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
@@ -1717,7 +1845,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             }
         }
         if let Expr::MethodCall(call) = expr {
-            if SPAWNS.iter().any(|name| call.method == name) {
+            let own = matches!(self.called(expr), Called::Own(_));
+            if !own && SPAWNS.iter().any(|name| call.method == name) {
                 self.detached
                     .extend(call.args.iter().map(|work| key(bare(work))));
             }
@@ -1791,6 +1920,16 @@ mod tests {
                    async fn end(self, a: u8) {}\n}\nimpl T {\n    async fn run(self) {}\n}\n\
                    impl U {\n    async fn run(&mut self) {}\n}\nasync fn go<F: Future>(f: F) {}\n";
         for (code, wanted) in [
+            ("impl S {\n    async fn f(self) {\n        go(self.see(1)).await;\n    }\n}", "(&self, 1)"),
+            ("impl S {\n    async fn f(self) {\n        go(self.end(1)).await;\n    }\n}", "go(move || self.end(1))"),
+            ("fn s() -> S {\n    S\n}\nasync fn f() {\n    timeout(D, s().see(1)).await;\n}",
+             "tokio::on((&s(), 1), move |(a0, a1)| a0.see(a1))"),
+            ("fn s() -> S {\n    S\n}\nasync fn f() {\n    timeout(D, s().end(1)).await;\n}", "{ let (a0, a1) = (s(), 1);"),
+            ("async fn f(m: Mutex<S>) {\n    timeout(D, m.lock().await.recv()).await;\n}",
+             "tokio::on(&mut m.lock(), move |a0| a0.recv())"),
+            ("async fn h(s: &str) {}\nasync fn f() {\n    go(h(&k())).await;\n}", "tokio::on(&k(), move |a0| h(a0))"),
+            ("struct R;\nimpl R {\n    async fn spawn<F: Future>(&self, f: F) {}\n}\nimpl S {\n    async fn f(mut self, r: &R) {\n        \
+              r.spawn(self.add(1)).await;\n    }\n}", "(&mut self, 1)"),
             (
                 "async fn f(v: Vec<S>) {\n    tokio::spawn(v[0].end(n()));\n}",
                 "(v[0], n())",

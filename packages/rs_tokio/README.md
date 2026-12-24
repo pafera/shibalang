@@ -36,6 +36,7 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `handle.await` | `handle.wait_task()`, also for a `oneshot::Receiver` and a `Box<dyn FnOnce() -> T>` (`use rs_tokio::WaitTask`) |
 | `Box::pin(work())` | `Box::new(once(fn() { work() }))`; to go on with it by `&mut`, make it a task of a `task_scope` |
 | `timeout(limit, work()).await` | `time::timeout(limit, fn() { work() })` |
+| `timeout(limit, m.lock().await.work()).await` | `time::timeout(limit, on(&mut m.lock(), move fn(g) { g.work() }))`: the lock is held to the end of the statement |
 | `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
 | `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
