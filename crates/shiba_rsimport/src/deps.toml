@@ -72,9 +72,11 @@ package = "regex"
 package = "toml"
 
 [sha2]
+differs = "`sha2`: a hash is a plain array; `Sha256` and `Sha512` only"
 package = "digest"
 
 [base64]
+differs = "`base64`: `DecodeError` is a struct with an index and a message; no custom alphabets, slices to fill, readers or writers"
 advice = "`std::encoding::base64`: an `Engine` value has `encode` and `decode`"
 api = ["std::encoding::base64"]
 
@@ -87,6 +89,8 @@ advice = "`std::encoding::percent`: functions for a component, a path and a form
 api = ["std::encoding::percent"]
 
 [zip]
+plain = ["ZipArchive", "read::ZipArchive"]
+differs = "`zip`: a `ZipArchive` holds the whole archive in memory; a `ZipWriter` dropped without `finish` leaves an incomplete one; no directories, times, permissions or encryption"
 package = "flate"
 
 [uuid]
@@ -155,3 +159,12 @@ advice = "`std::libc`, or an `extern \"C\"` block"
 
 [calamine]
 differs = "`calamine`: reads only .xlsx and .xlsm, other files are an error; `Error` has `Io`, `Msg` and `WorksheetNotFound`"
+
+[chacha20poly1305]
+differs = "`chacha20poly1305`: `Key` and `Nonce` are plain arrays; no `XChaCha20Poly1305`, `AeadInPlace`, `generate_key` or `generate_nonce`"
+
+[getrandom]
+differs = "`getrandom`: the program panics if the system's random source fails, where Rust gives an `Err`"
+
+[aho-corasick]
+differs = "`aho-corasick`: no overlapping or anchored searches, and no streams"

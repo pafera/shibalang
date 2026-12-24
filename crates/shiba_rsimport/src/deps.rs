@@ -69,8 +69,21 @@ fn target(crates: &Crate, path: &[String]) -> Option<Target> {
     let package = crates.package(head)?;
     let entry = table().get(package)?;
     if crates.standing.contains(package) {
-        let new = entry.names.get(path.get(1)?)?;
         let head = crates.renamed.get(head).unwrap_or(head);
+        // The same type without its generic arguments.
+        let plain = [2, 1].into_iter().find_map(|parts| {
+            let item = path.get(1..=parts)?.join("::");
+            entry.plain.contains(&item).then(|| Target {
+                taken: parts + 1,
+                path: format!("{head}::{item}"),
+                macro_: false,
+                plain: true,
+            })
+        });
+        if plain.is_some() {
+            return plain;
+        }
+        let new = entry.names.get(path.get(1)?)?;
         return Some(Target {
             taken: 2,
             path: format!("{head}::{new}"),

@@ -169,4 +169,21 @@ mod tests {
             "use libc_crate::{getsid, PidT};\nfn f(p: PidT) -> libc_crate::PidT { getsid(p) }\n"
         );
     }
+
+    #[test]
+    fn a_stand_in_may_have_no_type_parameter() {
+        let mut crates = Crate::default();
+        crates.standing.insert("zip".into());
+        crates.crates.insert("zip".into(), "zip".into());
+        let text =
+            "use zip::ZipArchive;\nfn f(a: &mut ZipArchive<File>, b: zip::read::ZipArchive<R>) \
+                    -> Vec<u8> { ZipArchive::new(c) }\n";
+        let file = syn::parse_file(text).unwrap();
+        crates.add(&file, text.parse().unwrap());
+        assert_eq!(
+            crate::rules::rewrite(text, &crates).unwrap().unwrap().text,
+            "use zip::ZipArchive;\nfn f(a: &mut ZipArchive, b: zip::read::ZipArchive) \
+             -> Vec<u8> { ZipArchive::new(c) }\n"
+        );
+    }
 }
