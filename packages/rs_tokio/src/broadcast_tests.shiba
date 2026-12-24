@@ -1,0 +1,196 @@
+//! Tests of `sync::broadcast`.
+use std::cell::Cell
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+use std::time::Duration
+
+use pkg::Select2
+use pkg::select2
+use pkg::spawn
+use pkg::sync::broadcast
+use pkg::sync::broadcast::RecvError
+use pkg::sync::broadcast::TryRecvError
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+/// Counts those there are.
+struct Counted(Arc<AtomicUsize>)
+
+impl Counted {
+    fn new(there: &Arc<AtomicUsize>) -> Counted {
+        let _ = there.fetch_add(1)
+        Counted(there.clone())
+    }
+}
+
+impl Clone for Counted {
+    fn clone(&self) -> Counted {
+        Counted::new(&self.0)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let _ = self.0.fetch_sub(1)
+    }
+}
+
+#[test]
+fn a_receiver_gets_what_is_sent_after_it_came() {
+    let (tx, rx) = broadcast::channel(4)
+    let mut rx = rx
+    assert_eq(tx.send(1).unwrap(), 1)
+    let mut late = tx.subscribe()
+    assert_eq(tx.send(2).unwrap(), 2)
+    let mut later = rx.resubscribe()
+    drop(tx)
+    assert_eq((rx.recv(), rx.recv(), rx.recv()), (Ok(1), Ok(2), Err(RecvError::Closed)))
+    assert_eq((late.recv(), late.recv()), (Ok(2), Err(RecvError::Closed)))
+    assert_eq(later.try_recv(), Err(TryRecvError::Closed))
+}
+
+#[test]
+fn who_is_behind_misses_the_oldest() {
+    // Room for 4.
+    let (tx, rx) = broadcast::channel(3)
+    let mut rx = rx
+    for n in 0..7 {
+        let _ = tx.send(n)
+    }
+    assert_eq(rx.len(), 7)
+    assert_eq(rx.recv(), Err(RecvError::Lagged(3)))
+    for n in 3..7 {
+        assert_eq(rx.recv(), Ok(n))
+    }
+    assert_eq(rx.try_recv(), Err(TryRecvError::Empty))
+}
+
+#[test]
+fn every_task_gets_every_value() {
+    let (tx, rx) = broadcast::channel(1024)
+    drop(rx)
+    let mut tasks = Vec::new()
+    for _ in 0..4 {
+        let mut rx = tx.subscribe()
+        tasks.push(
+            spawn(
+                move fn() {
+                    let mut got = Vec::new()
+                    while let Ok(n) = rx.recv() {
+                        got.push(n)
+                    }
+                    got
+                },
+            ),
+        )
+    }
+    let other = tx.clone()
+    let half = spawn(
+        move fn() {
+            for n in 0..400 {
+                let _ = other.send(n)
+            }
+        },
+    )
+    for n in 400..800 {
+        let _ = tx.send(n)
+    }
+    half.wait_task().unwrap()
+    drop(tx)
+    let mut first = None
+    for task in tasks {
+        let got = task.wait_task().unwrap()
+        assert_eq(got.len(), 800)
+        // All in one order.
+        assert_eq(*first.get_or_insert_with(fn() { got.clone() }), got)
+    }
+}
+
+#[test]
+fn a_branch_that_loses_reads_nothing() {
+    let (tx, rx) = broadcast::channel(512)
+    let mut rx = rx
+    let sender = spawn(
+        move fn() {
+            for n in 0..300_u64 {
+                let _ = tx.send(n)
+                time::sleep(Duration::from_micros(n % 4 * 30))
+            }
+        },
+    )
+    let mut next = 0
+    let mut ticks = 0
+    loop {
+        let first = select2(
+            fn() { Some(time::sleep(Duration::from_micros(ticks % 5 * 30))) },
+            fn() { Some(rx.recv()) },
+        )
+        match first {
+            Select2::A(()) => ticks += 1
+            Select2::B(Ok(n)) => {
+                assert_eq(n, next)
+                next += 1
+            }
+            Select2::B(Err(why)) => {
+                assert_eq(why, RecvError::Closed)
+                break
+            }
+        }
+    }
+    assert_eq(next, 300)
+    sender.wait_task().unwrap()
+}
+
+#[test]
+fn a_value_goes_with_its_last_reader() {
+    let there = Arc::new(AtomicUsize::new(0))
+    let (tx, rx) = broadcast::channel(2)
+    let mut rx = rx
+    let mut other = tx.subscribe()
+    let send = fn() { assert(tx.send(Counted::new(&there)).is_ok()) }
+    send()
+    drop(rx.recv())
+    assert_eq(there.load(), 1)
+    drop(other.recv())
+    assert_eq(there.load(), 0)
+    // A third does not fit: the first goes.
+    send()
+    send()
+    send()
+    assert_eq(there.load(), 2)
+    drop(rx)
+    assert_eq(there.load(), 2)
+    drop(other)
+    assert_eq((there.load(), tx.len()), (0, 0))
+    assert(tx.send(Counted::new(&there)).is_err())
+    assert_eq(there.load(), 0)
+}
+
+#[test]
+fn a_value_need_not_be_sync() {
+    let (tx, rx) = broadcast::channel::<Cell<i32>>(2)
+    let mut rx = rx
+    let task = spawn(move fn() { rx.recv().unwrap().get() })
+    let _ = tx.send(Cell::new(5))
+    assert_eq(task.wait_task().unwrap(), 5)
+}
+
+#[test]
+fn closed_waits_for_the_last_receiver() {
+    let (tx, rx) = broadcast::channel::<i32>(2)
+    let other = tx.subscribe()
+    let task = spawn(
+        move fn() {
+            tx.closed()
+            tx.receiver_count()
+        },
+    )
+    drop(rx)
+    time::sleep(ms(3))
+    assert(!task.is_finished())
+    drop(other)
+    assert_eq(task.wait_task().unwrap(), 0)
+}

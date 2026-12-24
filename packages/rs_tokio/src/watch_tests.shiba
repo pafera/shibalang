@@ -1,0 +1,164 @@
+//! Tests of `sync::watch`.
+use std::panic
+use std::time::Duration
+
+use pkg::Select2
+use pkg::join2
+use pkg::select2
+use pkg::spawn
+use pkg::sync::watch
+use pkg::time
+
+fn ms(count: u64) -> Duration {
+    Duration::from_millis(count)
+}
+
+#[test]
+fn a_new_receiver_has_seen_the_value_there_is() {
+    let (tx, rx) = watch::channel(1)
+    let mut rx = rx
+    assert(!rx.has_changed().unwrap())
+    tx.send(2).unwrap()
+    let mut late = tx.subscribe()
+    assert(!late.has_changed().unwrap())
+    assert(time::timeout(ms(2), fn() { late.changed() }).is_err())
+    rx.changed().unwrap()
+    assert_eq(*rx.borrow(), 2)
+    tx.send(3).unwrap()
+    late.changed().unwrap()
+    assert_eq(*late.borrow_and_update(), 3)
+}
+
+#[test]
+fn a_change_wakes_every_receiver() {
+    let (tx, rx) = watch::channel(0)
+    let mut tasks = Vec::new()
+    for _ in 0..4 {
+        let mut rx = rx.clone()
+        tasks.push(
+            spawn(
+                move fn() {
+                    let mut last = 0
+                    while rx.changed().is_ok() {
+                        let now = *rx.borrow_and_update()
+                        assert(now > last, "it went back")
+                        last = now
+                    }
+                    last
+                },
+            ),
+        )
+    }
+    drop(rx)
+    for n in 1..=200 {
+        tx.send(n).unwrap()
+        if n % 20 == 0 {
+            time::sleep(Duration::from_micros(100))
+        }
+    }
+    drop(tx)
+    for task in tasks {
+        assert_eq(task.wait_task().unwrap(), 200)
+    }
+}
+
+#[test]
+fn a_branch_that_loses_leaves_the_change_unseen() {
+    let (tx, rx) = watch::channel(0_u64)
+    let mut rx = rx
+    let sender = spawn(
+        move fn() {
+            for n in 1..=200 {
+                tx.send(n).unwrap()
+                time::sleep(Duration::from_micros(n % 5 * 30))
+            }
+            // The last one is there to be seen when the sender goes.
+            time::sleep(ms(5))
+        },
+    )
+    let mut last = 0
+    let mut ticks = 0
+    loop {
+        let first = select2(
+            fn() { Some(time::sleep(Duration::from_micros(ticks % 4 * 40))) },
+            fn() { Some(rx.changed()) },
+        )
+        match first {
+            Select2::A(()) => {
+                ticks += 1
+                // Not seen, so still a change.
+                if *rx.borrow() != last && rx.has_changed().is_ok() {
+                    assert(rx.has_changed().unwrap_or(true))
+                }
+            }
+            Select2::B(Ok(())) => last = *rx.borrow_and_update()
+            Select2::B(Err(_)) => break
+        }
+    }
+    assert_eq(last, 200)
+    sender.wait_task().unwrap()
+}
+
+#[test]
+fn wait_for_waits_for_the_right_value() {
+    let (tx, rx) = watch::channel(1)
+    let mut rx = rx
+    assert_eq(*rx.wait_for(fn(n) { *n == 1 }).unwrap(), 1)
+    let ((), found) = join2(
+        fn() {
+            for n in 2..=9 {
+                time::sleep(Duration::from_micros(50))
+                tx.send(n).unwrap()
+            }
+        },
+        fn() { *rx.wait_for(fn(n) { *n >= 9 }).unwrap() },
+    )
+    assert_eq(found, 9)
+    drop(tx)
+    let mut asked = Vec::new()
+    let none = rx.wait_for(
+        fn(n) {
+            asked.push(*n)
+            false
+        },
+    ).is_err()
+    assert(none)
+    assert_eq(asked, [9])
+}
+
+#[test]
+fn closed_waits_for_the_last_receiver() {
+    let (tx, rx) = watch::channel(())
+    let other = rx.clone()
+    let task = spawn(
+        move fn() {
+            tx.closed()
+            tx.receiver_count()
+        },
+    )
+    drop(rx)
+    time::sleep(ms(3))
+    assert(!task.is_finished())
+    drop(other)
+    assert_eq(task.wait_task().unwrap(), 0)
+}
+
+#[test]
+fn two_may_look_at_once() {
+    let (tx, rx) = watch::channel("a".to_string())
+    let (one, two, three) = (rx.borrow(), tx.borrow(), rx.borrow())
+    assert_eq((one.as_str(), two.len(), three.has_changed()), ("a", 1, false))
+    assert_eq(format("{one:?}"), "Ref { inner: \"a\", has_changed: false }")
+}
+
+#[test]
+fn a_panic_while_it_changes_the_value_ends_nothing() {
+    let (tx, rx) = watch::channel(1)
+    let mut rx = rx
+    let failed = panic::catch(fn() { tx.send_modify(fn(_) { panic("oh") }) })
+    assert(failed.is_err())
+    assert(!rx.has_changed().unwrap())
+    tx.send(2).unwrap()
+    rx.changed().unwrap()
+    assert_eq(*rx.borrow(), 2)
+}

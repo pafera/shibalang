@@ -42,7 +42,8 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
   `AbortHandle`, `JoinError`, `JoinSet` (without task ids and local tasks).
 - `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
-- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`.
+- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`, `watch`, `broadcast`
+  (without weak senders).
 - `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
   `AsyncWriteExt`.
 - `runtime`: `Runtime`, `Builder`, `Handle`.
@@ -71,6 +72,6 @@ itself a `select` or `join`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
 
-Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::watch`,
-`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet`,
-paused time, `io::split` and the buffered readers and writers.
+Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
+`Barrier` and `OnceCell`, `task::LocalSet`, paused time, `io::split` and the
+buffered readers and writers.
