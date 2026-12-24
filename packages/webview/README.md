@@ -58,6 +58,51 @@ replaces the one before.
 | `set_title`, `focus`, `close` | control the window |
 | `frame`, `set_frame`, `last_frame`, `content_size`, `is_maximized`, `set_maximized` | position and size |
 
+## Your own schemes
+
+A program can answer a URL scheme itself, with no web server. macOS only for now.
+
+```shiba
+use webview::App
+use webview::Window
+use webview::scheme::Request
+
+fn main() {
+    let app = App::new("demo").unwrap()
+    app.own_schemes(&["app"]).unwrap()
+    let window = Window::new_own(
+        &app,
+        "Demo",
+        800,
+        600,
+        "",
+        fn(request: Request) {
+            let page = "<h1>Hello</h1>"
+            let _ = request.answer(200, &[("content-type", "text/html")], page.as_bytes())
+        },
+    ).unwrap()
+    window.navigate("app://localhost/").unwrap()
+    app.run()
+}
+```
+
+| name | what it does |
+|---|---|
+| `app.own_schemes(&names)` | names the schemes; once, before the first window |
+| `Window::new_own(&app, title, width, height, init_script, f)` | opens a window; `f` gets each `Request`; `init_script` runs before the page's scripts |
+| `request.method`, `url`, `headers`, `body` | what the page sent; header names are in lower case |
+| `request.header(name)`, `request.origin()` | one header; the asking page's origin |
+| `request.answer(status, &headers, &body) -> bool` | sends the answer, from any thread |
+| `window.eval(js, done) -> bool` | runs JavaScript in the page |
+
+- **Check `request.origin()` before you do what a request asks.** A foreign page
+  or frame in the window can send requests too. It cannot read an answer without
+  a CORS header, but your program has already acted by then.
+- A page that calls another scheme with `fetch` needs
+  `access-control-allow-origin` in the answer.
+- A request that you drop is answered with status 500.
+- A body over 64 MiB is answered with status 413, and `f` does not see it.
+
 ## Panes
 
 `child::ChildView` is a second web view inside a window, or in a window of its
@@ -118,3 +163,5 @@ SHIBA_TEST_FORK=0 shibac test --ignored
 ```
 
 `SHIBA_TEST_FORK=0` is needed because WebKit does not work in a forked process.
+The test `own_schemes` must run alone, since the schemes are named before the first
+window: `SHIBA_TEST_FORK=0 shibac test --ignored own_schemes`.

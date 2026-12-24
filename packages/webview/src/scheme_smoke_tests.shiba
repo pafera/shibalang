@@ -1,0 +1,149 @@
+//! The program's own schemes in a real window, so `#[ignore]`d as in
+//! `smoke_tests`. The schemes are named before a process's first window, so this
+//! runs in a process of its own:
+//!
+//! ```sh
+//! SHIBA_TEST_FORK=0 shibac test --ignored own_schemes
+//! ```
+use std::string::String
+use std::sync::Arc
+use std::sync::Mutex
+use std::thread
+use std::time::Duration
+
+use pkg::App
+use pkg::Window
+use pkg::child::EvalReply
+use pkg::scheme::Request
+
+const PAGE: &str = r#"<!doctype html><script>
+const post = (path, body) => fetch("ipc://localhost/" + path, {method: "POST", body, headers: {"X-Key": "k1"}});
+(async () => {
+  let r = await post("run", "own \u00e9");
+  const said = r.status + " " + r.headers.get("x-more") + " " + await r.text();
+  const dropped = await post("dropped", "").then(r => r.status, () => "failed");
+  await post("say", said + " | " + dropped);
+  const frame = document.createElement("iframe");
+  frame.sandbox = "allow-scripts";
+  frame.srcdoc = `<script>
+    fetch("ipc://localhost/run", {method: "POST", body: "foreign", headers: {Origin: "app://localhost"}})
+      .then(r => r.text()).then(t => "read " + t, () => "no answer")
+      .then(t => parent.postMessage(t, "*"))
+  <\/script>`;
+  onmessage = e => post("say", "frame: " + e.data);
+  document.body.append(frame);
+})();
+</script><body></body>"#
+
+struct Seen {
+    ran: Vec<String>
+    refused: Vec<String>
+    said: Vec<String>
+}
+
+fn answer(request: Request, seen: &Mutex<Seen>) {
+    let url = request.url.clone()
+    if url.starts_with("app:") {
+        let _ = request.answer(
+            200,
+            &[("content-type", "text/html; charset=utf-8")],
+            PAGE.as_bytes(),
+        )
+        return
+    }
+    let body = String::from_utf8_lossy(&request.body).to_string()
+    let origin = request.origin().unwrap_or("none").to_string()
+    if origin != "app://localhost" {
+        seen.lock().refused.push(format("{origin} {body}"))
+        let _ = request.answer(403, &[], &[])
+        return
+    }
+    let cors = ("access-control-allow-origin", "app://localhost")
+    let shown = ("access-control-expose-headers", "x-more")
+    match url.as_str() {
+        "ipc://localhost/run" => {
+            let key = request.header("x-key").unwrap_or("none").to_string()
+            seen.lock().ran.push(format("{} {key} {body}", request.method))
+            // From another thread, as a slow command is.
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_millis(50))
+                    let _ = request.answer(
+                        201,
+                        &[cors, shown, ("x-more", "m1")],
+                        "done \u{e9}".as_bytes(),
+                    )
+                },
+            )
+        }
+        "ipc://localhost/say" => {
+            seen.lock().said.push(body)
+            let _ = request.answer(204, &[cors], &[])
+        }
+        // Dropped: status 500, with no CORS header, so the page sees a failure.
+        _ => {}
+    }
+}
+
+#[ignore]
+#[test]
+fn own_schemes_reach_the_program() {
+    let app = App::new("own schemes").unwrap()
+    assert(app.own_schemes(&["https"]).is_err(), "https is the engine's")
+    assert(app.own_schemes(&["App"]).is_err(), "upper case")
+    assert(app.own_schemes(&["a", "a"]).is_err(), "twice")
+    app.own_schemes(&["app", "ipc"]).unwrap()
+    assert(app.own_schemes(&["other"]).is_err(), "a second call")
+    let seen = Arc::new(Mutex::new(Seen { ran: Vec::new(), refused: Vec::new(), said: Vec::new() }))
+    let mine = seen.clone()
+    let window = Window::new_own(
+        &app,
+        "own schemes",
+        320,
+        200,
+        "window.fromInit = 'init ran'",
+        move fn(request: Request) { answer(request, &mine) },
+    ).unwrap()
+    window.navigate("app://localhost/index.html").unwrap()
+    let dispatcher = app.dispatcher()
+    let watched = seen.clone()
+    let _ = thread::spawn(
+        move fn() {
+            for _ in 0..100 {
+                thread::sleep(Duration::from_millis(100))
+                if watched.lock().said.len() >= 2 {
+                    break
+                }
+            }
+            dispatcher.quit()
+        },
+    )
+    app.run()
+    {
+        let seen = seen.lock()
+        println("ran {:?} refused {:?} said {:?}", seen.ran, seen.refused, seen.said)
+        // The frame's command did not run, whatever origin it claimed.
+        assert_eq(seen.ran.len(), 1)
+        assert_eq(seen.ran[0], "POST k1 own \u{e9}")
+        assert_eq(seen.refused.len(), 1)
+        assert_eq(seen.refused[0], "null foreign")
+        assert_eq(seen.said[0], "201 m1 done \u{e9} | failed")
+        assert_eq(seen.said[1], "frame: no answer")
+    }
+    let reply = Arc::new(Mutex::new(None))
+    let got = reply.clone()
+    let dispatcher = app.dispatcher()
+    assert(
+        window.eval(
+            "window.fromInit",
+            move fn(value: EvalReply) {
+                *got.lock() = Some(value)
+                dispatcher.quit()
+            },
+        ),
+    )
+    app.run()
+    assert_eq(reply.lock().take(), Some(EvalReply::Text("init ran".to_string())))
+    assert_eq(pkg::scheme::pending(), 0)
+    drop(window)
+}

@@ -106,6 +106,56 @@ int32_t shiba_wv_app_dispatch(int64_t app, void *ctx, void (*run)(void *));
 int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
                             int32_t height, char *err, int32_t err_cap);
 
+/* ---- the program's own schemes ------------------------------------------ */
+
+/* The URL schemes this program answers itself, separated by ' ': lower-case
+ * names that the engine does not already handle. Once per process, before the
+ * first window, since WebKit fixes them when a view is made. 1, or 0 with `err`
+ * filled. Main thread only. */
+int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
+                             int32_t err_cap);
+
+/* Like `shiba_wv_window_new`, for a page of the program's own. `init_script`
+ * runs before the page's scripts, in the main frame only; NULL for none.
+ *
+ * `on_request` gets each request for one of the program's schemes, on the main
+ * thread. `headers` is a "name: value\n" line for each, the names in lower
+ * case. `origin` among them is the asking page's, set by the engine: a page
+ * cannot choose it. A request from a FOREIGN page or frame gets here too, and a
+ * CORS header only hides the answer from it, so check `origin` before doing
+ * what the request asks. The pointers live until the callback returns;
+ * `request` until it is answered, or its page or window is gone.
+ *
+ * On macOS a body over 64 MiB is answered with 413 and never gets here. */
+int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
+                                int32_t height, const char *init_script,
+                                void *ctx,
+                                void (*on_request)(void *ctx, int64_t request,
+                                                   const char *method,
+                                                   const char *url,
+                                                   const char *headers,
+                                                   const uint8_t *body,
+                                                   size_t body_len),
+                                char *err, int32_t err_cap);
+
+/* Answer `request`, from any thread. The bytes are copied before this returns
+ * and sent on the main thread. `headers` as above; NULL for none. 1 when
+ * accepted, which is not yet delivered: the page may go first. 0 when it was
+ * answered already, is gone, `status` is not in 200..599, or the application's
+ * loop has ended. */
+int32_t shiba_wv_request_answer(int64_t request, int32_t status,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len);
+
+/* Requests not answered yet, for tests. */
+int64_t shiba_wv_request_pending(void);
+
+/* Run `js` in the window's main frame, as `shiba_wv_child_eval` does in a
+ * pane's. */
+int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
+                             void (*done)(void *, int32_t kind, const char *text,
+                                          int32_t len));
+
 /* Load `url`, which may be any scheme WKWebView accepts (http, https, file,
  * about). A caller with inline HTML uses `shiba_wv_window_load_html`.
  *

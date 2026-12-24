@@ -136,6 +136,25 @@ fn on_eval_done(slot: *mut u8, kind: i32, text: *const u8, len: i32) {
     }
 }
 
+/// `Window::eval`.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(package) fn eval_in_window<F>(
+    window: i64,
+    js: &str,
+    done: F,
+) -> bool where F: FnOnce(EvalReply) + Send + Static {
+    let text = pkg::cstring(js)
+    let slot = leak(EvalJob { run: Some(Box::new(done)) })
+    let queued = unsafe {
+        pkg::ffi::shiba_wv_window_eval(window, text.as_ptr(), slot, on_eval_done)
+    }
+    if queued == 0 {
+        drop(reclaim::<EvalJob>(slot))
+        return false
+    }
+    true
+}
+
 /// The snapshot hook: the PNG bytes are copied before C releases them.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn on_snapshot_done(slot: *mut u8, png: *const u8, len: i32, err: *const u8) {

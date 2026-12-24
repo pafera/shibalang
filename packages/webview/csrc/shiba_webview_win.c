@@ -1543,6 +1543,50 @@ int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
     return window_new(app, title, width, height, err, err_cap);
 }
 
+int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
+                             int32_t cap) {
+    (void)app;
+    (void)schemes;
+    fail(err, cap, "own schemes are not supported on Windows yet");
+    return 0;
+}
+int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
+                                int32_t height, const char *init_script,
+                                void *ctx,
+                                void (*on_request)(void *, int64_t, const char *,
+                                                   const char *, const char *,
+                                                   const uint8_t *, size_t),
+                                char *err, int32_t cap) {
+    (void)app;
+    (void)title;
+    (void)width;
+    (void)height;
+    (void)init_script;
+    (void)ctx;
+    (void)on_request;
+    fail(err, cap, "own schemes are not supported on Windows yet");
+    return 0;
+}
+int32_t shiba_wv_request_answer(int64_t request, int32_t status,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len) {
+    (void)request;
+    (void)status;
+    (void)headers;
+    (void)body;
+    (void)body_len;
+    return 0;
+}
+int64_t shiba_wv_request_pending(void) { return 0; }
+int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
+                             void (*done)(void *, int32_t, const char *, int32_t)) {
+    (void)win;
+    (void)js;
+    (void)ctx;
+    (void)done;
+    return 0;
+}
+
 int32_t shiba_wv_window_navigate(int64_t win, const char *url, char *err,
                                  int32_t err_cap) {
     WindowState *state = window_state(win);

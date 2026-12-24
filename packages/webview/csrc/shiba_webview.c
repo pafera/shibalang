@@ -174,6 +174,49 @@ int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
     unsupported(err, cap);
     return 0;
 }
+int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
+                             int32_t cap) {
+    (void)app;
+    (void)schemes;
+    unsupported(err, cap);
+    return 0;
+}
+int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
+                                int32_t height, const char *init_script,
+                                void *ctx,
+                                void (*on_request)(void *, int64_t, const char *,
+                                                   const char *, const char *,
+                                                   const uint8_t *, size_t),
+                                char *err, int32_t cap) {
+    (void)app;
+    (void)title;
+    (void)width;
+    (void)height;
+    (void)init_script;
+    (void)ctx;
+    (void)on_request;
+    unsupported(err, cap);
+    return 0;
+}
+int32_t shiba_wv_request_answer(int64_t request, int32_t status,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len) {
+    (void)request;
+    (void)status;
+    (void)headers;
+    (void)body;
+    (void)body_len;
+    return 0;
+}
+int64_t shiba_wv_request_pending(void) { return 0; }
+int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
+                             void (*done)(void *, int32_t, const char *, int32_t)) {
+    (void)win;
+    (void)js;
+    (void)ctx;
+    (void)done;
+    return 0;
+}
 int32_t shiba_wv_window_navigate(int64_t win, const char *url, char *err,
                                  int32_t cap) {
     (void)win;
@@ -721,6 +764,11 @@ typedef struct WindowState {
     int32_t has_unzoom;
     int32_t last_maximized;
     int32_t closed;
+    /* The program's own schemes; NULL without them. */
+    id scheme_handler;
+    void *request_ctx;
+    void (*request_run)(void *, int64_t, const char *, const char *, const char *,
+                        const uint8_t *, size_t);
 } WindowState;
 
 typedef struct AppState {
@@ -1518,19 +1566,451 @@ static void pool_close(id pool) {
     }
 }
 
+/* ---- the program's own schemes ------------------------------------------ */
+
+#define MAX_SCHEMES 8
+#define SCHEME_CAP 32
+#define MAX_BODY ((size_t)64 << 20)
+
+/* Set once, before the first window, on the main thread. */
+static char g_schemes[MAX_SCHEMES][SCHEME_CAP];
+static int32_t g_scheme_count;
+
+int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
+                             int32_t err_cap) {
+    AppState *application = app_state(app);
+    if (application == NULL || application->application == NULL) {
+        fail(err, err_cap, "no application: call App::new first");
+        return 0;
+    }
+    if (!on_main()) {
+        fail(err, err_cap, "AppKit runs on the main thread; name the schemes there");
+        return 0;
+    }
+    if (g_scheme_count > 0 || atomic_load(&g_next_window_id) != 1) {
+        fail(err, err_cap, "the schemes are named once, before the first window");
+        return 0;
+    }
+    char found[MAX_SCHEMES][SCHEME_CAP];
+    int32_t count = 0;
+    const char *at = schemes == NULL ? "" : schemes;
+    while (*at != '\0') {
+        size_t len = strcspn(at, " ");
+        if (len == 0) {
+            at += 1;
+            continue;
+        }
+        bool good = len < SCHEME_CAP && at[0] >= 'a' && at[0] <= 'z';
+        for (size_t i = 0; good && i < len; i += 1) {
+            char c = at[i];
+            good = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' ||
+                   c == '-' || c == '.';
+        }
+        if (!good || count == MAX_SCHEMES) {
+            fail(err, err_cap, good ? "too many schemes" : "not a scheme's name");
+            return 0;
+        }
+        memcpy(found[count], at, len);
+        found[count][len] = '\0';
+        /* WebKit raises for each of these. */
+        bool taken = msg_bool_id(cls("WKWebView"), "handlesURLScheme:", nsstring(found[count]));
+        for (int32_t i = 0; i < count; i += 1) {
+            taken = taken || strcmp(found[i], found[count]) == 0;
+        }
+        if (taken) {
+            fail(err, err_cap, "a scheme is WebKit's own, or named twice");
+            return 0;
+        }
+        count += 1;
+        at += len;
+    }
+    if (count == 0) {
+        fail(err, err_cap, "no schemes");
+        return 0;
+    }
+    memcpy(g_schemes, found, sizeof g_schemes);
+    g_scheme_count = count;
+    return 1;
+}
+
+/* One request WebKit waits on. Only the main thread touches `task`. */
+typedef struct Request {
+    int64_t id;
+    WindowState *window;
+    id task;
+    bool answered;
+    struct Request *next;
+} Request;
+
+/* Guards the list and each `answered`. */
+static pthread_mutex_t g_requests_lock = PTHREAD_MUTEX_INITIALIZER;
+static Request *g_requests;
+/* Never reused, so a late answer reaches no later request. */
+static int64_t g_next_request = 1;
+
+/* Take out the first request that has this id, task or window; the caller owns
+ * it. Main thread only. */
+static Request *request_take(int64_t id, void *task, WindowState *window) {
+    pthread_mutex_lock(&g_requests_lock);
+    Request **at = &g_requests;
+    while (*at != NULL && (*at)->id != id && (void *)(*at)->task != task &&
+           (*at)->window != window) {
+        at = &(*at)->next;
+    }
+    Request *found = *at;
+    if (found != NULL) {
+        *at = found->next;
+    }
+    pthread_mutex_unlock(&g_requests_lock);
+    return found;
+}
+
+static void request_free(Request *request) {
+    msg_void_id(request->task, "release", (id)0);
+    free(request);
+}
+
+int64_t shiba_wv_request_pending(void) {
+    int64_t count = 0;
+    pthread_mutex_lock(&g_requests_lock);
+    for (Request *at = g_requests; at != NULL; at = at->next) {
+        count += 1;
+    }
+    pthread_mutex_unlock(&g_requests_lock);
+    return count;
+}
+
+/* An answer on its way to the main thread: the header lines, then the body. */
+typedef struct Answer {
+    int64_t request;
+    int32_t status;
+    char *headers;
+    uint8_t *body;
+    size_t body_len;
+} Answer;
+
+static void answer_free(Answer *answer) {
+    free(answer->headers);
+    free(answer->body);
+    free(answer);
+}
+
+static id nsstring_of(const char *text, size_t len) {
+    id made = ((id (*)(id, SEL, const void *, uint64_t, uint64_t))objc_msgSend)(
+        msg(cls("NSString"), "alloc"), sel("initWithBytes:length:encoding:"), text,
+        (uint64_t)len, 4 /* NSUTF8StringEncoding */);
+    return made == NULL ? NULL : msg(made, "autorelease");
+}
+
+/* "name: value\n" lines as an NSDictionary. */
+static id header_fields(const char *lines) {
+    id fields = msg(cls("NSMutableDictionary"), "dictionary");
+    const char *at = lines == NULL ? "" : lines;
+    while (*at != '\0') {
+        size_t len = strcspn(at, "\n");
+        const char *colon = memchr(at, ':', len);
+        if (colon != NULL && colon != at) {
+            const char *value = colon + 1;
+            const char *end = at + len;
+            while (value < end && *value == ' ') {
+                value += 1;
+            }
+            while (end > value && (end[-1] == '\r' || end[-1] == ' ')) {
+                end -= 1;
+            }
+            id name = nsstring_of(at, (size_t)(colon - at));
+            id text = nsstring_of(value, (size_t)(end - value));
+            if (name != NULL && text != NULL) {
+                msg_void_id_id(fields, "setObject:forKey:", text, name);
+            }
+        }
+        at += len;
+        if (*at == '\n') {
+            at += 1;
+        }
+    }
+    return fields;
+}
+
+/* Answer `task`, which WebKit has not stopped. Main thread only. */
+static void task_answer(id task, int32_t status, const char *headers,
+                        const uint8_t *body, size_t body_len) {
+    id url = msg(msg(task, "request"), "URL");
+    id response = ((id (*)(id, SEL, id, int64_t, id, id))objc_msgSend)(
+        msg(cls("NSHTTPURLResponse"), "alloc"),
+        sel("initWithURL:statusCode:HTTPVersion:headerFields:"), url, (int64_t)status,
+        nsstring("HTTP/1.1"), header_fields(headers));
+    if (response == NULL) {
+        return;
+    }
+    msg_void_id(task, "didReceiveResponse:", response);
+    msg_void_id(response, "release", (id)0);
+    if (body_len > 0) {
+        id data = ((id (*)(id, SEL, const void *, uint64_t))objc_msgSend)(
+            cls("NSData"), sel("dataWithBytes:length:"), body, (uint64_t)body_len);
+        msg_void_id(task, "didReceiveData:", data);
+    }
+    msg_void_none(task, "didFinish");
+}
+
+static void answer_run(void *ctx) {
+    Answer *answer = (Answer *)ctx;
+    Request *request = request_take(answer->request, NULL, NULL);
+    if (request != NULL) {
+        id pool = pool_open();
+        task_answer(request->task, answer->status, answer->headers, answer->body,
+                    answer->body_len);
+        request_free(request);
+        pool_close(pool);
+    }
+    answer_free(answer);
+}
+
+int32_t shiba_wv_request_answer(int64_t request, int32_t status,
+                                const char *headers, const uint8_t *body,
+                                size_t body_len) {
+    if (status < 200 || status > 599 || (body == NULL && body_len > 0)) {
+        return 0;
+    }
+    Answer *answer = calloc(1, sizeof(Answer));
+    if (answer == NULL) {
+        return 0;
+    }
+    answer->request = request;
+    answer->status = status;
+    answer->headers = strdup(headers == NULL ? "" : headers);
+    answer->body = malloc(body_len == 0 ? 1 : body_len);
+    answer->body_len = body_len;
+    if (answer->headers == NULL || answer->body == NULL) {
+        answer_free(answer);
+        return 0;
+    }
+    if (body_len > 0) {
+        memcpy(answer->body, body, body_len);
+    }
+    pthread_mutex_lock(&g_requests_lock);
+    Request *at = g_requests;
+    while (at != NULL && at->id != request) {
+        at = at->next;
+    }
+    bool open = at != NULL && !at->answered;
+    if (open) {
+        at->answered = true;
+    }
+    pthread_mutex_unlock(&g_requests_lock);
+    if (!open || !shiba_wv_app_dispatch((int64_t)(intptr_t)&g_app, answer, answer_run)) {
+        answer_free(answer);
+        return 0;
+    }
+    return 1;
+}
+
+/* A growing buffer. */
+typedef struct Bytes {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    bool failed;
+} Bytes;
+
+static void bytes_add(Bytes *bytes, const void *data, size_t len) {
+    if (bytes->failed || len == 0) {
+        return;
+    }
+    if (len > bytes->cap - bytes->len) {
+        size_t cap = bytes->cap < 256 ? 256 : bytes->cap;
+        while (cap - bytes->len < len) {
+            cap *= 2;
+        }
+        uint8_t *grown = realloc(bytes->data, cap);
+        if (grown == NULL) {
+            bytes->failed = true;
+            return;
+        }
+        bytes->data = grown;
+        bytes->cap = cap;
+    }
+    memcpy(bytes->data + bytes->len, data, len);
+    bytes->len += len;
+}
+
+/* The request's headers as lines, and a NUL. */
+static void read_headers(id request, Bytes *out) {
+    id fields = msg(request, "allHTTPHeaderFields");
+    id names = fields == NULL ? NULL : msg(fields, "allKeys");
+    uint64_t count = names == NULL ? 0 : msg_u64(names, "count");
+    for (uint64_t i = 0; i < count; i += 1) {
+        id name = msg_id_u64(names, "objectAtIndex:", i);
+        const char *lower = msg_cstr(msg(name, "lowercaseString"), "UTF8String");
+        const char *value = msg_cstr(msg_id_id(fields, "objectForKey:", name), "UTF8String");
+        /* A line break would make a header of its own. */
+        if (lower == NULL || value == NULL || strpbrk(value, "\r\n") != NULL) {
+            continue;
+        }
+        bytes_add(out, lower, strlen(lower));
+        bytes_add(out, ": ", 2);
+        bytes_add(out, value, strlen(value));
+        bytes_add(out, "\n", 1);
+    }
+    bytes_add(out, "", 1);
+}
+
+/* The body, up to one byte past the most that is taken. */
+static void read_body(id request, Bytes *out) {
+    id data = msg(request, "HTTPBody");
+    if (data != NULL) {
+        size_t len = (size_t)msg_u64(data, "length");
+        bytes_add(out, msg_ptr(data, "bytes"), len > MAX_BODY ? MAX_BODY + 1 : len);
+        return;
+    }
+    id stream = msg(request, "HTTPBodyStream");
+    if (stream == NULL) {
+        return;
+    }
+    uint8_t *part = malloc(65536);
+    if (part == NULL) {
+        out->failed = true;
+        return;
+    }
+    msg_void_none(stream, "open");
+    while (out->len <= MAX_BODY && !out->failed) {
+        int64_t got = ((int64_t (*)(id, SEL, uint8_t *, uint64_t))objc_msgSend)(
+            stream, sel("read:maxLength:"), part, 65536);
+        if (got <= 0) {
+            out->failed = out->failed || got < 0;
+            break;
+        }
+        bytes_add(out, part, (size_t)got);
+    }
+    msg_void_none(stream, "close");
+    free(part);
+}
+
+/* webView:startURLSchemeTask: */
+static void scheme_start(id self, SEL _cmd, id webview, id task) {
+    (void)_cmd;
+    (void)webview;
+    WindowState *state = delegate_state(self);
+    Request *made = state == NULL ? NULL : calloc(1, sizeof(Request));
+    id asked = msg(task, "request");
+    const char *url = msg_cstr(msg(msg(asked, "URL"), "absoluteString"), "UTF8String");
+    const char *method = msg_cstr(msg(asked, "HTTPMethod"), "UTF8String");
+    Bytes headers = {0};
+    Bytes body = {0};
+    read_headers(asked, &headers);
+    read_body(asked, &body);
+    if (made == NULL || url == NULL || headers.failed || body.failed || body.len > MAX_BODY) {
+        free(made);
+        task_answer(task, body.len > MAX_BODY ? 413 : 500, NULL, NULL, 0);
+    } else {
+        made->window = state;
+        made->task = msg(task, "retain");
+        pthread_mutex_lock(&g_requests_lock);
+        int64_t request = g_next_request;
+        g_next_request += 1;
+        made->id = request;
+        made->next = g_requests;
+        g_requests = made;
+        pthread_mutex_unlock(&g_requests_lock);
+        state->request_run(state->request_ctx, request, method == NULL ? "GET" : method, url,
+                           (const char *)headers.data,
+                           body.data == NULL ? (const uint8_t *)"" : body.data, body.len);
+    }
+    free(headers.data);
+    free(body.data);
+}
+
+/* webView:stopURLSchemeTask: -- using the task after this raises. */
+static void scheme_stop(id self, SEL _cmd, id webview, id task) {
+    (void)self;
+    (void)_cmd;
+    (void)webview;
+    Request *request = request_take(0, (void *)task, NULL);
+    if (request != NULL) {
+        request_free(request);
+    }
+}
+
+static Class scheme_handler_class(void) {
+    static Class made = Nil;
+    if (made == Nil) {
+        made = objc_allocateClassPair((Class)cls("NSObject"), "ShibaWVSchemeHandler", sizeof(void *));
+        class_addMethod(made, sel("webView:startURLSchemeTask:"), (IMP)scheme_start, "v@:@@");
+        class_addMethod(made, sel("webView:stopURLSchemeTask:"), (IMP)scheme_stop, "v@:@@");
+        class_addProtocol(made, objc_getProtocol("WKURLSchemeHandler"));
+        objc_registerClassPair(made);
+    }
+    return made;
+}
+
+/* Forget the window's requests, and let its handler outlive it: WebKit may keep
+ * that a little longer. */
+static void scheme_detach(WindowState *state) {
+    Request *request;
+    while ((request = request_take(0, NULL, state)) != NULL) {
+        request_free(request);
+    }
+    if (state->scheme_handler != NULL) {
+        *(WindowState **)object_getIndexedIvars(state->scheme_handler) = NULL;
+        msg_void_id(state->scheme_handler, "release", (id)0);
+        state->scheme_handler = NULL;
+    }
+}
+
+/* Run `source` before each page's own scripts. */
+static void add_init_script(id configuration, const char *text, bool main_only) {
+    id source = text == NULL || text[0] == '\0' ? (id)0 : nsstring(text);
+    id script = source == NULL ? (id)0 : ((id (*)(id, SEL, id, int64_t, bool))objc_msgSend)(
+        msg(cls("WKUserScript"), "alloc"),
+        sel("initWithSource:injectionTime:forMainFrameOnly:"), source,
+        0 /* WKUserScriptInjectionTimeAtDocumentStart */, main_only);
+    if (script != NULL) {
+        msg_void_id(msg(configuration, "userContentController"), "addUserScript:", script);
+        msg_void_id(script, "release", (id)0);
+    }
+}
+
+/* What a page of the program's own has beside a window's rest. */
+typedef struct Own {
+    const char *init_script;
+    void *ctx;
+    void (*run)(void *, int64_t, const char *, const char *, const char *,
+                const uint8_t *, size_t);
+} Own;
+
 static int64_t window_new(int64_t app, const char *title, int32_t width,
-                          int32_t height, char *err, int32_t err_cap);
+                          int32_t height, const Own *own, char *err,
+                          int32_t err_cap);
 
 int64_t shiba_wv_window_new(int64_t app, const char *title, int32_t width,
                             int32_t height, char *err, int32_t err_cap) {
     id pool = pool_open();
-    int64_t handle = window_new(app, title, width, height, err, err_cap);
+    int64_t handle = window_new(app, title, width, height, NULL, err, err_cap);
+    pool_close(pool);
+    return handle;
+}
+
+int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
+                                int32_t height, const char *init_script,
+                                void *ctx,
+                                void (*on_request)(void *, int64_t, const char *,
+                                                   const char *, const char *,
+                                                   const uint8_t *, size_t),
+                                char *err, int32_t err_cap) {
+    if (on_request == NULL || g_scheme_count == 0) {
+        fail(err, err_cap, "name the schemes first");
+        return 0;
+    }
+    Own own = {init_script, ctx, on_request};
+    id pool = pool_open();
+    int64_t handle = window_new(app, title, width, height, &own, err, err_cap);
     pool_close(pool);
     return handle;
 }
 
 static int64_t window_new(int64_t app, const char *title, int32_t width,
-                          int32_t height, char *err, int32_t err_cap) {
+                          int32_t height, const Own *own, char *err,
+                          int32_t err_cap) {
     AppState *application = app_state(app);
     if (application == NULL || application->application == NULL) {
         fail(err, err_cap, "no application: call App::new first");
@@ -1566,6 +2046,16 @@ static int64_t window_new(int64_t app, const char *title, int32_t width,
     msg_void_bool(window, "setReleasedWhenClosed:", false);
 
     id configuration = msg_id_id(msg(cls("WKWebViewConfiguration"), "alloc"), "init", (id)0);
+    if (own != NULL) {
+        state->request_ctx = own->ctx;
+        state->request_run = own->run;
+        state->scheme_handler = make_delegate(scheme_handler_class(), state);
+        add_init_script(configuration, own->init_script, true);
+        for (int32_t i = 0; i < g_scheme_count; i += 1) {
+            msg_void_id_id(configuration, "setURLSchemeHandler:forURLScheme:",
+                           state->scheme_handler, nsstring(g_schemes[i]));
+        }
+    }
     NSRect bounds = {{0.0, 0.0}, {(double)width, (double)height}};
     /* The drop hooks are methods on the web view subclass itself and read
      * `state` from the instance's indexed ivar, so the instance must be built by
@@ -1589,6 +2079,7 @@ static int64_t window_new(int64_t app, const char *title, int32_t width,
         if (window != NULL) {
             msg_void_id(window, "release", (id)0);
         }
+        scheme_detach(state);
         free(state);
         fail(err, err_cap, "WebKit refused the web view");
         return 0;
@@ -1601,6 +2092,7 @@ static int64_t window_new(int64_t app, const char *title, int32_t width,
     if (slot < 0) {
         msg_void_id(webview, "release", (id)0);
         msg_void_id(window, "release", (id)0);
+        scheme_detach(state);
         free(state);
         fail(err, err_cap,
              "too many windows: free one (drop it) before opening another");
@@ -2016,6 +2508,7 @@ static int32_t window_free(int64_t win) {
     if (state->window != NULL) {
         msg_void_id(state->window, "release", (id)0);
     }
+    scheme_detach(state);
     free(state);
     return 1;
 }
@@ -2377,17 +2870,7 @@ static bool store_id_usable(const uint8_t *id) {
 static void pane_configure(ChildState *state, id configuration,
                            const char *init_script, const uint8_t *store_id,
                            int32_t ephemeral) {
-    if (init_script != NULL && init_script[0] != '\0') {
-        id source = nsstring(init_script);
-        id script = source == NULL ? (id)0 : ((id (*)(id, SEL, id, int64_t, bool))objc_msgSend)(
-            msg(cls("WKUserScript"), "alloc"),
-            sel("initWithSource:injectionTime:forMainFrameOnly:"), source,
-            0 /* WKUserScriptInjectionTimeAtDocumentStart */, false);
-        if (script != NULL) {
-            msg_void_id(msg(configuration, "userContentController"), "addUserScript:", script);
-            msg_void_id(script, "release", (id)0);
-        }
-    }
+    add_init_script(configuration, init_script, false);
     id store = (id)0;
     id klass = cls("WKWebsiteDataStore");
     if (ephemeral) {
@@ -2673,6 +3156,8 @@ extern void _Block_release(const void *block);
 /* One eval or snapshot in flight: exactly one of the two `done`s is set. */
 typedef struct PaneCall {
     int64_t child;
+    /* Instead of a pane. */
+    int64_t window;
     void *ctx;
     void (*eval_done)(void *, int32_t, const char *, int32_t);
     void (*snap_done)(void *, const uint8_t *, int32_t, const char *);
@@ -2723,7 +3208,8 @@ static void block_copy_helper(void *dst, const void *src) {
 static void block_dispose_helper(const void *block) {
     PaneCall *call = ((const ShibaBlock *)block)->call;
     if (!call->answered) {
-        call_fail(call, "the browser pane went away before the call finished");
+        call_fail(call, call->window != 0 ? "the window went away before the call finished"
+                                          : "the browser pane went away before the call finished");
     }
     call_free(call);
 }
@@ -2811,7 +3297,9 @@ static void eval_invoke(ShibaBlock *block, id result, id error) {
         return;
     }
     id pool = pool_open();
-    if (child_state(call->child) == NULL) {
+    if (call->window != 0 && window_state(call->window) == NULL) {
+        call_fail(call, "the window is not open");
+    } else if (call->window == 0 && child_state(call->child) == NULL) {
         call_fail(call, "the browser pane is not open");
     } else if (error != NULL) {
         eval_text(call, 3, msg(error, "localizedDescription"));
@@ -2904,11 +3392,29 @@ static PaneCall *call_new(int64_t child, void *ctx) {
     return call;
 }
 
+static int32_t eval_in(id webview, int64_t child, int64_t window, const char *js, void *ctx,
+                       void (*done)(void *, int32_t, const char *, int32_t));
+
 int32_t shiba_wv_child_eval(int64_t child, const char *js, void *ctx,
                             void (*done)(void *, int32_t kind, const char *text,
                                          int32_t len)) {
     ChildState *state = live_child(child, NULL, 0);
-    if (state == NULL || js == NULL || done == NULL) {
+    return state == NULL ? 0 : eval_in(state->webview, child, 0, js, ctx, done);
+}
+
+int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
+                             void (*done)(void *, int32_t kind, const char *text,
+                                          int32_t len)) {
+    WindowState *state = on_main() ? window_state(win) : NULL;
+    if (state == NULL || state->closed) {
+        return 0;
+    }
+    return eval_in(state->webview, 0, win, js, ctx, done);
+}
+
+static int32_t eval_in(id webview, int64_t child, int64_t window, const char *js, void *ctx,
+                       void (*done)(void *, int32_t, const char *, int32_t)) {
+    if (js == NULL || done == NULL) {
         return 0;
     }
     id pool = pool_open();
@@ -2918,6 +3424,7 @@ int32_t shiba_wv_child_eval(int64_t child, const char *js, void *ctx,
         pool_close(pool);
         return 0;
     }
+    call->window = window;
     call->eval_done = done;
     ShibaBlock *block = block_new(call, (void *)eval_invoke, &g_eval_desc);
     if (block == NULL) {
@@ -2926,7 +3433,7 @@ int32_t shiba_wv_child_eval(int64_t child, const char *js, void *ctx,
         return 0;
     }
     /* No `throws` in WKWebView.h for either send. */
-    msg_void_id_id(state->webview, "evaluateJavaScript:completionHandler:", source, (id)block);
+    msg_void_id_id(webview, "evaluateJavaScript:completionHandler:", source, (id)block);
     _Block_release(block);
     pool_close(pool);
     return 1;
