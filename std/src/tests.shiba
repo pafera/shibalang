@@ -8355,3 +8355,23 @@ impl Display for Sided {
 fn a_formatter_tells_its_alignment() {
     assert_eq(format("{:<} {:>} {:^} {}", Sided {}, Sided {}, Sided {}, Sided {}), "left right center none")
 }
+
+#[test]
+fn cells_give_their_value_away() {
+    let names = RefCell::new(vec!["a"])
+    assert_eq(names.replace(vec!["b"]), vec!["a"])
+    assert_eq(names.take(), vec!["b"])
+    assert(names.borrow().is_empty())
+    assert_eq(Cell::new(3).take(), 3)
+    std::thread::spawn(
+        fn() {
+            LOCAL_NAMES.set(vec![String::from("x")])
+            assert_eq(LOCAL_NAMES.replace(Vec::new()).len(), 1)
+            LOCAL_NAMES.set(vec![String::from("y")])
+            assert(LOCAL_NAMES.take()[0] == "y")
+            assert(LOCAL_NAMES.with_borrow(fn(names) { names.is_empty() }))
+            LOCAL_COUNT.set(5)
+            assert_eq((LOCAL_COUNT.take(), LOCAL_COUNT.get()), (5, 0))
+        },
+    ).join().unwrap()
+}

@@ -333,6 +333,10 @@ impl<T> LocalKey<Cell<T>> where T: Static {
     pub fn replace(&'static self, value: T) -> T {
         self.with(fn(cell) { cell.replace(value) })
     }
+    /// This thread's value, leaving `T::default()` in its place.
+    pub fn take(&'static self) -> T where T: Default {
+        self.with(fn(cell) { cell.take() })
+    }
 }
 
 impl<T> LocalKey<RefCell<T>> where T: Static {
@@ -343,6 +347,18 @@ impl<T> LocalKey<RefCell<T>> where T: Static {
     /// `f` of this thread's value, borrowed mutably.
     pub fn with_borrow_mut<F, R>(&'static self, f: F) -> R where F: FnOnce(&mut T) -> R {
         self.with(fn(cell) { f(&mut *cell.borrow_mut()) })
+    }
+    /// Store `value` for this thread.
+    pub fn set(&'static self, value: T) {
+        let old = self.replace(value)
+    }
+    /// Store `value` for this thread, returning the old one.
+    pub fn replace(&'static self, value: T) -> T {
+        self.with(fn(cell) { cell.replace(value) })
+    }
+    /// This thread's value, leaving `T::default()` in its place.
+    pub fn take(&'static self) -> T where T: Default {
+        self.with(fn(cell) { cell.take() })
     }
 }
 

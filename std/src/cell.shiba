@@ -12,6 +12,7 @@ use std::fmt::Formatter
 use std::hash::Hash
 use std::hash::Hasher
 use std::marker::Copy
+use std::mem
 use std::ops::Deref
 use std::ops::DerefMut
 use std::ops::Drop
@@ -49,6 +50,10 @@ impl<T> Cell<T> {
             ptr::write(target, value)
         }
         old
+    }
+    /// The value, leaving `T::default()` in its place.
+    pub fn take(&self) -> T where T: Default {
+        self.replace(T::default())
     }
     /// The value, taken out of the cell.
     pub fn into_inner(self) -> T {
@@ -183,6 +188,18 @@ impl<T> RefCell<T> {
             return Err(BorrowMutError {})
         }
         Ok(self.borrow_mut())
+    }
+    /// Store `value`, returning the old one, panicking with `P0003` while the
+    /// value is borrowed.
+    #[track_caller]
+    pub fn replace(&self, value: T) -> T {
+        mem::replace(&mut *self.borrow_mut(), value)
+    }
+    /// The value, leaving `T::default()` in its place, panicking with `P0003`
+    /// while it is borrowed.
+    #[track_caller]
+    pub fn take(&self) -> T where T: Default {
+        self.replace(T::default())
     }
     /// The value, taken out of the cell.
     pub fn into_inner(self) -> T {
