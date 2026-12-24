@@ -522,7 +522,7 @@ mod tests {
         for (old, wanted) in [
             (
                 "async fn f(a: A) {\n    tokio::select! {\n        // why\n        _ = a.b(1) => {}\n        x = c() => g(x).await,\n    }\n}\n",
-                "fn f(a: A) {\n    match tokio::select2(|| { Some(a.b(1)) }, || { Some(c()) }) {\n        // why\n        tokio::Select2::A(_) => {}\n        tokio::Select2::B(x) => g(x),\n    }\n}\n",
+                "use tokio::WaitTask;\nfn f(a: A) {\n    match tokio::select2(|| { Some(a.b(1).wait_task()) }, || { Some(c()) }) {\n        // why\n        tokio::Select2::A(_) => {}\n        tokio::Select2::B(x) => g(x),\n    }\n}\n",
             ),
             (
                 "use tokio::select;\nasync fn f(rx: &mut R) {\n    let v = select! {\n        Some((a, B)) = rx.recv(), if a > 1 => a,\n        _ = &mut t => 2,\n    };\n}\n",

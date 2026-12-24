@@ -1,14 +1,19 @@
-//! What a call's name stands for: a function of the project, or one from outside. Every
-//! module, `use`, type and method of the project is in the table, so that nothing is told
-//! by a name alone; what stays open is `Unknown`.
+//! What a call's name stands for: a function of the project, or one from outside. The
+//! modules, `use` lines, types and methods of the project are in the table. What it does
+//! not have, or has twice, is `Unknown`: an item inside a function is only partly in it,
+//! and what a macro makes is not.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
 
-use syn::Type;
+use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
+use syn::visit::{self, Visit};
+use syn::{Expr, Type};
 
+use crate::behaviour::bare;
 use crate::consts::{plain, Place};
 use crate::names::{self, Leaf};
 
@@ -23,6 +28,10 @@ pub struct Function {
     pub at: Place,
     /// The type or trait it is a method of.
     pub owner: Option<Key>,
+    /// Whether a bound of it is `Fn(..) -> F` for a type parameter or a future `F`.
+    pub takes_makers: bool,
+    /// Its type parameters, and those of its `impl`.
+    params: BTreeSet<String>,
 }
 
 /// What a call calls.
@@ -57,7 +66,7 @@ enum Full {
 }
 
 /// Rust has a function and a type of one name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Want {
     Value,
     Type,
@@ -66,6 +75,7 @@ enum Want {
 #[derive(Default)]
 struct Kept {
     fields: BTreeMap<String, Type>,
+    params: BTreeSet<String>,
     alias: Option<Type>,
 }
 
@@ -76,12 +86,16 @@ pub struct Module {
     types: BTreeMap<String, Kept>,
     /// Constants, and the modules of a block.
     others: BTreeSet<String>,
-    uses: Vec<Leaf>,
+    /// Each with whether it is `pub`.
+    uses: Vec<(Leaf, bool)>,
+    /// What is not `pub`.
+    private: BTreeSet<(Want, String)>,
 }
 
 struct Impl {
     at: Place,
     ty: Type,
+    params: BTreeSet<String>,
     of: Option<Vec<String>>,
     methods: Vec<(String, Function)>,
 }
@@ -92,7 +106,16 @@ struct Members {
     /// From the `impl`s of traits.
     given: BTreeMap<String, Rc<Function>>,
     traits: Vec<Key>,
+    /// The methods that a reference or a pointer to it has of its own.
+    pointer: BTreeSet<String>,
 }
+
+/// The members of each type and trait, and the methods that any type may have.
+type AllMembers = (HashMap<Key, Members>, BTreeSet<String>);
+
+/// A module, a name there, what is wanted, whether a path starts with it, and whether
+/// private names count.
+type Asked = (Place, String, Want, bool, bool);
 
 #[derive(Default)]
 pub struct Calls {
@@ -102,13 +125,52 @@ pub struct Calls {
     externs: HashMap<usize, BTreeMap<String, usize>>,
     /// The names of the crates from outside.
     heads: BTreeSet<String>,
-    members: RefCell<Option<Rc<HashMap<Key, Members>>>>,
+    /// The methods of the `impl`s inside functions and of macros.
+    loose: BTreeSet<String>,
+    members: RefCell<Option<Rc<AllMembers>>>,
+    known: RefCell<HashMap<Asked, Full>>,
     /// The lookups under way, so that globs in a circle end.
     busy: RefCell<Vec<(Place, String, Want)>>,
     steps: Cell<usize>,
 }
 
-fn function(signature: &syn::Signature, at: &Place) -> Function {
+fn params(generics: &syn::Generics) -> BTreeSet<String> {
+    (generics.type_params())
+        .map(|param| plain(&param.ident))
+        .collect()
+}
+
+fn takes_makers(signature: &syn::Signature) -> bool {
+    struct Makers<'a>(&'a BTreeSet<String>, bool);
+    impl<'ast> Visit<'ast> for Makers<'_> {
+        fn visit_parenthesized_generic_arguments(
+            &mut self,
+            given: &'ast syn::ParenthesizedGenericArguments,
+        ) {
+            if let syn::ReturnType::Type(_, ty) = &given.output {
+                let future = ty.to_token_stream().to_string().contains("Future");
+                self.1 |= future || is_any(ty, self.0);
+            }
+        }
+    }
+    let params = (signature.generics.type_params())
+        .filter(|param| {
+            let bounds = param.bounds.to_token_stream().to_string();
+            let rules = signature
+                .generics
+                .where_clause
+                .to_token_stream()
+                .to_string();
+            bounds.contains("Future") || rules.contains(&format!("{} : Future", param.ident))
+        })
+        .map(|param| plain(&param.ident))
+        .collect();
+    let mut found = Makers(&params, false);
+    found.visit_signature(signature);
+    found.1
+}
+
+fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) -> Function {
     Function {
         waits: Some(signature.asyncness.is_some()),
         output: match &signature.output {
@@ -117,6 +179,8 @@ fn function(signature: &syn::Signature, at: &Place) -> Function {
         },
         at: at.clone(),
         owner: None,
+        takes_makers: takes_makers(signature),
+        params: &params(&signature.generics) | outer,
     }
 }
 
@@ -125,6 +189,10 @@ fn put(all: &mut BTreeMap<String, Rc<Function>>, name: String, mut new: Function
     if let Some(old) = all.get(&name) {
         if old.waits != new.waits {
             new.waits = None;
+        }
+        let text = |of: &Function| of.output.to_token_stream().to_string();
+        if text(old) != text(&new) {
+            new.output = None;
         }
     }
     all.insert(name, Rc::new(new));
@@ -137,19 +205,83 @@ fn parts(path: &syn::Path) -> Vec<String> {
         .collect()
 }
 
+fn seen(item: &syn::Item) -> Option<(&syn::Visibility, Want, &syn::Ident)> {
+    Some(match item {
+        syn::Item::Fn(item) => (&item.vis, Want::Value, &item.sig.ident),
+        syn::Item::Const(item) => (&item.vis, Want::Value, &item.ident),
+        syn::Item::Static(item) => (&item.vis, Want::Value, &item.ident),
+        syn::Item::Mod(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Struct(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Type(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Enum(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Union(item) => (&item.vis, Want::Type, &item.ident),
+        syn::Item::Trait(item) => (&item.vis, Want::Type, &item.ident),
+        _ => return None,
+    })
+}
+
+/// The methods the table does not hold: of `impl`s inside functions, and of macros.
+struct Loose<'a>(&'a mut BTreeSet<String>, usize);
+
+impl Loose<'_> {
+    fn tokens(&mut self, tokens: TokenStream) {
+        let mut function = false;
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Ident(name) if function => {
+                    self.0.insert(plain(&name));
+                    function = false;
+                }
+                TokenTree::Ident(name) => function = name == "fn",
+                _ => function = false,
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Loose<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.1 += 1;
+        visit::visit_block(self, block);
+        self.1 -= 1;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if self.1 > 0 {
+            self.0.insert(plain(&item.sig.ident));
+        }
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        self.tokens(item.mac.tokens.clone());
+    }
+}
+
 /// The items of a module or a block, without what is inside them.
 pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block: bool) -> Module {
     let mut found = Module::default();
+    let none = BTreeSet::new();
     for item in items {
         let mut kept = Kept::default();
+        if let Some((vis, want, name)) = seen(item) {
+            if matches!(vis, syn::Visibility::Inherited) {
+                found.private.insert((want, plain(name)));
+            }
+        }
         let name = match item {
             syn::Item::Fn(item) => {
                 let name = plain(&item.sig.ident);
-                put(&mut found.functions, name, function(&item.sig, at));
+                put(&mut found.functions, name, function(&item.sig, at, &none));
                 continue;
             }
             syn::Item::Use(item) => {
-                names::flatten(&item.tree, &mut Vec::new(), &mut found.uses);
+                let mut leaves = Vec::new();
+                names::flatten(&item.tree, &mut Vec::new(), &mut leaves);
+                let public = !matches!(item.vis, syn::Visibility::Inherited);
+                let leaves = leaves.into_iter().map(|leaf| (leaf, public));
+                found.uses.extend(leaves);
                 continue;
             }
             syn::Item::Const(item) => {
@@ -167,6 +299,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
                 continue;
             }
             syn::Item::Struct(item) => {
+                kept.params = params(&item.generics);
                 for field in &item.fields {
                     if let Some(name) = &field.ident {
                         kept.fields.insert(plain(name), field.ty.clone());
@@ -176,6 +309,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
             }
             syn::Item::Type(item) => {
                 kept.alias = Some((*item.ty).clone());
+                kept.params = params(&item.generics);
                 &item.ident
             }
             syn::Item::Enum(item) => &item.ident,
@@ -198,6 +332,36 @@ fn has_functions(path: &[String]) -> bool {
 fn joined(mut path: Vec<String>, name: &str) -> Vec<String> {
     path.push(name.to_string());
     path
+}
+
+/// Whether `ty` is a reference or a pointer to another.
+fn points(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(_) => true,
+        Type::Paren(ty) => points(&ty.elem),
+        Type::Group(ty) => points(&ty.elem),
+        Type::Path(path) => {
+            let last = path.path.segments.last();
+            last.is_some_and(|last| is_pointer(last) && first_type(last).is_some())
+        }
+        _ => false,
+    }
+}
+
+fn is_pointer(part: &syn::PathSegment) -> bool {
+    ["Arc", "Rc", "Box"].iter().any(|name| part.ident == name)
+}
+
+/// Whether `ty`, or what it points to, is one of `params`.
+fn is_any(ty: &Type, params: &BTreeSet<String>) -> bool {
+    match ty {
+        Type::Reference(ty) => is_any(&ty.elem, params),
+        Type::Path(path) => match path.path.segments.last() {
+            Some(last) if is_pointer(last) => first_type(last).is_some_and(|ty| is_any(ty, params)),
+            _ => (path.path.get_ident()).is_some_and(|name| params.contains(&plain(name))),
+        },
+        _ => false,
+    }
 }
 
 /// The one thing in `all`; `Missing` for none.
@@ -227,9 +391,13 @@ impl Calls {
             module.types.extend(old.types);
             module.others.extend(old.others);
             module.uses.extend(old.uses);
+            module.private.extend(old.private);
         }
         self.modules.insert(at.clone(), module);
         for item in items {
+            if !matches!(item, syn::Item::Mod(_)) {
+                Loose(&mut self.loose, 0).visit_item(item);
+            }
             match item {
                 syn::Item::Mod(syn::ItemMod {
                     ident,
@@ -240,10 +408,11 @@ impl Calls {
                     self.add(items, &inner);
                 }
                 syn::Item::Impl(item) => {
+                    let outer = params(&item.generics);
                     let methods = (item.items.iter())
                         .filter_map(|inner| match inner {
                             syn::ImplItem::Fn(inner) => {
-                                Some((plain(&inner.sig.ident), function(&inner.sig, at)))
+                                Some((plain(&inner.sig.ident), function(&inner.sig, at, &outer)))
                             }
                             _ => None,
                         })
@@ -251,15 +420,17 @@ impl Calls {
                     self.impls.push(Impl {
                         at: at.clone(),
                         ty: (*item.self_ty).clone(),
+                        params: outer,
                         of: item.trait_.as_ref().map(|(path, _)| parts(path)),
                         methods,
                     });
                 }
                 syn::Item::Trait(item) => {
+                    let outer = params(&item.generics);
                     let methods = (item.items.iter())
                         .filter_map(|inner| match inner {
                             syn::TraitItem::Fn(inner) => {
-                                Some((plain(&inner.sig.ident), function(&inner.sig, at)))
+                                Some((plain(&inner.sig.ident), function(&inner.sig, at, &outer)))
                             }
                             _ => None,
                         })
@@ -268,6 +439,7 @@ impl Calls {
                     self.impls.push(Impl {
                         at: at.clone(),
                         ty: syn::parse_quote!(#name),
+                        params: BTreeSet::new(),
                         of: None,
                         methods,
                     });
@@ -286,29 +458,59 @@ impl Calls {
         self.heads.extend(names);
     }
 
-    /// What `name` stands for in the module `at`. `first`: a path starts with it.
-    fn look(&self, at: &Place, name: &str, want: Want, first: bool, depth: usize) -> Full {
+    /// What `name` stands for in the module `at`. `first`: a path starts with it. `from`:
+    /// the module whose `use at::*` asks, which does not see every private name.
+    fn look(
+        &self,
+        at: &Place,
+        name: &str,
+        want: Want,
+        first: bool,
+        from: Option<&Place>,
+        depth: usize,
+    ) -> Full {
         let key = (at.clone(), name.to_string(), want);
         if self.busy.borrow().contains(&key) {
             return Full::Missing;
+        }
+        let all = from.is_none_or(|from| from.0 == at.0 && from.1.starts_with(&at.1));
+        // What is found inside a circle of globs is not the whole of it.
+        let whole = self.busy.borrow().is_empty();
+        let asked = (at.clone(), name.to_string(), want, first, all);
+        if let Some(known) = self.known.borrow().get(&asked) {
+            return known.clone();
         }
         self.steps.set(self.steps.get() + 1);
         if depth > 32 || self.steps.get() > 20_000 {
             return Full::Unknown;
         }
         self.busy.borrow_mut().push(key);
-        let found = self.search(at, name, want, first, depth);
+        let found = self.search(at, name, want, (first, all), depth);
         self.busy.borrow_mut().pop();
+        if whole {
+            self.known.borrow_mut().insert(asked, found.clone());
+        }
         found
     }
 
-    fn search(&self, at: &Place, name: &str, want: Want, first: bool, depth: usize) -> Full {
+    fn search(
+        &self,
+        at: &Place,
+        name: &str,
+        want: Want,
+        (first, all): (bool, bool),
+        depth: usize,
+    ) -> Full {
         let Some(module) = self.modules.get(at) else {
             return Full::Unknown;
         };
         let mut found = Vec::new();
+        let shown = all || !module.private.contains(&(want, name.to_string()));
+        let uses =
+            || (module.uses.iter()).filter_map(|(leaf, public)| (all || *public).then_some(leaf));
         let item = || Full::Item((at.clone(), name.to_string()));
         match want {
+            _ if !shown => {}
             Want::Value => {
                 if module.functions.contains_key(name) || module.others.contains(name) {
                     found.push(item());
@@ -324,7 +526,7 @@ impl Calls {
                 }
             }
         }
-        for leaf in module.uses.iter().filter(|leaf| !leaf.glob) {
+        for leaf in uses().filter(|leaf| !leaf.glob) {
             if leaf.local() == name {
                 found.push(match leaf.path.as_slice() {
                     // `use tokio;`
@@ -345,10 +547,10 @@ impl Calls {
         }
         let mut found = Vec::new();
         let mut outside = Vec::new();
-        for leaf in module.uses.iter().filter(|leaf| leaf.glob) {
+        for leaf in uses().filter(|leaf| leaf.glob) {
             match self.full(at, &leaf.path, Want::Type, depth + 1) {
                 Full::Module(inner) if inner != *at => {
-                    found.push(self.look(&inner, name, want, false, depth + 1));
+                    found.push(self.look(&inner, name, want, false, Some(at), depth + 1));
                 }
                 Full::Outside(path) if has_functions(&path) => {
                     outside.push(Full::Outside(joined(path, name)));
@@ -390,8 +592,8 @@ impl Calls {
             "crate" => Full::Module((at.0, Vec::new())),
             "self" => Full::Module(at.clone()),
             "super" => up(at),
-            _ if rest.is_empty() => self.look(at, head, want, true, depth),
-            _ => match self.look(at, head, Want::Type, true, depth) {
+            _ if rest.is_empty() => self.look(at, head, want, true, None, depth),
+            _ => match self.look(at, head, Want::Type, true, None, depth) {
                 // Only a crate can be left.
                 Full::Missing if !head.starts_with(char::is_uppercase) => {
                     Full::Outside(vec![head.clone()])
@@ -415,7 +617,7 @@ impl Calls {
                 }
                 Full::Module(place) => {
                     let want = if last { want } else { Want::Type };
-                    match self.look(&place, name, want, false, depth + 1) {
+                    match self.look(&place, name, want, false, None, depth + 1) {
                         Full::Missing if last => Full::Missing,
                         Full::Missing => Full::Unknown,
                         found => found,
@@ -440,8 +642,13 @@ impl Calls {
         let kept = (self.modules.get(&key.0)).and_then(|module| module.types.get(&key.1));
         match kept {
             Some(Kept {
-                alias: Some(ty), ..
+                alias: Some(ty),
+                params,
+                ..
             }) if depth < 32 => self.ty(ty, None, &|path| {
+                if is_param(path, params) {
+                    return Full::Unknown;
+                }
                 self.full(&key.0, path, Want::Type, depth + 1)
             }),
             Some(Kept { alias: None, .. }) => Ty::Own(key.clone()),
@@ -474,11 +681,7 @@ impl Calls {
         let Some(last) = path.segments.last() else {
             return Ty::Unknown;
         };
-        let inner = first_type(last).filter(|_| {
-            ["Arc", "Rc", "Box"]
-                .iter()
-                .any(|pointer| last.ident == pointer)
-        });
+        let inner = first_type(last).filter(|_| is_pointer(last));
         match (find(&names), inner) {
             (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, find),
             (Full::Item(key), _) => self.alias(&key, 0),
@@ -492,18 +695,32 @@ impl Calls {
         }
     }
 
-    fn members(&self) -> Rc<HashMap<Key, Members>> {
+    fn members(&self) -> Rc<AllMembers> {
         if let Some(known) = &*self.members.borrow() {
             return known.clone();
         }
         let mut all: HashMap<Key, Members> = HashMap::new();
+        let mut any = self.loose.clone();
         for item in &self.impls {
             self.steps.set(0);
-            let find = |path: &[String]| self.full(&item.at, path, Want::Type, 0);
+            let names = || item.methods.iter().map(|(name, _)| name.clone());
+            let find = |path: &[String]| {
+                if is_param(path, &item.params) {
+                    return Full::Unknown;
+                }
+                self.full(&item.at, path, Want::Type, 0)
+            };
             let Ty::Own(key) = self.ty(&item.ty, None, &find) else {
+                if is_any(&item.ty, &item.params) {
+                    any.extend(names());
+                }
                 continue;
             };
             let members = all.entry(key.clone()).or_default();
+            if points(&item.ty) {
+                members.pointer.extend(names());
+                continue;
+            }
             if let Some(Full::Item(of)) = item.of.as_deref().map(find) {
                 members.traits.push(of);
             }
@@ -521,41 +738,69 @@ impl Calls {
                 put(to, name.clone(), function);
             }
         }
-        let all = Rc::new(all);
+        let all = Rc::new((all, any));
         *self.members.borrow_mut() = Some(all.clone());
         all
     }
 
-    /// The method `name` of a type or a trait of the project.
+    /// Whether some type may have a method `name` that the table does not show.
+    pub fn is_loose(&self, name: &str) -> bool {
+        self.members().1.contains(name)
+    }
+
+    /// The method `name` of a type or a trait of the project. `Unknown` when two differ:
+    /// which one is called depends on more than the name.
     pub fn method(&self, key: &Key, name: &str) -> Called {
-        let all = self.members();
+        let known = self.members();
+        let (all, any) = &*known;
         let Some(members) = all.get(key) else {
             return Called::Unknown;
         };
-        if let Some(found) = members.own.get(name).or_else(|| members.given.get(name)) {
-            return Called::Own(found.clone());
+        if any.contains(name) || members.pointer.contains(name) {
+            return Called::Unknown;
         }
-        let mut provided = (members.traits.iter())
-            .filter_map(|key| all.get(key)?.own.get(name))
-            .cloned();
-        match (provided.next(), provided.next()) {
+        let mut found: Vec<Rc<Function>> = members.own.get(name).cloned().into_iter().collect();
+        if let Some(given) = members.given.get(name) {
+            found.push(given.clone());
+        } else {
+            let provided = (members.traits.iter()).filter_map(|key| all.get(key)?.own.get(name));
             // `Self` is the type here.
-            (Some(found), None) => Called::Own(Rc::new(Function {
-                owner: Some(key.clone()),
-                ..(*found).clone()
-            })),
+            found.extend(provided.map(|found| {
+                Rc::new(Function {
+                    owner: Some(key.clone()),
+                    ..(**found).clone()
+                })
+            }));
+        }
+        match found.split_first() {
+            Some((first, rest))
+                if rest.is_empty() || found.iter().all(|one| one.waits == Some(true)) =>
+            {
+                Called::Own(Rc::new(Function {
+                    output: first.output.clone().filter(|_| rest.is_empty()),
+                    ..(**first).clone()
+                }))
+            }
             _ => Called::Unknown,
         }
     }
 
-    fn field(&self, key: &Key, name: &str) -> Option<&Type> {
-        self.modules
-            .get(&key.0)?
-            .types
-            .get(&key.1)?
-            .fields
-            .get(name)
+    fn field(&self, key: &Key, name: &str) -> Option<(&Type, &BTreeSet<String>)> {
+        let kept = self.modules.get(&key.0)?.types.get(&key.1)?;
+        Some((kept.fields.get(name)?, &kept.params))
     }
+}
+
+fn is_param(path: &[String], params: &BTreeSet<String>) -> bool {
+    path.first().is_some_and(|head| params.contains(head))
+}
+
+/// The type of a local name, if there is one.
+pub type Locals<'l> = &'l dyn Fn(&str) -> Option<Ty>;
+
+/// `name.name(..)`
+pub fn is_method(call: &syn::ExprMethodCall, name: &str) -> bool {
+    call.method == name
 }
 
 /// `T` of `Name<T, ..>`.
@@ -577,6 +822,8 @@ pub struct Here<'a> {
     pub blocks: Vec<Module>,
     /// What `Self` is, if the project defines it.
     pub owner: Option<Key>,
+    /// The type parameters in scope.
+    pub params: BTreeSet<String>,
     /// In an integration test, its module's name and the library's crate root: its text says
     /// `crate::name` for itself and `crate` for the library.
     pub test: Option<(String, usize)>,
@@ -589,6 +836,7 @@ impl<'a> Here<'a> {
             at,
             blocks: Vec::new(),
             owner: None,
+            params: BTreeSet::new(),
             test: None,
         }
     }
@@ -610,6 +858,40 @@ impl<'a> Here<'a> {
             _ => None,
         });
         self.blocks.push(gather(items, &self.at, true));
+    }
+
+    /// Bring in type parameters; the caller puts the old set back.
+    pub fn generics(&mut self, generics: &syn::Generics) -> BTreeSet<String> {
+        let all = &self.params | &params(generics);
+        std::mem::replace(&mut self.params, all)
+    }
+
+    /// Whether a block has `name`, other than by `leaf` itself.
+    fn in_block(&self, name: &str, leaf: &Leaf) -> bool {
+        self.blocks.iter().any(|block| {
+            block.functions.contains_key(name)
+                || block.types.contains_key(name)
+                || block.others.contains(name)
+                || (block.uses.iter())
+                    .any(|(other, _)| other != leaf && !other.glob && other.local() == name)
+        })
+    }
+
+    /// What the path of a block's `use` leads to, and `rest` from there.
+    fn used(&self, leaf: &Leaf, rest: &[String], want: Want) -> Full {
+        // The variants of an enum are no functions.
+        if leaf.glob && !has_functions(&leaf.path) {
+            return Full::Missing;
+        }
+        // `use inner::f;` of a block's own `mod inner`.
+        if leaf
+            .path
+            .first()
+            .is_some_and(|head| self.in_block(head, leaf))
+        {
+            return Full::Unknown;
+        }
+        self.from(&[&leaf.path, rest].concat(), want)
     }
 
     /// The type an `impl` is for.
@@ -647,6 +929,9 @@ impl<'a> Here<'a> {
             return Full::Unknown;
         };
         let first = if rest.is_empty() { want } else { Want::Type };
+        if first == Want::Type && self.params.contains(head) {
+            return Full::Unknown;
+        }
         let mut maybe = Vec::new();
         for block in self.blocks.iter().rev() {
             let own = match first {
@@ -656,27 +941,38 @@ impl<'a> Here<'a> {
             if own {
                 return Full::Unknown;
             }
-            let explicit = block.uses.iter().filter(|leaf| !leaf.glob);
-            let found = explicit
+            let uses = |glob: bool| {
+                (block.uses.iter())
+                    .map(|(leaf, _)| leaf)
+                    .filter(move |leaf| leaf.glob == glob)
+            };
+            let found = uses(false)
                 .filter(|leaf| leaf.local() == head)
-                .map(|leaf| self.from(&[&leaf.path, rest].concat(), want))
+                .map(|leaf| self.used(leaf, rest, want))
                 .collect();
             match only(found) {
                 Full::Missing => {}
                 found => return found,
             }
-            for leaf in block.uses.iter().filter(|leaf| leaf.glob) {
-                let at = match self.from(&leaf.path, Want::Type) {
-                    Full::Module(place) => self.calls.look(&place, head, first, false, 0),
+            let mut found = Vec::new();
+            for leaf in uses(true) {
+                match self.used(leaf, &[], Want::Type) {
+                    Full::Module(place) => {
+                        found.push(
+                            self.calls
+                                .look(&place, head, first, false, Some(&self.at), 0),
+                        );
+                    }
                     Full::Outside(path) if rest.is_empty() && has_functions(&path) => {
                         maybe.push(Full::Outside(joined(path, head)));
-                        continue;
                     }
-                    _ => continue,
-                };
-                if at != Full::Missing {
-                    return self.calls.follow(at, rest, want, 0);
+                    Full::Unknown => maybe.push(Full::Unknown),
+                    _ => {}
                 }
+            }
+            match only(found) {
+                Full::Missing => {}
+                found => return self.calls.follow(found, rest, want, 0),
             }
         }
         match self.from(path, want) {
@@ -698,14 +994,20 @@ impl<'a> Here<'a> {
     pub fn output(&self, function: &Function, ty: &Type) -> Ty {
         self.calls.steps.set(0);
         self.calls.ty(ty, function.owner.as_ref(), &|path| {
+            if is_param(path, &function.params) {
+                return Full::Unknown;
+            }
             self.calls.full(&function.at, path, Want::Type, 0)
         })
     }
 
     pub fn field(&self, key: &Key, name: &str) -> Ty {
         self.calls.steps.set(0);
-        self.calls.field(key, name).map_or(Ty::Unknown, |ty| {
+        (self.calls.field(key, name)).map_or(Ty::Unknown, |(ty, params)| {
             self.calls.ty(ty, Some(key), &|path| {
+                if is_param(path, params) {
+                    return Full::Unknown;
+                }
                 self.calls.full(&key.0, path, Want::Type, 0)
             })
         })
@@ -737,7 +1039,7 @@ impl<'a> Here<'a> {
                 if let Some(found) = block.functions.get(name) {
                     return Called::Own(found.clone());
                 }
-                if (block.uses.iter()).any(|leaf| leaf.glob || leaf.local() == name) {
+                if (block.uses.iter()).any(|(leaf, _)| leaf.glob || leaf.local() == name) {
                     break;
                 }
             }
@@ -752,6 +1054,92 @@ impl<'a> Here<'a> {
         }
     }
 
+    /// What `call` calls. A local is `Unknown`.
+    pub fn call(&self, call: &Expr, locals: Locals<'_>) -> Called {
+        match call {
+            Expr::Call(call) => match bare(&call.func) {
+                Expr::Path(path) => {
+                    let local = path.path.get_ident().filter(|_| path.qself.is_none());
+                    if local.is_some_and(|name| locals(&name.to_string()).is_some()) {
+                        return Called::Unknown;
+                    }
+                    self.called(path.qself.as_ref(), &path.path)
+                }
+                _ => Called::Unknown,
+            },
+            Expr::MethodCall(call) => {
+                let of = self.type_of(&call.receiver, locals);
+                self.method(&of, &plain(&call.method))
+            }
+            _ => Called::Unknown,
+        }
+    }
+
+    /// The function of the project whose result `expr` is, and the type of that.
+    fn result(
+        &self,
+        expr: &Expr,
+        waited: bool,
+        locals: Locals<'_>,
+    ) -> Option<(Rc<Function>, Type)> {
+        let unwrapped = match bare(expr) {
+            Expr::Try(inner) => &inner.expr,
+            Expr::MethodCall(call) if is_method(call, "unwrap") || is_method(call, "expect") => {
+                &call.receiver
+            }
+            Expr::Await(wait) => return self.result(&wait.base, true, locals),
+            call => {
+                let Called::Own(function) = self.call(call, locals) else {
+                    return None;
+                };
+                let output = function.output.clone()?;
+                return (function.waits == Some(waited)).then_some((function, output));
+            }
+        };
+        let (function, whole) = self.result(unwrapped, false, locals)?;
+        let Type::Path(path) = &whole else {
+            return None;
+        };
+        let last = path.path.segments.last()?;
+        let syn::PathArguments::AngleBracketed(given) = &last.arguments else {
+            return None;
+        };
+        let known = last.ident == "Result" || last.ident == "Option";
+        match given.args.first() {
+            Some(syn::GenericArgument::Type(ty)) if known => Some((function, ty.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn type_of(&self, expr: &Expr, locals: Locals<'_>) -> Ty {
+        match bare(expr) {
+            Expr::Path(path) if path.path.is_ident("self") => {
+                self.owner.clone().map_or(Ty::Unknown, Ty::Own)
+            }
+            Expr::Path(path) => {
+                let local = path
+                    .path
+                    .get_ident()
+                    .and_then(|name| locals(&name.to_string()));
+                local.unwrap_or_else(|| self.unit(&path.path))
+            }
+            Expr::Struct(made) => self.unit(&made.path),
+            Expr::Reference(inner) => self.type_of(&inner.expr, locals),
+            Expr::Field(field) => match (self.type_of(&field.base, locals), &field.member) {
+                (Ty::Own(key), syn::Member::Named(name)) => self.field(&key, &plain(name)),
+                _ => Ty::Unknown,
+            },
+            Expr::MethodCall(call) if is_method(call, "clone") => {
+                self.type_of(&call.receiver, locals)
+            }
+            Expr::Call(call) if points_to(&call.func) && call.args.len() == 1 => {
+                self.type_of(&call.args[0], locals)
+            }
+            _ => (self.result(expr, false, locals))
+                .map_or(Ty::Unknown, |(function, ty)| self.output(&function, &ty)),
+        }
+    }
+
     /// The type or trait `path` names, for a value that is written as one: `Unit`.
     pub fn unit(&self, path: &syn::Path) -> Ty {
         let names = parts(path);
@@ -763,4 +1151,13 @@ impl<'a> Here<'a> {
             _ => Ty::Unknown,
         }
     }
+}
+
+/// `Arc::new` and its like.
+fn points_to(func: &Expr) -> bool {
+    let Expr::Path(path) = func else {
+        return false;
+    };
+    let parts: Vec<_> = path.path.segments.iter().collect();
+    matches!(parts.as_slice(), [.., head, name] if is_pointer(head) && (name.ident == "new" || name.ident == "clone"))
 }
