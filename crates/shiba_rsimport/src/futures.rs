@@ -1279,6 +1279,11 @@ impl Futures<'_> {
     /// Whether the closure for `made`, a future, may own something that its work only borrows.
     fn owns(&self, made: &Expr) -> bool {
         let last = tail(made);
+        // It is a `once` already.
+        if matches!(last, Expr::Call(call) if call.func.to_token_stream().to_string() == "Box :: pin")
+        {
+            return false;
+        }
         // What a block gives may own what the block made.
         if !std::ptr::eq(last, made) {
             return true;
@@ -2126,6 +2131,8 @@ mod tests {
             ("let row = |q| async move { q };\n    let a = row(1);\n    a.await;",
              "let row = |q| move || { q };\n    let a = row(1);\n    tokio::once(a)();"),
             ("let a = live().stop(1);\n    a.await;", "let a = { let (a0, a1) = (live(), 1); move || a0.stop(a1) };\n    tokio::once(a)();"),
+            ("let a = { b(); Box::pin(async { 1 }) };\n    a.await;",
+             "let a = { b(); Box::new(tokio::once(|| { 1 })) };\n    a();"),
             ("let a = async { g().await? }.await;", "let a = (|| { g()? })();"),
             ("let row = |q| {\n        let q = q.a();\n        async move { q }\n    };\n    row(1).await;",
              "let row = |q| {\n        let q = q.a();\n        move || { q }\n    };\n    tokio::once(row(1))();"),
