@@ -709,6 +709,31 @@ fn match_patterns() {
     assert!(matches!(arms[7].pat.kind, PatKind::Wild));
 }
 
+/// Applied one after another, the fixes group a chain as Rust does.
+#[test]
+fn mixed_bitwise_operators_are_grouped_by_precedence() {
+    for (chain, want) in [
+        ("a | b << 8 | c << 16", "a | (b << 8) | (c << 16)"),
+        ("a ^ b & c", "a ^ (b & c)"),
+        ("a & b | c", "(a & b) | c"),
+        ("a | b ^ c & d << e", "a | (b ^ (c & (d << e)))"),
+        ("a << b >> c", "(a << b) >> c"),
+    ] {
+        let mut text = format!("fn f() {{\n    let v = {chain}\n}}\n");
+        for _ in 0..8 {
+            let (_, sink) = parse(&text);
+            let Some(fix) = (sink.diagnostics().iter())
+                .find(|diagnostic| diagnostic.code == codes::E0310)
+                .and_then(|diagnostic| diagnostic.certain_fix())
+            else {
+                break;
+            };
+            text.replace_range(fix.span.lo as usize..fix.span.hi as usize, &fix.text);
+        }
+        assert_eq!(text, format!("fn f() {{\n    let v = {want}\n}}\n"));
+    }
+}
+
 #[test]
 fn match_guard() {
     let arms = match_arms(
