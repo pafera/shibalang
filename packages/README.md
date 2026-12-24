@@ -84,6 +84,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
+| [`rs_tracing`](rs_tracing/README.md) | events and levels, as `tracing` 0.1 |
+| [`rs_tracing_subscriber`](rs_tracing_subscriber/README.md) | events as text, as `tracing-subscriber` 0.3 |
 | [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
 
 ## Working on a package

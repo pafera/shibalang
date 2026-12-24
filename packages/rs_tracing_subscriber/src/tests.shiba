@@ -1,0 +1,81 @@
+use std::io::Write
+use std::sync::Mutex
+
+use rs_tracing::Event
+use rs_tracing::Level
+
+use pkg::EnvFilter
+use pkg::fmt::writer::MakeWriterExt
+
+static LINES: Mutex<Vec<u8>> = Mutex::new(Vec::new())
+
+struct Kept {}
+
+impl Write for &Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, std::io::Error> {
+        LINES.lock().extend_from_slice(bytes)
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> Result<(), std::io::Error> {
+        Ok(())
+    }
+}
+
+static KEPT: Kept = Kept {}
+
+#[test]
+fn the_longest_matching_directive_decides() {
+    let filter = EnvFilter::new("warn,app=info,app::db=trace,noisy=off")
+    assert(filter.passes(Level::WARN, "other") && !filter.passes(Level::INFO, "other"))
+    assert(filter.passes(Level::INFO, "app::ui") && !filter.passes(Level::DEBUG, "app::ui"))
+    assert(filter.passes(Level::TRACE, "app::db::pool"))
+    assert(!filter.passes(Level::ERROR, "noisy"))
+    let empty = EnvFilter::new("")
+    assert(empty.passes(Level::ERROR, "x") && !empty.passes(Level::WARN, "x"))
+    let named = EnvFilter::new("app")
+    assert(named.passes(Level::TRACE, "app") && !named.passes(Level::ERROR, "other"))
+    assert(EnvFilter::try_new("app=loud").is_err() && EnvFilter::try_new("[span]=info").is_err())
+}
+
+#[test]
+fn a_line_reads_as_tracings_does() {
+    let fields = [("error", String::from("no file")), ("sql", rs_tracing::value("a \"b\""))]
+    let event = Event {
+        level: Level::WARN,
+        target: "app::db",
+        message: "slow",
+        fields: &fields,
+    }
+    let plain = pkg::fmt().with_ansi(false)
+    assert_eq(
+        plain.line(&event, "T").as_str(),
+        "T  WARN app::db: slow error=no file sql=\"a \\\"b\\\"\"\n",
+    )
+    let short = pkg::fmt().with_ansi(false).without_time().with_target(false)
+    let bare = Event {
+        level: Level::ERROR,
+        target: "app",
+        message: "",
+        fields: &fields[..1],
+    }
+    assert_eq(short.line(&bare, "T").as_str(), "ERROR error=no file\n")
+    assert(pkg::fmt().with_ansi(true).line(&bare, "T").contains("\u{1b}[31mERROR\u{1b}[0m"))
+}
+
+#[test]
+fn events_reach_every_writer_once_installed() {
+    assert(!rs_tracing::enabled(Level::ERROR, "app"))
+    let to_kept = move fn() { &KEPT }
+    pkg::fmt().with_env_filter("info").with_ansi(false).with_writer(
+        std::io::sink.and(to_kept),
+    ).try_init().unwrap()
+    assert(rs_tracing::enabled(Level::INFO, "app") && !rs_tracing::enabled(Level::DEBUG, "app"))
+    rs_tracing::event(Level::INFO, "app", "ready", &[("port", rs_tracing::value(&80))])
+    rs_tracing::event(Level::DEBUG, "app", "hidden", &[])
+    let text = String::from_utf8(LINES.lock().clone()).unwrap()
+    assert(text.ends_with("Z  INFO app: ready port=80\n"), text.clone())
+    assert_eq(text.lines().count(), 1)
+    // `2026-01-31T09:37:00.123456Z`.
+    assert_eq(text.find("Z").unwrap(), 26)
+    assert(pkg::fmt().try_init().is_err())
+}

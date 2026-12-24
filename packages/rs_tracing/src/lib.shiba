@@ -1,0 +1,108 @@
+//! Events and levels of the Rust crate `tracing` 0.1.
+//!
+//! `shibac import` points a program's `tracing::` paths here. A macro is a call
+//! of `event` under `enabled`; without a subscriber both do nothing.
+use std::fmt::Formatter
+use std::sync::OnceLock
+
+/// How important an event is. `ERROR` is the least, as in Rust: a filter lets
+/// through the levels up to its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Level { rank: u8 }
+
+impl Level {
+    pub const ERROR: Level = Level { rank: 1 }
+    pub const WARN: Level = Level { rank: 2 }
+    pub const INFO: Level = Level { rank: 3 }
+    pub const DEBUG: Level = Level { rank: 4 }
+    pub const TRACE: Level = Level { rank: 5 }
+    /// The name, in capitals.
+    pub fn as_str(&self) -> &'static str {
+        match self.rank {
+            1 => "ERROR"
+            2 => "WARN"
+            3 => "INFO"
+            4 => "DEBUG"
+            _ => "TRACE"
+        }
+    }
+    /// The level `text` names, in any case.
+    pub fn parse(text: &str) -> Option<Level> {
+        [Level::ERROR, Level::WARN, Level::INFO, Level::DEBUG, Level::TRACE].into_iter().find(
+            fn(level) { level.as_str().eq_ignore_ascii_case(text) },
+        )
+    }
+}
+
+impl Display for Level {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// One event, as a subscriber sees it.
+pub struct Event<'a> {
+    pub level: Level
+    pub target: &'a str
+    pub message: &'a str
+    /// Each field's name and its value as text.
+    pub fields: &'a [(&'static str, String)]
+}
+
+/// What receives a program's events.
+pub trait Subscriber: Send + Sync {
+    fn enabled(&self, level: Level, target: &str) -> bool
+    fn event(&self, event: &Event)
+}
+
+static GLOBAL: OnceLock<Box<dyn Subscriber>> = OnceLock::new()
+
+/// A subscriber was set before.
+#[derive(Debug)]
+pub struct SetGlobalDefaultError {}
+
+impl Display for SetGlobalDefaultError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("a global default trace dispatcher has already been set")
+    }
+}
+
+impl std::error::Error for SetGlobalDefaultError {}
+
+/// Send every event to `subscriber` from now on. Only the first call does.
+pub fn set_global_default(subscriber: Box<dyn Subscriber>) -> Result<(), SetGlobalDefaultError> {
+    match GLOBAL.set(subscriber) {
+        Ok(()) => Ok(())
+        Err(_) => Err(SetGlobalDefaultError {})
+    }
+}
+
+/// Whether an event would be received, so its text is worth making.
+pub fn enabled(level: Level, target: &str) -> bool {
+    match GLOBAL.get() {
+        Some(subscriber) => subscriber.enabled(level, target)
+        None => false
+    }
+}
+
+/// Send one event. `warn!(target: "db", error = %e, rows, "slow {n}")` is
+/// `event(Level::WARN, "db", &format("slow {n}"), &[("error", format("{e}")),
+/// ("rows", value(&rows))])`.
+pub fn event(level: Level, target: &str, message: &str, fields: &[(&'static str, String)]) {
+    if let Some(subscriber) = GLOBAL.get() {
+        if subscriber.enabled(level, target) {
+            let event = Event {
+                level,
+                target,
+                message,
+                fields,
+            }
+            subscriber.event(&event)
+        }
+    }
+}
+
+/// A field written without `%` or `?`: text is quoted, a number is not.
+pub fn value<T>(value: &T) -> String where T: ?Sized + Debug {
+    format("{value:?}")
+}
