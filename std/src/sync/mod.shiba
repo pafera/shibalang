@@ -82,6 +82,40 @@ fn deadlock(what: &str) -> ! {
     panic_with("P0009", what)
 }
 
+/// What `lock_result`, `read_result` and `write_result` give for a lock a
+/// panicking thread left behind. The lock is held all the same: `into_inner`
+/// is its guard, and dropping the error releases it.
+pub struct PoisonError<G> { guard: G }
+
+impl<G> PoisonError<G> {
+    /// The guard.
+    pub fn into_inner(self) -> G {
+        self.guard
+    }
+    /// The guard, borrowed.
+    pub fn get_ref(&self) -> &G {
+        &self.guard
+    }
+    /// The guard, mutably borrowed.
+    pub fn get_mut(&mut self) -> &mut G {
+        &mut self.guard
+    }
+}
+
+impl<G> Display for PoisonError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("poisoned lock: another task failed inside")
+    }
+}
+
+impl<G> Debug for PoisonError<G> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str("PoisonError { .. }")
+    }
+}
+
+impl<G> std::error::Error for PoisonError<G> {}
+
 // ---- Mutex ---------------------------------------------------------------
 /// A value only one thread at a time may reach, through `lock`.
 ///
@@ -155,6 +189,17 @@ impl<T> Mutex<T> {
             )
         }
         MutexGuard { lock: self }
+    }
+    /// `lock` as Rust has it: a poisoned lock is an `Err` that holds the
+    /// guard, not a panic.
+    #[track_caller]
+    pub fn lock_result(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> {
+        let guard = self.lock_ignore_poison()
+        // Read while the lock is held, so no holder can panic in between.
+        if self.is_poisoned() {
+            return Err(PoisonError { guard })
+        }
+        Ok(guard)
     }
     /// Mark the lock poisoned, as a panicking holder does (a test hook).
     #[cfg(test)]
@@ -294,6 +339,25 @@ impl<T> RwLock<T> {
     pub fn write_ignore_poison(&self) -> RwLockWriteGuard<T> {
         self.acquire_ignore_poison(1)
         RwLockWriteGuard { lock: self }
+    }
+    /// `read` as Rust has it: a poisoned lock is an `Err` that holds the
+    /// guard, not a panic.
+    #[track_caller]
+    pub fn read_result(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> {
+        let guard = self.read_ignore_poison()
+        if self.is_poisoned() {
+            return Err(PoisonError { guard })
+        }
+        Ok(guard)
+    }
+    /// `write`, the same way.
+    #[track_caller]
+    pub fn write_result(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> {
+        let guard = self.write_ignore_poison()
+        if self.is_poisoned() {
+            return Err(PoisonError { guard })
+        }
+        Ok(guard)
     }
     /// Whether a thread panicked while holding the lock for writing.
     pub fn is_poisoned(&self) -> bool {

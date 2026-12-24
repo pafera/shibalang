@@ -1,0 +1,123 @@
+//! The opening handshake.
+use std::io::Read
+
+use rs_http::HeaderMap
+use rs_http::HeaderValue
+
+use pkg::error::CapacityError
+use pkg::error::Error
+use pkg::error::ProtocolError
+use pkg::error::Result
+
+/// Why a handshake did not finish. Rust's `Interrupted`, for a non-blocking
+/// stream, is a `Failure` here: the handshake cannot be resumed.
+#[derive(Debug)]
+pub enum HandshakeError {
+    Failure(Error)
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        match self {
+            HandshakeError::Failure(e) => formatter.write_str(&e.to_string())
+        }
+    }
+}
+
+impl std::error::Error for HandshakeError {}
+
+impl From<Error> for HandshakeError {
+    fn from(e: Error) -> HandshakeError {
+        HandshakeError::Failure(e)
+    }
+}
+
+/// The largest request or response head it reads.
+const MOST_HEAD: usize = 65536
+
+/// The `Sec-WebSocket-Accept` that answers `key`.
+pub fn derive_accept_key(key: &[u8]) -> String {
+    let mut text = key.to_vec()
+    text.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    std::encoding::base64::Engine::Standard.encode(&digest::sha1::sha1(&text))
+}
+
+/// The first line and the headers of an HTTP message.
+pub(package) struct Head {
+    pub(package) line: String
+    pub(package) headers: HeaderMap
+}
+
+/// Read a head; also what arrived after it.
+pub(package) fn read_head<S>(stream: &mut S) -> Result<(Head, Vec<u8>)> where S: Read {
+    let mut bytes: Vec<u8> = Vec::new()
+    let mut chunk = [0u8; 4096]
+    loop {
+        let count = stream.read(&mut chunk)?
+        if count == 0 {
+            return Err(Error::Protocol(ProtocolError::HandshakeIncomplete))
+        }
+        // The end may straddle two reads.
+        let from = bytes.len().saturating_sub(3)
+        bytes.extend_from_slice(&chunk[..count])
+        if let Some(at) = find_end(&bytes, from) {
+            let rest = bytes[at + 4..].to_vec()
+            return Ok((parse_head(&bytes[..at])?, rest))
+        }
+        if bytes.len() > MOST_HEAD {
+            return Err(Error::Capacity(CapacityError::TooManyHeaders))
+        }
+    }
+}
+
+fn find_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut at = from
+    while at + 4 <= bytes.len() {
+        if &bytes[at..at + 4] == b"\r\n\r\n" {
+            return Some(at)
+        }
+        at += 1
+    }
+    None
+}
+
+fn parse_head(bytes: &[u8]) -> Result<Head> {
+    let bad = fn() -> Error { Error::Protocol(ProtocolError::BadRequest) }
+    let text = std::str::from_utf8(bytes).map_err(fn(_) { bad() })?
+    let mut lines = text.split("\r\n")
+    let line = String::from(lines.next().unwrap_or(""))
+    let mut headers = HeaderMap::new()
+    for each in lines {
+        let (name, value) = each.split_once(':').ok_or_else(fn() { bad() })?
+        let name = name.parse::<rs_http::HeaderName>()?
+        headers.append(&name, HeaderValue::from_str(value.trim())?)
+    }
+    Ok(Head { line, headers })
+}
+
+/// Whether the comma-separated header `name` lists `word`, whatever its case.
+pub(package) fn lists(headers: &HeaderMap, name: &str, word: &str) -> bool {
+    headers.get_all(name).iter().any(
+        fn(value) {
+            value.to_str().unwrap_or("").split(',').any(
+                fn(part) { part.trim().eq_ignore_ascii_case(word) },
+            )
+        },
+    )
+}
+
+pub(package) fn write_headers(out: &mut Vec<u8>, headers: &HeaderMap) {
+    for (name, value) in headers.iter() {
+        out.extend_from_slice(name.as_str().as_bytes())
+        out.extend_from_slice(b": ")
+        out.extend_from_slice(value.as_bytes())
+        out.extend_from_slice(b"\r\n")
+    }
+    out.extend_from_slice(b"\r\n")
+}
+
+impl ProtocolError {
+    pub(package) fn fail(self) -> HandshakeError {
+        HandshakeError::Failure(Error::Protocol(self))
+    }
+}

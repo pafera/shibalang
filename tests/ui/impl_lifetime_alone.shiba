@@ -1,7 +1,12 @@
 //! `impl 'a` alone names no trait (the lifetime is dropped, not the error).
-fn one() -> impl 'static { //~ W0006 2:18
+fn one() -> impl '_ { //~ W0006 2:18
     //~ fix:
-    //~ E0010 2:26
+    //~ E0010 2:21
+    1
+}
+
+// `'static` is a bound, but it names no trait either.
+fn two() -> impl 'static { //~ E0010 9:26
     1
 }
 

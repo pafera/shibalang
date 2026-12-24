@@ -72,6 +72,16 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`vt`](vt/README.md) | turns terminal output into a screen |
 | [`webview`](webview/README.md) | a window with a web page; macOS and Windows |
 
+## For imported Rust programs
+
+`shibac import` uses these. Each has the API of the Rust crate it is named after.
+
+| package | what it does |
+|---|---|
+| [`rs_http`](rs_http/README.md) | the types of `http` 1 |
+| [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
+| [`rs_tungstenite`](rs_tungstenite/README.md) | WebSockets, as `tungstenite` 0.27 |
+
 ## Working on a package
 
 Run these in the package's folder:

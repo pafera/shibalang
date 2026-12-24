@@ -57,7 +57,7 @@ type        = path [ "<" type_arg { "," type_arg } ">" ]
             | "(" [ type { "," type } ] ")"
             | "fn" "(" [ type { "," type } ] ")" [ "->" type ]
             | "dyn" ( trait_ref | lifetime ) { "+" ( trait_ref | lifetime ) }
-            | "impl" trait_ref { "+" trait_ref }              (* `+ 'a` is a §2.1 spelling *)
+            | "impl" trait_ref { "+" ( trait_ref | "'static" ) }  (* `+ 'a` is a §2.1 spelling *)
             | "!"
             | qself "::" TypeIdent
             | "_" ;                                             (* inside a function body only *)

@@ -492,7 +492,10 @@ pub fn landlock_abi() -> u32 {
     version as u32
 }
 
-/// The filesystem rights Landlock ABI `abi` defines, as far as ABI 9 (the
+/// The newest Landlock ABI known here. 10 and 11 add no filesystem right.
+const KNOWN_LANDLOCK_ABI: u32 = 11
+
+/// The filesystem rights Landlock ABI `abi` defines, as far as that (the
 /// bits of `shiba_landlock_fs_write` and `SHIBA_LL_FS_READ` in `rt.c`).
 fn landlock_fs_rights(abi: u32) -> u64 {
     if abi == 0 {
@@ -518,7 +521,7 @@ fn landlock_fs_rights(abi: u32) -> u64 {
 /// How much of a ruleset for ABI `requested` (with `net`, the network
 /// too) a kernel of ABI `kernel` enforces — the `landlock` crate's
 /// `try_compat` (`access.rs:59-89`, `compat.rs` `CompatState`). Rights past
-/// ABI 9 are unknown here, so asking for them is at most `Partial`.
+/// `KNOWN_LANDLOCK_ABI` are unknown, so asking for them is at most `Partial`.
 pub(package) fn landlock_enforcement(
     requested: u32,
     net: bool,
@@ -530,7 +533,7 @@ pub(package) fn landlock_enforcement(
     if kernel == 0 || (fs == 0 && !net_held) {
         return LandlockEnforcement::None
     }
-    if fs == asked && net_held == net && requested <= 9 {
+    if fs == asked && net_held == net && requested <= KNOWN_LANDLOCK_ABI {
         return LandlockEnforcement::Full
     }
     LandlockEnforcement::Partial

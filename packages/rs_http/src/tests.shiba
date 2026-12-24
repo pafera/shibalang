@@ -1,0 +1,64 @@
+use pkg::HeaderMap
+use pkg::HeaderValue
+use pkg::Request
+use pkg::Response
+use pkg::StatusCode
+use pkg::Uri
+
+#[test]
+fn headers_ignore_case_and_keep_several_values() {
+    let mut map = HeaderMap::new()
+    assert(map.insert("Origin", HeaderValue::from_static("a")).is_none())
+    assert_eq(map.get("ORIGIN").unwrap().to_str().unwrap(), "a")
+    assert(map.append("origin", "b".parse().unwrap()))
+    assert_eq(map.get_all("origin").len(), 2)
+    assert_eq(map.insert("origin", HeaderValue::from_static("c")).unwrap(), "a")
+    assert_eq(map.len(), 1)
+    assert_eq(map.remove("Origin").unwrap(), "c")
+    assert(map.is_empty() && !map.contains_key("origin"))
+}
+
+#[test]
+fn a_value_refuses_line_breaks_and_to_str_refuses_bytes() {
+    assert(HeaderValue::from_str("a\r\nb: c").is_err())
+    assert(HeaderValue::from_str("a\tb").is_ok())
+    assert(HeaderValue::from_bytes(b"\xc3\xa9").unwrap().to_str().is_err())
+}
+
+#[test]
+fn a_builder_reports_its_first_error() {
+    let ok = Response::builder().status(403).header("x-a", "1").body(
+        Some(String::from("no")),
+    ).unwrap()
+    assert_eq(ok.status(), StatusCode::FORBIDDEN)
+    assert_eq(ok.headers().get("X-A").unwrap(), "1")
+    assert_eq(ok.into_body().as_deref(), Some("no"))
+    assert(Response::builder().status(99).body(()).is_err())
+    assert(Response::builder().header("bad name", "1").body(()).is_err())
+    assert(Request::builder().uri("http://h:99999/").body(()).is_err())
+}
+
+#[test]
+fn a_uri_splits_into_its_parts() {
+    let uri: Uri = "ws://user@[::1]:8051/a/b?c=d#e".parse().unwrap()
+    assert_eq(uri.scheme_str(), Some("ws"))
+    assert_eq(uri.host(), Some("[::1]"))
+    assert_eq(uri.port_u16(), Some(8051))
+    assert_eq(uri.host_and_port(), Some("[::1]:8051"))
+    assert_eq(uri.path(), "/a/b")
+    assert_eq(uri.query(), Some("c=d"))
+    let bare: Uri = "ws://127.0.0.1:80".parse().unwrap()
+    assert_eq(bare.target(), "/")
+    assert_eq(bare.to_string(), "ws://127.0.0.1:80/")
+    let path: Uri = "/x?y".parse().unwrap()
+    assert_eq((path.host(), path.port_u16(), path.path()), (None, None, "/x"))
+    assert("ws://".parse::<Uri>().is_err() && "a b".parse::<Uri>().is_err())
+}
+
+#[test]
+fn status_codes_print_as_the_crate_does() {
+    assert_eq(StatusCode::NOT_FOUND.to_string(), "404 Not Found")
+    assert_eq(format("{:?}", StatusCode::OK), "200")
+    assert(StatusCode::from_u16(1000).is_err())
+    assert(StatusCode::OK.is_success() && StatusCode::BAD_GATEWAY.is_server_error())
+}

@@ -1,0 +1,34 @@
+//! Random picks from slices.
+use pkg::RngCore
+
+/// `choose`, on slices.
+pub trait IndexedRandom<T> {
+    /// A random element, or `None` from an empty slice.
+    fn choose<R>(&self, rng: &mut R) -> Option<&T> where R: RngCore
+}
+
+/// `shuffle`, on slices.
+pub trait SliceRandom<T> {
+    fn shuffle<R>(&mut self, rng: &mut R) where R: RngCore
+}
+
+impl<T> IndexedRandom<T> for [T] {
+    fn choose<R>(&self, rng: &mut R) -> Option<&T> where R: RngCore {
+        if self.is_empty() {
+            return None
+        }
+        let index = pkg::below(rng, self.len() as u64) as usize
+        self.get(index)
+    }
+}
+
+impl<T> SliceRandom<T> for [T] {
+    fn shuffle<R>(&mut self, rng: &mut R) where R: RngCore {
+        let mut left = self.len()
+        while left > 1 {
+            let pick = pkg::below(rng, left as u64) as usize
+            left -= 1
+            self.swap(left, pick)
+        }
+    }
+}

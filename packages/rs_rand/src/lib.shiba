@@ -1,0 +1,459 @@
+//! The commonly used API of the Rust crate `rand` 0.9, over `std::random`.
+//!
+//! `shibac import` points a program's `rand::` paths here. New programs can use
+//! `std::random` directly.
+use std::ops::Range
+use std::ops::RangeInclusive
+
+pub use rngs::ThreadRng
+
+/// A source of random bits.
+pub trait RngCore {
+    fn next_u32(&mut self) -> u32
+    fn next_u64(&mut self) -> u64
+    fn fill_bytes(&mut self, dst: &mut [u8])
+}
+
+/// A type `random` can make: integers over their whole range, floats in
+/// `0..1`, and `bool`.
+pub trait Standard: Sized {
+    fn sample<R>(rng: &mut R) -> Self where R: RngCore
+}
+
+/// A range `random_range` can draw from.
+pub trait SampleRange<T> {
+    fn sample_single<R>(self, rng: &mut R) -> T where R: RngCore
+}
+
+/// The methods programs call, on every `RngCore`.
+pub trait Rng: RngCore {
+    fn random<T>(&mut self) -> T where T: Standard, Self: Sized {
+        T::sample(self)
+    }
+    /// Panics if the range is empty, as `rand` does.
+    fn random_range<T, S>(&mut self, range: S) -> T where S: SampleRange<T>, Self: Sized {
+        range.sample_single(self)
+    }
+    /// `true` with probability `p`. Panics unless `p` is in `0..=1`.
+    fn random_bool(&mut self, p: f64) -> bool where Self: Sized {
+        assert(p >= 0.0 && p <= 1.0, "p is outside range [0.0, 1.0]")
+        p == 1.0 || unit_f64(self.next_u64()) < p
+    }
+    /// `true` with probability `numerator / denominator`.
+    fn random_ratio(&mut self, numerator: u32, denominator: u32) -> bool where Self: Sized {
+        assert(denominator > 0 && numerator <= denominator, "ratio is outside range [0, 1]")
+        below(self, denominator as u64) < numerator as u64
+    }
+}
+
+impl<R> Rng for R where R: RngCore {}
+
+/// The generator of this thread; here every one reads the OS source.
+pub fn rng() -> ThreadRng {
+    ThreadRng::new()
+}
+
+/// A random value: `random::<f64>()`.
+pub fn random<T>() -> T where T: Standard {
+    let mut source = rng()
+    T::sample(&mut source)
+}
+
+/// `rng().random_range(range)`.
+pub fn random_range<T, S>(range: S) -> T where S: SampleRange<T> {
+    let mut source = rng()
+    range.sample_single(&mut source)
+}
+
+/// `rng().random_bool(p)`.
+pub fn random_bool(p: f64) -> bool {
+    rng().random_bool(p)
+}
+
+/// The top 53 bits as a multiple of 2^-53 in `0..1`.
+fn unit_f64(bits: u64) -> f64 {
+    (bits >> 11) as f64 / 9007199254740992.0
+}
+
+fn unit_f32(bits: u32) -> f32 {
+    (bits >> 8) as f32 / 16777216.0
+}
+
+/// Uniform in `0..span`; draws that would favour some results are repeated.
+pub(package) fn below<R>(rng: &mut R, span: u64) -> u64 where R: RngCore {
+    let reject = 0u64.wrapping_sub(span) % span
+    loop {
+        let value = rng.next_u64()
+        if value >= reject {
+            return value % span
+        }
+    }
+}
+
+impl Standard for u8 {
+    fn sample<R>(rng: &mut R) -> u8 where R: RngCore {
+        rng.next_u64() as u8
+    }
+}
+
+impl SampleRange<u8> for Range<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as u8
+    }
+}
+
+impl SampleRange<u8> for RangeInclusive<u8> {
+    fn sample_single<R>(self, rng: &mut R) -> u8 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as u8
+    }
+}
+
+impl Standard for u16 {
+    fn sample<R>(rng: &mut R) -> u16 where R: RngCore {
+        rng.next_u64() as u16
+    }
+}
+
+impl SampleRange<u16> for Range<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as u16
+    }
+}
+
+impl SampleRange<u16> for RangeInclusive<u16> {
+    fn sample_single<R>(self, rng: &mut R) -> u16 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as u16
+    }
+}
+
+impl Standard for u32 {
+    fn sample<R>(rng: &mut R) -> u32 where R: RngCore {
+        rng.next_u64() as u32
+    }
+}
+
+impl SampleRange<u32> for Range<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as u32
+    }
+}
+
+impl SampleRange<u32> for RangeInclusive<u32> {
+    fn sample_single<R>(self, rng: &mut R) -> u32 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as u32
+    }
+}
+
+impl Standard for u64 {
+    fn sample<R>(rng: &mut R) -> u64 where R: RngCore {
+        rng.next_u64() as u64
+    }
+}
+
+impl SampleRange<u64> for Range<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as u64
+    }
+}
+
+impl SampleRange<u64> for RangeInclusive<u64> {
+    fn sample_single<R>(self, rng: &mut R) -> u64 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as u64
+    }
+}
+
+impl Standard for usize {
+    fn sample<R>(rng: &mut R) -> usize where R: RngCore {
+        rng.next_u64() as usize
+    }
+}
+
+impl SampleRange<usize> for Range<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as usize
+    }
+}
+
+impl SampleRange<usize> for RangeInclusive<usize> {
+    fn sample_single<R>(self, rng: &mut R) -> usize where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as usize
+    }
+}
+
+impl Standard for i8 {
+    fn sample<R>(rng: &mut R) -> i8 where R: RngCore {
+        rng.next_u64() as i8
+    }
+}
+
+impl SampleRange<i8> for Range<i8> {
+    fn sample_single<R>(self, rng: &mut R) -> i8 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as i8
+    }
+}
+
+impl SampleRange<i8> for RangeInclusive<i8> {
+    fn sample_single<R>(self, rng: &mut R) -> i8 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as i8
+    }
+}
+
+impl Standard for i16 {
+    fn sample<R>(rng: &mut R) -> i16 where R: RngCore {
+        rng.next_u64() as i16
+    }
+}
+
+impl SampleRange<i16> for Range<i16> {
+    fn sample_single<R>(self, rng: &mut R) -> i16 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as i16
+    }
+}
+
+impl SampleRange<i16> for RangeInclusive<i16> {
+    fn sample_single<R>(self, rng: &mut R) -> i16 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as i16
+    }
+}
+
+impl Standard for i32 {
+    fn sample<R>(rng: &mut R) -> i32 where R: RngCore {
+        rng.next_u64() as i32
+    }
+}
+
+impl SampleRange<i32> for Range<i32> {
+    fn sample_single<R>(self, rng: &mut R) -> i32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as i32
+    }
+}
+
+impl SampleRange<i32> for RangeInclusive<i32> {
+    fn sample_single<R>(self, rng: &mut R) -> i32 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as i32
+    }
+}
+
+impl Standard for i64 {
+    fn sample<R>(rng: &mut R) -> i64 where R: RngCore {
+        rng.next_u64() as i64
+    }
+}
+
+impl SampleRange<i64> for Range<i64> {
+    fn sample_single<R>(self, rng: &mut R) -> i64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as i64
+    }
+}
+
+impl SampleRange<i64> for RangeInclusive<i64> {
+    fn sample_single<R>(self, rng: &mut R) -> i64 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as i64
+    }
+}
+
+impl Standard for isize {
+    fn sample<R>(rng: &mut R) -> isize where R: RngCore {
+        rng.next_u64() as isize
+    }
+}
+
+impl SampleRange<isize> for Range<isize> {
+    fn sample_single<R>(self, rng: &mut R) -> isize where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let span = (self.end as u64).wrapping_sub(self.start as u64)
+        (self.start as u64).wrapping_add(below(rng, span)) as isize
+    }
+}
+
+impl SampleRange<isize> for RangeInclusive<isize> {
+    fn sample_single<R>(self, rng: &mut R) -> isize where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        let span = (high as u64).wrapping_sub(low as u64).wrapping_add(1)
+        // The whole 64-bit range: its span does not fit.
+        let offset = if span == 0 {
+            rng.next_u64()
+        } else {
+            below(rng, span)
+        }
+        (low as u64).wrapping_add(offset) as isize
+    }
+}
+
+impl Standard for f64 {
+    fn sample<R>(rng: &mut R) -> f64 where R: RngCore {
+        unit_f64(rng.next_u64())
+    }
+}
+
+impl SampleRange<f64> for Range<f64> {
+    fn sample_single<R>(self, rng: &mut R) -> f64 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let scale = self.end - self.start
+        assert(scale.is_finite(), "range overflow")
+        loop {
+            // Rounding can reach `end`, which the range leaves out.
+            let value = self.start + f64::sample(rng) * scale
+            if value < self.end {
+                return value
+            }
+        }
+    }
+}
+
+impl SampleRange<f64> for RangeInclusive<f64> {
+    fn sample_single<R>(self, rng: &mut R) -> f64 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        assert((high - low).is_finite(), "range overflow")
+        (low + f64::sample(rng) * (high - low)).min(high)
+    }
+}
+
+impl Standard for f32 {
+    fn sample<R>(rng: &mut R) -> f32 where R: RngCore {
+        unit_f32(rng.next_u32())
+    }
+}
+
+impl SampleRange<f32> for Range<f32> {
+    fn sample_single<R>(self, rng: &mut R) -> f32 where R: RngCore {
+        assert(self.start < self.end, "cannot sample empty range")
+        let scale = self.end - self.start
+        assert(scale.is_finite(), "range overflow")
+        loop {
+            // Rounding can reach `end`, which the range leaves out.
+            let value = self.start + f32::sample(rng) * scale
+            if value < self.end {
+                return value
+            }
+        }
+    }
+}
+
+impl SampleRange<f32> for RangeInclusive<f32> {
+    fn sample_single<R>(self, rng: &mut R) -> f32 where R: RngCore {
+        let low = self.start
+        let high = self.end
+        assert(low <= high, "cannot sample empty range")
+        assert((high - low).is_finite(), "range overflow")
+        (low + f32::sample(rng) * (high - low)).min(high)
+    }
+}
+
+impl Standard for bool {
+    fn sample<R>(rng: &mut R) -> bool where R: RngCore {
+        (rng.next_u32() >> 31) == 1
+    }
+}

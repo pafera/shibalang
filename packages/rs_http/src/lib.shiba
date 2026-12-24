@@ -1,0 +1,38 @@
+//! The commonly used types of the Rust crate `http` 1: requests, responses,
+//! headers, status codes and URIs. They hold data; nothing here does I/O.
+pub use header::HeaderMap
+pub use header::HeaderName
+pub use header::HeaderValue
+pub use request::Method
+pub use request::Request
+pub use response::Response
+pub use status::StatusCode
+pub use uri::Uri
+
+/// Why a builder or a parse failed.
+#[derive(Debug, Clone)]
+pub struct Error { message: String }
+
+impl Error {
+    pub(package) fn of(message: &str) -> Error {
+        Error { message: String::from(message) }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>
+
+/// An HTTP version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Version {
+    Http10
+    Http11
+    Http2
+}

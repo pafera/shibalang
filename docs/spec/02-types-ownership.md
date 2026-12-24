@@ -174,7 +174,7 @@ Lifetime annotations are rarely needed:
 - A lifetime bound `'b: 'a` (`'b: 'a + 'c`) is written on the lifetime in `<..>` or in a `where` clause; the formatter moves it into `<..>` when the item declares `'b`. The function may then return or store a `'b` borrow as `'a`, and its callers tie the result or the stored-into place to that argument.
   - An undeclared lifetime in a bound is `E0701`. A trait impl method that declares a bound its trait method lacks (lifetimes matched by position), or that is under an impl with its own bounds, is `E0805`.
   - Type bounds (`T: 'a`) are inferred, never written.
-  - A `dyn` may name a lifetime (`dyn Fn() + 'a` or `'_`); §9 gives the default. An `impl Trait` names none (`+ '_` is a §2.1 spelling).
+  - A `dyn` may name a lifetime (`dyn Fn() + 'a` or `'_`); §9 gives the default. An `impl Trait` names none (`+ '_` is a §2.1 spelling), but may be bounded by `+ 'static`, which is `+ Static`.
 - There is no `for<'a>` (higher-ranked trait bounds). A closure that takes references has the type `fn(&T) -> R`, with its lifetimes left out.
 
 ### 4.3 Copy and Clone

@@ -1,0 +1,15 @@
+fn keep(f: impl Fn() -> usize + 'static) -> usize {
+    f()
+}
+
+fn borrow(f: impl Fn() -> usize) -> usize {
+    f()
+}
+
+fn main() {
+    let text = String::from("hi")
+    // No bound: a borrow is fine.
+    println("{}", borrow(fn() -> usize { text.len() }))
+    println("{}", keep(fn() -> usize { text.len() }))
+//~ E0748 13:19
+}

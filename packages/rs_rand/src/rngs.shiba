@@ -1,0 +1,24 @@
+//! The generators.
+use pkg::RngCore
+
+/// What `rng()` gives. It holds no state: each draw asks the OS.
+#[derive(Clone, Debug)]
+pub struct ThreadRng { unused: () }
+
+impl ThreadRng {
+    pub(package) fn new() -> ThreadRng {
+        ThreadRng { unused: () }
+    }
+}
+
+impl RngCore for ThreadRng {
+    fn next_u32(&mut self) -> u32 {
+        std::random::u32()
+    }
+    fn next_u64(&mut self) -> u64 {
+        std::random::u64()
+    }
+    fn fill_bytes(&mut self, dst: &mut [u8]) {
+        std::random::fill(dst)
+    }
+}

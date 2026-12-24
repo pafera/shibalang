@@ -1,0 +1,251 @@
+//! wasm: skip networking and threads
+use std::io::ErrorKind
+use std::io::Read
+use std::io::Write
+use std::net::TcpListener
+use std::net::TcpStream
+use std::thread
+use std::time::Duration
+
+use pkg::Error
+use pkg::HandshakeError
+use pkg::Message
+use pkg::WebSocket
+use pkg::error::ProtocolError
+use pkg::handshake::derive_accept_key
+use pkg::handshake::server::ErrorResponse
+use pkg::handshake::server::Request
+use pkg::handshake::server::Response
+use pkg::protocol::CloseFrame
+use pkg::protocol::Role
+use pkg::protocol::frame::coding::CloseCode
+
+/// Gives its bytes a few at a time, then says it would block; keeps what is
+/// written.
+struct Slow {
+    input: Vec<u8>
+    at: usize
+    step: usize
+    ready: bool
+    output: Vec<u8>
+}
+
+impl Read for Slow {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
+        self.ready = !self.ready
+        if self.ready || self.at == self.input.len() {
+            return Err(std::io::Error::new(ErrorKind::WouldBlock, "later"))
+        }
+        let count = self.step.min(self.input.len() - self.at).min(buffer.len())
+        for i in 0..count {
+            buffer[i] = self.input[self.at + i]
+        }
+        self.at += count
+        Ok(count)
+    }
+}
+
+impl Write for Slow {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, std::io::Error> {
+        self.output.extend_from_slice(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// A client that is sent `input`, one byte per read.
+fn client_of(input: Vec<u8>) -> WebSocket<Slow> {
+    let stream = Slow { input, at: 0, step: 1, ready: false, output: Vec::new() }
+    WebSocket::from_raw_socket(stream, Role::Client, None)
+}
+
+/// Read past every "would block".
+fn next(ws: &mut WebSocket<Slow>) -> Result<Message, Error> {
+    for _ in 0..1000 {
+        match ws.read() {
+            Err(Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            other => return other
+        }
+    }
+    panic("nothing arrived")
+}
+
+fn pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap()
+    let (far, _) = listener.accept().unwrap()
+    for s in [&near, &far] {
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap()
+    }
+    (near, far)
+}
+
+#[test]
+fn the_accept_key_is_the_one_in_the_rfc() {
+    assert_eq(derive_accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+#[test]
+fn a_frame_in_pieces_survives_reads_that_would_block() {
+    // "Hel" and "lo" as two fragments, with a ping between (RFC 6455, 5.7).
+    let mut ws = client_of(vec![1, 3, 72, 101, 108, 0x89, 1, 33, 0x80, 2, 108, 111])
+    assert_eq(next(&mut ws).unwrap(), Message::Ping(vec![33]))
+    assert_eq(next(&mut ws).unwrap(), Message::text("Hello"))
+    // The pong went out, masked.
+    let sent = &ws.get_ref().output
+    assert_eq((sent[0], sent[1], sent.len()), (0x8a, 0x81, 7))
+    assert_eq(sent[6] ^ sent[2], 33)
+}
+
+#[test]
+fn bad_frames_are_refused() {
+    let of = fn(bytes: Vec<u8>) -> ProtocolError {
+        match next(&mut client_of(bytes)) {
+            Err(Error::Protocol(e)) => e
+            other => panic(&format("{other:?}"))
+        }
+    }
+    assert_eq(of(vec![0xc1, 0]), ProtocolError::NonZeroReservedBits)
+    assert_eq(of(vec![0x81, 0x80, 1, 2, 3, 4]), ProtocolError::MaskedFrameFromServer)
+    assert_eq(of(vec![0x80, 0]), ProtocolError::UnexpectedContinueFrame)
+    assert_eq(of(vec![1, 0, 0x81, 0]), ProtocolError::ExpectedFragment)
+    assert_eq(of(vec![9, 0]), ProtocolError::FragmentedControlFrame)
+    assert_eq(of(vec![0x88, 1, 3]), ProtocolError::InvalidCloseSequence)
+    assert(
+        match next(&mut client_of(vec![0x81, 1, 0xff])) {
+            Err(Error::Utf8(_)) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    // 2^63 bytes: refused on the header.
+    let huge = vec![0x82, 127, 128, 0, 0, 0, 0, 0, 0, 0]
+    assert(
+        match next(&mut client_of(huge)) {
+            Err(Error::Capacity(_)) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+}
+
+#[test]
+fn a_server_refuses_an_unmasked_frame() {
+    let stream = Slow { input: vec![0x81, 0], at: 0, step: 2, ready: false, output: Vec::new() }
+    let mut ws = WebSocket::from_raw_socket(stream, Role::Server, None)
+    match next(&mut ws) {
+        Err(Error::Protocol(e)) => assert_eq(e, ProtocolError::UnmaskedFrameFromClient)
+        other => panic(&format("{other:?}"))
+    }
+}
+
+#[test]
+fn messages_of_every_length_form_go_both_ways_and_close() {
+    let (near, far) = pair()
+    let server = thread::spawn(
+        move fn() {
+            let mut ws = pkg::accept(far).unwrap()
+            loop {
+                match ws.read() {
+                    Ok(Message::Close(frame)) => {
+                        assert_eq(frame.unwrap().code, CloseCode::Normal)
+                    }
+                    Ok(message) => ws.send(message).unwrap()
+                    Err(Error::ConnectionClosed) => break
+                    Err(e) => panic(&format("{e}"))
+                }
+            }
+            assert(
+                match ws.read() {
+                    Err(Error::AlreadyClosed) => {
+                        true
+                    }
+                    _ => {
+                        false
+                    }
+                },
+            )
+        },
+    )
+    let (mut ws, response) = pkg::client("ws://127.0.0.1/", near).unwrap()
+    assert_eq(response.status().as_u16(), 101)
+    for size in [0, 125, 126, 65535, 65536] {
+        let data = vec![7u8; size]
+        ws.send(Message::binary(data.clone())).unwrap()
+        assert_eq(ws.read().unwrap(), Message::Binary(data))
+    }
+    ws.send(Message::text("grüße")).unwrap()
+    assert_eq(ws.read().unwrap().to_text().unwrap(), "grüße")
+    ws.close(Some(CloseFrame { code: CloseCode::Normal, reason: "bye".into() })).unwrap()
+    assert(!ws.can_write() && ws.send(Message::text("late")).is_err())
+    assert(ws.read().unwrap().is_close())
+    assert(
+        match ws.read() {
+            Err(Error::ConnectionClosed) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    server.join().unwrap()
+}
+
+#[test]
+fn a_callback_can_refuse_a_connection() {
+    let (near, far) = pair()
+    let check = fn(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        match request.headers().get("origin") {
+            None => Ok(response)
+            Some(_) => Err(
+                pkg::http::Response::builder().status(403).body(
+                    Some("not allowed".into()),
+                ).unwrap_or_default(),
+            )
+        }
+    }
+    let server = thread::spawn(move fn() -> bool { pkg::accept_hdr(far, check).is_err() })
+    let mut request = pkg::client::IntoClientRequest::into_client_request(
+        "ws://127.0.0.1/a?b",
+    ).unwrap()
+    request.headers_mut().insert("origin", "http://evil.example".parse().unwrap())
+    match pkg::client(request, near) {
+        Err(HandshakeError::Failure(Error::Http(response))) => assert_eq(
+            response.status().as_u16(),
+            403,
+        )
+        Err(e) => panic(&format("{e}"))
+        Ok(_) => panic("let in")
+    }
+    assert(server.join().unwrap())
+}
+
+#[test]
+fn a_plain_http_request_is_not_a_handshake() {
+    let (near, far) = pair()
+    let mut near = near
+    near.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap()
+    match pkg::accept(far) {
+        Err(HandshakeError::Failure(Error::Protocol(e))) => {
+            assert_eq(e, ProtocolError::MissingConnectionUpgradeHeader)
+        }
+        _ => panic("let in")
+    }
+}
+
+#[test]
+fn a_peer_that_vanishes_is_an_error_not_a_close() {
+    let (near, far) = pair()
+    drop(near)
+    let mut ws = WebSocket::from_raw_socket(far, Role::Server, None)
+    match ws.read() {
+        Err(Error::Protocol(e)) => assert_eq(e, ProtocolError::ResetWithoutClosingHandshake)
+        other => panic(&format("{other:?}"))
+    }
+}

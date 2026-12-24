@@ -1,0 +1,139 @@
+//! The parts of a URI.
+use pkg::Error
+
+/// `scheme://authority/path?query`, or a path alone.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Uri {
+    scheme: Option<String>
+    authority: Option<String>
+    path: String
+    query: Option<String>
+}
+
+impl Uri {
+    pub fn scheme_str(&self) -> Option<&str> {
+        self.scheme.as_deref()
+    }
+    /// The host without the port; an IPv6 one keeps its brackets.
+    pub fn host(&self) -> Option<&str> {
+        self.authority.as_deref().map(fn(a) { split_port(a).0 })
+    }
+    pub fn port_u16(&self) -> Option<u16> {
+        let authority = self.authority.as_deref()?
+        split_port(authority).1.and_then(fn(p) { p.parse::<u16>().ok() })
+    }
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+    /// The host and port as written, without any `user@`.
+    pub fn host_and_port(&self) -> Option<&str> {
+        self.authority.as_deref().map(fn(a) { a.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(a) })
+    }
+    /// The path with its query, as a request line has it.
+    pub fn target(&self) -> String {
+        match &self.query {
+            Some(query) => format("{}?{query}", self.path)
+            None => self.path.clone()
+        }
+    }
+}
+
+fn split_port(authority: &str) -> (&str, Option<&str>) {
+    let rest = authority.rsplit_once('@').map(fn(s) { s.1 }).unwrap_or(authority)
+    // The colons inside `[::1]` are not a port's.
+    let after = rest.rfind(']').unwrap_or(0)
+    match rest.rfind(':') {
+        Some(at) if at >= after => (&rest[..at], Some(&rest[at + 1..]))
+        _ => (rest, None)
+    }
+}
+
+impl std::str::FromStr for Uri {
+    type Err = Error
+    fn from_str(text: &str) -> Result<Uri, Error> {
+        if text.is_empty() || text.bytes().any(fn(b) { b <= b' ' || b == 127 }) {
+            return Err(Error::of("invalid uri character"))
+        }
+        let whole = text.split_once('#').map(fn(s) { s.0 }).unwrap_or(text)
+        let mut scheme = None
+        let mut authority = None
+        let mut rest = whole
+        if let Some((name, after)) = whole.split_once("://") {
+            let end = after.find(['/', '?']).unwrap_or(after.len())
+            if name.is_empty() || end == 0 {
+                return Err(Error::of("invalid format"))
+            }
+            if let Some(port) = split_port(&after[..end]).1 {
+                if port.parse::<u16>().is_err() {
+                    return Err(Error::of("invalid port"))
+                }
+            }
+            scheme = Some(name.to_ascii_lowercase())
+            authority = Some(String::from(&after[..end]))
+            rest = &after[end..]
+        }
+        let (path, query) = match rest.split_once('?') {
+            Some((path, query)) => (path, Some(String::from(query)))
+            None => (rest, None)
+        }
+        let path = if path.is_empty() {
+            "/"
+        } else {
+            path
+        }
+        Ok(Uri { scheme, authority, path: String::from(path), query })
+    }
+}
+
+impl Default for Uri {
+    fn default() -> Uri {
+        Uri { scheme: None, authority: None, path: "/", query: None }
+    }
+}
+
+impl std::fmt::Display for Uri {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        if let (Some(scheme), Some(authority)) = (&self.scheme, &self.authority) {
+            formatter.write_str(&format("{scheme}://{authority}"))
+        }
+        formatter.write_str(&self.target())
+    }
+}
+
+impl std::fmt::Debug for Uri {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.to_string())
+    }
+}
+
+/// What a request builder's `uri` takes.
+pub trait IntoUri {
+    fn into_uri(self) -> Result<Uri, Error>
+}
+
+impl IntoUri for Uri {
+    fn into_uri(self) -> Result<Uri, Error> {
+        Ok(self)
+    }
+}
+
+impl IntoUri for &str {
+    fn into_uri(self) -> Result<Uri, Error> {
+        self.parse::<Uri>()
+    }
+}
+
+impl IntoUri for String {
+    fn into_uri(self) -> Result<Uri, Error> {
+        self.parse::<Uri>()
+    }
+}
+
+impl IntoUri for &String {
+    fn into_uri(self) -> Result<Uri, Error> {
+        self.parse::<Uri>()
+    }
+}

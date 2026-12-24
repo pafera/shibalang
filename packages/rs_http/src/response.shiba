@@ -1,0 +1,94 @@
+//! Responses.
+use std::convert::AsRef
+
+use pkg::Error
+use pkg::HeaderMap
+use pkg::StatusCode
+use pkg::header::HeaderName
+use pkg::header::IntoValue
+use pkg::status::IntoStatus
+
+/// A response with a body of type `T`.
+#[derive(Clone, Debug, Default)]
+pub struct Response<T> {
+    status: StatusCode
+    headers: HeaderMap
+    body: T
+}
+
+impl Response<()> {
+    pub fn builder() -> Builder {
+        Builder { status: StatusCode::OK, headers: HeaderMap::new(), error: None }
+    }
+}
+
+impl<T> Response<T> {
+    /// A `200 OK`.
+    pub fn new(body: T) -> Response<T> {
+        Response { status: StatusCode::OK, headers: HeaderMap::new(), body }
+    }
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+    pub fn status_mut(&mut self) -> &mut StatusCode {
+        &mut self.status
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
+    }
+    pub fn body(&self) -> &T {
+        &self.body
+    }
+    pub fn body_mut(&mut self) -> &mut T {
+        &mut self.body
+    }
+    pub fn into_body(self) -> T {
+        self.body
+    }
+}
+
+/// Makes a `Response`; the first bad part is what `body` returns.
+#[derive(Debug)]
+pub struct Builder {
+    status: StatusCode
+    headers: HeaderMap
+    error: Option<Error>
+}
+
+impl Builder {
+    pub fn status<S>(self, status: S) -> Builder where S: IntoStatus {
+        let mut this = self
+        match status.into_status() {
+            Ok(status) => {
+                this.status = status
+            }
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    pub fn header<K, V>(self, name: K, value: V) -> Builder where K: AsRef<str>, V: IntoValue {
+        let mut this = self
+        match (name.as_ref().parse::<HeaderName>(), value.into_value()) {
+            (Ok(name), Ok(value)) => {
+                this.headers.append(&name, value)
+            }
+            (Err(e), _) => this.fail(e)
+            (_, Err(e)) => this.fail(e)
+        }
+        this
+    }
+    fn fail(&mut self, error: Error) {
+        if self.error.is_none() {
+            self.error = Some(error)
+        }
+    }
+    pub fn body<T>(self, body: T) -> Result<Response<T>, Error> {
+        if let Some(error) = self.error {
+            return Err(error)
+        }
+        Ok(Response { status: self.status, headers: self.headers, body })
+    }
+}

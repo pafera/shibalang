@@ -1,0 +1,164 @@
+//! Requests.
+use std::convert::AsRef
+
+use pkg::Error
+use pkg::HeaderMap
+use pkg::Uri
+use pkg::header::HeaderName
+use pkg::header::IntoValue
+use pkg::uri::IntoUri
+
+/// A request method.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Method { name: String }
+
+impl Method {
+    pub fn from_bytes(name: &[u8]) -> Result<Method, Error> {
+        let text = std::str::from_utf8(name).map_err(fn(_) { Error::of("invalid HTTP method") })?
+        if text.parse::<HeaderName>().is_err() {
+            return Err(Error::of("invalid HTTP method"))
+        }
+        Ok(Method { name: String::from(text) })
+    }
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Default for Method {
+    fn default() -> Method {
+        Method { name: "GET" }
+    }
+}
+
+impl std::fmt::Display for Method {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.name)
+    }
+}
+
+impl std::fmt::Debug for Method {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) {
+        formatter.write_str(&self.name)
+    }
+}
+
+impl PartialEq<str> for Method {
+    fn eq(&self, other: &str) -> bool {
+        self.name.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Method {
+    fn eq(&self, other: &&str) -> bool {
+        self.name.as_str() == *other
+    }
+}
+
+/// A request with a body of type `T`.
+#[derive(Clone, Debug, Default)]
+pub struct Request<T> {
+    method: Method
+    uri: Uri
+    headers: HeaderMap
+    body: T
+}
+
+impl Request<()> {
+    pub fn builder() -> Builder {
+        Builder {
+            method: Method::default(),
+            uri: Uri::default(),
+            headers: HeaderMap::new(),
+            error: None,
+        }
+    }
+}
+
+impl<T> Request<T> {
+    /// A `GET` of `/`.
+    pub fn new(body: T) -> Request<T> {
+        Request { method: Method::default(), uri: Uri::default(), headers: HeaderMap::new(), body }
+    }
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+    pub fn method_mut(&mut self) -> &mut Method {
+        &mut self.method
+    }
+    pub fn uri(&self) -> &Uri {
+        &self.uri
+    }
+    pub fn uri_mut(&mut self) -> &mut Uri {
+        &mut self.uri
+    }
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
+    }
+    pub fn body(&self) -> &T {
+        &self.body
+    }
+    pub fn body_mut(&mut self) -> &mut T {
+        &mut self.body
+    }
+    pub fn into_body(self) -> T {
+        self.body
+    }
+}
+
+/// Makes a `Request`; the first bad part is what `body` returns.
+#[derive(Debug)]
+pub struct Builder {
+    method: Method
+    uri: Uri
+    headers: HeaderMap
+    error: Option<Error>
+}
+
+impl Builder {
+    pub fn method(self, name: &str) -> Builder {
+        let mut this = self
+        match Method::from_bytes(name.as_bytes()) {
+            Ok(method) => {
+                this.method = method
+            }
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    pub fn uri<U>(self, uri: U) -> Builder where U: IntoUri {
+        let mut this = self
+        match uri.into_uri() {
+            Ok(uri) => {
+                this.uri = uri
+            }
+            Err(e) => this.fail(e)
+        }
+        this
+    }
+    pub fn header<K, V>(self, name: K, value: V) -> Builder where K: AsRef<str>, V: IntoValue {
+        let mut this = self
+        match (name.as_ref().parse::<HeaderName>(), value.into_value()) {
+            (Ok(name), Ok(value)) => {
+                this.headers.append(&name, value)
+            }
+            (Err(e), _) => this.fail(e)
+            (_, Err(e)) => this.fail(e)
+        }
+        this
+    }
+    fn fail(&mut self, error: Error) {
+        if self.error.is_none() {
+            self.error = Some(error)
+        }
+    }
+    pub fn body<T>(self, body: T) -> Result<Request<T>, Error> {
+        if let Some(error) = self.error {
+            return Err(error)
+        }
+        Ok(Request { method: self.method, uri: self.uri, headers: self.headers, body })
+    }
+}
