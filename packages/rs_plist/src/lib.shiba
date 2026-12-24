@@ -1,0 +1,11 @@
+//! Property lists with the API of the Rust crate `plist`: XML and binary ones
+//! are read, and XML ones written.
+pub use dictionary::Dictionary
+pub use error::Error
+pub use value::Date
+pub use value::Integer
+pub use value::Uid
+pub use value::Value
+
+/// How deep arrays and dictionaries may nest.
+const MAX_DEPTH: usize = 128

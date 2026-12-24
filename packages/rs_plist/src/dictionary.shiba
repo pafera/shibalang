@@ -1,0 +1,56 @@
+//! Keys and values, in the order they were added.
+use std::collections::Map
+use std::ops::Index
+
+/// Values by name.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dictionary { map: Map<String, Value> }
+
+impl Dictionary {
+    pub fn new() -> Dictionary {
+        Dictionary { map: Map::new() }
+    }
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.map.get(key)
+    }
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.map.get_mut(key)
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+    /// Set `key`; the value it had.
+    pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
+        self.map.insert(key, value)
+    }
+    /// Take out `key`; the value it had.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.map.remove(key)
+    }
+    pub fn clear(&mut self) {
+        self.map.clear()
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    pub fn iter(&self) -> std::collections::Iter<'_, String, Value> {
+        self.map.iter()
+    }
+    pub fn keys(&self) -> std::collections::Keys<'_, String, Value> {
+        self.map.keys()
+    }
+    pub fn values(&self) -> std::collections::Values<'_, String, Value> {
+        self.map.values()
+    }
+}
+
+/// Panics when there is no such key.
+impl Index<&str> for Dictionary {
+    type Output = Value
+    fn index(&self, key: &str) -> &Value {
+        self.map.get(key).expect("no entry found for key")
+    }
+}

@@ -1,0 +1,105 @@
+use std::encoding::base64
+
+use pkg::Dictionary
+use pkg::Uid
+use pkg::Value
+
+/// What Python's `plistlib` writes for one dictionary, in base64.
+const BINARY: [&str; 7] = [
+    "YnBsaXN0MDDcAQIDBAUGBwgJCgsMDQ4PEBESExQVFhccVG5hbWVUdGV4dFVjb3VudFNiaWdTbmVnVXJh",
+    "dGlvUm9uU29mZlNyYXdUd2hlblRsaXN0VWlubmVyZwDcAG4A7wAgADwAJgA+VXBsYWluEQEsFAAAAAAA",
+    "AAAA//////////8T//////////sjP/gAAAAAAAAJCE8QPAAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB",
+    "/wAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB/wAB/zNBxbUmHgAAAKQYGRobEAGg0F8QFHh4eHh4",
+    "eHh4eHh4eHh4eHh4eHh40R0eU0NQVVZxZW11NjQACAAhACYAKwAxADUAOQA/AEIARgBKAE8AVABaAGkA",
+    "bwByAIMAjACVAJYAlwDWAN8A5ADmAOcA6AD/AQIBBgAAAAAAAAIBAAAAAAAAAB8AAAAAAAAAAAAAAAAA",
+    "AAEN",
+]
+
+/// The same dictionary as XML.
+const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>name</key>\n\t<string>Ünï &lt;&amp;&gt;</string>\n\t<key>text</key>\n\t<string>plain</string>\n\t<key>count</key>\n\t<integer>300</integer>\n\t<key>big</key>\n\t<integer>18446744073709551615</integer>\n\t<key>neg</key>\n\t<integer>-5</integer>\n\t<key>ratio</key>\n\t<real>1.5</real>\n\t<key>on</key>\n\t<true/>\n\t<key>off</key>\n\t<false/>\n\t<key>raw</key>\n\t<data>\n\tAAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/AAH/\n\tAAH/AAH/AAH/\n\t</data>\n\t<key>when</key>\n\t<date>2024-01-31T09:37:00Z</date>\n\t<key>list</key>\n\t<array>\n\t\t<integer>1</integer>\n\t\t<array/>\n\t\t<dict/>\n\t\t<string>xxxxxxxxxxxxxxxxxxxx</string>\n\t</array>\n\t<key>inner</key>\n\t<dict>\n\t\t<key>CPU</key>\n\t\t<string>qemu64</string>\n\t</dict>\n</dict>\n</plist>\n"
+
+fn decoded(text: &str) -> Vec<u8> {
+    base64::Engine::Standard.decode(text).unwrap()
+}
+
+#[test]
+fn both_forms_hold_the_same() {
+    let binary = decoded(&BINARY.concat())
+    let value = Value::from_reader(binary.as_slice()).unwrap()
+    assert(value == Value::from_reader(XML.as_bytes()).unwrap())
+    let top = value.as_dictionary().unwrap()
+    assert(top["name"].as_string() == Some("Ünï <&>"))
+    assert(top["count"].as_signed_integer() == Some(300))
+    assert(top["big"].as_unsigned_integer() == Some(u64::MAX))
+    assert(top["big"].as_signed_integer().is_none())
+    assert(top["neg"].as_signed_integer() == Some(-5) && top["ratio"].as_real() == Some(1.5))
+    assert(top["on"].as_boolean() == Some(true) && top["off"].as_boolean() == Some(false))
+    assert(top["raw"].as_data().unwrap().len() == 60)
+    assert_eq(top["when"].as_date().unwrap().to_xml_format().as_str(), "2024-01-31T09:37:00Z")
+    assert(top["list"].as_array().unwrap().len() == 4)
+    let mut out: Vec<u8> = Vec::new()
+    value.to_writer_xml(&mut out).unwrap()
+    assert(Value::from_reader(out.as_slice()).unwrap() == value)
+    // Any cut or changed byte gives a value or an error, never a panic.
+    for at in 0..binary.len() {
+        let _ = Value::from_reader(&binary[..at])
+        for change in [1u8, 0x10, 0x80, 0xff] {
+            let mut bytes = binary.clone()
+            bytes[at] ^= change
+            let _ = Value::from_reader(bytes.as_slice())
+        }
+    }
+    let uid = Value::from_reader(
+        decoded("YnBsaXN0MDDRAQJRdYAHCAsNAAAAAAAAAQEAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8=").as_slice(),
+    ).unwrap()
+    assert(uid.as_dictionary().unwrap()["u"].as_uid() == Some(&Uid::new(7)))
+    assert(uid.to_writer_xml(&mut out).is_err())
+}
+
+#[test]
+fn a_file_is_changed_and_written_as_apple_does() {
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("config.plist")
+    let mut system = Dictionary::new()
+    system.insert("CPU".into(), "default".into())
+    let mut root = Dictionary::new()
+    root.insert("System".into(), Value::Dictionary(system))
+    Value::Dictionary(root).to_file_xml(&path).unwrap()
+    let mut value = Value::from_file(&path).unwrap()
+    let system = value.as_dictionary_mut().and_then(fn(root) { root.get_mut("System") }).and_then(
+        fn(system) { system.as_dictionary_mut() },
+    ).unwrap()
+    system.insert("CPU".into(), Value::String("qemu64".into()))
+    system.insert("ForceMulticore".into(), Value::Boolean(true))
+    value.to_file_xml(&path).unwrap()
+    let text = std::fs::read_to_string(&path).unwrap()
+    let body = text.split("<plist version=\"1.0\">\n").last().unwrap()
+    assert_eq(
+        body,
+        "<dict>\n\t<key>System</key>\n\t<dict>\n\t\t<key>CPU</key>\n\t\t<string>qemu64</string>\n\t\t<key>ForceMulticore</key>\n\t\t<true/>\n\t</dict>\n</dict>\n</plist>",
+    )
+    assert(Value::from_file(dir.path().join("none")).unwrap_err().is_io())
+}
+
+#[test]
+fn what_is_no_property_list_is_an_error() {
+    for text in [
+        "",
+        "text",
+        "<plist>",
+        "<plist></plist>",
+        "<plist><dict><string>a</string></dict></plist>",
+        "<plist><dict><key>a</key></dict></plist>",
+        "<plist><integer>one</integer></plist>",
+        "<plist><string>&who;</string></plist>",
+        "<plist><string>a</integer></plist>",
+        "<plist><true/></plist> more",
+        "<!DOCTYPE plist [<!ENTITY a \"b\">]><plist><true/></plist>",
+    ] {
+        assert(Value::from_reader(text.as_bytes()).is_err(), text)
+    }
+    let deep = format("{}{}", "<array>".repeat(100000), "</array>".repeat(100000))
+    assert(Value::from_reader(deep.as_bytes()).is_err())
+    let text = "<!-- a --><string>x<!-- b --><![CDATA[<y>]]>&#65;&#x42;</string>"
+    assert(Value::from_reader(text.as_bytes()).unwrap().as_string() == Some("x<y>AB"))
+}

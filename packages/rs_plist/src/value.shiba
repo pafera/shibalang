@@ -1,0 +1,310 @@
+//! One value of a property list.
+use std::fmt::Formatter
+use std::io::Read
+use std::io::Write
+use std::path::AsPath
+use std::time::DateTime
+use std::time::SystemTime
+
+use error::Error
+
+/// A whole number, from the least `i64` to the greatest `u64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Integer {
+    negative: bool
+    size: u64
+}
+
+impl Integer {
+    pub fn as_signed(self) -> Option<i64> {
+        if !self.negative {
+            return i64::try_from(self.size).ok()
+        }
+        // The least `i64` has no positive twin.
+        Some(-((self.size - 1) as i64) - 1)
+    }
+    pub fn as_unsigned(self) -> Option<u64> {
+        if self.negative {
+            None
+        } else {
+            Some(self.size)
+        }
+    }
+    pub(package) fn parse(text: &str) -> Option<Integer> {
+        if let Some(hex) = text.strip_prefix("0x") {
+            return u64::from_str_radix(hex, 16).ok().map(Integer::from)
+        }
+        if let Ok(size) = text.parse::<u64>() {
+            return Some(Integer::from(size))
+        }
+        text.parse::<i64>().ok().map(Integer::from)
+    }
+}
+
+impl From<u64> for Integer {
+    fn from(size: u64) -> Integer {
+        Integer {
+            negative: false,
+            size,
+        }
+    }
+}
+
+impl From<i64> for Integer {
+    fn from(number: i64) -> Integer {
+        Integer {
+            negative: number < 0,
+            size: number.unsigned_abs(),
+        }
+    }
+}
+
+impl Display for Integer {
+    fn fmt(&self, formatter: &mut Formatter) {
+        if self.negative {
+            formatter.write_str("-")
+        }
+        formatter.write_str(&self.size.to_string())
+    }
+}
+
+/// A moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Date { time: SystemTime }
+
+impl Date {
+    /// `2024-01-31T09:37:00Z`.
+    pub fn to_xml_format(&self) -> String {
+        DateTime::from_system_time_utc(self.time).format("%Y-%m-%dT%H:%M:%SZ")
+    }
+    pub fn to_system_time(&self) -> SystemTime {
+        self.time
+    }
+    pub fn from_xml_format(text: &str) -> Result<Date, Error> {
+        match DateTime::parse_rfc3339(text) {
+            Ok(time) => Ok(Date { time: time.to_system_time() })
+            Err(_) => Err(Error::new("invalid date"))
+        }
+    }
+}
+
+impl From<SystemTime> for Date {
+    fn from(time: SystemTime) -> Date {
+        Date { time }
+    }
+}
+
+/// The number of an object, as `NSKeyedArchiver` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uid { number: u64 }
+
+impl Uid {
+    pub fn new(number: u64) -> Uid {
+        Uid { number }
+    }
+    pub fn get(self) -> u64 {
+        self.number
+    }
+}
+
+/// Any value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Array(Vec<Value>)
+    Dictionary(Dictionary)
+    Boolean(bool)
+    Data(Vec<u8>)
+    Date(Date)
+    Real(f64)
+    Integer(Integer)
+    String(String)
+    Uid(Uid)
+}
+
+impl Value {
+    /// Read a file, XML or binary.
+    pub fn from_file<P>(path: P) -> Result<Value, Error> where P: AsPath {
+        Value::from_bytes(&std::fs::read(path)?)
+    }
+    /// Read all of `reader`, XML or binary.
+    pub fn from_reader<R>(reader: R) -> Result<Value, Error> where R: Read {
+        let mut reader = reader
+        let mut bytes: Vec<u8> = Vec::new()
+        reader.read_to_end(&mut bytes)?
+        Value::from_bytes(&bytes)
+    }
+    fn from_bytes(bytes: &[u8]) -> Result<Value, Error> {
+        if bytes.starts_with(b"bplist00") {
+            binary::read(bytes)
+        } else {
+            xml::read(bytes)
+        }
+    }
+    /// Write an XML file.
+    pub fn to_file_xml<P>(&self, path: P) -> Result<(), Error> where P: AsPath {
+        std::fs::write(path, xml::write(self)?)?
+        Ok(())
+    }
+    /// Write XML to `writer`.
+    pub fn to_writer_xml<W>(&self, writer: W) -> Result<(), Error> where W: Write {
+        let mut writer = writer
+        writer.write_all(xml::write(self)?.as_bytes())?
+        Ok(())
+    }
+    pub fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::Array(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Value>> {
+        match self {
+            Value::Array(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn into_array(self) -> Option<Vec<Value>> {
+        match self {
+            Value::Array(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn as_dictionary(&self) -> Option<&Dictionary> {
+        match self {
+            Value::Dictionary(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn as_dictionary_mut(&mut self) -> Option<&mut Dictionary> {
+        match self {
+            Value::Dictionary(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn into_dictionary(self) -> Option<Dictionary> {
+        match self {
+            Value::Dictionary(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn as_boolean(&self) -> Option<bool> {
+        match self {
+            Value::Boolean(value) => Some(*value)
+            _ => None
+        }
+    }
+    pub fn as_real(&self) -> Option<f64> {
+        match self {
+            Value::Real(value) => Some(*value)
+            _ => None
+        }
+    }
+    pub fn as_date(&self) -> Option<Date> {
+        match self {
+            Value::Date(value) => Some(*value)
+            _ => None
+        }
+    }
+    pub fn as_uid(&self) -> Option<&Uid> {
+        match self {
+            Value::Uid(value) => Some(value)
+            _ => None
+        }
+    }
+    pub fn as_data(&self) -> Option<&[u8]> {
+        match self {
+            Value::Data(value) => Some(value.as_slice())
+            _ => None
+        }
+    }
+    pub fn as_string(&self) -> Option<&str> {
+        match self {
+            Value::String(value) => Some(value.as_str())
+            _ => None
+        }
+    }
+    pub fn as_signed_integer(&self) -> Option<i64> {
+        match self {
+            Value::Integer(value) => value.as_signed()
+            _ => None
+        }
+    }
+    pub fn as_unsigned_integer(&self) -> Option<u64> {
+        match self {
+            Value::Integer(value) => value.as_unsigned()
+            _ => None
+        }
+    }
+    pub fn into_string(self) -> Option<String> {
+        match self {
+            Value::String(value) => Some(value)
+            _ => None
+        }
+    }
+}
+
+impl From<&str> for Value {
+    fn from(text: &str) -> Value {
+        Value::String(String::from(text))
+    }
+}
+
+impl From<i32> for Value {
+    fn from(number: i32) -> Value {
+        Value::Integer(Integer::from(number as i64))
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Value {
+        Value::String(value)
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Value {
+        Value::Boolean(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Value {
+        Value::Real(value)
+    }
+}
+
+impl From<Dictionary> for Value {
+    fn from(value: Dictionary) -> Value {
+        Value::Dictionary(value)
+    }
+}
+
+impl From<Vec<Value>> for Value {
+    fn from(value: Vec<Value>) -> Value {
+        Value::Array(value)
+    }
+}
+
+impl From<Date> for Value {
+    fn from(value: Date) -> Value {
+        Value::Date(value)
+    }
+}
+
+impl From<Integer> for Value {
+    fn from(value: Integer) -> Value {
+        Value::Integer(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Value {
+        Value::Integer(Integer::from(value))
+    }
+}
+
+impl From<u64> for Value {
+    fn from(value: u64) -> Value {
+        Value::Integer(Integer::from(value))
+    }
+}

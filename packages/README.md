@@ -87,6 +87,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_getrandom`](rs_getrandom/README.md) | random bytes, as `getrandom` |
 | [`rs_http`](rs_http/README.md) | the types of `http` 1 |
 | [`rs_libc`](rs_libc/README.md) | process, user and clock calls of `libc` |
+| [`rs_plist`](rs_plist/README.md) | property lists, as `plist` |
 | [`rs_rand`](rs_rand/README.md) | the common part of `rand` 0.9 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |

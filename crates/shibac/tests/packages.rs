@@ -107,6 +107,7 @@ every_package!(
     rs_getrandom,
     rs_http,
     rs_libc,
+    rs_plist,
     rs_rand,
     rs_rusqlite,
     rs_sha2,

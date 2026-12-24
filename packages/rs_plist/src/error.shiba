@@ -1,0 +1,43 @@
+//! What can go wrong.
+/// A property list that could not be read or written.
+use std::fmt::Formatter
+
+#[derive(Debug)]
+pub struct Error {
+    message: String
+    io: Option<std::io::Error>
+}
+
+impl Error {
+    pub(package) fn new(message: &str) -> Error {
+        Error {
+            message: String::from(message),
+            io: None,
+        }
+    }
+    /// Whether the file could not be read or written.
+    pub fn is_io(&self) -> bool {
+        self.io.is_some()
+    }
+    /// The file's error, if it was one.
+    pub fn as_io(&self) -> Option<&std::io::Error> {
+        self.io.as_ref()
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Error {
+        Error {
+            message: error.to_string(),
+            io: Some(error),
+        }
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
