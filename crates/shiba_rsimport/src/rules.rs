@@ -12,7 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{comments, deps, forms, json, tree};
+use crate::{comments, deps, foreign, forms, json, tree};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -41,7 +41,8 @@ type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 8] = [
+    let passes: [&Pass<'_>; 9] = [
+        &foreign::rewrite,
         &forms::items,
         &forms::patterns,
         &|text, file, edits, out| names(text, file, crates, edits, out),

@@ -121,6 +121,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string` and `to_value` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive` |
 | R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings |
+| R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)` |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
 

@@ -1,0 +1,197 @@
+//! R20: the names and the callbacks of foreign functions.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
+use syn::visit::{self, Visit};
+use syn::{Expr, ForeignItem, Lit, Meta, Visibility};
+
+use crate::edits::Edits;
+use crate::names;
+use crate::rules::{count, range, Rewritten};
+
+const RULE: &str = "R20 foreign names";
+
+/// `fn GetTickCount()` in an `extern` block becomes `get_tick_count` with
+/// `#[export(name = "GetTickCount")]`, and `link_name` that attribute.
+/// `extern "C" fn(..)` as a type is `fn(..)`.
+pub fn rewrite(_text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    let mut found = Foreign::default();
+    found.visit_file(file);
+    count(&mut out.counts, RULE, found.callbacks.len());
+    for place in std::mem::take(&mut found.callbacks) {
+        edits.replace(place, "");
+    }
+    if found.names.is_empty() && found.links.is_empty() {
+        return;
+    }
+    let mut words = BTreeSet::new();
+    names::words(file.to_token_stream(), &mut words);
+    let mut uses = Uses::default();
+    uses.tokens(file.to_token_stream());
+    for (name, places) in found.names {
+        let new = snake(&name);
+        if uses.pathed.contains(&name)
+            || words.contains(&new)
+            || syn::parse_str::<syn::Ident>(&new).is_err()
+        {
+            continue;
+        }
+        for place in uses.places.remove(&name).unwrap_or_default() {
+            edits.replace(place, new.clone());
+        }
+        for (at, linked) in places {
+            if !linked {
+                edits.before(at, format!("#[export(name = \"{name}\")]\n"));
+            }
+        }
+        count(&mut out.counts, RULE, 1);
+    }
+    for (place, symbol) in found.links {
+        edits.replace(place, format!("export(name = {symbol})"));
+        count(&mut out.counts, RULE, 1);
+    }
+}
+
+#[derive(Default)]
+struct Foreign {
+    /// Private functions with upper case: where each starts, and whether it
+    /// has a `link_name`.
+    names: BTreeMap<String, Vec<(usize, bool)>>,
+    links: Vec<(std::ops::Range<usize>, String)>,
+    /// The `extern "C" ` of each function type.
+    callbacks: Vec<std::ops::Range<usize>>,
+}
+
+impl<'ast> Visit<'ast> for Foreign {
+    fn visit_type_fn_ptr(&mut self, ty: &'ast syn::TypeFnPtr) {
+        if let Some(abi) = &ty.abi {
+            let name = abi.name.as_ref().map(syn::LitStr::value);
+            if matches!(name.as_deref(), None | Some("C" | "system")) {
+                let start = range(abi).start;
+                self.callbacks.push(start..range(&ty.fn_token).start);
+            }
+        }
+        visit::visit_type_fn_ptr(self, ty);
+    }
+
+    fn visit_item_foreign_mod(&mut self, block: &'ast syn::ItemForeignMod) {
+        for item in &block.items {
+            let ForeignItem::Fn(item) = item else {
+                continue;
+            };
+            let mut linked = false;
+            for attribute in &item.attrs {
+                let Meta::NameValue(meta) = &attribute.meta else {
+                    continue;
+                };
+                if let (true, Expr::Lit(value)) = (meta.path.is_ident("link_name"), &meta.value) {
+                    if let Lit::Str(symbol) = &value.lit {
+                        self.links
+                            .push((range(meta), symbol.to_token_stream().to_string()));
+                        linked = true;
+                    }
+                }
+            }
+            let name = item.sig.ident.to_string();
+            let private = matches!(item.vis, Visibility::Inherited);
+            if private && name.contains(|ch: char| ch.is_ascii_uppercase()) {
+                let start = range(&item.sig).start;
+                self.names.entry(name).or_default().push((start, linked));
+            }
+        }
+        visit::visit_item_foreign_mod(self, block);
+    }
+}
+
+/// Every place of a name, macros included.
+#[derive(Default)]
+struct Uses {
+    places: BTreeMap<String, Vec<std::ops::Range<usize>>>,
+    /// The names next to a `.` or a `:`, which may be something else.
+    pathed: BTreeSet<String>,
+}
+
+impl Uses {
+    fn tokens(&mut self, tokens: TokenStream) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let joins = |at: Option<usize>| {
+            at.and_then(|at| tokens.get(at)).is_some_and(
+                |token| matches!(token, TokenTree::Punct(mark) if ".:".contains(mark.as_char())),
+            )
+        };
+        for (at, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Ident(name) => {
+                    let name = name.to_string();
+                    if joins(at.checked_sub(1)) || joins(Some(at + 1)) {
+                        self.pathed.insert(name.clone());
+                    }
+                    let place = token.span().byte_range();
+                    self.places.entry(name).or_default().push(place);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `SetHTTPName` as `set_http_name`.
+fn snake(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (at, ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            let before = at.checked_sub(1).map(|at| chars[at]);
+            let next = chars.get(at + 1).is_some_and(char::is_ascii_lowercase);
+            let starts = before.is_some_and(|last| {
+                last.is_ascii_lowercase() || last.is_ascii_digit() || last != '_' && next
+            });
+            if starts {
+                out.push('_');
+            }
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::names::Crate;
+
+    fn after(text: &str) -> String {
+        crate::rules::rewrite(text, &Crate::default())
+            .unwrap()
+            .unwrap()
+            .text
+    }
+
+    #[test]
+    fn a_foreign_name_takes_shibas_casing() {
+        let text = "extern \"C\" {\n    fn GetHTTPName(a: i32) -> i32;\n}\n\
+                    fn f() -> i32 {\n    unsafe { GetHTTPName(1) }\n}\n";
+        let new = after(text);
+        assert!(
+            new.contains("#[export(name = \"GetHTTPName\")]\nfn get_http_name("),
+            "{new}"
+        );
+        assert!(new.contains("unsafe { get_http_name(1) }"), "{new}");
+    }
+
+    #[test]
+    fn a_name_that_may_be_something_else_stays() {
+        for text in [
+            // Another file may call it.
+            "extern \"C\" {\n    pub fn GetIt() -> i32;\n}\n",
+            // A variant of the same name.
+            "extern \"C\" {\n    fn GetIt() -> i32;\n}\nfn f() -> E {\n    E::GetIt\n}\n",
+            // The new name is taken.
+            "extern \"C\" {\n    fn GetIt() -> i32;\n}\nfn get_it() {}\n",
+        ] {
+            assert_eq!(after(text), text);
+        }
+    }
+}

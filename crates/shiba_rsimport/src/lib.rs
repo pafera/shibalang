@@ -7,6 +7,7 @@ mod comments;
 mod consts;
 mod deps;
 mod edits;
+mod foreign;
 mod forms;
 mod json;
 mod layout;

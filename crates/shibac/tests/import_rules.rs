@@ -902,6 +902,39 @@ fn main() {
 }
 
 #[test]
+#[cfg(unix)]
+fn foreign_functions_keep_their_symbols() {
+    same(
+        r#"
+extern "C" {
+    #[link_name = "getpid"]
+    fn MyPid() -> i32;
+    #[link_name = "abs"]
+    fn plus(n: i32) -> i32;
+    fn qsort(
+        base: *mut i32,
+        count: usize,
+        size: usize,
+        order: extern "C" fn(*const i32, *const i32) -> i32,
+    );
+}
+extern "C" fn down(a: *const i32, b: *const i32) -> i32 {
+    unsafe { *b - *a }
+}
+fn twice(f: extern "C" fn(*const i32, *const i32) -> i32) -> i32 {
+    f(&1, &4) * 2
+}
+fn main() {
+    println!("{} {}", unsafe { MyPid() } > 0, unsafe { plus(-3) });
+    let mut list = [2, 9, 4];
+    unsafe { qsort(list.as_mut_ptr(), 3, 4, down) };
+    println!("{list:?} {}", twice(down));
+}
+"#,
+    );
+}
+
+#[test]
 fn syntax_that_shiba_lacks_is_written_another_way() {
     same(
         r##"
