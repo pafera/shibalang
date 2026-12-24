@@ -1,0 +1,205 @@
+//! `BytesMut`.
+use std::convert::AsRef
+use std::fmt
+use std::fmt::Debug
+use std::ops::Deref
+use std::ops::DerefMut
+
+use pkg::buf::Buf
+use pkg::buf::BufMut
+use pkg::shared::Bytes
+use pkg::shared::write_literal
+
+/// Bytes to append to at the end and take from the front.
+#[derive(Clone)]
+pub struct BytesMut {
+    bytes: Vec<u8>
+    /// How many at the front are gone.
+    start: usize
+}
+
+impl BytesMut {
+    pub const fn new() -> BytesMut {
+        BytesMut {
+            bytes: Vec::new(),
+            start: 0,
+        }
+    }
+    pub fn with_capacity(capacity: usize) -> BytesMut {
+        BytesMut {
+            bytes: Vec::with_capacity(capacity),
+            start: 0,
+        }
+    }
+    /// `len` zeros.
+    pub fn zeroed(len: usize) -> BytesMut {
+        BytesMut {
+            bytes: vec![0u8; len],
+            start: 0,
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.bytes.len() - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity() - self.start
+    }
+    /// Make room for `more` bytes, where the front ones were if that is enough.
+    pub fn reserve(&mut self, more: usize) {
+        if self.start > 0 && self.bytes.capacity() - self.bytes.len() < more {
+            self.close_gap()
+        }
+        self.bytes.reserve(more)
+    }
+    fn close_gap(&mut self) {
+        let _ = self.bytes.drain(..self.start)
+        self.start = 0
+    }
+    pub fn extend_from_slice(&mut self, more: &[u8]) {
+        self.reserve(more.len())
+        self.bytes.extend_from_slice(more)
+    }
+    pub fn clear(&mut self) {
+        self.bytes.clear()
+        self.start = 0
+    }
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.len() {
+            self.bytes.truncate(self.start + len)
+        }
+    }
+    pub fn resize(&mut self, len: usize, value: u8) {
+        self.bytes.resize(self.start + len, value)
+    }
+    /// Take all of it out.
+    pub fn split(&mut self) -> BytesMut {
+        self.split_to(self.len())
+    }
+    /// Take the first `at` bytes out.
+    pub fn split_to(&mut self, at: usize) -> BytesMut {
+        assert(at <= self.len(), &format("split_to out of bounds: {at} <= {}", self.len()))
+        if at == self.len() {
+            return std::mem::replace(self, BytesMut::new())
+        }
+        let front = BytesMut::from(&self[..at])
+        self.skip(at)
+        front
+    }
+    /// Take the bytes from `at` out.
+    pub fn split_off(&mut self, at: usize) -> BytesMut {
+        assert(at <= self.len(), &format("split_off out of bounds: {at} <= {}", self.len()))
+        let back = BytesMut::from(&self[at..])
+        self.truncate(at)
+        back
+    }
+    fn skip(&mut self, count: usize) {
+        self.start += count
+        // The bytes move once for each time as many have gone.
+        if self.start > 4096 && self.start > self.len() {
+            self.close_gap()
+        }
+    }
+    pub fn freeze(self) -> Bytes {
+        let start = self.start
+        let mut all = Bytes::from(self.bytes)
+        all.advance(start)
+        all
+    }
+}
+
+impl Deref for BytesMut {
+    type Target = [u8]
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+}
+
+impl DerefMut for BytesMut {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[self.start..]
+    }
+}
+
+impl AsRef<[u8]> for BytesMut {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+}
+
+impl Buf for BytesMut {
+    fn remaining(&self) -> usize {
+        self.len()
+    }
+    fn chunk(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+    fn advance(&mut self, count: usize) {
+        assert(
+            count <= self.len(),
+            &format("cannot advance past `remaining`: {count} <= {}", self.len()),
+        )
+        self.skip(count)
+    }
+}
+
+impl BufMut for BytesMut {
+    fn put_slice(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes)
+    }
+}
+
+impl Default for BytesMut {
+    fn default() -> BytesMut {
+        BytesMut::new()
+    }
+}
+
+impl From<&[u8]> for BytesMut {
+    fn from(bytes: &[u8]) -> BytesMut {
+        BytesMut {
+            bytes: bytes.to_vec(),
+            start: 0,
+        }
+    }
+}
+
+impl From<&str> for BytesMut {
+    fn from(text: &str) -> BytesMut {
+        BytesMut::from(text.as_bytes())
+    }
+}
+
+impl PartialEq<BytesMut> for BytesMut {
+    fn eq(&self, other: &BytesMut) -> bool {
+        self.chunk() == other.chunk()
+    }
+}
+
+impl Eq for BytesMut {}
+
+impl PartialEq<[u8]> for BytesMut {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.chunk() == other
+    }
+}
+
+impl PartialEq<&[u8]> for BytesMut {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.chunk() == *other
+    }
+}
+
+impl PartialEq<&str> for BytesMut {
+    fn eq(&self, other: &&str) -> bool {
+        self.chunk() == other.as_bytes()
+    }
+}
+
+impl Debug for BytesMut {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        write_literal(self.chunk(), f)
+    }
+}

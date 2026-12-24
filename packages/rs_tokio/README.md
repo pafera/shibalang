@@ -1,0 +1,79 @@
+# rs_tokio
+
+The API of the Rust crate `tokio` 1 on threads, for programs made by
+`shibac import`. A future is a call that waits, so what took a future takes a
+closure.
+
+```shiba
+use rs_tokio::Select2
+use rs_tokio::select2
+use rs_tokio::spawn
+use rs_tokio::sync::mpsc
+use rs_tokio::time
+use std::time::Duration
+
+fn main() {
+    let (tx, rx) = mpsc::channel(8)
+    let mut rx = rx
+    let task = spawn(move fn() { tx.send("hello") })
+    let first = select2(
+        fn() { rx.recv() },
+        fn() { Some(time::sleep(Duration::from_secs(1))) },
+    )
+    match first {
+        Select2::A(text) => println("{text}")
+        Select2::B(()) => println("nothing came")
+    }
+    let _ = task.wait_task()
+}
+```
+
+The program needs `panic = "unwind"` in its profile, which `shibac import` writes.
+
+| in Rust | here |
+|---|---|
+| `tokio::spawn(work())` | `spawn(fn() { work() })` |
+| `handle.await` | `handle.wait_task()`, also for a `oneshot::Receiver` and any closure (`use rs_tokio::WaitTask`) |
+| `timeout(limit, work()).await` | `time::timeout(limit, fn() { work() })` |
+| `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
+| `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |
+| `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
+
+- `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
+  `AbortHandle`, `JoinError`.
+- `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
+- `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`.
+- `net`: `TcpListener`, `TcpStream` and its owned halves. `io`: `AsyncReadExt` and
+  `AsyncWriteExt`.
+- `runtime`: `Runtime`, `Builder`, `Handle`.
+
+## Stopping
+
+An `abort`, a `timeout` that passes and a `select` another branch won end the work at
+its next wait in this package, and drop what it holds, as dropping a future does.
+They use `std::panic::cancel`: no panic is reported and no lock is poisoned. Branches
+of one `select` or `join` run one at a time, when the thread that waits for them polls
+them, so a branch that has not returned from a wait has taken nothing, also when it is
+itself a `select` or `join`.
+
+## Differences from Rust
+
+- Tasks and branches are threads, so what they share has to be `Send`, also in a
+  branch.
+- Starting a thread for each branch costs more than polling a future, and short
+  threads leave memory behind for later ones: a program that ran 10,000 `select2` calls
+  settled at about 1.3 GB on Linux with huge pages always on.
+- Code that blocks outside this package (`std::thread::sleep`, `std::fs`) is not
+  stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
+- A `catch_unwind` around a wait catches the stop. The next wait stops again.
+- A `Drop` that panics while work is stopped ends the program.
+- `Notify::notified()` waits from where it is called. Code that makes the future
+  first, then checks a condition, then awaits can miss a `notify_waiters` in between.
+- A kept task may only borrow what outlives its `task_scope`. The compiler checks this
+  where the scope is made, but not in a function the scope is passed to.
+- A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
+  any thread may wait; `Handle::try_current` still says which threads are tasks.
+
+Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::watch`,
+`broadcast`, `RwLock`, `Barrier` and `OnceCell`, `task::LocalSet` and `JoinSet`,
+paused time, `io::split` and the buffered readers and writers.

@@ -1,0 +1,16 @@
+[package]
+name = "rs_tokio_util"
+version = "0.1.0"
+description = "the codecs of the Rust crate tokio-util 0.7, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_bytes = { path = "../rs_bytes" }
+rs_futures = { path = "../rs_futures" }
+rs_tokio = { path = "../rs_tokio" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

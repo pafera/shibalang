@@ -1,0 +1,62 @@
+//! The halves of a `Framed`.
+use rs_futures::Sink
+use rs_futures::Stream
+use rs_tokio::net::OwnedReadHalf
+use rs_tokio::net::OwnedWriteHalf
+use rs_tokio::net::TcpStream
+
+use pkg::codec::framed::Decoder
+use pkg::codec::framed::Encoder
+use pkg::codec::framed::Framed
+use pkg::codec::framed::FramedRead
+use pkg::codec::framed::FramedWrite
+use pkg::codec::framed::join
+
+/// The sending half.
+#[derive(Debug)]
+pub struct SplitSink<U> { half: FramedWrite<OwnedWriteHalf, U> }
+
+impl<U> SplitSink<U> {
+    pub(package) fn of(half: FramedWrite<OwnedWriteHalf, U>) -> SplitSink<U> {
+        let mut half = half
+        half.get_mut().keep_open()
+        SplitSink { half }
+    }
+    /// The whole again; `None` if `other` is of another.
+    pub fn reunite(self, other: SplitStream<U>) -> Option<Framed<TcpStream, U>> {
+        join(self.half, other.half)
+    }
+}
+
+impl<U, Item> Sink<Item> for SplitSink<U> where U: Encoder<Item> {
+    type Error = U::Error
+    fn wait_ready(&mut self) -> Result<(), U::Error> {
+        Sink::<Item>::wait_ready(&mut self.half)
+    }
+    fn start_send(&mut self, item: Item) -> Result<(), U::Error> {
+        self.half.start_send(item)
+    }
+    fn wait_flush(&mut self) -> Result<(), U::Error> {
+        Sink::<Item>::wait_flush(&mut self.half)
+    }
+    fn wait_close(&mut self) -> Result<(), U::Error> {
+        Sink::<Item>::wait_close(&mut self.half)
+    }
+}
+
+/// The receiving half.
+#[derive(Debug)]
+pub struct SplitStream<U> { half: FramedRead<OwnedReadHalf, U> }
+
+impl<U> SplitStream<U> {
+    pub(package) fn of(half: FramedRead<OwnedReadHalf, U>) -> SplitStream<U> {
+        SplitStream { half }
+    }
+}
+
+impl<U> Stream for SplitStream<U> where U: Decoder {
+    type Item = Result<U::Item, U::Error>
+    fn wait_next(&mut self) -> Option<Result<U::Item, U::Error>> {
+        self.half.wait_next()
+    }
+}

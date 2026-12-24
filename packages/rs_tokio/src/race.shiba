@@ -1,0 +1,115 @@
+//! `select!` and `join!`: branches that are polled by the thread that waits for them.
+use std::cell::Cell
+use std::panic
+use std::panic::Panic
+use std::sync::Arc
+use std::sync::Mutex
+use std::thread
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Polled
+use pkg::wait::Waiter
+
+/// A branch: whether it is done, or for `select!`, whether its pattern
+/// matched.
+pub type Branch<'a> = Box<dyn FnOnce() -> bool + Send + 'a>
+
+/// How a branch ended.
+type Ended = Mutex<Option<Result<bool, Panic>>>
+
+/// Drops the branches that are left: each unwinds before the next, and before what
+/// comes after the race.
+struct Leave<'a> {
+    me: &'a Arc<Waiter>
+    branches: &'a [Arc<Waiter>]
+    /// How many have a thread.
+    started: &'a Cell<usize>
+}
+
+impl Drop for Leave<'_> {
+    fn drop(&mut self) {
+        for branch in self.branches.iter().take(self.started.get()) {
+            branch.finish(self.me)
+        }
+    }
+}
+
+fn run_branch(me: &Arc<Waiter>, branch: Branch<'_>, ended: &Ended) {
+    wait::become_waiter(me.clone())
+    me.begin()
+    let result = panic::catch(
+        fn() {
+            wait::leave_if_stopped()
+            branch()
+        },
+    )
+    *ended.lock() = Some(result)
+    me.end()
+}
+
+/// Another index below `len` each time, for which branch is polled first (splitmix64).
+fn some_index(len: usize) -> usize {
+    let mut n = wait::fresh_id().wrapping_mul(0x9e3779b97f4a7c15)
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb)
+    n ^= n >> 31
+    usize::saturating_from(n % u64::saturating_from(len))
+}
+
+/// Run `branches`; with `first`, until one gives `true`, and which it was. `None`
+/// when all have ended without.
+pub fn run(branches: Vec<Branch<'_>>, first: bool) -> Option<usize> {
+    let me = wait::me()
+    let count = branches.len()
+    let waiters: Vec<Arc<Waiter>> = branches.iter().map(fn(_) { Waiter::polled() }).collect()
+    let ends: Vec<Ended> = branches.iter().map(fn(_) { Mutex::new(None) }).collect()
+    let started = Cell::new(0)
+    let outcome = wait::shielded(
+        fn() {
+            thread::scope(
+                fn(s) {
+                    let _leave = Leave {
+                        me: &me,
+                        branches: &waiters,
+                        started: &started,
+                    }
+                    for (index, branch) in branches.into_iter().enumerate() {
+                        let (waiter, ended) = (&waiters[index], &ends[index])
+                        let _ = s.spawn(move fn() { run_branch(waiter, branch, ended) })
+                        started.set(index + 1)
+                    }
+                    let mut left = count
+                    wait::until(
+                        Interest::Wake,
+                        fn(me) {
+                            let from = if first && count > 0 {
+                                some_index(count)
+                            } else {
+                                0
+                            }
+                            for step in 0..count {
+                                let index = (from + step) % count
+                                if waiters[index].poll(me) == Polled::Pending {
+                                    continue
+                                }
+                                // `None`: it was settled by an earlier poll.
+                                match ends[index].lock().take() {
+                                    Some(Ok(true)) if first => return Some(Ok(Some(index)))
+                                    Some(Ok(_)) => left -= 1
+                                    Some(Err(why)) => return Some(Err(why))
+                                    None => {}
+                                }
+                            }
+                            (left == 0).then_some(Ok(None))
+                        },
+                    )
+                },
+            )
+        },
+    )
+    match outcome {
+        Ok(winner) => winner
+        Err(why) => panic::resume_unwind(why)
+    }
+}

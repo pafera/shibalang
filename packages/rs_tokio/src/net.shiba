@@ -1,0 +1,261 @@
+//! `tokio::net`: TCP.
+use std::fmt
+use std::fmt::Display
+use std::io
+use std::io::Read
+use std::io::Write
+use std::net
+use std::net::Shutdown
+use std::net::SocketAddr
+use std::net::ToSocketAddrs
+use std::sync::Arc
+use std::time::Duration
+
+use pkg::io::AsyncRead
+use pkg::io::AsyncWrite
+use pkg::wait
+use pkg::wait::Interest
+
+/// Ask `f` until it does something other than say that it would have to wait.
+fn ready<F, T>(interest: Interest, f: F) -> Result<
+    T,
+    io::Error,
+> where F: FnMut() -> Result<T, io::Error> {
+    let mut f = f
+    wait::until(
+        interest,
+        fn(_) {
+            match f() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None
+                result => Some(result)
+            }
+        },
+    )
+}
+
+/// A socket that listens for connections.
+#[derive(Debug)]
+pub struct TcpListener { inner: net::TcpListener }
+
+impl TcpListener {
+    /// Listen on the first address of `addr` that can be.
+    pub fn bind<A>(addr: A) -> Result<TcpListener, io::Error> where A: ToSocketAddrs {
+        TcpListener::from_std(net::TcpListener::bind(addr)?)
+    }
+    pub fn from_std(inner: net::TcpListener) -> Result<TcpListener, io::Error> {
+        inner.set_nonblocking(true)?
+        Ok(TcpListener { inner })
+    }
+    /// The next connection and where it is from.
+    pub fn accept(&self) -> Result<(TcpStream, SocketAddr), io::Error> {
+        let (stream, from) = ready(Interest::Read(self.inner.fd()), fn() { self.inner.accept() })?
+        Ok((TcpStream::from_std(stream)?, from))
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.inner.local_addr()
+    }
+}
+
+/// A connection.
+#[derive(Debug)]
+pub struct TcpStream { inner: net::TcpStream }
+
+impl TcpStream {
+    /// Connect to the first address of `addr` that answers. Nothing ends a
+    /// name's lookup early, but the rest of the wait can be.
+    pub fn connect<A>(addr: A) -> Result<TcpStream, io::Error> where A: ToSocketAddrs {
+        let mut last = io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )
+        for addr in wait::outside(fn() { addr.to_socket_addrs() })? {
+            match TcpStream::connect_one(addr) {
+                Ok(stream) => return Ok(stream)
+                Err(e) => last = e
+            }
+        }
+        Err(last)
+    }
+    fn connect_one(addr: SocketAddr) -> Result<TcpStream, io::Error> {
+        let stream = net::TcpStream::begin_connect(addr)?
+        wait::until(
+            Interest::Write(stream.fd()),
+            fn(_) {
+                match stream.finish_connect(Some(Duration::from_secs(0))) {
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut => None
+                    result => Some(result)
+                }
+            },
+        )?
+        TcpStream::from_std(stream)
+    }
+    pub fn from_std(inner: net::TcpStream) -> Result<TcpStream, io::Error> {
+        inner.set_nonblocking(true)?
+        Ok(TcpStream { inner })
+    }
+    /// The connection as `std`'s, still non-blocking.
+    pub fn into_std(self) -> Result<net::TcpStream, io::Error> {
+        Ok(self.inner)
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.inner.local_addr()
+    }
+    pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.inner.peer_addr()
+    }
+    pub fn set_nodelay(&self, on: bool) -> Result<(), io::Error> {
+        self.inner.set_nodelay(on)
+    }
+    pub fn nodelay(&self) -> Result<bool, io::Error> {
+        self.inner.nodelay()
+    }
+    /// Read without taking the bytes out of the stream.
+    pub fn peek(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        ready(Interest::Read(self.inner.fd()), fn() { self.inner.peek(buffer) })
+    }
+    /// Read what is there, or fail with `WouldBlock`.
+    pub fn try_read(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let mut inner = &self.inner
+        inner.read(buffer)
+    }
+    /// Write what there is room for, or fail with `WouldBlock`.
+    pub fn try_write(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        let mut inner = &self.inner
+        inner.write(buffer)
+    }
+    /// Its two directions, to use from two tasks.
+    pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
+        let stream = Arc::new(self)
+        (
+            OwnedReadHalf { stream: stream.clone() },
+            OwnedWriteHalf {
+                stream,
+                open: true,
+            },
+        )
+    }
+    fn read_some(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        ready(Interest::Read(self.inner.fd()), fn() { self.try_read(buffer) })
+    }
+    fn write_some(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        ready(Interest::Write(self.inner.fd()), fn() { self.try_write(buffer) })
+    }
+}
+
+impl AsyncRead for TcpStream {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.read_some(buffer)
+    }
+}
+
+impl AsyncWrite for TcpStream {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.write_some(buffer)
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.inner.shutdown(Shutdown::Write)
+    }
+}
+
+/// The reading direction of a [`TcpStream`].
+#[derive(Debug)]
+pub struct OwnedReadHalf { stream: Arc<TcpStream> }
+
+impl OwnedReadHalf {
+    /// The stream again, if `write` is its other half.
+    pub fn reunite(self, write: OwnedWriteHalf) -> Result<TcpStream, ReuniteError> {
+        if !Arc::ptr_eq(&self.stream, &write.stream) {
+            return Err(ReuniteError(self, write))
+        }
+        let mut write = write
+        write.open = false
+        drop(write)
+        let Ok(stream) = Arc::try_unwrap(self.stream) else {
+            panic("a half was shared")
+        }
+        Ok(stream)
+    }
+    pub fn peek(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.stream.peek(buffer)
+    }
+    pub fn try_read(&self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.stream.try_read(buffer)
+    }
+    pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.stream.peer_addr()
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.stream.local_addr()
+    }
+}
+
+impl AsyncRead for OwnedReadHalf {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.stream.read_some(buffer)
+    }
+}
+
+/// The writing direction of a [`TcpStream`]. Dropping it ends that direction.
+#[derive(Debug)]
+pub struct OwnedWriteHalf {
+    stream: Arc<TcpStream>
+    /// Whether to end the direction when dropped.
+    open: bool
+}
+
+impl OwnedWriteHalf {
+    pub fn reunite(self, read: OwnedReadHalf) -> Result<TcpStream, ReuniteError> {
+        read.reunite(self)
+    }
+    /// Drop it without ending its direction.
+    pub fn forget(self) {
+        let mut half = self
+        half.open = false
+    }
+    /// From now on, dropping it does not end its direction.
+    pub fn keep_open(&mut self) {
+        self.open = false
+    }
+    pub fn try_write(&self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.stream.try_write(buffer)
+    }
+    pub fn peer_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.stream.peer_addr()
+    }
+    pub fn local_addr(&self) -> Result<SocketAddr, io::Error> {
+        self.stream.local_addr()
+    }
+}
+
+impl AsyncWrite for OwnedWriteHalf {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.stream.write_some(buffer)
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        let done = self.stream.inner.shutdown(Shutdown::Write)
+        if done.is_ok() {
+            self.open = false
+        }
+        done
+    }
+}
+
+impl Drop for OwnedWriteHalf {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.stream.inner.shutdown(Shutdown::Write)
+        }
+    }
+}
+
+/// The halves were of two streams.
+#[derive(Debug)]
+pub struct ReuniteError(pub OwnedReadHalf, pub OwnedWriteHalf)
+
+impl Display for ReuniteError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("tried to reunite halves that are not from the same socket")
+    }
+}
+
+impl std::error::Error for ReuniteError {}

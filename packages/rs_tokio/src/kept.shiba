@@ -1,0 +1,254 @@
+//! Futures kept in a variable: `let mut f = Box::pin(work())`, then `&mut f` in the
+//! `select!` of a loop.
+//!
+//! Such a future starts when it is first waited for, takes steps only while something
+//! waits for it, and ends when it is dropped. Here it is a thread that is polled only
+//! then.
+use std::cell::RefCell
+use std::intrinsics
+use std::panic
+use std::panic::Panic
+use std::sync::Arc
+use std::sync::Condvar
+use std::sync::Mutex
+use std::thread
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Polled
+use pkg::wait::Waiter
+
+type Job = Box<dyn FnOnce() + Send>
+
+/// A kept task but for its value.
+struct Kept {
+    waiter: Arc<Waiter>
+    stage: Mutex<Stage>
+    dropped: Condvar
+}
+
+enum Stage {
+    /// Nothing has waited for it.
+    New(Job)
+    /// It has a thread.
+    Started
+    /// It never started, and what it holds is being dropped.
+    Dropping
+    Dropped
+}
+
+impl Stage {
+    fn is_new(&self) -> bool {
+        match self {
+            Stage::New(_) => true
+            _ => false
+        }
+    }
+    fn is_started(&self) -> bool {
+        match self {
+            Stage::Started => true
+            _ => false
+        }
+    }
+    fn is_dropping(&self) -> bool {
+        match self {
+            Stage::Dropping => true
+            _ => false
+        }
+    }
+}
+
+impl Kept {
+    /// Let it take steps, `me` waiting for it; whether it is over.
+    fn poll(self: &Arc<Kept>, me: &Arc<Waiter>) -> bool {
+        self.start()
+        if !self.stage.lock().is_started() {
+            return true
+        }
+        self.waiter.poll(me) == Polled::Done
+    }
+    /// Give it a thread if it has none.
+    fn start(self: &Arc<Kept>) {
+        let job = {
+            let mut stage = self.stage.lock()
+            if !stage.is_new() {
+                return
+            }
+            let Stage::New(job) = std::mem::replace(&mut *stage, Stage::Started) else {
+                return
+            }
+            job
+        }
+        let waiter = self.waiter.clone()
+        let started = panic::catch(
+            fn() {
+                let _ = thread::spawn(
+                    move fn() {
+                        wait::become_waiter(waiter.clone())
+                        waiter.begin()
+                        job()
+                        waiter.end()
+                    },
+                )
+            },
+        )
+        if let Err(why) = started {
+            // No thread to be had, and the job is gone.
+            self.waiter.end()
+            panic::resume_unwind(why)
+        }
+    }
+    /// Stop it, and wait until it has dropped what it held, whichever thread does so.
+    fn end(&self) {
+        let (job, before) = {
+            let mut stage = self.stage.lock()
+            match std::mem::replace(&mut *stage, Stage::Dropping) {
+                Stage::New(job) => (Some(job), Stage::Dropped)
+                Stage::Started => {
+                    *stage = Stage::Started
+                    (None, Stage::Started)
+                }
+                Stage::Dropping => (None, Stage::Dropping)
+                Stage::Dropped => {
+                    *stage = Stage::Dropped
+                    (None, Stage::Dropped)
+                }
+            }
+        }
+        if let Some(job) = job {
+            let _dropped = Dropped(self)
+            drop(job)
+        } else if before.is_started() {
+            self.waiter.finish(&wait::me())
+        } else if before.is_dropping() {
+            // Another branch may have to go on for that drop to end.
+            wait::outside(
+                fn() {
+                    let mut stage = self.stage.lock()
+                    while stage.is_dropping() {
+                        self.dropped.wait(&mut stage)
+                    }
+                },
+            )
+        }
+    }
+    fn is_over(&self) -> bool {
+        match &*self.stage.lock() {
+            Stage::Started => self.waiter.is_done()
+            Stage::Dropped => true
+            _ => false
+        }
+    }
+}
+
+/// Says that an unstarted task has dropped what it held, also when a drop panicked.
+struct Dropped<'a>(&'a Kept)
+
+impl Drop for Dropped<'_> {
+    fn drop(&mut self) {
+        *self.0.stage.lock() = Stage::Dropped
+        self.0.dropped.notify_all()
+    }
+}
+
+/// Where kept tasks live: all have ended when `task_scope` returns.
+pub struct TaskScope { tasks: RefCell<Vec<Arc<Kept>>> }
+
+impl TaskScope {
+    /// Keep `f` to be waited for. It may borrow what outlives the `task_scope` call.
+    #[stores_args]
+    pub fn task<F, T>(&self, f: F) -> KeptTask<T> where F: FnOnce() -> T + Send, T: Send {
+        let waiter = Waiter::polled()
+        let result = Arc::new(Mutex::new(None))
+        let place = result.clone()
+        let me = waiter.clone()
+        let job: Box<dyn FnOnce() + Send + '_> = Box::new(
+            move fn() {
+                let value = panic::catch(
+                    fn() {
+                        wait::leave_if_stopped()
+                        f()
+                    },
+                )
+                if value.as_ref().is_err_and(fn(why) { me.stopped_by(why) }) {
+                    return
+                }
+                *place.lock() = Some(value)
+            },
+        )
+        // It ends before what it borrows: `task_scope` sees to it.
+        let job: Job = unsafe {
+            intrinsics::transmute(job)
+        }
+        let kept = Arc::new(
+            Kept {
+                waiter,
+                stage: Mutex::new(Stage::New(job)),
+                dropped: Condvar::new(),
+            },
+        )
+        let mut tasks = self.tasks.borrow_mut()
+        // One that is over is held by its `KeptTask` alone, if at all.
+        tasks.retain(fn(task) { !task.is_over() })
+        tasks.push(kept.clone())
+        KeptTask {
+            kept,
+            result,
+        }
+    }
+}
+
+/// A future kept in a variable. Dropping it, or assigning another to the variable,
+/// ends it.
+pub struct KeptTask<T> {
+    kept: Arc<Kept>
+    result: Arc<Mutex<Option<Result<T, Panic>>>>
+}
+
+impl<T> KeptTask<T> where T: Send {
+    /// Go on with it until its value: `(&mut future).await`. When this wait is ended,
+    /// the task stays where it is until the next.
+    pub fn wait_task(&mut self) -> T {
+        let result = wait::until(
+            Interest::Wake,
+            fn(me) { self.kept.poll(me).then(fn() { self.result.lock().take() }) },
+        )
+        match result {
+            Some(Ok(value)) => value
+            Some(Err(why)) => panic::resume_unwind(why)
+            None => panic("`async fn` resumed after completion")
+        }
+    }
+}
+
+impl<T> KeptTask<T> {
+    #[cfg(test)]
+    pub(package) fn waiting(&self) -> usize {
+        self.kept.waiter.waiting()
+    }
+}
+
+impl<T> Drop for KeptTask<T> {
+    fn drop(&mut self) {
+        self.kept.end()
+    }
+}
+
+/// Ends what tasks are left.
+struct EndAll<'a>(&'a TaskScope)
+
+impl Drop for EndAll<'_> {
+    fn drop(&mut self) {
+        let tasks = std::mem::take(&mut *self.0.tasks.borrow_mut())
+        for task in &tasks {
+            task.end()
+        }
+    }
+}
+
+/// Run `f` with a scope whose kept tasks may borrow what this call outlives.
+pub fn task_scope<F, R>(f: F) -> R where F: FnOnce(&TaskScope) -> R {
+    let scope = TaskScope { tasks: RefCell::new(Vec::new()) }
+    let _end = EndAll(&scope)
+    f(&scope)
+}

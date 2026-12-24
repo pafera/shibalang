@@ -1,0 +1,145 @@
+//! `LinesCodec`.
+use std::convert::AsRef
+use std::fmt
+use std::fmt::Display
+use std::io
+
+use rs_bytes::Buf
+use rs_bytes::BufMut
+use rs_bytes::BytesMut
+
+use pkg::codec::framed::Decoder
+use pkg::codec::framed::Encoder
+
+/// Messages are lines, without their `\n` or `\r\n`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LinesCodec {
+    max_length: usize
+    progress: Progress
+}
+
+/// What is known of the line at the front of the buffer.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Progress {
+    /// It does not end in this many bytes.
+    Open(usize)
+    /// It was too long, and what is left of it is dropped.
+    TooLong
+}
+
+impl LinesCodec {
+    /// Lines of any length.
+    pub fn new() -> LinesCodec {
+        LinesCodec::new_with_max_length(usize::MAX)
+    }
+    /// Lines of at most `max_length` bytes; a longer one is an error.
+    pub fn new_with_max_length(max_length: usize) -> LinesCodec {
+        LinesCodec {
+            max_length,
+            progress: Progress::Open(0),
+        }
+    }
+    pub fn max_length(&self) -> usize {
+        self.max_length
+    }
+}
+
+impl Default for LinesCodec {
+    fn default() -> LinesCodec {
+        LinesCodec::new()
+    }
+}
+
+/// Where the first `\n` of `bytes` is.
+fn newline(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(fn(byte) { *byte == b'\n' })
+}
+
+/// `line` without a `\r` at its end, as text.
+fn text(line: &[u8]) -> Result<String, LinesCodecError> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line)
+    match str::from_utf8(line) {
+        Ok(text) => Ok(text.to_string())
+        Err(_) => Err(
+            LinesCodecError::Io(
+                io::Error::new(io::ErrorKind::InvalidData, "Unable to decode input as UTF8"),
+            ),
+        )
+    }
+}
+
+impl Decoder for LinesCodec {
+    type Item = String
+    type Error = LinesCodecError
+    fn decode(&mut self, buffer: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        let known = match self.progress {
+            Progress::Open(known) => known
+            Progress::TooLong => {
+                let Some(end) = newline(buffer) else {
+                    buffer.clear()
+                    return Ok(None)
+                }
+                buffer.advance(end + 1)
+                0
+            }
+        }
+        // A line of the greatest length has its `\n` right after it.
+        let window = buffer.len().min(self.max_length.saturating_add(1))
+        if let Some(more) = newline(&buffer[known..window]) {
+            self.progress = Progress::Open(0)
+            let line = buffer.split_to(known + more)
+            buffer.advance(1)
+            return Ok(Some(text(&line)?))
+        }
+        if buffer.len() > self.max_length {
+            self.progress = Progress::TooLong
+            return Err(LinesCodecError::MaxLineLengthExceeded)
+        }
+        self.progress = Progress::Open(window)
+        Ok(None)
+    }
+    fn decode_eof(&mut self, buffer: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        if let Some(line) = self.decode(buffer)? {
+            return Ok(Some(line))
+        }
+        self.progress = Progress::Open(0)
+        if buffer.is_empty() || *buffer == "\r" {
+            return Ok(None)
+        }
+        let line = buffer.split()
+        Ok(Some(text(&line)?))
+    }
+}
+
+impl<T> Encoder<T> for LinesCodec where T: AsRef<str> {
+    type Error = LinesCodecError
+    fn encode(&mut self, item: T, buffer: &mut BytesMut) -> Result<(), LinesCodecError> {
+        buffer.put_slice(item.as_ref().as_bytes())
+        buffer.put_u8(b'\n')
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum LinesCodecError {
+    /// A line was longer than allowed.
+    MaxLineLengthExceeded
+    Io(io::Error)
+}
+
+impl Display for LinesCodecError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            LinesCodecError::MaxLineLengthExceeded => f.write_str("max line length exceeded")
+            LinesCodecError::Io(e) => Display::fmt(e, f)
+        }
+    }
+}
+
+impl From<io::Error> for LinesCodecError {
+    fn from(e: io::Error) -> LinesCodecError {
+        LinesCodecError::Io(e)
+    }
+}
+
+impl std::error::Error for LinesCodecError {}

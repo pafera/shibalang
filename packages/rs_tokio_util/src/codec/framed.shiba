@@ -1,0 +1,377 @@
+//! `Framed`, `FramedRead` and `FramedWrite`.
+//!
+//! A wait that is ended loses nothing: what was read, or is still to be written, stays
+//! in the buffers.
+use std::io
+
+use rs_bytes::Buf
+use rs_bytes::BytesMut
+use rs_futures::Sink
+use rs_futures::Stream
+use rs_tokio::io::AsyncRead
+use rs_tokio::io::AsyncWrite
+use rs_tokio::net::OwnedReadHalf
+use rs_tokio::net::OwnedWriteHalf
+use rs_tokio::net::TcpStream
+
+use pkg::codec::split::SplitSink
+use pkg::codec::split::SplitStream
+
+/// Cuts messages out of bytes.
+pub trait Decoder {
+    type Item
+    type Error: From<io::Error>
+    /// The message at the front of `buffer`, taken out of it, or `None` when it is not
+    /// all there yet.
+    fn decode(&mut self, buffer: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error>
+    /// The same once no more bytes come.
+    fn decode_eof(&mut self, buffer: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match self.decode(buffer)? {
+            Some(item) => Ok(Some(item))
+            None => {
+                if buffer.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(io::Error::new(io::ErrorKind::Other, "bytes remaining on stream").into())
+                }
+            }
+        }
+    }
+    /// A stream and a sink of messages over `io`.
+    fn framed<T>(self, io: T) -> Framed<T, Self> where Self: Sized {
+        Framed::new(io, self)
+    }
+}
+
+/// Writes messages as bytes.
+pub trait Encoder<Item> {
+    type Error: From<io::Error>
+    fn encode(&mut self, item: Item, buffer: &mut BytesMut) -> Result<(), Self::Error>
+}
+
+/// How much is written before a message waits for it to go out.
+const BOUNDARY: usize = 8 * 1024
+
+/// What has been read and not decoded.
+#[derive(Debug)]
+struct Reading {
+    buffer: BytesMut
+    /// The last read found the end.
+    ended: bool
+    /// The buffer may hold a message.
+    readable: bool
+    /// The last message was an error, which the end of the stream follows.
+    failed: bool
+}
+
+impl Reading {
+    fn new(buffer: BytesMut) -> Reading {
+        Reading {
+            readable: !buffer.is_empty(),
+            buffer,
+            ended: false,
+            failed: false,
+        }
+    }
+    fn next<T, U>(&mut self, io: &mut T, codec: &mut U) -> Option<Result<
+        U::Item,
+        U::Error,
+    >> where T: AsyncRead, U: Decoder {
+        let mut chunk = [0u8; BOUNDARY]
+        loop {
+            if self.failed {
+                self.failed = false
+                self.readable = false
+                return None
+            }
+            if self.readable {
+                let decoded = if self.ended {
+                    codec.decode_eof(&mut self.buffer)
+                } else {
+                    codec.decode(&mut self.buffer)
+                }
+                match decoded {
+                    Ok(Some(item)) => return Some(Ok(item))
+                    Ok(None) => {
+                        self.readable = false
+                        if self.ended {
+                            return None
+                        }
+                    }
+                    Err(e) => {
+                        self.failed = true
+                        return Some(Err(e))
+                    }
+                }
+            }
+            match io.wait_read(&mut chunk) {
+                Ok(0) => {
+                    // The end again: there is nothing more to decode.
+                    if self.ended {
+                        return None
+                    }
+                    self.ended = true
+                }
+                Ok(count) => {
+                    self.ended = false
+                    self.buffer.extend_from_slice(&chunk[..count])
+                }
+                Err(e) => {
+                    self.failed = true
+                    return Some(Err(e.into()))
+                }
+            }
+            self.readable = true
+        }
+    }
+}
+
+/// What has been encoded and not written.
+#[derive(Debug)]
+struct Writing { buffer: BytesMut }
+
+impl Writing {
+    fn flush<T>(&mut self, io: &mut T) -> Result<(), io::Error> where T: AsyncWrite {
+        while !self.buffer.is_empty() {
+            let count = io.wait_write(&self.buffer)?
+            if count == 0 {
+                return Err(
+                    io::Error::new(io::ErrorKind::WriteZero, "failed to write frame to transport"),
+                )
+            }
+            self.buffer.advance(count)
+        }
+        io.wait_flush()
+    }
+    fn ready<T>(&mut self, io: &mut T) -> Result<(), io::Error> where T: AsyncWrite {
+        if self.buffer.len() < BOUNDARY {
+            return Ok(())
+        }
+        self.flush(io)
+    }
+    fn close<T>(&mut self, io: &mut T) -> Result<(), io::Error> where T: AsyncWrite {
+        self.flush(io)?
+        io.wait_shutdown()
+    }
+}
+
+/// A stream and a sink of messages over `T`.
+#[derive(Debug)]
+pub struct Framed<T, U> {
+    io: T
+    codec: U
+    reading: Reading
+    writing: Writing
+}
+
+impl<T, U> Framed<T, U> {
+    pub fn new(io: T, codec: U) -> Framed<T, U> {
+        Framed {
+            io,
+            codec,
+            reading: Reading::new(BytesMut::new()),
+            writing: Writing { buffer: BytesMut::new() },
+        }
+    }
+    pub fn with_capacity(io: T, codec: U, capacity: usize) -> Framed<T, U> {
+        let _ = capacity
+        Framed::new(io, codec)
+    }
+    pub fn get_ref(&self) -> &T {
+        &self.io
+    }
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.io
+    }
+    pub fn into_inner(self) -> T {
+        self.io
+    }
+    pub fn codec(&self) -> &U {
+        &self.codec
+    }
+    pub fn codec_mut(&mut self) -> &mut U {
+        &mut self.codec
+    }
+    pub fn read_buffer(&self) -> &BytesMut {
+        &self.reading.buffer
+    }
+    pub fn read_buffer_mut(&mut self) -> &mut BytesMut {
+        // It may be given a message.
+        self.reading.readable = true
+        &mut self.reading.buffer
+    }
+    pub fn write_buffer(&self) -> &BytesMut {
+        &self.writing.buffer
+    }
+    pub fn write_buffer_mut(&mut self) -> &mut BytesMut {
+        &mut self.writing.buffer
+    }
+}
+
+impl<T, U> Stream for Framed<T, U> where T: AsyncRead, U: Decoder {
+    type Item = Result<U::Item, U::Error>
+    fn wait_next(&mut self) -> Option<Result<U::Item, U::Error>> {
+        self.reading.next(&mut self.io, &mut self.codec)
+    }
+}
+
+impl<T, U, Item> Sink<Item> for Framed<T, U> where T: AsyncWrite, U: Encoder<Item> {
+    type Error = U::Error
+    fn wait_ready(&mut self) -> Result<(), U::Error> {
+        self.writing.ready(&mut self.io)?
+        Ok(())
+    }
+    fn start_send(&mut self, item: Item) -> Result<(), U::Error> {
+        self.codec.encode(item, &mut self.writing.buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), U::Error> {
+        self.writing.flush(&mut self.io)?
+        Ok(())
+    }
+    fn wait_close(&mut self) -> Result<(), U::Error> {
+        self.writing.close(&mut self.io)?
+        Ok(())
+    }
+}
+
+impl<U> Framed<TcpStream, U> where U: Clone {
+    /// The half that sends and the half that receives, to use at once: what
+    /// `StreamExt::split` gives. The connection closes when both are gone.
+    pub fn split(self) -> (SplitSink<U>, SplitStream<U>) {
+        let (read, write) = self.io.into_split()
+        (
+            SplitSink::of(
+                FramedWrite {
+                    io: write,
+                    codec: self.codec.clone(),
+                    writing: self.writing,
+                },
+            ),
+            SplitStream::of(
+                FramedRead {
+                    io: read,
+                    codec: self.codec,
+                    reading: self.reading,
+                },
+            ),
+        )
+    }
+}
+
+/// Join what `split` made.
+pub(package) fn join<U>(
+    write: FramedWrite<OwnedWriteHalf, U>,
+    read: FramedRead<OwnedReadHalf, U>,
+) -> Option<Framed<TcpStream, U>> {
+    let io = read.io.reunite(write.io).ok()?
+    Some(
+        Framed {
+            io,
+            codec: read.codec,
+            reading: read.reading,
+            writing: write.writing,
+        },
+    )
+}
+
+/// A stream of the messages read from `T`.
+#[derive(Debug)]
+pub struct FramedRead<T, D> {
+    io: T
+    codec: D
+    reading: Reading
+}
+
+impl<T, D> FramedRead<T, D> {
+    pub fn new(io: T, codec: D) -> FramedRead<T, D> {
+        FramedRead {
+            io,
+            codec,
+            reading: Reading::new(BytesMut::new()),
+        }
+    }
+    pub fn with_capacity(io: T, codec: D, capacity: usize) -> FramedRead<T, D> {
+        let _ = capacity
+        FramedRead::new(io, codec)
+    }
+    pub fn get_ref(&self) -> &T {
+        &self.io
+    }
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.io
+    }
+    pub fn into_inner(self) -> T {
+        self.io
+    }
+    pub fn decoder(&self) -> &D {
+        &self.codec
+    }
+    pub fn decoder_mut(&mut self) -> &mut D {
+        &mut self.codec
+    }
+    pub fn read_buffer(&self) -> &BytesMut {
+        &self.reading.buffer
+    }
+}
+
+impl<T, D> Stream for FramedRead<T, D> where T: AsyncRead, D: Decoder {
+    type Item = Result<D::Item, D::Error>
+    fn wait_next(&mut self) -> Option<Result<D::Item, D::Error>> {
+        self.reading.next(&mut self.io, &mut self.codec)
+    }
+}
+
+/// A sink whose messages are written to `T`.
+#[derive(Debug)]
+pub struct FramedWrite<T, E> {
+    io: T
+    codec: E
+    writing: Writing
+}
+
+impl<T, E> FramedWrite<T, E> {
+    pub fn new(io: T, codec: E) -> FramedWrite<T, E> {
+        FramedWrite {
+            io,
+            codec,
+            writing: Writing { buffer: BytesMut::new() },
+        }
+    }
+    pub fn get_ref(&self) -> &T {
+        &self.io
+    }
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.io
+    }
+    pub fn into_inner(self) -> T {
+        self.io
+    }
+    pub fn encoder(&self) -> &E {
+        &self.codec
+    }
+    pub fn encoder_mut(&mut self) -> &mut E {
+        &mut self.codec
+    }
+    pub fn write_buffer(&self) -> &BytesMut {
+        &self.writing.buffer
+    }
+}
+
+impl<T, E, Item> Sink<Item> for FramedWrite<T, E> where T: AsyncWrite, E: Encoder<Item> {
+    type Error = E::Error
+    fn wait_ready(&mut self) -> Result<(), E::Error> {
+        self.writing.ready(&mut self.io)?
+        Ok(())
+    }
+    fn start_send(&mut self, item: Item) -> Result<(), E::Error> {
+        self.codec.encode(item, &mut self.writing.buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), E::Error> {
+        self.writing.flush(&mut self.io)?
+        Ok(())
+    }
+    fn wait_close(&mut self) -> Result<(), E::Error> {
+        self.writing.close(&mut self.io)?
+        Ok(())
+    }
+}

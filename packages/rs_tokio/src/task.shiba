@@ -1,0 +1,256 @@
+//! `tokio::task`: a task is a thread.
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::panic
+use std::panic::Panic
+use std::sync::Arc
+use std::sync::Mutex
+use std::sync::atomic::AtomicBool
+use std::thread
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiter
+use pkg::wait::Waiters
+
+/// Whose task, where its value goes, and who waits for it.
+struct Shared<T> {
+    waiter: Arc<Waiter>
+    /// `spawn_blocking`'s: once it runs, `abort` does nothing.
+    blocking: bool
+    started: AtomicBool
+    state: Mutex<Outcome<T>>
+}
+
+struct Outcome<T> {
+    done: bool
+    result: Option<Result<T, JoinError>>
+    waiters: Waiters
+}
+
+/// Stops a task, whatever it returns.
+trait Stop: Send + Sync {
+    fn stop(&self)
+    fn is_done(&self) -> bool
+}
+
+impl<T> Stop for Shared<T> where T: Send {
+    fn stop(&self) {
+        if !(self.blocking && self.started.load()) {
+            self.waiter.stop()
+        }
+    }
+    fn is_done(&self) -> bool {
+        self.state.lock().done
+    }
+}
+
+/// Run `task` on a thread of its own. It ends early at a wait after `abort`;
+/// the program does not wait for it.
+pub fn spawn<F, T>(
+    task: F,
+) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    start(task, false)
+}
+
+/// Run `task`, which blocks, on a thread of its own: here as [`spawn`], but `abort`
+/// only stops it before it starts.
+pub fn spawn_blocking<F, T>(
+    task: F,
+) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    start(task, true)
+}
+
+fn start<F, T>(
+    task: F,
+    blocking: bool,
+) -> JoinHandle<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    let shared = Arc::new(
+        Shared {
+            waiter: Waiter::new(),
+            blocking,
+            started: AtomicBool::new(false),
+            state: Mutex::new(
+                Outcome {
+                    done: false,
+                    result: None,
+                    waiters: Waiters::new(),
+                },
+            ),
+        },
+    )
+    let mine = shared.clone()
+    let _ = thread::spawn(
+        move fn() {
+            let waiter = mine.waiter.clone()
+            wait::become_waiter(waiter.clone())
+            let result = panic::catch(
+                fn() {
+                    wait::leave_if_stopped()
+                    mine.started.store(true)
+                    task()
+                },
+            )
+            let result = result.map_err(
+                fn(why) {
+                    let cancelled = waiter.stopped_by(&why)
+                    JoinError {
+                        id: waiter.id(),
+                        why: if cancelled {
+                            None
+                        } else {
+                            Some(why)
+                        },
+                    }
+                },
+            )
+            let mut state = mine.state.lock()
+            state.done = true
+            state.result = Some(result)
+            state.waiters.wake()
+            drop(state)
+            // The value of a task without a handle is dropped here, and may wait.
+            drop(mine)
+            waiter.end()
+        },
+    )
+    JoinHandle { shared }
+}
+
+/// Let the other branches and tasks run.
+pub fn yield_now() {
+    let mut asked = false
+    wait::until(
+        Interest::Wake,
+        fn(me) {
+            if asked {
+                return Some(())
+            }
+            asked = true
+            me.wake()
+            None
+        },
+    )
+    thread::yield_now()
+}
+
+/// `f`, on this thread.
+pub fn block_in_place<F, T>(f: F) -> T where F: FnOnce() -> T {
+    f()
+}
+
+/// A started task. Dropping it leaves the task running.
+pub struct JoinHandle<T> { shared: Arc<Shared<T>> }
+
+impl<T> JoinHandle<T> where T: Send + 'static {
+    /// Wait for the task's value: the handle's `.await`.
+    pub fn wait_task(&self) -> Result<T, JoinError> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.shared.state.lock()
+                if !state.done {
+                    state.waiters.add(me)
+                    return None
+                }
+                let Some(result) = state.result.take() else {
+                    panic("JoinHandle polled after completion")
+                }
+                Some(result)
+            },
+        )
+    }
+    /// Stop the task at its next wait.
+    pub fn abort(&self) {
+        self.shared.stop()
+    }
+    /// What can stop the task and does not wait for it.
+    pub fn abort_handle(&self) -> AbortHandle {
+        AbortHandle { task: self.shared.clone() }
+    }
+    /// Whether the task has ended.
+    pub fn is_finished(&self) -> bool {
+        self.shared.is_done()
+    }
+}
+
+impl<T> Debug for JoinHandle<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("JoinHandle { .. }")
+    }
+}
+
+/// Stops the task it came from.
+#[derive(Clone)]
+pub struct AbortHandle { task: Arc<dyn Stop> }
+
+impl AbortHandle {
+    pub fn abort(&self) {
+        self.task.stop()
+    }
+    pub fn is_finished(&self) -> bool {
+        self.task.is_done()
+    }
+}
+
+impl Debug for AbortHandle {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("AbortHandle { .. }")
+    }
+}
+
+/// Why a task has no value: it was aborted, or it panicked.
+pub struct JoinError {
+    id: u64
+    why: Option<Panic>
+}
+
+impl JoinError {
+    pub fn is_cancelled(&self) -> bool {
+        self.why.is_none()
+    }
+    pub fn is_panic(&self) -> bool {
+        self.why.is_some()
+    }
+    /// The panic, for `panic::resume_unwind`. Panics if there was none.
+    pub fn into_panic(self) -> Panic {
+        self.why.expect("`JoinError` reason is not a panic.")
+    }
+    pub fn try_into_panic(self) -> Result<Panic, JoinError> {
+        match self.why {
+            Some(why) => Ok(why)
+            None => Err(
+                JoinError {
+                    id: self.id,
+                    why: None,
+                },
+            )
+        }
+    }
+}
+
+impl Display for JoinError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.why {
+            None => f.write_str(&format("task {} was cancelled", self.id))
+            Some(why) => {
+                f.write_str(&format("task {} panicked with message {:?}", self.id, why.message()))
+            }
+        }
+    }
+}
+
+impl Debug for JoinError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.why {
+            None => f.write_str(&format("JoinError::Cancelled(Id({}))", self.id))
+            Some(why) => {
+                f.write_str(&format("JoinError::Panic(Id({}), {:?}, ...)", self.id, why.message()))
+            }
+        }
+    }
+}
+
+impl Error for JoinError {}

@@ -1,0 +1,123 @@
+//! `tokio::io`: streams whose waits a `timeout`, a `select` or an `abort` can end.
+use std::io
+
+/// A stream of bytes to read.
+pub trait AsyncRead {
+    /// Read into `buffer` what is there, waiting for the first byte; 0 at the
+    /// end.
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error>
+}
+
+/// A stream to write bytes to.
+pub trait AsyncWrite {
+    /// Write some of `buffer`, waiting until there is room.
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error>
+    /// Push out what is buffered.
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        Ok(())
+    }
+    /// Flush, then tell the other side that no more comes.
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        self.wait_flush()
+    }
+}
+
+impl<R> AsyncRead for &mut R where R: ?Sized + AsyncRead {
+    fn wait_read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        (**self).wait_read(buffer)
+    }
+}
+
+impl<W> AsyncWrite for &mut W where W: ?Sized + AsyncWrite {
+    fn wait_write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        (**self).wait_write(buffer)
+    }
+    fn wait_flush(&mut self) -> Result<(), io::Error> {
+        (**self).wait_flush()
+    }
+    fn wait_shutdown(&mut self) -> Result<(), io::Error> {
+        (**self).wait_shutdown()
+    }
+}
+
+/// What a reader can do.
+pub trait AsyncReadExt: AsyncRead {
+    /// Read into `buffer` what is there, waiting for the first byte; 0 at the
+    /// end.
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        self.wait_read(buffer)
+    }
+    /// Fill `buffer`, or fail with `UnexpectedEof`; its length.
+    fn read_exact(&mut self, buffer: &mut [u8]) -> Result<usize, io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let count = self.wait_read(&mut buffer[done..])?
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "early eof"))
+            }
+            done += count
+        }
+        Ok(done)
+    }
+    /// Read to the end into `out`; how many bytes came.
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> Result<usize, io::Error> {
+        let mut buffer = [0u8; 16384]
+        let mut total = 0usize
+        loop {
+            let count = self.wait_read(&mut buffer)?
+            if count == 0 {
+                return Ok(total)
+            }
+            out.extend_from_slice(&buffer[..count])
+            total += count
+        }
+    }
+    /// Read to the end into `out`, which has to be UTF-8; how many bytes came.
+    fn read_to_string(&mut self, out: &mut String) -> Result<usize, io::Error> {
+        let mut bytes = Vec::new()
+        let count = self.read_to_end(&mut bytes)?
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                out.push_str(&text)
+                Ok(count)
+            }
+            Err(_) => {
+                Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"),
+                )
+            }
+        }
+    }
+}
+
+impl<R> AsyncReadExt for R where R: ?Sized + AsyncRead {}
+
+/// What a writer can do.
+pub trait AsyncWriteExt: AsyncWrite {
+    /// Write some of `buffer`; how much.
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, io::Error> {
+        self.wait_write(buffer)
+    }
+    /// Write all of `buffer`.
+    fn write_all(&mut self, buffer: &[u8]) -> Result<(), io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            let count = self.wait_write(&buffer[done..])?
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "write zero byte into writer"))
+            }
+            done += count
+        }
+        Ok(())
+    }
+    /// Push out what is buffered.
+    fn flush(&mut self) -> Result<(), io::Error> {
+        self.wait_flush()
+    }
+    /// Flush, then tell the other side that no more comes.
+    fn shutdown(&mut self) -> Result<(), io::Error> {
+        self.wait_shutdown()
+    }
+}
+
+impl<W> AsyncWriteExt for W where W: ?Sized + AsyncWrite {}

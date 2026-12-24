@@ -1,0 +1,83 @@
+//! Tests.
+use std::collections::VecDeque
+
+use rs_tokio::WaitTask
+
+use pkg::Sink
+use pkg::SinkExt
+use pkg::Stream
+use pkg::StreamExt
+use pkg::TryStreamExt
+use pkg::future::BoxFuture
+use pkg::future::LocalBoxFuture
+use pkg::future::join_all
+
+/// A queue that is both.
+struct Queue {
+    items: VecDeque<i32>
+    waiting: Vec<i32>
+}
+
+impl Stream for Queue {
+    type Item = Result<i32, String>
+    fn wait_next(&mut self) -> Option<Result<i32, String>> {
+        let item = self.items.pop_front()?
+        Some(
+            if item < 0 {
+                Err(format("negative: {item}"))
+            } else {
+                Ok(item)
+            },
+        )
+    }
+}
+
+impl Sink<i32> for Queue {
+    type Error = String
+    fn wait_ready(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn start_send(&mut self, item: i32) -> Result<(), String> {
+        self.waiting.push(item)
+        Ok(())
+    }
+    fn wait_flush(&mut self) -> Result<(), String> {
+        self.items.extend(self.waiting.drain(..))
+        Ok(())
+    }
+    fn wait_close(&mut self) -> Result<(), String> {
+        self.wait_flush()
+    }
+}
+
+fn queue(items: &[i32]) -> Queue {
+    Queue {
+        items: items.iter().copied().collect(),
+        waiting: Vec::new(),
+    }
+}
+
+#[test]
+fn a_stream_to_its_end() {
+    let mut q = queue(&[1, 2])
+    q.feed(3).unwrap()
+    assert_eq(q.next(), Some(Ok(1)))
+    q.send(4).unwrap()
+    assert_eq((&mut q).try_next(), Ok(Some(2)))
+    assert_eq(q.try_collect::<Vec<i32>>(), Ok([3, 4].to_vec()))
+    assert_eq(queue(&[1, -5, 2]).try_collect::<Vec<i32>>(), Err("negative: -5".to_string()))
+    let all: Vec<Result<i32, String>> = queue(&[1, -5]).collect()
+    assert_eq(all.len(), 2)
+}
+
+fn boxed<'a>(text: &'a str) -> BoxFuture<'a, usize> {
+    Box::new(move fn() { text.len() })
+}
+
+#[test]
+fn boxed_futures() {
+    assert_eq(boxed("four").wait_task(), 4)
+    let local: LocalBoxFuture<'static, i32> = Box::new(fn() { 2 })
+    assert_eq(local.wait_task(), 2)
+    assert_eq(join_all(["a", "bcd"].iter().map(fn(text) { boxed(text) })), [1, 3])
+}

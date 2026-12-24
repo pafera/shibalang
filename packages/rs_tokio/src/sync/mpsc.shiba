@@ -1,0 +1,380 @@
+//! `tokio::sync::mpsc`: channels from many senders to one receiver.
+use std::collections::VecDeque
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::sync::Semaphore
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+pub mod error {
+    pub use pkg::sync::mpsc::SendError
+    pub use pkg::sync::mpsc::TryRecvError
+    pub use pkg::sync::mpsc::TrySendError
+}
+
+struct Channel<T> {
+    /// A permit per free place; `None` for an unbounded channel.
+    room: Option<Semaphore>
+    state: Mutex<State<T>>
+}
+
+struct State<T> {
+    queue: VecDeque<T>
+    senders: usize
+    closed: bool
+    waiters: Waiters
+}
+
+impl<T> Channel<T> {
+    fn new(room: Option<Semaphore>) -> Arc<Channel<T>> {
+        Arc::new(
+            Channel {
+                room,
+                state: Mutex::new(
+                    State {
+                        queue: VecDeque::new(),
+                        senders: 1,
+                        closed: false,
+                        waiters: Waiters::new(),
+                    },
+                ),
+            },
+        )
+    }
+    /// Queue `value`, whose place is taken, or have it back when nobody will read it.
+    fn push(&self, value: T) -> Result<(), T> {
+        let mut state = self.state.lock_ignore_poison()
+        if state.closed {
+            return Err(value)
+        }
+        state.queue.push_back(value)
+        state.waiters.wake()
+        Ok(())
+    }
+    fn pop(&self) -> Option<T> {
+        let value = self.state.lock_ignore_poison().queue.pop_front()?
+        if let Some(room) = &self.room {
+            room.add_permits(1)
+        }
+        Some(value)
+    }
+    fn recv(&self) -> Option<T> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                if let Some(value) = self.pop() {
+                    return Some(Some(value))
+                }
+                let mut state = self.state.lock_ignore_poison()
+                if !state.queue.is_empty() {
+                    me.wake()
+                    return None
+                }
+                if state.senders == 0 || state.closed {
+                    return Some(None)
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+    fn try_recv(&self) -> Result<T, TryRecvError> {
+        if let Some(value) = self.pop() {
+            return Ok(value)
+        }
+        let state = self.state.lock_ignore_poison()
+        if state.queue.is_empty() && (state.senders == 0 || state.closed) {
+            return Err(TryRecvError::Disconnected)
+        }
+        Err(TryRecvError::Empty)
+    }
+    fn close(&self) {
+        self.state.lock_ignore_poison().closed = true
+        if let Some(room) = &self.room {
+            room.close()
+        }
+    }
+    /// The receiver is gone: so are the values nobody will read.
+    fn abandon(&self) {
+        self.close()
+        let left = std::mem::take(&mut self.state.lock_ignore_poison().queue)
+        drop(left)
+    }
+    fn add_sender(&self) {
+        self.state.lock_ignore_poison().senders += 1
+    }
+    fn drop_sender(&self) {
+        let mut state = self.state.lock_ignore_poison()
+        state.senders -= 1
+        if state.senders == 0 {
+            state.waiters.wake()
+        }
+    }
+    fn is_closed(&self) -> bool {
+        self.state.lock_ignore_poison().closed
+    }
+    fn len(&self) -> usize {
+        self.state.lock_ignore_poison().queue.len()
+    }
+}
+
+/// A channel that holds `capacity` values. Panics if that is 0.
+pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert(capacity > 0, "mpsc bounded channel requires buffer > 0")
+    let channel = Channel::new(Some(Semaphore::new(capacity)))
+    (Sender { channel: channel.clone() }, Receiver { channel })
+}
+
+/// A channel that holds any number.
+pub fn unbounded_channel<T>() -> (UnboundedSender<T>, UnboundedReceiver<T>) {
+    let channel = Channel::new(None)
+    (UnboundedSender { channel: channel.clone() }, UnboundedReceiver { channel })
+}
+
+/// Sends to a bounded channel.
+pub struct Sender<T> { channel: Arc<Channel<T>> }
+
+impl<T> Sender<T> {
+    fn room(&self) -> &Semaphore {
+        self.channel.room.as_ref().unwrap()
+    }
+    /// Send `value` once there is room; an error when the receiver is gone.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        if self.room().take(1).is_err() {
+            return Err(SendError(value))
+        }
+        self.channel.push(value).map_err(fn(value) { SendError(value) })
+    }
+    pub fn blocking_send(&self, value: T) -> Result<(), SendError<T>> {
+        self.send(value)
+    }
+    /// Send `value` if there is room now.
+    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        match self.room().try_take(1) {
+            Ok(()) => self.channel.push(value).map_err(fn(value) { TrySendError::Closed(value) })
+            Err(pkg::sync::TryAcquireError::Closed) => Err(TrySendError::Closed(value))
+            Err(pkg::sync::TryAcquireError::NoPermits) => Err(TrySendError::Full(value))
+        }
+    }
+    pub fn is_closed(&self) -> bool {
+        self.channel.is_closed()
+    }
+    /// How many values there is room for now.
+    pub fn capacity(&self) -> usize {
+        self.room().available_permits()
+    }
+    pub fn same_channel(&self, other: &Sender<T>) -> bool {
+        Arc::ptr_eq(&self.channel, &other.channel)
+    }
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Sender<T> {
+        self.channel.add_sender()
+        Sender { channel: self.channel.clone() }
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        self.channel.drop_sender()
+    }
+}
+
+impl<T> Debug for Sender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Sender { .. }")
+    }
+}
+
+/// Reads a bounded channel.
+pub struct Receiver<T> { channel: Arc<Channel<T>> }
+
+impl<T> Receiver<T> {
+    /// Wait for a value; `None` once every sender is gone and nothing is left.
+    pub fn recv(&mut self) -> Option<T> {
+        self.channel.recv()
+    }
+    pub fn blocking_recv(&mut self) -> Option<T> {
+        self.channel.recv()
+    }
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        self.channel.try_recv()
+    }
+    /// Take no new values; those already sent can still be read.
+    pub fn close(&mut self) {
+        self.channel.close()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.channel.len() == 0
+    }
+    pub fn len(&self) -> usize {
+        self.channel.len()
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.channel.abandon()
+    }
+}
+
+impl<T> Debug for Receiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Receiver { .. }")
+    }
+}
+
+/// Sends to an unbounded channel.
+pub struct UnboundedSender<T> { channel: Arc<Channel<T>> }
+
+impl<T> UnboundedSender<T> {
+    /// Send `value`; an error when the receiver is gone.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        self.channel.push(value).map_err(fn(value) { SendError(value) })
+    }
+    pub fn is_closed(&self) -> bool {
+        self.channel.is_closed()
+    }
+}
+
+impl<T> Clone for UnboundedSender<T> {
+    fn clone(&self) -> UnboundedSender<T> {
+        self.channel.add_sender()
+        UnboundedSender { channel: self.channel.clone() }
+    }
+}
+
+impl<T> Drop for UnboundedSender<T> {
+    fn drop(&mut self) {
+        self.channel.drop_sender()
+    }
+}
+
+impl<T> Debug for UnboundedSender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("UnboundedSender { .. }")
+    }
+}
+
+/// Reads an unbounded channel.
+pub struct UnboundedReceiver<T> { channel: Arc<Channel<T>> }
+
+impl<T> UnboundedReceiver<T> {
+    /// Wait for a value; `None` once every sender is gone and nothing is left.
+    pub fn recv(&mut self) -> Option<T> {
+        self.channel.recv()
+    }
+    pub fn blocking_recv(&mut self) -> Option<T> {
+        self.channel.recv()
+    }
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        self.channel.try_recv()
+    }
+    /// Take no new values; those already sent can still be read.
+    pub fn close(&mut self) {
+        self.channel.close()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.channel.len() == 0
+    }
+    pub fn len(&self) -> usize {
+        self.channel.len()
+    }
+}
+
+impl<T> Drop for UnboundedReceiver<T> {
+    fn drop(&mut self) {
+        self.channel.abandon()
+    }
+}
+
+impl<T> Debug for UnboundedReceiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("UnboundedReceiver { .. }")
+    }
+}
+
+/// The receiver is gone; the value comes back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SendError<T>(pub T)
+
+impl<T> Debug for SendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("SendError { .. }")
+    }
+}
+
+impl<T> Display for SendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("channel closed")
+    }
+}
+
+impl<T> Error for SendError<T> {}
+
+/// Why a value was not sent; it comes back.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TrySendError<T> {
+    Full(T)
+    Closed(T)
+}
+
+impl<T> TrySendError<T> {
+    pub fn into_inner(self) -> T {
+        match self {
+            TrySendError::Full(value) => value
+            TrySendError::Closed(value) => value
+        }
+    }
+}
+
+impl<T> Debug for TrySendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TrySendError::Full(_) => "Full(..)"
+                TrySendError::Closed(_) => "Closed(..)"
+            },
+        )
+    }
+}
+
+impl<T> Display for TrySendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TrySendError::Full(_) => "no available capacity"
+                TrySendError::Closed(_) => "channel closed"
+            },
+        )
+    }
+}
+
+impl<T> Error for TrySendError<T> {}
+
+/// Why there is no value now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TryRecvError {
+    Empty
+    Disconnected
+}
+
+impl Display for TryRecvError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TryRecvError::Empty => "receiving on an empty channel"
+                TryRecvError::Disconnected => "receiving on a closed channel"
+            },
+        )
+    }
+}
+
+impl Error for TryRecvError {}

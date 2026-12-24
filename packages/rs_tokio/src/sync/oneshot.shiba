@@ -1,0 +1,173 @@
+//! `tokio::sync::oneshot`: a channel for one value.
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::sync::Arc
+use std::sync::Mutex
+
+use pkg::wait
+use pkg::wait::Interest
+use pkg::wait::Waiters
+
+pub mod error {
+    pub use pkg::sync::oneshot::RecvError
+    pub use pkg::sync::oneshot::TryRecvError
+}
+
+struct State<T> {
+    value: Option<T>
+    /// The sender is gone, or has sent.
+    sent: bool
+    /// The receiver takes nothing more.
+    closed: bool
+    waiters: Waiters
+}
+
+/// A sender and the receiver of its value.
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    let state = Arc::new(
+        Mutex::new(
+            State {
+                value: None,
+                sent: false,
+                closed: false,
+                waiters: Waiters::new(),
+            },
+        ),
+    )
+    (Sender { state: state.clone() }, Receiver { state })
+}
+
+/// Sends the value.
+pub struct Sender<T> { state: Arc<Mutex<State<T>>> }
+
+impl<T> Sender<T> {
+    /// Give the receiver `value`, or have it back when the receiver is gone.
+    pub fn send(self, value: T) -> Result<(), T> {
+        let mut state = self.state.lock()
+        if state.closed {
+            return Err(value)
+        }
+        state.value = Some(value)
+        Ok(())
+    }
+    /// Whether the receiver is gone.
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().closed
+    }
+    /// Wait until the receiver is gone.
+    pub fn closed(&mut self) {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if state.closed {
+                    return Some(())
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let mut state = self.state.lock_ignore_poison()
+        state.sent = true
+        state.waiters.wake()
+    }
+}
+
+impl<T> Debug for Sender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Sender { .. }")
+    }
+}
+
+/// Gets the value.
+pub struct Receiver<T> { state: Arc<Mutex<State<T>>> }
+
+impl<T> Receiver<T> {
+    /// Wait for the value: the receiver's `.await`. An error once the sender is
+    /// gone without sending.
+    pub fn wait_task(&self) -> Result<T, RecvError> {
+        wait::until(
+            Interest::Wake,
+            fn(me) {
+                let mut state = self.state.lock()
+                if let Some(value) = state.value.take() {
+                    return Some(Ok(value))
+                }
+                if state.sent || state.closed {
+                    return Some(Err(RecvError(())))
+                }
+                state.waiters.add(me)
+                None
+            },
+        )
+    }
+    /// [`wait_task`](Receiver::wait_task), outside a task.
+    pub fn blocking_recv(self) -> Result<T, RecvError> {
+        self.wait_task()
+    }
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        let mut state = self.state.lock()
+        match state.value.take() {
+            Some(value) => Ok(value)
+            None if state.sent || state.closed => Err(TryRecvError::Closed)
+            None => Err(TryRecvError::Empty)
+        }
+    }
+    /// Take no more; a value already sent stays.
+    pub fn close(&mut self) {
+        let mut state = self.state.lock_ignore_poison()
+        state.closed = true
+        state.waiters.wake()
+    }
+}
+
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+impl<T> Debug for Receiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Receiver { .. }")
+    }
+}
+
+/// The sender was dropped without sending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecvError(())
+
+impl Display for RecvError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("channel closed")
+    }
+}
+
+impl Error for RecvError {}
+
+/// Why there is no value now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TryRecvError {
+    Empty
+    Closed
+}
+
+impl Display for TryRecvError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                TryRecvError::Empty => "channel empty"
+                TryRecvError::Closed => "channel closed"
+            },
+        )
+    }
+}
+
+impl Error for TryRecvError {}

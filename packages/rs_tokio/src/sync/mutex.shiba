@@ -1,0 +1,163 @@
+//! `tokio::sync::Mutex`: a lock taken in turn, that a panic does not poison.
+use std::cell::UnsafeCell
+use std::error::Error
+use std::fmt
+use std::fmt::Debug
+use std::fmt::Display
+use std::ops::Deref
+use std::ops::DerefMut
+use std::sync::Arc
+
+use pkg::sync::Semaphore
+
+/// A value one task at a time may reach.
+pub struct Mutex<T> {
+    turn: Semaphore
+    value: UnsafeCell<T>
+}
+
+// Only the guard reaches the value, and there is one permit.
+unsafe impl<T> Send for Mutex<T> where T: Send {}
+
+unsafe impl<T> Sync for Mutex<T> where T: Send {}
+
+impl<T> Mutex<T> {
+    pub const fn new(value: T) -> Mutex<T> {
+        Mutex {
+            turn: Semaphore::new(1),
+            value: UnsafeCell::new(value),
+        }
+    }
+    pub const fn const_new(value: T) -> Mutex<T> {
+        Mutex::new(value)
+    }
+    /// Wait for the lock.
+    pub fn lock(&self) -> MutexGuard<T> {
+        let _ = self.turn.take(1)
+        MutexGuard { lock: self }
+    }
+    pub fn blocking_lock(&self) -> MutexGuard<T> {
+        self.lock()
+    }
+    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> {
+        self.turn.try_take(1).map_err(fn(_) { TryLockError(()) })?
+        Ok(MutexGuard { lock: self })
+    }
+    /// [`lock`](Mutex::lock), with a guard that keeps the mutex.
+    pub fn lock_owned(self: Arc<Mutex<T>>) -> OwnedMutexGuard<T> {
+        let _ = self.turn.take(1)
+        OwnedMutexGuard { lock: self }
+    }
+    pub fn try_lock_owned(self: Arc<Mutex<T>>) -> Result<OwnedMutexGuard<T>, TryLockError> {
+        self.turn.try_take(1).map_err(fn(_) { TryLockError(()) })?
+        Ok(OwnedMutexGuard { lock: self })
+    }
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+    pub fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+
+impl<T> Default for Mutex<T> where T: Default {
+    fn default() -> Mutex<T> {
+        Mutex::new(T::default())
+    }
+}
+
+impl<T> From<T> for Mutex<T> {
+    fn from(value: T) -> Mutex<T> {
+        Mutex::new(value)
+    }
+}
+
+impl<T> Debug for Mutex<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self.try_lock() {
+            Ok(guard) => f.write_str(&format("Mutex {{ data: {:?} }}", *guard))
+            Err(_) => f.write_str("Mutex { data: <locked> }")
+        }
+    }
+}
+
+/// The lock, held until dropped.
+pub struct MutexGuard<'a, T> { lock: &'a Mutex<T> }
+
+// Shared, it gives `&T` to several threads at once.
+unsafe impl<T> Sync for MutexGuard<'_, T> where T: Sync {}
+
+impl<T> Deref for MutexGuard<'_, T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> DerefMut for MutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.turn.add_permits(1)
+    }
+}
+
+impl<T> Debug for MutexGuard<'_, T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+/// The lock of a shared mutex, held until dropped.
+pub struct OwnedMutexGuard<T> { lock: Arc<Mutex<T>> }
+
+unsafe impl<T> Sync for OwnedMutexGuard<T> where T: Sync {}
+
+impl<T> Deref for OwnedMutexGuard<T> {
+    type Target = T
+    fn deref(&self) -> &T {
+        unsafe {
+            &*self.lock.value.get()
+        }
+    }
+}
+
+impl<T> DerefMut for OwnedMutexGuard<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe {
+            &mut *self.lock.value.get()
+        }
+    }
+}
+
+impl<T> Drop for OwnedMutexGuard<T> {
+    fn drop(&mut self) {
+        self.lock.turn.add_permits(1)
+    }
+}
+
+impl<T> Debug for OwnedMutexGuard<T> where T: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        Debug::fmt(&**self, f)
+    }
+}
+
+/// The lock is held.
+#[derive(Debug)]
+pub struct TryLockError(())
+
+impl Display for TryLockError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("operation would block")
+    }
+}
+
+impl Error for TryLockError {}
