@@ -29,6 +29,19 @@ fn this_process_is_described() {
 }
 
 #[test]
+fn the_user_of_another_users_process() {
+    let mut system = System::new()
+    let first = Pid::from_u32(1)
+    let all = ProcessesToUpdate::Some(&[me(), first])
+    system.refresh_processes_specifics(all, true, ProcessRefreshKind::everything())
+    let mine = system.process(me()).unwrap().user_id().unwrap().to_string()
+    let user = system.process(first).unwrap().user_id().map(fn(user) { user.to_string() })
+    // On macOS the crate cannot tell it.
+    let hidden = cfg(target_os = "macos") && mine != "0"
+    assert(user.is_none() == hidden, &format("{user:?}"))
+}
+
+#[test]
 fn a_child_is_found_then_a_zombie_then_gone() {
     let mut child = Command::new("sleep").arg("61.5").env("RS_SYSINFO", "yes").spawn().unwrap()
     let pid = Pid::from_u32(child.id())

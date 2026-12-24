@@ -213,12 +213,15 @@ impl Finder<'_> {
         self.awaited.contains(&(place.start, place.end))
     }
 
-    /// Whether the work of an `async` call that is not awaited runs early.
-    fn early(&self, call: &impl Spanned) -> bool {
+    /// Whether the work of an `async` call that is not awaited runs early. `known`: the
+    /// call is surely the project's own.
+    fn early(&self, call: &impl Spanned, known: bool) -> bool {
         let place = call.span().byte_range();
-        // R26 makes a closure of it, unless it is a statement.
+        // R26 makes a closure of one it knows, unless it is a statement.
         !self.awaited(call)
-            && (!futures::stands(self.crates) || self.discarded.contains(&(place.start, place.end)))
+            && (!futures::stands(self.crates)
+                || !known
+                || self.discarded.contains(&(place.start, place.end)))
     }
 
     /// Whether `path` names an `async fn` of the project.
@@ -344,7 +347,16 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = &*call.func {
             if let Some(last) = path.path.segments.last() {
-                if self.is_async(&path.path) && self.early(call) {
+                // R26 makes closures of these, whatever they call.
+                if futures::stands(self.crates)
+                    && (last.ident == "spawn" || last.ident == "timeout")
+                {
+                    for given in &call.args {
+                        let place = given.span().byte_range();
+                        self.awaited.insert((place.start, place.end));
+                    }
+                }
+                if self.is_async(&path.path) && self.early(call, true) {
                     self.say(&last.ident, EARLY);
                 }
                 if last.ident == "catch_unwind" {
@@ -362,7 +374,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         let own = matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
         if (own || name.contains('_'))
             && self.asyncs.methods.get(&name) == Some(&true)
-            && self.early(call)
+            && self.early(call, own)
         {
             self.say(&call.method, EARLY);
         }

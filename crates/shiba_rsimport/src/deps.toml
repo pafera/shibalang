@@ -75,6 +75,9 @@ differs = "`fancy-regex`: `find_iter` and `captures_iter` search the whole text 
 [portable-pty]
 differs = "`portable-pty`: the terminal opens when its program starts, so a reader waits and `as_raw_fd` is `None` until then; a terminal takes one program; no `tty_name`"
 
+[sqlparser]
+differs = "`sqlparser`: the dialects are `AnsiDialect`, `GenericDialect` and `PostgreSqlDialect`, and `Dialect::kind` says which one a dialect is; no `dialect_of!`, `VisitMut`, `serde` or `bigdecimal`; the message for a number that cannot be parsed says `as a number`, not the Rust type; a failed `write_char` in three `Display` impls is not reported"
+
 [sysinfo]
 differs = "`sysinfo`: on Linux threads are not listed; on macOS `status` is `Run` for sleeping processes too, and another user's process has no memory, processor time, folder or arguments; `exe` and `cwd` are `Path` values; no Windows, memory totals, disks or networks"
 
@@ -119,7 +122,7 @@ differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has
 package = "sqlite"
 
 [apple-native-keyring-store]
-differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; `keychain` may be `User` only"
+differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; a cancelled dialog is `NoStorageAccess`, not `PlatformFailure`; `keychain` may be `User` only"
 
 [tracing]
 differs = "`tracing`: a filter directive names targets only, so `[span]` is an error; there are no spans"

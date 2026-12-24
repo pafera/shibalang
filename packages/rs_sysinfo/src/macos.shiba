@@ -35,6 +35,8 @@ const KERN_PROC_PID: i32 = 1
 
 const KERN_PROCARGS2: i32 = 49
 
+const PROC_PIDTBSDINFO: i32 = 3
+
 const PROC_PIDTASKINFO: i32 = 4
 
 const PROC_PIDVNODEPATHINFO: i32 = 9
@@ -51,6 +53,8 @@ const KINFO_COMM: usize = 243
 const KINFO_RUID: usize = 392
 
 const KINFO_PPID: usize = 560
+
+const BSD_SIZE: usize = 136
 
 const TASK_SIZE: usize = 96
 
@@ -172,7 +176,8 @@ pub(package) fn find(pid: u32, _boot: u64) -> Option<Found> {
             cpu_time,
             resident,
             virtual_size,
-            user: Some(u32_at(&record, KINFO_RUID)),
+            // The crate has it only where `libproc` answers: not for another user's.
+            user: info(pid, PROC_PIDTBSDINFO, BSD_SIZE).map(fn(_) { u32_at(&record, KINFO_RUID) }),
         },
     )
 }

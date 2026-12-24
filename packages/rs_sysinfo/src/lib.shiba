@@ -257,7 +257,7 @@ impl Process {
         self.cwd.as_ref().map(fn(path) { path.as_path() })
     }
     /// `NAME=value` for each variable it started with; empty where this user
-    /// may not know them, and on macOS.
+    /// may not know them.
     pub fn environ(&self) -> &[OsString] {
         &self.environ
     }

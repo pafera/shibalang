@@ -9,10 +9,10 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
 use crate::behaviour::{bare, is_async};
-use crate::comments;
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
+use crate::{comments, selects};
 
 const RULE: &str = "R26 futures as closures";
 
@@ -53,10 +53,11 @@ pub fn rewrite(
         generics: Generics::default(),
         waited: BTreeSet::new(),
         settled: BTreeSet::new(),
+        boxed: false,
         edits,
         out,
     };
-    futures.visit_file(file);
+    futures.module(&file.items, |futures| visit::visit_file(futures, file));
 }
 
 /// What a name or a value is.
@@ -105,6 +106,8 @@ struct Futures<'a> {
     waited: BTreeSet<String>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
+    /// Whether this module waits for what may be a boxed closure.
+    boxed: bool,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -145,13 +148,6 @@ fn is_pure(expr: &Expr) -> bool {
             made.fields.iter().all(|field| is_pure(&field.expr))
                 && made.rest.as_deref().is_none_or(is_pure)
         }
-        Expr::MethodCall(call) => {
-            let same = matches!(
-                call.method.to_string().as_str(),
-                "clone" | "into" | "to_string" | "to_owned" | "as_ref" | "as_str"
-            );
-            same && call.args.is_empty() && is_pure(&call.receiver)
-        }
         // `Some(x)`
         Expr::Call(call) => {
             matches!(&*call.func, Expr::Path(path) if path.path.segments.last().is_some_and(
@@ -164,6 +160,23 @@ fn is_pure(expr: &Expr) -> bool {
 
 fn is_plain(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(_) | Expr::Lit(_))
+}
+
+/// Whether the future `call` makes counts or listens from then on.
+fn starts_early(call: &Expr) -> bool {
+    let name = match call {
+        Expr::Call(call) => match &*call.func {
+            Expr::Path(path) => (path.path.segments.last()).map(|last| last.ident.to_string()),
+            _ => None,
+        },
+        Expr::MethodCall(call) => Some(call.method.to_string()),
+        _ => None,
+    };
+    name.is_some_and(|name| {
+        ["sleep", "timeout", "notified", "signal", "ctrl_c"]
+            .iter()
+            .any(|early| name.starts_with(early))
+    })
 }
 
 /// A name, or a field of one.
@@ -288,6 +301,21 @@ impl Futures<'_> {
         count(&mut self.out.counts, RULE, 1);
     }
 
+    /// Bring in the trait that waits for a boxed closure, if `inside` finds a need.
+    fn module(&mut self, items: &[syn::Item], inside: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.boxed);
+        inside(self);
+        let needed = std::mem::replace(&mut self.boxed, outer);
+        let first = (items.iter().find(|item| matches!(item, syn::Item::Use(_)))).or(items.first());
+        if let (true, Some(first)) = (needed, first) {
+            let start = range(first).start;
+            let line = self.text[..start].rfind('\n').map_or(0, |at| at + 1);
+            let indent = &self.text[line..start];
+            self.edits
+                .before(start, format!("use tokio::WaitTask;\n{indent}"));
+        }
+    }
+
     fn find(&self, name: &str) -> Option<&Name> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
@@ -402,9 +430,9 @@ impl Futures<'_> {
             Expr::Call(call) => matches!(&*call.func, Expr::Path(path)
                 if is_async(&path.path, self.crates, |name| self.find(name).is_some())),
             Expr::MethodCall(call) => {
-                let name = call.method.to_string();
+                // Another type may have a method of that name.
                 let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"));
-                (own || name.contains('_')) && self.crates.asyncs.method(&name)
+                own && self.crates.asyncs.method(&call.method.to_string())
             }
             _ => false,
         }
@@ -492,6 +520,7 @@ impl Futures<'_> {
                 futures.edits.before(whole.start, "(");
                 futures.edits.after(whole.end, ")");
             }
+            futures.boxed |= matches!(bare(expr), Expr::Path(_) | Expr::Field(_));
             futures.edits.after(whole.end, ".wait_task()");
             futures.count();
         };
@@ -592,7 +621,7 @@ impl Futures<'_> {
             name == "join" && matches!(from, "tokio" | "futures" | "futures-util")
         });
         let paren = matches!(call.delimiter, syn::MacroDelimiter::Paren(_));
-        if !known || !paren || !(2..=5).contains(&given.len()) {
+        if !known || !paren || !(2..=6).contains(&given.len()) {
             return false;
         }
         let name = range(&call.path).start..range(&call.bang_token).end;
@@ -701,6 +730,12 @@ impl<'ast> Visit<'ast> for Waited<'_, '_> {
 }
 
 impl<'ast> Visit<'ast> for Futures<'_> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &module.content {
+            self.module(items, |futures| visit::visit_item_mod(futures, module));
+        }
+    }
+
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.function(&item.sig, &item.block);
     }
@@ -771,6 +806,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     _ => false,
                 };
                 other
+                    && !starts_early(made)
                     && kind == Kind::Other
                     && !self.starts(made)
                     && name.is_some_and(|name| self.waited.contains(&name))
@@ -890,6 +926,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             self.edits.after(end, "()");
             comments::erase(self.text, end..word.end, &self.holders, self.edits);
         } else {
+            self.boxed |= !matches!(base, Expr::Call(_) | Expr::Reference(_));
             self.edits.replace(word, "wait_task()");
         }
         self.count();
@@ -943,6 +980,19 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             }
         }
         visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if let (true, Some(work)) = (selects::is_task(call), call.args.first()) {
+            return self.future(work, Place::Away);
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if path.path.to_token_stream().to_string() == "std :: future :: pending" {
+            self.edits.replace(range(path), "tokio::pending");
+        }
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -1077,6 +1127,30 @@ mod tests {
              "futures::future::join_all(v.iter().map(|d| move || t.stop(d)));"),
             ("let v = v.map(|d| {\n        tokio::spawn(async move { d })\n    });\n    futures::future::join_all(v).await;",
              "let v = v.map(|d| {\n        tokio::spawn(move || { d })\n    });\n    futures::future::join_all(v.map(|task| move || task.wait_task()));"),
+        ] {
+            assert_eq!(body(old), wanted, "{old}");
+        }
+    }
+
+    #[test]
+    fn the_trait_for_boxed_closures_comes_in_where_it_is_used() {
+        let old = "//! Doc.\nuse a::B;\nmod m {\n    fn f() {}\n    async fn g(x: B) {\n        x.f.await;\n    }\n}\n";
+        let wanted = "//! Doc.\nuse a::B;\nmod m {\n    use tokio::WaitTask;\n    fn f() {}\n    fn g(x: B) {\n        x.f.wait_task();\n    }\n}\n";
+        assert_eq!(new(old), wanted);
+    }
+
+    #[test]
+    fn what_may_not_wait_does_not() {
+        for (old, wanted) in [
+            // Another type's method of that name.
+            ("let _ = out.run_all(1);", "let _ = out.run_all(1);"),
+            // These count and listen from here on: a compile error, not a late start.
+            ("let a = tokio::time::sleep(d);\n    a.await;", "let a = tokio::time::sleep(d);\n    a.wait_task();"),
+            ("let a = n.notified();\n    a.await;", "let a = n.notified();\n    a.wait_task();"),
+            // An argument is made here, not when the work starts.
+            ("let a = work(c.clone(), 1);\n    c.set(2);\n    a.await;",
+             "let a = { let (a0, a1) = (c.clone(), 1); move || work(a0, a1) };\n    c.set(2);\n    a();"),
+            ("let _ = self.run_all(1);", "let _ = || self.run_all(1);"),
         ] {
             assert_eq!(body(old), wanted, "{old}");
         }
