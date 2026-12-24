@@ -7,7 +7,7 @@ use syn::visit::{self, Visit};
 
 use crate::names::Crate;
 use crate::scopes::{picked, Called, Here, Ty};
-use crate::{deps, futures, tree};
+use crate::{deps, futures, scopes, tree};
 
 /// A line and what may differ there.
 pub type Found = Vec<(usize, String)>;
@@ -225,10 +225,8 @@ impl<'ast> Visit<'ast> for Asyncs {
             let given = gives.entry(name).or_default();
             given.extend(head(ty, &params));
         }
-        if let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() {
-            if matches!(own.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
-                self.mutable.insert(signature.ident.to_string());
-            }
+        if scopes::own(signature) == Some(scopes::Own::Changed) {
+            self.mutable.insert(signature.ident.to_string());
         }
         visit::visit_signature(self, signature);
     }
