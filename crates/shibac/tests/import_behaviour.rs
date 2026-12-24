@@ -134,6 +134,18 @@ fn main() {}
         "{new:#?}"
     );
     assert_eq!(lines(&new, "through the `else`"), [15], "{new:#?}");
+    let chain = "use std::sync::Mutex;
+fn f(m: &Mutex<Vec<i64>>, n: i64) -> i64 {
+    if let Some(x) = m.lock().unwrap().first() && *x > n {
+        *x
+    } else {
+        n
+    }
+}
+fn main() {}
+";
+    let new = check("2024", "", chain);
+    assert_eq!(lines(&new, "through the `else`"), [3], "{new:#?}");
 }
 
 #[test]

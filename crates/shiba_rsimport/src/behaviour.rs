@@ -936,12 +936,17 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
-        if let (syn::Expr::Let(head), true, true) = (
-            &*branch.cond,
-            self.edition >= 2024,
-            branch.else_branch.is_some(),
-        ) {
-            if guards(&head.expr) || elses::passes(head, self.crates) {
+        if branch.else_branch.is_some() {
+            let mut sides = Vec::new();
+            elses::sides(&branch.cond, &mut sides);
+            // Only edition 2024 has chains.
+            let drops = self.edition >= 2024 || sides.len() > 1;
+            let held = drops
+                && sides.iter().any(|side| {
+                    matches!(side, syn::Expr::Let(head)
+                    if guards(&head.expr) || elses::passes(head, self.crates))
+                });
+            if held {
                 self.say(branch, SCRUTINEE);
             }
         }

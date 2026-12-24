@@ -906,6 +906,8 @@ fn main() {
         println!("{}", names.list.lock().unwrap().join(" "));
     }
     println!("{} {}", names.number(), names.reset());
+    let copy = &names.list.lock().unwrap().clone();
+    println!("{} {}", copy.len(), names.next());
 }
 "#,
     );

@@ -1,6 +1,7 @@
 //! R30: where Rust drops what a value leaves, such as a lock, before the statement ends, and
 //! shiba does not: the value of a `let .. else`, with what does not match, before the `else`;
-//! what each side of `&&` and `||` leaves; and what the arguments of `format!` and the values of `json!` leave.
+//! what each side of `&&` and `||` leaves; what the arguments of `format!` and the values of an object in `json!` leave; and
+//! what making `e` in `let a = &e;` leaves, which shiba keeps as long as `a`.
 
 use std::collections::BTreeSet;
 
@@ -462,20 +463,24 @@ fn formatted(value: &Expr) -> Option<Vec<Expr>> {
     }
 }
 
-/// The values in `value`, a `json!`.
+/// The values of the objects in `value`, a `json!`.
 fn json(value: &Expr) -> Option<Vec<Expr>> {
     match value {
         Expr::Macro(call) if call.mac.path.segments.last()?.ident == "json" => {
             let mut found = Vec::new();
-            json_values(call.mac.tokens.clone(), &mut found);
+            json_values(call.mac.tokens.clone(), false, &mut found);
             Some(found)
         }
         _ => None,
     }
 }
 
-fn json_values(tokens: TokenStream, found: &mut Vec<Expr>) {
+/// `inside`: `tokens` are of a value of an object.
+fn json_values(tokens: TokenStream, inside: bool, found: &mut Vec<Expr>) {
     let all: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    // An array without objects is one value.
+    let whole = (syn::parse2::<Expr>(tokens.clone()).ok())
+        .filter(|value| inside && matches!(value, Expr::Array(_)));
     let is = |token: &TokenTree, mark: char| matches!(token, TokenTree::Punct(one) if one.as_char() == mark);
     if let [TokenTree::Group(group)] = all.as_slice() {
         let inner: Vec<TokenTree> = group.stream().into_iter().collect();
@@ -488,14 +493,19 @@ fn json_values(tokens: TokenStream, found: &mut Vec<Expr>) {
             });
             match (group.delimiter(), key) {
                 (Delimiter::Brace, Some(key)) => {
-                    json_values(part[key + 1..].iter().cloned().collect(), found);
+                    json_values(part[key + 1..].iter().cloned().collect(), true, found);
                 }
-                (Delimiter::Bracket, _) => json_values(part.iter().cloned().collect(), found),
+                (Delimiter::Bracket, _) if whole.is_none() => {
+                    json_values(part.iter().cloned().collect(), inside, found);
+                }
                 _ => {}
             }
         }
     }
-    if !matches!(all.as_slice(), [TokenTree::Group(group)] if group.delimiter() != Delimiter::Parenthesis)
+    if whole.is_some() {
+        found.extend(whole);
+    } else if inside
+        && !matches!(all.as_slice(), [TokenTree::Group(group)] if group.delimiter() != Delimiter::Parenthesis)
     {
         found.extend(syn::parse2::<Expr>(tokens));
     }
@@ -521,7 +531,7 @@ fn runs(value: &Expr) -> bool {
 }
 
 /// The sides of the `&&` and `||` in `value`, in order.
-fn sides<'a>(value: &'a Expr, found: &mut Vec<&'a Expr>) {
+pub fn sides<'a>(value: &'a Expr, found: &mut Vec<&'a Expr>) {
     match value {
         Expr::Binary(both) if is_lazy(&both.op) => {
             sides(&both.left, found);
@@ -538,6 +548,8 @@ struct Early<'a> {
     times: usize,
     /// Where the values start and end whose temporaries shiba drops right after them.
     ends: BTreeSet<(usize, usize)>,
+    /// The values that a `let` borrows and that leave something.
+    borrowed: BTreeSet<(usize, usize)>,
 }
 
 impl Early<'_> {
@@ -558,6 +570,39 @@ impl Early<'_> {
         self.visit_expr(value);
         self.edits.after(place.end, after);
         self.times += 1;
+    }
+
+    /// Note what `value`, that of a `let`, borrows: only that lives as long as the name, and in
+    /// shiba also what making it leaves.
+    fn extended(&mut self, value: &Expr) {
+        match bare(value) {
+            Expr::Reference(borrow) => {
+                let on = bare(&borrow.expr);
+                if matches!(
+                    on,
+                    Expr::Binary(_)
+                        | Expr::Call(_)
+                        | Expr::Cast(_)
+                        | Expr::Macro(_)
+                        | Expr::Match(_)
+                        | Expr::MethodCall(_)
+                ) && keeps(on, self.crates)
+                {
+                    let place = range(on);
+                    self.borrowed.insert((place.start, place.end));
+                }
+                self.extended(on);
+            }
+            Expr::Struct(value) => {
+                for field in &value.fields {
+                    self.extended(&field.expr);
+                }
+            }
+            Expr::Tuple(parts) => parts.elems.iter().for_each(|part| self.extended(part)),
+            Expr::Array(parts) => parts.elems.iter().for_each(|part| self.extended(part)),
+            Expr::Cast(value) => self.extended(&value.expr),
+            _ => {}
+        }
     }
 
     /// `value` in a block, which drops what it leaves.
@@ -639,6 +684,7 @@ impl<'ast> Visit<'ast> for Early<'_> {
             Some(Held::Part) | None => {
                 if init.diverge.is_none() {
                     self.ends(&init.expr);
+                    self.extended(&init.expr);
                 }
                 self.visit_expr(&init.expr);
             }
@@ -685,6 +731,10 @@ impl<'ast> Visit<'ast> for Early<'_> {
     }
 
     fn visit_expr(&mut self, value: &'ast Expr) {
+        let place = range(value);
+        if self.borrowed.remove(&(place.start, place.end)) {
+            return self.block(value);
+        }
         let ends = self.is_end(value);
         if matches!(value, Expr::Binary(both) if is_lazy(&both.op)) {
             let mut all = Vec::new();
@@ -701,11 +751,19 @@ impl<'ast> Visit<'ast> for Early<'_> {
         }
         let given = formatted(value).filter(|_| !ends).unwrap_or_default();
         if let Some(given) = json(value) {
-            // Each value is a statement of its own.
+            // Each value of an object is a statement of its own, which borrows it.
             let seen = !ends || given.len() > 1;
+            let name = match value {
+                Expr::Macro(call) => &self.text[range(&call.mac.path)],
+                _ => return,
+            };
             for given in &given {
                 if seen && (keeps(given, self.crates) || guards(given)) {
-                    self.block(given);
+                    self.put(
+                        given,
+                        format!("({{ let made = {name}!("),
+                        "); made })".into(),
+                    );
                 } else {
                     self.visit_expr(given);
                 }
@@ -739,6 +797,7 @@ pub fn rewrite(
         edits,
         times: 0,
         ends: BTreeSet::new(),
+        borrowed: BTreeSet::new(),
     };
     early.visit_file(file);
     let times = early.times;
@@ -840,10 +899,26 @@ mod tests {
     fn each_side_and_each_text_lets_go_of_its_own() {
         const M: &str = "m.lock().unwrap().is_empty()";
         for (old, wanted) in [
+            ("g(json!([n().len()]), b);".into(), String::new()),
+            (
+                "let a = &m.lock().unwrap().b.clone();".into(),
+                "let a = &({ let made = m.lock().unwrap().b.clone(); made });".into(),
+            ),
+            (
+                "let a = S { b: &n().c() };".into(),
+                "let a = S { b: &({ let made = n().c(); made }) };".into(),
+            ),
+            ("let a = &m.lock().unwrap().b;".into(), String::new()),
+            (
+                "let a = &(n().len() + 1);".into(),
+                "let a = &(({ let made = n().len() + 1; made }));".into(),
+            ),
+            ("let a = &name().trim().to_string();".into(), String::new()),
             ("let a = json!({ \"n\": n().len() });".into(), String::new()),
             (
                 "let a = json!({ \"n\": n().len(), A::B: 1 });".into(),
-                "let a = json!({ \"n\": ({ let made = n().len(); made }), A::B: 1 });".into(),
+                "let a = json!({ \"n\": ({ let made = json!(n().len()); made }), A::B: 1 });"
+                    .into(),
             ),
             (
                 format!("let a = !{M} || g();"),
@@ -879,7 +954,7 @@ mod tests {
             ),
             (
                 "g(json!({ \"n\": [n().len()] }), b);".into(),
-                "g(json!({ \"n\": [({ let made = n().len(); made })] }), b);".into(),
+                "g(json!({ \"n\": ({ let made = json!([n().len()]); made }) }), b);".into(),
             ),
             (
                 "g(json!({ \"n\": s.trim().len() }), b);".into(),

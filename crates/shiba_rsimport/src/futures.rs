@@ -91,6 +91,8 @@ struct Name {
     fixed: Option<usize>,
     /// Whether it is declared a `&` or `&mut`.
     refers: bool,
+    /// Whether it is a closure that has values of its own, which go when it was awaited.
+    owns: bool,
 }
 
 /// The type parameters of a function that are futures, and that give one.
@@ -618,6 +620,7 @@ impl Futures<'_> {
                     ty,
                     fixed,
                     refers,
+                    owns: false,
                 },
             );
         }
@@ -1267,6 +1270,19 @@ impl Futures<'_> {
             .is_some_and(|name| !name.refers)
     }
 
+    /// Whether the closure for `made`, a future, may own something that its work only borrows.
+    fn owns(&self, made: &Expr) -> bool {
+        match made {
+            Expr::Async(work) => {
+                let mut words = BTreeSet::new();
+                names::words(work.block.to_token_stream(), &mut words);
+                work.capture.is_some() && words.iter().any(|word| self.find(word).is_some())
+            }
+            Expr::MethodCall(call) => is_made(root(&call.receiver)),
+            _ => false,
+        }
+    }
+
     /// Whether `value` is a name that the closure or block at hand binds.
     fn is_innermost(&self, value: &Expr) -> bool {
         let scope = self.scopes.last();
@@ -1652,7 +1668,16 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             (kind, ty) = (Kind::Other, Ty::Unknown);
         }
         match &local.pat {
-            Pat::Ident(name) => self.bind(name, kind, ty),
+            Pat::Ident(name) => {
+                let owns = kind == Kind::Future
+                    && (local.init.as_ref()).is_some_and(|init| self.owns(bare(&init.expr)));
+                self.bind(name, kind, ty);
+                let bound = (self.scopes.last_mut())
+                    .and_then(|scope| scope.get_mut(&name.ident.to_string()));
+                if let Some(bound) = bound {
+                    bound.owns = owns;
+                }
+            }
             other => {
                 self.pattern(other);
                 // `let name: _ = ..`
@@ -1774,6 +1799,11 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             other => self.kind(other) == Kind::Future,
         };
         if runs {
+            // A call only borrows the closure, and an `.await` takes the future.
+            if ident(base).is_some_and(|name| self.find(&name).is_some_and(|name| name.owns)) {
+                self.edits.before(range(&*wait.base).start, "tokio::once(");
+                self.edits.after(end, ")");
+            }
             self.edits.after(end, "()");
             comments::erase(self.text, end..word.end, &self.holders, self.edits);
         } else {
@@ -2054,6 +2084,9 @@ mod tests {
     fn blocks_become_closures() {
         for (old, wanted) in [
             ("let a = async move { 1 };\n    a.await;", "let a = move || { 1 };\n    a();"),
+            ("let a = async move { s.stop(1).await };\n    a.await;", "let a = move || { s.stop(1) };\n    tokio::once(a)();"),
+            ("let a = async { s.stop(1).await };\n    a.await;", "let a = || { s.stop(1) };\n    a();"),
+            ("let a = live().stop(1);\n    a.await;", "let a = { let (a0, a1) = (live(), 1); move || a0.stop(a1) };\n    tokio::once(a)();"),
             ("let a = async { g().await? }.await;", "let a = (|| { g()? })();"),
             ("let row = |q| {\n        let q = q.a();\n        async move { q }\n    };\n    row(1).await;",
              "let row = |q| {\n        let q = q.a();\n        move || { q }\n    };\n    row(1)();"),
