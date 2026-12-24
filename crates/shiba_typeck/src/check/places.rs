@@ -16,6 +16,7 @@ impl Checker<'_, '_> {
         if self.settle_open_receiver(receiver_ty) {
             receiver_ty = self.infcx.resolve(checked);
         }
+        receiver_ty = self.normalize(receiver_ty);
         if receiver_ty.has_error(self.tcx()) {
             return self.error_ty();
         }
@@ -134,6 +135,7 @@ impl Checker<'_, '_> {
         if self.settle_open_receiver(receiver_ty) {
             receiver_ty = self.infcx.resolve(checked);
         }
+        receiver_ty = self.normalize(receiver_ty);
         if receiver_ty.has_error(self.tcx()) {
             return self.error_ty();
         }
@@ -229,6 +231,7 @@ impl Checker<'_, '_> {
         if self.settle_open_receiver(base_ty) {
             base_ty = self.infcx.resolve(base_ty);
         }
+        base_ty = self.normalize(base_ty);
         if base_ty.has_error(self.tcx()) {
             return self.error_ty();
         }
