@@ -26,8 +26,22 @@ pub fn parse(text: &str) -> Result<Value, TomlError> {
 /// Datetimes read as strings. An error names the key path and carries the
 /// span of the offending value in `text` when the path is found there.
 pub fn from_str<T>(text: &str) -> Result<T, TomlError> where T: json::Deserialize {
+    read_str(text, false)
+}
+
+/// The one member of the object that stands for a datetime between a type's
+/// `Serialize` or `Deserialize` and this package, so that a datetime is not
+/// taken for a string. `to_string` writes such an object as a datetime.
+pub const DATETIME: &str = "$__toml_private_datetime"
+
+/// [`from_str`], but a datetime reads as an object under [`DATETIME`].
+pub fn from_str_marked<T>(text: &str) -> Result<T, TomlError> where T: json::Deserialize {
+    read_str(text, true)
+}
+
+fn read_str<T>(text: &str, marked: bool) -> Result<T, TomlError> where T: json::Deserialize {
     let parsed = parse_tree(text, false)?
-    let doc = json::Value::Object(parsed.root.into_json())
+    let doc = json::Value::Object(parsed.root.into_json(marked))
     match json::from_value::<T>(&doc) {
         Ok(value) => Ok(value)
         Err(e) => Err(read_error(text, e.message()))

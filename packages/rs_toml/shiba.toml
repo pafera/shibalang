@@ -1,0 +1,8 @@
+[package]
+name = "rs_toml"
+version = "0.1.0"
+description = "the API of the Rust crate toml 1, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+toml = { path = "../toml" }

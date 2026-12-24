@@ -1,0 +1,106 @@
+use pkg::Table
+use pkg::Value
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[json(rename_all = "snake_case")]
+enum Mode {
+    Fast
+    VerySlow
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[json(default)]
+struct Settings {
+    name: String
+    mode: Mode
+    port: u16
+    ratio: f64
+    note: Option<String>
+    hosts: Vec<String>
+    inner: Inner
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Inner { deep: bool }
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            name: "x".to_string(),
+            mode: Mode::Fast,
+            port: 1,
+            ratio: 1.0,
+            note: None,
+            hosts: Vec::new(),
+            inner: Inner::default(),
+        }
+    }
+}
+
+#[test]
+fn a_type_is_read_and_written() {
+    let read: Settings = pkg::from_str(
+        "mode = \"very_slow\"\nport = 80\nhosts = [\"a\", \"b\"]",
+    ).unwrap()
+    assert(read.mode == Mode::VerySlow && read.port == 80 && read.name == "x")
+    let text = pkg::to_string_pretty(&read).unwrap()
+    assert_eq(
+        text.as_str(),
+        "name = \"x\"\nmode = \"very_slow\"\nport = 80\nratio = 1.0\nhosts = [\n    \"a\",\n    \"b\",\n]\n\n[inner]\ndeep = false\n",
+    )
+    assert(pkg::from_str::<Settings>(&text).unwrap() == read)
+    let error = pkg::from_str::<Settings>("port = 1\nmode = \"odd\"").unwrap_err()
+    assert(error.to_string().starts_with("TOML parse error at line 2, column 8"), error.to_string())
+    assert(error.span() == Some(16..21))
+}
+
+#[test]
+fn fields_that_do_not_fit_can_be_dropped() {
+    let mut table: Table = pkg::from_str("port = \"no\"\nname = \"n\"\nmode = \"odd\"").unwrap()
+    let bad: Vec<String> = table.iter().filter(
+        fn(item) {
+            let (key, value) = item
+            let one = Table::from_iter([((*key).clone(), (*value).clone())])
+            Value::Table(one).try_into::<Settings>().is_err()
+        },
+    ).map(
+        fn(item) {
+            let (key, _) = item
+            key.clone()
+        },
+    ).collect()
+    assert(bad == vec![String::from("mode"), "port"])
+    for key in &bad {
+        table.remove(key)
+    }
+    assert_eq(Value::Table(table).try_into::<Settings>().unwrap().name.as_str(), "n")
+}
+
+#[test]
+fn values_keep_their_kinds() {
+    let text = "z = 1\nwhen = 2026-01-02T03:04:05Z\nlist = [1.5, true, { a = \"b\" }]\n\n[t]\nday = 2026-01-02\n\n[[many]]\nn = 1\n"
+    let value: Value = pkg::from_str(text).unwrap()
+    assert(value["when"].is_datetime() && value["list"][1].as_bool() == Some(true))
+    assert(value["t"]["day"].as_datetime().unwrap().time.is_none() && value.get("no").is_none())
+    // Plain values come first, then arrays of tables, then tables.
+    assert_eq(
+        pkg::to_string(&value).unwrap().as_str(),
+        "when = 2026-01-02T03:04:05Z\nz = 1\nlist = [1.5, true, { a = \"b\" }]\n\n[[many]]\nn = 1\n\n[t]\nday = 2026-01-02\n",
+    )
+}
+
+#[test]
+fn a_value_is_made_and_shown() {
+    let mut table = Table::new()
+    table.insert("b".into(), Value::from(vec![1, 2]))
+    table.insert("a".into(), "x\"y".into())
+    assert_eq(Value::Table(table.clone()).to_string().as_str(), "{ a = 'x\"y', b = [1, 2] }")
+    assert_eq(pkg::to_string(&table).unwrap().as_str(), "a = 'x\"y'\nb = [1, 2]\n")
+    let made = Value::try_from(Settings::default()).unwrap()
+    assert(made["port"].as_integer() == Some(1) && made.get("note").is_none())
+    assert(pkg::to_string(&5).is_err() && Value::from(2.0).to_string() == "2.0")
+    let day: pkg::value::Datetime = "2026-01-02".parse().unwrap()
+    assert(day.to_string() == "2026-01-02")
+    // A datetime is no string, and the other way round.
+    assert(pkg::from_str::<Settings>("name = 2026-01-02").is_err())
+}

@@ -1,0 +1,47 @@
+//! TOML with the API of the Rust crate `toml` 1, over the package `toml`.
+use std::json::Deserialize
+use std::json::Serialize
+
+pub use value::Table
+pub use value::Value
+
+/// Reading.
+pub mod de {
+    /// Why a text did not parse, or did not hold the type.
+    pub type Error = pkg::error::DeError
+}
+
+/// Writing.
+pub mod ser {
+    /// Why a value cannot be TOML.
+    pub type Error = pkg::error::SerError
+}
+
+/// The names that Rust has here.
+pub mod map {
+    /// A table, sorted by key.
+    pub type Map<K, V> = std::collections::BTreeMap<K, V>
+}
+
+/// Read `text` as a `T`.
+pub fn from_str<T>(text: &str) -> Result<T, de::Error> where T: Deserialize {
+    toml::from_str_marked::<T>(text).map_err(error::DeError::new)
+}
+
+/// Read `bytes`, which are UTF-8, as a `T`.
+pub fn from_slice<T>(bytes: &[u8]) -> Result<T, de::Error> where T: Deserialize {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text)
+        Err(error) => Err(error::DeError::new(toml::TomlError::new(&error.to_string())))
+    }
+}
+
+/// `value` as a TOML document.
+pub fn to_string<T>(value: &T) -> Result<String, ser::Error> where T: ?Sized + Serialize {
+    toml::to_string_json(&value.to_json(), false, false).map_err(error::SerError::new)
+}
+
+/// `value` as a TOML document, with the elements of an array on their own lines.
+pub fn to_string_pretty<T>(value: &T) -> Result<String, ser::Error> where T: ?Sized + Serialize {
+    toml::to_string_json(&value.to_json(), true, false).map_err(error::SerError::new)
+}

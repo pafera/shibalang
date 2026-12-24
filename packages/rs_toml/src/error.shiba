@@ -1,0 +1,50 @@
+//! The errors, over `toml::TomlError`.
+use std::fmt::Formatter
+use std::ops::Range
+
+use toml::TomlError
+
+/// Why a text did not parse, or did not hold the type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeError { inner: TomlError }
+
+impl DeError {
+    pub(package) fn new(inner: TomlError) -> DeError {
+        DeError { inner }
+    }
+    /// What is wrong, without the place.
+    pub fn message(&self) -> &str {
+        &self.inner.message
+    }
+    /// Where in the text, in bytes.
+    pub fn span(&self) -> Option<Range<usize>> {
+        let (start, end) = self.inner.span?
+        Some(start..end)
+    }
+}
+
+impl Display for DeError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.inner.render())
+    }
+}
+
+impl std::error::Error for DeError {}
+
+/// Why a value cannot be TOML.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SerError { inner: TomlError }
+
+impl SerError {
+    pub(package) fn new(inner: TomlError) -> SerError {
+        SerError { inner }
+    }
+}
+
+impl Display for SerError {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.inner.message)
+    }
+}
+
+impl std::error::Error for SerError {}

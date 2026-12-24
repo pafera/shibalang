@@ -1,9 +1,10 @@
-// ! The lossless tree: toml_edit's model, with decor as optional strings.
-// ! `None` decor and repr mean "the default".
 use std::collections::Map
 use std::json
 use std::mem
 
+// ! The lossless tree: toml_edit's model, with decor as optional strings.
+// ! `None` decor and repr mean "the default".
+use pkg::DATETIME
 use pkg::value::Datetime
 use pkg::value::Table
 use pkg::value::Value
@@ -273,45 +274,53 @@ pub fn take_tab(slot: &mut Tab) -> Tab {
 }
 
 impl Node {
-    /// This value as `std::json`; datetimes become their canonical text.
-    pub fn into_json(self) -> json::Value {
+    /// This value as `std::json`. A datetime becomes its canonical text, and
+    /// when `marked` that in an object under [`DATETIME`].
+    pub fn into_json(self, marked: bool) -> json::Value {
         match self.kind {
             Kind::Str(text) => json::Value::String(text)
             Kind::Int(n) => json::Value::Number(json::Number::from_i64(n))
             Kind::Float(n) => json::Value::Number(json::Number::from_f64(n))
             Kind::Bool(b) => json::Value::Bool(b)
-            Kind::Dt(d) => json::Value::String(d.canonical())
+            Kind::Dt(d) => {
+                let text = json::Value::String(d.canonical())
+                if marked {
+                    json::Value::Object(json::Object::from([(DATETIME, text)]))
+                } else {
+                    text
+                }
+            }
             Kind::Arr(arr) => {
                 let mut out = Vec::with_capacity(arr.items.len())
                 for item in arr.items {
-                    out.push(item.into_json())
+                    out.push(item.into_json(marked))
                 }
                 json::Value::Array(out)
             }
-            Kind::Inline(tab) => json::Value::Object(tab.into_json())
+            Kind::Inline(tab) => json::Value::Object(tab.into_json(marked))
         }
     }
 }
 
 impl Tab {
-    pub fn into_json(self) -> json::Object {
+    pub fn into_json(self, marked: bool) -> json::Object {
         let mut out = json::Object::new()
         for (name, entry) in self.entries.into_iter() {
-            out.insert(name, entry.item.into_json())
+            out.insert(name, entry.item.into_json(marked))
         }
         out
     }
 }
 
 impl Item {
-    pub fn into_json(self) -> json::Value {
+    pub fn into_json(self, marked: bool) -> json::Value {
         match self {
-            Item::Val(node) => node.into_json()
-            Item::Tab(tab) => json::Value::Object(tab.into_json())
+            Item::Val(node) => node.into_json(marked)
+            Item::Tab(tab) => json::Value::Object(tab.into_json(marked))
             Item::Aot(list) => {
                 let mut out = Vec::with_capacity(list.len())
                 for tab in list {
-                    out.push(json::Value::Object(tab.into_json()))
+                    out.push(json::Value::Object(tab.into_json(marked)))
                 }
                 json::Value::Array(out)
             }
