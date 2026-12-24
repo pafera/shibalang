@@ -1,0 +1,35 @@
+//! stdout:
+//! 10
+//! 20
+//! 30
+// A method of a type with a lifetime returns a borrow of `self` together with
+// an argument it was given by value.
+struct Rows<'s> { data: &'s Vec<i32> }
+
+struct Mapped<'s, F> {
+    rows: Rows<'s>
+    f: F
+}
+
+struct Holder<'c> { data: &'c Vec<i32> }
+
+impl<'c> Holder<'c> {
+    fn query(&mut self) -> Rows<'_> {
+        Rows { data: self.data }
+    }
+    fn mapped<F>(&mut self, f: F) -> Mapped<'_, F> where F: Fn(i32) -> i32 {
+        Mapped {
+            rows: self.query(),
+            f,
+        }
+    }
+}
+
+fn main() {
+    let data = vec![1, 2, 3]
+    let mut holder = Holder { data: &data }
+    let mapped = holder.mapped(fn(n) { n * 10 })
+    for n in mapped.rows.data {
+        println("{}", (mapped.f)(*n))
+    }
+}

@@ -26,6 +26,32 @@ pub(crate) struct Summary {
     pub(super) projs: Vec<(u32, Ty)>,
 }
 
+impl Summary {
+    /// Whether the closure's result may hold the borrow of a variable it
+    /// captures by reference, rather than only what that variable holds
+    /// (`fn() { words[1] }` over a `Vec<&str>`).
+    pub(crate) fn lends_captures(&self, tcx: &TyCtxt<'_>) -> bool {
+        let captures = match tcx.kind(self.env) {
+            TyKind::Tuple(items) => items,
+            _ => vec![self.env],
+        };
+        let output = vars_of(tcx, self.output);
+        captures.iter().any(|&capture| match tcx.kind(capture) {
+            TyKind::Ref(Region::Infer(RegionVar(own)), _, _) => {
+                output.contains(&own)
+                    || (self.needs.iter())
+                        .any(|(long, short)| *long == own && output.contains(short))
+            }
+            // A captured value is the closure's own.
+            _ => vars_of(tcx, capture).iter().any(|own| {
+                output.contains(own)
+                    || (self.needs.iter())
+                        .any(|(long, short)| long == own && output.contains(short))
+            }),
+        })
+    }
+}
+
 pub(crate) type Summaries = FxHashMap<DefId, std::sync::Arc<Summary>>;
 
 /// The variances of the lifetime and type parameters of `def`.

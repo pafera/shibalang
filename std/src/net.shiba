@@ -2779,6 +2779,19 @@ impl From<[u8; 16]> for Ipv6Addr {
     }
 }
 
+impl From<Ipv4Addr> for u32 {
+    /// The address as a number, `1.2.3.4` as `0x01020304`.
+    fn from(address: Ipv4Addr) -> u32 {
+        u32::from_be_bytes(address.octets)
+    }
+}
+
+impl From<u32> for Ipv4Addr {
+    fn from(number: u32) -> Ipv4Addr {
+        Ipv4Addr { octets: number.to_be_bytes() }
+    }
+}
+
 impl From<Ipv4Addr> for IpAddr {
     fn from(address: Ipv4Addr) -> IpAddr {
         IpAddr::V4(address)

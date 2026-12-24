@@ -1,0 +1,60 @@
+// A closure that lends none of its captures still holds their borrows: a
+// callee that keeps it keeps them.
+
+struct Held<F> { f: F }
+
+fn hold<F>(f: F) -> Held<F> where F: Fn() -> &'static str {
+    Held { f }
+}
+
+fn opaque<F>(f: F) -> impl Fn() -> &'static str where F: Fn() -> &'static str {
+    f
+}
+
+trait Keep<'a> {
+    fn keep(self) -> Box<dyn Fn() -> &'static str + 'a>
+}
+
+impl<'a, F> Keep<'a> for F where F: Fn() -> &'static str + 'a {
+    fn keep(self) -> Box<dyn Fn() -> &'static str + 'a> {
+        Box::new(self)
+    }
+}
+
+fn through_a_trait<'a, F>(f: F) -> Box<dyn Fn() -> &'static str + 'a> where F: Keep<'a> {
+    f.keep()
+}
+
+fn in_a_struct() {
+    let words: Vec<&'static str> = vec!["a"]
+    let held = hold(fn() { words[0] })
+    drop(words)
+//~ E0804 31:5
+    println("{}", (held.f)())
+}
+
+fn in_an_opaque_type() {
+    let words: Vec<&'static str> = vec!["a"]
+    let held = opaque(fn() { words[0] })
+    drop(words)
+//~ E0804 39:5
+    println("{}", held())
+}
+
+fn in_a_box() {
+    let words: Vec<&'static str> = vec!["a"]
+    let held = through_a_trait(fn() { words[0] })
+    drop(words)
+//~ E0804 47:5
+    println("{}", held())
+}
+
+fn in_an_iterator() {
+    let words: Vec<&'static str> = vec!["a"]
+    let held = (0..1usize).map(fn(n) { words[n] })
+    drop(words)
+//~ E0804 55:5
+    println("{}", held.count())
+}
+
+fn main() {}

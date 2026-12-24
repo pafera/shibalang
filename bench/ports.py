@@ -47,15 +47,15 @@ PORTS = {
     "shibafd": {
         "rust": "fd",
         "cargo": ["--release"],
-        "bins": [("findlite", "fd")],
+        "bins": [("shibafd", "fd")],
         "edit": [("src/main.shiba", "main"), ("src/main.rs", "main")],
         "commands": [["--version"], ["--help"]],
     },
     # The profile of ripgrep's own releases.
-    "shibagrep": {
+    "shibaripgrep": {
         "rust": "ripgrep",
         "cargo": ["--profile", "release-lto"],
-        "bins": [("shibagrep", "rg")],
+        "bins": [("shibaripgrep", "rg")],
         "edit": [("src/main.shiba", "main"), ("crates/core/main.rs", "main")],
         "commands": [["--version"], ["--help"]],
     },

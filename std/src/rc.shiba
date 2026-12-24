@@ -79,6 +79,26 @@ impl<T> Rc<T> {
         }
         Rc { pointer }
     }
+    /// As `Arc::new_cyclic`.
+    pub fn new_cyclic<F>(build: F) -> Rc<T> where F: FnOnce(&Weak<T>) -> T {
+        let align = if align_of::<T>() > 8 {
+            align_of::<T>()
+        } else {
+            8
+        }
+        let block = alloc::alloc(RC_HEAD + size_of::<T>(), align)
+        let pointer = block.add(RC_HEAD) as *mut T
+        set(pointer, 0, 0)
+        set(pointer, 1, 1)
+        let weak: Weak<T> = Weak { pointer }
+        let value = build(&weak)
+        unsafe {
+            ptr::write(pointer, value)
+        }
+        set(pointer, 0, 1)
+        mem::forget(weak)
+        Rc { pointer }
+    }
 }
 
 /// The value may be `dyn` or `str`, as Rust's `Rc` allows.

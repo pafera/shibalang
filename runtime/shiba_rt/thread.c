@@ -53,6 +53,11 @@ int shiba_rt_vc_mode = 0;
 uint64_t shiba_rt_io_begin(void);
 void shiba_rt_io_end(uint64_t token);
 
+static __thread void *thread_locals = NULL;
+
+/// This thread's word for `std::thread`'s `LocalKey` values, NULL at first.
+void **shiba_rt_thread_locals(void) { return &thread_locals; }
+
 // ---- held locks -----------------------------------------------------------
 
 enum { HELD_MUTEX, HELD_READ, HELD_WRITE, HELD_ONCE };

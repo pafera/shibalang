@@ -303,6 +303,10 @@ pub(crate) struct Scan<'t> {
     /// Each impl's trait and self type, by the last segment of their path;
     /// `None` for a self type that is no path (`[T]`, `(A, B)`).
     pub impls: Vec<(Option<&'t str>, Option<&'t str>)>,
+    /// The places in `impls` of those whose trait takes a type the file
+    /// declares (`impl From<Ipv4Addr> for u32`): only a program that has such
+    /// a value, and so this module, can use one.
+    pub own_args: Vec<usize>,
 }
 
 /// A [`Scan`] that owns its words, kept while the text is unchanged.
@@ -319,6 +323,7 @@ pub(crate) struct Kept {
     types: Vec<Box<str>>,
     traits: Vec<Box<str>>,
     impls: Vec<Header>,
+    own_args: Vec<usize>,
 }
 
 /// An owned impl header: trait and self type.
@@ -338,6 +343,7 @@ impl Kept {
             big_tuple: scan.big_tuple,
             types: own(&scan.types),
             traits: own(&scan.traits),
+            own_args: scan.own_args.clone(),
             impls: (scan.impls.iter())
                 .map(|&(trait_, ty)| (trait_.map(Into::into), ty.map(Into::into)))
                 .collect(),
@@ -358,6 +364,7 @@ impl Kept {
             big_tuple: self.big_tuple,
             types: set(&self.types),
             traits: set(&self.traits),
+            own_args: self.own_args.clone(),
             impls: (self.impls.iter())
                 .map(|(trait_, ty)| (trait_.as_deref(), ty.as_deref()))
                 .collect(),
@@ -446,6 +453,7 @@ fn std_items() -> &'static FxHashSet<&'static str> {
 pub(crate) fn scan(text: &str) -> Scan<'_> {
     let toks = tokens(text);
     let mut out = Scan::default();
+    let mut args: Vec<(usize, &str)> = Vec::new();
     // `1u128` is one number token; any mention (a comment too) loads `int128`.
     if text.contains("128") {
         if text.contains("u128") {
@@ -557,6 +565,9 @@ pub(crate) fn scan(text: &str) -> Scan<'_> {
                     ) =>
             {
                 let header = impl_header(&toks, at + 1);
+                if let Some(arg) = trait_arg(&toks, at + 1) {
+                    args.push((out.impls.len(), arg));
+                }
                 out.impls.push(header);
                 // Inherent float methods are loaded by name, like a trait's; the
                 // 128-bit integers' by the type's name, the other integers' extras
@@ -592,6 +603,10 @@ pub(crate) fn scan(text: &str) -> Scan<'_> {
             _ => {}
         }
     }
+    out.own_args = (args.iter())
+        .filter(|(_, arg)| out.types.contains(arg))
+        .map(|&(index, _)| index)
+        .collect();
     let mut commas: Vec<Option<u32>> = Vec::new();
     for &token in &toks {
         match token {
@@ -657,6 +672,19 @@ fn is_int_impl(header: (Option<&str>, Option<&str>)) -> bool {
             Some("u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize")
         )
     )
+}
+
+/// The first type argument of the trait of the impl whose header starts at
+/// `at`, without its own parameters (`impl From<Ipv4Addr> for u32`).
+fn trait_arg<'t>(toks: &[Tok<'t>], at: usize) -> Option<&'t str> {
+    let header = toks.get(at..)?;
+    let open = header
+        .iter()
+        .position(|token| !matches!(token, Tok::Word(_) | Tok::ColonColon))?;
+    if open == 0 || header[open] != Tok::Open(b'<') {
+        return None;
+    }
+    head(&header[open + 1..])
 }
 
 /// The trait and self type of the impl whose header starts at `at`.
@@ -760,7 +788,12 @@ pub(crate) fn is_core(name: &str, scans: &[&Scan<'_>]) -> bool {
         || name != "tuple_big"
             && scans
             .iter()
-            .flat_map(|scan| &scan.impls)
+            .flat_map(|scan| {
+                let own = |index: &usize| scan.own_args.contains(index);
+                (scan.impls.iter().enumerate())
+                    .filter(move |(index, _)| !own(index))
+                    .map(|(_, header)| header)
+            })
             .filter(|&&header| !is_float_impl(header))
             .any(|(trait_, self_ty)| {
                 !self_ty.is_some_and(|name| types.contains(name))
@@ -1653,6 +1686,12 @@ mod tests {
         assert!(used("fn f() {\n    json!({\"a\": 1})\n}\n", "json"));
         assert!(used("fn f() {\n    json!{\"a\": 1}\n}\n", "json"));
         assert!(!used("#[cfg(unix)]\nfn f() {}\n", "env"));
+        // `net` converts its `Ipv4Addr` into a `u32`, which only a program
+        // that has one can ask for.
+        assert!(used(
+            "use std::net::Ipv4Addr\nfn f(a: Ipv4Addr) -> u32 {\n    u32::from(a)\n}\n",
+            "net"
+        ));
         // An alias of `std` or an `import` loads everything.
         assert!(skipped("use std as s\n").is_empty());
         assert!(skipped("import c \"a.h\"\n").is_empty());

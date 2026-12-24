@@ -3,6 +3,7 @@ use std::cmp::Ord
 use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
+use std::convert::From
 use std::ffi::AsOsStr
 use std::ffi::OsStr
 use std::ffi::OsString
@@ -871,13 +872,6 @@ impl PathBuf {
             os: Vec::new(),
         }
     }
-    /// A path holding a copy of `text`.
-    pub fn from(text: &str) -> PathBuf {
-        PathBuf {
-            text: String::from(text),
-            os: Vec::new(),
-        }
-    }
     /// A path holding `name`'s bytes; `as_str` is a lossy spelling of them
     /// when they are not UTF-8, and `path_bytes` stays exact.
     pub fn from_os(name: OsString) -> PathBuf {
@@ -1214,6 +1208,39 @@ impl Debug for PathBuf {
     }
 }
 
+impl From<String> for PathBuf {
+    fn from(text: String) -> PathBuf {
+        PathBuf {
+            text,
+            os: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for PathBuf {
+    fn from(text: &str) -> PathBuf {
+        PathBuf::from(String::from(text))
+    }
+}
+
+impl From<&&str> for PathBuf {
+    fn from(text: &&str) -> PathBuf {
+        PathBuf::from(String::from(*text))
+    }
+}
+
+impl From<&String> for PathBuf {
+    fn from(text: &String) -> PathBuf {
+        PathBuf::from(text.clone())
+    }
+}
+
+impl From<OsString> for PathBuf {
+    fn from(name: OsString) -> PathBuf {
+        PathBuf::from_os(name)
+    }
+}
+
 /// Text a file-system call can read as a path: a `&str`, a `String`, a `Path`
 /// or a `PathBuf`, or a reference to one.
 pub trait AsPath {
@@ -1250,6 +1277,18 @@ impl AsPath for &&str {
     }
 }
 
+impl AsPath for &&&str {
+    fn as_path(&self) -> Path {
+        Path::new(***self)
+    }
+}
+
+impl AsPath for &&String {
+    fn as_path(&self) -> Path {
+        Path::new(**self)
+    }
+}
+
 impl AsPath for &Path<'_> {
     fn as_path(&self) -> Path {
         Path::new(self.as_str())
@@ -1280,6 +1319,15 @@ impl AsPath for &PathBuf {
     }
     fn path_bytes(&self) -> &[u8] {
         (*self).path_bytes()
+    }
+}
+
+impl AsPath for &&PathBuf {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+    fn path_bytes(&self) -> &[u8] {
+        (**self).path_bytes()
     }
 }
 

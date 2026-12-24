@@ -1,0 +1,493 @@
+//! The reading API of the Rust crate `calamine` 0.40, for `.xlsx` workbooks.
+//!
+//! `shibac import` points a program's `calamine::` paths here.
+use std::fmt::Formatter
+use std::fs
+use std::path::AsPath
+
+pub use data::CellErrorType
+pub use data::Cells
+pub use data::Data
+pub use data::DataType
+pub use data::ExcelDateTime
+pub use data::Range
+pub use data::Rows
+use flate::zip::Archive
+use xml::Event
+use xml::Xml
+use xml::attribute
+
+/// The most bytes one part of a workbook may unpack to.
+const PART_LIMIT: usize = 1 << 30
+
+/// The last row and column a sheet may have, counted from 0.
+const LAST_ROW: u32 = 1_048_575
+
+const LAST_COLUMN: u32 = 16_383
+
+/// Why a workbook could not be read.
+#[derive(Debug)]
+pub enum Error {
+    Io(std::io::Error)
+    /// The file is not an `.xlsx` workbook, or is damaged.
+    Msg(String)
+    WorksheetNotFound(String)
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        match self {
+            Error::Io(error) => Display::fmt(error, formatter)
+            Error::Msg(text) => formatter.write_str(text)
+            Error::WorksheetNotFound(name) => {
+                formatter.write_str(&format("Worksheet '{name}' not found"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Error {
+        Error::Io(error)
+    }
+}
+
+impl From<String> for Error {
+    fn from(text: String) -> Error {
+        Error::Msg(text)
+    }
+}
+
+/// How a cell's number is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Number
+    Date
+    Duration
+}
+
+/// An open workbook.
+pub struct Sheets {
+    archive: Archive
+    /// Each worksheet's name and part.
+    sheets: Vec<(String, String)>
+    strings: Vec<String>
+    formats: Vec<Shown>
+    is_1904: bool
+}
+
+/// The methods programs call on a workbook.
+pub trait Reader {
+    /// The worksheets' names, in the workbook's order.
+    fn sheet_names(&self) -> Vec<String>
+    /// The cells of the worksheet called `name`.
+    fn worksheet_range(&mut self, name: &str) -> Result<Range<Data>, Error>
+    /// The cells of worksheet `index`, or `None` past the last.
+    fn worksheet_range_at(&mut self, index: usize) -> Option<Result<Range<Data>, Error>>
+    /// Every worksheet that can be read, with its name.
+    fn worksheets(&mut self) -> Vec<(String, Range<Data>)>
+}
+
+/// Open the workbook at `path`. Only `.xlsx` and `.xlsm` files are read;
+/// any other gives an error.
+pub fn open_workbook_auto<P>(path: P) -> Result<Sheets, Error> where P: AsPath {
+    let bytes = fs::read(path)?
+    let archive = Archive::new(&bytes).map_err(
+        fn(error) { Error::Msg(format("not an xlsx workbook: {error}")) },
+    )?
+    Sheets::open(archive)
+}
+
+impl Sheets {
+    fn open(archive: Archive) -> Result<Sheets, Error> {
+        let Some(workbook) = part(&archive, "xl/workbook.xml")? else {
+            return Err(Error::Msg("not an xlsx workbook: it has no xl/workbook.xml"))
+        }
+        let targets = relations(&part(&archive, "xl/_rels/workbook.xml.rels")?.unwrap_or_default())?
+        let mut sheets: Vec<(String, String)> = Vec::new()
+        let mut is_1904 = false
+        let mut xml = Xml::new(&workbook)
+        while let Some(event) = xml.next()? {
+            let Event::Start(name, attributes) = event else {
+                continue
+            }
+            if name == "workbookPr" {
+                let set = attribute(&attributes, "date1904").unwrap_or_default()
+                is_1904 = set == "1" || set == "true"
+            } else if name == "sheet" {
+                let id = attribute(&attributes, "id").unwrap_or_default()
+                let found = targets.iter().find(fn(target) { target.0 == id })
+                // A chart sheet has no cells.
+                if let Some((_, kind, target)) = found {
+                    if kind.ends_with("/worksheet") {
+                        sheets.push(
+                            (attribute(&attributes, "name").unwrap_or_default(), target.clone()),
+                        )
+                    }
+                }
+            }
+        }
+        let strings = shared_strings(&part(&archive, "xl/sharedStrings.xml")?.unwrap_or_default())?
+        let formats = cell_formats(&part(&archive, "xl/styles.xml")?.unwrap_or_default())?
+        Ok(
+            Sheets {
+                archive,
+                sheets,
+                strings,
+                formats,
+                is_1904,
+            },
+        )
+    }
+    fn read(&self, path: &str) -> Result<Range<Data>, Error> {
+        let Some(text) = part(&self.archive, path)? else {
+            return Err(Error::Msg(format("the workbook has no part `{path}`")))
+        }
+        let mut found: Vec<((u32, u32), Data)> = Vec::new()
+        let mut xml = Xml::new(&text)
+        // Where a cell or row that does not say is.
+        let mut next = (0u32, 0u32)
+        while let Some(event) = xml.next()? {
+            let Event::Start(name, attributes) = event else {
+                continue
+            }
+            if name == "row" {
+                if let Some(row) = attribute(&attributes, "r") {
+                    let row = row.parse::<u32>().ok().filter(fn(r) { *r > 0 && *r <= LAST_ROW + 1 })
+                    let Some(row) = row else {
+                        return Err(Error::Msg("a row has a bad number"))
+                    }
+                    next.0 = row - 1
+                }
+                next.1 = 0
+            } else if name == "c" {
+                let at = match attribute(&attributes, "r") {
+                    Some(name) => position(&name).ok_or_else(
+                        fn() { format("bad cell name `{name}`") },
+                    )?
+                    None => next
+                }
+                next = (at.0, at.1 + 1)
+                let value = self.cell(&mut xml, &attributes)?
+                if !value.is_empty() {
+                    found.push((at, value))
+                }
+            }
+            if name == "sheetData" {
+                next = (0, 0)
+            }
+        }
+        Ok(Range::of(found)?)
+    }
+    /// The value of the cell whose start tag was just read.
+    fn cell(&self, xml: &mut Xml, attributes: &Vec<(String, String)>) -> Result<Data, Error> {
+        let mut value: Option<String> = None
+        let mut inline: Option<String> = None
+        while let Some(event) = xml.next()? {
+            match event {
+                Event::Start(name, _) => {
+                    match name {
+                        "v" => value = Some(text_of(xml, "v")?)
+                        "is" => inline = Some(rich_text(xml, "is")?)
+                        _ => {}
+                    }
+                }
+                Event::End(name) => {
+                    if name == "c" {
+                        break
+                    }
+                }
+                Event::Text(_) => {}
+            }
+        }
+        if let Some(text) = inline {
+            return Ok(Data::String(text))
+        }
+        let Some(value) = value else {
+            return Ok(Data::Empty)
+        }
+        let kind = attribute(attributes, "t").unwrap_or_default()
+        Ok(
+            match kind {
+                "s" => {
+                    let index = value.trim().parse::<usize>().ok()
+                    match index.and_then(fn(i) { self.strings.get(i) }) {
+                        Some(text) => Data::String(text.clone())
+                        None => return Err(Error::Msg(format("no shared string `{value}`")))
+                    }
+                }
+                "b" => Data::Bool(value.trim() != "0" && value.trim() != "false")
+                "e" => {
+                    let Some(error) = CellErrorType::parse(value.trim()) else {
+                        return Err(Error::Msg(format("unknown cell error `{value}`")))
+                    }
+                    Data::Error(error)
+                }
+                "d" => Data::DateTimeIso(value)
+                "str" => Data::String(value)
+                _ => {
+                    if value.is_empty() {
+                        return Ok(Data::Empty)
+                    }
+                    let Ok(number) = value.trim().parse::<f64>() else {
+                        if kind == "n" {
+                            return Err(Error::Msg(format("bad number `{value}`")))
+                        }
+                        return Ok(Data::String(value))
+                    }
+                    let style = attribute(attributes, "s").and_then(
+                        fn(s) { s.parse::<usize>().ok() },
+                    )
+                    match style.and_then(fn(s) { self.formats.get(s).copied() }) {
+                        Some(Shown::Date) => {
+                            Data::DateTime(ExcelDateTime::new(number, false, self.is_1904))
+                        }
+                        Some(Shown::Duration) => {
+                            Data::DateTime(ExcelDateTime::new(number, true, self.is_1904))
+                        }
+                        _ => Data::Float(number)
+                    }
+                }
+            },
+        )
+    }
+}
+
+impl Reader for Sheets {
+    fn sheet_names(&self) -> Vec<String> {
+        self.sheets.iter().map(fn(sheet) { sheet.0.clone() }).collect()
+    }
+    fn worksheet_range(&mut self, name: &str) -> Result<Range<Data>, Error> {
+        match self.sheets.iter().find(fn(sheet) { sheet.0 == name }) {
+            Some((_, path)) => self.read(path)
+            None => Err(Error::WorksheetNotFound(String::from(name)))
+        }
+    }
+    fn worksheet_range_at(&mut self, index: usize) -> Option<Result<Range<Data>, Error>> {
+        let (_, path) = self.sheets.get(index)?
+        Some(self.read(path))
+    }
+    fn worksheets(&mut self) -> Vec<(String, Range<Data>)> {
+        let mut out: Vec<(String, Range<Data>)> = Vec::new()
+        for (name, path) in self.sheets.iter() {
+            if let Ok(range) = self.read(path) {
+                out.push((name.clone(), range))
+            }
+        }
+        out
+    }
+}
+
+/// The text of the archive's part `name`, whose case may differ.
+fn part(archive: &Archive, name: &str) -> Result<Option<String>, Error> {
+    for index in 0..archive.len() {
+        if !archive.entry(index).name.eq_ignore_ascii_case(name) {
+            continue
+        }
+        let bytes = archive.read(index, PART_LIMIT).map_err(
+            fn(error) { Error::Msg(format("cannot read `{name}`: {error}")) },
+        )?
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Err(Error::Msg(format("`{name}` is not UTF-8")))
+        }
+        return Ok(Some(text))
+    }
+    Ok(None)
+}
+
+/// Each relation's id, type and part.
+fn relations(text: &str) -> Result<Vec<(String, String, String)>, Error> {
+    let mut out: Vec<(String, String, String)> = Vec::new()
+    let mut xml = Xml::new(text)
+    while let Some(event) = xml.next()? {
+        let Event::Start(name, attributes) = event else {
+            continue
+        }
+        if name == "Relationship" {
+            let target = attribute(&attributes, "Target").unwrap_or_default()
+            // From the archive's root, or from `xl/`.
+            let path = match target.strip_prefix("/") {
+                Some(path) => String::from(path)
+                None => format("xl/{target}")
+            }
+            out.push(
+                (
+                    attribute(&attributes, "Id").unwrap_or_default(),
+                    attribute(&attributes, "Type").unwrap_or_default(),
+                    path,
+                ),
+            )
+        }
+    }
+    Ok(out)
+}
+
+/// The text up to the end of element `end`.
+fn text_of(xml: &mut Xml, end: &str) -> Result<String, Error> {
+    let mut out = String::new()
+    while let Some(event) = xml.next()? {
+        match event {
+            Event::Text(text) => out.push_str(&text)
+            Event::End(name) => {
+                if name == end {
+                    break
+                }
+            }
+            Event::Start(..) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The text of the `<t>` elements up to the end of element `end`, without
+/// the phonetic ones (`<rPh>`).
+fn rich_text(xml: &mut Xml, end: &str) -> Result<String, Error> {
+    let mut out = String::new()
+    while let Some(event) = xml.next()? {
+        match event {
+            Event::Start(name, _) => {
+                if name == "t" {
+                    out.push_str(&text_of(xml, "t")?)
+                } else if name == "rPh" {
+                    text_of(xml, "rPh")?
+                }
+            }
+            Event::End(name) => {
+                if name == end {
+                    break
+                }
+            }
+            Event::Text(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+fn shared_strings(text: &str) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new()
+    let mut xml = Xml::new(text)
+    while let Some(event) = xml.next()? {
+        if let Event::Start(name, _) = event {
+            if name == "si" {
+                out.push(rich_text(&mut xml, "si")?)
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How each cell style shows a number.
+fn cell_formats(text: &str) -> Result<Vec<Shown>, Error> {
+    let mut custom: Vec<(u32, Shown)> = Vec::new()
+    let mut out: Vec<Shown> = Vec::new()
+    let mut in_cells = false
+    let mut xml = Xml::new(text)
+    while let Some(event) = xml.next()? {
+        match event {
+            Event::Start(name, attributes) => {
+                let id = attribute(&attributes, "numFmtId").and_then(
+                    fn(id) { id.parse::<u32>().ok() },
+                )
+                match name {
+                    "cellXfs" => in_cells = true
+                    "numFmt" => {
+                        let code = attribute(&attributes, "formatCode").unwrap_or_default()
+                        custom.push((id.unwrap_or(0), shown_by(&code)))
+                    }
+                    "xf" if in_cells => {
+                        let id = id.unwrap_or(0)
+                        let own = custom.iter().find(fn(format) { format.0 == id })
+                        out.push(
+                            match own {
+                                Some(format) => format.1
+                                None => built_in(id)
+                            },
+                        )
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(name) => {
+                if name == "cellXfs" {
+                    in_cells = false
+                }
+            }
+            Event::Text(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+fn built_in(id: u32) -> Shown {
+    match id {
+        14..=22 | 45 | 47 => Shown::Date
+        46 => Shown::Duration
+        _ => Shown::Number
+    }
+}
+
+/// What number format `code` shows: a date when it has a letter of one
+/// outside quotes, escapes and brackets; a duration for `[h]`, `[m]` or `[s]`.
+fn shown_by(code: &str) -> Shown {
+    let mut chars = code.chars()
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                while let Some(quoted) = chars.next() {
+                    if quoted == '"' {
+                        break
+                    }
+                }
+            }
+            '\\' | '_' | '*' => {
+                let _ = chars.next()
+            }
+            '[' => {
+                let mut inside = String::new()
+                while let Some(c) = chars.next() {
+                    if c == ']' {
+                        break
+                    }
+                    inside.push(c.to_ascii_lowercase())
+                }
+                let first = inside.chars().next().unwrap_or(' ')
+                let elapsed = first == 'h' || first == 'm' || first == 's'
+                if elapsed && inside.chars().all(fn(c) { c == first }) {
+                    return Shown::Duration
+                }
+            }
+            // The first section is for positive numbers.
+            ';' => return Shown::Number
+            'd' | 'D' | 'm' | 'M' | 'h' | 'H' | 'y' | 'Y' | 's' | 'S' => return Shown::Date
+            _ => {}
+        }
+        // `General` has no date letter; `E+00` neither.
+    }
+    Shown::Number
+}
+
+/// The row and column of a cell's name (`B3` is `(2, 1)`).
+fn position(name: &str) -> Option<(u32, u32)> {
+    let mut column = 0u32
+    let mut row = 0u32
+    let mut digits = false
+    for byte in name.bytes() {
+        if byte.is_ascii_alphabetic() && !digits {
+            column = column * 26 + (byte.to_ascii_uppercase() - b'A') as u32 + 1
+        } else if byte.is_ascii_digit() {
+            digits = true
+            row = row * 10 + (byte - b'0') as u32
+        } else {
+            return None
+        }
+        if column > LAST_COLUMN + 1 || row > LAST_ROW + 1 {
+            return None
+        }
+    }
+    if column == 0 || row == 0 {
+        return None
+    }
+    Some((row - 1, column - 1))
+}

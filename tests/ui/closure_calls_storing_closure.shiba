@@ -1,0 +1,59 @@
+// A closure called through a `&mut` capture keeps what it is passed when it
+// stores its arguments, or when another closure may be assigned to it.
+fn stores_in_a_capture() {
+    let mut out: Vec<&String> = Vec::new()
+    let mut add = fn(s: &String) { out.push(s) }
+    {
+        let own = String::from("a")
+        let mut go = fn() { add(&own) }
+//~ E0805 8:22
+        go()
+    }
+    println("{out:?}")
+}
+
+fn stores_an_item() {
+    let mut out: Vec<&String> = Vec::new()
+    let mut add = fn(s: &String) { out.push(s) }
+    {
+        let own = vec![String::from("a")]
+        own.iter().for_each(fn(s) { add(s) })
+//~ E0805 20:9
+    }
+    println("{out:?}")
+}
+
+fn assigns_another() {
+    let make = fn(r: &i32) { move fn() { println("{}", *r) } }
+    let first = 1
+    let mut held = make(&first)
+    {
+        let second = 2
+        let other = make(&second)
+//~ E0805 32:26
+        let mut swap = fn() { held = other }
+//~ E0805 34:24
+        swap()
+    }
+    held()
+}
+
+fn makes_another() {
+    let make = fn(r: &i32) { move fn() { println("{}", *r) } }
+    let first = 1
+    let mut held = make(&first)
+    {
+        let second = 2
+        let mut swap = fn() { held = make(&second) }
+//~ E0805 47:24
+        swap()
+    }
+    held()
+}
+
+fn main() {
+    stores_in_a_capture()
+    stores_an_item()
+    assigns_another()
+    makes_another()
+}

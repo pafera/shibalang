@@ -1,0 +1,80 @@
+// A closure whose result borrows a variable it captures keeps it borrowed,
+// however the borrow is made.
+struct Pair<'a> {
+    whole: &'a Vec<String>
+    part: &'a str
+}
+
+fn text_of_a_local(line: &str) -> Option<&str> {
+    let parts: Vec<String> = vec![String::from(line)]
+    (parts.len() > 0).then(fn() { parts[0].as_str() })
+//~ E0805 10:28
+}
+
+fn slice_of_a_local(line: &str) -> Option<&[&str]> {
+    let parts: Vec<&str> = line.split(" ").collect()
+    (parts.len() > 0).then(fn() { &parts[..] })
+//~ E0805 16:28
+}
+
+fn through_a_struct() {
+    let parts = vec![String::from("a")]
+    let made = (parts.len() > 0).then(
+        fn() {
+            Pair {
+                whole: &parts,
+                part: "x",
+            }
+        },
+    )
+    drop(parts)
+//~ E0804 30:5
+    println("{}", made.unwrap().whole.len())
+}
+
+fn the_whole_capture() {
+    let parts = vec![String::from("a")]
+    let get = fn() { &parts }
+    let held = get()
+    drop(parts)
+//~ E0804 39:5
+    println("{}", held.len())
+}
+
+fn one_of_two() {
+    let refs: Vec<&str> = vec!["a"]
+    let owned = String::from("b")
+    let text = Some(1).map(
+        fn(n) {
+            if n > 1 {
+                refs[0]
+            } else {
+                owned.as_str()
+            }
+        },
+    )
+    drop(owned)
+//~ E0804 56:5
+    println("{text:?}")
+}
+
+fn what_the_capture_holds() {
+    let owned = String::from("b")
+    let refs: Vec<&str> = vec![owned.as_str()]
+    let text = Some(0usize).map(fn(n) { refs[n] })
+    drop(owned)
+//~ E0804 65:5
+    println("{text:?}")
+}
+
+fn through_a_mutable_capture() {
+    let mut parts = vec![1]
+    let mut get = fn() { &mut parts[0] }
+//~ E0805 72:24
+    let held = get()
+    drop(parts)
+//~ E0804 75:5
+    println("{held}")
+}
+
+fn main() {}

@@ -1,0 +1,25 @@
+//! stdout:
+//! ["px", "pyz", "qx", "qyz", "own0", "t0", "own1", "t1"] 10
+// A closure that calls another through a `&mut` capture does not keep what
+// it passes, when the other stores none of its arguments.
+fn main() {
+    let mut names: Vec<String> = Vec::new()
+    let mut total = 0usize
+    let mut add = fn(kind: &str, s: &String) {
+        names.push(format("{kind}{s}"))
+        total += s.len()
+    }
+    let one = vec![String::from("x"), String::from("yz")]
+    let groups = [("p", &one), ("q", &one)]
+    for (k, v) in groups {
+        v.iter().for_each(fn(s) { add(k, s) })
+    }
+    for i in 0..2 {
+        // The items themselves live only in the loop's body.
+        let own = vec![format("{i}")]
+        own.iter().for_each(fn(s) { add("own", s) })
+        let mut twice = fn(s: &String) { add("t", s) }
+        own.iter().for_each(fn(s) { twice(s) })
+    }
+    println("{names:?} {total}")
+}

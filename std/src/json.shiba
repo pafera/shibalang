@@ -2504,6 +2504,35 @@ impl<T> Deserialize for Option<T> where T: Deserialize {
     }
 }
 
+/// `{"Ok": value}` or `{"Err": error}`, as serde writes it.
+impl<T, E> Serialize for Result<T, E> where T: Serialize, E: Serialize {
+    fn to_json(&self) -> Value {
+        let (name, value) = match self {
+            Ok(value) => ("Ok", value.to_json())
+            Err(error) => ("Err", error.to_json())
+        }
+        let mut members = Object::new()
+        members.insert(String::from(name), value)
+        Value::Object(members)
+    }
+}
+
+impl<T, E> Deserialize for Result<T, E> where T: Deserialize, E: Deserialize {
+    fn from_json(value: &Value) -> Result<Result<T, E>, JsonError> {
+        if let Some(members) = value.as_object() {
+            if members.len() == 1 {
+                if let Some(inner) = members.get("Ok") {
+                    return Ok(Ok(Deserialize::from_json(inner)?))
+                }
+                if let Some(inner) = members.get("Err") {
+                    return Ok(Err(Deserialize::from_json(inner)?))
+                }
+            }
+        }
+        Err(JsonError::of("expected an object with one member, `Ok` or `Err`"))
+    }
+}
+
 impl<V> Serialize for Map<String, V> where V: Serialize {
     fn to_json(&self) -> Value {
         let mut members = Object::new()

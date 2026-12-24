@@ -53,6 +53,11 @@ struct CallFlow {
     callee: bool,
     /// Closure arguments whose captures the result may return.
     closures: Vec<usize>,
+    /// Those of `closures` that return only what the variables they capture
+    /// hold, never a borrow of one.
+    copies: Vec<usize>,
+    /// The callee is such a closure.
+    copies_callee: bool,
     /// `(sink, source, whole)`: what `sink` points to takes the loans of
     /// `source` (or of its referent when `whole` is false).
     sinks: Vec<(usize, usize, bool)>,
@@ -169,12 +174,11 @@ impl Loans {
     ) -> Loans {
         let mut loans = Vec::new();
         let mut origins = FxHashMap::default();
-        let returns = &facts.returns;
         let receivers = receivers(body);
         let mut plain = FxHashSet::default();
         let mut through_ref = FxHashSet::default();
         let mut shared_last = FxHashSet::default();
-        let (calls, direct) = flows(body, ctxt, returns);
+        let (calls, direct) = flows(body, ctxt, facts);
         let links = links(body, ctxt);
         let Inferred {
             tainted: closure_results,
@@ -799,6 +803,52 @@ fn may_keep(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
         })
 }
 
+/// The function an operand names.
+fn fn_item(func: &Operand) -> Option<DefId> {
+    match func {
+        Operand::Const(constant) => match &constant.kind {
+            ConstKind::FnItem(def, _) => Some(*def),
+            _ => None,
+        },
+        Operand::Copy(_) | Operand::Move(_) => None,
+    }
+}
+
+/// Whether the callee `def` can do no more with the closure it takes as
+/// input `index` than call or drop it: it may not keep it, and the only
+/// bounds that name its type are the `Fn` traits and markers. Through any
+/// other trait (`F: IntoHook<'a>`) it could be stored.
+fn only_calls_input(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
+    if may_keep(ctxt, def, index) {
+        return false;
+    }
+    let tcx = ctxt.tcx();
+    let Some((def, param)) = def.and_then(|def| Some((def, *ctxt.fn_sig(def)?.inputs.get(index)?)))
+    else {
+        return false;
+    };
+    std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
+        ctxt.predicates_of(id).iter().all(|bound| {
+            let mut stack: Vec<Ty> = vec![bound.self_ty];
+            stack.extend(bound.substs.0.iter().filter_map(|arg| match arg {
+                GenericArg::Ty(ty) => Some(*ty),
+                GenericArg::Region(_) => None,
+            }));
+            let mut names = false;
+            while let Some(ty) = stack.pop() {
+                names |= ty == param;
+                stack.extend(ty.walk(tcx));
+            }
+            !names
+                || bound.self_ty == param
+                    && matches!(
+                        ctxt.lang_name(bound.trait_),
+                        Some("Fn" | "FnMut" | "FnOnce" | "Send" | "Sync" | "Sized")
+                    )
+        })
+    })
+}
+
 /// Whether `ty` names a `dyn` bound by `'static` and no other borrow:
 /// no reference but `&'static`, lifetime argument, type parameter, closure,
 /// opaque type or `dyn` with another region.
@@ -1183,7 +1233,7 @@ impl Closures {
             .collect();
         let flows: Vec<_> = bodies
             .iter()
-            .map(|(_, body)| (flows(body, ctxt, &out.returns).0, links(body, ctxt)))
+            .map(|(_, body)| (flows(body, ctxt, &out).0, links(body, ctxt)))
             .collect();
         loop {
             let before = out.short.clone();
@@ -1677,6 +1727,16 @@ fn returns_captures(tcx: &TyCtxt<'_>, mut ty: Ty, returns: &FxHashMap<DefId, u64
         if returns.get(&def).is_some_and(|bits| bits & CAPTURES != 0))
 }
 
+/// Whether `ty` is (a reference to) a closure whose result holds no
+/// borrow of a variable it captures; `false` when that is not known.
+fn copies_captures(tcx: &TyCtxt<'_>, mut ty: Ty, facts: &Closures) -> bool {
+    while let TyKind::Ref(_, _, inner) = tcx.kind(ty) {
+        ty = inner;
+    }
+    matches!(tcx.kind(ty), TyKind::Closure(def, _)
+        if (facts.summaries.get(&def)).is_some_and(|summary| !summary.lends_captures(tcx)))
+}
+
 /// Whether the callee's own signature holds only `'static` borrows.
 fn declared_static(body: &Body, ctxt: &GlobalCtxt<'_>, func: &Operand) -> bool {
     let tcx = ctxt.tcx();
@@ -2098,7 +2158,7 @@ impl Mentions {
 fn flows(
     body: &Body,
     ctxt: &GlobalCtxt<'_>,
-    returns: &FxHashMap<DefId, u64>,
+    facts: &Closures,
 ) -> (
     FxHashMap<Location, CallFlow>,
     FxHashMap<Location, Vec<(usize, bool)>>,
@@ -2106,12 +2166,27 @@ fn flows(
     let mut calls = FxHashMap::default();
     let mut direct = FxHashMap::default();
     let callees = callees(body);
+    let returns = &facts.returns;
     for block in body.reverse_postorder() {
         let term = &body.block(block).term;
         if let Some(mut flow) = call_flow(body, ctxt, &callees, term) {
             captured_flow(body, ctxt, term, returns, &mut flow);
             let mut held = closure_flow(body, ctxt, term, returns, &mut flow);
             held.extend(flow.closures.iter().map(|&index| (index, true)));
+            if let Terminator::Call { func, args, .. } = term {
+                let copies = |operand: &Operand| match operand {
+                    Operand::Copy(place) | Operand::Move(place) => {
+                        copies_captures(ctxt.tcx(), place.ty(body, ctxt), facts)
+                    }
+                    Operand::Const(_) => false,
+                };
+                flow.copies_callee = copies(func);
+                flow.copies = (flow.closures.iter().copied())
+                    .filter(|&index| {
+                        copies(&args[index]) && only_calls_input(ctxt, fn_item(func), index)
+                    })
+                    .collect();
+            }
             held.extend(
                 direct_args(ctxt, term)
                     .into_iter()
@@ -3821,7 +3896,26 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
             } => {
                 let mut held = BitSet::new(loans.len());
                 if let Some(flow) = loans.calls.get(&loc) {
-                    if flow.callee {
+                    // What a closure's result holds of its captures: of a
+                    // `&T` place, or when the closure `copies`, what the
+                    // place holds; of any other, its own borrow.
+                    let captured = |state: &State, closure: &Operand, copies: bool| {
+                        let mut held = BitSet::new(loans.len());
+                        for index in operand_loans(paths, loans, state, closure).iter() {
+                            let loan = loans.get(index);
+                            let plain = !loan.place.proj.contains(&Proj::Deref);
+                            if loan.of_shared_ref || copies && plain {
+                                let base = base_path(paths, &loan.place);
+                                held.union(&path_loans(paths, loans, state, base));
+                            } else {
+                                held.insert(index);
+                            }
+                        }
+                        held
+                    };
+                    if flow.callee && flow.copies_callee {
+                        held.union(&captured(state, func, true));
+                    } else if flow.callee {
                         held.union(&operand_loans(paths, loans, state, func));
                     }
                     let carried_by = |state: &State, index: usize, arg: &Operand| {
@@ -3857,17 +3951,9 @@ fn transfer(body: &Body, paths: &MovePaths, loans: &Loans, loc: Location, state:
                         let inner = referent_loans(paths, loans, state, &carried);
                         held.union(&items_of(index, inner));
                     }
-                    // A captured `&T` place yields what it points to; any
-                    // other capture, its own borrow.
-                    for arg in flow.closures.iter().filter_map(|&index| args.get(index)) {
-                        for index in operand_loans(paths, loans, state, arg).iter() {
-                            let loan = loans.get(index);
-                            if loan.of_shared_ref {
-                                let base = base_path(paths, &loan.place);
-                                held.union(&path_loans(paths, loans, state, base));
-                            } else {
-                                held.insert(index);
-                            }
+                    for index in &flow.closures {
+                        if let Some(arg) = args.get(*index) {
+                            held.union(&captured(state, arg, flow.copies.contains(index)));
                         }
                     }
                     for &(sink, source_index, whole) in &flow.sinks {
@@ -4380,11 +4466,48 @@ fn absorbs(ctxt: &GlobalCtxt<'_>, mut ty: Ty) -> bool {
         TyKind::Tuple(items) => items,
         _ => vec![env],
     };
-    captures.iter().any(|&capture| match tcx.kind(capture) {
-        TyKind::Ref(_, Mutability::Mut, inner) => may_borrow(tcx, inner),
-        TyKind::Ref(_, Mutability::Not, inner) => may_borrow(tcx, inner) && interior(ctxt, inner),
-        _ => may_borrow(tcx, capture),
-    })
+    captures
+        .iter()
+        .enumerate()
+        .any(|(index, &capture)| match tcx.kind(capture) {
+            TyKind::Ref(_, Mutability::Mut, inner) => {
+                let others = captures.iter().enumerate().filter(|&(i, _)| i != index);
+                let others = others.map(|(_, &ty)| ty).chain(params.iter().copied());
+                may_borrow(tcx, inner) && !only_calls(ctxt, inner, others)
+            }
+            TyKind::Ref(_, Mutability::Not, inner) => {
+                may_borrow(tcx, inner) && interior(ctxt, inner)
+            }
+            _ => may_borrow(tcx, capture),
+        })
+}
+
+/// Whether `ty` is a closure that a closure holding a `&mut` to it can
+/// store no borrow in: its calls store none, and nothing in `others`, the
+/// holder's other captures and parameters, may be or make a closure to
+/// assign to it.
+fn only_calls(ctxt: &GlobalCtxt<'_>, ty: Ty, others: impl Iterator<Item = Ty>) -> bool {
+    let tcx = ctxt.tcx();
+    if !matches!(tcx.kind(ty), TyKind::Closure(..)) || absorbs(ctxt, ty) {
+        return false;
+    }
+    let mut stack: Vec<Ty> = others.collect();
+    while let Some(ty) = stack.pop() {
+        if matches!(
+            tcx.kind(ty),
+            TyKind::Closure(..)
+                | TyKind::Opaque(..)
+                | TyKind::Dyn(..)
+                | TyKind::FnPtr(..)
+                | TyKind::Param(..)
+                | TyKind::Projection { .. }
+                | TyKind::Infer(_)
+        ) {
+            return false;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    true
 }
 
 /// Per closure aggregate, each capture that is a `&mut` to a type that
@@ -4419,6 +4542,12 @@ fn self_stores(
                 };
                 // A `T` cannot take a local's loan (`OnceCell::set`).
                 if !may_borrow(tcx, inner) || holds_no_local(tcx, inner) {
+                    continue;
+                }
+                // An operand whose type is not known counts as a closure.
+                let others = operands.iter().enumerate().filter(|&(i, _)| i != index);
+                let others: Option<Vec<Ty>> = others.map(|(_, operand)| ty_of(operand)).collect();
+                if others.is_some_and(|others| only_calls(ctxt, inner, others.into_iter())) {
                     continue;
                 }
                 let targets = ref_targets(tcx, inner);

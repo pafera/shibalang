@@ -1837,7 +1837,7 @@ pub struct VecDeque<T> {
 
 impl<T> VecDeque<T> {
     /// An empty queue that has not allocated yet.
-    pub fn new() -> VecDeque<T> {
+    pub const fn new() -> VecDeque<T> {
         VecDeque {
             pointer: ptr::null_mut::<T>(),
             capacity: 0,
@@ -2776,7 +2776,7 @@ fn btree_pair<'a, K, V>(chunks: *mut BTreeChunk<K, V>, chunk: usize, at: usize) 
 
 impl<K, V> BTreeMap<K, V> {
     /// An empty map.
-    pub fn new() -> BTreeMap<K, V> {
+    pub const fn new() -> BTreeMap<K, V> {
         BTreeMap {
             chunks: Vec::new(),
             len: 0,
@@ -3779,7 +3779,7 @@ pub struct BTreeSet<T> { map: BTreeMap<T, ()> }
 
 impl<T> BTreeSet<T> {
     /// An empty set.
-    pub fn new() -> BTreeSet<T> {
+    pub const fn new() -> BTreeSet<T> {
         BTreeSet { map: BTreeMap::new() }
     }
     /// The number of members.
@@ -4220,7 +4220,7 @@ pub struct BinaryHeap<T> { items: Vec<T> }
 
 impl<T> BinaryHeap<T> where T: Ord {
     /// An empty heap.
-    pub fn new() -> BinaryHeap<T> {
+    pub const fn new() -> BinaryHeap<T> {
         BinaryHeap { items: Vec::new() }
     }
     /// An empty heap with room for `capacity` values.
@@ -4919,6 +4919,12 @@ impl<T, const N: usize> From<[T; N]> for VecDeque<T> {
             out.push_back(item)
         }
         out
+    }
+}
+
+impl<T> From<VecDeque<T>> for Vec<T> {
+    fn from(items: VecDeque<T>) -> Vec<T> {
+        items.into_iter().collect()
     }
 }
 
