@@ -1,0 +1,37 @@
+//! stdout:
+//! 13 [4, 9] [4, 9]
+//! 13 [5, 10]
+//! Some(9) 2
+//! ["2a", "3b"]
+//! [4, 9]
+//! exit: 0
+// A closure over a function's `-> impl Trait` values gives a result of a known
+// type to the iterator that calls it.
+fn sq(i: i32) -> impl Fn() -> i32 {
+    move fn() { i * i }
+}
+
+fn label(i: i32, s: &str) -> impl Fn(i32) -> String {
+    let s = s.to_string()
+    move fn(k) { format("{}{s}", i + k) }
+}
+
+fn call<F>(f: &F) -> i32 where F: Fn() -> i32 {
+    f()
+}
+
+fn main() {
+    let v = vec![sq(2), sq(3)]
+    let sum: i32 = v.iter().map(fn(f) { f() }).sum()
+    let a: Vec<i32> = v.iter().map(fn(f) { (*f)() }).collect()
+    let b: Vec<i32> = v.iter().map(fn(f) { call(f) }).collect()
+    println("{sum} {a:?} {b:?}")
+    let folded = v.iter().map(fn(f) { f() }).fold(0, fn(a, b) { a + b })
+    let more: Vec<i32> = v.iter().map(fn(f) { f() + 1 }).collect()
+    println("{folded} {more:?}")
+    let big = v.iter().filter(fn(f) { f() > 1 }).count()
+    println("{:?} {big}", v.iter().map(fn(f) { f() }).max())
+    let names = vec![label(1, "a"), label(2, "b")]
+    println("{:?}", names.iter().map(fn(f) { f(1) }).collect::<Vec<String>>())
+    println("{:?}", v.into_iter().map(fn(f) { f() }).collect::<Vec<i32>>())
+}
