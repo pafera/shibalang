@@ -322,6 +322,8 @@ pub const EARLY: &str =
 pub const MAYBE: &str =
     "if this is the project's `async` function, it runs here, to its end, not when it \
                      is awaited";
+pub const RESUMED: &str =
+    "Rust goes on with a future it was given by `&mut`; a closure would start again: make a task of it in `tokio::task_scope`";
 pub const TWICE: &str =
     "if this is the project's `async` function, this waits for the task or runs the closure it gives too";
 const VALUE: &str =
@@ -452,6 +454,8 @@ impl Finder<'_> {
     fn check(&mut self, called: &Called, name: &syn::Ident, call: &impl Spanned, given: usize) {
         let text = match called {
             Called::Own(function) if function.waits == Some(true) => EARLY,
+            // `cfg` picks whether it is.
+            Called::Own(function) if function.waits.is_none() => MAYBE,
             Called::Unknown if self.maybe(name, call, given, false) => MAYBE,
             _ => return,
         };

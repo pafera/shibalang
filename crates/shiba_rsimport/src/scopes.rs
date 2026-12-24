@@ -4,7 +4,7 @@
 //! and what a macro makes is not.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -24,7 +24,7 @@ pub type Key = (Place, String);
 pub struct Function {
     /// Whether it is `async`; `None` when `cfg` picks between two that differ.
     pub waits: Option<bool>,
-    /// Whether `cfg` may take this method away.
+    /// Whether `cfg` on it, or on what it is in, may take this method away.
     picked: bool,
     pub output: Option<Type>,
     pub at: Place,
@@ -95,6 +95,8 @@ pub struct Module {
     types: BTreeMap<String, Kept>,
     /// Constants, and the modules of a block.
     others: BTreeSet<String>,
+    /// Its own modules.
+    modules: BTreeSet<String>,
     uses: Vec<Import>,
     /// What `cfg` may take away, so that a glob or an outer name counts.
     picked: BTreeSet<(Want, String)>,
@@ -131,6 +133,8 @@ type Asked = (Place, String, Want, bool, bool);
 pub struct Calls {
     modules: HashMap<Place, Module>,
     impls: Vec<Impl>,
+    /// The modules whose own files have a `cfg`.
+    away: HashSet<Place>,
     /// By crate root, the root each other crate of the project has.
     externs: HashMap<usize, BTreeMap<String, usize>>,
     /// The names of the crates from outside.
@@ -353,6 +357,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
                 if block {
                     found.others.insert(plain(&item.ident));
                 }
+                found.modules.insert(plain(&item.ident));
                 continue;
             }
             syn::Item::Struct(item) => {
@@ -445,7 +450,8 @@ impl Calls {
             // Each may have a name that the other gets by a glob.
             for one in [&mut module, &mut old] {
                 let names = one.functions.keys().map(|name| (Want::Value, name));
-                let names = names.chain(one.types.keys().map(|name| (Want::Type, name)));
+                let types = one.types.keys().chain(&one.modules);
+                let names = names.chain(types.map(|name| (Want::Type, name)));
                 let names: Vec<_> = names.map(|(want, name)| (want, name.clone())).collect();
                 one.picked.extend(names);
                 one.uses.iter_mut().for_each(|import| import.picked = true);
@@ -457,6 +463,7 @@ impl Calls {
                 put_type(&mut module.types, name, kept);
             }
             module.others.extend(old.others);
+            module.modules.extend(old.modules);
             module.uses.extend(old.uses);
             module.private.extend(old.private);
             module.picked.extend(old.picked);
@@ -523,6 +530,22 @@ impl Calls {
                 _ => {}
             }
         }
+    }
+
+    /// Say that `cfg` may take the module `at` away: its own file says so.
+    pub fn leave_out(&mut self, at: &Place) {
+        self.away.insert(at.clone());
+    }
+
+    /// Whether `cfg` may take the module `at` away, or one around it.
+    fn is_picked(&self, at: &Place) -> bool {
+        (0..at.1.len()).any(|end| {
+            let outer = (at.0, at.1[..end].to_vec());
+            let name = (Want::Type, at.1[end].clone());
+            let inner = (at.0, at.1[..=end].to_vec());
+            self.away.contains(&inner)
+                || (self.modules.get(&outer)).is_some_and(|outer| outer.picked.contains(&name))
+        })
     }
 
     pub fn link(&mut self, root: usize, name: &str, to: usize) {
@@ -606,6 +629,7 @@ impl Calls {
             }
             Want::Type => {
                 let inner = (at.0, joined(at.1.clone(), name));
+                sure &= !self.away.contains(&inner);
                 if self.modules.contains_key(&inner) {
                     found.push(Full::Module(inner));
                 }
@@ -827,10 +851,12 @@ impl Calls {
             } else {
                 &mut members.own
             };
+            let away = self.is_picked(&item.at);
             for (name, function) in &item.methods {
                 let owner = Some(key.clone());
                 let function = Function {
                     owner,
+                    picked: function.picked || away,
                     ..function.clone()
                 };
                 put(to, name.clone(), function);
@@ -1149,7 +1175,7 @@ impl<'a> Here<'a> {
             for block in self.blocks.iter().rev() {
                 if let Some(found) = block.functions.get(name) {
                     if block.picked.contains(&(Want::Value, name.clone())) {
-                        return Called::Unknown;
+                        return self.or_outer(found, name);
                     }
                     return Called::Own(found.clone());
                 }
@@ -1166,6 +1192,21 @@ impl<'a> Here<'a> {
             Full::Member(key, name) => self.calls.method(&key, &name),
             Full::Outside(path) => Called::Outside(path),
             _ => Called::Unknown,
+        }
+    }
+
+    /// The function `found` of a block, which `cfg` may take away, or the one outside.
+    fn or_outer(&self, found: &Rc<Function>, name: &str) -> Called {
+        let own = |block: &&Module| {
+            block.functions.contains_key(name)
+                || (block.uses.iter()).any(|Import { leaf, .. }| leaf.glob || leaf.local() == name)
+        };
+        let one = self.blocks.iter().filter(own).count() == 1;
+        let outer = self.from(&[name.to_string()], Want::Value);
+        if one && outer == Full::Missing {
+            Called::Own(found.clone())
+        } else {
+            Called::Unknown
         }
     }
 

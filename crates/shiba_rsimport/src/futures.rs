@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, EARLY, MAYBE, TWICE};
+use crate::behaviour::{bare, EARLY, MAYBE, RESUMED, TWICE};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -817,6 +817,27 @@ impl Futures<'_> {
         }
     }
 
+    /// Whether `expr` is `&mut` of a future that is a closure now, and say so if it is.
+    /// There is no `resume`, so it does not compile.
+    fn resumes(&mut self, expr: &Expr) -> bool {
+        let Expr::Reference(given) = bare(expr) else {
+            return false;
+        };
+        let future = match bare(&given.expr) {
+            Expr::Field(field) => match &field.member {
+                syn::Member::Named(name) => (["Future", "BoxFuture"].iter())
+                    .any(|word| self.crates.all_have(&format!(".{name}"), word)),
+                syn::Member::Unnamed(_) => false,
+            },
+            inner => self.kind(inner) == Kind::Future,
+        };
+        if future {
+            let line = expr.span().start().line;
+            self.out.differ.push((line, RESUMED.to_string()));
+        }
+        future
+    }
+
     /// Make a closure of `expr`, which is where a future is wanted.
     fn future(&mut self, expr: &Expr, place: Place) {
         let wait = |futures: &mut Self| {
@@ -832,7 +853,9 @@ impl Futures<'_> {
                 futures.edits.after(whole.end, ")");
             }
             futures.boxed |= matches!(bare(expr), Expr::Path(_) | Expr::Field(_));
-            futures.edits.after(whole.end, ".wait_task()");
+            let resumed = futures.resumes(expr);
+            let wait = if resumed { ".resume()" } else { ".wait_task()" };
+            futures.edits.after(whole.end, wait);
             futures.count();
         };
         match bare(expr) {
@@ -1372,7 +1395,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             comments::erase(self.text, end..word.end, &self.holders, self.edits);
         } else {
             self.boxed |= !matches!(base, Expr::Call(_) | Expr::Reference(_));
-            self.edits.replace(word, "wait_task()");
+            let resumed = self.resumes(base);
+            let wait = if resumed { "resume()" } else { "wait_task()" };
+            self.edits.replace(word, wait);
         }
         self.count();
         visit::visit_expr_await(self, wait);
@@ -1435,8 +1460,12 @@ impl<'ast> Visit<'ast> for Futures<'_> {
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        if path.path.to_token_stream().to_string() == "std :: future :: pending" {
-            self.edits.replace(range(path), "tokio::pending");
+        let names: Vec<_> = path.path.segments.iter().map(|part| &part.ident).collect();
+        if let [std, future, pending] = names.as_slice() {
+            if *std == "std" && *future == "future" && *pending == "pending" {
+                let place = range(*std).start..range(*pending).end;
+                self.edits.replace(place, "tokio::pending");
+            }
         }
     }
 
@@ -1643,6 +1672,49 @@ mod tests {
             assert!(out.text.contains(&format!("    {wanted}\n}}")), "{code}: {}", out.text);
             let told = out.differ.iter().any(|(_, what)| what == super::TWICE);
             assert_eq!(told, code.starts_with("start"), "{code}");
+        }
+    }
+
+    #[test]
+    fn cfg_on_a_module_is_on_what_is_in_it() {
+        let own = "mod common {\n    pub mod conn {\n        pub fn stop() -> JoinHandle<()> {}\n    }\n}\n#[cfg(windows)]\nmod imp {\n    pub mod conn {\n        pub async fn stop() {}\n    }\n}\n#[cfg(unix)]\nmod imp {\n    pub use super::common::*;\n}\nstruct A;\ntrait T {\n    fn end(&self) -> impl Future<Output = ()> {}\n    fn go(&self) -> impl Future<Output = ()>;\n}\n#[cfg(windows)]\nmod win {\n    impl super::T for super::A {\n        async fn end(&self) {}\n        async fn go(&self) {}\n    }\n}\n";
+        for (code, wanted) in [
+            ("imp::conn::stop().await;", "imp::conn::stop().wait_task();"),
+            ("a.end().await;", "a.end().wait_task();"),
+            (
+                "#[cfg(unix)]\n    async fn h() {}\n    #[cfg(windows)]\n    async fn h() {}\n    h().await;",
+                "h();",
+            ),
+        ] {
+            let text = format!("{own}async fn f(a: A) {{\n    {code}\n}}\n");
+            let out = new(&text);
+            assert!(out.contains(&format!("    {wanted}\n}}")), "{code}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_future_that_goes_on_does_not_compile() {
+        for (code, wanted) in [
+            (
+                "let mut a = Box::pin(g());\n    tokio::time::timeout(d, &mut a).await;",
+                "(&mut a).resume()",
+            ),
+            (
+                "let mut a = Box::pin(g());\n    (&mut a).await;",
+                "(&mut a).resume()",
+            ),
+            (
+                "let mut a = tokio::spawn(g());\n    (&mut a).await;",
+                "(&mut a).wait_task()",
+            ),
+        ] {
+            let out = run(
+                &format!("async fn g() {{}}\nasync fn f() {{\n    {code}\n}}\n"),
+                true,
+            );
+            assert!(out.text.contains(wanted), "{code}: {}", out.text);
+            let told = out.differ.iter().any(|(_, what)| what == super::RESUMED);
+            assert_eq!(told, wanted.contains("resume"), "{code}");
         }
     }
 

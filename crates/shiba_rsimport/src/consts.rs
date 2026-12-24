@@ -16,7 +16,7 @@ use crate::behaviour::Asyncs;
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf};
 use crate::rules::{is_format, range, Counts};
-use crate::scopes::Calls;
+use crate::scopes::{picked, Calls};
 use crate::tree;
 
 /// A module: which crate root it is under, and its path there.
@@ -62,6 +62,9 @@ impl Items {
         let tokens: TokenStream = text.parse().unwrap_or_default();
         self.asyncs.add(&file);
         self.functions.add(&file.items, place);
+        if picked(&file.attrs) {
+            self.functions.leave_out(place);
+        }
         names::words(tokens.clone(), &mut self.words);
         let foreign: BTreeSet<String> = (names::uses(&file).into_iter())
             .flat_map(|item| item.leaves)
