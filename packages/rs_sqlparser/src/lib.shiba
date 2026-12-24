@@ -1,0 +1,5 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+//! The API of the Rust crate `sqlparser`: SQL text to a syntax tree and back.

@@ -1,0 +1,29 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use crate::dialect::Dialect
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AnsiDialect {}
+
+impl Dialect for AnsiDialect {
+    fn kind(&self) -> crate::dialect::DialectKind {
+        crate::dialect::DialectKind::Ansi
+    }
+    fn identifier_quote_style(&self, _identifier: &str) -> Option<char> {
+        Some('"')
+    }
+    fn is_identifier_start(&self, ch: char) -> bool {
+        ch.is_ascii_lowercase() || ch.is_ascii_uppercase()
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        ch.is_ascii_lowercase() || ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
+    }
+    fn require_interval_qualifier(&self) -> bool {
+        true
+    }
+    fn supports_nested_comments(&self) -> bool {
+        true
+    }
+}

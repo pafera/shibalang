@@ -1,0 +1,688 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::fmt
+use std::ops::{Deref, DerefMut}
+
+use crate::ast::Ident
+use crate::tokenizer::Span
+
+#[derive(Debug, Clone)]
+pub struct ValueWithSpan {
+    pub value: Value
+    pub span: Span
+}
+
+impl crate::ast::Visit for ValueWithSpan {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        visitor.pre_visit_value(self)?
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.span, visitor)?
+        visitor.post_visit_value(self)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl Eq for ValueWithSpan {}
+
+impl PartialEq for ValueWithSpan {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Ord for ValueWithSpan {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.value.cmp(&other.value)
+    }
+}
+
+impl PartialOrd for ValueWithSpan {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(Ord::cmp(self, other))
+    }
+}
+
+impl std::hash::Hash for ValueWithSpan {
+    fn hash<H>(&self, state: &mut H) where H: std::hash::Hasher {
+        self.value.hash(state)
+    }
+}
+
+impl From<Value> for ValueWithSpan {
+    fn from(value: Value) -> Self {
+        value.with_empty_span()
+    }
+}
+
+impl From<ValueWithSpan> for Value {
+    fn from(value: ValueWithSpan) -> Self {
+        value.value
+    }
+}
+
+impl Deref for ValueWithSpan {
+    type Target = Value
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl DerefMut for ValueWithSpan {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub enum Value {
+    Number(String, bool)
+    SingleQuotedString(String)
+    DollarQuotedString(DollarQuotedString)
+    TripleSingleQuotedString(String)
+    TripleDoubleQuotedString(String)
+    EscapedStringLiteral(String)
+    UnicodeStringLiteral(String)
+    SingleQuotedByteStringLiteral(String)
+    DoubleQuotedByteStringLiteral(String)
+    TripleSingleQuotedByteStringLiteral(String)
+    TripleDoubleQuotedByteStringLiteral(String)
+    SingleQuotedRawStringLiteral(String)
+    DoubleQuotedRawStringLiteral(String)
+    TripleSingleQuotedRawStringLiteral(String)
+    TripleDoubleQuotedRawStringLiteral(String)
+    NationalStringLiteral(String)
+    QuoteDelimitedStringLiteral(QuoteDelimitedString)
+    NationalQuoteDelimitedStringLiteral(QuoteDelimitedString)
+    HexStringLiteral(String)
+    DoubleQuotedString(String)
+    Boolean(bool)
+    Null
+    Placeholder(String)
+}
+
+impl crate::ast::Visit for Value {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Number(_0, _1) => {
+                crate::ast::Visit::visit(_0, visitor)?
+                crate::ast::Visit::visit(_1, visitor)?
+            }
+            Self::SingleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DollarQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::EscapedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::UnicodeStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SingleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedByteStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::SingleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleSingleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::TripleDoubleQuotedRawStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NationalStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::QuoteDelimitedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::NationalQuoteDelimitedStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::HexStringLiteral(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::DoubleQuotedString(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Boolean(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Null => {}
+            Self::Placeholder(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl ValueWithSpan {
+    pub fn into_string(self) -> Option<String> {
+        self.value.into_string()
+    }
+}
+
+impl Value {
+    pub fn into_string(self) -> Option<String> {
+        match self {
+            Value::SingleQuotedString(s) | Value::DoubleQuotedString(
+                s,
+            ) | Value::TripleSingleQuotedString(s) | Value::TripleDoubleQuotedString(
+                s,
+            ) | Value::SingleQuotedByteStringLiteral(s) | Value::DoubleQuotedByteStringLiteral(
+                s,
+            ) | Value::TripleSingleQuotedByteStringLiteral(
+                s,
+            ) | Value::TripleDoubleQuotedByteStringLiteral(s) | Value::SingleQuotedRawStringLiteral(
+                s,
+            ) | Value::DoubleQuotedRawStringLiteral(s) | Value::TripleSingleQuotedRawStringLiteral(
+                s,
+            ) | Value::TripleDoubleQuotedRawStringLiteral(s) | Value::EscapedStringLiteral(
+                s,
+            ) | Value::UnicodeStringLiteral(s) | Value::NationalStringLiteral(
+                s,
+            ) | Value::HexStringLiteral(s) => Some(s)
+            Value::DollarQuotedString(s) => Some(s.value)
+            Value::QuoteDelimitedStringLiteral(s) => Some(s.value)
+            Value::NationalQuoteDelimitedStringLiteral(s) => Some(s.value)
+            _ => None
+        }
+    }
+    pub fn with_span(self, span: Span) -> ValueWithSpan {
+        ValueWithSpan { value: self, span }
+    }
+    pub fn with_empty_span(self) -> ValueWithSpan {
+        self.with_span(Span::empty())
+    }
+}
+
+impl fmt::Display for ValueWithSpan {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(&format("{}", self.value))
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            Value::Number(v, l) => f.write_str(
+                &format(
+                    "{}{1}",
+                    v,
+                    if *l {
+                        "L"
+                    } else {
+                        ""
+                    },
+                ),
+            )
+            Value::DoubleQuotedString(v) => f.write_str(
+                &format("\"{}\"", escape_double_quote_string(v)),
+            )
+            Value::SingleQuotedString(v) => f.write_str(
+                &format("'{}'", escape_single_quote_string(v)),
+            )
+            Value::TripleSingleQuotedString(v) => {
+                f.write_str(&format("'''{v}'''"))
+            }
+            Value::TripleDoubleQuotedString(v) => {
+                f.write_str(&format(r#""""{v}""""#))
+            }
+            Value::DollarQuotedString(v) => f.write_str(&format("{v}"))
+            Value::EscapedStringLiteral(v) => f.write_str(
+                &format("E'{}'", escape_escaped_string(v)),
+            )
+            Value::UnicodeStringLiteral(v) => f.write_str(
+                &format("U&'{}'", escape_unicode_string(v)),
+            )
+            Value::NationalStringLiteral(v) => f.write_str(
+                &format("N'{}'", escape_single_quote_string(v)),
+            )
+            Value::QuoteDelimitedStringLiteral(v) => v.fmt(f)
+            Value::NationalQuoteDelimitedStringLiteral(v) => f.write_str(&format("N{v}"))
+            Value::HexStringLiteral(v) => f.write_str(&format("X'{v}'"))
+            Value::Boolean(v) => f.write_str(&format("{v}"))
+            Value::SingleQuotedByteStringLiteral(v) => f.write_str(&format("B'{v}'"))
+            Value::DoubleQuotedByteStringLiteral(v) => f.write_str(&format("B\"{v}\""))
+            Value::TripleSingleQuotedByteStringLiteral(v) => f.write_str(&format("B'''{v}'''"))
+            Value::TripleDoubleQuotedByteStringLiteral(v) => f.write_str(&format(r#"B"""{v}""""#))
+            Value::SingleQuotedRawStringLiteral(v) => f.write_str(&format("R'{v}'"))
+            Value::DoubleQuotedRawStringLiteral(v) => f.write_str(&format("R\"{v}\""))
+            Value::TripleSingleQuotedRawStringLiteral(v) => f.write_str(&format("R'''{v}'''"))
+            Value::TripleDoubleQuotedRawStringLiteral(v) => f.write_str(&format(r#"R"""{v}""""#))
+            Value::Null => f.write_str("NULL")
+            Value::Placeholder(v) => f.write_str(&format("{v}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct DollarQuotedString {
+    pub value: String
+    pub tag: Option<String>
+}
+
+impl crate::ast::Visit for DollarQuotedString {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.tag, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for DollarQuotedString {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match &self.tag {
+            Some(tag) => {
+                f.write_str(&format("${tag}${}${tag}$", self.value))
+            }
+            None => {
+                f.write_str(&format("$${}$$", self.value))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+pub struct QuoteDelimitedString {
+    pub start_quote: char
+    pub value: String
+    pub end_quote: char
+}
+
+impl crate::ast::Visit for QuoteDelimitedString {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.start_quote, visitor)?
+        crate::ast::Visit::visit(&self.value, visitor)?
+        crate::ast::Visit::visit(&self.end_quote, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for QuoteDelimitedString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) {
+        f.write_str(&format("Q'{}{}{}'", self.start_quote, self.value, self.end_quote))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
+pub enum DateTimeField {
+    Year
+    Years
+    Month
+    Months
+    Week(Option<Ident>)
+    Weeks
+    Day
+    DayOfWeek
+    DayOfYear
+    Days
+    Date
+    Datetime
+    Hour
+    Hours
+    Minute
+    Minutes
+    Second
+    Seconds
+    Century
+    Decade
+    Dow
+    Doy
+    Epoch
+    Isodow
+    Isoyear
+    IsoWeek
+    Julian
+    Microsecond
+    Microseconds
+    Millenium
+    Millennium
+    Millisecond
+    Milliseconds
+    Nanosecond
+    Nanoseconds
+    Quarter
+    Time
+    Timezone
+    TimezoneAbbr
+    TimezoneHour
+    TimezoneMinute
+    TimezoneRegion
+    NoDateTime
+    Custom(Ident)
+}
+
+impl crate::ast::Visit for DateTimeField {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Year => {}
+            Self::Years => {}
+            Self::Month => {}
+            Self::Months => {}
+            Self::Week(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+            Self::Weeks => {}
+            Self::Day => {}
+            Self::DayOfWeek => {}
+            Self::DayOfYear => {}
+            Self::Days => {}
+            Self::Date => {}
+            Self::Datetime => {}
+            Self::Hour => {}
+            Self::Hours => {}
+            Self::Minute => {}
+            Self::Minutes => {}
+            Self::Second => {}
+            Self::Seconds => {}
+            Self::Century => {}
+            Self::Decade => {}
+            Self::Dow => {}
+            Self::Doy => {}
+            Self::Epoch => {}
+            Self::Isodow => {}
+            Self::Isoyear => {}
+            Self::IsoWeek => {}
+            Self::Julian => {}
+            Self::Microsecond => {}
+            Self::Microseconds => {}
+            Self::Millenium => {}
+            Self::Millennium => {}
+            Self::Millisecond => {}
+            Self::Milliseconds => {}
+            Self::Nanosecond => {}
+            Self::Nanoseconds => {}
+            Self::Quarter => {}
+            Self::Time => {}
+            Self::Timezone => {}
+            Self::TimezoneAbbr => {}
+            Self::TimezoneHour => {}
+            Self::TimezoneMinute => {}
+            Self::TimezoneRegion => {}
+            Self::NoDateTime => {}
+            Self::Custom(_0) => {
+                crate::ast::Visit::visit(_0, visitor)?
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for DateTimeField {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            DateTimeField::Year => f.write_str("YEAR")
+            DateTimeField::Years => f.write_str("YEARS")
+            DateTimeField::Month => f.write_str("MONTH")
+            DateTimeField::Months => f.write_str("MONTHS")
+            DateTimeField::Week(week_day) => {
+                f.write_str("WEEK")
+                if let Some(week_day) = week_day {
+                    f.write_str(&format("({week_day})"))
+                }
+            }
+            DateTimeField::Weeks => f.write_str("WEEKS")
+            DateTimeField::Day => f.write_str("DAY")
+            DateTimeField::DayOfWeek => f.write_str("DAYOFWEEK")
+            DateTimeField::DayOfYear => f.write_str("DAYOFYEAR")
+            DateTimeField::Days => f.write_str("DAYS")
+            DateTimeField::Date => f.write_str("DATE")
+            DateTimeField::Datetime => f.write_str("DATETIME")
+            DateTimeField::Hour => f.write_str("HOUR")
+            DateTimeField::Hours => f.write_str("HOURS")
+            DateTimeField::Minute => f.write_str("MINUTE")
+            DateTimeField::Minutes => f.write_str("MINUTES")
+            DateTimeField::Second => f.write_str("SECOND")
+            DateTimeField::Seconds => f.write_str("SECONDS")
+            DateTimeField::Century => f.write_str("CENTURY")
+            DateTimeField::Decade => f.write_str("DECADE")
+            DateTimeField::Dow => f.write_str("DOW")
+            DateTimeField::Doy => f.write_str("DOY")
+            DateTimeField::Epoch => f.write_str("EPOCH")
+            DateTimeField::Isodow => f.write_str("ISODOW")
+            DateTimeField::Isoyear => f.write_str("ISOYEAR")
+            DateTimeField::IsoWeek => f.write_str("ISOWEEK")
+            DateTimeField::Julian => f.write_str("JULIAN")
+            DateTimeField::Microsecond => f.write_str("MICROSECOND")
+            DateTimeField::Microseconds => f.write_str("MICROSECONDS")
+            DateTimeField::Millenium => f.write_str("MILLENIUM")
+            DateTimeField::Millennium => f.write_str("MILLENNIUM")
+            DateTimeField::Millisecond => f.write_str("MILLISECOND")
+            DateTimeField::Milliseconds => f.write_str("MILLISECONDS")
+            DateTimeField::Nanosecond => f.write_str("NANOSECOND")
+            DateTimeField::Nanoseconds => f.write_str("NANOSECONDS")
+            DateTimeField::Quarter => f.write_str("QUARTER")
+            DateTimeField::Time => f.write_str("TIME")
+            DateTimeField::Timezone => f.write_str("TIMEZONE")
+            DateTimeField::TimezoneAbbr => f.write_str("TIMEZONE_ABBR")
+            DateTimeField::TimezoneHour => f.write_str("TIMEZONE_HOUR")
+            DateTimeField::TimezoneMinute => f.write_str("TIMEZONE_MINUTE")
+            DateTimeField::TimezoneRegion => f.write_str("TIMEZONE_REGION")
+            DateTimeField::NoDateTime => f.write_str("NODATETIME")
+            DateTimeField::Custom(custom) => f.write_str(&format("{custom}"))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Hash)]
+pub enum NormalizationForm {
+    NFC
+    NFD
+    NFKC
+    NFKD
+}
+
+impl crate::ast::Visit for NormalizationForm {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::NFC => {}
+            Self::NFD => {}
+            Self::NFKC => {}
+            Self::NFKD => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for NormalizationForm {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        match self {
+            NormalizationForm::NFC => f.write_str("NFC")
+            NormalizationForm::NFD => f.write_str("NFD")
+            NormalizationForm::NFKC => f.write_str("NFKC")
+            NormalizationForm::NFKD => f.write_str("NFKD")
+        }
+    }
+}
+
+pub struct EscapeQuotedString<'a> {
+    string: &'a str
+    quote: char
+}
+
+impl fmt::Display for EscapeQuotedString<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let quote = self.quote
+        let mut previous_char = char::default()
+        let mut start_idx = 0
+        let mut peekable_chars = self.string.char_indices().peekable()
+        while let Some(&(idx, ch)) = peekable_chars.peek() {
+            match ch {
+                char if char == quote => {
+                    if previous_char == '\\' {
+                        peekable_chars.next()
+                        continue
+                    }
+                    peekable_chars.next()
+                    match peekable_chars.peek() {
+                        Some((_, c)) if *c == quote => {
+                            peekable_chars.next()
+                        }
+                        _ => {
+                            let end_idx = idx + ch.len_utf8()
+                            f.write_str(&self.string[start_idx..end_idx])
+                            start_idx = idx
+                        }
+                    }
+                }
+                _ => {
+                    peekable_chars.next()
+                }
+            }
+            previous_char = ch
+        }
+        f.write_str(&self.string[start_idx..])
+    }
+}
+
+pub fn escape_quoted_string(string: &str, quote: char) -> EscapeQuotedString<'_> {
+    EscapeQuotedString { string, quote }
+}
+
+pub fn escape_single_quote_string(s: &str) -> EscapeQuotedString<'_> {
+    escape_quoted_string(s, '\'')
+}
+
+pub fn escape_double_quote_string(s: &str) -> EscapeQuotedString<'_> {
+    escape_quoted_string(s, '\"')
+}
+
+pub struct EscapeEscapedStringLiteral<'a>(&'a str)
+
+impl fmt::Display for EscapeEscapedStringLiteral<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        for c in self.0.chars() {
+            match c {
+                '\'' => {
+                    f.write_str(&format(r#"\'"#))
+                }
+                '\\' => {
+                    f.write_str(&format(r#"\\"#))
+                }
+                '\n' => {
+                    f.write_str(&format(r#"\n"#))
+                }
+                '\t' => {
+                    f.write_str(&format(r#"\t"#))
+                }
+                '\r' => {
+                    f.write_str(&format(r#"\r"#))
+                }
+                _ => {
+                    f.write_str(&format("{c}"))
+                }
+            }
+        }
+    }
+}
+
+pub fn escape_escaped_string(s: &str) -> EscapeEscapedStringLiteral<'_> {
+    EscapeEscapedStringLiteral(s)
+}
+
+pub struct EscapeUnicodeStringLiteral<'a>(&'a str)
+
+impl fmt::Display for EscapeUnicodeStringLiteral<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        for c in self.0.chars() {
+            match c {
+                '\'' => {
+                    f.write_str("''")
+                }
+                '\\' => {
+                    f.write_str(&format(r#"\\"#))
+                }
+                x if x.is_ascii() => {
+                    f.write_str(&format("{c}"))
+                }
+                _ => {
+                    let codepoint = c as u32
+                    if codepoint <= 0xFFFF {
+                        f.write_str(&format("\\{codepoint:04X}"))
+                    } else {
+                        f.write_str(&format("\\+{codepoint:06X}"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn escape_unicode_string(s: &str) -> EscapeUnicodeStringLiteral<'_> {
+    EscapeUnicodeStringLiteral(s)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrimWhereField {
+    Both
+    Leading
+    Trailing
+}
+
+impl crate::ast::Visit for TrimWhereField {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        match self {
+            Self::Both => {}
+            Self::Leading => {}
+            Self::Trailing => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl fmt::Display for TrimWhereField {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        use TrimWhereField::*
+        f.write_str(
+            match self {
+                Both => "BOTH"
+                Leading => "LEADING"
+                Trailing => "TRAILING"
+            },
+        )
+    }
+}

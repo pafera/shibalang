@@ -1,0 +1,387 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::ops::ControlFlow
+
+use crate::ast::{Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByExpr, Query, Select, Statement, TableFactor, ValueWithSpan}
+
+pub trait Visit {
+    fn visit<V>(&self, visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor
+}
+
+pub trait VisitMut {
+    fn visit<V>(&mut self, visitor: &mut V) -> ControlFlow<V::Break> where V: VisitorMut
+}
+
+impl<T> Visit for Option<T> where T: Visit {
+    fn visit<V>(&self, visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        if let Some(s) = self {
+            s.visit(visitor)?
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<T> Visit for Vec<T> where T: Visit {
+    fn visit<V>(&self, visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        for v in self {
+            v.visit(visitor)?
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<T> Visit for Box<T> where T: Visit {
+    fn visit<V>(&self, visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        T::visit(self, visitor)
+    }
+}
+
+impl<T> VisitMut for Option<T> where T: VisitMut {
+    fn visit<V>(&mut self, visitor: &mut V) -> ControlFlow<V::Break> where V: VisitorMut {
+        if let Some(s) = self {
+            s.visit(visitor)?
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<T> VisitMut for Vec<T> where T: VisitMut {
+    fn visit<V>(&mut self, visitor: &mut V) -> ControlFlow<V::Break> where V: VisitorMut {
+        for v in self {
+            v.visit(visitor)?
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl<T> VisitMut for Box<T> where T: VisitMut {
+    fn visit<V>(&mut self, visitor: &mut V) -> ControlFlow<V::Break> where V: VisitorMut {
+        T::visit(self, visitor)
+    }
+}
+
+pub trait Visitor {
+    type Break
+    fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_select(&mut self, _select: &Select) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_select(&mut self, _select: &Select) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_relation(&mut self, _relation: &ObjectName) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_relation(&mut self, _relation: &ObjectName) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_table_factor(&mut self, _table_factor: &TableFactor) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_table_factor(&mut self, _table_factor: &TableFactor) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_expr(&mut self, _expr: &Expr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_expr(&mut self, _expr: &Expr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_statement(&mut self, _statement: &Statement) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_statement(&mut self, _statement: &Statement) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_value(&mut self, _value: &ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_value(&mut self, _value: &ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_ident(&mut self, _ident: &Ident) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_ident(&mut self, _ident: &Ident) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_order_by(&mut self, _order_by: &OrderBy) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_order_by(&mut self, _order_by: &OrderBy) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_order_by_expr(
+        &mut self,
+        _order_by_expr: &OrderByExpr,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_order_by_expr(
+        &mut self,
+        _order_by_expr: &OrderByExpr,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_group_by(&mut self, _group_by: &GroupByExpr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_group_by(&mut self, _group_by: &GroupByExpr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+}
+
+pub trait VisitorMut {
+    type Break
+    fn pre_visit_query(&mut self, _query: &mut Query) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_query(&mut self, _query: &mut Query) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_select(&mut self, _select: &mut Select) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_select(&mut self, _select: &mut Select) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_relation(&mut self, _relation: &mut ObjectName) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_relation(&mut self, _relation: &mut ObjectName) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_table_factor(
+        &mut self,
+        _table_factor: &mut TableFactor,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_table_factor(
+        &mut self,
+        _table_factor: &mut TableFactor,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_expr(&mut self, _expr: &mut Expr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_expr(&mut self, _expr: &mut Expr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_statement(&mut self, _statement: &mut Statement) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_statement(&mut self, _statement: &mut Statement) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_value(&mut self, _value: &mut ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_value(&mut self, _value: &mut ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_ident(&mut self, _ident: &mut Ident) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_ident(&mut self, _ident: &mut Ident) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_order_by(&mut self, _order_by: &mut OrderBy) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_order_by(&mut self, _order_by: &mut OrderBy) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_order_by_expr(
+        &mut self,
+        _order_by_expr: &mut OrderByExpr,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_order_by_expr(
+        &mut self,
+        _order_by_expr: &mut OrderByExpr,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_group_by(&mut self, _group_by: &mut GroupByExpr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    fn post_visit_group_by(&mut self, _group_by: &mut GroupByExpr) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+}
+
+struct RelationVisitor<F>(F)
+
+impl<E, F> Visitor for RelationVisitor<F> where F: FnMut(&ObjectName) -> ControlFlow<E> {
+    type Break = E
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+        self.0(relation)
+    }
+}
+
+impl<E, F> VisitorMut for RelationVisitor<F> where F: FnMut(&mut ObjectName) -> ControlFlow<E> {
+    type Break = E
+    fn post_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
+        self.0(relation)
+    }
+}
+
+pub fn visit_relations<V, E, F>(
+    v: &V,
+    f: F,
+) -> ControlFlow<E> where V: Visit, F: FnMut(&ObjectName) -> ControlFlow<E> {
+    let mut visitor = RelationVisitor(f)
+    v.visit(&mut visitor)?
+    ControlFlow::Continue(())
+}
+
+pub fn visit_relations_mut<V, E, F>(
+    v: &mut V,
+    f: F,
+) -> ControlFlow<E> where V: VisitMut, F: FnMut(&mut ObjectName) -> ControlFlow<E> {
+    let mut visitor = RelationVisitor(f)
+    v.visit(&mut visitor)?
+    ControlFlow::Continue(())
+}
+
+struct ExprVisitor<F>(F)
+
+impl<E, F> Visitor for ExprVisitor<F> where F: FnMut(&Expr) -> ControlFlow<E> {
+    type Break = E
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        self.0(expr)
+    }
+}
+
+impl<E, F> VisitorMut for ExprVisitor<F> where F: FnMut(&mut Expr) -> ControlFlow<E> {
+    type Break = E
+    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+        self.0(expr)
+    }
+}
+
+pub fn visit_expressions<V, E, F>(
+    v: &V,
+    f: F,
+) -> ControlFlow<E> where V: Visit, F: FnMut(&Expr) -> ControlFlow<E> {
+    let mut visitor = ExprVisitor(f)
+    v.visit(&mut visitor)?
+    ControlFlow::Continue(())
+}
+
+pub fn visit_expressions_mut<V, E, F>(
+    v: &mut V,
+    f: F,
+) -> ControlFlow<E> where V: VisitMut, F: FnMut(&mut Expr) -> ControlFlow<E> {
+    v.visit(&mut ExprVisitor(f))?
+    ControlFlow::Continue(())
+}
+
+struct StatementVisitor<F>(F)
+
+impl<E, F> Visitor for StatementVisitor<F> where F: FnMut(&Statement) -> ControlFlow<E> {
+    type Break = E
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<Self::Break> {
+        self.0(statement)
+    }
+}
+
+impl<E, F> VisitorMut for StatementVisitor<F> where F: FnMut(&mut Statement) -> ControlFlow<E> {
+    type Break = E
+    fn post_visit_statement(&mut self, statement: &mut Statement) -> ControlFlow<Self::Break> {
+        self.0(statement)
+    }
+}
+
+pub fn visit_statements<V, E, F>(
+    v: &V,
+    f: F,
+) -> ControlFlow<E> where V: Visit, F: FnMut(&Statement) -> ControlFlow<E> {
+    let mut visitor = StatementVisitor(f)
+    v.visit(&mut visitor)?
+    ControlFlow::Continue(())
+}
+
+pub fn visit_statements_mut<V, E, F>(
+    v: &mut V,
+    f: F,
+) -> ControlFlow<E> where V: VisitMut, F: FnMut(&mut Statement) -> ControlFlow<E> {
+    v.visit(&mut StatementVisitor(f))?
+    ControlFlow::Continue(())
+}
+
+impl Visit for u8 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for u16 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for u32 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for u64 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for i8 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for i16 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for i32 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for i64 {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for char {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for bool {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}
+
+impl Visit for String {
+    fn visit<V>(&self, _visitor: &mut V) -> ControlFlow<V::Break> where V: Visitor {
+        ControlFlow::Continue(())
+    }
+}

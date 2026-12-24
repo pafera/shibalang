@@ -114,6 +114,7 @@ every_package!(
     rs_regex,
     rs_rusqlite,
     rs_sha2,
+    rs_sqlparser,
     rs_sysinfo,
     rs_toml,
     rs_tracing,

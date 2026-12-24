@@ -1,0 +1,71 @@
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements; see this package's NOTICE. The ASF licenses
+// this file to you under the Apache License, Version 2.0.
+// Changed: converted from Rust by `shibac import` (see README.md).
+use std::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd}
+use std::fmt
+use std::fmt::{Debug, Formatter}
+use std::hash::{Hash, Hasher}
+
+use crate::tokenizer::TokenWithSpan
+
+#[derive(Clone)]
+pub struct AttachedToken(pub TokenWithSpan)
+
+impl crate::ast::Visit for AttachedToken {
+    fn visit<V>(
+        &self,
+        visitor: &mut V,
+    ) -> std::ops::ControlFlow<V::Break> where V: crate::ast::Visitor {
+        crate::ast::Visit::visit(&self.0, visitor)?
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl AttachedToken {
+    pub fn empty() -> Self {
+        AttachedToken(TokenWithSpan::new_eof())
+    }
+}
+
+impl Debug for AttachedToken {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for AttachedToken {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AttachedToken {}
+
+impl PartialOrd for AttachedToken {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AttachedToken {
+    fn cmp(&self, _: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl Hash for AttachedToken {
+    fn hash<H>(&self, _state: &mut H) where H: Hasher {}
+}
+
+impl From<TokenWithSpan> for AttachedToken {
+    fn from(value: TokenWithSpan) -> Self {
+        AttachedToken(value)
+    }
+}
+
+impl From<AttachedToken> for TokenWithSpan {
+    fn from(value: AttachedToken) -> Self {
+        value.0
+    }
+}
