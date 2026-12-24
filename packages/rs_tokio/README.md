@@ -40,7 +40,8 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | `let mut f = pin!(work())`, then `&mut f` | `let mut f = s.task(fn() { work() })` in a `task_scope(fn(s) { .. })`, then `f.wait_task()` |
 
 - `task`: `spawn`, `spawn_blocking`, `yield_now`, `block_in_place`, `JoinHandle`,
-  `AbortHandle`, `JoinError`, `JoinSet` (without task ids and local tasks).
+  `AbortHandle`, `JoinError`, `JoinSet` (without task ids,
+  local tasks, `spawn_on`, `spawn_blocking_on`, `poll_join_next` and `build_task`).
 - `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`.
 - `sync`: `Mutex`, `Notify`, `Semaphore`, `mpsc`, `oneshot`, `watch`, `broadcast`
   (without weak senders).
@@ -71,6 +72,9 @@ itself a `select` or `join`.
 - A kept task may only borrow what outlives its `task_scope`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
+
+A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
+stopped. The drop of a result nobody takes is not.
 
 Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
 `Barrier` and `OnceCell`, `task::LocalSet`, paused time, `io::split` and the

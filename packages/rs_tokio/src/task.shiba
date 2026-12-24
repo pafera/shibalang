@@ -128,7 +128,7 @@ fn start<F, T>(
                 then()
             }
             // The value of a task without a handle is dropped here, and may wait.
-            drop(left)
+            wait::drop_unwanted(left)
             drop(mine)
             waiter.end()
         },
@@ -220,7 +220,7 @@ impl<T> Drop for JoinHandle<T> {
             state.unwanted = true
             state.result.take()
         }
-        drop(left)
+        wait::drop_unwanted(left)
     }
 }
 

@@ -3,6 +3,8 @@ use std::collections::HashMap
 use std::collections::VecDeque
 use std::fmt
 use std::fmt::Debug
+use std::iter_ext::Extend
+use std::iter_ext::FromIterator
 use std::panic
 use std::sync::Arc
 use std::sync::Mutex
@@ -142,6 +144,24 @@ impl<T> JoinSet<T> where T: Send + 'static {
 impl<T> Drop for JoinSet<T> {
     fn drop(&mut self) {
         self.abort_all()
+    }
+}
+
+impl<F, T> FromIterator<F> for JoinSet<T> where F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static {
+    /// Spawn every task of `tasks`.
+    fn from_items(tasks: Vec<F>) -> JoinSet<T> {
+        let mut set = JoinSet::new()
+        for task in tasks {
+            let _ = set.spawn(task)
+        }
+        set
+    }
+}
+
+impl<F, T> Extend<F> for JoinSet<T> where F: FnOnce() -> T + Send + 'static, T: Send + 'static {
+    fn extend_one(&mut self, task: F) {
+        let _ = self.spawn(task)
     }
 }
 

@@ -303,3 +303,94 @@ fn both_branches_of_a_join_can_use_a_set_each() {
     }
     assert_eq(join2(fn() { run(0) }, fn() { run(10) }), (10, 60))
 }
+
+/// Waits in its `Drop`, then counts.
+struct Slow {
+    begun: Arc<AtomicUsize>
+    done: Arc<AtomicUsize>
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let _ = self.begun.fetch_add(1)
+        time::sleep(Duration::from_micros(300))
+        let _ = self.done.fetch_add(1)
+    }
+}
+
+#[test]
+fn a_result_nobody_takes_is_dropped_to_its_end() {
+    let begun = Arc::new(AtomicUsize::new(0))
+    let done = Arc::new(AtomicUsize::new(0))
+    let go = Arc::new(AtomicBool::new(false))
+    let slow = fn() { Slow { begun: begun.clone(), done: done.clone() } }
+    // Aborted too late: they have no wait left.
+    let mut set = JoinSet::new()
+    for _ in 0..3 {
+        let go = go.clone()
+        let value = slow()
+        let _ = set.spawn(
+            move fn() {
+                while !go.load() {
+                    std::thread::sleep(Duration::from_micros(50))
+                }
+                value
+            },
+        )
+    }
+    time::sleep(Duration::from_millis(5))
+    drop(set)
+    go.store(true)
+    time::timeout(
+        Duration::from_secs(10),
+        fn() {
+            while done.load() < 3 {
+                time::sleep(Duration::from_millis(1))
+            }
+        },
+    ).expect("a drop was cut short")
+    // Dropped by a task that is stopped, with the set.
+    let mut set = JoinSet::new()
+    for _ in 0..3 {
+        let value = slow()
+        let _ = set.spawn(move fn() { value })
+    }
+    time::sleep(Duration::from_millis(5))
+    let holder = spawn(
+        move fn() {
+            let mine = set
+            std::thread::sleep(Duration::from_millis(5))
+            drop(mine)
+        },
+    )
+    holder.abort()
+    let _ = holder.wait_task()
+    assert_eq((begun.load(), done.load()), (6, 6))
+}
+
+struct Loud
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        panic("loud")
+    }
+}
+
+#[test]
+fn a_panic_in_the_drop_of_a_result_goes_no_further() {
+    let mut set = JoinSet::new()
+    for _ in 0..3 {
+        let _ = set.spawn(fn() { Loud })
+    }
+    time::sleep(Duration::from_millis(5))
+    drop(set)
+}
+
+#[test]
+fn a_set_is_made_of_and_grows_by_many_tasks() {
+    let mut set: JoinSet<i32> = (0..3).map(fn(n) { move fn() { n } }).collect()
+    set.extend((3..5).map(fn(n) { move fn() { n } }))
+    let mut values = set.join_all()
+    values.sort()
+    assert_eq(values, [0, 1, 2, 3, 4])
+}

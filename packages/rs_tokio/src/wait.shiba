@@ -305,7 +305,10 @@ impl Drop for Unshield {
 /// while this thread is being stopped: until the result is dropped, neither the stop
 /// nor the limits so far end a wait.
 fn shield() -> Unshield {
-    let leaving = !may_leave()
+    shield_if(!may_leave())
+}
+
+fn shield_if(leaving: bool) -> Unshield {
     CONTEXT.with_borrow_mut(
         fn(c) {
             let before = c.shield
@@ -321,6 +324,13 @@ fn shield() -> Unshield {
 pub(package) fn shielded<F, T>(f: F) -> T where F: FnOnce() -> T {
     let _shield = shield()
     f()
+}
+
+/// Drop the result of a task that nobody takes: nothing ends a wait in its `Drop`, and
+/// a panic there goes no further, as in tokio.
+pub(package) fn drop_unwanted<T>(value: T) {
+    let _shield = shield_if(true)
+    let _ = panic::catch(move fn() { drop(value) })
 }
 
 /// Run `f`; `None` once a wait in it lasts past `until`.
