@@ -164,3 +164,46 @@ fn a_page_calls_the_program() {
         ["Ready", "ExitRequested { code: Some(3), api: ExitRequestApi }", "Exit"],
     )
 }
+
+#[ignore]
+#[test]
+fn an_exit_waits_for_the_handler_of_another() {
+    let context = Context::new(
+        CONFIG,
+        "1.0.0",
+        vec![("index.html", "<p>hi".as_bytes())],
+        vec![CAPABILITY],
+    )
+    let app = Builder::default().setup(
+        fn(app) {
+            let handle = app.handle().clone()
+            let _ = thread::spawn(
+                move fn() {
+                    thread::sleep(Duration::from_secs(1))
+                    handle.exit(3)
+                    thread::sleep(Duration::from_secs(1))
+                    handle.exit(4)
+                    thread::sleep(Duration::from_secs(1))
+                    // Cancels the dialog.
+                    handle.webview_app().unwrap().dispatcher().quit()
+                    thread::sleep(Duration::from_secs(30))
+                    std::process::exit(9)
+                },
+            )
+            Ok(())
+        },
+    ).build(context).unwrap()
+    let asked = Arc::new(Mutex::new(0))
+    let count = asked.clone()
+    let code = app.run_loop(
+        move fn(app, event) {
+            if let RunEvent::ExitRequested { .. } = event {
+                *count.lock() += 1
+                let ui = app.webview_app().unwrap()
+                let pressed = ui.message_dialog("t", "Quit?", &["OK".to_string()], 0)
+                assert_eq(pressed.unwrap(), None)
+            }
+        },
+    )
+    assert_eq((code, *asked.lock()), (3, 1))
+}

@@ -1,4 +1,5 @@
 //! The program: its windows, shared values, commands and the main loop.
+use std::cell::Cell
 use std::cell::RefCell
 use std::collections::Map
 use std::error
@@ -62,6 +63,10 @@ pub(package) struct Shared {
 struct Main {
     windows: RefCell<Map<String, webview::Window>>
     on_event: RefCell<Option<Box<dyn FnMut(&AppHandle, RunEvent)>>>
+    /// `on_event` runs. It may show a dialog, during which more comes in.
+    telling: Cell<bool>
+    /// The exits that were asked for meanwhile.
+    exits: RefCell<Vec<Option<i32>>>
 }
 
 /// A value that stays on the thread that made it, inside of one that does not.
@@ -124,10 +129,16 @@ impl AppHandle {
     }
     /// On the main thread: ask, then end the main loop.
     fn request_exit(&self, code: Option<i32>) {
+        let main = self.shared.main.get()
+        if main.telling.get() {
+            main.exits.borrow_mut().push(code)
+            return
+        }
         let stay = Arc::new(AtomicBool::new(false))
         self.tell(RunEvent::ExitRequested { code, api: ExitRequestApi { stay: stay.clone() } })
         if stay.load() {
             self.shared.again.store(false)
+            self.exit_after()
             return
         }
         *self.shared.exit_code.lock() = code
@@ -135,10 +146,27 @@ impl AppHandle {
             dispatcher.quit()
         }
     }
+    /// The next exit that was asked for while `on_event` ran, if any.
+    fn exit_after(&self) {
+        let next = {
+            let mut exits = self.shared.main.get().exits.borrow_mut()
+            if exits.is_empty() {
+                None
+            } else {
+                Some(exits.remove(0))
+            }
+        }
+        if let Some(code) = next {
+            self.request_exit(code)
+        }
+    }
     fn tell(&self, event: RunEvent) {
-        if let Some(on_event) = self.shared.main.get().on_event.borrow_mut().as_mut() {
+        let main = self.shared.main.get()
+        main.telling.set(true)
+        if let Some(on_event) = main.on_event.borrow_mut().as_mut() {
             on_event(self, event)
         }
+        main.telling.set(false)
     }
     /// Answer a request of a page.
     fn answer(&self, label: &str, request: webview::scheme::Request) {
@@ -318,6 +346,7 @@ impl App {
         }
         *handle.shared.main.get().on_event.borrow_mut() = Some(Box::new(on_event))
         handle.tell(RunEvent::Ready)
+        handle.exit_after()
         app.ui.run()
         handle.tell(RunEvent::Exit)
         for exit in handle.shared.plugins.iter().filter_map(fn(one) { one.exit.as_ref() }) {
@@ -501,7 +530,12 @@ impl Builder {
                 labels: Mutex::new(Vec::new()),
                 dispatcher,
                 main: MainOnly::new(
-                    Main { windows: RefCell::new(Map::new()), on_event: RefCell::new(None) },
+                    Main {
+                        windows: RefCell::new(Map::new()),
+                        on_event: RefCell::new(None),
+                        telling: Cell::new(false),
+                        exits: RefCell::new(Vec::new()),
+                    },
                 ),
                 exit_code: Mutex::new(None),
                 again: AtomicBool::new(false),

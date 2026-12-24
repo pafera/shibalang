@@ -25,6 +25,5 @@ program's messages; `confirm` then returns a promise.
 - `FilePath` has only the variant `Path`.
 - There are no `parent`, `set_parent`, `set_can_create_directories`, `set_picker_mode` and
   `set_file_access_mode`.
-- On Linux, `AppHandle::exit` closes an open dialog and ends the program. This is not tested on
-  macOS yet.
+- `AppHandle::exit` closes an open dialog and ends the program.
 - Dialogs work on macOS and Linux. On Windows a dialog counts as cancelled.

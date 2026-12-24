@@ -150,11 +150,17 @@ fn the_window_opens_navigates_and_closes() {
     // which `dispatch` returned true must not be lost.
     let last_turn = Arc::new(AtomicBool::new(false))
     let queued_last = last_turn.clone()
+    let visited = navigations.clone()
     let timer = thread::spawn(
         move fn() {
             thread::sleep(Duration::from_millis(200))
             main.dispatch(move fn() { println("dispatch: the main thread has the loop") })
             thread::sleep(Duration::from_secs_f64(0.001 * VISIBLE_MS as f64))
+            // A busy machine takes longer to load the pages.
+            let start = std::time::Instant::now()
+            while visited.load() < 2 && start.elapsed() < Duration::from_millis(CEILING_MS) {
+                thread::sleep(Duration::from_millis(20))
+            }
             println("timer: queueing one last job, then stopping the loop")
             let ran = queued_last.clone()
             let took = dispatcher.dispatch(
@@ -549,7 +555,7 @@ fn quit_during(kind: &'static str) {
         move fn() {
             thread::sleep(Duration::from_secs(2))
             quitter.quit()
-            thread::sleep(Duration::from_secs(10))
+            thread::sleep(Duration::from_millis(CEILING_MS))
             if !watch.load() {
                 println("{kind}: the loop did not end")
                 process::exit(1)
@@ -599,4 +605,21 @@ fn a_quit_ends_the_loop_during_an_open_dialog() {
 #[test]
 fn a_quit_ends_the_loop_during_a_save_dialog() {
     quit_during("save")
+}
+
+#[ignore]
+#[test]
+fn a_quit_before_the_loop_ends_it_and_no_dialog_opens_after() {
+    let app = App::new("ShibaCode").unwrap()
+    let _ = thread::spawn(
+        fn() {
+            thread::sleep(Duration::from_millis(CEILING_MS))
+            println("a dialog or the loop goes on")
+            process::exit(1)
+        },
+    )
+    app.dispatcher().quit()
+    assert_eq(app.message_dialog("t", "m", &["OK".to_string()], 0).unwrap(), None)
+    assert_eq(app.save_dialog(None, None, None).unwrap(), None)
+    app.run()
 }

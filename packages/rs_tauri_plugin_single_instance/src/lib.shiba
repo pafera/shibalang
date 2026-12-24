@@ -218,6 +218,7 @@ fn write_private(path: &PathBuf, text: &str) -> Result<(), io::Error> {
 /// Answer the later starts, on a thread of its own.
 fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback) {
     let again = Arc::new(Mutex::new(again))
+    let hellos = Arc::new(Mutex::new(Vec::new()))
     let heard = Arc::new(AtomicUsize::new(0))
     let _ = thread::spawn(
         move fn() {
@@ -234,6 +235,7 @@ fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback)
                 let heard = heard.clone()
                 let app = app.clone()
                 let again = again.clone()
+                let hellos = hellos.clone()
                 let secret = secret.clone()
                 let _ = thread::spawn(
                     move fn() {
@@ -245,8 +247,14 @@ fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback)
                         let handle = app.clone()
                         let _ = app.run_on_main_thread(
                             move fn() {
-                                let mut again = again.lock()
-                                (*again)(&handle, hello.args, hello.folder)
+                                hellos.lock().push(hello)
+                                // Busy: it shows a dialog, and takes this one after it.
+                                let Some(mut again) = again.try_lock() else {
+                                    return
+                                }
+                                while let Some(hello) = first(&hellos) {
+                                    (*again)(&handle, hello.args, hello.folder)
+                                }
                             },
                         )
                     },
@@ -254,6 +262,15 @@ fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback)
             }
         },
     )
+}
+
+fn first(hellos: &Mutex<Vec<Hello>>) -> Option<Hello> {
+    let mut hellos = hellos.lock()
+    if hellos.is_empty() {
+        None
+    } else {
+        Some(hellos.remove(0))
+    }
 }
 
 fn hear(mut stream: TcpStream, secret: &str) -> Result<Hello, io::Error> {

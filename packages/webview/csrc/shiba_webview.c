@@ -1459,8 +1459,9 @@ int32_t shiba_wv_app_dispatch(int64_t app, void *ctx, void (*run)(void *)) {
     *g_jobs_end = job;
     g_jobs_end = &job->next;
     atomic_fetch_add(&g_queued, 1);
-    pthread_mutex_unlock(&g_queue);
+    /* Under the lock, so that the drain after `run` finds it. */
     wake_for_job();
+    pthread_mutex_unlock(&g_queue);
     return 1;
 }
 
@@ -1480,8 +1481,9 @@ static void drain_main_queue(void) {
     }
 }
 
-/* The app to quit once the open dialog is gone, or NULL. */
-static AppState *g_quit_after_dialog;
+/* The program quits: an open dialog is cancelled, and no other opens. Main
+ * thread only. */
+static bool g_quitting;
 
 /* The main-thread half of a quit posted from another thread. */
 static void run_quit(void *ctx) {
@@ -1489,10 +1491,10 @@ static void run_quit(void *ctx) {
     if (state == NULL || state->application == NULL) {
         return;
     }
+    g_quitting = true;
     /* A dialog has a loop of its own, and `stop:` would end only that one. */
     id dialog = msg(state->application, "modalWindow");
     if (dialog != NULL) {
-        g_quit_after_dialog = state;
         if (msg_bool_class(dialog, "isKindOfClass:", (Class)cls("NSSavePanel"))) {
             msg_void_id(dialog, "cancel:", (id)0);
         } else {
@@ -1517,11 +1519,12 @@ static void run_quit(void *ctx) {
 /* Show an alert or a panel. A quit that comes meanwhile cancels it, answers 0
  * (a stopped alert may say that its button was pressed), and goes on after it. */
 static int64_t run_dialog(id dialog) {
+    if (g_quitting) {
+        return 0;
+    }
     int64_t answer = msg_i64(dialog, "runModal");
-    AppState *state = g_quit_after_dialog;
-    if (state != NULL) {
-        g_quit_after_dialog = NULL;
-        run_quit(state);
+    if (g_quitting) {
+        run_quit(&g_app);
         return 0;
     }
     return answer;
@@ -1546,7 +1549,10 @@ void shiba_wv_app_run(int64_t app) {
     }
     msg_void_id(state->application, "finishLaunching", (id)0);
     msg_void_id(state->application, "activateIgnoringOtherApps:", (id)1);
-    msg(state->application, "run");
+    /* A quit before the loop counts: `stop:` had nothing to stop. */
+    if (!g_quitting) {
+        msg(state->application, "run");
+    }
     /* The run loop has exited. Close the queue first -- every `dispatch` that
      * answered `1` enqueued under the lock, so it is in the queue now -- then
      * run what the last turn left behind. */
