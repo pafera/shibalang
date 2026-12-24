@@ -75,7 +75,7 @@ impl Asyncs {
     }
 
     /// Whether what an `async` function `name` gives has a `.wait_task()` too, as a
-    /// closure does.
+    /// boxed closure does.
     pub fn gives_more(&self, name: &str) -> bool {
         let gives = |name: &str| {
             let words = self.waited.get(name);

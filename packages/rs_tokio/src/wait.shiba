@@ -535,7 +535,16 @@ pub trait WaitTask {
     fn wait_task(self) -> Self::Output
 }
 
-impl<F, T> WaitTask for F where F: FnOnce() -> T {
+// Not for every `F: FnOnce`: `&mut` of a boxed closure is one too, and would run its work
+// again where Rust goes on with the future.
+impl<'a, T> WaitTask for Box<dyn FnOnce() -> T + 'a> {
+    type Output = T
+    fn wait_task(self) -> T {
+        self()
+    }
+}
+
+impl<'a, T> WaitTask for Box<dyn FnOnce() -> T + Send + 'a> {
     type Output = T
     fn wait_task(self) -> T {
         self()

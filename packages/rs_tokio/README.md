@@ -33,7 +33,7 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 | in Rust | here |
 |---|---|
 | `tokio::spawn(work())` | `spawn(fn() { work() })` |
-| `handle.await` | `handle.wait_task()`, also for a `oneshot::Receiver` and any closure (`use rs_tokio::WaitTask`) |
+| `handle.await` | `handle.wait_task()`, also for a `oneshot::Receiver` and a `Box<dyn FnOnce() -> T>` (`use rs_tokio::WaitTask`) |
 | `timeout(limit, work()).await` | `time::timeout(limit, fn() { work() })` |
 | `join!(a(), b())` | `join2(fn() { a() }, fn() { b() })`, up to `join6` |
 | `select! { x = a() => .., Some(y) = b() => .. }` | a `match` on `select2(fn() { Some(a()) }, fn() { b() })`, up to `select6`; a branch that gives `None` is out |

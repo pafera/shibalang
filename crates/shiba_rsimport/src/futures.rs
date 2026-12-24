@@ -386,12 +386,15 @@ fn output(bound: &syn::TypeParamBound) -> Option<(&syn::Path, &Type)> {
 }
 
 impl Generics {
-    fn add(&mut self, signature: &syn::Signature) {
+    fn add(&mut self, generics: &syn::Generics) {
         let mut all: Vec<(String, &syn::TypeParamBound)> = Vec::new();
-        for param in signature.generics.type_params() {
+        for param in generics.type_params() {
+            // It hides one of the `impl`.
+            self.futures.remove(&param.ident.to_string());
+            self.makers.remove(&param.ident.to_string());
             all.extend((param.bounds.iter()).map(|bound| (param.ident.to_string(), bound)));
         }
-        for rule in (signature.generics.where_clause.iter()).flat_map(|clause| &clause.predicates) {
+        for rule in (generics.where_clause.iter()).flat_map(|clause| &clause.predicates) {
             if let syn::WherePredicate::Type(rule) = rule {
                 let name = rule.bounded_ty.to_token_stream().to_string();
                 all.extend(rule.bounds.iter().map(|bound| (name.clone(), bound)));
@@ -757,8 +760,8 @@ impl Futures<'_> {
                 Expr::Field(field) => {
                     if let syn::Member::Named(name) = &field.member {
                         let name = format!(".{name}");
-                        return ["Future", "BoxFuture"]
-                            .iter()
+                        let makers = self.generics.makers.iter().map(String::as_str);
+                        return (["Future", "BoxFuture"].into_iter().chain(makers))
                             .any(|word| self.crates.all_have(&name, word));
                     }
                 }
@@ -1017,10 +1020,10 @@ impl Futures<'_> {
 
     fn function(&mut self, signature: &syn::Signature, block: &syn::Block) {
         let scopes = std::mem::take(&mut self.scopes);
-        let generics = std::mem::take(&mut self.generics);
+        let generics = self.generics.clone();
         // A nested function still sees the items of the block it is in.
         let params = self.here.generics(&signature.generics);
-        self.generics.add(signature);
+        self.generics.add(&signature.generics);
         self.visit_signature(signature);
         self.scoped(|futures| {
             for given in &signature.inputs {
@@ -1162,7 +1165,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         let params = self.here.generics(&item.generics);
         let own = self.here.own_type(&item.self_ty);
         let outer = std::mem::replace(&mut self.here.owner, own);
+        let generics = std::mem::take(&mut self.generics);
+        self.generics.add(&item.generics);
         visit::visit_item_impl(self, item);
+        self.generics = generics;
         (self.here.owner, self.here.params) = (outer, params);
     }
 
@@ -1269,7 +1275,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 self.visit_local_init(init);
             }
         }
-        // `.wait_task()` calls a closure too, so it fits whichever `cfg` picks.
+        // `.wait_task()` fits a task and a boxed closure, whichever `cfg` picks.
         if picked {
             (kind, ty) = (Kind::Other, Ty::Unknown);
         }
@@ -1716,6 +1722,13 @@ mod tests {
             let told = out.differ.iter().any(|(_, what)| what == super::RESUMED);
             assert_eq!(told, wanted.contains("resume"), "{code}");
         }
+    }
+
+    #[test]
+    fn a_generic_callback_in_a_field_gives_a_closure() {
+        let out = new("struct W<F> {\n    run: F,\n}\nimpl<F, G> W<F>\nwhere\n    F: Fn(u8) -> G,\n    G: Future<Output = u8>,\n{\n    async fn go(&self) -> u8 {\n        (self.run)(4).await\n    }\n    async fn on(&self, g: G) -> u8 {\n        g.await\n    }\n}\n");
+        assert!(out.contains("(self.run)(4)()"), "{out}");
+        assert!(out.contains("        g()\n"), "{out}");
     }
 
     #[test]

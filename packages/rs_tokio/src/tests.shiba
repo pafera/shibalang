@@ -783,14 +783,8 @@ fn a_scope_ends_though_another_thread_stops_waiting_for_its_task() {
     assert(ended.is_ok())
 }
 
-/// What a `(self.run)(n).await` on a generic callback becomes.
-fn run<F, Fut, T>(f: F) -> T where F: Fn(i32) -> Fut, Fut: FnOnce() -> T {
-    f(4).wait_task()
-}
-
 #[test]
-fn any_closure_can_be_waited_for() {
-    assert_eq(run(fn(n) { move fn() { n + 1 } }), 5)
+fn a_boxed_closure_can_be_waited_for() {
     let boxed: Box<dyn FnOnce() -> i32 + Send> = Box::new(fn() { 6 })
     assert_eq(boxed.wait_task(), 6)
 }
