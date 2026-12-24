@@ -43,6 +43,9 @@ pub(crate) struct Solved {
     pub live: Vec<Vec<BitSet>>,
     /// Loans that outlive the body.
     pub escaping: BitSet,
+    /// Per local whose type shows every borrow it can hold, the loans it may:
+    /// the others' regions reach none its type names.
+    pub holds: Vec<Option<BitSet>>,
     pub errors: Vec<(Span, String)>,
     /// Spans the checker could not relate, reported as E0805.
     pub gaps: Vec<Span>,

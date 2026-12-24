@@ -2140,19 +2140,24 @@ fn release_slot<T>(slot: *mut u8) {
 fn release_nothing(slot: *mut u8) {}
 
 impl<T, I> Peekable<I> where I: Iterator<Item = T> {
+    /// Keep `value`, what `iter.next()` gave, in the empty slot.
+    fn hold(&mut self, value: Option<T>) {
+        if self.slot as usize == 0 {
+            self.size = mem::size_of::<Option<T>>()
+            self.align = mem::align_of::<Option<T>>()
+            self.slot = alloc::alloc(self.size, self.align)
+            self.release = release_slot::<T>
+        }
+        unsafe {
+            ptr::write(self.slot as *mut Option<T>, value)
+        }
+        self.full = true
+    }
     /// The slot, holding the next value.
     fn ahead(&mut self) -> *mut Option<T> {
         if !self.full {
-            if self.slot as usize == 0 {
-                self.size = mem::size_of::<Option<T>>()
-                self.align = mem::align_of::<Option<T>>()
-                self.slot = alloc::alloc(self.size, self.align)
-                self.release = release_slot::<T>
-            }
-            unsafe {
-                ptr::write(self.slot as *mut Option<T>, self.iter.next())
-            }
-            self.full = true
+            let value = self.iter.next()
+            self.hold(value)
         }
         (return self.slot as *mut Option<T>)
     }
@@ -2237,6 +2242,19 @@ impl<T, I> IntoVec<T> for Peekable<I> where I: Iterator<Item = T> {
     fn into_vec(self) -> Vec<T> {
         let mut iter = self
         iter.drain_all()
+    }
+}
+
+impl<T, I> Clone for Peekable<I> where I: Iterator<Item = T> + Clone, T: Clone {
+    fn clone(&self) -> Peekable<I> {
+        let mut copy = self.iter.clone().peekable()
+        if self.full {
+            let ahead = unsafe {
+                (*(self.slot as *const Option<T>)).clone()
+            }
+            copy.hold(ahead)
+        }
+        copy
     }
 }
 

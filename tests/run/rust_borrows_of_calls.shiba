@@ -1,0 +1,115 @@
+//! exit: 0
+//! stdout: 3 4 y
+//! stdout: ["b", "e"]
+//! stdout: Some("b")
+//! stdout: [1, 2, 9, 9]
+//! stdout: ["a"]
+//! stdout: ["b"]
+//! stdout: 1 2
+//! stdout: Break("stop") Continue(())
+
+// Borrows a coarser check ties to more than Rust does.
+use std::ops::ControlFlow
+
+struct Part {
+    body: fn() -> i32
+    names: &'static [&'static str]
+}
+
+fn any() -> i32 {
+    3
+}
+
+const PARTS: &[Part] = &[
+    Part { body: any, names: &[] },
+    Part { body: fn() { 4 }, names: &["y"] },
+]
+
+/// The result holds the text's words, not the name they are compared with.
+fn second_words(name: &str, text: &'static str) -> Vec<&'static str> {
+    let wanted = format("{name}.1")
+    text.lines().filter_map(
+        fn(line) {
+            let words: Vec<&str> = line.split_whitespace().collect()
+            (words.len() > 1 && words[0] == wanted).then(fn() { words[1] })
+        },
+    ).collect()
+}
+
+fn contains(all: &[u8], part: &[u8]) -> bool {
+    all.windows(part.len()).any(fn(window) { window == part })
+}
+
+fn push(all: &mut Vec<u8>) {
+    all.push(9)
+}
+
+trait Dialect {
+    fn read(&self, parser: &mut Parser) -> i32
+}
+
+struct Plain {}
+
+impl Dialect for Plain {
+    fn read(&self, parser: &mut Parser) -> i32 {
+        parser.at += 1
+        parser.at
+    }
+}
+
+struct Parser<'a> {
+    dialect: &'a dyn Dialect
+    at: i32
+}
+
+impl Parser {
+    /// `dialect` is read before `self` is lent out.
+    fn read(&mut self) -> i32 {
+        self.dialect.read(self)
+    }
+}
+
+fn visit(words: &[&'static str]) -> ControlFlow<&'static str> {
+    for word in words {
+        check(word)?
+    }
+    ControlFlow::Continue(())
+}
+
+fn check(word: &'static str) -> ControlFlow<&'static str> {
+    if word == "stop" {
+        return ControlFlow::Break(word)
+    }
+    ControlFlow::Continue(())
+}
+
+fn main() {
+    println("{} {} {}", (PARTS[0].body)(), (PARTS[1].body)(), PARTS[1].names[0])
+    println("{:?}", second_words("a", "a.1 b\nc d\na.1 e"))
+
+    let mut bytes: Vec<u8> = vec![1, 2]
+    let buffer = &mut bytes
+    // The closure reads through `buffer`; it does not take it.
+    let found = ["a", "b"].iter().find(fn(name) { !contains(buffer, name.as_bytes()) && **name == "b" })
+    println("{found:?}")
+    let mut twice = fn() { push(buffer) }
+    twice()
+    twice()
+    println("{bytes:?}")
+
+    let words = vec![String::from("a"), String::from("b")]
+    let mut todo: Vec<&String> = words.iter().collect()
+    while !todo.is_empty() {
+        let ids: Vec<&str> = todo.iter().map(fn(word) { word.as_str() }).collect()
+        let (wave, rest): (Vec<&String>, Vec<&String>) = todo.iter().partition(
+            fn(word) { ids[0] == word.as_str() },
+        )
+        todo = rest
+        println("{wave:?}")
+    }
+
+    let plain = Plain {}
+    let mut parser = Parser { dialect: &plain, at: 0 }
+    println("{} {}", parser.read(), parser.read())
+    println("{:?} {:?}", visit(&["go", "stop", "x"]), visit(&["go"]))
+}

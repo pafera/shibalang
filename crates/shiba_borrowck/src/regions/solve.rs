@@ -6,7 +6,7 @@ use shiba_hir::DefId;
 use shiba_sir::{Body, Local};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{Ty, TyKind};
+use shiba_types::{GenericArg, Region, Ty, TyKind};
 
 use super::closure::{closure_build, local_ty};
 use super::ty::{map, vars_of, Site, Summaries};
@@ -114,7 +114,12 @@ pub(crate) fn solve(
             }
         }
     }
+    let mut shows = FxHashMap::default();
+    let shown: Vec<bool> = (build.locals.iter())
+        .map(|&ty| shows_borrows(ctxt, ty, &mut shows))
+        .collect();
     let mut out = Solved {
+        holds: Vec::new(),
         live: body
             .blocks
             .iter()
@@ -124,6 +129,9 @@ pub(crate) fn solve(
         errors: Vec::new(),
         gaps: std::mem::take(&mut build.gaps),
     };
+    // The loans whose holders are known, and those holders.
+    let mut judged = BitSet::new(loans.len());
+    let mut held: Vec<(Local, u32)> = Vec::new();
     let mut origins: Vec<(Location, u32)> = build.loans.iter().map(|(&l, &r)| (l, r)).collect();
     origins.sort_unstable();
     for (origin, region) in origins {
@@ -149,6 +157,10 @@ pub(crate) fn solve(
         let mut holding = FxHashSet::default();
         for (to, _) in &reached {
             holding.extend(holders.get(to).into_iter().flatten().copied());
+        }
+        if !escapes {
+            judged.insert(index);
+            held.extend(holding.iter().map(|&local| (local, index)));
         }
         let mut stack = vec![Location {
             block: origin.block,
@@ -177,10 +189,87 @@ pub(crate) fn solve(
             }
         }
     }
+    let mut any = BitSet::new(loans.len());
+    for index in (0..loans.len() as u32).filter(|&index| !judged.contains(index)) {
+        any.insert(index);
+    }
+    out.holds = (shown.iter())
+        .map(|shown| shown.then(|| any.clone()))
+        .collect();
+    for (local, index) in held {
+        if let Some(holds) = &mut out.holds[local.index()] {
+            holds.insert(index);
+        }
+    }
     errors.sort_by_key(|e| e.0.lo);
     errors.dedup_by_key(|e| e.0.lo);
     out.errors = errors;
     out
+}
+
+/// Whether every borrow a value of `ty` can hold is in a region `ty` names:
+/// it has no trait object, closure or opaque type, whose borrows only the
+/// dataflow follows. `adts` has the answers for the types it is made of.
+fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty, adts: &mut FxHashMap<DefId, bool>) -> bool {
+    let tcx = ctxt.tcx();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        match tcx.kind_ref(ty) {
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Unit
+            | TyKind::Never
+            | TyKind::Const(_)
+            | TyKind::Slice(_)
+            | TyKind::Array(..)
+            | TyKind::Tuple(_) => {}
+            TyKind::Ref(Region::Infer(_), ..) => {}
+            TyKind::Adt(id, substs) => {
+                let named = |arg: &GenericArg| !matches!(arg, GenericArg::Region(region) if !matches!(region, Region::Infer(_)));
+                if !substs.0.iter().all(named) || !fields_show(ctxt, *id, adts) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    true
+}
+
+/// Whether no field of the type `def`, at any depth, hides a borrow its type
+/// does not name: a closure behind a `dyn`.
+fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId, adts: &mut FxHashMap<DefId, bool>) -> bool {
+    if let Some(&known) = adts.get(&def) {
+        return known;
+    }
+    // A type within itself hides nothing more.
+    adts.insert(def, true);
+    let tcx = ctxt.tcx();
+    let mut stack: Vec<Ty> = match ctxt.adt_def(def) {
+        Some(adt) => (adt.variants.iter())
+            .flat_map(|variant| variant.fields.iter().map(|field| field.ty))
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut shows = true;
+    while let Some(ty) = stack.pop() {
+        shows &= match tcx.kind_ref(ty) {
+            TyKind::Dyn(..) | TyKind::Opaque(..) | TyKind::Closure(..) => false,
+            TyKind::Adt(inner, _) => fields_show(ctxt, *inner, adts),
+            _ => true,
+        };
+        if !shows {
+            break;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    adts.insert(def, shows);
+    shows
 }
 
 fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {

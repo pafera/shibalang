@@ -1397,6 +1397,22 @@ impl LoanChecker<'_, '_> {
         !crate::places::is_env(self.body, local) && self.box_derefs_only(&loan.place)
     }
 
+    /// Whether `local` is a temporary of a `const`'s or `static`'s initializer:
+    /// its value is worked out at compile time and kept beside the item's,
+    /// whatever made it (`&[P { f: fn() { 4 } }]`).
+    fn constant_part(&self, local: Local) -> bool {
+        let item = self.owner.map(|def| self.ctxt.pkg().def(def).kind);
+        let decl = self.body.local(local);
+        self.closure.is_none()
+            && matches!(
+                item,
+                Some(DefKind::Const | DefKind::AssocConst | DefKind::Static)
+            )
+            && decl.name.is_none()
+            && !crate::drops::needs_drop(self.ctxt, decl.ty)
+            && shiba_typeck::frozen(self.ctxt, decl.ty)
+    }
+
     /// A borrow of a local returned from the body outlives the local.
     pub(super) fn returned(&mut self, loc: Location) {
         let state = self.after(loc);
@@ -1429,7 +1445,9 @@ impl LoanChecker<'_, '_> {
             }
             // A promoted constant lives for `'static`, so a shared
             // borrow of it may be returned. Rust never promotes a `&mut`.
-            if !loan.mutable && self.promoted(loan.place.local) {
+            if !loan.mutable
+                && (self.promoted(loan.place.local) || self.constant_part(loan.place.local))
+            {
                 continue;
             }
             self.reported.push(index);

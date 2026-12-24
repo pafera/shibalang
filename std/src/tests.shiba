@@ -8375,3 +8375,34 @@ fn cells_give_their_value_away() {
         },
     ).join().unwrap()
 }
+
+#[test]
+fn a_peekable_copies_what_it_read_ahead() {
+    let mut chars = "abc".chars().peekable()
+    let fresh = chars.clone()
+    chars.peek()
+    let mut ahead = chars.clone()
+    chars.next()
+    assert_eq(ahead.next(), Some('a'))
+    assert_eq(ahead.collect::<String>(), "bc")
+    assert_eq(chars.collect::<String>(), "bc")
+    assert_eq(fresh.collect::<String>(), "abc")
+}
+
+#[test]
+fn chars_show_the_text_that_is_left() {
+    let mut chars = "aébc".chars()
+    chars.next()
+    chars.next_back()
+    assert_eq(chars.as_str(), "éb")
+}
+
+#[test]
+fn an_option_of_a_result_turns_around() {
+    let good: Option<Result<i32, String>> = Some(Ok(1))
+    assert_eq(good.transpose(), Ok(Some(1)))
+    let bad: Option<Result<i32, String>> = Some(Err(String::from("no")))
+    assert_eq(bad.transpose(), Err(String::from("no")))
+    let none: Option<Result<i32, String>> = None
+    assert_eq(none.transpose(), Ok(None))
+}

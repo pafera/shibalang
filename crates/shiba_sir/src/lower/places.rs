@@ -85,6 +85,7 @@ impl Lowerer<'_, '_> {
             &|expr| self.results.expr(HirId::new(self.hir_owner, expr.id)),
             &|res| match res {
                 Res::Local(id) => Some(*id),
+                Res::SelfValue => self.hir.local_named(Symbol::intern("self")),
                 _ => None,
             },
         )?;

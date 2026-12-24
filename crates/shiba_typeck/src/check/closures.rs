@@ -300,6 +300,8 @@ impl Checker<'_, '_> {
     /// on a place rooted at one of `captured`.
     pub(super) fn writes_capture(&self, expr: &HirExpr, captured: &[LocalId]) -> bool {
         let place = match &expr.kind {
+            // `f(r)` writes through the `&mut` it hands on.
+            _ if self.reborrow_of(expr) == Some(Mutability::Mut) => expr,
             ExprKind::Assign(_, lhs, _) => lhs,
             ExprKind::Ref(Mutability::Mut, inner) => inner,
             // A `&mut` cast to a raw pointer reborrows uniquely.
@@ -321,6 +323,20 @@ impl Checker<'_, '_> {
             && self
                 .place_root(place)
                 .is_some_and(|root| captured.contains(&root))
+    }
+
+    /// The kind of borrow `expr`, a `&mut` place used as a value, is handed
+    /// on as: a coercion or a known reference type reborrows it, not moves.
+    pub(super) fn reborrow_of(&self, expr: &HirExpr) -> Option<Mutability> {
+        let key = self.hir(expr.id);
+        let from = *self.results.ref_coerced_from.get(&key)?;
+        if !self.is_mut_ref(from) || self.place_root(expr).is_none() {
+            return None;
+        }
+        match self.tcx().kind(self.infcx.resolve(self.results.expr(key)?)) {
+            TyKind::Ref(_, mutability, _) => Some(mutability),
+            _ => None,
+        }
     }
 
     /// Whether `call` is a method taking `&mut self`.
@@ -554,6 +570,9 @@ impl Checker<'_, '_> {
         let value = |expr: &HirExpr| self.consumes(expr, captured, true);
         let place = |expr: &HirExpr| self.consumes(expr, captured, false);
         let block = |block: &HirBlock| self.consumes_block(block, captured);
+        if moving && self.reborrow_of(expr).is_some() {
+            return place(expr);
+        }
         match &expr.kind {
             ExprKind::Res(res, _) => self.res_local(res).is_some_and(|id| {
                 moving && captured.contains(&id) && !self.copies(self.results.local(id))
@@ -1074,8 +1093,32 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Record a use of what the reference `expr` points to.
+    fn referent_uses(&self, expr: &HirExpr, ctx: Ctx, cx: &mut CaptureCx<'_>) {
+        if let Some((mut place, mut tys)) = self.expr_capture_path(expr) {
+            let ty = self.infcx.resolve(*tys.last().unwrap());
+            if let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
+                tys.push(pointee);
+                place.projs.push(CaptureProj::Deref);
+                self.note_use(place, tys, ctx, cx);
+                return;
+            }
+        }
+        self.expr_uses(expr, ctx, cx);
+    }
+
     /// Record the captured places `expr` uses, `ctx` saying how its value is.
     pub(super) fn expr_uses(&self, expr: &HirExpr, ctx: Ctx, cx: &mut CaptureCx<'_>) {
+        let handed_on = self.reborrow_of(expr).filter(|_| ctx == Ctx::Value);
+        if let Some(mutability) = handed_on {
+            let ctx = if mutability.is_mut() {
+                Ctx::Write
+            } else {
+                Ctx::Read
+            };
+            self.referent_uses(expr, ctx, cx);
+            return;
+        }
         if let Some((place, tys)) = self.expr_capture_path(expr) {
             self.note_use(place, tys, ctx, cx);
             return;
@@ -1113,19 +1156,7 @@ impl Checker<'_, '_> {
                 } else {
                     Ctx::Read
                 };
-                match self.expr_capture_path(inner) {
-                    Some((mut place, mut tys)) => {
-                        let ty = self.infcx.resolve(*tys.last().unwrap());
-                        if let TyKind::Ref(_, _, pointee) = self.tcx().kind(ty) {
-                            tys.push(pointee);
-                            place.projs.push(CaptureProj::Deref);
-                            self.note_use(place, tys, ctx, cx);
-                        } else {
-                            self.expr_uses(inner, ctx, cx);
-                        }
-                    }
-                    None => self.expr_uses(inner, ctx, cx),
-                }
+                self.referent_uses(inner, ctx, cx);
             }
             ExprKind::Unary(_, inner) | ExprKind::Try(inner) | ExprKind::Cast(inner, _) => {
                 self.expr_uses(inner, Ctx::Value, cx);

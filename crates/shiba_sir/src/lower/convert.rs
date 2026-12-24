@@ -19,11 +19,7 @@ impl Lowerer<'_, '_> {
         let is_result = self.tcx().def_name(source).as_str() == "Result";
         // `ControlFlow` is declared `Continue`, `Break`.
         let is_flow = self.ctxt.is_lang(source, "ControlFlow");
-        let (ok, bad) = if is_result || is_flow {
-            (0, 1)
-        } else {
-            (1, 0)
-        };
+        let (ok, bad) = if is_result || is_flow { (0, 1) } else { (1, 0) };
         let value = self.expr(inner);
         let local = self.store(value, inner_ty);
         let place = Place::new(local);
@@ -57,7 +53,7 @@ impl Lowerer<'_, '_> {
         {
             // Identity: the error is the function's own type.
             self.read(place.downcast(1).field(0))
-        } else if let (true, Some((target_adt, target_substs))) = (is_flow, target) {
+        } else if let (true, Some((target_adt, target_substs))) = (is_flow, target.clone()) {
             let payload = self.read(place.downcast(1).field(0));
             let result = self.temp(ret);
             let aggregate = AggKind::Adt(target_adt, 1, target_substs);
