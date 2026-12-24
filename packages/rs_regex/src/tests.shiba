@@ -1,0 +1,54 @@
+use pkg::Captures
+use pkg::Regex
+use pkg::RegexBuilder
+
+#[test]
+fn matches_lend_the_text() {
+    let words = Regex::new(r"(?P<first>\w)(\w*)").unwrap()
+    let text = String::from("ab c déf")
+    let all: Vec<&str> = words.find_iter(&text).map(fn(m) { m.as_str() }).collect()
+    assert(all == vec!["ab", "c", "déf"])
+    let last = words.captures_iter(&text).last().unwrap()
+    assert(&last["first"] == "d" && &last[2] == "éf" && last.len() == 3)
+    assert(last.get(0).unwrap().range() == (5..9) && last.name("none").is_none())
+    assert(words.capture_names().collect::<Vec<Option<String>>>()[1] == Some(String::from("first")))
+    assert(words.find_at(&text, 3).unwrap().start() == 3 && !words.is_match(" ."))
+    assert(Regex::new("(a").is_err())
+}
+
+#[test]
+fn text_is_replaced_by_a_template_or_a_closure() {
+    let pair = Regex::new(r"(?<k>\w+)=(\w+)").unwrap()
+    let text = "a=1 b=2 c=3"
+    assert_eq(pair.replace_all(text, "$2:${k}$$").as_ref(), "1:a$ 2:b$ 3:c$")
+    assert_eq(pair.replace(text, "$2x").as_ref(), " b=2 c=3")
+    assert_eq(pair.replacen(text, 2, "-").as_ref(), "- - c=3")
+    let upper = pair.replace_all(text, fn(groups: &Captures) { groups[2].repeat(2) })
+    assert_eq(upper.as_ref(), "11 22 33")
+    assert(
+        match pair.replace_all("none", "") {
+            std::borrow::Cow::Borrowed(_) => {
+                true
+            }
+            _ => {
+                false
+            }
+        },
+    )
+    assert_eq(
+        Regex::new(r"\x1b\[[0-9;]*m").unwrap().replace_all("\u{1b}[31mred\u{1b}[0m", "").as_ref(),
+        "red",
+    )
+}
+
+#[test]
+fn text_is_split_and_flags_apply() {
+    let comma = Regex::new(r"\s*,\s*").unwrap()
+    assert(comma.split("a , b,,c").collect::<Vec<&str>>() == vec!["a", "b", "", "c"])
+    assert(comma.splitn("a , b,,c", 2).collect::<Vec<&str>>() == vec!["a", "b,,c"])
+    let regex = RegexBuilder::new("^a.b$").case_insensitive(true).multi_line(
+        true,
+    ).dot_matches_new_line(true).build().unwrap()
+    assert(regex.is_match("x\nA\nB\ny") && regex.as_str() == "^a.b$")
+    assert(Regex::new(&pkg::escape("a.b*")).unwrap().is_match("a.b*"))
+}

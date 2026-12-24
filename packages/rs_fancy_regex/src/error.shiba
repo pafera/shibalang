@@ -1,0 +1,40 @@
+//! What can go wrong.
+/// Why a search gave up.
+use std::fmt::Formatter
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeError {
+    /// It went back more often than the pattern's limit.
+    BacktrackLimitExceeded
+}
+
+/// A pattern that is not valid, or a search that gave up.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// Where in the pattern, in characters, and what is wrong there.
+    ParseError(usize, String)
+    /// The pattern is not valid, or is too large.
+    CompileError(String)
+    RuntimeError(RuntimeError)
+}
+
+impl Error {
+    pub(package) fn parse(at: usize, message: &str) -> Error {
+        Error::ParseError(at, String::from(message))
+    }
+}
+
+impl Display for Error {
+    fn fmt(&self, formatter: &mut Formatter) {
+        let text = match self {
+            Error::ParseError(at, message) => format("Parsing error at position {at}: {message}")
+            Error::CompileError(message) => format("Error compiling regex: {message}")
+            Error::RuntimeError(_) => {
+                "Error executing regex: Max limit for backtracking count exceeded"
+            }
+        }
+        formatter.write_str(&text)
+    }
+}
+
+impl std::error::Error for Error {}

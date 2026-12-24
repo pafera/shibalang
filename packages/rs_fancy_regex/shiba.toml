@@ -1,0 +1,9 @@
+[package]
+name = "rs_fancy_regex"
+version = "0.1.0"
+description = "regular expressions with look-around, with the API of the Rust crate fancy-regex, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+regex = { path = "../regex" }
+rs_regex = { path = "../rs_regex" }

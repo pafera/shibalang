@@ -1,0 +1,597 @@
+//! From a pattern to a tree.
+use std::collections::HashMap
+
+use error::Error
+
+/// How deep groups may nest.
+const MAX_DEPTH: usize = 250
+
+/// The greatest count in `{m,n}`.
+const MAX_COUNT: usize = 1000
+
+/// A place that is checked and takes up no text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(package) enum Place {
+    Start
+    End
+    /// `\Z`: the end, or before the newlines there.
+    EndOrNewline
+    LineStart
+    LineEnd
+    Word
+    NotWord
+}
+
+#[derive(Debug, Clone)]
+pub(package) enum Node {
+    Empty
+    Literal(char)
+    /// One character that the set of this number has.
+    Set(usize)
+    /// One character; a newline only for `true`.
+    Any(bool)
+    At(Place)
+    Group(Box<Node>, usize)
+    All(Vec<Node>)
+    Either(Vec<Node>)
+    Repeat {
+        node: Box<Node>
+        least: usize
+        most: Option<usize>
+        greedy: bool
+    }
+    /// What it matches is not tried another way.
+    Atomic(Box<Node>)
+    Look {
+        node: Box<Node>
+        behind: bool
+        not: bool
+    }
+    /// The text of a group again; in either case for `true`.
+    Again(usize, bool)
+    /// `\K`: the match starts here.
+    Keep
+}
+
+/// A parsed pattern.
+#[derive(Debug)]
+pub(package) struct Tree {
+    pub(package) node: Node
+    /// The source of each set, for the package `regex`.
+    pub(package) sets: Vec<String>
+    pub(package) names: Vec<(String, usize)>
+    /// How many groups there are, the whole match included.
+    pub(package) groups: usize
+    /// Whether it needs more than the package `regex` has.
+    pub(package) fancy: bool
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Flags {
+    ignore_case: bool
+    lines: bool
+    dot_newline: bool
+    spaced: bool
+    swap_greed: bool
+}
+
+struct Parser {
+    chars: Vec<char>
+    at: usize
+    flags: Flags
+    sets: Vec<String>
+    known: HashMap<String, usize>
+    names: Vec<(String, usize)>
+    groups: usize
+    /// The greatest group a back-reference names.
+    referred: usize
+    fancy: bool
+}
+
+pub(package) fn parse(pattern: &str) -> Result<Tree, Error> {
+    let mut parser = Parser {
+        chars: pattern.chars().collect(),
+        at: 0,
+        flags: Flags {
+            ignore_case: false,
+            lines: false,
+            dot_newline: false,
+            spaced: false,
+            swap_greed: false,
+        },
+        sets: Vec::new(),
+        known: HashMap::new(),
+        names: Vec::new(),
+        groups: 1,
+        referred: 0,
+        fancy: false,
+    }
+    let node = parser.either(0)?
+    if parser.at < parser.chars.len() {
+        return Err(parser.wrong("unopened group"))
+    }
+    if parser.referred >= parser.groups {
+        return Err(parser.wrong("a back-reference to a group there is none of"))
+    }
+    Ok(
+        Tree {
+            node,
+            sets: parser.sets,
+            names: parser.names,
+            groups: parser.groups,
+            fancy: parser.fancy,
+        },
+    )
+}
+
+impl Parser {
+    fn wrong(&self, message: &str) -> Error {
+        Error::parse(self.at, message)
+    }
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+    fn eat(&mut self, text: &str) -> bool {
+        let mut at = self.at
+        for c in text.chars() {
+            if self.chars.get(at) != Some(&c) {
+                return false
+            }
+            at += 1
+        }
+        self.at = at
+        true
+    }
+    /// Alternatives, up to `)` or the end. Flags set here end with it.
+    fn either(&mut self, depth: usize) -> Result<Node, Error> {
+        if depth > MAX_DEPTH {
+            return Err(self.wrong("nested too deep"))
+        }
+        let flags = self.flags
+        let mut arms: Vec<Node> = Vec::new()
+        loop {
+            arms.push(self.all(depth)?)
+            if !self.eat("|") {
+                break
+            }
+        }
+        self.flags = flags
+        Ok(
+            if arms.len() == 1 {
+                arms.pop().unwrap()
+            } else {
+                Node::Either(arms)
+            },
+        )
+    }
+    /// With `(?x)`, go past space and comments.
+    fn skip(&mut self) {
+        while self.flags.spaced {
+            match self.peek() {
+                Some('#') => {
+                    while self.peek().is_some_and(fn(c) { c != '\n' }) {
+                        self.at += 1
+                    }
+                }
+                Some(c) if c.is_whitespace() => self.at += 1
+                _ => return
+            }
+        }
+    }
+    fn all(&mut self, depth: usize) -> Result<Node, Error> {
+        let mut items: Vec<Node> = Vec::new()
+        loop {
+            self.skip()
+            if let None | Some('|') | Some(')') = self.peek() {
+                break
+            }
+            let node = self.one(depth)?
+            items.push(self.repeated(node)?)
+        }
+        Ok(
+            match items.len() {
+                0 => Node::Empty
+                1 => items.pop().unwrap()
+                _ => Node::All(items)
+            },
+        )
+    }
+    /// `node` with the counts that follow it.
+    fn repeated(&mut self, node: Node) -> Result<Node, Error> {
+        let mut node = node
+        loop {
+            self.skip()
+            let from = self.at
+            let (least, most) = if self.eat("*") {
+                (0, None)
+            } else if self.eat("+") {
+                (1, None)
+            } else if self.eat("?") {
+                (0, Some(1))
+            } else if self.eat("{") {
+                let Some(counts) = self.counts()? else {
+                    self.at = from
+                    return Ok(node)
+                }
+                counts
+            } else {
+                return Ok(node)
+            }
+            let possessive = self.eat("+")
+            self.fancy = self.fancy || possessive
+            let lazy = !possessive && self.eat("?")
+            let again = Node::Repeat {
+                node: Box::new(node),
+                least,
+                most,
+                greedy: possessive || lazy == self.flags.swap_greed,
+            }
+            node = if possessive {
+                Node::Atomic(Box::new(again))
+            } else {
+                again
+            }
+        }
+    }
+    /// `m}`, `m,}`, `,n}` or `m,n}`; `None` when it is not one, and `{` is text.
+    fn counts(&mut self) -> Result<Option<(usize, Option<usize>)>, Error> {
+        let first = self.number()?
+        let (least, most) = if self.eat(",") {
+            let second = self.number()?
+            if first.is_none() && second.is_none() {
+                return Ok(None)
+            }
+            (first.unwrap_or(0), second)
+        } else {
+            let Some(count) = first else {
+                return Ok(None)
+            }
+            (count, Some(count))
+        }
+        if !self.eat("}") {
+            return Ok(None)
+        }
+        if most.is_some_and(fn(most) { most < least }) {
+            return Err(self.wrong("the counts of a repeat are the wrong way round"))
+        }
+        Ok(Some((least, most)))
+    }
+    fn number(&mut self) -> Result<Option<usize>, Error> {
+        let mut out: Option<usize> = None
+        while let Some(digit) = self.peek().and_then(fn(c) { c.to_digit(10) }) {
+            let next = out.unwrap_or(0) * 10 + digit as usize
+            if next > MAX_COUNT {
+                return Err(self.wrong("a number that is too large"))
+            }
+            out = Some(next)
+            self.at += 1
+        }
+        Ok(out)
+    }
+    fn set(&mut self, source: String) -> Node {
+        // Under `(?x)` a set may hold space that is not in it.
+        let source = if self.flags.spaced && source.starts_with("[") {
+            format("(?x:{source})")
+        } else {
+            source
+        }
+        let source = if self.flags.ignore_case {
+            format("(?i:{source})")
+        } else {
+            source
+        }
+        let index = match self.sets.iter().position(fn(old) { *old == source }) {
+            Some(index) => index
+            None => {
+                self.sets.push(source)
+                self.sets.len() - 1
+            }
+        }
+        Node::Set(index)
+    }
+    fn literal(&mut self, c: char) -> Node {
+        if self.flags.ignore_case && c.is_alphabetic() {
+            return self.set(String::from(c))
+        }
+        Node::Literal(c)
+    }
+    fn one(&mut self, depth: usize) -> Result<Node, Error> {
+        let Some(c) = self.peek() else {
+            return Err(self.wrong("the pattern ends too soon"))
+        }
+        match c {
+            '(' => self.group(depth)
+            '[' => {
+                let source = self.class()?
+                Ok(self.set(source))
+            }
+            '\\' => self.escape()
+            '*' | '+' | '?' => Err(self.wrong("nothing to repeat"))
+            _ => {
+                self.at += 1
+                Ok(
+                    match c {
+                        '.' => Node::Any(self.flags.dot_newline)
+                        '^' => Node::At(
+                            if self.flags.lines {
+                                Place::LineStart
+                            } else {
+                                Place::Start
+                            },
+                        )
+                        '$' => Node::At(
+                            if self.flags.lines {
+                                Place::LineEnd
+                            } else {
+                                Place::End
+                            },
+                        )
+                        _ => self.literal(c)
+                    },
+                )
+            }
+        }
+    }
+    /// The source of a `[..]`, which `regex` reads.
+    fn class(&mut self) -> Result<String, Error> {
+        let mut out = String::new()
+        let mut open = 0usize
+        // A `]` right after `[` or `[^` is one of the set.
+        let mut first = false
+        loop {
+            let Some(c) = self.peek() else {
+                return Err(self.wrong("a set without its `]`"))
+            }
+            self.at += 1
+            out.push(c)
+            match c {
+                '\\' => {
+                    let Some(next) = self.peek() else {
+                        return Err(self.wrong("a set without its `]`"))
+                    }
+                    out.push(next)
+                    self.at += 1
+                    first = false
+                }
+                '[' if self.eat(":") => {
+                    out.push(':')
+                    while !self.eat(":]") {
+                        let Some(c) = self.peek() else {
+                            return Err(self.wrong("a set without its `]`"))
+                        }
+                        out.push(c)
+                        self.at += 1
+                    }
+                    out.push_str(":]")
+                    first = false
+                }
+                '[' => {
+                    open += 1
+                    if self.eat("^") {
+                        out.push('^')
+                    }
+                    first = true
+                }
+                ']' if !first => {
+                    open -= 1
+                    if open == 0 {
+                        return Ok(out)
+                    }
+                }
+                _ => first = false
+            }
+        }
+    }
+    /// `name` and then `end`.
+    fn name(&mut self, end: &str) -> Result<String, Error> {
+        let mut out = String::new()
+        while !self.eat(end) {
+            match self.peek() {
+                Some(c) if c.is_alphanumeric() || c == '_' => out.push(c)
+                _ => return Err(self.wrong("invalid group name"))
+            }
+            self.at += 1
+        }
+        if out.is_empty() {
+            return Err(self.wrong("invalid group name"))
+        }
+        Ok(out)
+    }
+    fn group(&mut self, depth: usize) -> Result<Node, Error> {
+        self.at += 1
+        if self.eat("?#") {
+            while !self.eat(")") {
+                if self.peek().is_none() {
+                    return Err(self.wrong("unclosed group"))
+                }
+                self.at += 1
+            }
+            self.fancy = true
+            return Ok(Node::Empty)
+        }
+        let look = [
+            ("?=", false, false),
+            ("?!", false, true),
+            ("?<=", true, false),
+            ("?<!", true, true),
+        ]
+        for (text, behind, not) in look {
+            if self.eat(text) {
+                self.fancy = true
+                let node = Box::new(self.inside(depth)?)
+                return Ok(
+                    Node::Look {
+                        node,
+                        behind,
+                        not,
+                    },
+                )
+            }
+        }
+        if self.eat("?>") {
+            self.fancy = true
+            return Ok(Node::Atomic(Box::new(self.inside(depth)?)))
+        }
+        if self.eat("?:") {
+            return self.inside(depth)
+        }
+        if self.eat("?P=") {
+            let name = self.name(")")?
+            return self.again(&name)
+        }
+        let mut name: Option<String> = None
+        if self.eat("?P<") || self.eat("?<") {
+            name = Some(self.name(">")?)
+        } else if self.eat("?") {
+            return self.flagged(depth)
+        }
+        let index = self.groups
+        self.groups += 1
+        if let Some(name) = name {
+            if self.known.insert(name.clone(), index).is_some() {
+                return Err(self.wrong(&format("two groups named {name}")))
+            }
+            self.names.push((name, index))
+        }
+        Ok(Node::Group(Box::new(self.inside(depth)?), index))
+    }
+    /// The rest of a group, and its `)`.
+    fn inside(&mut self, depth: usize) -> Result<Node, Error> {
+        let node = self.either(depth + 1)?
+        if !self.eat(")") {
+            return Err(self.wrong("unclosed group"))
+        }
+        Ok(node)
+    }
+    /// `flags)` for what follows, or `flags:..)`.
+    fn flagged(&mut self, depth: usize) -> Result<Node, Error> {
+        let before = self.flags
+        let mut on = true
+        loop {
+            let c = self.peek()
+            self.at += 1
+            match c {
+                Some('i') => self.flags.ignore_case = on
+                Some('m') => self.flags.lines = on
+                Some('s') => self.flags.dot_newline = on
+                Some('x') => self.flags.spaced = on
+                Some('U') => {
+                    self.flags.swap_greed = on
+                    self.fancy = true
+                }
+                Some('u') if on => {}
+                Some('-') if on => on = false
+                Some(')') => return Ok(Node::Empty)
+                Some(':') => {
+                    let node = self.inside(depth)?
+                    self.flags = before
+                    return Ok(node)
+                }
+                _ => {
+                    self.at -= 1
+                    return Err(self.wrong("a group of a kind that is not known"))
+                }
+            }
+        }
+    }
+    fn again(&mut self, name: &str) -> Result<Node, Error> {
+        self.fancy = true
+        let index = match name.parse::<usize>() {
+            Ok(index) => index
+            Err(_) => {
+                let Some(index) = self.known.get(name) else {
+                    return Err(self.wrong(&format("no group named {name} before this")))
+                }
+                *index
+            }
+        }
+        self.referred = self.referred.max(index)
+        Ok(Node::Again(index, self.flags.ignore_case))
+    }
+    fn escape(&mut self) -> Result<Node, Error> {
+        self.at += 1
+        let Some(c) = self.peek() else {
+            return Err(self.wrong("a `\\` at the end"))
+        }
+        self.at += 1
+        // Escapes only this package knows.
+        self.fancy = self.fancy || "hHZKe123456789".contains(c)
+        let code = match c {
+            'd' | 'D' | 'w' | 'W' | 's' | 'S' => return Ok(self.set(format("\\{c}")))
+            'h' => return Ok(self.set("[0-9A-Fa-f]"))
+            'H' => return Ok(self.set("[^0-9A-Fa-f]"))
+            'p' | 'P' => {
+                let mut source = format("\\{c}")
+                let braced = self.peek() == Some('{')
+                loop {
+                    let Some(c) = self.peek() else {
+                        return Err(self.wrong("a property without its name"))
+                    }
+                    source.push(c)
+                    self.at += 1
+                    if !braced || c == '}' {
+                        return Ok(self.set(source))
+                    }
+                }
+            }
+            'b' => return Ok(Node::At(Place::Word))
+            'B' => return Ok(Node::At(Place::NotWord))
+            'A' => return Ok(Node::At(Place::Start))
+            'z' => return Ok(Node::At(Place::End))
+            'Z' => return Ok(Node::At(Place::EndOrNewline))
+            'K' => return Ok(Node::Keep)
+            'k' => {
+                let end = if self.eat("<") {
+                    ">"
+                } else if self.eat("'") {
+                    "'"
+                } else {
+                    return Err(self.wrong("invalid group name"))
+                }
+                let name = self.name(end)?
+                return self.again(&name)
+            }
+            '1'..='9' => {
+                self.at -= 1
+                let index = self.number()?.unwrap_or(0)
+                self.referred = self.referred.max(index)
+                return Ok(Node::Again(index, self.flags.ignore_case))
+            }
+            'n' => 10
+            't' => 9
+            'r' => 13
+            'f' => 12
+            'v' => 11
+            'a' => 7
+            'e' => 27
+            'x' => self.hex(2)?
+            'u' => self.hex(4)?
+            'U' => self.hex(8)?
+            '<' | '>' => return Err(self.wrong("unknown escape"))
+            c if c.is_ascii_punctuation() || c == ' ' => return Ok(Node::Literal(c))
+            _ => return Err(self.wrong(&format("unknown escape \\{c}")))
+        }
+        match char::from_u32(code) {
+            Some(c) => Ok(self.literal(c))
+            None => Err(self.wrong("a number that is no character"))
+        }
+    }
+    /// `count` hexadecimal digits, or any number in braces.
+    fn hex(&mut self, count: usize) -> Result<u32, Error> {
+        let braced = self.eat("{")
+        let mut out = 0u32
+        let mut digits = 0
+        while braced || digits < count {
+            if braced && digits > 0 && self.eat("}") {
+                break
+            }
+            match self.peek().and_then(fn(c) { c.to_digit(16) }) {
+                Some(digit) if out < 0x1000000 => out = out * 16 + digit
+                _ => return Err(self.wrong("invalid hexadecimal number"))
+            }
+            self.at += 1
+            digits += 1
+        }
+        Ok(out)
+    }
+}

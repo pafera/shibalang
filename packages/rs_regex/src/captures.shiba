@@ -1,0 +1,235 @@
+//! Matches and their groups.
+use std::borrow::Cow
+use std::convert::AsRef
+use std::ops::Index
+use std::ops::Range
+
+/// A part of the text that matched.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Match<'h> {
+    text: &'h str
+    start: usize
+    end: usize
+}
+
+impl<'h> Match<'h> {
+    /// The match from `start` to `end` of `text`; for `rs_fancy_regex`.
+    pub fn new(text: &'h str, start: usize, end: usize) -> Match<'h> {
+        Match {
+            text,
+            start,
+            end,
+        }
+    }
+    pub fn as_str(&self) -> &'h str {
+        &self.text[self.start..self.end]
+    }
+    pub fn start(&self) -> usize {
+        self.start
+    }
+    pub fn end(&self) -> usize {
+        self.end
+    }
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+}
+
+/// The groups of one match; group 0 is the whole of it.
+#[derive(Debug, Clone)]
+pub struct Captures<'h> {
+    text: &'h str
+    groups: Vec<Option<(usize, usize)>>
+    names: Vec<(String, usize)>
+}
+
+impl<'h> Captures<'h> {
+    /// Groups by their places in `text`; for `rs_fancy_regex`.
+    pub fn new(
+        text: &'h str,
+        groups: Vec<Option<(usize, usize)>>,
+        names: Vec<(String, usize)>,
+    ) -> Captures<'h> {
+        Captures {
+            text,
+            groups,
+            names,
+        }
+    }
+    /// Group `index`; `None` when it took no part.
+    pub fn get(&self, index: usize) -> Option<Match<'h>> {
+        let (start, end) = (*self.groups.get(index)?)?
+        Some(Match::new(self.text, start, end))
+    }
+    /// The group called `name`; `None` when it took no part.
+    pub fn name(&self, name: &str) -> Option<Match<'h>> {
+        let (_, index) = self.names.iter().find(fn(entry) { entry.0 == name })?
+        self.get(*index)
+    }
+    /// How many groups there are, the whole match included.
+    pub fn len(&self) -> usize {
+        self.groups.len()
+    }
+    /// Each group in turn.
+    pub fn iter(&self) -> std::vec::IntoIter<Option<Match<'h>>> {
+        let mut out: Vec<Option<Match<'h>>> = Vec::new()
+        for index in 0..self.groups.len() {
+            out.push(self.get(index))
+        }
+        out.into_iter()
+    }
+    /// `template` with `$1`, `$name` and `${name}` as groups and `$$` as `$`,
+    /// onto `out`. A group there is none of is empty.
+    pub fn expand(&self, template: &str, out: &mut String) {
+        let mut rest = template
+        while let Some(at) = rest.find("$") {
+            out.push_str(&rest[..at])
+            let after = &rest[at + 1..]
+            if after.starts_with("$") {
+                out.push('$')
+                rest = &after[1..]
+                continue
+            }
+            let (name, length) = if after.starts_with("{") {
+                match after.find("}") {
+                    Some(end) => (&after[1..end], end + 1)
+                    None => ("", 0)
+                }
+            } else {
+                let end = after.find(fn(c: char) { !(c.is_ascii_alphanumeric() || c == '_') })
+                let end = end.unwrap_or(after.len())
+                (&after[..end], end)
+            }
+            if length == 0 {
+                out.push('$')
+                rest = after
+                continue
+            }
+            let group = match name.parse::<usize>() {
+                Ok(index) => self.get(index)
+                Err(_) => self.name(name)
+            }
+            if let Some(group) = group {
+                out.push_str(group.as_str())
+            }
+            rest = &after[length..]
+        }
+        out.push_str(rest)
+    }
+}
+
+/// Panics when the group took no part.
+impl<'h> Index<usize> for Captures<'h> {
+    type Output = str
+    fn index(&self, index: usize) -> &str {
+        let Some(group) = self.get(index) else {
+            panic(&format("no group at index '{index}'"))
+        }
+        group.as_str()
+    }
+}
+
+/// Panics when there is no such group, or it took no part.
+impl<'h> Index<&str> for Captures<'h> {
+    type Output = str
+    fn index(&self, name: &str) -> &str {
+        let Some(group) = self.name(name) else {
+            panic(&format("no group named '{name}'"))
+        }
+        group.as_str()
+    }
+}
+
+/// The iterator of `find_iter`.
+pub struct Matches<'h> { all: std::vec::IntoIter<Match<'h>> }
+
+impl<'h> Matches<'h> {
+    pub(package) fn new(all: Vec<Match<'h>>) -> Matches<'h> {
+        Matches { all: all.into_iter() }
+    }
+}
+
+impl<'h> Iterator for Matches<'h> {
+    type Item = Match<'h>
+    fn next(&mut self) -> Option<Match<'h>> {
+        self.all.next()
+    }
+}
+
+/// The iterator of `captures_iter`.
+pub struct CaptureMatches<'h> { all: std::vec::IntoIter<Captures<'h>> }
+
+impl<'h> CaptureMatches<'h> {
+    pub(package) fn new(all: Vec<Captures<'h>>) -> CaptureMatches<'h> {
+        CaptureMatches { all: all.into_iter() }
+    }
+}
+
+impl<'h> Iterator for CaptureMatches<'h> {
+    type Item = Captures<'h>
+    fn next(&mut self) -> Option<Captures<'h>> {
+        self.all.next()
+    }
+}
+
+/// What takes the place of a match: a template, or a closure that is given
+/// its groups.
+pub trait Replacer {
+    fn replace_append(&mut self, groups: &Captures, out: &mut String)
+}
+
+impl Replacer for &str {
+    fn replace_append(&mut self, groups: &Captures, out: &mut String) {
+        groups.expand(*self, out)
+    }
+}
+
+impl Replacer for String {
+    fn replace_append(&mut self, groups: &Captures, out: &mut String) {
+        groups.expand(self, out)
+    }
+}
+
+impl Replacer for &String {
+    fn replace_append(&mut self, groups: &Captures, out: &mut String) {
+        groups.expand(*self, out)
+    }
+}
+
+impl<F, T> Replacer for F where F: FnMut(&Captures) -> T, T: AsRef<str> {
+    fn replace_append(&mut self, groups: &Captures, out: &mut String) {
+        out.push_str(self(groups).as_ref())
+    }
+}
+
+/// `text` with the first `limit` of `all` replaced, or every one for 0.
+pub fn replaced<'h, I, R>(text: &'h str, all: I, limit: usize, with: R) -> Cow<
+    'h,
+    str,
+> where I: Iterator<Item = Captures<'h>>, R: Replacer {
+    let mut with = with
+    let mut out = String::with_capacity(text.len())
+    let mut from = 0
+    for (done, groups) in all.enumerate() {
+        if limit > 0 && done >= limit {
+            break
+        }
+        let Some(whole) = groups.get(0) else {
+            continue
+        }
+        out.push_str(&text[from..whole.start()])
+        with.replace_append(&groups, &mut out)
+        from = whole.end()
+    }
+    if from == 0 && out.is_empty() {
+        return Cow::Borrowed(text)
+    }
+    out.push_str(&text[from..])
+    Cow::Owned(out)
+}
