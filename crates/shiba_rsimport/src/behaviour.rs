@@ -29,6 +29,8 @@ pub struct Asyncs {
     some: BTreeSet<(String, usize, bool)>,
     /// The others, with the names of the types they give, without `&`, `Box` and `Pin`.
     gives: BTreeMap<String, BTreeSet<String>>,
+    /// The same of the `async` ones.
+    waited: BTreeMap<String, BTreeSet<String>>,
     /// What each alias and each renamed import stands for.
     aliases: BTreeMap<String, BTreeSet<String>>,
     /// The type parameters of the `impl` or trait being read.
@@ -57,8 +59,24 @@ impl Asyncs {
 
     /// Whether what a function `name` gives may be awaited, though it is not `async`.
     pub fn may_give(&self, name: &str) -> bool {
+        self.futures || self.awaitable(self.gives.get(name))
+    }
+
+    /// The same, of only the project's own functions.
+    pub fn own_gives(&self, name: &str) -> bool {
+        let words = self.gives.get(name);
+        words.is_some() && self.futures || self.awaitable(words)
+    }
+
+    /// Whether what an `async` function `name` gives may be awaited too.
+    pub fn gives_more(&self, name: &str) -> bool {
+        let words = self.waited.get(name);
+        words.is_some() && self.futures || self.awaitable(words)
+    }
+
+    fn awaitable(&self, words: Option<&BTreeSet<String>>) -> bool {
         let mut seen = BTreeSet::new();
-        let mut left: Vec<&String> = self.gives.get(name).into_iter().flatten().collect();
+        let mut left: Vec<&String> = words.into_iter().flatten().collect();
         while let Some(word) = left.pop() {
             if word.ends_with("Future") || AWAITED.contains(&word.as_str()) {
                 return true;
@@ -67,7 +85,7 @@ impl Asyncs {
                 left.extend(self.aliases.get(word).into_iter().flatten());
             }
         }
-        self.futures
+        false
     }
 
     /// Whether a function or a method `name` with `given` arguments is `async`.
@@ -152,11 +170,17 @@ impl<'ast> Visit<'ast> for Asyncs {
             if own {
                 self.some.insert((name.clone(), given - 1, true));
             }
-            self.some.insert((name, given, false));
-        } else if let syn::ReturnType::Type(_, ty) = &signature.output {
+            self.some.insert((name.clone(), given, false));
+        }
+        if let syn::ReturnType::Type(_, ty) = &signature.output {
             let mut params = self.params.clone();
             params.extend((signature.generics.type_params()).map(|one| one.ident.to_string()));
-            let given = self.gives.entry(name).or_default();
+            let gives = if signature.asyncness.is_some() {
+                &mut self.waited
+            } else {
+                &mut self.gives
+            };
+            let given = gives.entry(name).or_default();
             given.extend(head(ty, &params));
         }
         if let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() {
@@ -219,6 +243,8 @@ pub const EARLY: &str =
 const MAYBE: &str =
     "if this is the project's `async` function, it runs here, to its end, not when it \
                      is awaited";
+pub const TWICE: &str =
+    "if this is the project's `async` function, this waits for the task it gives too";
 const VALUE: &str =
     "an `async fn` given as a value: a call of it runs to its end, not when it is awaited";
 const TAIL: &str = "the value a block ends with holds a lock or a borrow, which is let go before \
@@ -551,8 +577,8 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         }
         let of = (self.here).type_of(&call.receiver, &|name| self.locals.get(name).cloned());
         match self.here.method(&of, &name) {
-            // `tx.send(..)` may be another type's.
-            Called::Unknown
+            // `tx.send(..)` may be another type's, and a guard has the methods of its value.
+            Called::Unknown | Called::Outside(_)
                 if self.maybe(&call.method, call, call.args.len(), true)
                     && self.early(call, false) =>
             {

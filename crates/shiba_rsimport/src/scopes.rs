@@ -458,6 +458,11 @@ impl Calls {
         self.heads.extend(names);
     }
 
+    fn asks(&self, at: &Place, name: &str) -> bool {
+        let key = (at.clone(), name.to_string(), Want::Type);
+        self.busy.borrow().contains(&key)
+    }
+
     /// What `name` stands for in the module `at`. `first`: a path starts with it. `from`:
     /// the module whose `use at::*` asks, which does not see every private name.
     fn look(
@@ -594,6 +599,8 @@ impl Calls {
             "super" => up(at),
             _ if rest.is_empty() => self.look(at, head, want, true, None, depth),
             _ => match self.look(at, head, Want::Type, true, None, depth) {
+                // `use a::a;` asks for `a` to find `a`: this is not it.
+                Full::Missing if self.asks(at, head) => Full::Missing,
                 // Only a crate can be left.
                 Full::Missing if !head.starts_with(char::is_uppercase) => {
                     Full::Outside(vec![head.clone()])
@@ -645,7 +652,7 @@ impl Calls {
                 alias: Some(ty),
                 params,
                 ..
-            }) if depth < 32 => self.ty(ty, None, &|path| {
+            }) if depth < 32 => self.ty(ty, None, depth + 1, &|path| {
                 if is_param(path, params) {
                     return Full::Unknown;
                 }
@@ -656,11 +663,17 @@ impl Calls {
         }
     }
 
-    fn ty(&self, ty: &Type, owner: Option<&Key>, find: &dyn Fn(&[String]) -> Full) -> Ty {
+    fn ty(
+        &self,
+        ty: &Type,
+        owner: Option<&Key>,
+        depth: usize,
+        find: &dyn Fn(&[String]) -> Full,
+    ) -> Ty {
         let path = match ty {
-            Type::Reference(ty) => return self.ty(&ty.elem, owner, find),
-            Type::Paren(ty) => return self.ty(&ty.elem, owner, find),
-            Type::Group(ty) => return self.ty(&ty.elem, owner, find),
+            Type::Reference(ty) => return self.ty(&ty.elem, owner, depth, find),
+            Type::Paren(ty) => return self.ty(&ty.elem, owner, depth, find),
+            Type::Group(ty) => return self.ty(&ty.elem, owner, depth, find),
             Type::Path(path) if path.qself.is_none() => &path.path,
             Type::ImplTrait(syn::TypeImplTrait { bounds, .. })
             | Type::TraitObject(syn::TypeTraitObject { bounds, .. }) => {
@@ -683,8 +696,8 @@ impl Calls {
         };
         let inner = first_type(last).filter(|_| is_pointer(last));
         match (find(&names), inner) {
-            (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, find),
-            (Full::Item(key), _) => self.alias(&key, 0),
+            (Full::Outside(_) | Full::Missing, Some(inner)) => self.ty(inner, owner, depth, find),
+            (Full::Item(key), _) => self.alias(&key, depth),
             (Full::Outside(path), _) => Ty::Outside(path),
             (Full::Missing, _)
                 if ["Option", "Result", "Vec", "String"].contains(&names[0].as_str()) =>
@@ -710,7 +723,7 @@ impl Calls {
                 }
                 self.full(&item.at, path, Want::Type, 0)
             };
-            let Ty::Own(key) = self.ty(&item.ty, None, &find) else {
+            let Ty::Own(key) = self.ty(&item.ty, None, 0, &find) else {
                 if is_any(&item.ty, &item.params) {
                     any.extend(names());
                 }
@@ -985,15 +998,16 @@ impl<'a> Here<'a> {
 
     /// The type `ty` names here.
     pub fn ty(&self, ty: &Type, owner: Option<&Key>) -> Ty {
-        self.calls.ty(ty, owner.or(self.owner.as_ref()), &|path| {
-            self.full(path, Want::Type)
-        })
+        self.calls
+            .ty(ty, owner.or(self.owner.as_ref()), 0, &|path| {
+                self.full(path, Want::Type)
+            })
     }
 
     /// The type a function of the project gives.
     pub fn output(&self, function: &Function, ty: &Type) -> Ty {
         self.calls.steps.set(0);
-        self.calls.ty(ty, function.owner.as_ref(), &|path| {
+        self.calls.ty(ty, function.owner.as_ref(), 0, &|path| {
             if is_param(path, &function.params) {
                 return Full::Unknown;
             }
@@ -1004,7 +1018,7 @@ impl<'a> Here<'a> {
     pub fn field(&self, key: &Key, name: &str) -> Ty {
         self.calls.steps.set(0);
         (self.calls.field(key, name)).map_or(Ty::Unknown, |(ty, params)| {
-            self.calls.ty(ty, Some(key), &|path| {
+            self.calls.ty(ty, Some(key), 0, &|path| {
                 if is_param(path, params) {
                     return Full::Unknown;
                 }

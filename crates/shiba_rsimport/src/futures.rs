@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Type};
 
-use crate::behaviour::{bare, EARLY};
+use crate::behaviour::{bare, EARLY, TWICE};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
@@ -224,7 +224,8 @@ const TAKES: [&str; 39] = [
     "with_borrow_mut",
 ];
 
-/// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`.
+/// Crates whose own functions wait, apart from `SPAWNS` and `TAKES`. A method that the project
+/// may have put on their types is not one.
 const WAITING: [&str; 10] = [
     "tokio",
     "tokio-util",
@@ -237,6 +238,30 @@ const WAITING: [&str; 10] = [
     "hyper",
     "sqlx",
 ];
+
+/// Methods that types of `tokio` have themselves, so no trait and no value inside is asked.
+const INHERENT: [(&str, &[&str]); 12] = [
+    ("Sender", &["closed", "reserve", "send"]),
+    ("Receiver", &["changed", "recv", "recv_many", "wait_for"]),
+    ("UnboundedSender", &["closed"]),
+    ("UnboundedReceiver", &["recv", "recv_many"]),
+    ("Mutex", &["lock"]),
+    ("RwLock", &["read", "write"]),
+    ("Semaphore", &["acquire", "acquire_many"]),
+    ("Notify", &["notified"]),
+    ("Child", &["kill", "wait"]),
+    ("Interval", &["tick"]),
+    ("JoinSet", &["join_next"]),
+    ("CancellationToken", &["cancelled"]),
+];
+
+fn is_inherent(path: &[String]) -> bool {
+    let [from, .., of, name] = path else {
+        return false;
+    };
+    from.starts_with("tokio")
+        && (INHERENT.iter()).any(|(ty, methods)| of == ty && methods.contains(&name.as_str()))
+}
 
 /// Methods of those crates that wait, by name: no method of `std` with the name gives
 /// what was stored.
@@ -573,6 +598,9 @@ impl Futures<'_> {
                     || from.is_some_and(|from| WAITING.contains(&from))
                         && !SPAWNS.contains(&name)
                         && !TAKES.contains(&name)
+                        // A guard has the methods of its value, and a trait adds some.
+                        && !(matches!(call, Expr::MethodCall(_))
+                            && !is_inherent(&path) && (self.here.calls.is_loose(name) || own.own_gives(name)))
             }
             // `T::load()` of a trait of the project.
             (Called::Unknown, Expr::Call(call)) => match bare(&call.func) {
@@ -606,6 +634,38 @@ impl Futures<'_> {
         } else {
             Way::Task
         }
+    }
+
+    /// Say where a call may be an `async` one whose task is then waited for too.
+    fn twice(&mut self, call: &Expr) {
+        if matches!(self.called(call), Called::Own(function) if function.waits == Some(false)) {
+            return;
+        }
+        let name = match call {
+            Expr::Call(call) => match bare(&call.func) {
+                Expr::Path(path) => path.path.segments.last().map(|last| &last.ident),
+                _ => None,
+            },
+            Expr::MethodCall(call) => Some(&call.method),
+            _ => None,
+        };
+        if let Some(name) = name.filter(|name| self.crates.asyncs.gives_more(&name.to_string())) {
+            let line = name.span().start().line;
+            self.out.differ.push((line, TWICE.to_string()));
+        }
+    }
+
+    /// Whether `given` makes a value of a type that is written as its name: `Unit`.
+    fn makes_unit(&self, given: &Expr) -> bool {
+        struct Units<'a, 'b>(&'a Futures<'b>, bool);
+        impl<'ast> Visit<'ast> for Units<'_, '_> {
+            fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+                self.1 |= matches!(self.0.here.unit(&path.path), Ty::Own(_));
+            }
+        }
+        let mut found = Units(self, false);
+        found.visit_expr(given);
+        found.1
     }
 
     /// Whether `call` starts a task.
@@ -766,6 +826,7 @@ impl Futures<'_> {
                 Way::Gives => self.visit_expr(expr),
                 Way::Runs => self.call(call, place),
                 Way::Task => {
+                    self.twice(call);
                     // The call is made here; only the wait is for later.
                     self.boxed = true;
                     self.visit_expr(expr);
@@ -805,7 +866,7 @@ impl Futures<'_> {
             Place::Here => all.iter().all(|given| is_pure(given)),
             Place::Away => all.iter().all(|given| is_plain(given)),
         };
-        if free {
+        if free && !given.iter().any(|given| self.makes_unit(given)) {
             let start = match place {
                 Place::Here => "|| ",
                 Place::Away => "move || ",
@@ -1266,6 +1327,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                     Way::Runs => return visit::visit_expr_await(self, wait),
                     Way::Gives => true,
                     Way::Task => {
+                        self.twice(base);
                         self.boxed = true;
                         false
                     }
@@ -1446,6 +1508,67 @@ mod tests {
         ] {
             assert_eq!(body(old), wanted, "{old}");
         }
+    }
+
+    #[test]
+    fn a_method_behind_a_guard_may_give_a_task() {
+        let own = "use tokio::sync::{mpsc::Sender, MutexGuard};\nuse tokio::task::JoinHandle;\nstruct C;\nimpl C {\n    fn stop(&self) -> JoinHandle<()> {}\n    fn send(&self, a: u8) -> JoinHandle<()> {}\n    async fn save(&self) {}\n}\n";
+        for (call, wanted) in [
+            ("c.stop().await;", "c.stop().wait_task();"),
+            ("c.save().await;", "c.save();"),
+            ("c.send(1).await;", "c.send(1).wait_task();"),
+            ("t.send(1).await;", "t.send(1);"),
+        ] {
+            let text = format!(
+                "{own}async fn f(c: MutexGuard<'_, C>, t: Sender<u8>) {{\n    {call}\n}}\n"
+            );
+            let out = new(&text);
+            assert!(out.contains(&format!("    {wanted}\n}}")), "{call}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_task_from_what_may_be_async_is_told() {
+        let own = "struct A;\nimpl A {\n    async fn start(&self) -> JoinHandle<()> {}\n    async fn spawn(&self) -> JoinHandle<()> {}\n    async fn save(&self) -> u8 {}\n}\nstruct B;\nimpl B {\n    fn start(&self) -> JoinHandle<()> {}\n}\n";
+        for (call, told) in [
+            ("x.start().await;", true),
+            ("x.spawn().await;", true),
+            ("tokio::join!(x.start(), g());", true),
+            ("a.start().await;", false),
+            ("b.start().await;", false),
+            ("x.save().await;", false),
+        ] {
+            let text = format!("{own}async fn f(a: A, b: B) {{\n    {call}\n}}\n");
+            let differ = run(&text, true).differ;
+            let found = differ
+                .iter()
+                .any(|(line, what)| *line == 12 && what == super::TWICE);
+            assert_eq!(found, told, "{call}: {differ:?}");
+        }
+    }
+
+    #[test]
+    fn a_function_named_as_its_module_is_found() {
+        let out = new("mod a {\n    pub async fn a() {}\n}\nuse a::a;\nasync fn f() {\n    a().await;\n    a::a().await;\n}\n");
+        assert!(out.contains("    a();\n    a::a();\n"), "{out}");
+    }
+
+    #[test]
+    fn aliases_in_a_circle_end() {
+        // Two systems' types, read as one.
+        let out = new("type A = B;\ntype B = A;\nasync fn f(a: A) {\n    a.b().await;\n}\n");
+        assert!(out.contains("a.b().wait_task();"), "{out}");
+    }
+
+    #[test]
+    fn a_unit_value_is_made_before_the_closure() {
+        let out = new(
+            "struct G;\nasync fn hold(g: G) {}\nfn f() {\n    let a = hold(G);\n    drop(a);\n}\n",
+        );
+        assert!(
+            out.contains("let a = { let a0 = G; move || hold(a0) };"),
+            "{out}"
+        );
     }
 
     #[test]
