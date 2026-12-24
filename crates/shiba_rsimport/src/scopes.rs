@@ -20,6 +20,30 @@ use crate::names::{self, Leaf};
 /// A type or trait: its module and its name there.
 pub type Key = (Place, String);
 
+/// `self`, `&self` and `&mut self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    Value,
+    Shared,
+    Changed,
+}
+
+/// How the function takes `self`.
+pub fn own(signature: &syn::Signature) -> Option<Own> {
+    let Some(syn::FnArg::Receiver(own)) = signature.inputs.first() else {
+        return None;
+    };
+    let changes = match &own.kind {
+        syn::ReceiverKind::Reference(_, _, changes) => changes.is_some(),
+        syn::ReceiverKind::Typed(_, ty) => match &**ty {
+            Type::Reference(ty) => ty.mutability.is_some(),
+            _ => return Some(Own::Value),
+        },
+        _ => return Some(Own::Value),
+    };
+    Some(if changes { Own::Changed } else { Own::Shared })
+}
+
 #[derive(Clone)]
 pub struct Function {
     /// Whether it is `async`; `None` when `cfg` picks between two that differ.
@@ -32,6 +56,8 @@ pub struct Function {
     pub owner: Option<Key>,
     /// Whether a bound of it is `Fn(..) -> F` for a type parameter or a future `F`.
     pub takes_makers: bool,
+    /// How it takes `self`; `None` if it does not, or if two that may be meant differ.
+    pub own: Option<Own>,
     /// Its type parameters, and those of its `impl`.
     params: BTreeSet<String>,
 }
@@ -195,6 +221,7 @@ fn function(signature: &syn::Signature, at: &Place, outer: &BTreeSet<String>) ->
         at: at.clone(),
         owner: None,
         takes_makers: takes_makers(signature),
+        own: own(signature),
         params: &params(&signature.generics) | outer,
     }
 }
@@ -906,6 +933,9 @@ impl Calls {
             {
                 Called::Own(Rc::new(Function {
                     output: first.output.clone().filter(|_| rest.is_empty()),
+                    own: first
+                        .own
+                        .filter(|own| rest.iter().all(|one| one.own == Some(*own))),
                     ..(**first).clone()
                 }))
             }

@@ -13,7 +13,7 @@ use crate::behaviour::{bare, EARLY, MAYBE, RESUMED, TWICE};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
-use crate::scopes::{Called, Here, Ty};
+use crate::scopes::{Called, Here, Own, Ty};
 use crate::{comments, scopes, selects};
 
 const RULE: &str = "R26 futures as closures";
@@ -56,6 +56,8 @@ pub fn rewrite(
         waited: BTreeSet::new(),
         handed: BTreeSet::new(),
         settled: BTreeSet::new(),
+        detached: BTreeSet::new(),
+        owned: false,
         joined: false,
         mapped: false,
         typed: BTreeSet::new(),
@@ -129,6 +131,10 @@ struct Futures<'a> {
     handed: BTreeSet<usize>,
     /// The calls that need nothing more.
     settled: BTreeSet<(usize, usize)>,
+    /// The calls that a task of its own makes: it can borrow no local.
+    detached: BTreeSet<(usize, usize)>,
+    /// Whether the function at hand owns its `self`.
+    owned: bool,
     /// Whether the next call is a `sleep` or `timeout` given to `join!`.
     joined: bool,
     /// Whether the next call is the body of a closure given to `map`: it runs more than once,
@@ -960,7 +966,32 @@ impl Futures<'_> {
             .then(|| self.clock(call))
             .flatten();
         let drains = self.joins_all(call);
-        if free && clock.is_none() && !drains && !all.iter().any(|given| self.makes_guard(given)) {
+        let detached = self.detached.contains(&key(call));
+        if detached {
+            self.detached
+                .extend(given.iter().map(|given| key(bare(given))));
+        }
+        let own = match (call, self.called(call)) {
+            (Expr::MethodCall(_), Called::Own(function)) => function.own,
+            _ => None,
+        };
+        let mutable = own.map_or_else(
+            || matches!(call, Expr::MethodCall(call) if self.crates.asyncs.mutable(&call.method.to_string())),
+            |own| own == Own::Changed,
+        );
+        // A `move` closure would change a copy of what is `Copy`.
+        let lent = mutable
+            && place == Place::Away
+            && !detached
+            && receiver.map(bare).is_some_and(|value| {
+                matches!(value, Expr::Path(_)) && !(mapped && self.is_innermost(value))
+            });
+        if free
+            && !lent
+            && clock.is_none()
+            && !drains
+            && !all.iter().any(|given| self.makes_guard(given))
+        {
             let start = match place {
                 Place::Here => "|| ",
                 Place::Away => "move || ",
@@ -969,27 +1000,31 @@ impl Futures<'_> {
             return self.visit_expr(call);
         }
         // What is called, without its arguments.
-        let (callee, mutable) = match call {
-            Expr::Call(call) => {
-                let func = clock.unwrap_or(&self.text[range(&*call.func)]);
-                (func.to_string(), false)
-            }
+        let callee = match call {
+            Expr::Call(call) => clock.unwrap_or(&self.text[range(&*call.func)]).to_string(),
             Expr::MethodCall(call) => {
                 let open = range(&call.paren_token.span.open()).start;
                 let name = &self.text[range(&call.method).start..open];
-                let mutable = self.crates.asyncs.mutable(&call.method.to_string());
-                (format!("a0.{name}"), mutable)
+                format!("a0.{name}")
             }
             _ => return,
         };
         let names: Vec<String> = (0..all.len()).map(|at| format!("a{at}")).collect();
         let borrowed = receiver.map(bare).is_some_and(|value| {
+            // It is moved or copied when the call is made.
+            if own == Some(Own::Value) {
+                return false;
+            }
             if !is_place(value) && is_part(value) {
                 return mutable || matches!(value, Expr::Index(_));
             }
+            if is_self(value) {
+                let shared = self.owned && own == Some(Own::Shared);
+                return lent || place == Place::Here && (mutable || shared);
+            }
             is_place(value)
-                && !matches!(value, Expr::Path(path) if path.path.is_ident("self"))
                 && (place == Place::Here
+                    || lent
                     || matches!(value, Expr::Field(_))
                     || mapped && !self.is_innermost(value))
         });
@@ -1003,7 +1038,7 @@ impl Futures<'_> {
         let (open, close) = if all.len() > 1 { ("(", ")") } else { ("", "") };
         let mut start = format!("{{ let {open}{}{close} = {open}", bound.join(", "));
         if borrowed {
-            start.push_str(if mutable { "&mut " } else { "&" });
+            start.push_str(self.borrow(call, mutable, own.is_some()));
         }
         let first = range(all[0]);
         self.edits.replace(whole.start..first.start, "");
@@ -1058,6 +1093,29 @@ impl Futures<'_> {
                 }
                 _ => self.visit_expr(given),
             }
+        }
+    }
+
+    /// How the closure for `call` borrows what the method is called on. `known`: the method is
+    /// surely the project's.
+    fn borrow(&self, call: &Expr, mutable: bool, known: bool) -> &'static str {
+        let Expr::MethodCall(call) = call else {
+            return "&";
+        };
+        let on = bare(&call.receiver);
+        // Whether it is a name that holds what is changed, not a `&mut` to it.
+        let holds = if is_self(on) {
+            Some(self.owned)
+        } else {
+            (ident(on).and_then(|name| self.find(&name))).map(|name| name.fixed.is_none())
+        };
+        let ours = known || self.crates.functions.contains(&call.method.to_string());
+        match (mutable, holds) {
+            (true, Some(false)) => "&mut *",
+            (true, _) => "&mut ",
+            // A crate's method may change what is declared `mut`.
+            (false, Some(true)) if !ours && !is_self(on) => "&mut ",
+            _ => "&",
         }
     }
 
@@ -1183,6 +1241,7 @@ impl Futures<'_> {
 
     fn function(&mut self, signature: &syn::Signature, block: &syn::Block) {
         let scopes = std::mem::take(&mut self.scopes);
+        let owned = std::mem::replace(&mut self.owned, scopes::own(signature) == Some(Own::Value));
         let generics = self.generics.clone();
         // A nested function still sees the items of the block it is in.
         let params = self.here.generics(&signature.generics);
@@ -1200,6 +1259,7 @@ impl Futures<'_> {
             futures.visit_block(block);
         });
         (self.scopes, self.generics, self.here.params) = (scopes, generics, params);
+        self.owned = owned;
     }
 }
 
@@ -1594,6 +1654,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 .map(|(from, name)| (from.as_str(), name.as_str()));
             match (known, call.args.first(), call.args.get(1)) {
                 (Some(("tokio" | "tauri", "spawn" | "spawn_local")), Some(work), None) => {
+                    self.detached.insert(key(bare(work)));
                     return self.future(work, Place::Away);
                 }
                 (Some(("tokio", "timeout")), Some(limit), Some(work)) => {
@@ -1650,6 +1711,12 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             let closures = given.iter().filter(|one| matches!(one, Expr::Closure(_)));
             if function.takes_makers {
                 self.handed.extend(closures.map(|one| range(one).start));
+            }
+        }
+        if let Expr::MethodCall(call) = expr {
+            if SPAWNS.iter().any(|name| call.method == name) {
+                self.detached
+                    .extend(call.args.iter().map(|work| key(bare(work))));
             }
         }
         if call && !self.settled.contains(&key(expr)) && self.is_work(expr) {
@@ -1713,6 +1780,70 @@ mod tests {
 
     fn new(text: &str) -> String {
         run(text, true).text
+    }
+
+    #[test]
+    fn a_method_changes_the_value_and_not_a_copy() {
+        let own = "struct S;\nstruct T;\nstruct U;\nimpl S {\n    async fn add(&mut self, a: u8) {}\n    async fn see(&self, a: u8) {}\n    \
+                   async fn end(self, a: u8) {}\n}\nimpl T {\n    async fn run(self) {}\n}\n\
+                   impl U {\n    async fn run(&mut self) {}\n}\nasync fn go<F: Future>(f: F) {}\n";
+        for (code, wanted) in [
+            (
+                "async fn f(s: &mut S) {\n    go(s.add(1)).await;\n}",
+                "go(|| s.add(1))",
+            ),
+            (
+                "async fn f(mut s: S) {\n    go(s.add(1)).await;\n}",
+                "go(|| s.add(1))",
+            ),
+            (
+                "async fn f(mut s: S) {\n    timeout(D, s.add(n())).await;\n}",
+                "(&mut s, n())",
+            ),
+            (
+                "async fn f(mut s: S) {\n    timeout(D, s.see(n())).await;\n}",
+                "(&s, n())",
+            ),
+            (
+                "async fn f(s: S) {\n    timeout(D, s.end(n())).await;\n}",
+                "(s, n())",
+            ),
+            (
+                "impl S {\n    async fn f(mut self) {\n        go(self.add(1)).await;\n    }\n}",
+                "(&mut self, 1)",
+            ),
+            (
+                "impl S {\n    async fn f(&mut self) {\n        go(self.add(1)).await;\n    }\n}",
+                "(&mut *self, 1)",
+            ),
+            (
+                "impl S {\n    async fn f(&self) {\n        go(self.see(1)).await;\n    }\n}",
+                "go(move || self.see(1))",
+            ),
+            (
+                "async fn f(t: T) {\n    tokio::spawn(t.run());\n}",
+                "spawn(move || t.run())",
+            ),
+            (
+                "async fn f(t: X) {\n    tokio::spawn(t.run());\n}",
+                "spawn(move || t.run())",
+            ),
+            (
+                "async fn f(t: T) {\n    go(t.run()).await;\n}",
+                "go(|| t.run())",
+            ),
+            (
+                "async fn f() {\n    let (mut s, r) = g();\n    timeout(D, s.send(n())).await;\n}",
+                "(&mut s, n())",
+            ),
+            (
+                "async fn f(tx: Sender<u8>) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(&tx, n())",
+            ),
+        ] {
+            let text = new(&format!("use tokio::time::timeout;\n{own}{code}\n"));
+            assert!(text.contains(wanted), "{code}\n{text}");
+        }
     }
 
     /// `body` in a function, beside the project's own `async` functions.
