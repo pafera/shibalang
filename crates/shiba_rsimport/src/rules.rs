@@ -643,10 +643,12 @@ impl Names<'_> {
             on = &field.base;
         }
         call.args.len() == given
-            && self.is_from_std("Condvar")
             && match owner(on).filter(|name| self.crates.typed.contains_key(name)) {
-                Some(owner) => self.crates.all_have(&owner, "Condvar"),
-                None => !self.crates.functions.contains(&name),
+                Some(owner) => {
+                    self.crates.all_have(&owner, "Condvar")
+                        && (self.is_from_std("Condvar") || self.crates.all_have(&owner, "std"))
+                }
+                None => self.is_from_std("Condvar") && !self.crates.functions.contains(&name),
             }
     }
 
@@ -1359,7 +1361,7 @@ mod tests {
         let new = |from: &str, wait: &str| {
             let text = format!(
                 "use {from}::Condvar;\nstruct A {{\n    c: Condvar,\n    p: (Mutex<u8>, Condvar),\n    \
-                 b: Barrier,\n}}\nfn f(a: &A, child: Child) {{\n    let (m, v) = &*pair;\n    {wait};\n}}\n"
+                 b: Barrier,\n    s: std::sync::Condvar,\n}}\nfn f(a: &A, child: Child) {{\n    let (m, v) = &*pair;\n    {wait};\n}}\n"
             );
             let file = syn::parse_file(&text).unwrap();
             let mut crates = crate::names::Crate::default();
@@ -1375,6 +1377,7 @@ mod tests {
             assert!(new("std::sync", wait), "{wait}");
             assert!(!new("parking_lot", wait), "{wait}");
         }
+        assert!(new("parking_lot", "a.s.wait(g)"));
         for wait in ["a.b.wait()", "child.wait_timeout(d)", "a.b.wait(g)"] {
             assert!(!new("std::sync", wait), "{wait}");
         }
