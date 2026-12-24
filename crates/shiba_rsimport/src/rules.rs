@@ -270,6 +270,7 @@ fn last_name(path: &syn::Path) -> String {
 fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &mut Rewritten) {
     Names {
         text,
+        given: BTreeMap::new(),
         crates,
         holders: comments::holders(file),
         edits,
@@ -280,6 +281,8 @@ fn names(text: &str, file: &syn::File, crates: &Crate, edits: &mut Edits, out: &
 
 struct Names<'a> {
     text: &'a str,
+    /// Locals by the function that gives them.
+    given: BTreeMap<String, String>,
     crates: &'a Crate,
     holders: Vec<Range<usize>>,
     edits: &'a mut Edits,
@@ -460,6 +463,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
+        self.given.clear();
         if let Some(word) = &signature.asyncness {
             self.keyword(range(word));
         }
@@ -583,6 +587,16 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if let Some(init) = local.init.as_ref().filter(|_| is_ok_of(&local.pat)) {
             self.guard(&init.expr);
         }
+        if let (Some(name), Some(init)) = (single(&local.pat), &local.init) {
+            if let Some(from) = maker(&init.expr) {
+                self.given.insert(name.to_string(), from);
+            }
+        }
+    }
+
+    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+        self.given.remove(&name.ident.to_string());
+        visit::visit_pat_ident(self, name);
     }
 
     fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
@@ -667,11 +681,14 @@ impl Names<'_> {
             Expr::Index(at) => &*at.expr,
             lock => lock,
         };
-        owner(lock).is_some_and(|name| {
-            self.crates.all_have(&name, "Mutex")
-                && !self.crates.all_have(&name, "tokio")
-                && (self.is_from_std("Mutex") || self.crates.all_have(&name, "std"))
-        })
+        let Some(name) = owner(lock) else {
+            return false;
+        };
+        let has = |word: &str| match self.given.get(&name) {
+            Some(from) if matches!(lock, Expr::Path(_)) => self.crates.all_return(from, word),
+            _ => self.crates.all_have(&name, word),
+        };
+        has("Mutex") && !has("tokio") && (self.is_from_std("Mutex") || has("std"))
     }
 
     /// Delete `async` and the space after it.
@@ -695,6 +712,32 @@ pub fn owner(value: &Expr) -> Option<String> {
         Expr::MethodCall(call) => Some(call.method.to_string()),
         Expr::Paren(inner) => owner(&inner.expr),
         Expr::Reference(inner) => owner(&inner.expr),
+        _ => None,
+    }
+}
+
+/// The name that `a`, `Ok(a)` or `Some(a)` binds.
+fn single(pattern: &syn::Pat) -> Option<&syn::Ident> {
+    match pattern {
+        syn::Pat::Ident(name) => Some(&name.ident),
+        syn::Pat::TupleStruct(pattern) if pattern.elems.len() == 1 => single(&pattern.elems[0]),
+        _ => None,
+    }
+}
+
+/// The function whose value `value` is, maybe out of a `Result` or an `Option`.
+fn maker(value: &Expr) -> Option<String> {
+    match value {
+        Expr::Try(value) => maker(&value.expr),
+        Expr::MethodCall(call)
+            if matches!(
+                call.method.to_string().as_str(),
+                "unwrap" | "expect" | "clone"
+            ) =>
+        {
+            maker(&call.receiver)
+        }
+        Expr::MethodCall(_) | Expr::Call(_) => owner(value),
         _ => None,
     }
 }
@@ -1341,6 +1384,8 @@ mod tests {
             let text = format!(
                 "use {mutex};\nstruct A {{\n    m: Mutex<u8>,\n    all: Vec<Mutex<u8>>,\n    \
                  t: tokio::sync::Mutex<u8>,\n    f: File,\n}}\n\
+                 fn writer(a: &A) -> Result<Arc<Mutex<u8>>, u8> {{ x() }}\n\
+                 fn open(a: &A) -> Result<File, u8> {{ x() }}\n\
                  fn f(a: &A) {{\n    {lock}.try_lock().is_ok();\n}}\n"
             );
             let file = syn::parse_file(&text).unwrap();
@@ -1353,6 +1398,10 @@ mod tests {
             assert!(new("std::sync::Mutex", lock), "{lock}");
             assert!(!new("tokio::sync::Mutex", lock), "{lock}");
         }
+        let local = "let Ok(w) = writer(a) else { return };\n    w";
+        assert!(new("std::sync::Mutex", local));
+        assert!(!new("tokio::sync::Mutex", local));
+        assert!(!new("std::sync::Mutex", "let w = open(a)?;\n    w"));
         for lock in ["a.t", "a.f"] {
             assert!(!new("std::sync::Mutex", lock), "{lock}");
         }
