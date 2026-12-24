@@ -44,7 +44,7 @@ body {
 // closure 0
 body {
     let mut _0: i32;
-    let _1: (&i32,); // env
+    let _1: &(&i32,); // env
     let _2: i32; // x
     let mut _3: i32;
     let mut _4: (i32, bool);
@@ -53,7 +53,7 @@ body {
     bb0: {
         StorageLive(_3);
         StorageLive(_4);
-        _4 = CheckedAdd(copy _2, copy (*_1.0));
+        _4 = CheckedAdd(copy _2, copy (*(*_1).0));
         StorageLive(_5);
         _5 = move _4.1;
         assert(!move _5, "P0002") -> bb1;
@@ -70,7 +70,7 @@ body {
 // closure 1
 body {
     let mut _0: i32;
-    let _1: (i32,); // env
+    let _1: &(i32,); // env
     let _2: i32; // x
     let mut _3: i32;
     let mut _4: (i32, bool);
@@ -79,7 +79,7 @@ body {
     bb0: {
         StorageLive(_3);
         StorageLive(_4);
-        _4 = CheckedAdd(copy _2, copy _1.0);
+        _4 = CheckedAdd(copy _2, copy (*_1).0);
         StorageLive(_5);
         _5 = move _4.1;
         assert(!move _5, "P0002") -> bb1;

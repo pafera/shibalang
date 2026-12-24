@@ -1313,20 +1313,16 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                         written: None,
                     });
                     let env = std::mem::replace(func, callee);
-                    // An `FnMut` body takes `&mut` to the environment it
-                    // writes, which is the closure the caller still owns.
-                    let kind = self.ctxt.closure_info(def).map(|info| info.0);
-                    let env_ty = substs.ty(0);
-                    let by_mut = kind == Some(ClosureKind::FnMut)
-                        && env_ty.is_some_and(|ty| !matches!(tcx.kind(ty), TyKind::Unit));
-                    let env = if by_mut {
+                    // An `Fn` or `FnMut` body takes a reference to the
+                    // environment, which is the closure the caller still owns.
+                    let env = if let Some(mutability) = env_reference(self.ctxt, def, &substs) {
                         let (Operand::Copy(place) | Operand::Move(place)) = env else {
                             continue;
                         };
                         let ty = tcx.intern(TyKind::Ref(
                             Region::Erased,
-                            Mutability::Mut,
-                            env_ty.unwrap_or_else(|| tcx.error()),
+                            mutability,
+                            substs.ty(0).unwrap_or_else(|| tcx.error()),
                         ));
                         let temp = Local(body.locals.len() as u32);
                         let span = block.term_span;
@@ -1338,7 +1334,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                         });
                         block.stmts.push(Stmt::Assign(
                             Place::new(temp),
-                            Rvalue::Ref(Mutability::Mut, place),
+                            Rvalue::Ref(mutability, place),
                         ));
                         block.spans.push(span);
                         Operand::Move(Place::new(temp))
@@ -1356,13 +1352,11 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                         written: None,
                     });
                 }
-                TyKind::Ref(_, mutability, inner) => {
-                    // A reference to a closure calls its body directly: for an
-                    // `FnMut` body the `&mut` pointer *is* the `&mut` it takes.
+                TyKind::Ref(_, _, inner) => {
+                    // A reference to a closure calls its body directly: the
+                    // pointer *is* the reference the body takes.
                     if let TyKind::Closure(def, substs) = tcx.kind(inner) {
-                        let kind = self.ctxt.closure_info(def).map(|info| info.0);
-                        let by_mut = matches!(mutability, Mutability::Mut)
-                            && kind == Some(ClosureKind::FnMut);
+                        let by_ref = env_reference(self.ctxt, def, &substs).is_some();
                         let body_substs = closure_body_substs(&substs);
                         let callee = Operand::Const(Const {
                             ty: tcx.intern(TyKind::FnDef(def, body_substs.clone())),
@@ -1370,7 +1364,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                             written: None,
                         });
                         let env = std::mem::replace(func, callee);
-                        let env = if by_mut {
+                        let env = if by_ref {
                             env
                         } else {
                             Operand::Copy(place.deref())
@@ -3117,6 +3111,21 @@ fn is_box(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 /// environment that comes first.
 pub fn closure_body_substs(substs: &Substs) -> Substs {
     Substs::new(substs.tys().skip(1).map(GenericArg::Ty).collect())
+}
+
+/// The reference to its environment the body of closure `def` takes: an `Fn`
+/// or `FnMut` body leaves it with the caller. `None` for one that takes it
+/// whole, or has none.
+#[must_use]
+pub fn env_reference(ctxt: &GlobalCtxt<'_>, def: DefId, substs: &Substs) -> Option<Mutability> {
+    if matches!(ctxt.tcx().kind(substs.ty(0)?), TyKind::Unit) {
+        return None;
+    }
+    match ctxt.closure_info(def)?.0 {
+        ClosureKind::Fn => Some(Mutability::Not),
+        ClosureKind::FnMut => Some(Mutability::Mut),
+        ClosureKind::FnOnce => None,
+    }
 }
 
 /// The `Fn`-family trait of a `dyn Fn(A) -> R`, whose vtable's first method
