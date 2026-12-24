@@ -1,3 +1,4 @@
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 //! stdout:
 //! spawned
 //! made 3
