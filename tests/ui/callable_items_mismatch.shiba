@@ -1,0 +1,11 @@
+// What `Item = F` says `F` is has to fit `F: FnOnce() -> i32`.
+fn all<I, F>(items: I) -> Vec<i32> where I: IntoIterator<Item = F>, F: FnOnce() -> i32 {
+    items.into_iter().map(fn(item) { item() }).collect()
+}
+
+fn main() {
+    let words = ["a"]
+    let sizes = all(words.iter().map(fn(word) { move fn() { word.len() } }))
+    //~ E0744 8:17
+    println("{sizes:?}")
+}

@@ -37,7 +37,14 @@ const NOT_SEND: [&str; 7] = [
 ];
 
 /// `std` types that are never `Sync`, whatever their fields.
-const NOT_SYNC: [&str; 5] = ["Rc", "Cell", "RefCell", "Receiver", "PhantomNotSend"];
+const NOT_SYNC: [&str; 6] = [
+    "Rc",
+    "Cell",
+    "RefCell",
+    "UnsafeCell",
+    "Receiver",
+    "PhantomNotSend",
+];
 
 /// How an obligation was satisfied.
 #[derive(Debug, Clone)]
@@ -3587,7 +3594,7 @@ pub(crate) fn in_std(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
 /// the case this checker can settle: the trait is `std`'s and the
 /// fundamental base of the self type is a `std` type, so neither is this
 /// package's (the local type, if any, hides in an argument: `Option<D>`,
-/// `Vec<V>`). A pair meeting at a local type (`From<S> for Box<S>`:
+/// `Vec<V>`), and nor is an argument of the trait. A pair meeting at a local type (`From<S> for Box<S>`:
 /// fundamentals peel to `S`) is an overlap, not an orphan.
 fn orphan_impl(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
     if in_std(ctxt, id) {
@@ -3599,10 +3606,24 @@ fn orphan_impl(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
     if !in_std(ctxt, reference.trait_) {
         return false;
     }
-    matches!(
-        ctxt.tcx().kind(fundamental_base(ctxt, reference.self_ty)),
-        TyKind::Adt(adt, _) if in_std(ctxt, adt)
-    )
+    let tcx = ctxt.tcx();
+    let foreign = |ty: Ty| matches!(tcx.kind(ty), TyKind::Adt(adt, _) if in_std(ctxt, adt));
+    if !foreign(fundamental_base(ctxt, reference.self_ty)) {
+        return false;
+    }
+    // `From<Own> for String` is no orphan: one of the trait's own arguments is
+    // this package's, and no bare parameter comes before it.
+    for ty in reference.substs.tys() {
+        match tcx.kind(fundamental_base(ctxt, ty)) {
+            TyKind::Adt(adt, _) if !in_std(ctxt, adt) => return false,
+            TyKind::Dyn(refs, ..) if refs.iter().any(|r| !in_std(ctxt, r.trait_)) => {
+                return false;
+            }
+            TyKind::Param(..) => return true,
+            _ => {}
+        }
+    }
+    true
 }
 
 fn orphan_side(

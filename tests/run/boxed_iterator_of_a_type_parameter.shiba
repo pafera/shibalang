@@ -1,0 +1,21 @@
+//! stdout:
+//! 2 Some("b")
+//! exit: 0
+// `next` on a `Box<dyn Iterator<Item = T>>` where `T` is the function's own first
+// parameter, whose number is also that of the boxed type in std's impl.
+
+fn count_and_last<T>(items: Box<dyn Iterator<Item = T>>) -> (usize, Option<T>) {
+    let mut items = items
+    let mut count = 0usize
+    let mut last = None
+    while let Some(item) = items.next() {
+        count += 1
+        last = Some(item)
+    }
+    (count, last)
+}
+
+fn main() {
+    let (count, last) = count_and_last(Box::new(["a", "b"].into_iter()))
+    println("{count} {last:?}")
+}

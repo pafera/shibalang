@@ -199,7 +199,17 @@ pub fn match_ty(
         }
         (TyKind::Error | TyKind::Infer(_), _) | (_, TyKind::Error | TyKind::Infer(_)) => true,
         // A `dyn`'s region is borrowck's, as a reference's is.
-        (TyKind::Dyn(..), TyKind::Dyn(..)) => same_ignoring_regions(ctxt, pattern, actual),
+        (TyKind::Dyn(xs, bx, _), TyKind::Dyn(ys, by, _)) => {
+            xs.len() == ys.len()
+                && bx.len() == by.len()
+                && xs.iter().zip(ys.iter()).all(|(x, y)| {
+                    x.trait_ == y.trait_ && match_substs(ctxt, &x.substs, &y.substs, bindings)
+                })
+                && bx
+                    .iter()
+                    .zip(by.iter())
+                    .all(|(&(a, x), &(b, y))| a == b && match_ty(ctxt, x, y, bindings))
+        }
         (a, b) => a == b,
     }
 }

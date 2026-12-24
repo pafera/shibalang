@@ -241,6 +241,8 @@ fn shows_borrows(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
             | TyKind::Const(_)
             | TyKind::Slice(_)
             | TyKind::Tuple(_) => {}
+            // It stands for a type that names no region of the body.
+            TyKind::Param(..) => {}
             // Its length holds nothing.
             TyKind::Array(item, _) => {
                 stack.push(*item);

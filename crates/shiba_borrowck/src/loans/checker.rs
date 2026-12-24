@@ -845,7 +845,11 @@ impl LoanChecker<'_, '_> {
             }) else {
                 continue;
             };
-            let held = operand_loans(self.paths, self.loans, state, arg);
+            // The bound is about the type: the `&` of a `&self` may be short.
+            let mut held = operand_loans(self.paths, self.loans, state, arg);
+            for _ in 0..behind_elided(tcx, input).0 {
+                held = referent_loans(self.paths, self.loans, state, &held);
+            }
             let Some(index) = held.iter().find(|&index| self.not_static(index)) else {
                 continue;
             };

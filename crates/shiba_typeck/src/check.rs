@@ -915,10 +915,12 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         }
         self.open_opaque();
         self.check_fn_value(&body.value);
-        self.match_fn_bounds(true);
+        self.match_fn_bounds(false);
         self.solve_open_bounds();
         self.solve_open_selves();
         self.bind_associated_obligations();
+        // `Item = F` may have said what `F: FnOnce() -> T` is about.
+        self.match_fn_bounds(true);
         for ok in std::mem::take(&mut self.try_oks) {
             let ok = self.infcx.resolve(ok);
             if matches!(self.tcx().kind(ok), TyKind::Infer(_))

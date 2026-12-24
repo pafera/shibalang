@@ -24,6 +24,7 @@ use std::panic::catch_contained
 use std::panic::panic
 use std::panic::panic_of
 use std::panic::panic_with
+use std::panic::resume_unwind
 use std::ptr
 use std::result::Result
 use std::string::String
@@ -53,6 +54,7 @@ extern "c" {
     fn shiba_rt_thread_id() -> u64
     fn shiba_rt_thread_sleep(nanos: u64)
     fn shiba_rt_thread_yield()
+    fn shiba_rt_panicking() -> i32
     fn shiba_rt_thread_parallelism() -> usize
     fn strlen(text: *const u8) -> usize
 }
@@ -501,6 +503,13 @@ pub fn yield_now() {
     }
 }
 
+/// Whether this thread is running a panic's drops or its hook.
+pub fn panicking() -> bool {
+    unsafe {
+        shiba_rt_panicking() != 0
+    }
+}
+
 /// How many threads can run at once: the number of online CPUs.
 pub fn available_parallelism() -> usize {
     unsafe {
@@ -701,7 +710,7 @@ pub fn scope<F, R>(f: F) -> R where F: FnOnce(&Scope) -> R {
     if let Some(panic) = failed {
         let _ = mem::replace(scope.failure.lock().deref_mut(), None)
         scope.join_threads()
-        panic_with(panic.code(), panic.message())
+        resume_unwind(panic)
     }
     scope.join_all()
     match state.2.take() {

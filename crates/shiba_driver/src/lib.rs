@@ -4224,7 +4224,7 @@ impl Session {
     }
 
     /// The `cfg` config of `module`'s file. `in_std` for std's, whose
-    /// methods alone may carry `#[stores_args]`; `cfg(test)` only for the
+    /// items alone may carry `#[may_dangle]`; `cfg(test)` only for the
     /// package under test, as rustc sets it for the crate under test alone.
     fn cfg_of(&self, module: &ModulePath) -> shiba_resolve::cfg::Config {
         let mut config = self.options.config.clone();

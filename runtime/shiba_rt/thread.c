@@ -74,6 +74,11 @@ static __thread size_t held_cap = 0;
 /// Set while a panic drops its frames' values: a lock guard dropped then
 /// poisons its lock, because the value it guarded may be half-written.
 static __thread int cleanup_running = 0;
+/// Whether the unwind that runs cancels a call and is no panic: it poisons
+/// no lock and `shiba_rt_panicking` does not report it.
+static __thread int cancelling = 0;
+/// `cancelling` of the last unwind a catch ended.
+static __thread int caught_cancel = 0;
 /// How many locks were held when the cleanup started: a drop that
 /// locks and unlocks during it (a `Sender` waking its receiver) poisons
 /// nothing.
@@ -107,12 +112,12 @@ static int release(void *lock, int kind) {
       held_len--;
       if (cleanup_running && i - 1 < cleanup_held) {
         cleanup_held--;
-        return 1;
+        return !cancelling;
       }
       return 0;
     }
   }
-  return cleanup_running;
+  return cleanup_running && !cancelling;
 }
 
 /// Whether this thread holds `lock` in one of `kinds` (a bit per kind), so a
@@ -567,6 +572,11 @@ static __thread int unwind_catches = 0;
 static __thread char *caught_code = NULL;
 static __thread char *caught_message = NULL;
 static __thread size_t caught_len = 0;
+/// The same of the panic that is unwinding to this thread's catch point. A
+/// catch inside one of its drops has its own.
+static __thread char *raised_code = NULL;
+static __thread char *raised_message = NULL;
+static __thread size_t raised_len = 0;
 #endif
 static __thread uint64_t thread_id = 0;
 static uint64_t next_id = 1;
@@ -592,6 +602,18 @@ static void drop_ref(shiba_thread *t) {
   }
 }
 
+/// The unwind about to start cancels a call (1) or is a panic (0).
+void shiba_rt_thread_cancelling(int on) { cancelling = on; }
+
+/// Whether a panic on this thread ends at a catch point, not the process.
+int shiba_rt_thread_catches(void) {
+#ifdef __wasi__
+  return 0;
+#else
+  return unwind != NULL;
+#endif
+}
+
 /// Called by `shiba_rt_panic_coded` before the frames are unwound. In a
 /// spawned thread, copy the panic text into the thread's slot (the joiner
 /// frees it); the caller's strings may be freed by the cleanup.
@@ -606,9 +628,9 @@ void shiba_rt_thread_record(const char *code, size_t code_len,
   if (unwind == NULL) {
     return;
   }
-  char **code_slot = &caught_code;
-  char **message_slot = &caught_message;
-  size_t *len_slot = &caught_len;
+  char **code_slot = &raised_code;
+  char **message_slot = &raised_message;
+  size_t *len_slot = &raised_len;
   if (!unwind_catches) {
     if (current == NULL) {
       return;
@@ -652,13 +674,17 @@ void shiba_rt_thread_unwind(void) {
     switch (entry.kind) {
     case HELD_MUTEX: {
       shiba_mutex *m = entry.lock;
-      __atomic_store_n(&m->poisoned, 1, __ATOMIC_SEQ_CST);
+      if (!cancelling) {
+        __atomic_store_n(&m->poisoned, 1, __ATOMIC_SEQ_CST);
+      }
       pthread_mutex_unlock(&m->mutex);
       break;
     }
     case HELD_WRITE: {
       shiba_rwlock *l = entry.lock;
-      __atomic_store_n(&l->poisoned, 1, __ATOMIC_SEQ_CST);
+      if (!cancelling) {
+        __atomic_store_n(&l->poisoned, 1, __ATOMIC_SEQ_CST);
+      }
       pthread_rwlock_unlock(&l->lock);
       break;
     }
@@ -1063,6 +1089,8 @@ const char *shiba_rt_caught(size_t *code_len, size_t *message_len) {
 
 const char *shiba_rt_caught_message(void) { return ""; }
 
+int32_t shiba_rt_caught_cancel(void) { return 0; }
+
 /// WASI preview 1 has no threads: spawning panics.
 int shiba_rt_thread_spawn(void (*start)(void *), void *arg, void **out) {
   (void)start;
@@ -1189,13 +1217,20 @@ static __attribute__((noinline)) int catch_point(void (*call)(void *), void *arg
   uintptr_t outer_bound = unwind_bound;
   int outer_catches = unwind_catches;
   int outer_running = cleanup_running;
+  int outer_cancelling = cancelling;
   size_t outer_cleanup_held = cleanup_held;
   uintptr_t outer_fp = unwind_fp;
   size_t outer_held = held_floor;
+  char *outer_code = raised_code;
+  char *outer_message = raised_message;
+  size_t outer_len = raised_len;
   // `volatile`: read after `longjmp`.
   volatile int panicked = 0;
   held_floor = held_len;
   cleanup_running = 0;
+  cancelling = 0;
+  raised_code = NULL;
+  raised_message = NULL;
   if (setjmp(env) == 0) {
     unwind = &env;
     unwind_bound = (uintptr_t)&here;
@@ -1204,11 +1239,23 @@ static __attribute__((noinline)) int catch_point(void (*call)(void *), void *arg
     call(arg);
   } else {
     panicked = 1;
+    caught_cancel = cancelling;
+    if (catches) {
+      free(caught_code);
+      free(caught_message);
+      caught_code = raised_code;
+      caught_message = raised_message;
+      caught_len = raised_len;
+    }
   }
+  raised_code = outer_code;
+  raised_message = outer_message;
+  raised_len = outer_len;
   unwind = outer;
   unwind_bound = outer_bound;
   unwind_catches = outer_catches;
   cleanup_running = outer_running;
+  cancelling = outer_cancelling;
   cleanup_held = outer_cleanup_held;
   unwind_fp = outer_fp;
   held_floor = outer_held;
@@ -1241,6 +1288,9 @@ const char *shiba_rt_caught(size_t *code_len, size_t *message_len) {
   *message_len = caught_message == NULL ? 0 : caught_len;
   return caught_code == NULL ? "" : caught_code;
 }
+
+/// Whether the last unwind caught on this thread was a cancel.
+int32_t shiba_rt_caught_cancel(void) { return caught_cancel; }
 
 /// The last caught panic's message on this thread.
 const char *shiba_rt_caught_message(void) {
@@ -1374,8 +1424,11 @@ void shiba_rt_hook_running(int32_t delta) { hook_depth += delta; }
 /// Whether this thread is panicking: running the panic hook or dropping its
 /// frames' values (Rust's `thread::panicking`).
 int32_t shiba_rt_panicking(void) {
-  return hook_depth > 0 || cleanup_running != 0;
+  return hook_depth > 0 || (cleanup_running != 0 && !cancelling);
 }
+
+/// Whether this thread is dropping what a cancelled call held.
+int32_t shiba_rt_cancelling(void) { return cleanup_running && cancelling; }
 
 /// The number of CPUs the process may use, at least 1.
 size_t shiba_rt_thread_parallelism(void) {
