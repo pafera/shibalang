@@ -80,7 +80,8 @@ itself a `select` or `join`.
 - `time::pause` holds for the task that calls it, what it runs and what it spawns from
   then on, not for tasks that run already. The clock goes on when all of these wait in
   this package, so a `std::sync::mpsc` or a `join` of a thread keeps it still. Of two
-  tasks that wake at the same time, either may run first.
+  tasks that wake at the same time, either may run first. After a `block_on` the clock
+  stays with its `Runtime`, and stands still until the next one.
 - A `time::Instant` is not a `std::time::Instant`: use `from_std` and `into_std`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.

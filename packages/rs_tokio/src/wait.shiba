@@ -318,33 +318,85 @@ pub(package) fn with_frozen_clock<F, T>(f: F) -> T where F: FnOnce() -> T {
 
 /// Give this thread the clock it has now again when dropped, and end the one it has
 /// by then.
-pub(package) fn keep_clock() -> KeepClock {
+fn keep_clock() -> KeepClock {
     let me = me()
     let before = me.clock()
-    KeepClock { me, before }
+    KeepClock { me, before, home: None }
+}
+
+/// A runtime's clock, once something in it has paused it.
+pub(package) struct Home {
+    clock: Option<Arc<Clock>>
+    /// How many threads are in the runtime. The clock counts one that runs also when
+    /// there is none, so that it stands still between two `block_on`s.
+    inside: usize
+}
+
+impl Home {
+    pub(package) fn new() -> Mutex<Home> {
+        Mutex::new(Home { clock: None, inside: 0 })
+    }
+    /// That of the runtime this thread is in, which counts for itself.
+    pub(package) fn current() -> Mutex<Home> {
+        Mutex::new(Home { clock: clock(), inside: 1 })
+    }
+}
+
+/// Give this thread the clock of `home`, if that has one, until the result is dropped.
+/// A clock the thread has by then stays with `home`.
+pub(package) fn enter_clock(home: &Arc<Mutex<Home>>) -> KeepClock {
+    let me = me()
+    let before = me.clock()
+    // A branch has the clock of what polls it.
+    if !me.polled {
+        let mut home = home.lock()
+        if let Some(clock) = home.clock.clone() {
+            if !before.as_ref().is_some_and(fn(before) { Arc::ptr_eq(before, &clock) }) {
+                if home.inside > 0 {
+                    clock.busy()
+                }
+                home.inside += 1
+                me.state.lock().clock = Some(clock)
+            }
+        }
+    }
+    KeepClock { me, before, home: Some(home.clone()) }
 }
 
 pub(package) struct KeepClock {
     me: Arc<Waiter>
     before: Option<Arc<Clock>>
+    home: Option<Arc<Mutex<Home>>>
 }
 
 impl Drop for KeepClock {
     fn drop(&mut self) {
         let before = self.before.take()
-        let same = match (&before, self.me.clock()) {
-            (Some(before), Some(now)) => Arc::ptr_eq(before, &now)
-            (None, None) => true
-            _ => false
-        }
-        if same {
+        let Some(now) = self.me.clock() else {
             return
         }
-        let ended = std::mem::replace(&mut self.me.state.lock().clock, before)
-        if let Some(ended) = ended {
-            ended.end()
-            ended.idle()
+        if before.as_ref().is_some_and(fn(before) { Arc::ptr_eq(before, &now) }) {
+            return
         }
+        self.me.state.lock().clock = before
+        if let Some(home) = &self.home {
+            let mut home = home.lock()
+            let Some(clock) = &home.clock else {
+                home.clock = Some(now)
+                return
+            }
+            if Arc::ptr_eq(clock, &now) {
+                home.inside -= 1
+                if home.inside == 0 {
+                    return
+                }
+            } else {
+                now.end()
+            }
+        } else {
+            now.end()
+        }
+        now.idle()
     }
 }
 

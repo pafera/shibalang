@@ -1188,6 +1188,7 @@ impl Checker<'_, '_> {
         // (`wrapping_add`, `abs`) cannot be probed on `{integer}`, which is
         // what rustc reports.
         // A type that is known has no such method, which is what to say.
+        let ty = self.peel_refs(ty);
         if !matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
             return false;
         }

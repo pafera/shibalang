@@ -320,17 +320,54 @@ fn a_socket_in_a_select_comes_first() {
 }
 
 #[test]
-fn a_pause_ends_with_its_runtime() {
-    let runtime = pkg::runtime::Runtime::new().unwrap()
+fn a_pause_stays_with_its_runtime() {
+    let long = Duration::from_secs(60)
+    let real = std::time::Instant::now()
     for _ in 0..2 {
-        runtime.block_on(
+        let runtime = pkg::runtime::Runtime::new().unwrap()
+        let task = runtime.block_on(
             fn() {
                 time::pause()
-                time::sleep(HOUR)
+                spawn(
+                    fn() {
+                        time::sleep(HOUR)
+                        5
+                    },
+                )
             },
         )
+        // Nothing runs in it now, so its clock stands still.
+        std::thread::sleep(ms(20))
+        runtime.block_on(
+            fn() {
+                let start = Instant::now()
+                assert_eq(task.wait_task().unwrap(), 5)
+                assert_eq(start.elapsed(), HOUR)
+            },
+        )
+        let other = runtime.spawn(
+            fn() {
+                time::sleep(HOUR)
+                6
+            },
+        )
+        let handle = runtime.handle().clone()
+        let elsewhere = std::thread::spawn(
+            move fn() { handle.block_on(fn() { other.wait_task().unwrap() }) },
+        )
+        assert_eq(elsewhere.join().unwrap(), 6)
     }
+    assert(real.elapsed() < long)
+    // This thread has the real time.
     let start = Instant::now()
     time::sleep(ms(2))
-    assert(start.elapsed() < Duration::from_secs(60))
+    assert(start.elapsed() < long)
+}
+
+#[test]
+#[should_panic]
+fn a_runtime_is_paused_once() {
+    let runtime = pkg::runtime::Runtime::new().unwrap()
+    runtime.block_on(fn() { time::pause() })
+    runtime.block_on(fn() { time::pause() })
 }
