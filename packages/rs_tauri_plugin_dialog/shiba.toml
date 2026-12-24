@@ -1,0 +1,15 @@
+[package]
+name = "rs_tauri_plugin_dialog"
+version = "0.1.0"
+description = "the API of the Rust crate tauri-plugin-dialog: file dialogs and messages"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_tauri = { path = "../rs_tauri" }
+webview = { path = "../webview" }
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

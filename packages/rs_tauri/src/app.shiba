@@ -106,6 +106,10 @@ impl AppHandle {
             Err(Error::Runtime("the main loop does not run".to_string()))
         }
     }
+    /// The program's side of `webview`, for its dialogs. `None` in a test.
+    pub fn webview_app(&self) -> Option<webview::App> {
+        self.shared.dispatcher.as_ref().map(fn(it) { it.app() })
+    }
     /// End the program, after `RunEvent::ExitRequested` and `RunEvent::Exit`.
     pub fn exit(&self, code: i32) {
         let app = self.clone()
@@ -500,7 +504,7 @@ impl Builder {
                     Main { windows: RefCell::new(Map::new()), on_event: RefCell::new(None) },
                 ),
                 exit_code: Mutex::new(None),
-                    again: AtomicBool::new(false),
+                again: AtomicBool::new(false),
             },
         ) }
         for one in handle.shared.plugins.iter() {

@@ -97,7 +97,7 @@ enum Entry {
 }
 
 impl Place {
-    fn of(identifier: &str) -> io::Result<Place> {
+    fn of(identifier: &str) -> Result<Place, io::Error> {
         let folder = own_folder()?
         let name: String = identifier.chars().map(
             fn(c) {
@@ -115,7 +115,7 @@ impl Place {
             },
         )
     }
-    fn enter(&self) -> io::Result<Entry> {
+    fn enter(&self) -> Result<Entry, io::Error> {
         let mut options = fs::OpenOptions::new()
         let lock = options.create(true).write(true).truncate(false).open(&self.lock)?
         for _ in 0..30 {
@@ -135,11 +135,11 @@ impl Place {
         Ok(Entry::Silent)
     }
     /// Give the first start this one's arguments.
-    fn tell(&self) -> io::Result<()> {
+    fn tell(&self) -> Result<(), io::Error> {
         let door: Door = json::from_str(&fs::read_to_string(&self.port)?).map_err(bad)?
         let mut stream = TcpStream::connect(("127.0.0.1", door.port))?
         stream.set_read_timeout(Some(WAIT))?
-        let folder = env::current_dir().map(fn(path) { path.to_string_lossy().to_string() })
+        let folder = env::current_dir().map(fn(path) { path.to_string_lossy() })
         let hello = Hello {
             secret: door.secret,
             args: env::args(),
@@ -158,8 +158,8 @@ impl Place {
 }
 
 /// A folder that others cannot write to.
-fn own_folder() -> io::Result<PathBuf> {
-    let folder = if cfg!(target_os = "linux") {
+fn own_folder() -> Result<PathBuf, io::Error> {
+    let folder = if cfg(target_os = "linux") {
         match env::var("XDG_RUNTIME_DIR") {
             Ok(folder) if !folder.is_empty() => PathBuf::from(folder)
             _ => env::home_dir().ok_or_else(fn() { io::Error::other("no home folder") })?.join(
@@ -178,14 +178,14 @@ fn bad(why: json::JsonError) -> io::Error {
     io::Error::other(&why.to_string())
 }
 
-fn secret() -> io::Result<String> {
+fn secret() -> Result<String, io::Error> {
     let mut bytes = [0u8; 32]
     std::random::fill(&mut bytes)
     Ok(bytes.iter().map(fn(byte) { format("{byte:02x}") }).collect())
 }
 
 /// Write a file that only the user can read, in one step for its readers.
-fn write_private(path: &PathBuf, text: &str) -> io::Result<()> {
+fn write_private(path: &PathBuf, text: &str) -> Result<(), io::Error> {
     let new = path.with_extension("new")
     // One left by a start that was killed; it may be readable by others.
     let _ = fs::remove_file(&new)
@@ -229,7 +229,7 @@ fn serve(app: AppHandle, listener: TcpListener, secret: String, again: Callback)
     )
 }
 
-fn hear(mut stream: TcpStream, secret: &str) -> io::Result<Hello> {
+fn hear(mut stream: TcpStream, secret: &str) -> Result<Hello, io::Error> {
     stream.set_read_timeout(Some(WAIT))?
     let mut text = Vec::new()
     let mut part = [0u8; 4096]
@@ -253,7 +253,7 @@ fn hear(mut stream: TcpStream, secret: &str) -> io::Result<Hello> {
 
 #[cfg(test)]
 mod tests {
-    use super::*
+    use pkg::*
 
     fn place(name: &str) -> Place {
         let folder = env::temp_dir().join(format("{name}{}", process::id()))

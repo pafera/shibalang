@@ -37,8 +37,8 @@ impl Serialize for Error {
 pub fn init() -> TauriPlugin {
     TauriPlugin::new("notification").commands(
         vec![
-            Command::new("is_permission_granted", fn(_) { Ok(Value::Bool(true)) }),
-            Command::new("request_permission", fn(_) { Ok(Value::String("granted".to_string())) }),
+            Command::new("is_permission_granted", fn(_) { Ok(true.to_json()) }),
+            Command::new("request_permission", fn(_) { Ok("granted".to_json()) }),
             Command::new_async("notify", notify),
         ],
     ).default_permission(&["is_permission_granted", "request_permission", "notify"]).script(
@@ -91,8 +91,9 @@ impl NotificationBuilder {
     pub fn show(self) -> Result<()> {
         // A message with no title has the program's name for one.
         let title = self.data.title.unwrap_or_else(fn() { self.program.clone() })
-        let output = command(&self.program, &title, &self.data.body.unwrap_or_default())?
-            .stdin(process::Stdio::null()).output().map_err(fn(why) { Error(why.to_string()) })?
+        let output = command(&self.program, &title, &self.data.body.unwrap_or_default())?.stdin(
+            process::Stdio::null(),
+        ).output().map_err(fn(why) { Error(why.to_string()) })?
         if output.status.success() {
             return Ok(())
         }
@@ -144,13 +145,12 @@ fn notify(call: &Invoke) -> std::result::Result<Value, Value> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::*
+    use pkg::*
 
     #[test]
     fn a_text_is_no_option_and_no_markup() {
         let command = command("Demo", "-t", "a <b> & c").unwrap()
-        let args: Vec<String> = command.get_args().map(fn(a) { a.to_string_lossy().to_string() })
-            .collect()
+        let args: Vec<String> = command.get_args().map(fn(a) { a.to_string_lossy() }).collect()
         assert_eq(args, ["-a", "Demo", "--", "-t", "a &lt;b&gt; &amp; c"])
     }
 

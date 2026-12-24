@@ -139,9 +139,7 @@ fn a_page_calls_the_program() {
     ).build(context).unwrap()
     let events = Arc::new(Mutex::new(Vec::new()))
     let seen = events.clone()
-    let code = app.run_loop(
-        move fn(_app: &AppHandle, event: RunEvent) { seen.lock().push(format("{event:?}")) },
-    )
+    let code = app.run_loop(move fn(_app, event) { seen.lock().push(format("{event:?}")) })
     for line in said.lock().iter() {
         println("{line}")
     }

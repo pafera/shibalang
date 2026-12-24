@@ -491,6 +491,7 @@ int32_t shiba_wv_window_clear_content(int64_t win) {
     (void)win;
     return 0;
 }
+#if !defined(__linux__) || defined(__ANDROID__)
 int32_t shiba_wv_dialog_open(const char *title, const char *directory,
                              int32_t can_files, int32_t can_dirs,
                              int32_t multiple, const char *extensions,
@@ -527,6 +528,7 @@ int32_t shiba_wv_dialog_message(const char *title, const char *message,
     unsupported(err, err_cap);
     return -2;
 }
+#endif
 int32_t shiba_wv_pasteboard_read_text(char *out, int32_t cap) {
     (void)out;
     (void)cap;
@@ -562,12 +564,12 @@ int32_t shiba_wv_app_menu_probe(int64_t app, int32_t *count, char *title,
     return -1;
 }
 int32_t shiba_wv_is_main_thread(void) { return 0; }
-#endif
 int32_t shiba_wv_dialog_last_answer(char *out, int32_t cap) {
     (void)out;
     (void)cap;
     return -1;
 }
+#endif
 
 #elif defined(__APPLE__)
 

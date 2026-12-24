@@ -1,0 +1,438 @@
+//! `tauri-plugin-dialog`: the system's file dialogs and messages.
+use std::json
+use std::json::Deserialize
+use std::json::Value
+use std::path::AsPath
+use std::path::Path
+use std::path::PathBuf
+use std::thread
+
+use rs_tauri::AppHandle
+use rs_tauri::Command
+use rs_tauri::Invoke
+use rs_tauri::Manager
+use rs_tauri::TauriPlugin
+use webview::dialog::OpenDialogSpec
+
+/// The plugin. The page's `alert` and `confirm` show the program's messages, too.
+pub fn init() -> TauriPlugin {
+    TauriPlugin::new("dialog").commands(
+        vec![
+            Command::new_async("open", open),
+            Command::new_async("save", save),
+            Command::new_async("message", message),
+        ],
+    ).default_permission(&["message", "save", "open"]).script(include_str("script.js"))
+}
+
+/// `app.dialog()`.
+pub trait DialogExt: Manager {
+    fn dialog(&self) -> Dialog {
+        Dialog { app: self.app_handle().clone() }
+    }
+}
+
+impl<M> DialogExt for M where M: Manager {}
+
+pub struct Dialog { app: AppHandle }
+
+impl Dialog {
+    pub fn message<S>(&self, message: S) -> MessageDialogBuilder where S: Into<String> {
+        MessageDialogBuilder {
+            title: self.app.package_info().name,
+            app: self.app.clone(),
+            message: message.into(),
+            buttons: MessageDialogButtons::Ok,
+        }
+    }
+    pub fn file(&self) -> FileDialogBuilder {
+        FileDialogBuilder {
+            app: self.app.clone(),
+            title: None,
+            folder: None,
+            name: None,
+            extensions: Vec::new(),
+        }
+    }
+}
+
+/// Which buttons a message has. The first is the default one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MessageDialogButtons {
+    Ok
+    OkCancel
+    YesNo
+    YesNoCancel
+    OkCustom(String)
+    OkCancelCustom(String, String)
+    YesNoCancelCustom(String, String, String)
+}
+
+impl MessageDialogButtons {
+    fn labels(&self) -> Vec<String> {
+        let words: &[&str] = match self {
+            MessageDialogButtons::Ok => &["Ok"]
+            MessageDialogButtons::OkCancel => &["Ok", "Cancel"]
+            MessageDialogButtons::YesNo => &["Yes", "No"]
+            MessageDialogButtons::YesNoCancel => &["Yes", "No", "Cancel"]
+            MessageDialogButtons::OkCustom(a) => return vec![a.clone()]
+            MessageDialogButtons::OkCancelCustom(a, b) => return vec![a.clone(), b.clone()]
+            MessageDialogButtons::YesNoCancelCustom(a, b, c) => {
+                return vec![a.clone(), b.clone(), c.clone()]
+            }
+        }
+        words.iter().map(fn(word) { word.to_string() }).collect()
+    }
+    /// What the page says: a name, or an object of a name and its labels.
+    fn read(value: &Value) -> Result<MessageDialogButtons, Value> {
+        let wrong = fn() { "unknown buttons".to_json() }
+        if let Some(name) = value.as_str() {
+            return match name {
+                "Ok" => Ok(MessageDialogButtons::Ok)
+                "OkCancel" => Ok(MessageDialogButtons::OkCancel)
+                "YesNo" => Ok(MessageDialogButtons::YesNo)
+                "YesNoCancel" => Ok(MessageDialogButtons::YesNoCancel)
+                _ => Err(wrong())
+            }
+        }
+        if let Some(label) = value.get("OkCustom").and_then(fn(it) { it.as_str() }) {
+            return Ok(MessageDialogButtons::OkCustom(label.to_string()))
+        }
+        if let Some(labels) = value.get("OkCancelCustom") {
+            let labels: Vec<String> = json::from_value(labels).map_err(fn(_) { wrong() })?
+            if labels.len() == 2 {
+                return Ok(
+                    MessageDialogButtons::OkCancelCustom(labels[0].clone(), labels[1].clone()),
+                )
+            }
+        }
+        if let Some(labels) = value.get("YesNoCancelCustom") {
+            let labels: Vec<String> = json::from_value(labels).map_err(fn(_) { wrong() })?
+            if labels.len() == 3 {
+                return Ok(
+                    MessageDialogButtons::YesNoCancelCustom(
+                        labels[0].clone(),
+                        labels[1].clone(),
+                        labels[2].clone(),
+                    ),
+                )
+            }
+        }
+        Err(wrong())
+    }
+}
+
+/// The kind of a message. The system's messages look the same for all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageDialogKind {
+    Info
+    Warning
+    Error
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageDialogResult {
+    Yes
+    No
+    Ok
+    /// This button, or none.
+    Cancel
+    /// A button with a label of the program's.
+    Custom(String)
+}
+
+impl MessageDialogResult {
+    fn of(label: Option<String>) -> MessageDialogResult {
+        let Some(label) = label else {
+            return MessageDialogResult::Cancel
+        }
+        match label {
+            "Yes" => MessageDialogResult::Yes
+            "No" => MessageDialogResult::No
+            "Ok" => MessageDialogResult::Ok
+            "Cancel" => MessageDialogResult::Cancel
+            _ => MessageDialogResult::Custom(label)
+        }
+    }
+    fn into_label(self) -> String {
+        match self {
+            MessageDialogResult::Yes => "Yes".to_string()
+            MessageDialogResult::No => "No".to_string()
+            MessageDialogResult::Ok => "Ok".to_string()
+            MessageDialogResult::Cancel => "Cancel".to_string()
+            MessageDialogResult::Custom(label) => label
+        }
+    }
+}
+
+/// A message, not shown yet.
+pub struct MessageDialogBuilder {
+    app: AppHandle
+    title: String
+    message: String
+    buttons: MessageDialogButtons
+}
+
+impl MessageDialogBuilder {
+    pub fn title<S>(mut self, title: S) -> MessageDialogBuilder where S: Into<String> {
+        self.title = title.into()
+        self
+    }
+    pub fn kind(self, _kind: MessageDialogKind) -> MessageDialogBuilder {
+        self
+    }
+    pub fn buttons(mut self, buttons: MessageDialogButtons) -> MessageDialogBuilder {
+        self.buttons = buttons
+        self
+    }
+    /// Show it, and give `then` whether the first button was pressed.
+    pub fn show<F>(self, then: F) where F: FnOnce(bool) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_show()) })
+    }
+    pub fn show_with_result<F>(
+        self,
+        then: F,
+    ) where F: FnOnce(MessageDialogResult) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_show_with_result()) })
+    }
+    /// Show it, and wait. Whether the first button was pressed.
+    pub fn blocking_show(self) -> bool {
+        let first = self.buttons.labels().swap_remove(0)
+        self.blocking_show_with_result().into_label() == first
+    }
+    /// Show it, and wait. A message that cannot be shown is a cancelled one.
+    pub fn blocking_show_with_result(self) -> MessageDialogResult {
+        let pressed = self.app.webview_app().and_then(
+            fn(app) {
+                app.message_dialog(&self.title, &self.message, &self.buttons.labels(), 0).ok()
+            },
+        )
+        MessageDialogResult::of(pressed.flatten())
+    }
+}
+
+/// A chosen file or folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePath {
+    Path(PathBuf)
+}
+
+impl FilePath {
+    pub fn as_path(&self) -> Option<Path> {
+        let FilePath::Path(path) = self
+        Some(path.as_path())
+    }
+    pub fn into_path(self) -> Result<PathBuf, String> {
+        let FilePath::Path(path) = self
+        Ok(path)
+    }
+}
+
+impl std::fmt::Display for FilePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let FilePath::Path(path) = self
+        f.write_str(&path.to_string_lossy())
+    }
+}
+
+/// A dialog for files or folders, not shown yet.
+pub struct FileDialogBuilder {
+    app: AppHandle
+    title: Option<String>
+    folder: Option<String>
+    name: Option<String>
+    extensions: Vec<String>
+}
+
+impl FileDialogBuilder {
+    /// Offer files with these extensions. All filters are one: `name` is not shown.
+    /// A dialog that saves has none.
+    pub fn add_filter<S>(
+        mut self,
+        _name: S,
+        extensions: &[&str],
+    ) -> FileDialogBuilder where S: Into<String> {
+        self.extensions.extend(extensions.iter().map(fn(it) { it.to_string() }))
+        self
+    }
+    pub fn set_title<S>(mut self, title: S) -> FileDialogBuilder where S: Into<String> {
+        self.title = Some(title.into())
+        self
+    }
+    pub fn set_directory<P>(mut self, folder: P) -> FileDialogBuilder where P: AsPath {
+        self.folder = Some(folder.as_path().to_string_lossy())
+        self
+    }
+    pub fn set_file_name<S>(mut self, name: S) -> FileDialogBuilder where S: Into<String> {
+        self.name = Some(name.into())
+        self
+    }
+    pub fn pick_file<F>(self, then: F) where F: FnOnce(Option<FilePath>) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_pick_file()) })
+    }
+    pub fn pick_files<F>(self, then: F) where F: FnOnce(Option<Vec<FilePath>>) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_pick_files()) })
+    }
+    pub fn pick_folder<F>(self, then: F) where F: FnOnce(Option<FilePath>) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_pick_folder()) })
+    }
+    pub fn pick_folders<F>(self, then: F) where F: FnOnce(Option<Vec<FilePath>>) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_pick_folders()) })
+    }
+    pub fn save_file<F>(self, then: F) where F: FnOnce(Option<FilePath>) + Send + 'static {
+        let _ = thread::spawn(move fn() { then(self.blocking_save_file()) })
+    }
+    pub fn blocking_pick_file(self) -> Option<FilePath> {
+        self.pick(false, false).ok().flatten().and_then(first)
+    }
+    pub fn blocking_pick_files(self) -> Option<Vec<FilePath>> {
+        self.pick(false, true).ok().flatten().map(all)
+    }
+    pub fn blocking_pick_folder(self) -> Option<FilePath> {
+        self.pick(true, false).ok().flatten().and_then(first)
+    }
+    pub fn blocking_pick_folders(self) -> Option<Vec<FilePath>> {
+        self.pick(true, true).ok().flatten().map(all)
+    }
+    pub fn blocking_save_file(self) -> Option<FilePath> {
+        self.save().ok().flatten().map(file_path)
+    }
+    fn pick(self, folders: bool, several: bool) -> Result<Option<Vec<String>>, String> {
+        let spec = OpenDialogSpec {
+            title: self.title,
+            directory: self.folder,
+            can_choose_files: !folders,
+            can_choose_directories: folders,
+            allows_multiple_selection: several,
+            file_extensions: self.extensions,
+        }
+        window_system(&self.app)?.open_dialog(&spec)
+    }
+    fn save(self) -> Result<Option<String>, String> {
+        window_system(&self.app)?.save_dialog(self.title, self.folder, self.name)
+    }
+    /// Start at `path`: a folder, or the place and the name of a file.
+    fn start_at(self, path: &str) -> FileDialogBuilder {
+        let whole = Path::new(path)
+        if whole.is_dir() {
+            return self.set_directory(whole)
+        }
+        let mut builder = self
+        if let Some(folder) = whole.parent() {
+            if !folder.to_string_lossy().is_empty() {
+                builder.folder = Some(folder.to_string_lossy())
+            }
+        }
+        builder.name = whole.file_name().map(fn(name) { name.to_string() })
+        builder
+    }
+}
+
+fn window_system(app: &AppHandle) -> Result<webview::App, String> {
+    app.webview_app().ok_or_else(fn() { "the main loop does not run".to_string() })
+}
+
+fn file_path(path: String) -> FilePath {
+    FilePath::Path(PathBuf::from(path))
+}
+
+fn first(paths: Vec<String>) -> Option<FilePath> {
+    paths.into_iter().next().map(file_path)
+}
+
+fn all(paths: Vec<String>) -> Vec<FilePath> {
+    paths.into_iter().map(file_path).collect()
+}
+
+/// What a page can say of a file dialog; the rest it says is ignored.
+#[derive(Debug, Default, Deserialize)]
+struct Options {
+    #[json(default)]
+    title: Option<String>
+    #[json(default)]
+    filters: Option<Vec<Filter>>
+    #[json(default)]
+    multiple: Option<bool>
+    #[json(default)]
+    directory: Option<bool>
+    #[json(default, rename = "defaultPath")]
+    default_path: Option<String>
+}
+
+#[derive(Debug, Deserialize)]
+struct Filter { extensions: Vec<String> }
+
+fn builder(app: &AppHandle, options: &Options) -> FileDialogBuilder {
+    let mut builder = app.dialog().file()
+    builder.title = options.title.clone()
+    for filter in options.filters.iter().flatten() {
+        builder.extensions.extend(filter.extensions.iter().cloned())
+    }
+    match &options.default_path {
+        Some(path) => builder.start_at(path)
+        None => builder
+    }
+}
+
+fn open(call: &Invoke) -> Result<Value, Value> {
+    let options: Options = call.arg("options")?
+    let several = options.multiple == Some(true)
+    let folders = options.directory == Some(true)
+    let Some(mut paths) = builder(&call.app(), &options).pick(folders, several).map_err(
+        Value::String,
+    )? else {
+        return Ok(Value::Null)
+    }
+    if several {
+        return Ok(json::to_value(&paths))
+    }
+    Ok(paths.pop().map(Value::String).unwrap_or(Value::Null))
+}
+
+fn save(call: &Invoke) -> Result<Value, Value> {
+    let options: Options = call.arg("options")?
+    let path = builder(&call.app(), &options).save().map_err(Value::String)?
+    Ok(path.map(Value::String).unwrap_or(Value::Null))
+}
+
+fn message(call: &Invoke) -> Result<Value, Value> {
+    let mut builder = call.app().dialog().message(call.arg::<String>("message")?)
+    if let Some(title) = call.arg::<Option<String>>("title")? {
+        builder.title = title
+    }
+    if let Some(buttons) = call.arg::<Option<Value>>("buttons")? {
+        builder.buttons = MessageDialogButtons::read(&buttons)?
+    }
+    Ok(Value::String(builder.blocking_show_with_result().into_label()))
+}
+
+#[cfg(test)]
+mod tests {
+    use pkg::*
+
+    fn read(text: &str) -> Result<Vec<String>, Value> {
+        MessageDialogButtons::read(&json::parse(text).unwrap()).map(fn(it) { it.labels() })
+    }
+
+    #[test]
+    fn buttons_as_the_page_names_them() {
+        assert_eq(read("\"YesNoCancel\"").unwrap(), ["Yes", "No", "Cancel"])
+        assert_eq(read("{\"OkCustom\": \"Fine\"}").unwrap(), ["Fine"])
+        assert_eq(read("{\"OkCancelCustom\": [\"Go\", \"Stay\"]}").unwrap(), ["Go", "Stay"])
+        assert_eq(read("{\"YesNoCancelCustom\": [\"a\", \"b\", \"c\"]}").unwrap().len(), 3)
+        assert(read("{\"OkCancelCustom\": [\"Go\"]}").is_err())
+        assert(read("\"Maybe\"").is_err())
+    }
+
+    #[test]
+    fn a_closed_message_is_a_cancelled_one() {
+        assert_eq(MessageDialogResult::of(None), MessageDialogResult::Cancel)
+        assert_eq(MessageDialogResult::of(Some("Go".to_string())).into_label(), "Go")
+    }
+
+    #[test]
+    fn a_page_may_leave_out_all_options() {
+        let options: Options = json::from_str("{\"recursive\": true, \"title\": null}").unwrap()
+        assert(options.title.is_none() && options.filters.is_none())
+    }
+}

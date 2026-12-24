@@ -31,6 +31,10 @@ typedef struct {
     int code;
     char *message;
 } GError_;
+typedef struct GSList_ {
+    void *data;
+    struct GSList_ *next;
+} GSList_;
 typedef struct {
     int x, y, width, height;
 } Rect;
@@ -60,6 +64,25 @@ typedef void (*AsyncReady)(void *source, void *result, void *data);
     X(gtk_widget_hide, void, (void *))                                            \
     X(gtk_widget_destroy, void, (void *))                                         \
     X(gtk_widget_grab_focus, void, (void *))                                      \
+    X(gtk_file_chooser_native_new, void *,                                        \
+      (const char *, void *, int, const char *, const char *))                    \
+    X(gtk_native_dialog_run, int, (void *))                                       \
+    X(gtk_file_chooser_set_current_folder, int, (void *, const char *))           \
+    X(gtk_file_chooser_set_current_name, void, (void *, const char *))            \
+    X(gtk_file_chooser_set_select_multiple, void, (void *, int))                  \
+    X(gtk_file_chooser_set_do_overwrite_confirmation, void, (void *, int))        \
+    X(gtk_file_chooser_add_filter, void, (void *, void *))                        \
+    X(gtk_file_chooser_get_filenames, GSList_ *, (void *))                        \
+    X(gtk_file_filter_new, void *, (void))                                        \
+    X(gtk_file_filter_set_name, void, (void *, const char *))                     \
+    X(gtk_file_filter_add_pattern, void, (void *, const char *))                  \
+    X(gtk_message_dialog_new, void *, (void *, int, int, int, const char *, ...)) \
+    X(gtk_dialog_add_button, void *, (void *, const char *, int))                 \
+    X(gtk_dialog_set_default_response, void, (void *, int))                       \
+    X(gtk_dialog_run, int, (void *))                                              \
+    X(gtk_window_is_active, int, (void *))                                        \
+    X(g_slist_free_full, void, (GSList_ *, void (*)(void *)))                     \
+    X(g_free, void, (void *))                                                     \
     X(gtk_widget_get_mapped, int, (void *))                                       \
     X(gtk_widget_get_allocated_width, int, (void *))                              \
     X(gtk_widget_get_allocated_height, int, (void *))                             \
@@ -1205,6 +1228,195 @@ int32_t shiba_wv_window_free(int64_t win) {
     free(state->body_origin);
     free(state);
     return 1;
+}
+
+/* ---- dialogs ------------------------------------------------------------ */
+
+/* The last answer, whole: the paths with a newline between. Empty for a cancel. */
+static char *g_answer;
+
+/* The window a dialog stands on: the one in use, or else the newest. */
+static void *dialog_parent(void) {
+    for (Window *at = g_windows; at != NULL; at = at->next) {
+        if (!at->closed && lib.gtk_window_is_active(at->window)) {
+            return at->window;
+        }
+    }
+    for (Window *at = g_windows; at != NULL; at = at->next) {
+        if (!at->closed) {
+            return at->window;
+        }
+    }
+    return NULL;
+}
+
+int32_t shiba_wv_dialog_last_answer(char *out, int32_t cap) {
+    if (!on_main()) {
+        return -1;
+    }
+    const char *answer = g_answer == NULL ? "" : g_answer;
+    if (out != NULL && cap > 0) {
+        snprintf(out, (size_t)cap, "%s", answer);
+    }
+    size_t len = strlen(answer);
+    return len == 0 || len >= INT32_MAX ? 0 : (int32_t)len + 1;
+}
+
+/* Keep the paths a chooser has. False, with `err` filled, if they cannot be
+ * told apart in the answer. */
+static bool keep_answer(void *chooser, char *err, int32_t err_cap) {
+    GSList_ *all = lib.gtk_file_chooser_get_filenames(chooser);
+    size_t len = 0;
+    bool plain = true;
+    for (GSList_ *at = all; at != NULL; at = at->next) {
+        plain = plain && strchr(at->data, '\n') == NULL;
+        len += strlen(at->data) + 1;
+    }
+    char *text = plain ? malloc(len + 1) : NULL;
+    if (text != NULL) {
+        char *end = text;
+        for (GSList_ *at = all; at != NULL; at = at->next) {
+            end += sprintf(end, "%s%s", at == all ? "" : "\n", (char *)at->data);
+        }
+        *end = '\0';
+        free(g_answer);
+        g_answer = text;
+    } else {
+        fail(err, err_cap,
+             plain ? "out of memory" : "a file whose name has a line break cannot be chosen");
+    }
+    lib.g_slist_free_full(all, lib.g_free);
+    return text != NULL;
+}
+
+/* Show a chooser and free it. */
+static int32_t run_chooser(void *chooser, const char *directory, char *out, int32_t cap,
+                           char *err, int32_t err_cap) {
+    if (directory != NULL && directory[0] != '\0') {
+        lib.gtk_file_chooser_set_current_folder(chooser, directory);
+    }
+    free(g_answer);
+    g_answer = NULL;
+    bool accepted = lib.gtk_native_dialog_run(chooser) == -3 /* GTK_RESPONSE_ACCEPT */;
+    bool kept = !accepted || keep_answer(chooser, err, err_cap);
+    lib.g_object_unref(chooser);
+    return kept ? shiba_wv_dialog_last_answer(out, cap) : -1;
+}
+
+/* One filter for all of `extensions`, each in any case. */
+static void add_filter(void *chooser, const char *extensions) {
+    void *filter = lib.gtk_file_filter_new();
+    char name[256] = "";
+    while (*extensions != '\0') {
+        size_t len = strcspn(extensions, ",");
+        /* `*.[pP][nN][gG]`: what is special in a pattern is no extension. */
+        char pattern[256] = "*.";
+        size_t at = 2;
+        for (size_t i = 0; i < len && at + 5 < sizeof pattern; i += 1) {
+            char c = extensions[i];
+            bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (letter) {
+                at += (size_t)sprintf(pattern + at, "[%c%c]", c | 32, c & ~32);
+            } else if (strchr("*?[]\\", c) == NULL) {
+                pattern[at++] = c;
+            }
+        }
+        pattern[at] = '\0';
+        if (at > 2) {
+            lib.gtk_file_filter_add_pattern(filter, pattern);
+            size_t used = strlen(name);
+            snprintf(name + used, sizeof name - used, "%s*.%.*s", used == 0 ? "" : ", ",
+                     (int)len, extensions);
+        }
+        extensions += len;
+        extensions += *extensions == ',';
+    }
+    if (lib.g_utf8_validate(name, -1, NULL)) {
+        lib.gtk_file_filter_set_name(filter, name);
+    }
+    lib.gtk_file_chooser_add_filter(chooser, filter);
+}
+
+int32_t shiba_wv_dialog_open(const char *title, const char *directory,
+                             int32_t can_files, int32_t can_dirs,
+                             int32_t multiple, const char *extensions,
+                             char *out, int32_t cap, char *err, int32_t err_cap) {
+    if (!app_here(APP, err, err_cap)) {
+        return -1;
+    }
+    if (!can_files && !can_dirs) {
+        fail(err, err_cap, "the open panel must allow choosing files, directories, or both");
+        return -1;
+    }
+    /* 0 is GTK_FILE_CHOOSER_ACTION_OPEN, 2 is .._SELECT_FOLDER; none does both. */
+    void *chooser =
+        lib.gtk_file_chooser_native_new(title, dialog_parent(), can_files ? 0 : 2, NULL, NULL);
+    lib.gtk_file_chooser_set_select_multiple(chooser, multiple != 0);
+    if (can_files && extensions != NULL && extensions[0] != '\0') {
+        add_filter(chooser, extensions);
+    }
+    return run_chooser(chooser, directory, out, cap, err, err_cap);
+}
+
+int32_t shiba_wv_dialog_save(const char *title, const char *directory,
+                             const char *default_name, char *out, int32_t cap,
+                             char *err, int32_t err_cap) {
+    if (!app_here(APP, err, err_cap)) {
+        return -1;
+    }
+    void *chooser = lib.gtk_file_chooser_native_new(
+        title, dialog_parent(), 1 /* GTK_FILE_CHOOSER_ACTION_SAVE */, NULL, NULL);
+    lib.gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+    if (default_name != NULL && default_name[0] != '\0') {
+        lib.gtk_file_chooser_set_current_name(chooser, default_name);
+    }
+    return run_chooser(chooser, directory, out, cap, err, err_cap);
+}
+
+int32_t shiba_wv_dialog_message(const char *title, const char *message,
+                                const char *buttons, int32_t def, char *err,
+                                int32_t err_cap) {
+    if (!app_here(APP, err, err_cap)) {
+        return -2;
+    }
+    if (buttons == NULL || buttons[0] == '\0') {
+        fail(err, err_cap, "an alert needs a button");
+        return -2;
+    }
+    /* Modal, and gone with its parent; GTK_MESSAGE_OTHER; no buttons yet. */
+    void *dialog = lib.gtk_message_dialog_new(dialog_parent(), 3, 4, 0, "%s",
+                                              message == NULL ? "" : message);
+    lib.gtk_window_set_title(dialog, title == NULL ? "" : title);
+    int count = 0;
+    while (*buttons != '\0') {
+        size_t len = strcspn(buttons, "\n");
+        /* An underscore would mark a shortcut; two are one underscore. */
+        char *label = malloc(len * 2 + 1);
+        if (label != NULL) {
+            char *end = label;
+            for (size_t i = 0; i < len; i += 1) {
+                *end++ = buttons[i];
+                if (buttons[i] == '_') {
+                    *end++ = '_';
+                }
+            }
+            *end = '\0';
+            lib.gtk_dialog_add_button(dialog, label, count);
+            free(label);
+        }
+        count += 1;
+        buttons += len;
+        buttons += *buttons == '\n';
+    }
+    if (def >= 0 && def < count) {
+        lib.gtk_dialog_set_default_response(dialog, def);
+    }
+    /* Its parent may be closed, and take it along, while it runs. */
+    lib.g_object_ref(dialog);
+    int pressed = lib.gtk_dialog_run(dialog);
+    lib.gtk_widget_destroy(dialog);
+    lib.g_object_unref(dialog);
+    return pressed >= 0 && pressed < count ? pressed : -1;
 }
 
 #endif

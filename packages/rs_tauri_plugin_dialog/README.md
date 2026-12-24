@@ -1,0 +1,24 @@
+# rs_tauri_plugin_dialog
+
+The API of the Rust crate [tauri-plugin-dialog](https://crates.io/crates/tauri-plugin-dialog) 2:
+file dialogs and messages. It is for programs made by `shibac import`, with [rs_tauri](../rs_tauri).
+
+```shiba
+Builder::default().plugin(rs_tauri_plugin_dialog::init())
+```
+
+```shiba
+use rs_tauri_plugin_dialog::DialogExt
+
+app.dialog().file().add_filter("Pictures", &["png", "jpg"]).pick_file(fn(path) {
+    println("{path:?}")
+})
+```
+
+The `blocking_` functions wait for the answer. Use them in a command made with
+`Command::new_async`, not on the main thread. The page's `alert` and `confirm` show the
+program's messages; `confirm` then returns a promise.
+
+- All filters are shown as one, without their names. A dialog that saves has none.
+- `kind` has no effect.
+- Dialogs work on macOS and Linux. On Windows a dialog counts as cancelled.

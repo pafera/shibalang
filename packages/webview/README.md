@@ -154,9 +154,9 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 
 ## Linux
 
-- Menus, dialogs, the clipboard, panes and file drops are not available yet.
-  Setting a menu, opening a dialog or a pane, and using the clipboard return an
-  error. `menu_edit_quit` does nothing, and `on_drop` never runs.
+- Menus, the clipboard, panes and file drops are not available yet. Setting a menu,
+  opening a pane and using the clipboard return an error. `menu_edit_quit` does nothing, and `on_drop` never runs.
+- A dialog chooses files or folders, not both: one that may choose files shows files.
 - A download does nothing: no file is saved.
 - Cookies and other page data are in `~/.local/share/<file name of the program>`
   and `~/.cache/<file name of the program>`. Two programs with the same file name

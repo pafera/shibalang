@@ -65,8 +65,10 @@ impl TauriPlugin {
         self
     }
     /// Runs when the main loop has ended, before the process does or starts anew.
-    pub fn on_exit<F>(mut self, exit: F) -> TauriPlugin where F: Fn(&AppHandle) + Send + Sync +
-        'static {
+    pub fn on_exit<F>(
+        mut self,
+        exit: F,
+    ) -> TauriPlugin where F: Fn(&AppHandle) + Send + Sync + 'static {
         self.exit = Some(Box::new(exit))
         self
     }

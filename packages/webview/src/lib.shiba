@@ -902,6 +902,10 @@ impl App {
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Dispatcher {
+    /// The application, for its dialogs: they can be opened from any thread.
+    pub fn app(&self) -> App {
+        App { handle: self.app, menu_callbacks: shared_menu_callbacks() }
+    }
     /// Stop the run loop, so `App::run` returns. Safe from any thread.
     pub fn quit(&self) {
         unsafe {
@@ -1856,6 +1860,10 @@ impl App {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Dispatcher {
+    /// An application that opens nothing.
+    pub fn app(&self) -> App {
+        App { handle: self.app, menu_callbacks: shared_menu_callbacks() }
+    }
     /// Nothing to stop.
     pub fn quit(&self) {}
     /// `false`: the job never runs, so the caller knows it was not queued.
