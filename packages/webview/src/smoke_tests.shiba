@@ -204,6 +204,10 @@ fn the_window_opens_navigates_and_closes() {
     println("window.open: the UIDelegate carries the callback = {open_wired}")
     assert(open_wired, "a window.open reaches the new-window callback")
     assert_eq(opened.load(), 0)
+    if cfg(target_os = "linux") {
+        println("smoke: Linux reports no file drops yet")
+        return
+    }
     // The drag path is wired: the probe fires one Over through the same C
     // function a real drag reaches, and answers whether the web view carries
     // the state the four AppKit drag methods read.
@@ -455,15 +459,15 @@ fn the_custom_menu_title_and_close_veto_work() {
             ],
         },
     ]
-    // Menus are macOS-only: on Windows `set_menu` answers
-    // `Err` ("menus are not available on Windows yet") and the probe `None`.
+    // Menus are macOS-only: elsewhere `set_menu` answers `Err` and the probe
+    // `None`.
     // The veto half below is what this test proves there.
-    if cfg(target_os = "windows") {
+    if !cfg(target_os = "macos") {
         match app.set_menu(menus) {
-            Ok(()) => assert(false, "menus are not available on Windows yet")
-            Err(text) => println("menu: refused on Windows with: {text}")
+            Ok(()) => assert(false, "menus are macOS-only")
+            Err(text) => println("menu: refused with: {text}")
         }
-        println("menu: Windows keeps the veto half only")
+        println("menu: only the veto half is left")
     } else {
         match app.set_menu(menus) {
             Ok(()) => println("menu: custom menu queued")
@@ -504,7 +508,7 @@ fn the_custom_menu_title_and_close_veto_work() {
     // after `run` drained the queued build — a refused spec would leave
     // the previous (edit/quit) menu's 2 items and its "ShibaCode" title
     // would still match, so the count is the proof: 3 top-level items.
-    if !cfg(target_os = "windows") {
+    if cfg(target_os = "macos") {
         match app.menu_probe(1) {
             Some((count, title)) => {
                 println("menu: probe count={count} item1={title}")

@@ -70,7 +70,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`term`](term/README.md) | text user interfaces |
 | [`usernotify`](usernotify/README.md) | notifications; macOS only |
 | [`vt`](vt/README.md) | turns terminal output into a screen |
-| [`webview`](webview/README.md) | a window with a web page; macOS and Windows |
+| [`webview`](webview/README.md) | a window with a web page; macOS, Windows and Linux |
 
 ## Working on a package
 

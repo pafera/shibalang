@@ -22,8 +22,9 @@ pub struct Request {
     /// The names in lower case.
     pub headers: Vec<(String, String)>
     /// Read only when `origin` is the `body_origin` of `Window::new_own`; empty
-    /// otherwise. Empty too when the page sent a `Blob` or a form with a file,
-    /// which the engine does not hand over: have the page send an `ArrayBuffer`.
+    /// otherwise. Never have that page send a `Blob`, a `File` or a form with a
+    /// file: on macOS the body is then empty, and on Linux the program crashes. An
+    /// `ArrayBuffer` works.
     pub body: Vec<u8>
 }
 
@@ -94,7 +95,7 @@ fn read_lines(lines: &str) -> Vec<(String, String)> {
     found
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn send(id: i64, status: u16, lines: &str, body: &[u8]) -> bool {
     let lines = pkg::cstring(lines)
     unsafe {
@@ -108,26 +109,26 @@ fn send(id: i64, status: u16, lines: &str, body: &[u8]) -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn send(_id: i64, _status: u16, _lines: &str, _body: &[u8]) -> bool {
     false
 }
 
 /// How many requests wait for an answer, for tests.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(package) fn pending() -> i64 {
     unsafe {
         pkg::ffi::shiba_wv_request_pending()
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(package) fn pending() -> i64 {
     0
 }
 
 /// The C strings and bytes of one request, copied.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(package) fn read(
     id: i64,
     method: *const u8,

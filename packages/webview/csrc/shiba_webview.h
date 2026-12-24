@@ -131,11 +131,13 @@ int32_t shiba_wv_app_schemes(int64_t app, const char *schemes, char *err,
  * answer unless a CORS header allows it, but what the program did is done: act
  * only on the exact `origin` of its own page, on a scheme other than the
  * page's. The pointers live until the callback returns;
- * `request` until it is answered, or its page or window is gone. `body` may be
- * NULL when `body_len` is 0.
+ * `request` until it is answered, or its page or window is gone.
  *
- * On macOS a body over 64 MiB that would be read is answered with 413 and never gets here, and a
- * body made of a Blob or a File is empty. */
+ * A body is read only when `origin` is exactly `body_origin`; for any other, for
+ * none, and for a `body_origin` of NULL or "", `body_len` is 0 and `body` may be
+ * NULL. A body over 64 MiB is answered with 413 and never gets here. One made of
+ * a Blob or a File is empty on macOS, and crashes WebKitGTK (seen with 2.54):
+ * have the page send text or an ArrayBuffer. */
 int64_t shiba_wv_window_new_own(int64_t app, const char *title, int32_t width,
                                 int32_t height, const char *init_script,
                                 const char *body_origin, void *ctx,
@@ -161,7 +163,7 @@ int32_t shiba_wv_request_answer(int64_t request, int32_t status,
 int64_t shiba_wv_request_pending(void);
 
 /* Run `js` in the window's main frame, as `shiba_wv_child_eval` does in a
- * pane's. */
+ * pane's. On Linux the text of kind 2 is the value's JavaScript string. */
 int32_t shiba_wv_window_eval(int64_t win, const char *js, void *ctx,
                              void (*done)(void *, int32_t kind, const char *text,
                                           int32_t len));
@@ -179,7 +181,8 @@ int32_t shiba_wv_window_navigate(int64_t win, const char *url, char *err,
 void shiba_wv_window_load_html(int64_t win, const char *html, const char *base);
 
 /* Ask `allow(ctx, url)` before every main-frame navigation: a non-zero answer
- * proceeds, 0 cancels. A subframe navigation never asks. */
+ * proceeds, 0 cancels. A subframe navigation asks only on
+ * Linux, where WebKitGTK does not say which frame it is for. */
 void shiba_wv_window_set_navigation(int64_t win, void *ctx,
                                     int32_t (*allow)(void *, const char *));
 

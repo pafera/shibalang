@@ -1,8 +1,8 @@
 # webview
 
 A native window that shows a web page, with menus, dialogs, the clipboard and
-file drops. It uses WebKit on macOS and WebView2 on Windows. There is no Linux
-version yet.
+file drops. It uses WebKit on macOS, WebView2 on Windows and WebKitGTK on Linux.
+[Linux](#linux) and [Windows](#windows) do not have all of it yet.
 
 ```toml
 [dependencies]
@@ -24,8 +24,8 @@ fn main() {
 }
 ```
 
-On a system without support, the package compiles and `App::new` returns an
-error.
+On a system without support, or without a display, the package compiles and
+`App::new` returns an error.
 
 ## App
 
@@ -60,7 +60,7 @@ replaces the one before.
 
 ## Your own schemes
 
-A program can answer a URL scheme itself, with no web server. macOS only for now.
+A program can answer a URL scheme itself, with no web server. macOS and Linux only for now.
 
 ```shiba
 use webview::App
@@ -103,14 +103,16 @@ fn main() {
   read the answer unless a CORS header allows it, but your program has already
   acted by then.
 - `body_origin` is the one origin whose requests' bodies are read; `""` for none. A
-  request with another origin, or without one, comes with an empty `body`.
+  request with another origin, or without one, comes with an empty `body`. The match
+  is exact: `app://localhost/` or another case gives empty bodies and no error.
+  Never pass `"null"`: every sandboxed frame has that origin, a foreign one too.
 - **`origin()` of `None` does not mean your own page.** A page load has no origin,
   and neither has a request to the page's own origin. But a foreign page can also
   send one without an origin, a `POST` with `mode: "no-cors"` for example.
 - `init_script` also runs in a foreign page that the main frame goes to. Put no
   secret in it.
-- The body is also empty when the page sends a `Blob`, or a `FormData` with a file. The
-  engine does not hand those over. Send an `ArrayBuffer` instead.
+- Do not send a `Blob`, a `File`, or a `FormData` with a file: on macOS the body is
+  then empty, and on Linux the program crashes. Send an `ArrayBuffer` instead.
 - A page that calls another scheme with `fetch` needs
   `access-control-allow-origin` in the answer. Name the page's exact origin there,
   such as `app://localhost`, never `*`.
@@ -150,9 +152,29 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 `clipboard::Clipboard` has `read_text`, `write_text`, `read_image_png` and
 `write_image_png`. You can call them from any thread.
 
+## Linux
+
+- Menus, dialogs, the clipboard, panes and file drops are not available yet.
+  Setting a menu, opening a dialog or a pane, and using the clipboard return an
+  error. `menu_edit_quit` does nothing, and `on_drop` never runs.
+- A download does nothing: no file is saved.
+- Cookies and other page data are in `~/.local/share/<file name of the program>`
+  and `~/.cache/<file name of the program>`. Two programs with the same file name
+  share them.
+- `on_navigation` is asked about pages in frames too, because WebKitGTK does not say
+  which frame asks. Allow the addresses your frames need, and `about:blank`, which
+  an empty frame loads.
+- WebKitGTK 2.54 crashes the whole program when it is asked for a request body
+  that holds a `Blob` or a `File`. A foreign page can send one too, which is why a
+  body is read only for `body_origin`. Your own page can still cause the crash.
+- Your schemes are not registered as secure, because that would let a foreign
+  `https` page `fetch` from them.
+- On Wayland a program cannot know or set where its window is: `frame` gives the
+  position as 0, 0, and `set_frame` changes only the size.
+
 ## Windows
 
-- Your own menus, dialogs and the clipboard are not available yet. They return
+- Your own schemes, menus, dialogs and the clipboard are not available yet. They return
   an error.
 - `DropEvent::Enter` has no file names. They come with `Drop`.
 - Window positions are in physical pixels. Pane positions and the size given to
@@ -162,6 +184,10 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 
 ## Native libraries
 
+- Linux, to run: WebKitGTK 2.40 or later, as `libwebkit2gtk-4.1.so.0`. The package is
+  `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora and
+  `webkit2gtk-4.1` on Arch. It is loaded when `App::new` runs, so nothing is needed
+  to build. A statically linked program cannot load it.
 - macOS: Cocoa, WebKit and Security, which are part of the system.
 - Windows, to build: the WebView2 SDK, x64 only. Fetch it as described in
   [csrc/win](csrc/win/README.md). Version 1.0.4402.50 works, with the SHA-512
@@ -181,4 +207,5 @@ SHIBA_TEST_FORK=0 shibac test --ignored
 
 `SHIBA_TEST_FORK=0` is needed because WebKit does not work in a forked process.
 The test `own_schemes` must run alone, since the schemes are named before the first
-window: `SHIBA_TEST_FORK=0 shibac test --ignored own_schemes`.
+window: `SHIBA_TEST_FORK=0 shibac test --ignored own_schemes`. On Linux the tests of
+`child_smoke_tests` fail, as there are no panes; run the others by name.

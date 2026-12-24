@@ -3,8 +3,8 @@
 //! There is an `App` (on macOS, NSApplication plus a Quit/Edit menu), a `Window`
 //! with a web view, and four callbacks — navigation policy, a `window.open` that must not open a second
 //! view, a file drop and a close. `child` has the browser pane.
-//! Linux is not supported: this module still compiles there, and every call
-//! answers `Err` naming the platform.
+//! On Linux the window is GTK's and the view WebKitGTK's
+//! (`csrc/shiba_webview_gtk.c`); what it lacks answers `Err`.
 //!
 //! The Objective-C side is plain C over the runtime (`csrc/shiba_webview.c`),
 //! as the MIT `webview/webview` library does, so a program using this package
@@ -36,7 +36,7 @@ use std::sync::atomic::AtomicPtr
 use std::time::Duration
 use std::vec::Vec
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 import c "shiba_webview.h" as ffi
 
 /// How many bytes of an error message the C side writes.
@@ -339,7 +339,7 @@ pub struct Window {
 #[derive(Clone, Copy)]
 pub struct WindowRef { handle: i64 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl WindowRef {
     /// Bring the window forward, from the main thread only: unminimize it,
     /// activate it and give the keyboard to its web view. `false` when the
@@ -353,9 +353,9 @@ impl WindowRef {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl WindowRef {
-    /// Nothing to bring forward off macOS and Windows.
+    /// Nothing to bring forward.
     pub fn focus(&self) -> bool {
         false
     }
@@ -405,7 +405,7 @@ struct Job { run: Option<Box<dyn FnOnce() + Send>> }
 
 /// The main-thread half of `Dispatcher::dispatch`: take the job back out of the
 /// heap slot the queue carried and run it.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn run_job(slot: *mut u8) {
     let job = unsafe {
         ptr::read(slot as *mut Job)
@@ -443,7 +443,7 @@ fn cstring(text: &str) -> CString {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl App {
     /// The process's application, made Regular so it shows a Dock icon and
     /// takes keyboard focus, with `name` as its menu title.
@@ -900,7 +900,7 @@ impl App {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Dispatcher {
     /// Stop the run loop, so `App::run` returns. Safe from any thread.
     pub fn quit(&self) {
@@ -942,7 +942,7 @@ impl Dispatcher {
 }
 
 /// Drop a window's closures and free their box.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn free_callbacks(slot: *mut Callbacks) {
     let owned = unsafe {
         ptr::read(slot)
@@ -955,7 +955,7 @@ fn free_callbacks(slot: *mut Callbacks) {
 
 // ---- the window --------------------------------------------------------
 /// The navigation hook: ask the window's closure, which is `true` to allow.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_navigation(callbacks: *mut u8, url: *const u8) -> i32 {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -983,7 +983,7 @@ fn on_navigation(callbacks: *mut u8, url: *const u8) -> i32 {
 }
 
 /// The new-window hook: hand the URL to the window's closure.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_new_window(callbacks: *mut u8, url: *const u8) {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -1003,7 +1003,7 @@ fn on_new_window(callbacks: *mut u8, url: *const u8) {
 }
 
 /// The request hook: hand the request to the window's closure.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_request(
     callbacks: *mut u8,
     id: i64,
@@ -1026,7 +1026,7 @@ fn on_request(
 
 /// The drop hook: decode the payload and hand the event to the window's
 /// closure.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_drop(callbacks: *mut u8, bytes: *const u8, len: i32) {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -1048,7 +1048,7 @@ fn on_drop(callbacks: *mut u8, bytes: *const u8, len: i32) {
 }
 
 /// The close hook.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_close(callbacks: *mut u8) {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -1061,7 +1061,7 @@ fn on_close(callbacks: *mut u8) {
 
 /// The close-veto hook: `true` lets the close proceed, `false` keeps the
 /// window open. Runs on the main thread inside `windowShouldClose:`.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_close_veto(callbacks: *mut u8) -> i32 {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -1080,7 +1080,7 @@ fn on_close_veto(callbacks: *mut u8) -> i32 {
 
 /// The frame-changed hook: the unzoomed frame plus whether the window is
 /// zoomed, so a caller persisting geometry never stores the zoomed rect.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_frame_changed(callbacks: *mut u8, x: i32, y: i32, width: i32, height: i32, maximized: i32) {
     let all = unsafe {
         &*(callbacks as *const Callbacks)
@@ -1098,7 +1098,7 @@ fn on_frame_changed(callbacks: *mut u8, x: i32, y: i32, width: i32, height: i32,
 }
 
 /// The custom-menu hook: a click hands the item's id to the handler.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_menu_clicked(callbacks: *mut u8, id: *const u8) {
     let all = unsafe {
         &*(callbacks as *const MenuCallbacks)
@@ -1165,7 +1165,7 @@ fn wait_dialog(slot: &Arc<(Mutex<DialogSlot>, Condvar)>) -> Result<(), String> {
 /// Dialogs and menu installs route on it: on the main thread they run
 /// inline, because dispatching to oneself and then blocking deadlocks —
 /// the caller is the thread that would have to run the queued job.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn on_main_thread() -> bool {
     unsafe {
         ffi::shiba_wv_is_main_thread() != 0
@@ -1193,7 +1193,7 @@ fn menu_slot() -> Arc<(Mutex<MenuSlot>, Condvar)> {
 
 /// Build and install `body` on the main thread (where this runs), answering
 /// the C result: a refused spec is an `Err`, never a silent no-install.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn install_menu(handle: i64, body: &CString) -> Result<(), String> {
     let mut err: Vec<u8> = vec![0u8; ERR_CAP]
     let code = unsafe {
@@ -1259,7 +1259,7 @@ fn dialog_label(label: Option<String>) -> DialogSlot {
 /// Run the open panel on the main thread (runs inside the dispatched job).
 /// `extensions` is already comma-joined; the two `CString`s outlive the call
 /// because they are built before the job is queued and moved into it.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn open_panel(
     title: *const u8,
     directory: *const u8,
@@ -1335,7 +1335,7 @@ fn open_panel(
 }
 
 /// Run the save panel on the main thread.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn save_panel(title: *const u8, directory: *const u8, default_name: *const u8) -> Result<
     DialogSlot,
     String,
@@ -1388,7 +1388,7 @@ fn save_panel(title: *const u8, directory: *const u8, default_name: *const u8) -
 }
 
 /// Run the alert on the main thread and answer the pressed label.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn message_panel(
     title: &str,
     message: &str,
@@ -1416,7 +1416,7 @@ fn message_panel(
     Ok(dialog_label(dialog::pressed_label(labels, which)))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Window {
     /// A titled, closable, resizable window of `width` by `height` with a
     /// WKWebView filling it, ordered front.
@@ -1539,7 +1539,8 @@ impl Window {
         }
     }
     /// Ask `allow` before every main-frame navigation: `true` proceeds,
-    /// `false` cancels. A subframe navigation never asks.
+    /// `false` cancels. A subframe navigation asks only on
+    /// Linux, where the engine does not say which frame it is for.
     pub fn on_navigation<F>(&mut self, allow: F) where F: Fn(&str) -> bool + Send + Static {
         self.slots().navigation = Some(Box::new(allow))
         unsafe {
@@ -1717,7 +1718,7 @@ impl Window {
     /// answer whether the web view's delegate ivar is wired. `false` means a
     /// real drag would reach nothing -- the smoke test's proof that a drop is
     /// not silently dropped.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn drop_probe(&self, x: i32, y: i32) -> bool {
         unsafe {
             ffi::shiba_wv_window_drop_probe(self.handle, x, y) != 0
@@ -1727,7 +1728,7 @@ impl Window {
     /// callback: the `UIDelegate` slot carries the method WebKit consults, with
     /// this window's state. A real popup needs a user gesture a test cannot
     /// give, so this is what the smoke test proves instead.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn new_window_probe(&self) -> bool {
         unsafe {
             ffi::shiba_wv_window_new_window_probe(self.handle) != 0
@@ -1737,7 +1738,7 @@ impl Window {
     /// the WebView2 controller's `IsVisible`, which starts false when the
     /// controller is made on a still-hidden parent (the window then paints
     /// blank white over a fully loaded page).
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn visible_probe(&self) -> bool {
         unsafe {
             ffi::shiba_wv_window_visible_probe(self.handle) != 0
@@ -1751,7 +1752,7 @@ impl Window {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Drop for Window {
     fn drop(&mut self) {
         // 0 means the C side refused (this is not the main thread): the window
@@ -1789,13 +1790,10 @@ impl Drop for Window {
 /// The error every fallible call answers with off macOS.
 #[cfg(not(target_os = "macos"))]
 fn unsupported() -> String {
-    format(
-        "webview is unsupported on {}: the window needs macOS (AppKit and WebKit) or Windows (WebView2); Linux is WebKitGTK's, later",
-        std::env::consts::OS,
-    )
+    format("this part of webview is not supported on {}", std::env::consts::OS)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl App {
     /// An `Err` naming the platform: there is no NSApplication to find.
     pub fn new(_name: &str) -> Result<App, String> {
@@ -1856,7 +1854,7 @@ impl App {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Dispatcher {
     /// Nothing to stop.
     pub fn quit(&self) {}
@@ -1866,7 +1864,7 @@ impl Dispatcher {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Window {
     /// An `Err` naming the platform, before anything is allocated.
     pub fn new(_app: &App, _title: &str, _width: u32, _height: u32) -> Result<Window, String> {
@@ -1959,7 +1957,7 @@ impl Window {
     pub fn close(&self) {}
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Drop for Window {
     fn drop(&mut self) {
         if !self.callbacks.is_null() {

@@ -133,10 +133,16 @@ size_t shiba_wv_drop_encode(int32_t kind, const char *const *paths, int32_t coun
 
 static void unsupported(char *err, int32_t cap) {
     if (err != NULL && cap > 0) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        snprintf(err, (size_t)cap, "%s", "not supported on Linux yet");
+#else
         snprintf(err, (size_t)cap, "%s", "no window server on this platform");
+#endif
     }
 }
 
+/* `shiba_webview_gtk.c` has these. */
+#if !defined(__linux__) || defined(__ANDROID__)
 int64_t shiba_wv_app_new(const char *name, char *err, int32_t cap) {
     (void)name;
     unsupported(err, cap);
@@ -348,6 +354,7 @@ int32_t shiba_wv_window_free(int64_t win) {
     (void)win;
     return 0;
 }
+#endif
 
 int64_t shiba_wv_child_new(int64_t app, int64_t parent_win, double x, double y,
                            double w, double h, const char *init_script,
@@ -544,6 +551,7 @@ int32_t shiba_wv_pasteboard_write_tiff(const uint8_t *tiff, int32_t len) {
     (void)len;
     return 0;
 }
+#if !defined(__linux__) || defined(__ANDROID__)
 int32_t shiba_wv_app_menu_probe(int64_t app, int32_t *count, char *title,
                                 int32_t index, int32_t cap) {
     (void)app;
@@ -554,6 +562,7 @@ int32_t shiba_wv_app_menu_probe(int64_t app, int32_t *count, char *title,
     return -1;
 }
 int32_t shiba_wv_is_main_thread(void) { return 0; }
+#endif
 int32_t shiba_wv_dialog_last_answer(char *out, int32_t cap) {
     (void)out;
     (void)cap;

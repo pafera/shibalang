@@ -26,7 +26,7 @@ const post = (path, body) => fetch("ipc://localhost/" + path, {method: "POST", b
   const frame = document.createElement("iframe");
   frame.sandbox = "allow-scripts";
   frame.srcdoc = `<script>
-    fetch("ipc://localhost/run", {method: "POST", body: "quiet", mode: "no-cors"}).catch(() => {})
+    fetch("ipc://localhost/run", {method: "POST", body: new Blob(["quiet"]), mode: "no-cors"}).catch(() => {})
       .then(() => fetch("ipc://localhost/run", {method: "POST", body: "foreign", headers: {Origin: "app://localhost"}}))
       .then(r => r.text()).then(t => "read " + t, () => "no answer")
       .then(t => parent.postMessage(t, "*"))
@@ -128,7 +128,8 @@ fn own_schemes_reach_the_program() {
         assert_eq(seen.ran.len(), 1)
         assert_eq(seen.ran[0], "POST k1 own \u{e9}")
         assert_eq(seen.refused.len(), 2)
-        // A `no-cors` request names no origin. Neither body was read.
+        // A `no-cors` request names no origin, and a foreign body is not read:
+        // WebKitGTK crashes when asked for this Blob.
         assert_eq(seen.refused[0], "none ")
         assert_eq(seen.refused[1], "null ")
         assert_eq(seen.said[0], "201 m1 done \u{e9} | failed")
