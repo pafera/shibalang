@@ -737,8 +737,9 @@ impl Checker<'_, '_> {
             }
             // Earlier arguments may decide a projection in this one.
             let expected = self.normalize(expected);
-            // `Box::new(|x| …)` where a `Box<dyn Fn(&T)>` is expected: the
-            // closure takes its signature from the `dyn`, as Rust's.
+            // `Box::new(|x| …)` where a `Box<dyn Fn(&T)>` is expected, and the
+            // same of `Arc` and `Rc`: the closure takes its signature from the
+            // `dyn`, as Rust's.
             if let Some(boxed) = boxed_fn {
                 if matches!(arg.kind, ExprKind::Closure(..)) && self.boxes(output, expected) {
                     self.boxed_closure = Some(boxed);
@@ -782,7 +783,7 @@ impl Checker<'_, '_> {
         output
     }
 
-    /// Whether `output` is `Box<T>` for the variable `item`.
+    /// Whether `output` is `Box<T>`, `Arc<T>` or `Rc<T>` for the variable `item`.
     pub(super) fn boxes(&self, output: Ty, item: Ty) -> bool {
         let item = self.infcx.resolve(item);
         if !matches!(self.tcx().kind(item), TyKind::Infer(_)) {
@@ -790,7 +791,7 @@ impl Checker<'_, '_> {
         }
         match self.tcx().kind(self.infcx.resolve(output)) {
             TyKind::Adt(id, substs) => {
-                probe::is_box(self.ctxt, id)
+                probe::is_unsize_ptr(self.ctxt, id)
                     && substs.ty(0).map(|ty| self.infcx.resolve(ty)) == Some(item)
             }
             _ => false,
