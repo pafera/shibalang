@@ -14,8 +14,8 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    anyhow, comments, deps, errors, foreign, forms, futures, json, locals, rusqlite, selects,
-    threads, tracing, tree,
+    anyhow, comments, deps, elses, errors, foreign, forms, futures, json, locals, rusqlite,
+    selects, threads, tracing, tree,
 };
 
 /// How often each rule was used.
@@ -61,7 +61,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 18] = [
+    let passes: [&Pass<'_>; 19] = [
         // What it makes is for the others to see.
         &locals::rewrite,
         &threads::rewrite,
@@ -80,6 +80,8 @@ pub fn rewrite_in(
         // Before the paths change.
         &|text, file, edits, out| json::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| deps::rewrite(text, file, crates, edits, out),
+        // Where no rule looks for a `let` any more.
+        &|text, file, edits, out| elses::rewrite(text, file, crates, edits, out),
         &block_comments,
         &breaks,
         &values,

@@ -91,6 +91,8 @@ struct Name {
     fixed: Option<usize>,
     /// Whether it is declared a `&` or `&mut`.
     refers: bool,
+    /// Whether it is a closure that has values of its own, which go when it was awaited.
+    owns: bool,
 }
 
 /// The type parameters of a function that are futures, and that give one.
@@ -182,7 +184,7 @@ fn ident(expr: &Expr) -> Option<String> {
 }
 
 /// Whether making `expr` now or later is the same, as far as it can move or borrow.
-fn is_pure(expr: &Expr) -> bool {
+pub fn is_pure(expr: &Expr) -> bool {
     match expr {
         Expr::Path(_) | Expr::Lit(_) | Expr::Closure(_) | Expr::Async(_) => true,
         Expr::Field(field) => is_pure(&field.base),
@@ -288,6 +290,9 @@ const INHERENT: [(&str, &[&str]); 15] = [
     ("tokio::time::Interval", &["tick"]),
     ("tokio_util::sync::CancellationToken", &["cancelled"]),
 ];
+
+/// Those of `WAITS` that take `self` by value.
+const VALUES: [&str; 5] = ["bytes", "commit", "json", "rollback", "text"];
 
 /// Whether `path` is one of these.
 fn is_inherent(path: &[String]) -> bool {
@@ -404,7 +409,7 @@ fn is_part(expr: &Expr) -> bool {
 }
 
 /// What `value` is a part of.
-fn root(value: &Expr) -> &Expr {
+pub fn root(value: &Expr) -> &Expr {
     match bare(value) {
         Expr::Field(part) => root(&part.base),
         Expr::Index(part) => root(&part.expr),
@@ -418,20 +423,19 @@ fn root(value: &Expr) -> &Expr {
 }
 
 /// Whether `value` is new: borrowed, it is a temporary.
-fn is_made(value: &Expr) -> bool {
-    matches!(
+pub fn is_made(value: &Expr) -> bool {
+    !matches!(
         value,
-        Expr::Call(_) | Expr::MethodCall(_) | Expr::Await(_) | Expr::Macro(_) | Expr::Struct(_)
+        Expr::Path(_) | Expr::Lit(_) | Expr::Reference(_) | Expr::Closure(_) | Expr::Async(_)
     )
 }
 
-/// Whether `value` looks like the guard of a lock, or a part of one.
-fn guards(value: &Expr) -> bool {
-    match root(value) {
-        Expr::Await(_) => true,
-        Expr::MethodCall(call) => ["lock", "read", "write", "borrow", "borrow_mut", "unwrap"]
-            .iter()
-            .any(|name| call.method == name),
+/// Whether `call` runs a future to its end.
+fn is_block_on(call: &Expr) -> bool {
+    match call {
+        Expr::MethodCall(call) => call.method == "block_on",
+        Expr::Call(call) => matches!(&*call.func, Expr::Path(path)
+            if path.path.segments.last().is_some_and(|last| last.ident == "block_on")),
         _ => false,
     }
 }
@@ -616,6 +620,7 @@ impl Futures<'_> {
                     ty,
                     fixed,
                     refers,
+                    owns: false,
                 },
             );
         }
@@ -1009,10 +1014,14 @@ impl Futures<'_> {
         let Expr::MethodCall(call) = call else {
             return false;
         };
-        let name = call.method.to_string();
         (is_place(&call.receiver) || is_part(&call.receiver))
-            && (self.crates.asyncs.mutable(&name)
-                || ["recv", "recv_many", "next", "changed", "tick"].contains(&name.as_str()))
+            && self.may_change(&call.method.to_string())
+    }
+
+    /// Whether a method `name` may change what it is called on.
+    fn may_change(&self, name: &str) -> bool {
+        self.crates.asyncs.mutable(name)
+            || ["recv", "recv_many", "next", "changed", "tick"].contains(&name)
     }
 
     /// What to call for tokio's `sleep` and `timeout`, whose time runs from when they are made.
@@ -1056,18 +1065,19 @@ impl Futures<'_> {
             self.detached
                 .extend(given.iter().map(|given| key(bare(given))));
         }
-        let own = match (call, self.called(call)) {
+        let called = self.called(call);
+        let own = match (call, &called) {
             (Expr::MethodCall(_), Called::Own(function)) => function.own,
             _ => None,
         };
         let mutable = own.map_or_else(
-            || matches!(call, Expr::MethodCall(call) if self.crates.asyncs.mutable(&call.method.to_string())),
+            || matches!(call, Expr::MethodCall(call) if self.may_change(&call.method.to_string())),
             |own| own == Own::Changed,
         );
         // It takes what it is called on, by value.
         let takes = own == Some(Own::Value)
             || own.is_none()
-                && matches!(call, Expr::MethodCall(call) if call.method.to_string().ends_with("_owned"));
+                && matches!(call, Expr::MethodCall(call) if self.takes(&call.method.to_string(), &called));
         // A `move` closure would change a copy of what is `Copy`, and drop the rest early.
         let lent = place == Place::Away
             && !detached
@@ -1081,8 +1091,7 @@ impl Futures<'_> {
         let passing = self.awaited
             && !detached
             && !takes
-            && receiver
-                .is_some_and(|value| is_made(root(value)) && (own.is_some() || guards(value)));
+            && receiver.is_some_and(|value| is_made(root(value)));
         let on = !drains
             && self.awaited
             && (passing || given.iter().any(leaves) || receiver.is_some_and(leaves));
@@ -1198,7 +1207,9 @@ impl Futures<'_> {
                 // The work of a `timeout`.
                 work if clock.is_some() && self.listens(work) => self.listen(given),
                 Expr::Call(_) | Expr::MethodCall(_) if clock.is_some() => {
+                    self.mapped = mapped;
                     self.future(given, place);
+                    self.mapped = false;
                 }
                 Expr::Path(_) | Expr::Field(_) | Expr::Reference(_)
                     if clock.is_some() && self.kind(given) == Kind::Other =>
@@ -1235,6 +1246,19 @@ impl Futures<'_> {
         }
     }
 
+    /// Whether a method `name` that is not surely the project's takes `self` by value, as far
+    /// as the name tells.
+    fn takes(&self, name: &str, called: &Called) -> bool {
+        let own = &self.crates.asyncs;
+        name.ends_with("_owned")
+            || own.takes(name)
+                && match called {
+                    Called::Outside(_) => own.in_trait(name),
+                    // One of a crate's would be dropped early.
+                    _ => VALUES.contains(&name) || !WAITS.contains(&name),
+                }
+    }
+
     /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
     fn holds(&self, value: &Expr) -> bool {
         if is_self(value) {
@@ -1243,6 +1267,19 @@ impl Futures<'_> {
         ident(value)
             .and_then(|name| self.find(&name))
             .is_some_and(|name| !name.refers)
+    }
+
+    /// Whether the closure for `made`, a future, may own something that its work only borrows.
+    fn owns(&self, made: &Expr) -> bool {
+        match made {
+            Expr::Async(work) => {
+                let mut words = BTreeSet::new();
+                names::words(work.block.to_token_stream(), &mut words);
+                work.capture.is_some() && words.iter().any(|word| self.find(word).is_some())
+            }
+            Expr::MethodCall(call) => is_made(root(&call.receiver)),
+            _ => false,
+        }
     }
 
     /// Whether `value` is a name that the closure or block at hand binds.
@@ -1325,7 +1362,8 @@ impl Futures<'_> {
                 self.listen(value);
             } else {
                 self.joined = self.clock(bare(value)).is_some();
-                self.awaiting(true, |futures| futures.future(value, Place::Here));
+                // In Rust these are made first: what only making them needs is dropped before.
+                self.awaiting(false, |futures| futures.future(value, Place::Here));
                 self.joined = false;
             }
         }
@@ -1629,7 +1667,16 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             (kind, ty) = (Kind::Other, Ty::Unknown);
         }
         match &local.pat {
-            Pat::Ident(name) => self.bind(name, kind, ty),
+            Pat::Ident(name) => {
+                let owns = kind == Kind::Future
+                    && (local.init.as_ref()).is_some_and(|init| self.owns(bare(&init.expr)));
+                self.bind(name, kind, ty);
+                let bound = (self.scopes.last_mut())
+                    .and_then(|scope| scope.get_mut(&name.ident.to_string()));
+                if let Some(bound) = bound {
+                    bound.owns = owns;
+                }
+            }
             other => {
                 self.pattern(other);
                 // `let name: _ = ..`
@@ -1751,6 +1798,11 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             other => self.kind(other) == Kind::Future,
         };
         if runs {
+            // A call only borrows the closure, and an `.await` takes the future.
+            if ident(base).is_some_and(|name| self.find(&name).is_some_and(|name| name.owns)) {
+                self.edits.before(range(&*wait.base).start, "tokio::once(");
+                self.edits.after(end, ")");
+            }
             self.edits.after(end, "()");
             comments::erase(self.text, end..word.end, &self.holders, self.edits);
         } else {
@@ -1849,6 +1901,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 self.detached
                     .extend(call.args.iter().map(|work| key(bare(work))));
             }
+        }
+        if is_block_on(expr) && !self.awaited {
+            return self.awaiting(true, |futures| futures.visit_expr(expr));
         }
         if call && !self.settled.contains(&key(expr)) && self.is_work(expr) {
             let place = match expr {
@@ -1960,6 +2015,16 @@ mod tests {
                    async fn end(self, a: u8) {}\n}\nimpl T {\n    async fn run(self) {}\n}\n\
                    impl U {\n    async fn run(&mut self) {}\n}\nasync fn go<F: Future>(f: F) {}\n";
         for (code, wanted) in [
+            ("async fn f(v: Vec<S>) {\n    let all = futures::future::join_all(v.iter().map(|s: &S| timeout(D, s.see(1))));\n    all.await;\n}",
+             "move || s.see(1)"),
+            ("async fn f(p: P) {\n    timeout(D, p.get().await?.query(1)).await;\n}",
+             "tokio::on((&mut p.get().wait_task()?, 1), move |(a0, a1)| a0.query(a1))"),
+            ("async fn f(p: P) {\n    timeout(D, p.conn().query(1)).await;\n}",
+             "tokio::on((&mut p.conn(), 1), move |(a0, a1)| a0.query(a1))"),
+            ("async fn f(p: P) {\n    timeout(D, p.get().await.rx.recv()).await;\n}",
+             "tokio::on(&mut p.get().wait_task().rx, move |a0| a0.recv())"),
+            ("async fn h(n: u8) {}\nasync fn f(m: M) {\n    tokio::join!(h(*m.lock().await), g());\n}", "{ let a0 = *m.lock(); move || h(a0) }"),
+            ("async fn h(n: &str) {}\nfn f(rt: R) {\n    rt.block_on(h(&k()));\n}", "tokio::on(&k(), move |a0| h(a0))"),
             ("impl S {\n    async fn f(self) {\n        go(self.see(1)).await;\n    }\n}", "(&self, 1)"),
             ("impl S {\n    async fn f(self) {\n        go(self.end(1)).await;\n    }\n}", "go(move || self.end(1))"),
             ("fn s() -> S {\n    S\n}\nasync fn f() {\n    timeout(D, s().see(1)).await;\n}",
@@ -2026,6 +2091,18 @@ mod tests {
                 "async fn f(tx: Sender<u8>) {\n    timeout(D, tx.send(n())).await;\n}",
                 "(&tx, n())",
             ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f(tx: tokio::sync::mpsc::Sender<u8>) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(&tx, n())",
+            ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f(tx: Q) {\n    timeout(D, tx.send(n())).await;\n}",
+                "(tx, n())",
+            ),
+            (
+                "struct Q;\nimpl Q {\n    async fn send(self, a: u8) {}\n}\nasync fn f() {\n    let (tx, rx) = channel();\n    timeout(D, tx.send(n())).await;\n}",
+                "(&tx, n())",
+            ),
         ] {
             let text = new(&format!("use tokio::time::timeout;\n{own}{code}\n"));
             assert!(text.contains(wanted), "{code}\n{text}");
@@ -2047,6 +2124,9 @@ mod tests {
     fn blocks_become_closures() {
         for (old, wanted) in [
             ("let a = async move { 1 };\n    a.await;", "let a = move || { 1 };\n    a();"),
+            ("let a = async move { s.stop(1).await };\n    a.await;", "let a = move || { s.stop(1) };\n    tokio::once(a)();"),
+            ("let a = async { s.stop(1).await };\n    a.await;", "let a = || { s.stop(1) };\n    a();"),
+            ("let a = live().stop(1);\n    a.await;", "let a = { let (a0, a1) = (live(), 1); move || a0.stop(a1) };\n    tokio::once(a)();"),
             ("let a = async { g().await? }.await;", "let a = (|| { g()? })();"),
             ("let row = |q| {\n        let q = q.a();\n        async move { q }\n    };\n    row(1).await;",
              "let row = |q| {\n        let q = q.a();\n        move || { q }\n    };\n    row(1)();"),
