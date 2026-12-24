@@ -1,7 +1,9 @@
 //! `shibac import`: a Cargo project read into the files of a shiba one
 //! (docs/design/importer.md). Reads the source tree and never writes; `shibac` writes.
 
+mod anyhow;
 mod behaviour;
+mod calls;
 mod cargo;
 mod comments;
 mod consts;
@@ -17,6 +19,7 @@ mod names;
 mod oracle;
 mod paths;
 mod rules;
+mod tracing;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet};

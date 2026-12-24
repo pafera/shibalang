@@ -750,6 +750,24 @@ impl Layout<'_> {
 
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
+/// What `module_path!()` gives in Rust.
+fn module_path(plan: &Plan, placed: &Placed, package: &CargoPackage) -> String {
+    let root = plan.modules.get(placed.walk).map(|root| &root.module.rust);
+    let targets = package
+        .lib
+        .iter()
+        .chain(&package.bins)
+        .chain(&package.tests);
+    let name = (targets.into_iter())
+        .find(|target| Some(&target.path) == root)
+        .map_or(&package.name, |target| &target.name);
+    std::iter::once(&name.replace('-', "_"))
+        .chain(&placed.module.path)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 /// Whether shiba.toml takes a dependency called `key`, which it writes as is.
 fn mounts(key: &str) -> bool {
     shiba_pkg::is_valid_name(key) && !shiba_pkg::is_reserved_mount(key) && !TABLES.contains(&key)
@@ -944,7 +962,11 @@ impl<'a> Files<'a> {
         };
         for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
             let head = dep.key.replace('-', "_");
-            if !mounts(&head) && stand_in(&dep.package, bundled).is_some() {
+            let stands = stand_in(&dep.package, bundled).is_some();
+            if stands {
+                crates.standing.insert(dep.package.clone());
+            }
+            if !mounts(&head) && stands {
                 let new = format!("{}_crate", head.to_lowercase());
                 let used = (package.deps.iter()).any(|dep| dep.key.replace('-', "_") == new);
                 if mounts(&new) && !used {
@@ -1207,7 +1229,7 @@ impl<'a> Files<'a> {
             }
         }
         let text = edits.apply(&text).unwrap_or(text);
-        match rules::rewrite(&text, crates) {
+        match rules::rewrite_in(&text, crates, &module_path(plan, placed, package)) {
             None => Some(text),
             Some(Err(why)) => {
                 self.finding(

@@ -12,7 +12,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::{comments, deps, errors, foreign, forms, json, tree};
+use crate::{anyhow, comments, deps, errors, foreign, forms, json, tracing, tree};
 
 /// How often each rule was used.
 pub type Counts = BTreeMap<&'static str, usize>;
@@ -36,12 +36,23 @@ pub fn range(node: &impl Spanned) -> Range<usize> {
 
 type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
-/// Rewrite `text`. `None` when it is not Rust; an error names the rule whose
-/// output is not.
+#[cfg(test)]
 pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static str>> {
+    rewrite_in(text, crates, "app")
+}
+
+/// Rewrite `text`, of that module. `None` when it is not Rust; an error names the rule whose
+/// output is not.
+pub fn rewrite_in(
+    text: &str,
+    crates: &Crate,
+    module: &str,
+) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 10] = [
+    let passes: [&Pass<'_>; 12] = [
+        &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
+        &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
         &foreign::rewrite,
         &forms::items,

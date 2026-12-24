@@ -105,6 +105,7 @@ package = "sqlite"
 package = "keyring"
 
 [tracing]
+drop = ["error", "warn", "info", "debug", "trace"]
 package = "log"
 
 [log]
@@ -120,7 +121,16 @@ advice = "no async: loop over the source, or use threads and `std::sync::mpsc`"
 advice = "`std::env` has them"
 api = ["std::env::home_dir", "std::env::config_dir", "std::env::cache_dir"]
 
+[libc.names]
+pid_t = "PidT"
+uid_t = "UidT"
+gid_t = "GidT"
+clockid_t = "ClockidT"
+time_t = "TimeT"
+timespec = "Timespec"
+
 [anyhow]
+drop = ["anyhow", "bail", "ensure"]
 advice = "`Result<T, Error>` with `std::error::Error`; `bail!(..)` is `return Err(..)`"
 
 [thiserror]

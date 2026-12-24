@@ -239,6 +239,8 @@ pub struct Crate {
     pub crates: BTreeMap<String, String>,
     /// The outside crates that need another name: shiba keeps theirs.
     pub renamed: BTreeMap<String, String>,
+    /// The Cargo packages that a bundled package stands in for.
+    pub standing: BTreeSet<String>,
     /// The functions and methods of its own.
     pub functions: BTreeSet<String>,
     /// Every name a path of the crate starts with, or a `use` brings in.

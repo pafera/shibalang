@@ -19,6 +19,7 @@ use crate::{comments, tree};
 pub struct Entry {
     pub to: Option<String>,
     pub items: BTreeMap<String, String>,
+    pub names: BTreeMap<String, String>,
     pub changed: BTreeMap<String, Changed>,
     pub plain: Vec<String>,
     pub differs: Option<String>,
@@ -65,7 +66,18 @@ fn target(crates: &Crate, path: &[String]) -> Option<Target> {
             plain: false,
         });
     }
-    let entry = table().get(crates.package(head)?)?;
+    let package = crates.package(head)?;
+    let entry = table().get(package)?;
+    if crates.standing.contains(package) {
+        let new = entry.names.get(path.get(1)?)?;
+        let head = crates.renamed.get(head).unwrap_or(head);
+        return Some(Target {
+            taken: 2,
+            path: format!("{head}::{new}"),
+            macro_: false,
+            plain: false,
+        });
+    }
     let to = entry.to.as_ref()?;
     [2, 1].into_iter().find_map(|parts| {
         let item = path.get(1..=parts)?.join("::");
@@ -114,6 +126,10 @@ pub fn rewrite(
             .iter()
             .filter(|path| !path.attribute)
             .filter_map(|path| path.parts.first().map(|(name, _)| name.clone()))
+            .collect(),
+        single: (written.iter())
+            .filter(|path| !path.attribute && path.parts.len() == 1)
+            .map(|path| path.parts[0].0.clone())
             .collect(),
         heads: BTreeMap::new(),
         globs: uses
@@ -183,6 +199,8 @@ struct Rule<'a> {
     plain: BTreeSet<String>,
     /// First names of the file's paths.
     used: BTreeSet<String>,
+    /// The ones of a path of one name.
+    single: BTreeSet<String>,
     /// `use serde_json as sj;`
     heads: BTreeMap<String, String>,
     /// Whether the file has a `use path::*;`.
@@ -305,10 +323,14 @@ impl Rule<'_> {
             Some(leaf.path.len() > 1 && entry.drop.contains(leaf.path.last()?))
         };
         let unused = !leaf.glob && !self.used.contains(&local);
+        // `use anyhow::anyhow;`, a macro of the crate's name.
+        let same = leaf.path.len() == 2 && leaf.path[0] == leaf.path[1];
+        let unused = unused || same && !leaf.glob && !self.single.contains(&local);
         if unused && (DROPPED.contains(&whole.as_str()) || idle() == Some(true)) {
             return Some(Vec::new());
         }
-        if let Some(new) = self.renamed(leaf.path.first()?) {
+        let named = target(self.crates, &leaf.path).is_some();
+        if let Some(new) = self.renamed(leaf.path.first()?).filter(|_| !named) {
             let mut leaf = leaf.clone();
             if leaf.path.len() == 1 && !leaf.glob {
                 leaf.alias = Some(local);
@@ -383,7 +405,9 @@ impl Rule<'_> {
         let Some((first, place)) = path.parts.first() else {
             return;
         };
-        if let Some(new) = self.renamed(first).filter(|_| path.parts.len() > 1) {
+        let whole: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
+        let here = whole.len() > 1 && target(self.crates, &whole).is_none();
+        if let Some(new) = self.renamed(first).filter(|_| here) {
             self.edits.replace(place.clone(), new);
             self.count("R7 paths");
             return;
@@ -392,7 +416,7 @@ impl Rule<'_> {
         if self.gone.iter().any(|gone| gone.contains(&start)) {
             return;
         }
-        let mut parts: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
+        let mut parts = whole;
         if let Some(head) = self.heads.get(first) {
             parts[0].clone_from(head);
         }
