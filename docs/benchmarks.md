@@ -22,15 +22,16 @@ program against that program", not as "this compiler against that one".
 
 | Port | Rust original | Port commit | Rust commit | `rustc` |
 |---|---|---|---|---|
-| shibafileserver, a file server | PaferaFileServer | `d203c4c` | `878608a` | 1.97.1 |
-| shibaterm, a terminal manager's command line | shibatermrust | `d4031e9` | `e4343ff4` | 1.97.1 |
-| shibacode, a coding agent | shibacoderust | `aa60c808` | `86fbd903` | 1.95.0 |
-| shibafd, a file finder | [fd](https://github.com/sharkdp/fd) 10.5.1 | `3d25e86` + fixes | `193d0df` | 1.97.1 |
-| shibagrep, a text search | [ripgrep](https://github.com/BurntSushi/ripgrep) 15.2.0 | `2005495` + fixes | `e89fff8` | 1.97.1 |
+| [shibafileserver](https://github.com/pafera/shibafileserver), a file server | PaferaFileServer | `d203c4c` | `878608a` | 1.97.1 |
+| [shibaterm](https://github.com/pafera/shibaterm), a terminal manager's command line | shibatermrust | `d4031e9` | `e4343ff4` | 1.97.1 |
+| [shibacode](https://github.com/pafera/shibacode), a coding agent | shibacoderust | `aa60c808` | `86fbd903` | 1.95.0 |
+| [shibafd](https://github.com/pafera/shibafd), a file finder | [fd](https://github.com/sharkdp/fd) 10.5.1 | `3d25e86` + fixes | `193d0df` | 1.97.1 |
+| [shibaripgrep](https://github.com/pafera/shibaripgrep), a text search | [ripgrep](https://github.com/BurntSushi/ripgrep) 15.2.0 | `2005495` + fixes | `e89fff8` | 1.97.1 |
 
-"+ fixes" means a few lines were changed for this compiler version. ripgrep is
+The port commits are from before the ports were public. "+ fixes" means a few lines
+were changed for this compiler version. ripgrep is
 built with the profile its own releases use, and without PCRE2. shibafd and
-shibagrep do less than fd and ripgrep, so part of the difference in build time
+shibaripgrep do less than fd and ripgrep, so part of the difference in build time
 and size is missing features.
 
 The shiba builds of shibaterm and shibafileserver also build one more program each
@@ -53,7 +54,7 @@ projects are off. Two numbers are two runs.
 | shibafd | clean | 3.7 / 3.7 | 48.1 / 48.4 | 392 | 755 |
 | | first edit | 3.4 | 17.2 | 394 | 745 |
 | | later edit | 3.5 / 3.5 | 17.1 / 17.1 | 397 | 754 |
-| shibagrep | clean | 3.1 / 3.0 | 42.6 / 42.7 | 366 | 761 |
+| shibaripgrep | clean | 3.1 / 3.0 | 42.6 / 42.7 | 366 | 761 |
 | | first edit | 2.9 | 21.9 | 362 | 759 |
 | | later edit | 2.8 / 3.0 | 21.8 / 21.7 | 364 | 760 |
 
@@ -70,7 +71,7 @@ Size of the stripped programs:
 | shibaterm-mcp | 1.4 | 4.4 |
 | shibacode | 17.2 | 31.8 |
 | shibafd | 0.9 | 3.0 |
-| shibagrep | 0.8 | 3.1 |
+| shibaripgrep | 0.8 | 3.1 |
 
 ## Running the ports
 
@@ -117,7 +118,7 @@ are medians of 9 runs, and the two programs take turns.
 | `fd -e txt f7` | 20,000 | 2,512 | 2,348 | 641 | 725 | 11 | 12 |
 | `fd -j1 .` | 201,212 | 1,409 | 1,839 | 2,764 | 2,791 | 3 | 10 |
 
-## Searching text: shibagrep and ripgrep
+## Searching text: shibaripgrep and ripgrep
 
 `tree` is two copies of this repository's files. `big.txt` is one file of
 200 MB. Both programs print the same lines for each command. The numbers are
@@ -138,9 +139,9 @@ machine, which adds to the wall time of both programs on `tree`.
 | `rg 'fn main' big.txt` | 18,055 | 149 | 28 | 152 | 30 | 201 | 5 |
 | `rg '[0-9]+' big.txt` | 469,660 | 292 | 74 | 295 | 78 | 232 | 5 |
 
-shibagrep uses less CPU time on most tree searches but takes about 10% longer.
+shibaripgrep uses less CPU time on most tree searches but takes about 10% longer.
 ripgrep is about 2.4 times as fast when it ignores case, and 4 to 5 times as
-fast on matches in one large file. shibagrep also loads that whole file into
+fast on matches in one large file. shibaripgrep also loads that whole file into
 memory; ripgrep reads it in parts.
 
 ## Small programs
@@ -183,9 +184,9 @@ repository. The file server test needs [`oha`](https://github.com/hatoo/oha).
 cargo build --release -p shibac
 sh bench/runtime/run.sh                          # the small programs
 python3 bench/chart.py                           # the chart in the README
-python3 -I bench/ports.py build shibacode        # or shibaterm, shibafileserver, shibafd, shibagrep
+python3 -I bench/ports.py build shibacode        # or shibaterm, shibafileserver, shibafd, shibaripgrep
 python3 -I bench/ports.py run shibacode --runs 30
 python3 -I bench/search.py fd <shibafd> <fd>
-python3 -I bench/search.py rg <shibagrep> <rg>
+python3 -I bench/search.py rg <shibaripgrep> <rg>
 python3 -I bench/server-load.py --ref <Rust server> --new <shiba server>
 ```

@@ -1415,6 +1415,10 @@ impl LoanChecker<'_, '_> {
             TyKind::Opaque(..)
         );
         for index in held.iter() {
+            // It stands for what the argument borrows, not a borrow of it.
+            if (self.loans.unrelated.iter()).any(|&(_, _, marker)| marker == index) {
+                continue;
+            }
             let loan = self.loans.get(index);
             let argument = opaque
                 && loan.place.proj.is_empty()

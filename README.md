@@ -11,11 +11,15 @@ versions. macOS and Linux are the main platforms. Windows works with some
 
 ## Compared with Rust
 
-Five programs were ported from Rust to shiba, among them the search tools fd and
-ripgrep. After an edit, the three large ports rebuild with 30 to 70 times less
-CPU time and the two search tools with 5 to 7 times less. Every port is about
-half the size of its original or less. The file server uses about a fifth of the
-memory under load.
+Five programs were ported from Rust to shiba:
+[shibacode](https://github.com/pafera/shibacode), a coding agent;
+[shibaterm](https://github.com/pafera/shibaterm), a terminal session manager;
+[shibafileserver](https://github.com/pafera/shibafileserver), a file server; and the
+search tools [shibafd](https://github.com/pafera/shibafd) and
+[shibaripgrep](https://github.com/pafera/shibaripgrep). After an edit, the three large
+ports rebuild with 30 to 70 times less CPU time and the two search tools with 5 to 7
+times less. Every port is about half the size of its original or less. The file server
+uses about a fifth of the memory under load.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmarks-dark.svg">
