@@ -5,6 +5,7 @@
 //! `anyhow!("..")` is `Error::msg(format(".."))`.
 use std::error::Error as StdError
 use std::fmt::Formatter
+use std::marker::Static
 
 /// `Result` whose error is an `Error` unless it says otherwise.
 pub type Result<T, E = Error> = std::result::Result<T, E>
