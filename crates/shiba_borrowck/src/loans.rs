@@ -464,17 +464,21 @@ impl Loans {
     }
 
     /// The loans that stand for what an argument borrows at entry, each with
-    /// that argument.
-    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local)> {
+    /// that argument, and if it stands for a reference's region, that region
+    /// and what the reference points to.
+    pub(crate) fn of_arguments(&self) -> Vec<(u32, Local, Option<Lent>)> {
         let seeds = self.universal.iter().flat_map(|universal| {
             (universal.first..)
                 .zip(&universal.seeds)
-                .map(|(index, seed)| (index, Local(seed.input as u32 + 1)))
+                .map(|(index, seed)| {
+                    let to = seed.pointee.map(|to| (seed.region, to));
+                    (index, Local(seed.input as u32 + 1), to)
+                })
         });
         let markers = self
             .unrelated
             .iter()
-            .map(|&(_, source, loan)| (loan, source));
+            .map(|&(_, source, loan)| (loan, source, None));
         seeds.chain(markers).collect()
     }
 
@@ -669,6 +673,9 @@ fn kills(body: &Body, ctxt: &GlobalCtxt<'_>, loans: &[Loan]) -> FxHashMap<Locati
     }
     out
 }
+
+/// The region of a reference in an argument's type, and what it points to.
+pub(crate) type Lent = (crate::universal::Key, Ty);
 
 /// How many `*`s `place` has.
 fn derefs(place: &Place) -> usize {

@@ -9,12 +9,13 @@ use shiba_typeck::GlobalCtxt;
 use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind};
 
 use super::closure::{closure_build, local_ty};
-use super::ty::{map, vars_of, Site, Summaries};
+use super::ty::{erase, map, vars_of, Site, Summaries};
 use super::{infer, opaque_regions};
 use super::{Build, Solved, STATIC};
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
 use crate::liveness::Liveness;
+use crate::universal::Key;
 
 /// Build and solve the regions of `body`.
 pub(crate) fn solve(
@@ -188,14 +189,30 @@ pub(crate) fn solve(
             }
         }
     }
-    // An argument's own borrows go where its regions do.
+    // An argument's own borrows go where its regions do: those of a `&` in
+    // its type where that `&`'s does, so `v: &[&'a T]` lends its items for
+    // `'a`, not for as long as the slice is.
     if closure.is_none() {
-        for (index, arg) in loans.of_arguments() {
+        for (index, arg, reference) in loans.of_arguments() {
             let Some(&ty) = build.locals.get(arg.index()) else {
                 continue;
             };
             judged.insert(index);
-            for v in vars_of(tcx, ty) {
+            let mut vars = reference.map_or_else(Vec::new, |(key, to)| {
+                let mut vars = ref_vars(tcx, ty, to);
+                let named = |v: u32| match key {
+                    Key::Named(index) => v == 1 + index,
+                    _ => v > build.named,
+                };
+                if vars.iter().any(|&v| named(v)) {
+                    vars.retain(|&v| named(v));
+                }
+                vars
+            });
+            if vars.is_empty() {
+                vars = vars_of(tcx, ty);
+            }
+            for v in vars {
                 let reached = graph.reach(v, &|_| false);
                 for to in std::iter::once(v).chain(reached.iter().map(|r| r.0)) {
                     let holding = holders.get(&to).into_iter().flatten();
@@ -219,6 +236,22 @@ pub(crate) fn solve(
     errors.sort_by_key(|e| e.0.lo);
     errors.dedup_by_key(|e| e.0.lo);
     out.errors = errors;
+    out
+}
+
+/// The regions of the references to a `pointee` in `ty`.
+fn ref_vars(tcx: &TyCtxt<'_>, ty: Ty, pointee: Ty) -> Vec<u32> {
+    let pointee = erase(tcx, pointee);
+    let mut out = Vec::new();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if let TyKind::Ref(Region::Infer(region), _, inner) = tcx.kind_ref(ty) {
+            if erase(tcx, *inner) == pointee {
+                out.push(region.0);
+            }
+        }
+        stack.extend(ty.walk(tcx));
+    }
     out
 }
 
