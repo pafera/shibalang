@@ -11,6 +11,7 @@
 //! view /a/b None
 //! os c
 //! args [a] [b] [c] [d] [2]
+//! words a b c
 //! mode 600
 //! group true
 //! unsupported backtrace
@@ -75,6 +76,20 @@ fn show(path: Option<Path>) -> String {
     format("{:?}", path.map(fn(p) { p.display().to_string() }))
 }
 
+/// A type of its own that is text, and any that is.
+struct Word(String)
+
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn echo<S>(args: &[S]) -> String where S: AsRef<str> {
+    let out = Command::new("echo").args(args).output().unwrap()
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 fn main() {
     locks()
     results()
@@ -103,6 +118,7 @@ fn main() {
     command.args([1, 2].iter().skip(1).map(fn(n) { n.to_string() }))
     let shown = command.output().unwrap()
     println("args {}", String::from_utf8_lossy(&shown.stdout).trim())
+    println("words {} {}", echo(&[Word("a".to_string())]), echo(&vec![&&"b", &&"c"]))
     let secret = dir.join("secret")
     let mut options = OpenOptions::new()
     options.write(true).create(true)

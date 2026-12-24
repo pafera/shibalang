@@ -76,6 +76,8 @@ impl Handle {
     }
     pub fn block_on<F, T>(&self, f: F) -> T where F: FnOnce() -> T {
         let _guard = self.enter()
+        // `time::pause` in `f` is over with it.
+        let _clock = wait::keep_clock()
         f()
     }
     /// Make this thread one of the runtime's until the guard is dropped.

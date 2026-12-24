@@ -311,23 +311,40 @@ pub(package) fn now() -> Instant {
 pub(package) fn with_frozen_clock<F, T>(f: F) -> T where F: FnOnce() -> T {
     let me = me()
     assert(!me.polled, "a branch has no clock of its own")
-    let clock = Arc::new(Clock::frozen())
-    let before = me.state.lock().clock.replace(clock.clone())
-    let _putback = PutBack { me: &me, before, clock }
+    let _keep = keep_clock()
+    me.state.lock().clock = Some(Arc::new(Clock::frozen()))
     f()
 }
 
-struct PutBack<'a> {
-    me: &'a Waiter
-    before: Option<Arc<Clock>>
-    clock: Arc<Clock>
+/// Give this thread the clock it has now again when dropped, and end the one it has
+/// by then.
+pub(package) fn keep_clock() -> KeepClock {
+    let me = me()
+    let before = me.clock()
+    KeepClock { me, before }
 }
 
-impl Drop for PutBack<'_> {
+pub(package) struct KeepClock {
+    me: Arc<Waiter>
+    before: Option<Arc<Clock>>
+}
+
+impl Drop for KeepClock {
     fn drop(&mut self) {
-        self.me.state.lock().clock = self.before.take()
-        self.clock.end()
-        self.clock.idle()
+        let before = self.before.take()
+        let same = match (&before, self.me.clock()) {
+            (Some(before), Some(now)) => Arc::ptr_eq(before, &now)
+            (None, None) => true
+            _ => false
+        }
+        if same {
+            return
+        }
+        let ended = std::mem::replace(&mut self.me.state.lock().clock, before)
+        if let Some(ended) = ended {
+            ended.end()
+            ended.idle()
+        }
     }
 }
 
@@ -650,6 +667,10 @@ fn poll(me: &Waiter, fd: i32, write: bool, until: Option<Instant>, clock: Option
     }
     poll_socket(me, fd, write, until, clock)
     if let Some(clock) = clock {
+        // The one that polls this has to run before the clock forgets the socket.
+        if me.polled {
+            me.wake()
+        }
         clock.drop_socket(me.id)
     }
 }

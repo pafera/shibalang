@@ -7,7 +7,7 @@
 //! exit: 134
 use std::cell::RefCell
 use std::rc::Rc
-// Indexing goes through every reference, box and `Deref` to the array or slice.
+// An index goes through references, boxes and `Deref`s to the array or slice.
 use std::sync::Mutex
 
 struct D(i32)

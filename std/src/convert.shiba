@@ -37,27 +37,16 @@ impl AsRef<str> for String {
     }
 }
 
-impl AsRef<str> for &str {
+impl AsRef<str> for str {
     fn as_ref(&self) -> &str {
-        *self
+        self
     }
 }
 
-impl AsRef<str> for &String {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for &&str {
-    fn as_ref(&self) -> &str {
-        **self
-    }
-}
-
-impl AsRef<str> for &&String {
-    fn as_ref(&self) -> &str {
-        self.as_str()
+/// A reference gives what it points to does, as in Rust.
+impl<T, U> AsRef<U> for &T where T: ?Sized + AsRef<U>, U: ?Sized {
+    fn as_ref(&self) -> &U {
+        (**self).as_ref()
     }
 }
 

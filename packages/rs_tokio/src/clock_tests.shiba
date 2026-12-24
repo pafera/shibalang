@@ -268,3 +268,69 @@ fn a_task_left_behind_does_not_spin() {
     std::thread::sleep(ms(10))
     assert_eq(*count.lock(), then)
 }
+
+/// Reads of one byte that is on its way, each in a `select` with an hour's sleep.
+fn echo_in_selects(rounds: u8) {
+    quick(
+        fn() {
+            let start = Instant::now()
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap()
+            let addr = listener.local_addr().unwrap()
+            let one = fn(stream: &mut TcpStream) {
+                let mut byte = [0u8]
+                match select2(
+                    fn() { Some(stream.read_exact(&mut byte).is_ok()) },
+                    fn() { Some(time::sleep(HOUR)) },
+                ) {
+                    Select2::A(true) => {}
+                    _ => panic("the clock went on")
+                }
+                byte
+            }
+            let echo = spawn(
+                move fn() {
+                    let (stream, _) = listener.accept().unwrap()
+                    let mut stream = stream
+                    for _ in 0..rounds {
+                        let byte = one(&mut stream)
+                        stream.write_all(&byte).unwrap()
+                    }
+                },
+            )
+            let mut stream = TcpStream::connect(addr).unwrap()
+            for n in 0..rounds {
+                stream.write_all(&[n]).unwrap()
+                assert_eq(one(&mut stream), [n])
+            }
+            assert_eq(start.elapsed(), Duration::ZERO)
+            echo.wait_task().unwrap()
+        },
+    )
+}
+
+#[test]
+fn a_socket_in_a_select_comes_first() {
+    std::thread::scope(
+        fn(s) {
+            for _ in 0..8 {
+                let _ = s.spawn(fn() { echo_in_selects(250) })
+            }
+        },
+    )
+}
+
+#[test]
+fn a_pause_ends_with_its_runtime() {
+    let runtime = pkg::runtime::Runtime::new().unwrap()
+    for _ in 0..2 {
+        runtime.block_on(
+            fn() {
+                time::pause()
+                time::sleep(HOUR)
+            },
+        )
+    }
+    let start = Instant::now()
+    time::sleep(ms(2))
+    assert(start.elapsed() < Duration::from_secs(60))
+}

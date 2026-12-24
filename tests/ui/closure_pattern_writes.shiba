@@ -48,4 +48,16 @@ fn held(o: &mut Option<i32>) {
     println("{seen:?}")
 }
 
+// So does one below `&mut` in the pattern.
+fn below(o: &mut Option<i32>) {
+    twice(move fn() { if let &mut Some(ref mut v) = o { *v += 1 } })
+//~ E0809 53:53
+}
+
+fn inside(o: (&mut i32, i32)) {
+    twice(move fn() { let (&mut ref mut v, _) = o
+//~ E0744 58:5
+        *v += 1 })
+}
+
 fn main() {}

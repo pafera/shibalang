@@ -3,6 +3,7 @@ use std::io::Error
 use std::io::Write
 
 use flate::zip::Method
+use pkg::CompressionMethod
 use result::ZipResult
 use result::invalid
 

@@ -28,7 +28,7 @@ Differences from Rust:
 - `Deflated` stores an entry as it is when deflating would not make it smaller.
 - `ZipArchive` reads the whole archive into memory, and an entry is unpacked and
   checked when it is asked for. The type has no parameter.
-- `extract` refuses an archive with a symbolic link in it, and a name or a directory
+- `extract` writes through a hard link that is in the target already. It refuses an archive with a symbolic link in it, and a name or a directory
   that leads out of the target.
 - An entry of 4 GiB or more is an error.
 
