@@ -36,7 +36,7 @@ On a system without support, or without a display, the package compiles and
 | `dispatcher() -> Dispatcher` | a handle for other threads: `dispatch(f)` runs `f` on the main thread |
 | `menu_edit_quit()` | a small menu with Edit and Quit |
 | `set_menu(menus)`, `on_menu(callback)` | your own menu, and its clicks |
-| `open_dialog(&spec)`, `save_dialog(title, folder, name)` | file dialogs; `None` if the user cancels |
+| `open_dialog(&spec)`, `save_dialog(title, folder, name)` | file dialogs; `None` if the user cancels, or after a quit |
 | `message_dialog(title, message, &buttons, default)` | a message with buttons |
 | `screens()` | position and size of each screen |
 

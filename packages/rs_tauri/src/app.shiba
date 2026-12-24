@@ -66,7 +66,9 @@ struct Main {
     /// `on_event` runs. It may show a dialog, during which more comes in.
     telling: Cell<bool>
     /// The exits that were asked for meanwhile.
-    exits: RefCell<Vec<Option<i32>>>
+    exits: RefCell<Vec<(Option<i32>, bool)>>
+    /// Whether the main loop has been told to end.
+    leaving: Cell<bool>
 }
 
 /// A value that stays on the thread that made it, inside of one that does not.
@@ -117,30 +119,51 @@ impl AppHandle {
     }
     /// End the program, after `RunEvent::ExitRequested` and `RunEvent::Exit`.
     pub fn exit(&self, code: i32) {
-        let app = self.clone()
-        if self.run_on_main_thread(move fn() { app.request_exit(Some(code)) }).is_err() {
-            process::exit(code)
-        }
+        self.leave(code, false)
     }
     /// `exit`, then start the program again with the same arguments.
     pub fn request_restart(&self) {
-        self.shared.again.store(true)
-        self.exit(0)
+        self.leave(0, true)
+    }
+    /// Whether the program starts again when it has ended.
+    pub(package) fn starts_again(&self) -> bool {
+        self.shared.again.load()
+    }
+    fn leave(&self, code: i32, again: bool) {
+        let app = self.clone()
+        if self.run_on_main_thread(move fn() { app.request_exit(Some(code), again) }).is_err() {
+            process::exit(code)
+        }
     }
     /// On the main thread: ask, then end the main loop.
-    fn request_exit(&self, code: Option<i32>) {
+    fn request_exit(&self, code: Option<i32>, again: bool) {
         let main = self.shared.main.get()
+        // The first exit that nothing stopped is the one; a restart asked for
+        // after it still counts.
+        if main.leaving.get() {
+            if again {
+                self.shared.again.store(true)
+            }
+            return
+        }
         if main.telling.get() {
-            main.exits.borrow_mut().push(code)
+            main.exits.borrow_mut().push((code, again))
             return
         }
         let stay = Arc::new(AtomicBool::new(false))
         self.tell(RunEvent::ExitRequested { code, api: ExitRequestApi { stay: stay.clone() } })
         if stay.load() {
-            self.shared.again.store(false)
             self.exit_after()
             return
         }
+        main.leaving.set(true)
+        let later = main.exits.borrow().iter().any(
+            fn(item) {
+                let (_, again) = item
+                *again
+            },
+        )
+        self.shared.again.store(again || later)
         *self.shared.exit_code.lock() = code
         if let Some(dispatcher) = self.shared.dispatcher.as_ref() {
             dispatcher.quit()
@@ -156,8 +179,8 @@ impl AppHandle {
                 Some(exits.remove(0))
             }
         }
-        if let Some(code) = next {
-            self.request_exit(code)
+        if let Some((code, again)) = next {
+            self.request_exit(code, again)
         }
     }
     fn tell(&self, event: RunEvent) {
@@ -207,7 +230,7 @@ impl AppHandle {
                 let window = app.shared.windows().borrow_mut().remove(&label)
                 drop(window)
                 if left == 0 {
-                    app.request_exit(None)
+                    app.request_exit(None, false)
                 }
             },
         )
@@ -535,6 +558,7 @@ impl Builder {
                         on_event: RefCell::new(None),
                         telling: Cell::new(false),
                         exits: RefCell::new(Vec::new()),
+                        leaving: Cell::new(false),
                     },
                 ),
                 exit_code: Mutex::new(None),
