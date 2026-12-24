@@ -832,7 +832,7 @@ fn only_calls_input(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> 
             let mut stack: Vec<Ty> = vec![bound.self_ty];
             stack.extend(bound.substs.0.iter().filter_map(|arg| match arg {
                 GenericArg::Ty(ty) => Some(*ty),
-                _ => None,
+                GenericArg::Region(_) => None,
             }));
             let mut names = false;
             while let Some(ty) = stack.pop() {
