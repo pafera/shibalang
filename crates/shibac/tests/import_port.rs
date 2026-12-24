@@ -549,6 +549,24 @@ fn a_stand_in_has_the_name_the_code_uses() {
 }
 
 #[test]
+fn a_dependency_name_cannot_write_into_the_manifest() {
+    let key = r#""x = { path = 'y' }\n[build]\nz""#;
+    let deps = format!(
+        "[dependencies]\ntiny-sum = \"1\"\n{key} = {{ package = \"tiny-sum\", version = \"1\" }}\n"
+    );
+    let app = manifest("app", &deps);
+    let files = [
+        ("rs/Cargo.toml", app.as_str()),
+        ("rs/src/main.rs", USES_TINY),
+    ];
+    let (data, out) = import_with(&["rs_tiny_sum"], &files);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let written = &out["shiba.toml"];
+    assert!(!written.contains("build"), "{written}");
+    assert!(!written.contains("path = 'y'"), "{written}");
+}
+
+#[test]
 fn each_package_gets_the_stand_ins_it_names() {
     let app = manifest("app", "[dev-dependencies]\ntiny-sum = \"1\"\n");
     let other = manifest("other", "[dependencies]\ntiny-sum = \"1\"\n");

@@ -739,12 +739,20 @@ impl Layout<'_> {
 
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
+/// Whether shiba.toml takes a dependency called `key`, which it writes as is.
+fn mounts(key: &str) -> bool {
+    shiba_pkg::is_valid_name(key) && !shiba_pkg::is_reserved_mount(key) && !TABLES.contains(&key)
+}
+
 /// The bundled package with the API of the Cargo package `name`, and its place.
 fn stand_in(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
     if deps::table().get(name).is_some_and(|e| e.to.is_some()) {
         return None;
     }
     let own = format!("rs_{}", name.to_lowercase().replace('-', "_"));
+    if !shiba_pkg::is_valid_name(&own) {
+        return None;
+    }
     let dir = (bundled.iter())
         .map(|dir| dir.join(&own))
         .find(|dir| dir.join(shiba_pkg::MANIFEST).is_file())?;
@@ -770,8 +778,12 @@ fn stand_ins(
             *keys.entry(dep.key.replace('-', "_")).or_insert(true) &= dep.dev;
         }
         for (key, dev) in keys {
+            let key = crates.renamed.get(&key).cloned().unwrap_or(key);
+            if !mounts(&key) {
+                continue;
+            }
             let dep = DepOut {
-                key: crates.renamed.get(&key).cloned().unwrap_or(key),
+                key,
                 package: Some(own.clone()),
                 path: dir.to_string_lossy().into_owned(),
                 features: Vec::new(),
@@ -918,12 +930,12 @@ impl<'a> Files<'a> {
         };
         for dep in package.deps.iter().filter(|dep| dep.path.is_none()) {
             let head = dep.key.replace('-', "_");
-            let taken = !shiba_pkg::is_valid_name(&head)
-                || shiba_pkg::is_reserved_mount(&head)
-                || TABLES.contains(&head.as_str());
-            if taken && stand_in(&dep.package, bundled).is_some() {
+            if !mounts(&head) && stand_in(&dep.package, bundled).is_some() {
                 let new = format!("{}_crate", head.to_lowercase());
-                crates.renamed.insert(head.clone(), new);
+                let used = (package.deps.iter()).any(|dep| dep.key.replace('-', "_") == new);
+                if mounts(&new) && !used {
+                    crates.renamed.insert(head.clone(), new);
+                }
             }
             crates.crates.insert(head, dep.package.clone());
         }
