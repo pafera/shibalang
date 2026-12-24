@@ -596,7 +596,7 @@ fn cancelled(client: &Arc<Client>) {
     let task = spawn(move fn() { other.batch_execute("SELECT pg_sleep(60)") })
     let mut result = None
     // The query may not have begun when the first request comes.
-    let _ = spawn(
+    let canceller = spawn(
         move fn() {
             for _ in 0..50 {
                 time::sleep(Duration::from_millis(100))
@@ -607,8 +607,12 @@ fn cancelled(client: &Arc<Client>) {
     if let Ok(done) = time::timeout(Duration::from_secs(30), fn() { task.wait_task() }) {
         result = Some(done.unwrap())
     }
+    canceller.abort()
+    let _ = canceller.wait_task()
     let e: Error = result.expect("the query was not cancelled").unwrap_err()
     assert_eq(e.code(), Some(&SqlState::QUERY_CANCELED))
+    // The server may still get to a request that was sent: not in the next test's query.
+    let _ = client.batch_execute("SELECT pg_sleep(0.5)")
 }
 
 /// Requests of many tasks each get their own answer, also when some give up.

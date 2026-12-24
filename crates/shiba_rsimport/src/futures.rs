@@ -839,14 +839,8 @@ impl Futures<'_> {
             inner = bare(expr);
         }
         let future = given.mutability.is_some()
-            && match inner {
-                Expr::Field(field) => match &field.member {
-                    syn::Member::Named(name) => (["Future", "BoxFuture"].iter())
-                        .any(|word| self.crates.all_have(&format!(".{name}"), word)),
-                    syn::Member::Unnamed(_) => false,
-                },
-                inner => self.kind(inner) == Kind::Future,
-            };
+            && !matches!(inner, Expr::Field(_))
+            && self.kind(inner) == Kind::Future;
         if future {
             let line = expr.span().start().line;
             self.out.differ.push((line, RESUMED.to_string()));
@@ -881,6 +875,7 @@ impl Futures<'_> {
             Expr::Field(_) | Expr::Reference(_) if place == Place::Here => wait(self),
             call @ (Expr::Call(_) | Expr::MethodCall(_)) => match self.way(call) {
                 Way::Gives => self.visit_expr(expr),
+                Way::Runs if place == Place::Away && self.listens(call) => self.listen(call),
                 Way::Runs => self.call(call, place),
                 Way::Task => {
                     self.twice(call, true);
@@ -996,9 +991,38 @@ impl Futures<'_> {
             last.end..whole.end,
             format!("{close}; move || {callee}({passed}) }}"),
         );
-        for given in all {
-            self.visit_expr(given);
+        for (at, given) in all.into_iter().enumerate() {
+            match bare(given) {
+                // The work of a `timeout`.
+                Expr::Call(_) | Expr::MethodCall(_) if clock.is_some() && at == 1 => {
+                    self.future(given, Place::Away);
+                }
+                Expr::Path(_) | Expr::Field(_) | Expr::Reference(_)
+                    if clock.is_some() && at == 1 =>
+                {
+                    self.edits.before(range(given).start, "move ");
+                    self.future(given, Place::Here);
+                }
+                _ => self.visit_expr(given),
+            }
         }
+    }
+
+    /// Whether `call` is `x.notified()`, which hears a `notify_waiters` from when it is made.
+    fn listens(&self, call: &Expr) -> bool {
+        matches!(call, Expr::MethodCall(made) if made.method == "notified" && made.args.is_empty())
+            && self.way(call) == Way::Runs
+            && !matches!(self.called(call), Called::Own(_))
+    }
+
+    /// `x.notified()` as a closure that has listened since it was made.
+    fn listen(&mut self, call: &Expr) {
+        self.boxed = true;
+        self.count();
+        let whole = range(call);
+        self.edits.before(whole.start, "{ let a0 = ");
+        self.visit_expr(call);
+        self.edits.after(whole.end, "; move || a0.wait_task() }");
     }
 
     /// `join!(a, b)` as `join2(a, b)`.
@@ -1015,7 +1039,11 @@ impl Futures<'_> {
         self.edits
             .replace(name, format!("tokio::join{}", given.len()));
         for value in &given {
-            self.future(value, Place::Here);
+            if self.listens(bare(value)) {
+                self.listen(value);
+            } else {
+                self.future(value, Place::Here);
+            }
         }
         self.count();
         true
@@ -1503,6 +1531,10 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         if let (true, Some(work)) = (selects::is_task(call), call.args.first()) {
             return self.future(work, Place::Away);
         }
+        let made = Expr::MethodCall(call.clone());
+        if !self.settled.contains(&key(&made)) && self.listens(&made) {
+            self.edits.replace(range(&call.method), "listen");
+        }
         visit::visit_expr_method_call(self, call);
     }
 
@@ -1790,11 +1822,34 @@ mod tests {
                 "timeout(d, async { 1 })",
                 "{ let (a0, a1) = (tokio::time::after(d), || { 1 }); move || tokio::time::timeout_at(a0, a1) }",
             ),
+            (
+                "timeout(d, rx)",
+                "{ let (a0, a1) = (tokio::time::after(d), move || rx.wait_task()); move || tokio::time::timeout_at(a0, a1) }",
+            ),
         ] {
             let out = new(&format!(
                 "async fn f() {{\n    let mut a = Box::pin(tokio::time::{work});\n    loop {{\n        tokio::select! {{\n            _ = &mut a => break,\n            _ = g() => {{}}\n        }}\n    }}\n}}\n"
             ));
             assert!(out.contains(&format!("kept_tasks.task({wanted})")), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_kept_notified_listens_from_when_it_is_made() {
+        let later = "{ let a0 = n.listen(); move || a0.wait_task() }";
+        for (code, wanted) in [
+            ("tokio::join!(g(), n.notified());", format!("join2(|| g(), {later})")),
+            ("let a = n.notified();\n    a.await;", "let a = n.listen();\n    a.wait_task();".into()),
+            ("n.notified().await;", "n.notified();".into()),
+            (
+                "let mut a = Box::pin(n.notified());\n    tokio::select! { _ = &mut a => {}, _ = g() => {} }",
+                format!("kept_tasks.task({later})"),
+            ),
+        ] {
+            let out = new(&format!(
+                "use tokio::sync::Notify;\nasync fn g() {{}}\nasync fn f(n: &Notify) {{\n    {code}\n}}\n"
+            ));
+            assert!(out.contains(&wanted), "{code}: {out}");
         }
     }
 
@@ -2055,7 +2110,7 @@ mod tests {
             ("let _ = out.run_all(1);", "let _ = out.run_all(1);"),
             // These count and listen from here on: a compile error, not a late start.
             ("let a = tokio::time::sleep(d);\n    a.await;", "let a = tokio::time::sleep(d);\n    a.wait_task();"),
-            ("let a = n.notified();\n    a.await;", "let a = n.notified();\n    a.wait_task();"),
+            ("let a = n.notified();\n    a.await;", "let a = n.listen();\n    a.wait_task();"),
             // An argument is made here, not when the work starts.
             ("let a = work(c.clone(), 1);\n    c.set(2);\n    a.await;",
              "let a = { let (a0, a1) = (c.clone(), 1); move || work(a0, a1) };\n    c.set(2);\n    a();"),
