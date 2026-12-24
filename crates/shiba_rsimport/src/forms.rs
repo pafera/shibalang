@@ -27,9 +27,18 @@ pub fn patterns(
     edits: &mut Edits,
     out: &mut Rewritten,
 ) {
+    let ids = (names::uses(file).iter().flat_map(|item| &item.leaves))
+        .filter_map(|leaf| match leaf.path.join("::").as_str() {
+            "std::process" => Some(format!("{}::id", leaf.local())),
+            "std::process::id" => Some(leaf.local().to_string()),
+            _ => None,
+        })
+        .chain([String::from("std::process::id")])
+        .collect();
     Patterns {
         text,
         crates,
+        ids,
         edits,
         out,
     }
@@ -124,8 +133,7 @@ impl Items<'_> {
     }
 }
 
-/// Each `impl A + ?Sized` or `impl A + 'static`, with its parentheses, and its
-/// bounds. As a type parameter's, shiba keeps both.
+/// Each `impl A + ?Sized`, with its parentheses, and its bounds.
 struct Unsized(Vec<(Range<usize>, Range<usize>)>);
 
 impl Unsized {
@@ -133,11 +141,9 @@ impl Unsized {
         let Type::ImplTrait(bounds) = inner else {
             return false;
         };
-        let maybe = bounds.bounds.iter().any(|bound| match bound {
-            syn::TypeParamBound::Trait(bound) => bound.maybe.is_some(),
-            syn::TypeParamBound::Lifetime(name) => name.ident == "static",
-            _ => false,
-        });
+        let maybe = bounds.bounds.iter().any(
+            |bound| matches!(bound, syn::TypeParamBound::Trait(bound) if bound.maybe.is_some()),
+        );
         if maybe {
             self.0.push((range(whole), range(&bounds.bounds)));
         }
@@ -235,6 +241,8 @@ impl<'ast> Visit<'ast> for Items<'_> {
 struct Patterns<'a> {
     text: &'a str,
     crates: &'a Crate,
+    /// What the file calls `std::process::id`.
+    ids: BTreeSet<String>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -361,6 +369,18 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         }
     }
 
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let (Expr::Path(path), true) = (&*call.func, call.args.is_empty()) {
+            let path = path.path.to_token_stream().to_string().replace(' ', "");
+            if self.ids.contains(&path) {
+                self.edits.before(range(call).start, "(");
+                self.edits.after(range(call).end, " as u32)");
+                count(&mut self.out.counts, RULE, 1);
+            }
+        }
+        visit::visit_expr_call(self, call);
+    }
+
     fn visit_expr_let(&mut self, test: &'ast syn::ExprLet) {
         if is_ok_of(&test.pat) {
             self.result(&test.expr);
@@ -390,6 +410,15 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
             self.result(&call.receiver);
         }
         self.time(call);
+        // Of an `Option<PathBuf>`: here a `Path` is a value.
+        let path = |name: String| {
+            self.crates.all_have(&name, "PathBuf") && !self.crates.all_have(&name, "Vec")
+        };
+        if call.method == "as_deref" && crate::rules::owner(&call.receiver).is_some_and(path) {
+            let place = range(&call.method).start..range(call).end;
+            self.edits.replace(place, "as_ref().map(|p| p.as_path())");
+            count(&mut self.out.counts, RULE, 1);
+        }
         visit::visit_expr_method_call(self, call);
     }
 

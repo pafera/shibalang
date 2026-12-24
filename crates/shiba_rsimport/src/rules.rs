@@ -558,15 +558,8 @@ impl Names<'_> {
         if !call.args.is_empty() || !known {
             return;
         }
-        let place = range(lock);
-        self.edits
-            .before(place.start, "Ok::<_, std::convert::Infallible>(");
-        self.edits.after(place.end, ")");
+        self.edits.after(range(&call.method).end, "_result");
         self.count("R16 locks as a `Result`");
-        self.out.differ.push((
-            call.method.span().start().line,
-            "a lock is never `Err`: one that a panic poisoned panics here".to_string(),
-        ));
     }
 
     /// Delete `async` and the space after it.
@@ -579,7 +572,7 @@ impl Names<'_> {
 }
 
 /// The last name of `b`, `a::b` or `b()`; of `a.b` it is `.b`.
-fn owner(value: &Expr) -> Option<String> {
+pub fn owner(value: &Expr) -> Option<String> {
     match value {
         Expr::Field(field) => match &field.member {
             syn::Member::Named(name) => Some(format!(".{name}")),
@@ -1376,34 +1369,30 @@ mod tests {
                 out.differ.len(),
             )
         };
-        let ok = "Ok::<_, std::convert::Infallible>";
         for (rust, wanted) in [
             (
                 "let m = 1; a.m.lock().is_ok();",
-                format!("let m = 1; {ok}(a.m.lock()).is_ok();"),
+                "let m = 1; a.m.lock_result().is_ok();",
             ),
             (
                 "if let Ok(mut g) = a.m.lock() { *g = 3; }",
-                format!("if let Ok(mut g) = {ok}(a.m.lock()) {{ *g = 3; }}"),
+                "if let Ok(mut g) = a.m.lock_result() { *g = 3; }",
             ),
             (
                 "a.s.lock().ok().map(|g| *g);",
-                format!("{ok}(a.s.lock()).ok().map(|g| *g);"),
+                "a.s.lock_result().ok().map(|g| *g);",
             ),
-            (
-                "reg().lock().is_ok();",
-                format!("{ok}(reg().lock()).is_ok();"),
-            ),
+            ("reg().lock().is_ok();", "reg().lock_result().is_ok();"),
             (
                 "let Ok(g) = S.read() else { return; };",
-                format!("let Ok(g) = {ok}(S.read()) else {{ return; }};"),
+                "let Ok(g) = S.read_result() else { return; };",
             ),
             (
                 "let m = Mutex::new(1); m.lock()?;",
-                format!("let m = Mutex::new(1); {ok}(m.lock())?;"),
+                "let m = Mutex::new(1); m.lock_result()?;",
             ),
         ] {
-            assert_eq!(new(rust), (wanted, 1), "from {rust}");
+            assert_eq!(new(rust), (wanted.to_string(), 0), "from {rust}");
         }
         for same in [
             "a.m.lock().unwrap();",

@@ -117,10 +117,10 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R13 | remove `async` and `.await`, and turn `#[tokio::test]` into `#[test]` |
 | R14 | write `r#import` for a name that only shiba reserves |
 | R15 | add the parentheses Rust implies between mixed operators |
-| R16 | wrap `lock()`, `read()` and `write()` in `Ok::<_, Infallible>(..)` where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
+| R16 | write `lock_result()` for `lock()`, and the same for `read` and `write`, where the code uses a `Result`, if every declaration of the name is a `Mutex` or `RwLock` |
 | R17 | make `serde_json` calls fit `std::json`, whose `to_string`, `to_value` and `Number::from_f64` cannot fail; build a `json!` object with a computed key by `insert` |
 | R18 | write `std` forms that shiba names otherwise: `str::to_string` as a value, `*r.start()` of a `RangeInclusive` |
-| R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized` and `impl T + 'static`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since` |
+| R19 | write syntax that shiba lacks another way: a pattern as a parameter, `S { mut a }`, `Self` in a field's type, `impl T + ?Sized`, a `cfg` on a field of a struct value, `concat!` of raw strings; also a `Result` for `Metadata::modified`, `SystemTime::elapsed` and `duration_since`, a `u32` for `process::id`, and `as_ref().map(..)` for `as_deref` of an `Option<PathBuf>` |
 | R20 | give a private foreign function shiba's casing, with its symbol in `#[export(name = "..")]`; `link_name` becomes the same attribute; the type `extern "C" fn(..)` becomes `fn(..)`, also for `f as *const () as usize` |
 
 `anyhow!`, `bail!` and `.context(..)` are never rewritten; `PORT.md` explains the shiba form.
@@ -163,7 +163,6 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
 - a trait method can lose to a shiba method of the same name
 - JSON objects and hash maps keep insertion order
-- a poisoned lock panics where Rust gives an `Err`
 
 It cannot see inside macro arguments, so an `await` or a lock inside `select!` or `assert!` is not found.
 

@@ -802,7 +802,7 @@ fn a_files_own_import_is_not_the_crate() {
 
 #[test]
 fn a_lock_used_as_a_result_still_locks() {
-    same_but(
+    same(
         r#"
 use std::sync::{Arc, Mutex, RwLock};
 struct Shared {
@@ -832,9 +832,18 @@ fn main() {
         Ok(list) => println!("{}", list.len()),
         Err(_) => println!("poisoned"),
     };
+    let other = Arc::clone(&shared);
+    let _ = std::thread::spawn(move || {
+        let _guard = other.list.lock().unwrap();
+        panic!("on purpose");
+    })
+    .join();
+    match shared.list.lock() {
+        Ok(_) => println!("fine"),
+        Err(e) => println!("poisoned {}", e.into_inner().len()),
+    };
 }
 "#,
-        &["a lock is never `Err`"; 6],
     );
 }
 
@@ -892,11 +901,22 @@ fn std_forms_that_shiba_names_otherwise() {
     same(
         r#"
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::process;
+fn found(name: &str) -> Option<PathBuf> {
+    (!name.is_empty()).then(|| PathBuf::from(name))
+}
+fn long(p: Option<&Path>) -> usize {
+    p.map_or(0, |p| p.to_str().unwrap().len())
+}
 fn size(r: &RangeInclusive<i32>) -> i32 {
     *r.end() - *r.start() + 1
 }
 fn main() {
     let words: Vec<String> = "a b".split(' ').map(str::to_string).collect();
+    let same: u32 = process::id();
+    println!("{} {}", same == std::process::id(), process::id() < 1);
+    println!("{} {}", long(found("a/b").as_deref()), long(found("").as_deref()));
     println!("{words:?} {:?} {}", Some("x").map(str::to_string), size(&(2..=5)));
 }
 "#,
