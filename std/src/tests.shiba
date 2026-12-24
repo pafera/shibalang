@@ -8097,7 +8097,7 @@ struct CountsItsDrop {}
 
 impl Drop for CountsItsDrop {
     fn drop(&mut self) {
-        LOCALS_DROPPED.fetch_add(1)
+        let _ = LOCALS_DROPPED.fetch_add(1)
     }
 }
 
