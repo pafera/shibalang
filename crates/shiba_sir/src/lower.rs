@@ -161,6 +161,9 @@ struct Lowerer<'a, 'pkg> {
     /// The `&` expressions of a `let` initializer whose operand lives to the
     /// end of the block (SPEC §4.4).
     extended: FxHashSet<shiba_ast::NodeId>,
+    /// What a `&` being lowered borrows and is a part of, and the scope of the
+    /// `let` that keeps it.
+    lift: Option<(Vec<shiba_ast::NodeId>, usize)>,
     /// The scope of the `let` statement being lowered.
     let_scope: Option<usize>,
     loops: Vec<LoopTarget>,
@@ -224,6 +227,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             scopes: Vec::new(),
             inited: FxHashMap::default(),
             extended: FxHashSet::default(),
+            lift: None,
             let_scope: None,
             loops: Vec::new(),
             closures: Vec::new(),
@@ -1139,7 +1143,11 @@ fn extending(pkg: &Package, expr: &HirExpr, out: &mut FxHashSet<shiba_ast::NodeI
     match &expr.kind {
         ExprKind::Ref(_, inner) => {
             out.insert(expr.id);
-            extending(pkg, inner, out);
+            // `&(&make())[1..]` keeps `make()` too.
+            match convert::parts(inner).last() {
+                Some(root) if matches!(root.kind, ExprKind::Ref(..)) => extending(pkg, root, out),
+                _ => extending(pkg, inner, out),
+            }
         }
         // A real call's arguments are NOT extending positions. Rust
         // extends a temporary only through `&expr` itself, a tuple/array

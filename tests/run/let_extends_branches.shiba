@@ -116,7 +116,10 @@ fn main() {
         [1, 2].iter().map(fn(_) { f("c") }).collect::<Vec<_>>(),
     )
     let d = D(50)
-    let k = move fn() { d.0 }
+    let k = move fn() {
+        let d = &d
+        d.0
+    }
     println("{}", k() + k())
     let _ = panic::catch(
         move fn() {

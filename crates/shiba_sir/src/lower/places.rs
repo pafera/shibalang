@@ -2,9 +2,9 @@
 
 use super::{
     capture_path, BinOp, CapturePlace, CaptureProj, CastKind, Const, ConstKind, ConstValue, DefId,
-    DefKind, ExprKind, GenericArg, HirExpr, HirId, HirPat, LocalId, Lowerer, MethodResolution,
-    Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator, Ty, TyKind,
-    UintTy, ENV,
+    DefKind, ExprKind, GenericArg, HirExpr, HirId, HirPat, Local, LocalId, Lowerer,
+    MethodResolution, Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator,
+    Ty, TyKind, UintTy, ENV,
 };
 
 impl Lowerer<'_, '_> {
@@ -152,7 +152,7 @@ impl Lowerer<'_, '_> {
                 if shiba_typeck::frozen(self.ctxt, ty) {
                     return Some(place);
                 }
-                let local = self.temp(ty);
+                let local = self.root_temp(expr, ty);
                 self.assign(Place::new(local), Rvalue::Use(Operand::Copy(place)));
                 Some(Place::new(local))
             }
@@ -427,10 +427,28 @@ impl Lowerer<'_, '_> {
             return place;
         }
         let ty = self.ty_of(expr);
-        let local = self.temp(ty);
+        let local = self.root_temp(expr, ty);
         let place = Place::new(local);
         self.expr_into(expr, place.clone());
         place
+    }
+
+    /// The temporary for `expr`'s value, which a `let` that borrows it or a
+    /// part of it keeps to the end of its block.
+    fn root_temp(&mut self, expr: &HirExpr, ty: Ty) -> Local {
+        let at = match &self.lift {
+            Some((parts, at)) if parts.contains(&expr.id) => *at,
+            _ => return self.temp(ty),
+        };
+        let held: Vec<bool> = self.scopes[at..]
+            .iter_mut()
+            .map(|scope| std::mem::replace(&mut scope.temps, false))
+            .collect();
+        let local = self.temp(ty);
+        for (scope, temps) in self.scopes[at..].iter_mut().zip(held) {
+            scope.temps = temps;
+        }
+        local
     }
 
     /// Whether `ty` is a tuple or a tuple struct.
