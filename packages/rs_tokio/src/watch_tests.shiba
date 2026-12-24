@@ -1,6 +1,9 @@
 //! Tests of `sync::watch`.
 use std::panic
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
 use std::time::Duration
+use std::time::Instant
 
 use pkg::Select2
 use pkg::join2
@@ -161,4 +164,43 @@ fn a_panic_while_it_changes_the_value_ends_nothing() {
     tx.send(2).unwrap()
     rx.changed().unwrap()
     assert_eq(*rx.borrow(), 2)
+}
+
+#[test]
+fn a_change_gets_in_between_readers_that_never_pause() {
+    let (tx, rx) = watch::channel(false)
+    let looks = Arc::new(AtomicUsize::new(0))
+    let mut tasks = Vec::new()
+    for _ in 0..2 {
+        let rx = rx.clone()
+        let looks = looks.clone()
+        tasks.push(
+            spawn(
+                move fn() {
+                    // Without this a fault would hang the test.
+                    let end = Instant::now() + Duration::from_secs(5)
+                    while Instant::now() < end {
+                        let stop = rx.borrow()
+                        if *stop {
+                            return true
+                        }
+                        // Look until the other one does, unless it has to wait.
+                        let mine = looks.fetch_add(1) + 1
+                        let limit = Instant::now() + ms(20)
+                        while looks.load() == mine && Instant::now() < limit {
+                            std::thread::yield_now()
+                        }
+                    }
+                    false
+                },
+            ),
+        )
+    }
+    while looks.load() < 10 {
+        time::sleep(ms(1))
+    }
+    tx.send(true).unwrap()
+    for task in tasks {
+        assert(task.wait_task().unwrap(), "the change had to wait for the readers")
+    }
 }

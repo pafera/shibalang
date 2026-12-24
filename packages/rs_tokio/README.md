@@ -67,14 +67,16 @@ itself a `select` or `join`.
   stopped until it waits here. Nor is a host name's lookup in `TcpStream::connect`.
 - A `catch_unwind` around a wait catches the stop. The next wait stops again.
 - A `Drop` that panics while work is stopped ends the program.
+- A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
+  stopped. The drop of a result nobody takes is not.
 - `Notify::notified()` waits from where it is called. Code that makes the future
   first, then checks a condition, then awaits can miss a `notify_waiters` in between.
+- `{:?}` of a channel's ends shows only which type they are.
+- A `watch::Ref` is not `Send`, so a branch cannot return one: return what is needed of
+  the value, as in `rx.wait_for(..).map(fn(r) { r.clone() })`.
 - A kept task may only borrow what outlives its `task_scope`.
 - A `Runtime`'s settings have no effect, dropping one does not stop its tasks, and
   any thread may wait; `Handle::try_current` still says which threads are tasks.
-
-A `Drop` that waits, which Rust has no way to write, may be cut short if its task is
-stopped. The drop of a result nobody takes is not.
 
 Left out: `fs`, `process`, `signal`, UDP and Unix sockets, `sync::RwLock`,
 `Barrier` and `OnceCell`, `task::LocalSet`, paused time, `io::split` and the

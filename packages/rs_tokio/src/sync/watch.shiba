@@ -19,6 +19,8 @@ pub mod error {
 }
 
 struct Channel<T> {
+    /// Held while a change waits for `value`, so that later readers wait for it.
+    gate: Mutex<()>
     /// Locked before `state` by what needs both.
     value: RwLock<T>
     state: Mutex<State>
@@ -41,6 +43,7 @@ impl<T> Channel<T> {
         self.state.lock().version
     }
     fn look(&self, seen: u64) -> Ref<T> {
+        drop(self.gate.lock_ignore_poison())
         let inner = self.value.read_ignore_poison()
         Ref { has_changed: self.version() != seen, inner }
     }
@@ -84,7 +87,9 @@ impl<T> Sender<T> {
             changed: Waiters::new(),
             unwatched: Waiters::new(),
         }
-        Sender { channel: Arc::new(Channel { value: RwLock::new(init), state: Mutex::new(state) }) }
+        Sender { channel: Arc::new(
+            Channel { gate: Mutex::new(()), value: RwLock::new(init), state: Mutex::new(state) },
+        ) }
     }
     /// Replace the value; without a receiver it stays, and `value` comes back.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
@@ -107,7 +112,9 @@ impl<T> Sender<T> {
     /// `true`, which this returns too.
     pub fn send_if_modified<F>(&self, modify: F) -> bool where F: FnOnce(&mut T) -> bool {
         {
+            let gate = self.channel.gate.lock_ignore_poison()
             let mut value = self.channel.value.write_ignore_poison()
+            drop(gate)
             if !modify(&mut *value) {
                 return false
             }
